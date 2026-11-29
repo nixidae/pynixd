@@ -213,30 +213,30 @@ def broken(rows: list[Row], checks: tuple[Check, ...] = CHECKS) -> dict[Mode, li
 
 @dataclass(frozen=True, slots=True)
 class Stale:
-    """An allowance on a test function that no passing case of it needed."""
+    """An allowance that a test, or one case of a parametrized test, did not need in any run that passed."""
 
-    function: str
+    test: str
     invariant: str
     reason: str
     passed: int
 
 
-def _function(nodeid: str) -> str:
-    # The allowance sits on the function; its parametrized cases share it, and one case firing keeps it.
-    return nodeid.partition("[")[0]
-
-
 def stale(rows: list[Row], passed: set[str]) -> list[Stale]:
-    """Allowances whose function broke nothing in any case that passed. A skipped or failed case proves nothing."""
+    """Allowances a test broke nothing under in any run that passed. A skipped or failed run proves nothing.
+
+    Judged per case, not per function: a marker on a parametrized function covers every case, and a case
+    that never needs it would hide a regression in that case. Mark only the cases that need it, with
+    `pytest.param(..., marks=...)`.
+    """
     fired: dict[tuple[str, str], int] = {}
     ran: dict[tuple[str, str], tuple[str, int]] = {}
     for row in rows:
         if row.reason is None or row.test not in passed:
             continue
-        key = (_function(row.test), row.invariant)
+        key = (row.test, row.invariant)
         fired[key] = fired.get(key, 0) + (row.count > 0)
         ran[key] = (row.reason, ran.get(key, (row.reason, 0))[1] + 1)
-    return [Stale(fn, inv, *ran[fn, inv]) for (fn, inv), n in sorted(fired.items()) if n == 0]
+    return [Stale(test, inv, *ran[test, inv]) for (test, inv), n in sorted(fired.items()) if n == 0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,7 +360,7 @@ class Ledger:
             )
         for allowance in stale(self.rows, self.passed):
             terminalreporter.write_line(
-                f"STALE ALLOWANCE: {allowance.function} allows {allowance.invariant} and broke nothing "
+                f"STALE ALLOWANCE: {allowance.test} allows {allowance.invariant} and broke nothing "
                 f"in {allowance.passed} passing runs ({allowance.reason})"
             )
 

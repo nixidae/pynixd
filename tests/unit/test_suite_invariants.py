@@ -91,14 +91,20 @@ def test_a_row_crosses_to_the_xdist_controller_as_builtins() -> None:
 def test_an_allowance_no_passing_case_needed_is_stale() -> None:
     rows = judge(_item(ALLOWED, nodeid="t.py::test_x[a]"), [OTHER], GATED)
     rows += judge(_item(ALLOWED, nodeid="t.py::test_x[b]"), [OTHER], GATED)
-    [entry] = stale(rows, passed={"t.py::test_x[a]", "t.py::test_x[b]"})
-    assert (entry.function, entry.invariant, entry.passed) == ("t.py::test_x", Invariant.DIRTY_CONNECTION, 2)
+    rows += judge(_item(ALLOWED, nodeid="t.py::test_x[a]"), [OTHER], GATED)
+    entries = stale(rows, passed={"t.py::test_x[a]", "t.py::test_x[b]"})
+    assert [(entry.test, entry.invariant, entry.passed) for entry in entries] == [
+        ("t.py::test_x[a]", Invariant.DIRTY_CONNECTION, 2),
+        ("t.py::test_x[b]", Invariant.DIRTY_CONNECTION, 1),
+    ]
 
 
-def test_one_case_that_fires_keeps_the_allowance() -> None:
+def test_a_quiet_case_is_stale_though_another_case_fires() -> None:
+    """A function-wide allowance would hide a regression in the quiet case."""
     rows = judge(_item(ALLOWED, nodeid="t.py::test_x[a]"), [OTHER], GATED)
     rows += judge(_item(ALLOWED, nodeid="t.py::test_x[b]"), _dirty(), GATED)
-    assert stale(rows, passed={"t.py::test_x[a]", "t.py::test_x[b]"}) == []
+    [entry] = stale(rows, passed={"t.py::test_x[a]", "t.py::test_x[b]"})
+    assert entry.test == "t.py::test_x[a]"
 
 
 def test_a_case_that_did_not_pass_proves_no_allowance_stale() -> None:
