@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import asyncssh
 import pytest
+from structlog.testing import capture_logs
 
 from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.ids import StoreId
@@ -143,6 +144,17 @@ async def test_a_client_named_ssh_ng_substituter_fetches_the_closure(tmp_path: P
         answer = await _ensure(tmp_path, target, _url(source.port, host_key), parent, daemon=daemon)
     assert answer == 1
     assert await _valid(target) == await _valid(tmp_path / "source")
+
+
+@pytest.mark.parametrize("daemon", [True, False], ids=["daemon", "daemonless"])
+async def test_a_substitution_leaves_every_connection_clean(tmp_path: Path, daemon: bool) -> None:
+    """sg1, 2026-11-29: a node's pynixd logged store_discarding_dirty_connection after each
+    NarFromPathRequest it substituted over ssh-ng, so each path paid for a new connection."""
+    async with _source(tmp_path) as (source, host_key, parent):
+        with capture_logs() as logs:
+            await _ensure(tmp_path, tmp_path / "target", _url(source.port, host_key), parent, daemon=daemon)
+    dirty = [entry for entry in logs if entry["event"] == "store_discarding_dirty_connection"]
+    assert dirty == []
 
 
 def _public_key(secret: str) -> str:

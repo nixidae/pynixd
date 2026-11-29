@@ -46,7 +46,7 @@ from .base import Store
 
 if TYPE_CHECKING:
     import io
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import AsyncGenerator
 
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.drv_parser import Derivation
@@ -262,7 +262,7 @@ class BinaryCacheStore(Store):
         narinfo = await self.get_narinfo(path)
         return narinfo.file_size if narinfo is not None else 0
 
-    async def read_nar(self, path: StorePath, nar_size: int) -> AsyncIterator[bytes]:
+    async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
         """The NAR that the narinfo of *path* names, decompressed.
 
         NIX-DEVIATION (#27): `BinaryCacheStore::narFromPath` (`binary-cache-store.cc:553`) takes the narinfo

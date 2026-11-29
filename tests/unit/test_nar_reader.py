@@ -103,6 +103,36 @@ async def test_a_daemon_connection_is_dirty_only_after_an_unfinished_read(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("size", "dirty"), [(len(NAR), False), (len(NAR) + 1, True)], ids=["whole", "short"])
+async def test_a_substitution_gives_back_a_connection_dirty_only_after_an_unfinished_read(
+    tmp_path: Path, size: int, *, dirty: bool
+) -> None:
+    """sg1, 2026-11-29: the substitution queue reads through `Store.read_nar`, and the consumer closes that
+    generator at the last byte. Every connection went back dirty, and each path paid a new SSH connection.
+
+    The fake marks itself dirty on any exception, as `Connection.__aexit__` does, and records the flag at
+    the moment the pool gets it back."""
+    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=tmp_path))
+    conn = _Conn()
+    given_back: list[bool] = []
+
+    @contextlib.asynccontextmanager
+    async def _transfer_conn() -> AsyncIterator[_Conn]:
+        try:
+            yield conn
+        except BaseException:
+            conn.dirty = True
+            raise
+        finally:
+            given_back.append(conn.dirty)
+
+    store.transfer_conn = _transfer_conn  # type: ignore[method-assign,assignment]  # a fake connection
+    async with Pieces(store.read_nar(PATH, size)) as pieces:
+        assert await pieces.read(len(NAR)) == NAR
+    assert given_back == [dirty]
+
+
+@pytest.mark.anyio
 async def test_no_size_is_refused(tmp_path: Path) -> None:
     with pytest.raises(BackendError, match="no NAR size"):
         await _read(_store(tmp_path), 0)

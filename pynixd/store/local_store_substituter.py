@@ -32,7 +32,7 @@ from ..serde import (
 from .base import Store
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import AsyncGenerator, Mapping
     from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -143,7 +143,7 @@ class LocalStoreSubstituter(Store):
         """The store never changes under pynixd, so a path its database holds is its files."""
         return self.layout.real_store_dir / path.name
 
-    async def read_nar(self, path: StorePath, nar_size: int) -> AsyncIterator[bytes]:
+    async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
         """The NAR of *path*, dumped from the store's files (`Store::narFromPath`, `store-api.cc:334`)."""
         del nar_size
         pieces = dump_path(self.layout.real_store_dir / path.name)

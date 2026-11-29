@@ -119,7 +119,14 @@ class NarReader:
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
     ) -> None:
-        if self._conn_cm is not None:
+        if self._conn_cm is None:
+            return
+        # A consumer that has every byte closes the generator around this block, which raises GeneratorExit
+        # here. The connection's own exit counts any exception as dirty, and sg1 then paid a new SSH
+        # connection for each substituted path. Whether a read ended early is `_daemon`'s answer.
+        if isinstance(exc, GeneratorExit):
+            await self._conn_cm.__aexit__(None, None, None)
+        else:
             await self._conn_cm.__aexit__(exc_type, exc, tb)
 
     async def read(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:

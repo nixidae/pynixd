@@ -793,8 +793,10 @@ class SubstitutionQueue:
     async def _nar_pieces(self, path: StorePath, candidate: SubstitutionCandidate) -> AsyncGenerator[bytes]:
         """The NAR of *path* from *candidate*, piece by piece."""
         there = candidate.store_path or path
-        async for chunk in candidate.store.read_nar(there, candidate.path_info.info.nar_size):
-            yield chunk
+        # Closed here, not at garbage collection: the read gives its connection back as it closes (#1604).
+        async with contextlib.aclosing(candidate.store.read_nar(there, candidate.path_info.info.nar_size)) as chunks:
+            async for chunk in chunks:
+                yield chunk
 
     def _best_candidate_from_cache(self, path: StorePath, stores: list[Store]) -> SubstitutionCandidate | None:
         candidates = self._candidates_from_cache(path, stores)

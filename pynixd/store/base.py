@@ -26,7 +26,7 @@ from ..trust import TrustPolicy
 from .realisation_query import query_realisation_over_wire
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Mapping, Set as AbstractSet
+    from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping, Set as AbstractSet
     from pathlib import Path
     from types import TracebackType
 
@@ -302,15 +302,20 @@ class Store(ABC):
         del path
         return None
 
-    async def read_nar(self, path: StorePath, nar_size: int) -> AsyncIterator[bytes]:
+    async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
         """The NAR of *path*, piece by piece: Nix's `narFromPath`. A worker-protocol store reads it over a transfer connection."""
         if self.daemon_client is None:
             raise TypeError(f"store {self.store_id} cannot stream NARs")
         # Imported here: `nar_reader` imports `local_db`, which imports this module.
         from .nar_reader import NarReader  # noqa: PLC0415 -- the import cycle above
 
-        async with NarReader(cast("DaemonStore | LocalDBStore", self)) as nars:
-            async for chunk in nars.read(path, nar_size):
+        # Closed inside the block: an unfinished read marks its connection dirty in the generator's
+        # `finally`, and that has to happen before the pool gets the connection back.
+        async with (
+            NarReader(cast("DaemonStore | LocalDBStore", self)) as nars,
+            contextlib.aclosing(nars.read(path, nar_size)) as chunks,
+        ):
+            async for chunk in chunks:
                 yield chunk
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
