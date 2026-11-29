@@ -19,13 +19,17 @@ import sqlite3
 from contextlib import closing
 from typing import TYPE_CHECKING
 
+import pytest
+
 from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, LIVENESS_TABLE
 from pynixd_store.liveness import (
+    HostRootError,
     _seed_or_reap_temp_file,
     _walk_temp_roots,
     query_live_set,
     read_snapshot,
     refresh_roots,
+    unlink_stale_auto_roots,
     walk_labeled_roots,
     walk_stable,
     walk_volatile,
@@ -116,7 +120,7 @@ def _reference_bfs(seeds: set[str], refs: dict[str, set[str]], derivers: dict[st
 def test_stable_walk_names_every_link_shape(tmp_path: Path) -> None:
     state, _proc, auto, paths = _layout(tmp_path)
 
-    found = walk_stable(state, str(tmp_path / "store"))
+    found = walk_stable(state, str(tmp_path / "store"), host_root=None)
 
     assert found == {
         str(auto / "direct"): (paths["a"], "gcroot"),
@@ -151,7 +155,7 @@ def test_stable_walk_follows_an_absolute_link_outside_the_store(tmp_path: Path) 
     (outside / "booted-system").symlink_to(target)
     (state / "gcroots" / "auto" / "sys").symlink_to(outside / "booted-system")
 
-    assert walk_stable(state, str(store)) == {
+    assert walk_stable(state, str(store), host_root=None) == {
         str(outside / "booted-system"): (str(target), "gcroot"),
     }
 
@@ -180,7 +184,7 @@ def test_stable_walk_roots_through_a_dangling_intermediate(tmp_path: Path) -> No
     (outside / "root-link").symlink_to(missing)
     (auto / "abc123").symlink_to(outside / "root-link")
 
-    assert walk_stable(state, str(store)) == {
+    assert walk_stable(state, str(store), host_root=None) == {
         str(outside / "root-link"): (missing, "gcroot"),
     }
 
@@ -251,11 +255,11 @@ def test_refresh_roots_reports_dirtiness(tmp_path: Path) -> None:
     db = tmp_path / "db.sqlite"
     _tiny_db(db)
 
-    assert refresh_roots(SqliteDatabase(db), walk_stable(state, str(tmp_path / "store"))) is True
-    assert refresh_roots(SqliteDatabase(db), walk_stable(state, str(tmp_path / "store"))) is False
+    assert refresh_roots(SqliteDatabase(db), walk_stable(state, str(tmp_path / "store"), host_root=None)) is True
+    assert refresh_roots(SqliteDatabase(db), walk_stable(state, str(tmp_path / "store"), host_root=None)) is False
 
     (auto / "direct").unlink()
-    assert refresh_roots(SqliteDatabase(db), walk_stable(state, str(tmp_path / "store"))) is True
+    assert refresh_roots(SqliteDatabase(db), walk_stable(state, str(tmp_path / "store"), host_root=None)) is True
     with closing(sqlite3.connect(db)) as conn:
         # Three, not four: the indirect link folds into its intermediate's
         # row, so `direct`, `nested` and the profile remain.
@@ -397,7 +401,7 @@ def test_walk_labeled_roots_names_each_shape(tmp_path: Path) -> None:
     state, proc, _auto, paths = _layout(tmp_path)
     content = f"{paths['b']}\x00{paths['d']}\x00".encode()
     with live_temp_root(state, "999", content):
-        labeled = walk_labeled_roots(state, str(tmp_path / "store"), proc)
+        labeled = walk_labeled_roots(state, str(tmp_path / "store"), proc, host_root=None)
 
     by_label = {label: seeds for label, seeds in labeled}
     assert by_label["gcroot:gcroots/auto/direct"] == {paths["a"]}
@@ -433,7 +437,7 @@ def test_walk_labeled_roots_labels_an_escaped_intermediate(tmp_path: Path) -> No
     (outside / "tool").symlink_to(target)
     (state / "gcroots" / "auto" / "ind").symlink_to(outside / "tool")
 
-    labeled = walk_labeled_roots(state, str(store), tmp_path / "nproc")
+    labeled = walk_labeled_roots(state, str(store), tmp_path / "nproc", host_root=None)
 
     assert labeled == [(f"gcroot:{outside / 'tool'}", {str(target)})]
 
@@ -453,7 +457,7 @@ def test_a_target_inside_a_store_path_roots_that_store_path(tmp_path: Path) -> N
     (auto / "into").symlink_to(f"{paths['b']}/share/doc")
 
     assert paths["d"] in walk_volatile(state, store, proc)
-    assert walk_stable(state, store)[str(auto / "into")][0] == paths["b"]
+    assert walk_stable(state, store, host_root=None)[str(auto / "into")][0] == paths["b"]
 
 
 def test_pynixd_own_temp_roots_files_seed_the_walk(tmp_path: Path) -> None:
@@ -466,3 +470,103 @@ def test_pynixd_own_temp_roots_files_seed_the_walk(tmp_path: Path) -> None:
     state, proc, _auto, paths = _layout(tmp_path)
     with live_temp_root(state, "pynixd-4242-1", f"{paths['d']}\x00".encode()):
         assert paths["d"] in walk_volatile(state, str(tmp_path / "store"), proc)
+
+
+# An absolute path no test machine has, so a walk that reads it in its own
+# namespace finds nothing there.
+ON_HOST = "/pynixd-host-root-test"
+
+
+def _host(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    """`(state, store, host, system)`: a host root whose `/run/current-system` names *system*."""
+    state = tmp_path / "state"
+    (state / "gcroots" / "auto").mkdir(parents=True)
+    store = tmp_path / "store"
+    system = store / f"{HASH_A}-system"
+    system.mkdir(parents=True)
+    host = tmp_path / "host"
+    (host / "run").mkdir(parents=True)
+    (host / "run" / "current-system").symlink_to(system)
+    (host / ON_HOST.lstrip("/")).mkdir()
+    return state, store, host, system
+
+
+def test_host_root_reads_an_absolute_outside_target_under_it(tmp_path: Path) -> None:
+    """A pod collecting the host's store reads `/run/booted-system` under the host root.
+
+    In the pod's own namespace the link names nothing, so the host's system
+    closure read as dead. The label stays the host path, to diff against the
+    host's `--print-roots`. nixidae/nixidae#1684.
+    Perturbation: read the intermediate without the host root and this fails.
+    """
+    state, store, host, system = _host(tmp_path)
+    (host / ON_HOST.lstrip("/") / "booted-system").symlink_to(system)
+    (state / "gcroots" / "booted-system").symlink_to(f"{ON_HOST}/booted-system")
+
+    assert walk_stable(state, str(store), host_root=None) == {}
+    assert walk_stable(state, str(store), host_root=host) == {
+        f"{ON_HOST}/booted-system": (str(system), "gcroot"),
+    }
+
+
+def test_host_root_reads_a_relative_outside_target_under_it(tmp_path: Path) -> None:
+    """`gcroots/auto/x -> ../../../../home/u/result`: made absolute against the link, then read on the host.
+
+    Perturbation: read only absolute targets under the host root and this fails.
+    """
+    state, store, host, _system = _host(tmp_path)
+    result = store / f"{HASH_B}-result"
+    result.mkdir()
+    (host / ON_HOST.lstrip("/") / "result").symlink_to(result)
+    link = state / "gcroots" / "auto" / "x"
+    ups = "../" * len(link.parent.parts)
+    link.symlink_to(f"{ups}{ON_HOST.lstrip('/')}/result")
+
+    assert walk_stable(state, str(store), host_root=None) == {}
+    assert walk_stable(state, str(store), host_root=host) == {
+        f"{ON_HOST}/result": (str(result), "gcroot"),
+    }
+
+
+def test_host_root_keeps_an_auto_link_whose_target_is_on_the_host(tmp_path: Path) -> None:
+    """The stale pass looks for an automatic root's target under the host root, and unlinks only what is gone there.
+
+    Without it, the pod saw no `/run/nixkube-switch` and unlinked the host's
+    root for good, on every pass, print-only ones included.
+    Perturbation: drop the host root from the `lexists` and `kept` goes.
+    """
+    state, store, host, _system = _host(tmp_path)
+    (host / ON_HOST.lstrip("/") / "switch").symlink_to(store / f"{HASH_C}-switch")
+    auto = state / "gcroots" / "auto"
+    (auto / "kept").symlink_to(f"{ON_HOST}/switch")
+    (auto / "gone").symlink_to(f"{ON_HOST}/nothing")
+
+    removed = unlink_stale_auto_roots(state, str(store), host_root=host)
+
+    assert removed == [(str(auto / "gone"), f"{ON_HOST}/nothing")]
+    assert sorted(path.name for path in auto.iterdir()) == ["kept"]
+
+
+@pytest.mark.parametrize("shape", ["no-link", "outside-store", "missing-path"])
+def test_a_host_root_without_the_host_system_refuses_every_walk(tmp_path: Path, shape: str) -> None:
+    """A wrong host root fails no read: every outside root dangles, so the gate must raise.
+
+    Perturbation: remove `check_host_root` from `walk_stable` or from
+    `unlink_stale_auto_roots` and the matching assertion fails.
+    """
+    state, store, host, system = _host(tmp_path)
+    current = host / "run" / "current-system"
+    current.unlink()
+    if shape == "outside-store":
+        current.symlink_to(tmp_path)
+    elif shape == "missing-path":
+        current.symlink_to(store / f"{HASH_D}-gone")
+    auto = state / "gcroots" / "auto"
+    (auto / "on-host").symlink_to(f"{ON_HOST}/switch")
+    (auto / "direct").symlink_to(system)
+
+    with pytest.raises(HostRootError):
+        walk_stable(state, str(store), host_root=host)
+    with pytest.raises(HostRootError):
+        unlink_stale_auto_roots(state, str(store), host_root=host)
+    assert sorted(path.name for path in auto.iterdir()) == ["direct", "on-host"]

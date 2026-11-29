@@ -108,6 +108,12 @@ class StoreLayout:
     read-only volume with its own database. nixidae/nixidae#1560, spike.
     """
 
+    host_root: Path | None = None
+    """Where the root walk reads a gcroot's target outside the store: the host's `/`, bound into a pod.
+
+    `None` reads it where it stands. nixidae/nixidae#1684.
+    """
+
     def with_lower(self, lower: StoreLayout) -> StoreLayout:
         """This chroot store over *lower*, a store of a root that nothing changes."""
         if self.relocated or self.overlay is not None or self.read_only:

@@ -61,7 +61,7 @@ class TestWalkRoots:
     def test_each_root_has_the_link_that_names_it(self, tmp_path: Path) -> None:
         store_dir = str(tmp_path / "store")
         state, proc = _state(tmp_path, store_dir)
-        checked, temporary = walk_roots(state, store_dir, proc)
+        checked, temporary = walk_roots(state, store_dir, proc, host_root=None)
         assert checked == {
             f"{store_dir}/{A}": {
                 str(state / "gcroots" / "auto" / "direct"),
@@ -80,7 +80,7 @@ class TestWalkRoots:
         state, proc = _state(tmp_path, store_dir)
         content = f"{store_dir}/{A}\x00{store_dir}/{B}\x00{store_dir}/{C}".encode()
         with live_temp_root(state, "4242", content), live_temp_root(state, "foreign", f"{store_dir}/{D}\x00".encode()):
-            _checked, temporary = walk_roots(state, store_dir, proc)
+            _checked, temporary = walk_roots(state, store_dir, proc, host_root=None)
         assert temporary == {
             f"{store_dir}/{A}": {"{temp:4242}"},
             f"{store_dir}/{B}": {"{temp:4242}"},
@@ -93,7 +93,7 @@ class TestWalkRoots:
         state, proc = _state(tmp_path, store_dir)
         (state / "temproots" / "99").write_bytes(f"{store_dir}/{A}\x00".encode())  # noqa: ASYNC240 -- test setup
         (state / "temproots" / "foreign").write_bytes(f"{store_dir}/{A}\x00".encode())  # noqa: ASYNC240 -- test setup
-        _checked, temporary = walk_roots(state, store_dir, proc)
+        _checked, temporary = walk_roots(state, store_dir, proc, host_root=None)
         assert temporary == {}
         assert not (state / "temproots" / "99").exists()
         assert (state / "temproots" / "foreign").exists()
@@ -110,7 +110,7 @@ class TestStaleAutoRoots:
         (auto / "through-a-dangling-link").symlink_to(tmp_path / "dangling-intermediate")
         (state / "gcroots" / "outside-auto").symlink_to(tmp_path / "gone")
 
-        unlink_stale_auto_roots(state, store_dir)
+        unlink_stale_auto_roots(state, store_dir, host_root=None)
 
         assert sorted(path.name for path in auto.iterdir()) == [
             "direct",

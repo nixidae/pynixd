@@ -66,6 +66,7 @@ async def test_tracker_matches_nix(tmp_path: Path) -> None:
             state_dir=state_dir,
             store_dir="/nix/store",
             db=local.db,
+            host_root=None,
         )
         mine = tracker.refresh()
         resp = await local.call(

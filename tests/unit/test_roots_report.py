@@ -149,7 +149,7 @@ async def _handle(
     if labeled is None:
         store: FakeStore = FakeStore(db, None)
     else:
-        monkeypatch.setattr(roots_handler, "walk_labeled_roots", lambda *args: labeled)
+        monkeypatch.setattr(roots_handler, "walk_labeled_roots", lambda *args, host_root: labeled)
         store = FakeStore(db, StoreLayout.chroot(tmp_path))
     writer = BytesWriter("test")
     await PynixdRootsReportRequest().to_writer(WriteContext(writer=writer, version=VERSION))

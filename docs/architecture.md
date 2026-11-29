@@ -109,5 +109,6 @@ this table to the declarations.
 | `sibling_sandbox` | sandboxed builds in a Kubernetes pod's sandbox container |
 | `runner_sandbox` | each build in a Kubernetes pod's runner container, which nixkube's NRI plugin makes the sandbox |
 | `postgres` | the store database on a PostgreSQL server; no daemon |
+| `roots_host_root` | GC root targets outside the store read under the host's `/`, for a host store served from a pod |
 
 Nix's `external-builders` is a Nix setting that pynixd's builder follows, not an experiment of pynixd.

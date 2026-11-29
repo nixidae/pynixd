@@ -40,7 +40,7 @@ class PynixdRootsReportHandler(Handler):
         db = store.db
         if layout is None or db is None:
             return PynixdRootsReportResponse(rows=[])
-        labeled = walk_labeled_roots(layout.state_dir, str(layout.store_dir))
+        labeled = walk_labeled_roots(layout.state_dir, str(layout.store_dir), host_root=layout.host_root)
         report = await db.query_roots_report([(label, sorted(seeds)) for label, seeds in labeled])
         if report is None:
             return PynixdRootsReportResponse(rows=[])

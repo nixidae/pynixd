@@ -108,7 +108,34 @@ def _store_path_of(target: str, store_dir: str) -> str | None:
     return prefix + name
 
 
-def _walk_link(link: Path, target: Path, found: dict[str, tuple[str, str]], kind: str, store_dir: str) -> None:
+class HostRootError(RuntimeError):
+    """`roots_host_root` names no host: every outside root would read as missing, and its closure as dead."""
+
+
+def _on_host(path: Path, host_root: Path | None) -> Path:
+    """Where the walk reads *path*, an absolute path in the host's namespace."""
+    return path if host_root is None else host_root / path.relative_to("/")
+
+
+def check_host_root(host_root: Path | None, store_dir: str) -> None:
+    """Refuse a host root under which `/run/current-system` names no store path that exists.
+
+    A wrong root does not fail any read: `_suppressed` takes the misses for
+    dangling links, so the host's whole system closure reads as dead and a
+    stale-link pass unlinks the host's automatic roots. Every walk that reads
+    under a host root asks this first.
+    """
+    if host_root is None:
+        return
+    target = _readlink(_on_host(Path("/run/current-system"), host_root))
+    store_path = None if target is None else _store_path_of(str(target), store_dir)
+    if store_path is None or not os.path.isdir(store_path):
+        raise HostRootError(f"{host_root}/run/current-system names no store path under {store_dir}: {target}")
+
+
+def _walk_link(
+    link: Path, target: Path, found: dict[str, tuple[str, str]], kind: str, store_dir: str, host_root: Path | None
+) -> None:
     """One symlink: a root when it names the store, else one indirection.
 
     Nix resolves every target outside the store the same way (`gc.cc:262`),
@@ -125,21 +152,35 @@ def _walk_link(link: Path, target: Path, found: dict[str, tuple[str, str]], kind
     mirror never mutates the roots it reads.
     `found` maps the link -- or the intermediate, for an indirect root --
     to `(target, kind)`.
+
+    NIX-DEVIATION (#27): with *host_root*, the intermediate is read under it,
+    and its label stays the host path. Nix reads it in its own mount
+    namespace, which is the host's only when Nix runs there; a pod that
+    collects the host's store sees its own `/run` and `/home`
+    (nixidae/nixidae#1684). An absolute link in a directory above the
+    intermediate (`/home -> /data/home`) still resolves in the pod. To
+    reverse: collect a host store only from the host.
     """
     if target.is_absolute() and str(target).startswith(store_dir + "/"):
         if (store_path := _store_path_of(str(target), store_dir)) is not None:
             found[str(link)] = (store_path, kind)
         return
-    resolved = target if target.is_absolute() else link.parent / target
-    if not resolved.is_symlink():
+    resolved = Path(os.path.normpath(target if target.is_absolute() else link.parent / target))
+    on_host = _on_host(resolved, host_root)
+    if not on_host.is_symlink():
         return
-    second = _readlink(resolved)
+    second = _readlink(on_host)
     if second is not None and second.is_absolute() and (store_path := _store_path_of(str(second), store_dir)):
         found[str(resolved)] = (store_path, kind)
 
 
 def _walk_tree(
-    tree: Path, found: dict[str, tuple[str, str]], kind: str, store_dir: str, unreadable: list[str] | None = None
+    tree: Path,
+    found: dict[str, tuple[str, str]],
+    kind: str,
+    store_dir: str,
+    host_root: Path | None,
+    unreadable: list[str] | None = None,
 ) -> None:
     """`findRoots` over one directory: links, indirect links, plain files.
 
@@ -159,9 +200,9 @@ def _walk_tree(
             if entry.is_symlink():
                 target = _readlink(Path(entry.path))
                 if target is not None:
-                    _walk_link(Path(entry.path), target, found, kind, store_dir)
+                    _walk_link(Path(entry.path), target, found, kind, store_dir, host_root)
             elif entry.is_dir(follow_symlinks=False):
-                _walk_tree(Path(entry.path), found, kind, store_dir, unreadable)
+                _walk_tree(Path(entry.path), found, kind, store_dir, host_root, unreadable)
             elif entry.is_file(follow_symlinks=False):
                 if _STORE_BASENAME.match(entry.name):
                     found[entry.path] = (f"{store_dir}/{entry.name}", kind)
@@ -379,16 +420,20 @@ def _seed_or_reap_temp_file(fd: int, path: str, roots: set[str], *, reap: bool =
     return True
 
 
-def walk_stable(state_dir: Path, store_dir: str, unreadable: list[str] | None = None) -> dict[str, tuple[str, str]]:
+def walk_stable(
+    state_dir: Path, store_dir: str, unreadable: list[str] | None = None, *, host_root: Path | None
+) -> dict[str, tuple[str, str]]:
     """The deployment roots: `{link: (target, kind)}` under `gcroots` and `profiles`.
 
     Compared against the roots table on every pass; only a difference
     recomputes anything. A regular file names its store basename, the way
     `findRoots` parses it against the store directory rather than the link.
+    *host_root* is where outside targets are read (`_walk_link`).
     """
+    check_host_root(host_root, store_dir)
     found: dict[str, tuple[str, str]] = {}
     for name, kind in STABLE_TREES.items():
-        _walk_tree(state_dir / name, found, kind, store_dir, unreadable)
+        _walk_tree(state_dir / name, found, kind, store_dir, host_root, unreadable)
     return found
 
 
@@ -405,7 +450,9 @@ def walk_volatile(state_dir: Path, store_dir: str, proc_dir: Path | None = None)
     return {path for target in targets if (path := _store_path_of(target, store_dir)) is not None}
 
 
-def walk_labeled_roots(state_dir: Path, store_dir: str, proc_dir: Path | None = None) -> list[tuple[str, set[str]]]:
+def walk_labeled_roots(
+    state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, host_root: Path | None
+) -> list[tuple[str, set[str]]]:
     """Every root with its name: stable links, temp files, and `proc` as one.
 
     A root here is a label and the store paths it names directly; the
@@ -417,7 +464,7 @@ def walk_labeled_roots(state_dir: Path, store_dir: str, proc_dir: Path | None = 
     pointer each seed set came from.
     """
     labeled: list[tuple[str, set[str]]] = []
-    for link, (target, kind) in walk_stable(state_dir, store_dir).items():
+    for link, (target, kind) in walk_stable(state_dir, store_dir, host_root=host_root).items():
         # The intermediate of an indirect root can live anywhere: a
         # home-directory binary registered `--indirect` resolves through a
         # link outside the state dir, and `relative_to` raises on those.
@@ -441,14 +488,18 @@ def walk_labeled_roots(state_dir: Path, store_dir: str, proc_dir: Path | None = 
     return labeled
 
 
-def unlink_stale_auto_roots(state_dir: Path, store_dir: str, tree: Path | None = None) -> list[tuple[str, str]]:
+def unlink_stale_auto_roots(
+    state_dir: Path, store_dir: str, tree: Path | None = None, *, host_root: Path | None
+) -> list[tuple[str, str]]:
     """Unlink each link under `gcroots/auto` whose target is gone, as `findRoots` does (`gc.cc:268`).
 
     A link into the store stays whatever it names. Any other target is made
     absolute against the link, and the link goes when nothing is there:
     `pathExists` is an `lstat`, so a dangling intermediate still counts.
     Returns each `(link, target)` it removed, for Nix's `removing stale link` line.
+    With *host_root*, the target is looked for under it, as `_walk_link` reads it.
     """
+    check_host_root(host_root, store_dir)
     tree = tree if tree is not None else state_dir / "gcroots" / "auto"
     removed: list[tuple[str, str]] = []
     try:
@@ -460,7 +511,7 @@ def unlink_stale_auto_roots(state_dir: Path, store_dir: str, tree: Path | None =
     for entry in entries:
         link = Path(entry.path)
         if entry.is_dir(follow_symlinks=False):
-            removed += unlink_stale_auto_roots(state_dir, store_dir, link)
+            removed += unlink_stale_auto_roots(state_dir, store_dir, link, host_root=host_root)
             continue
         if not entry.is_symlink():
             continue
@@ -468,7 +519,7 @@ def unlink_stale_auto_roots(state_dir: Path, store_dir: str, tree: Path | None =
         if target is None or str(target).startswith(store_dir + "/"):
             continue
         resolved = os.path.normpath(link.parent / target)
-        if os.path.lexists(resolved):
+        if os.path.lexists(_on_host(Path(resolved), host_root)):
             continue
         log.info("removing_stale_gc_root", link=str(link), target=resolved)
         try:
@@ -496,10 +547,14 @@ class RootWalk:
     unreadable: list[str]
 
 
-def walk_root_sources(state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, reap: bool = True) -> RootWalk:
+def walk_root_sources(
+    state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, reap: bool = True, host_root: Path | None
+) -> RootWalk:
     """`findRootsNoTemp` and `findTempRoots` (`gc.cc:310`, `:162`), with no validity check: the caller has the database."""
     unreadable: list[str] = []
-    stable = {link: path for link, (path, _kind) in walk_stable(state_dir, store_dir, unreadable).items()}
+    stable = {
+        link: path for link, (path, _kind) in walk_stable(state_dir, store_dir, unreadable, host_root=host_root).items()
+    }
     labels: Labeled = {}
     _walk_runtime_roots(proc_dir if proc_dir is not None else Path("/proc"), labels, store_dir)
     runtime: Labeled = {}
@@ -516,7 +571,7 @@ def walk_root_sources(state_dir: Path, store_dir: str, proc_dir: Path | None = N
 
 
 def walk_roots(
-    state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, reap: bool = True
+    state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, reap: bool = True, host_root: Path | None
 ) -> tuple[Labeled, Labeled]:
     """`(checked, temporary)`: each store path a root names, with its links, as `findRoots(false)` does.
 
@@ -526,7 +581,7 @@ def walk_roots(
     and is labelled `{temp:<file name>}`. `reap` unlinks a dead process's
     file, as Nix does; the answer is the same without it.
     """
-    walk = walk_root_sources(state_dir, store_dir, proc_dir, reap=reap)
+    walk = walk_root_sources(state_dir, store_dir, proc_dir, reap=reap, host_root=host_root)
     checked: Labeled = {}
     for link, path in walk.stable.items():
         checked.setdefault(path, set()).add(link)
@@ -648,8 +703,11 @@ class RootsTracker:
         db: Database,
         proc_dir: Path | None = None,
         settings: GCSettings | None = None,
+        *,
+        host_root: Path | None,
     ) -> None:
         self.state_dir = state_dir
+        self.host_root = host_root
         self.store_dir = store_dir
         self.db = db
         self.proc_dir = proc_dir
@@ -661,7 +719,7 @@ class RootsTracker:
 
     def refresh(self) -> set[str]:
         """A liveness pass: sync roots, recompute on change, snapshot."""
-        dirty = refresh_roots(self.db, walk_stable(self.state_dir, self.store_dir))
+        dirty = refresh_roots(self.db, walk_stable(self.state_dir, self.store_dir, host_root=self.host_root))
         volatile = walk_volatile(self.state_dir, self.store_dir, self.proc_dir)
         fingerprint = db_fingerprint(self.db)
         if not dirty and volatile == self.last_volatile and fingerprint == self.fingerprint and self.live:

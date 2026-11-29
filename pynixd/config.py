@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
@@ -811,6 +812,20 @@ class LocalSocketStoreSpec(StoreSpecBase):
     """
     usage_sample_seconds: float = Field(default=5.0, ge=0)
     """Seconds between two samples of a running build's cgroup (`builder/cgroup.py`); 0 takes none."""
+    roots_host_root: Annotated[
+        Path | None,
+        Experiment(
+            replaces="a gcroot's target outside the store is read in pynixd's own mount namespace",
+            issue=1684,
+            tests=("tests/unit/test_liveness_roots.py",),
+        ),
+    ] = None
+    """The host's `/` as pynixd sees it, for a host store served from a pod: nixkube's node binds it at `/host`.
+
+    The root walk reads `/run/current-system`, `/home/u/result` and every other target outside the store
+    under it, and every walk refuses to run unless `<roots_host_root>/run/current-system` names a store path.
+    `None` reads them in pynixd's own namespace, as Nix does (`pynixd_store.liveness._walk_link`).
+    """
 
     @property
     def environment(self) -> dict[str, str]:
@@ -871,6 +886,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
             raise ValueError("store_dir needs log_dir: Nix reads NIX_LOG_DIR independent of the state")
         if self.overlay is not None and self.store_dir is not None:
             raise ValueError("overlay needs a chroot root: a relocated store has none")
+        if self.roots_host_root is not None and not self.roots_host_root.is_absolute():
+            raise ValueError("roots_host_root is the host's / as pynixd sees it, an absolute path")
         return self
 
     @property
@@ -885,7 +902,11 @@ class LocalSocketStoreSpec(StoreSpecBase):
         )
 
     def layout(self) -> StoreLayout:
-        """The three directories of the store that this spec names."""
+        """The three directories of the store that this spec names, and where its roots point."""
+        layout = self._directories()
+        return layout if self.roots_host_root is None else replace(layout, host_root=self.roots_host_root)
+
+    def _directories(self) -> StoreLayout:
         if self.store_dir is not None and self.state_dir is not None:
             layout = StoreLayout.relocated_store(self.store_dir, self.state_dir, self.log_dir)
             return layout.as_read_only(immutable=self.immutable) if self.read_only else layout

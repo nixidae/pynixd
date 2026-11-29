@@ -265,8 +265,8 @@ class StoreEngine:
 
         def walk() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
             if tidy:
-                unlink_stale_auto_roots(state_dir, store_dir)
-            return walk_roots(state_dir, store_dir, reap=tidy)
+                unlink_stale_auto_roots(state_dir, store_dir, host_root=self.layout.host_root)
+            return walk_roots(state_dir, store_dir, reap=tidy, host_root=self.layout.host_root)
 
         checked, temporary = await anyio.to_thread.run_sync(walk)
         valid = await self.query_valid_paths(sorted(checked))

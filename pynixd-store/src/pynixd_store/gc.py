@@ -258,7 +258,13 @@ class GarbagePlanner:
             db = self.db
             if self.layout is None or not isinstance(db, LocalStoreDB) or not db.active:
                 return None
-            tracker = RootsTracker(self.layout.state_dir, str(self.layout.store_dir), db, settings=settings)
+            tracker = RootsTracker(
+                self.layout.state_dir,
+                str(self.layout.store_dir),
+                db,
+                settings=settings,
+                host_root=self.layout.host_root,
+            )
             return await run_sync(tracker.refresh)
         except Exception:
             log.warning("gc_mirror_refresh_failed", exc_info=True)
@@ -399,7 +405,7 @@ class LivenessWatch:
         """
         if layout is None or not db.active:
             return None
-        return cls(RootsTracker(layout.state_dir, str(layout.store_dir), db))
+        return cls(RootsTracker(layout.state_dir, str(layout.store_dir), db, host_root=layout.host_root))
 
     async def refresh(self) -> set[str]:
         """Refresh the mirror without asking Nix anything.
