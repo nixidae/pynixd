@@ -61,6 +61,14 @@ def install() -> None:
     sys.set_asyncgen_hooks = _set_asyncgen_hooks
 
 
+def begin() -> None:
+    """Nothing: an event recorded between two tests belongs to the next one."""
+
+
+def end(_begun: None) -> list[dict[str, Any]]:
+    return drain()
+
+
 def drain() -> list[dict[str, Any]]:
     """The generators finalized since the last drain, as events."""
     out = list(_seen)

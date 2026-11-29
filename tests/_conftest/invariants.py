@@ -13,6 +13,9 @@ An invariant whose evidence is the whole session and whose violations name code,
 `SessionSource` (`loop_audit.LoopAudit`): it keeps its own rows and exemptions, and the ledger merges,
 reports and gates it with the rest.
 
+Evidence the structlog record lacks (a generator the loop finalized, a child process still running)
+comes from a `Probe` in `PROBES`, as more events for the same checks.
+
 Add an invariant here, not as a fixture or a marker of its own: one registry, one marker, one report.
 Watch event names that pynixd exports as constants, so a renamed event fails the import instead of
 disarming the check. Plan and the next invariants: nixidae/nixidae#1681.
@@ -33,9 +36,11 @@ import nix_daemon_protocol
 import pynixd
 import pynixd_store
 from pynixd.store.pool import DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED
+from tests._conftest import abandoned_probe, asyncgen_probe, process_probe
 from tests._conftest.abandoned_probe import ABANDONED
 from tests._conftest.asyncgen_probe import LATE_ASYNCGEN
 from tests._conftest.constants import _log_dir_key
+from tests._conftest.process_probe import LEFT_PROCESS
 
 # A captured event: structlog's event dict, whose values are whatever the call site logged.
 Event = dict[str, Any]
@@ -45,6 +50,7 @@ class Invariant(StrEnum):
     DIRTY_CONNECTION = "dirty-connection"
     LATE_ASYNCGEN = "late-asyncgen"
     ABANDONED = "abandoned"
+    LEFT_PROCESS = "left-process"
     LOOP_FILE_CALL = "loop-file-call"
     """Session scope: `loop_audit.LoopAudit` is its source."""
 
@@ -115,7 +121,26 @@ CHECKS: tuple[Check, ...] = (
         " awaited, or an exception ignored at collection",
         Mode.RECORD,
     ),
+    Check(
+        Invariant.LEFT_PROCESS,
+        _events_named(LEFT_PROCESS, fields=("pid", "cmdline")),
+        "a child process the test started still ran after the test's fixtures closed",
+        Mode.RECORD,
+    ),
 )
+
+
+class Probe(Protocol):
+    """Evidence a test's structlog record lacks. `test_logging` calls `begin` before the test's fixtures
+    and `end` after them, and judges the events `end` answers with the record's."""
+
+    def begin(self) -> object: ...
+
+    # Any: each probe's own token from `begin`, which only that probe reads.
+    def end(self, begun: Any) -> list[Event]: ...  # noqa: ANN401
+
+
+PROBES: tuple[Probe, ...] = (asyncgen_probe, abandoned_probe, process_probe)
 
 
 # Allowances that many tests share. A test with a reason of its own writes the marker itself.

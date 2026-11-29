@@ -64,6 +64,14 @@ def install(config: pytest.Config) -> None:
     config.pluginmanager.register(PLUGIN, "pynixd-abandoned-probe")
 
 
+def begin() -> None:
+    """Nothing: an event recorded between two tests belongs to the next one."""
+
+
+def end(_begun: None) -> list[dict[str, Any]]:
+    return drain()
+
+
 def drain() -> list[dict[str, Any]]:
     """What was recorded since the last drain, as events."""
     out = list(_seen)
