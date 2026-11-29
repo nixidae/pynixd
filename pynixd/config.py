@@ -888,6 +888,10 @@ class LocalSocketStoreSpec(StoreSpecBase):
             raise ValueError("overlay needs a chroot root: a relocated store has none")
         if self.roots_host_root is not None and not self.roots_host_root.is_absolute():
             raise ValueError("roots_host_root is the host's / as pynixd sees it, an absolute path")
+        if self.roots_host_root is not None and (self.store_dir is not None or self.store_path != Path("/")):
+            # A relative root target is made absolute against the link's path in pynixd's namespace,
+            # which names the host's file only when the state directory sits where it does on the host.
+            raise ValueError("roots_host_root needs the store at /, bound where the host has it")
         return self
 
     @property

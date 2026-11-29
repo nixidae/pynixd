@@ -20,7 +20,9 @@ from contextlib import closing
 from typing import TYPE_CHECKING
 
 import pytest
+from pydantic import ValidationError
 
+from pynixd.config import LocalSocketStoreSpec
 from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, LIVENESS_TABLE
 from pynixd_store.liveness import (
     HostRootError,
@@ -570,3 +572,21 @@ def test_a_host_root_without_the_host_system_refuses_every_walk(tmp_path: Path, 
     with pytest.raises(HostRootError):
         unlink_stale_auto_roots(state, str(store), host_root=host)
     assert sorted(path.name for path in auto.iterdir()) == ["direct", "on-host"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"store_path": "/var/lib/other"},
+        {"store_dir": "/opt/store", "state_dir": "/opt/state", "log_dir": "/opt/log"},
+        {"roots_host_root": "host"},
+    ],
+)
+def test_roots_host_root_takes_only_the_store_at_root(fields: dict[str, str]) -> None:
+    """A relative root target resolves against the link's path, which is the host's only for a store at `/`.
+
+    Perturbation: drop the store check in `_check_the_two_shapes` and the first two cases pass the spec.
+    """
+    with pytest.raises(ValidationError, match="roots_host_root"):
+        LocalSocketStoreSpec.model_validate({"roots_host_root": "/host", **fields})
+    assert LocalSocketStoreSpec.model_validate({"roots_host_root": "/host"}).layout().host_root is not None

@@ -158,8 +158,11 @@ def _walk_link(
     namespace, which is the host's only when Nix runs there; a pod that
     collects the host's store sees its own `/run` and `/home`
     (nixidae/nixidae#1684). An absolute link in a directory above the
-    intermediate (`/home -> /data/home`) still resolves in the pod. To
-    reverse: collect a host store only from the host.
+    intermediate (`/home -> /data/home`) still resolves in the pod. A
+    relative target is made absolute against the link's own path, which
+    is the host's only while the state directory is bound where the host
+    has it (`LocalSocketStoreSpec` refuses any other store). To reverse:
+    collect a host store only from the host.
     """
     if target.is_absolute() and str(target).startswith(store_dir + "/"):
         if (store_path := _store_path_of(str(target), store_dir)) is not None:
