@@ -11,6 +11,7 @@ whose only cache is a directory loads no `aiohttp` (issue #30).
 from __future__ import annotations
 
 import bz2
+import contextlib
 import gzip
 import lzma
 import re
@@ -275,8 +276,9 @@ class BinaryCacheStore(Store):
         narinfo = await self.get_narinfo(path)
         if narinfo is None:
             raise NarGone(f"file '{path.hash_part()}.narinfo' does not exist in binary cache")
-        async for chunk in self.stream_nar(narinfo):
-            yield chunk
+        async with contextlib.aclosing(self.stream_nar(narinfo)) as chunks:
+            async for chunk in chunks:
+                yield chunk
 
     async def get_narinfo(self, path: StorePath) -> NarInfo | None:
         """The `.narinfo` of *path*, or `None` when the cache has another path under its hash."""

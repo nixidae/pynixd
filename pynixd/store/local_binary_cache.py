@@ -8,6 +8,7 @@ same defaults instead.
 
 from __future__ import annotations
 
+import contextlib
 import io
 from typing import TYPE_CHECKING
 
@@ -61,8 +62,9 @@ class LocalBinaryCacheStore(BinaryCacheStore):
             handle = await anyio.to_thread.run_sync(_open, nar)
         except FileNotFoundError as exc:
             raise NarGone(f"file '{narinfo.url}' does not exist in binary cache") from exc
-        async for piece in pull(open_codec(narinfo.compression, handle)):
-            yield piece
+        async with contextlib.aclosing(pull(open_codec(narinfo.compression, handle))) as pieces:
+            async for piece in pieces:
+                yield piece
 
     async def _get_file(self, name: str) -> str | None:
         try:

@@ -73,7 +73,15 @@ from .no_daemon import NoDaemonStore
 from .probe import ACCEPTED, BUILT_FEATURES, probe_features, probe_request, probe_systems, refusal
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Set as AbstractSet
+    from collections.abc import (
+        AsyncGenerator,
+        AsyncIterator,
+        Awaitable,
+        Callable,
+        Iterable,
+        Mapping,
+        Set as AbstractSet,
+    )
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
@@ -1310,7 +1318,7 @@ class LocalDBStore(Store):
         """What `addToStore` reads of this store's Nix settings. Read once, as the daemon reads them."""
         return await self.engine.settings()
 
-    async def nar_pieces(self, path: StorePath) -> AsyncIterator[bytes]:
+    async def nar_pieces(self, path: StorePath) -> AsyncGenerator[bytes]:
         """The NAR of *path*, dumped from the store's files (`Store::narFromPath`, `store-api.cc:385`).
 
         Each piece is read on a worker thread, one hop per piece of about 64

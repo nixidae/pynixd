@@ -7,10 +7,11 @@ over SFTP while restricting access to everything else.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import anyio.to_thread
 import asyncssh
@@ -24,7 +25,7 @@ from asyncssh.constants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 
 _StatResult = os.stat_result | asyncssh.SFTPAttrs
 
@@ -102,11 +103,14 @@ class PSIMonitorSFTPServer(asyncssh.SFTPServer):
         """List directory entries, filtering out disallowed paths."""
         await self._check_allowed(path)
         parent = Path(await self._resolve(path))
-        async for entry in super().scandir(path):
-            entry_name = entry.filename.decode() if isinstance(entry.filename, bytes) else entry.filename
-            entry_path = str(await (AsyncPath(parent) / entry_name).resolve())
-            if self._is_allowed_path(entry_path):
-                yield entry
+        # asyncssh types its generator as an `AsyncIterator`.
+        entries_gen = cast("AsyncGenerator[asyncssh.SFTPName]", super().scandir(path))
+        async with contextlib.aclosing(entries_gen) as entries:
+            async for entry in entries:
+                entry_name = entry.filename.decode() if isinstance(entry.filename, bytes) else entry.filename
+                entry_path = str(await (AsyncPath(parent) / entry_name).resolve())
+                if self._is_allowed_path(entry_path):
+                    yield entry
 
     def setstat(self, path: bytes, attrs: asyncssh.SFTPAttrs) -> None:
         """Deny attribute changes — server is read-only."""

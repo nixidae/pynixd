@@ -142,11 +142,12 @@ class NarReader:
         if not isinstance(self.store, LocalDBStore):
             raise TypeError(f"store {self.store.store_id} has no files to dump")
         size = 0
-        async for piece in self.store.nar_pieces(path):
-            size += len(piece)
-            if size > nar_size:
-                break
-            yield piece
+        async with contextlib.aclosing(self.store.nar_pieces(path)) as pieces:
+            async for piece in pieces:
+                size += len(piece)
+                if size > nar_size:
+                    break
+                yield piece
         if size != nar_size:
             raise BackendError(
                 f"pynixd: the NAR of '{path}' broke off: the store's files dump to {size} bytes, "

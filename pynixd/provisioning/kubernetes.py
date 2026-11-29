@@ -373,8 +373,9 @@ class KubernetesProvider:
         # As long as the build: the pod's `activeDeadlineSeconds` bounds it.
         with failing(f"reading the log of build pod {name}", seconds=math.inf):
             pod = await Pod.get(name, namespace=self._settings.namespace, api=api)
-            async for line in pod.logs(container=container, follow=True):
-                yield line
+            async with contextlib.aclosing(pod.logs(container=container, follow=True)) as lines:
+                async for line in lines:
+                    yield line
 
 
 BUILD_LABEL: Final = "pynixd.nixidae.org/build"

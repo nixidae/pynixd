@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin
@@ -155,8 +156,9 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
             codec = open_codec(
                 narinfo.compression, io.BufferedReader(_SocketReader(response.content), _HTTP_CHUNK_SIZE)
             )
-            async for piece in pull(codec):
-                yield piece
+            async with contextlib.aclosing(pull(codec)) as pieces:
+                async for piece in pieces:
+                    yield piece
 
     async def _load_cache_info(self) -> dict[str, str]:
         """`nix-cache-info`, or `CacheUnopened` where `BinaryCacheStore::init` throws.

@@ -10,6 +10,7 @@ One entry holds one store path: a head line, the narinfo, and the NAR compressed
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -245,8 +246,9 @@ class GhaCacheStore(BinaryCacheStore):
         end = located.nar_start + located.file_size - 1
         async with api.open_range(located.url, located.nar_start, end) as body:
             codec = open_codec("zstd", io.BufferedReader(_SocketReader(body), 256 * 1024))
-            async for piece in pull(codec):
-                yield piece
+            async with contextlib.aclosing(pull(codec)) as pieces:
+                async for piece in pieces:
+                    yield piece
 
     def take_built_outputs(self, local: Store, paths: Iterable[StorePath]) -> None:
         self.local = local

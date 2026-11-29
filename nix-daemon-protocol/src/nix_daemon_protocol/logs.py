@@ -24,6 +24,7 @@ round-trips them. Issue nixidae/nixidae#662.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import TYPE_CHECKING, cast
 
 from .constants import (
@@ -41,7 +42,7 @@ from .protocol import ActivityType, FieldType
 from .wire_message import WireField, WireModel
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
     from .context import ReadContext, WriteContext
 
@@ -182,7 +183,7 @@ substitutes a closure keeps the buffer full: one `resProgress` per chunk it
 copies. Without the turn the loop stalls for the whole stream. Issue #507."""
 
 
-async def read_stream(ctx: ReadContext) -> AsyncIterator[LogMessage]:
+async def read_stream(ctx: ReadContext) -> AsyncGenerator[LogMessage]:
     """Yield stderr/log messages until STDERR_LAST."""
     unknown_streak = 0
     count = 0
@@ -222,11 +223,12 @@ async def drain(ctx: ReadContext, raise_on_error: bool = True) -> LogError | Non
     exception already says where the message came from.
     """
     last_error: LogError | None = None
-    async for msg in read_stream(ctx):
-        if isinstance(msg, LogError):
-            last_error = msg
-            if raise_on_error:
-                raise reply_error(ctx.error_factory(msg.msg))
+    async with contextlib.aclosing(read_stream(ctx)) as stream:
+        async for msg in stream:
+            if isinstance(msg, LogError):
+                last_error = msg
+                if raise_on_error:
+                    raise reply_error(ctx.error_factory(msg.msg))
     return last_error
 
 
@@ -257,20 +259,21 @@ class WireLogs(WireModel):
             object.__setattr__(obj, "__pydantic_private__", None)
 
             msgs: list[LogMessage] = []
-            async for msg in read_stream(ctx):
-                # STDERR_ERROR is a valid daemon response, not a decode failure.
-                # It is kept and never streamed: the caller reports it, as the
-                # raised error or inside the response, so a streamed copy
-                # reaches the client twice.
-                if isinstance(msg, LogError):
-                    msgs.append(msg)
-                    if ctx.raise_on_error:
-                        backend_error = reply_error(ctx.error_factory(msg.msg))
-                    break
-                if ctx.log_sink:
-                    await ctx.log_sink.send(msg)
-                if ctx.buffer_logs:
-                    msgs.append(msg)
+            async with contextlib.aclosing(read_stream(ctx)) as stream:
+                async for msg in stream:
+                    # STDERR_ERROR is a valid daemon response, not a decode failure.
+                    # It is kept and never streamed: the caller reports it, as the
+                    # raised error or inside the response, so a streamed copy
+                    # reaches the client twice.
+                    if isinstance(msg, LogError):
+                        msgs.append(msg)
+                        if ctx.raise_on_error:
+                            backend_error = reply_error(ctx.error_factory(msg.msg))
+                        break
+                    if ctx.log_sink:
+                        await ctx.log_sink.send(msg)
+                    if ctx.buffer_logs:
+                        msgs.append(msg)
 
             object.__setattr__(obj, "messages", msgs)
 
