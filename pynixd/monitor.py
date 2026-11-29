@@ -12,6 +12,7 @@ iteration; `pynixd/agent.py` waits for POLLPRI instead.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import time
@@ -259,16 +260,17 @@ class PeerHealthMonitor(ResourceMonitor):
                 request = PynixdHostHealthStreamRequest(interval_ms=int(self.interval * 1000))
                 await conn.send_request(request)
                 await conn.w.drain()
-                async for msg in conn.r.read_stderr():
-                    if isinstance(msg, LogError):
-                        raise BackendError(msg.msg)
-                    if not isinstance(msg, LogNext):
-                        continue
-                    health = HEALTH_JSON.validate_json(msg.text)
-                    # The peer's monotonic clock means nothing here; staleness is measured on arrival.
-                    health.timestamp = time.monotonic()
-                    scope.deadline = anyio.current_time() + silence
-                    self._publish(health)
+                async with contextlib.aclosing(conn.r.read_stderr()) as messages:
+                    async for msg in messages:
+                        if isinstance(msg, LogError):
+                            raise BackendError(msg.msg)
+                        if not isinstance(msg, LogNext):
+                            continue
+                        health = HEALTH_JSON.validate_json(msg.text)
+                        # The peer's monotonic clock means nothing here; staleness is measured on arrival.
+                        health.timestamp = time.monotonic()
+                        scope.deadline = anyio.current_time() + silence
+                        self._publish(health)
             if scope.cancelled_caught:
                 log.warning("peer_health_stream_silent", store_id=getattr(self.store, "store_id", None))
                 self._publish(SystemHealth(), silent=True)

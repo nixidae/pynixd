@@ -380,8 +380,11 @@ class GhaCacheStore(BinaryCacheStore):
         def feed(chunk: bytes) -> None:
             write(compressor.compress(chunk))
 
-        async with NarReader(local) as nars:
-            async for chunk in nars.read(info.path, info.info.nar_size):
+        async with (
+            NarReader(local) as nars,
+            contextlib.aclosing(nars.read(info.path, info.info.nar_size)) as chunks,
+        ):
+            async for chunk in chunks:
                 await anyio.to_thread.run_sync(feed, chunk)
 
         def finish() -> int:

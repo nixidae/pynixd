@@ -1,8 +1,10 @@
-"""An async generator closes the generator it loops over: `async with contextlib.aclosing(gen()) as it`.
+"""Async code closes the generator it loops over: `async with contextlib.aclosing(gen()) as it`.
 
-`async for x in gen():` inside an async generator does not close `gen()` when the outer one is closed: the
-loop finalizes it at garbage collection, and its `finally` runs at a later turn of the loop. In
-nixidae/nixidae#1679 that let a half-read connection go back to its pool as clean. nixidae/nixidae#1604.
+A loop left early, by `break`, `return`, an exception or a cancellation, does not close `gen()`; neither
+does closing an async generator that holds the loop. The event loop finalizes `gen()` at garbage
+collection, and its `finally` runs at a later turn of the loop: after the `async with` that gave it a
+connection has given the connection back. In nixidae/nixidae#1679 that let a half-read connection go back to
+its pool as clean. nixidae/nixidae#1604.
 
 The scan sees a call in the loop head only; the `late-asyncgen` invariant (`tests/_conftest/invariants.py`)
 sees every case a test runs.
@@ -23,23 +25,14 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("pynixd/store/http_binary_cache.py", "HTTPBinaryCacheStore.stream_nar: response.content.iter_chunked"): (
         "aiohttp's `AsyncStreamIterator`, not a generator: it holds no `finally` and has no `aclose`"
     ),
+    ("pynixd/http_server.py", "PynixdHttpServer.handle_put_nar: request.content.iter_any"): (
+        "aiohttp's `AsyncStreamIterator`, not a generator: it holds no `finally` and has no `aclose`"
+    ),
 }
 
 
-def _is_async_generator(func: ast.AsyncFunctionDef) -> bool:
-    def walk(node: ast.AST) -> bool:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
-                continue
-            if isinstance(child, ast.Yield | ast.YieldFrom) or walk(child):
-                return True
-        return False
-
-    return walk(func)
-
-
 def unclosed_loops(source: str) -> set[str]:
-    """`<qualified name>: <called>` for each `async for` over a call in an async generator of *source*."""
+    """`<qualified name>: <called>` for each `async for` over a call in an async function of *source*."""
     found: set[str] = set()
 
     def visit(node: ast.AST, prefix: str) -> None:
@@ -48,7 +41,7 @@ def unclosed_loops(source: str) -> set[str]:
                 visit(child, f"{prefix}{child.name}.")
             elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
                 name = f"{prefix}{child.name}"
-                if isinstance(child, ast.AsyncFunctionDef) and _is_async_generator(child):
+                if isinstance(child, ast.AsyncFunctionDef):
                     found.update(
                         f"{name}: {ast.unparse(node.iter.func)}"
                         for node in _own_nodes(child)
@@ -92,9 +85,13 @@ def test_the_scanner_passes_a_closed_loop_and_a_plain_coroutine() -> None:
         "        async for x in it:\n"
         "            yield x\n"
     )
-    plain = "async def total():\n    async for x in inner():\n        pass\n"
-    nested = "async def outer():\n    async def g():\n        yield 1\n    async for x in inner():\n        pass\n"
-    assert unclosed_loops(closed + plain + nested) == set()
+    synchronous = "def total():\n    for x in inner():\n        pass\n"
+    assert unclosed_loops(closed + synchronous) == set()
+
+
+def test_the_scanner_finds_a_loop_in_a_plain_coroutine_and_names_the_nested_function() -> None:
+    source = "async def outer():\n    async def g():\n        async for x in inner():\n            pass\n"
+    assert unclosed_loops(source) == {"outer.g: inner"}
 
 
 def test_the_scanner_reads_the_source_tree() -> None:
@@ -102,7 +99,7 @@ def test_the_scanner_reads_the_source_tree() -> None:
     assert sum(1 for root in ROOTS for _ in root.rglob("*.py")) > 100
 
 
-def test_every_async_generator_closes_what_it_loops_over() -> None:
+def test_async_code_closes_the_generators_it_loops_over() -> None:
     found = _found()
     unclosed = sorted(found - ALLOWED.keys())
     assert not unclosed, f"wrap the call, `async with contextlib.aclosing(gen()) as it`: {unclosed}"

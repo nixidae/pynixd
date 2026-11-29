@@ -335,10 +335,13 @@ class KubernetesProvider:
         api = await self._client()
         with failing(f"deleting the build pods earlier runs of store {owner.store} left"):
             names: list[str] = []
-            async for pod in api.get(Pod, namespace=self._settings.namespace, label_selector=owner.others()):
-                if not isinstance(pod, Pod):
-                    raise ProviderError(f"kubernetes: listing pods answered {type(pod).__name__}")
-                names.append(pod.name)
+            async with contextlib.aclosing(
+                api.get(Pod, namespace=self._settings.namespace, label_selector=owner.others())
+            ) as listed:
+                async for pod in listed:
+                    if not isinstance(pod, Pod):
+                        raise ProviderError(f"kubernetes: listing pods answered {type(pod).__name__}")
+                    names.append(pod.name)
         for name in names:
             await self.terminate(name)
         return names
@@ -359,12 +362,13 @@ class KubernetesProvider:
                     return
                 watch.saw(pod.raw)
                 # From the read's resourceVersion: no change between the read and the watch is lost.
-                async for event, changed in pod.watch():
-                    watch.saw(changed.raw)
-                    if event == "DELETED":
-                        watch.gone()
-                    if watch.ended.is_set():
-                        return
+                async with contextlib.aclosing(pod.watch()) as events:
+                    async for event, changed in events:
+                        watch.saw(changed.raw)
+                        if event == "DELETED":
+                            watch.gone()
+                        if watch.ended.is_set():
+                            return
 
     async def follow_build_pod(self, name: str, container: str) -> AsyncGenerator[str]:
         """The container's log lines, until the container ends. Only for a container that started: a pod that

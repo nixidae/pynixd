@@ -392,8 +392,11 @@ class PynixdHttpServer:
         await response.prepare(request)
 
         try:
-            async with NarReader(self.store) as nars:
-                async for chunk in nars.read(StorePath(path=str(path)), vinfo.info.nar_size):
+            async with (
+                NarReader(self.store) as nars,
+                contextlib.aclosing(nars.read(StorePath(path=str(path)), vinfo.info.nar_size)) as chunks,
+            ):
+                async for chunk in chunks:
                     await response.write(chunk)
                     # aiohttp's `write` awaits its payload writer, so this loop
                     # has backpressure. It still needs a guaranteed suspension:
@@ -441,9 +444,10 @@ class PynixdHttpServer:
         )
         await response.prepare(request)
         try:
-            async for chunk in store.stream_nar(narinfo):
-                await response.write(chunk)
-                metrics.HTTP_NAR_BYTES_SENT.inc(len(chunk))
+            async with contextlib.aclosing(store.stream_nar(narinfo)) as chunks:
+                async for chunk in chunks:
+                    await response.write(chunk)
+                    metrics.HTTP_NAR_BYTES_SENT.inc(len(chunk))
         except Exception:
             log.exception("upstream_nar_streaming_failed", hash=hash_part, store_id=store.store_id)
             if request.protocol and request.protocol.transport:

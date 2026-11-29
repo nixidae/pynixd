@@ -11,6 +11,7 @@ Killing this process does not stop the runner: central deletes the pod once the 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -54,30 +55,34 @@ async def _until(pod: Pod, container: str, done: Callable[[RunnerState], bool]) 
     while not done(state):
         if state.refused is not None:
             raise SetupError(f"the runner container does not start: {state.refused}")
-        async for _event, changed in pod.watch():
-            state = runner_state(changed.raw, container)
-            if done(state) or state.refused is not None:
-                break
-        else:
-            # The API server closed the watch: read again.
-            await pod.refresh()
-            state = runner_state(pod.raw, container)
+        async with contextlib.aclosing(pod.watch()) as events:
+            async for _event, changed in events:
+                state = runner_state(changed.raw, container)
+                if done(state) or state.refused is not None:
+                    break
+            else:
+                # The API server closed the watch: read again.
+                await pod.refresh()
+                state = runner_state(pod.raw, container)
     return state
 
 
 async def _follow(pod: Pod, container: str) -> None:
     """Copy the runner's log, as the runtime wrote it, to stdout: the build's terminal."""
     params = {"follow": "true", "container": container}
-    async with pod.api.call_api(
-        "GET",
-        version="v1",
-        url=f"pods/{pod.name}/log",
-        namespace=pod.namespace,
-        params=params,
-        stream=True,
-        timeout=None,
-    ) as response:
-        async for piece in response.aiter_bytes():
+    async with (
+        pod.api.call_api(
+            "GET",
+            version="v1",
+            url=f"pods/{pod.name}/log",
+            namespace=pod.namespace,
+            params=params,
+            stream=True,
+            timeout=None,
+        ) as response,
+        contextlib.aclosing(response.aiter_bytes()) as pieces,
+    ):
+        async for piece in pieces:
             await anyio.to_thread.run_sync(os.write, 1, piece)
 
 

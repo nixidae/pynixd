@@ -39,6 +39,7 @@ Issue nixidae/nixidae#214.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -377,11 +378,14 @@ async def _decode(chunks: list[Chunk], path: Path) -> Session:
         error: str | None = None
         reader = BytesReader(window, identifier=f"{path}:response:{index}")
         try:
-            async for message in read_stream(ReadContext(reader=reader, version=version, features=features)):
-                if isinstance(message, LogNext):
-                    logs.append(str(message.text))
-                elif isinstance(message, LogError):
-                    error = str(message.msg)
+            async with contextlib.aclosing(
+                read_stream(ReadContext(reader=reader, version=version, features=features))
+            ) as stream:
+                async for message in stream:
+                    if isinstance(message, LogNext):
+                        logs.append(str(message.text))
+                    elif isinstance(message, LogError):
+                        error = str(message.msg)
         except (EOFError, ConnectionError, ValueError) as exc:
             # The daemon may have closed while the client waited, and then the
             # window holds no `STDERR_LAST`. Keep what arrived.

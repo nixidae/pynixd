@@ -8,6 +8,7 @@ With a `secret_key` the store also uploads (`upload`): the cold tier of nixidae/
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
@@ -361,8 +362,11 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
 
                 sent = 0
                 try:
-                    async with NarReader(local) as nars:
-                        async for chunk in nars.read(info.path, info.info.nar_size):
+                    async with (
+                        NarReader(local) as nars,
+                        contextlib.aclosing(nars.read(info.path, info.info.nar_size)) as chunks,
+                    ):
+                        async for chunk in chunks:
                             for part in await anyio.to_thread.run_sync(take, chunk):
                                 await send(part)
                     for part in await anyio.to_thread.run_sync(take, None):

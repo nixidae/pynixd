@@ -62,9 +62,10 @@ class NarShadow:
 
     async def dump(self) -> None:
         try:
-            async for piece in self.store.nar_pieces(self.path):
-                self.ours.update(piece)
-                self.our_size += len(piece)
+            async with contextlib.aclosing(self.store.nar_pieces(self.path)) as pieces:
+                async for piece in pieces:
+                    self.ours.update(piece)
+                    self.our_size += len(piece)
         except Exception as exc:
             self.error = exc
         self.done.set()

@@ -360,11 +360,12 @@ async def _stream_paths_over_conns(
 
             fw.write(await info.bytes_wire(*info_version))
 
-            async for chunk in nars.read(path, info.info.nar_size):
-                fw.write(chunk)
-                await fw.drain()
-                # See `wire.forward_raw`: neither end reaches the event loop on its own.
-                await checkpoint()
+            async with contextlib.aclosing(nars.read(path, info.info.nar_size)) as chunks:
+                async for chunk in chunks:
+                    fw.write(chunk)
+                    await fw.drain()
+                    # See `wire.forward_raw`: neither end reaches the event loop on its own.
+                    await checkpoint()
             await dst_conn.w.drain()
             log.debug("stream_paths_path_sent", dst_conn=dst_conn.id, path=str(path))
 

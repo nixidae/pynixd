@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, ClassVar
 
 import anyio
@@ -138,11 +139,12 @@ class NarFromPathHandler(Handler):
         )
         count = meter.on_bytes
         try:
-            async for piece in store.nar_pieces(req.path):
-                ctx.proxy.w.write(piece)
-                await ctx.proxy.w.drain()
-                if count is not None:
-                    count(len(piece))
+            async with contextlib.aclosing(store.nar_pieces(req.path)) as pieces:
+                async for piece in pieces:
+                    ctx.proxy.w.write(piece)
+                    await ctx.proxy.w.drain()
+                    if count is not None:
+                        count(len(piece))
         except Exception as exc:
             raise ClosingError(f"pynixd: the NAR of '{req.path}' broke off: {error_text(exc)}") from exc
         await ctx.proxy.w.drain()
