@@ -41,6 +41,7 @@ from tests._conftest.import_lab import (
     server,
     valid,
 )
+from tests._conftest.invariants import REFUSED_UPLOAD
 from tests._conftest.nix_cli_store import nix_cli_store
 from tests.conftest import NIX_BIN
 
@@ -251,6 +252,7 @@ async def test_a_repair_restores_a_corrupted_dump_as_the_daemon_does(tmp_path: P
 
 
 @_ROUTES
+@REFUSED_UPLOAD
 async def test_a_dump_that_is_not_a_nar_is_refused_and_the_session_goes_on(tmp_path: Path, route: str) -> None:
     b, socket = tmp_path / "b", tmp_path / "b.sock"
     async with server(b, socket, route), client(socket) as conn:
@@ -322,6 +324,7 @@ async def test_a_deferred_output_warns_the_client_as_the_daemon_does(tmp_path: P
     assert warned["pynixd"] == warned["daemon"]
 
 
+@REFUSED_UPLOAD
 async def test_a_dump_nix_refuses_is_refused_in_nix_words_with_no_daemon(tmp_path: Path) -> None:
     sends = [*_REFUSED_DUMPS, ("f", "fixed:sha256")]
     there = await _refusals(tmp_path, "daemon", None, sends)
@@ -329,6 +332,7 @@ async def test_a_dump_nix_refuses_is_refused_in_nix_words_with_no_daemon(tmp_pat
     assert here == there, {"pynixd": here, "daemon": there}
 
 
+@REFUSED_UPLOAD
 async def test_a_text_dump_hashed_with_sha1_is_refused_where_the_daemon_aborts(tmp_path: Path) -> None:
     """NIX-DEFECT (#23): `makeFixedOutputPathFromCA` asserts SHA-256 (`store-dir-config.cc:137`).
 
@@ -448,6 +452,7 @@ async def test_a_git_dump_adds_as_the_daemon_does(tmp_path: Path, added: list[st
 
 
 @_ROUTES
+@REFUSED_UPLOAD
 async def test_a_git_dump_without_git_hashing_is_refused_in_nix_words(tmp_path: Path, route: str) -> None:
     """The daemon's `ContentAddressMethod::parse` requires the feature (`content-address.cc:17`); a client's is ignored."""
     tree, _ = _inputs(tmp_path)
@@ -462,6 +467,7 @@ async def test_a_git_dump_without_git_hashing_is_refused_in_nix_words(tmp_path: 
 
 
 @_ROUTES
+@REFUSED_UPLOAD
 async def test_a_refused_upload_larger_than_a_socket_buffer_says_why(
     tmp_path_factory: pytest.TempPathFactory, route: str
 ) -> None:

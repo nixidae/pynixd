@@ -15,12 +15,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import Any
+
+import pytest
 
 from pynixd.store.pool import DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED
-
-if TYPE_CHECKING:
-    import pytest
 
 # A captured event: structlog's event dict, whose values are whatever the call site logged.
 Event = dict[str, Any]
@@ -59,9 +58,19 @@ CHECKS: tuple[Check, ...] = (
         _events_named(DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED, fields=("store_id", "conn_id", "op_log")),
         # sg1, 2026-11-29: every NAR read over ssh-ng discarded its connection, and every suite passed.
         "a connection went back to its pool dirty, so the next caller pays a new one",
-        # About 20 functional tests still break it, most on purpose: refusals and injected faults.
-        Mode.RECORD,
+        Mode.GATE,
     ),
+)
+
+
+# Allowances that many tests share. A test with a reason of its own writes the marker itself.
+INJECTED_FAULT = pytest.mark.allows(Invariant.DIRTY_CONNECTION, reason="the test breaks the daemon's reply on purpose")
+REFUSED_UPLOAD = pytest.mark.allows(
+    Invariant.DIRTY_CONNECTION,
+    reason="the daemon refuses an upload inside its body, and pynixd stops sending mid-frame (store/daemon_writes.py)",
+)
+CUT_SHORT_READ = pytest.mark.allows(
+    Invariant.DIRTY_CONNECTION, reason="the upload ends early, so its NAR read ends before the last byte"
 )
 
 

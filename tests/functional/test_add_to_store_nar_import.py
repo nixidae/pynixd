@@ -38,6 +38,7 @@ from tests._conftest.import_lab import (
     server,
     valid,
 )
+from tests._conftest.invariants import REFUSED_UPLOAD
 from tests._conftest.nix_cli_store import nix_cli_store
 from tests.conftest import NIX_BIN
 
@@ -155,6 +156,7 @@ async def test_a_false_content_hash_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("route", ["pynixd", "daemon"])
+@REFUSED_UPLOAD
 async def test_a_warning_reaches_the_client_before_the_refusal(tmp_path: Path, route: str) -> None:
     """`pathInfoIsUntrusted` warns of a false address, then the path lacks a signature.
 

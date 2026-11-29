@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from pynixd.op_routes import OpRoute
+from tests._conftest.invariants import REFUSED_UPLOAD
 from tests.conftest import NIX_BIN, run_subproc
 from tests.functional.test_local_build_parity import _errors, _serve
 
@@ -164,6 +165,7 @@ async def _refused(tmp_path: Path, route: OpRoute, case: str) -> tuple[int, list
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
+@REFUSED_UPLOAD
 async def test_a_build_nix_refuses_fails_in_nix_words_with_no_daemon(tmp_path: Path, case: str) -> None:
     there = await _refused(tmp_path, OpRoute.daemon, case)
     here = await _refused(tmp_path, OpRoute.pynixd, case)

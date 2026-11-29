@@ -24,6 +24,7 @@ from pynixd.store import LocalSocketStore
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests._conftest.fault_proxy import Fault, FaultProxy
+from tests._conftest.invariants import INJECTED_FAULT
 from tests.conftest import STORE_PREFIX, make_test_spec, rmtree_robust
 
 if TYPE_CHECKING:
@@ -106,6 +107,7 @@ async def rig() -> AsyncIterator[_Rig]:
 # CORRUPT: flipped bytes read as a huge length, and pynixd waits for bytes the
 # daemon never sends -- a stall by another road, which `read_timeout` ends.
 @pytest.mark.parametrize("fault", [Fault.CLOSE, Fault.RESET, Fault.CORRUPT])
+@INJECTED_FAULT
 async def test_a_broken_response_fails_the_operation_and_the_next_one_works(rig: _Rig, fault: Fault) -> None:
     rig.proxy.arm(fault)
 
@@ -159,6 +161,7 @@ async def test_a_daemon_that_drips_its_answer_inside_the_bound_is_alive(rig: _Ri
     assert answers == [False]
 
 
+@INJECTED_FAULT
 async def test_a_drip_that_runs_past_the_bound_is_cut_like_a_stall(rig: _Rig) -> None:
     """`read_timeout` bounds the whole read, not the silence: a pure database
     read that takes longer than the bound ends, however lively the daemon."""
@@ -172,6 +175,7 @@ async def test_a_drip_that_runs_past_the_bound_is_cut_like_a_stall(rig: _Rig) ->
     assert await rig.ask_within_bound() is False
 
 
+@INJECTED_FAULT
 async def test_a_read_the_daemon_stops_answering_shows_then_fails_and_the_next_one_works(rig: _Rig) -> None:
     """`read_timeout` bounds a pure database read. Before it fires, `pynixd
     state` names the operation and how long the daemon has been silent."""

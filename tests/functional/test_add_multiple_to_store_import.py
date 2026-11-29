@@ -43,6 +43,7 @@ from tests._conftest.import_lab import (
     server,
     valid,
 )
+from tests._conftest.invariants import REFUSED_UPLOAD
 from tests._conftest.nix_cli_store import nix_cli_store
 from tests.conftest import NIX_BIN, run_subproc
 
@@ -194,6 +195,7 @@ async def test_a_valid_path_is_skipped_unread(tmp_path: Path, imported: list[str
 
 
 @_ROUTES
+@REFUSED_UPLOAD
 async def test_an_error_ends_the_op_and_keeps_the_paths_before_it(tmp_path: Path, route: str) -> None:
     a, order, _ = await lab(tmp_path)
     flat = next(p for p in order if p.endswith("-flat"))
@@ -211,6 +213,7 @@ async def test_an_error_ends_the_op_and_keeps_the_paths_before_it(tmp_path: Path
 
 
 @_ROUTES
+@REFUSED_UPLOAD
 async def test_a_reference_must_come_first(tmp_path: Path, route: str) -> None:
     """`registerValidPaths` reads each reference's id (`local-store.cc:986`)."""
     a, order, _ = await lab(tmp_path)
@@ -224,6 +227,7 @@ async def test_a_reference_must_come_first(tmp_path: Path, route: str) -> None:
 
 
 @_ROUTES
+@REFUSED_UPLOAD
 async def test_an_unsigned_path_is_refused_unless_the_client_says_not_to_check(tmp_path: Path, route: str) -> None:
     a, order, _ = await lab(tmp_path)
     tree = next(p for p in order if p.endswith("-tree"))
@@ -273,6 +277,7 @@ async def test_a_git_address_is_imported_as_the_daemon_does(tmp_path: Path, impo
 
 
 @_ROUTES
+@REFUSED_UPLOAD
 async def test_a_wrong_git_address_is_refused_as_the_daemon_refuses_it(tmp_path: Path, route: str) -> None:
     a, [flat, git, _] = await _git_lab(tmp_path)
     wrong = ContentAddress(value="fixed:git:sha1:" + "0" * 32)
@@ -286,6 +291,7 @@ async def test_a_wrong_git_address_is_refused_as_the_daemon_refuses_it(tmp_path:
 
 
 @_ROUTES
+@REFUSED_UPLOAD
 async def test_a_git_address_without_git_hashing_is_refused(tmp_path: Path, route: str) -> None:
     """pynixd's route refuses the Git path in Nix's words, as the daemon does, and keeps the path before it."""
     a, [flat, git, tree] = await _git_lab(tmp_path)

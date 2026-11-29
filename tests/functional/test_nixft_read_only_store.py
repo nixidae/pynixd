@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import anyio
 import pytest
 
+from tests._conftest.invariants import REFUSED_UPLOAD
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, run_subproc
 from tests.functional._nixft import Arm, ArmStore, arm_store, nix_tests
@@ -93,6 +94,7 @@ def _read_only(*trees: Path) -> Iterator[None]:
 
 
 @pytest.mark.parametrize("arm", list(Arm))
+@REFUSED_UPLOAD
 async def test_a_read_only_store_reads_and_refuses_writes(tmp_path: Path, arm: Arm) -> None:
     """`read-only-store.sh:26` to `:50`: no database, a database, then a store whose files are read-only.
 

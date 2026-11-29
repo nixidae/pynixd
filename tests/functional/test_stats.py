@@ -37,6 +37,7 @@ from pynixd_store.build_stats import BuildObservation, identity_of
 from pynixd_store.local_store_db import OBSERVATIONS_KEPT, LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
+from tests._conftest.invariants import Invariant
 from tests.conftest import STORE_PREFIX, make_test_spec, rmtree_robust, serde_path
 
 if TYPE_CHECKING:
@@ -250,6 +251,7 @@ async def test_build_stats_recording(tmp_path: Path) -> None:
         assert 45 <= row[1] <= 1000
 
 
+@pytest.mark.allows(Invariant.DIRTY_CONNECTION, reason="the server stops while the remote store still builds")
 async def test_scheduler_local_fasttrack(tmp_path: Path) -> None:
     """Verify that the scheduler fast-tracks tiny builds to the local store."""
     pynixd_local_path = STORE_PREFIX / "fasttrack-local"

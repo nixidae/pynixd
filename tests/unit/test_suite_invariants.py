@@ -18,6 +18,7 @@ OTHER: Event = {"event": "pool_reusing_conn", "store_id": "s"}
 
 [DIRTY] = [check for check in CHECKS if check.invariant is Invariant.DIRTY_CONNECTION]
 GATED = (dataclasses.replace(DIRTY, mode=Mode.GATE),)
+RECORDED = (dataclasses.replace(DIRTY, mode=Mode.RECORD),)
 
 
 def _dirty(name: str) -> list[Event]:
@@ -37,8 +38,7 @@ def test_a_dirty_connection_breaks_the_invariant(name: str) -> None:
 
 
 def test_a_recorded_invariant_does_not_gate() -> None:
-    lines = broken(_item(), _dirty(DISCARDING_DIRTY_RETURNED), (DIRTY,))
-    assert DIRTY.mode is Mode.RECORD
+    lines = broken(_item(), _dirty(DISCARDING_DIRTY_RETURNED), RECORDED)
     assert len(lines[Mode.RECORD]) == 1
     assert lines[Mode.GATE] == []
 

@@ -26,6 +26,7 @@ from pynixd.exceptions import CacheFault
 from pynixd.store import LocalDBStore, S3BinaryCacheStore, Store
 from pynixd.store.s3_upload import MIN_PART, Uploaded
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
+from tests._conftest.invariants import CUT_SHORT_READ
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.s3_bucket import S3Server, s3_bucket
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -230,6 +231,7 @@ async def test_a_wrong_secret_uploads_nothing(lab: _Lab, monkeypatch: pytest.Mon
     assert s3.list_objects_v2(Bucket="cache")["KeyCount"] == 0
 
 
+@CUT_SHORT_READ
 async def test_a_refused_put_reports_no_upload(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     """A user that may read and not write: the presence check passes, the first PUT fails."""
     s3 = _s3(lab)
@@ -314,6 +316,7 @@ def _left_behind(lab: _Lab) -> tuple[set[str], list[object]]:
     return objects, s3.list_multipart_uploads(Bucket="cache").get("Uploads", [])
 
 
+@CUT_SHORT_READ
 async def test_a_refused_part_aborts_the_upload(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     """Part 2 of 3 fails: the open upload is aborted, so the bucket keeps no parts, no NAR and no narinfo.
 
@@ -357,6 +360,7 @@ async def test_parts_go_up_at_once(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -
     await _nix("copy", "--no-check-sigs", "--from", lab.url("cache"), "--to", str(target), lab.big)
 
 
+@CUT_SHORT_READ
 async def test_a_cancelled_upload_aborts_too(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     """A shutdown cancels the upload after part 1: the abort still runs, shielded."""
     async with _stores(lab) as (local, cold):
