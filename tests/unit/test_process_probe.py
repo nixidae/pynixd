@@ -32,6 +32,16 @@ def test_a_child_that_exited_is_not_recorded_reaped_or_not() -> None:
     assert process_probe.end(before) == []
 
 
+def test_a_child_that_outlives_tests_on_purpose_is_not_recorded() -> None:
+    before = process_probe.begin()
+    with subprocess.Popen(SLEEPS) as child:
+        try:
+            process_probe.outlives_tests(child.pid)
+            assert process_probe.end(before) == []
+        finally:
+            child.kill()
+
+
 def test_a_child_from_before_begin_is_not_recorded() -> None:
     with subprocess.Popen(SLEEPS) as child:
         try:

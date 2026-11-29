@@ -33,6 +33,7 @@ from pydantic import SecretStr
 
 from pynixd.config import PostgresSpec
 from pynixd_store.sql import codec
+from tests._conftest import process_probe
 from tests._conftest.census import descendants
 
 if TYPE_CHECKING:
@@ -114,6 +115,8 @@ def running_cluster() -> Iterator[PostgresCluster]:
             stdout=subprocess.DEVNULL,
             stderr=server_log,
         )
+    # A session fixture's server, started during the first test that asks for it.
+    process_probe.outlives_tests(server.pid)
     cluster = PostgresCluster(socket_dir=root, server_pid=server.pid)
     try:
         _wait_ready(cluster, server)

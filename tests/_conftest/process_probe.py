@@ -1,10 +1,10 @@
 """Record each child process a test started that still runs after the test's fixtures closed.
 
 `test_logging` is autouse, so pytest sets it up before each fixture a test requests and tears it down
-after them: at its teardown every store, server and builder the test opened has closed. A child of the worker that runs then, and did
-not run when the test began, has outlived what started it: a `nix-daemon`, an `ssh`, a builder. A
-session fixture starts its children before `test_logging` begins; a session server that starts one
-lazily, during a test, shows here too, which is why the invariant starts in record mode.
+after them: at its teardown every store, server and builder the test opened has closed. A child of
+the worker that runs then, and did not run when the test began, has outlived what started it: a
+`nix-daemon`, an `ssh`, a builder. A session fixture that a test asks for starts its children during
+that test, so it names them with `outlives_tests`.
 
 A zombie is not counted: it has exited, and only its reaping waits on the loop.
 """
@@ -18,6 +18,13 @@ from typing import Any, Final
 LEFT_PROCESS: Final = "test_child_process_left_running"
 
 _PROC: Final = Path("/proc")
+
+_SESSION_LIVED: set[int] = set()
+
+
+def outlives_tests(pid: int) -> None:
+    """Mark *pid* as a child that lives past the test that started it, on purpose: a session fixture's."""
+    _SESSION_LIVED.add(pid)
 
 
 def _children(parent: int) -> dict[int, str]:
@@ -48,5 +55,5 @@ def end(before: set[int]) -> list[dict[str, Any]]:
     return [
         {"event": LEFT_PROCESS, "pid": pid, "cmdline": cmdline[:300]}
         for pid, cmdline in _children(os.getpid()).items()
-        if pid not in before
+        if pid not in before and pid not in _SESSION_LIVED
     ]
