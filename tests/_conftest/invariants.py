@@ -120,19 +120,19 @@ CHECKS: tuple[Check, ...] = (
         _events_named(ABANDONED, fields=("kind", "detail")),
         "work was dropped where no caller sees it: an exception the loop's handler logged, a coroutine never"
         " awaited, or an exception ignored at collection",
-        Mode.RECORD,
+        Mode.GATE,
     ),
     Check(
         Invariant.LEFT_PROCESS,
         _events_named(LEFT_PROCESS, fields=("pid", "cmdline")),
         "a child process the test started still ran after the test's fixtures closed",
-        Mode.RECORD,
+        Mode.GATE,
     ),
     Check(
         Invariant.LEFT_CONNECTION,
         _events_named(CLOSING_IN_USE, CLOSING_DIRTY_IDLE, fields=("store_id", "active", "op_log", "op_logs")),
         "a pool closed under a caller that still held a connection, or with a dirty connection idle in it",
-        Mode.RECORD,
+        Mode.GATE,
     ),
 )
 
