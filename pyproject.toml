@@ -129,4 +129,5 @@ markers = [
     "ca_derivations: tests requiring CA/dynamic derivation support",
     "legacy_nix_commands: tests using nix-store, nix-instantiate, etc.",
     "differential: builds one derivation through both goal systems and compares the stores",
+    "allows(invariant, reason): the test breaks a suite invariant on purpose (tests/_conftest/invariants.py)",
 ]

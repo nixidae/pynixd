@@ -7,7 +7,7 @@ from __future__ import annotations
 import time
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import structlog
@@ -23,6 +23,11 @@ if TYPE_CHECKING:
     from ..serde import SetOptionsRequest
 
 log = structlog.get_logger(__name__)
+
+DISCARDING_DIRTY_IDLE: Final = "pool_discarding_dirty_conn"
+"""An idle connection found dirty when it is taken: an earlier caller gave it back unclean."""
+DISCARDING_DIRTY_RETURNED: Final = "store_discarding_dirty_connection"
+"""A connection given back dirty. The test suite fails a test that causes either (`tests/_conftest/invariants.py`)."""
 
 _RETIRE_WAIT = 5.0
 """Seconds `retire_idle` waits for one idle worker to exit; an idle worker exits at once on EOF."""
@@ -286,7 +291,7 @@ class ConnectionPool:
 
             if candidate.dirty or await candidate.r.is_dirty():
                 log.warning(
-                    "pool_discarding_dirty_conn",
+                    DISCARDING_DIRTY_IDLE,
                     store_id=self.store_id,
                     conn_id=candidate.id,
                     op_log=" -> ".join(candidate.op_log[-10:]) or "(empty)",
@@ -403,7 +408,7 @@ class ConnectionPool:
         if conn.dirty or conn.holds_roots or retired or not self.reuse or not self._background.open:
             if conn.dirty:
                 log.warning(
-                    "store_discarding_dirty_connection",
+                    DISCARDING_DIRTY_RETURNED,
                     store_id=self.store_id,
                     conn_id=conn.id,
                     op_log=" -> ".join(conn.op_log[-10:]) or "(empty)",
