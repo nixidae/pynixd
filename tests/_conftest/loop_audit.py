@@ -1,9 +1,10 @@
 """Record every file call pynixd's code makes on a running event loop, across a whole pytest session.
 
-`PYNIXD_LOOP_AUDIT=record` turns it on, and `=gate` also fails the session on a site that
-`loop_audit_exempt.EXEMPT` does not name (`tests/derivations/guest` sets `gate`). The xdist
-controller merges every worker's sites into `loop-file-calls.json` in the run's log directory,
-and the terminal summary counts them.
+The `loop-file-call` invariant's session source (`invariants.SessionSource`). `PYNIXD_LOOP_AUDIT`
+owns its mode: `record` turns it on, `gate` also fails the session on a site that
+`loop_audit_exempt.EXEMPT` does not name (`tests/derivations/guest` sets `gate`), and `off`, the
+default, installs no audit hook at all. The invariants ledger merges every worker's sites and
+reports them under `sessions` in `invariants.json` and in the terminal summary.
 
 The suites run the session's pynixd server on the tests' own loop, so the loop thread also runs
 test code. A call counts only when a frame of pynixd's packages is on its stack; `from_test` says
@@ -18,15 +19,14 @@ from __future__ import annotations
 
 import asyncio
 import enum
-import json
 import os
 import stat
 import sys
 import threading
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, ClassVar, Final, TypedDict
 
 import pytest
 
@@ -34,7 +34,7 @@ import nix_daemon_protocol
 import pynixd
 import pynixd_store
 from tests._conftest import loop_files
-from tests._conftest.constants import _log_dir_key
+from tests._conftest.invariants import Invariant, Mode, SessionVerdict, add_source
 from tests._conftest.loop_audit_exempt import EXEMPT
 
 if TYPE_CHECKING:
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from types import FrameType
 
 ENV: Final = "PYNIXD_LOOP_AUDIT"
+OFF: Final = "off"
 
 BLIND: Final = (
     "calls made in C: uvloop, sqlite3, huggorm's C++",
@@ -54,15 +55,7 @@ _TRACEBACK_FILES: Final = ("/linecache.py", "/traceback.py")
 _SPAWN_FRAMES: Final = (("/subprocess.py", None), ("/anyio/_backends/_asyncio.py", "open_process"))
 """Frames that start a process: their `os.close` of the parent's copy of a child's fd is part of the spawn."""
 _PSEUDO_FILES: Final = ("/proc/", "/sys/", "/dev/")
-_WORKER_KEY: Final = "pynixd_loop_audit"
 _NOT_FILES: Final = frozenset({"os.kill", "os.killpg", "os.putenv", "os.unsetenv"})
-
-
-class Mode(enum.StrEnum):
-    OFF = "off"
-    RECORD = "record"
-    GATE = "gate"
-    """Record, and fail the session on a site `violations` names."""
 
 
 class Kind(enum.StrEnum):
@@ -214,12 +207,6 @@ class _Row(TypedDict):
     first_test: str
 
 
-class _Worker(Protocol):
-    """What the controller reads of an xdist `WorkerController`; xdist ships no types."""
-
-    workeroutput: dict[str, list[_Row]]
-
-
 @dataclass
 class _Seen:
     count: int = 0
@@ -228,7 +215,10 @@ class _Seen:
 
 @dataclass
 class LoopAudit:
-    """The pytest plugin: a session sink for `loop_files`, and the report at the session's end."""
+    """The pytest plugin that follows the current test, a session sink for `loop_files`, and the
+    `loop-file-call` invariant's session source."""
+
+    invariant: ClassVar[Invariant] = Invariant.LOOP_FILE_CALL
 
     roots: Roots
     mode: Mode
@@ -279,10 +269,12 @@ class LoopAudit:
             for site, seen in sorted(self.sites.items(), key=lambda item: (-item[1].count, item[0]))
         ]
 
-    @pytest.hookimpl(optionalhook=True)
-    def pytest_testnodedown(self, node: _Worker, error: object) -> None:  # noqa: ARG002 -- xdist's signature
-        """An xdist worker's sites, merged here: only the controller sees the whole session."""
-        for row in node.workeroutput.get(_WORKER_KEY, []):
+    def payload(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._rows()]
+
+    def merge(self, payload: list[dict[str, Any]]) -> None:
+        """An xdist worker's sites: only the controller sees the whole session."""
+        for row in payload:
             site = Site(
                 kind=Kind(row["kind"]),
                 event=row["event"],
@@ -294,36 +286,16 @@ class LoopAudit:
             seen = self.sites.setdefault(site, _Seen(first_test=row["first_test"]))
             seen.count += row["count"]
 
-    def pytest_sessionfinish(self, session: pytest.Session) -> None:
-        workeroutput = getattr(session.config, "workeroutput", None)
-        if workeroutput is not None:
-            workeroutput[_WORKER_KEY] = self._rows()
-            return
-        failing = violations(self.sites, self.exempt)
-        log_dir = session.config.stash.get(_log_dir_key, None)
-        if log_dir is not None:
-            report = {
-                "mode": str(self.mode),
-                "blind": list(BLIND),
-                "violations": [asdict(site) for site in failing],
-                "stale_exemptions": stale(self.sites, self.exempt),
-                "sites": self._rows(),
-            }
-            (log_dir / "loop-file-calls.json").write_text(json.dumps(report, indent=1) + "\n")
-        if failing and self.mode is Mode.GATE and session.exitstatus == pytest.ExitCode.OK:
-            session.exitstatus = pytest.ExitCode.TESTS_FAILED
-
-    def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
-        if hasattr(terminalreporter.config, "workeroutput"):
-            return
+    def verdict(self) -> SessionVerdict:
         kinds = Counter(site.kind for site in self.sites)
         server = sum(1 for site in self.sites if not site.from_test)
-        terminalreporter.write_line(
-            f"loop file calls: {len(self.sites)} sites ({server} with no test frame), "
-            + ", ".join(f"{kind} {kinds[kind]}" for kind in Kind)
+        return SessionVerdict(
+            summary=f"{len(self.sites)} sites ({server} with no test frame), "
+            + ", ".join(f"{kind} {kinds[kind]}" for kind in Kind),
+            violations=[f"{site.key} ({site.event} at {site.leaf})" for site in violations(self.sites, self.exempt)],
+            stale=stale(self.sites, self.exempt),
+            detail={"blind": list(BLIND), "sites": self._rows()},
         )
-        for site in violations(self.sites, self.exempt):
-            terminalreporter.write_line(f"LOOP FILE CALL: {site.key} ({site.event} at {site.leaf}), {self.mode}")
 
 
 _fstat = os.fstat
@@ -346,10 +318,12 @@ def _frames(frame: FrameType | None) -> Generator[Frame]:
 
 def register(config: pytest.Config) -> None:
     """Turn the audit on when `PYNIXD_LOOP_AUDIT` asks for it."""
-    mode = Mode(os.environ.get(ENV) or Mode.OFF)
-    if mode is Mode.OFF:
+    value = os.environ.get(ENV) or OFF
+    if value == OFF:
         return
+    mode = Mode(value)
     audit = LoopAudit(roots=default_roots(), mode=mode, exempt=EXEMPT)
     loop_files.watch_unaudited()
     loop_files.set_session_sink(audit.sink)
     config.pluginmanager.register(audit, "pynixd-loop-audit")
+    add_source(config, audit)

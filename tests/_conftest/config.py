@@ -119,8 +119,8 @@ def pytest_configure(config: pytest.Config) -> None:
     if asyncio_plugin is not None:
         config.pluginmanager.unregister(asyncio_plugin)
     install_session_keys()
-    loop_audit.register(config)
     invariants.register(config)
+    loop_audit.register(config)
     # Off by default, so on here: every build of every suite then runs the
     # trace's path through the scheduler. nixidae/nixidae#1070.
     os.environ.setdefault("PYNIXD_PLACEMENT_TRACE", '{"enabled": true}')

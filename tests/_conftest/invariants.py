@@ -9,6 +9,10 @@ The `Ledger` plugin collects every test's rows, merged across xdist workers, and
 end: counts per invariant in the terminal summary and `invariants.json`, and the allowances no passing
 case needed.
 
+An invariant whose evidence is the whole session and whose violations name code, not tests, is a
+`SessionSource` (`loop_audit.LoopAudit`): it keeps its own rows and exemptions, and the ledger merges,
+reports and gates it with the rest.
+
 Add an invariant here, not as a fixture or a marker of its own: one registry, one marker, one report.
 Watch event names that pynixd exports as constants, so a renamed event fails the import instead of
 disarming the check. Plan and the next invariants: nixidae/nixidae#1681.
@@ -33,6 +37,8 @@ Event = dict[str, Any]
 
 class Invariant(StrEnum):
     DIRTY_CONNECTION = "dirty-connection"
+    LOOP_FILE_CALL = "loop-file-call"
+    """Session scope: `loop_audit.LoopAudit` is its source."""
 
 
 class Mode(StrEnum):
@@ -186,16 +192,44 @@ def tally(rows: list[Row], checks: tuple[Check, ...] = CHECKS) -> list[Tally]:
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class SessionVerdict:
+    """What a session source found. Its violations name code, not tests, so no test marker allows one."""
+
+    summary: str
+    violations: list[str]
+    stale: list[str]
+    """Exemptions no site used: reported, never gated, as stale allowances are."""
+    detail: dict[str, Any]  # the source's own JSON section: its rows carry what fixing a site needs
+
+
+class SessionSource(Protocol):
+    """An invariant whose evidence is the whole session's, not one test's events."""
+
+    @property
+    def invariant(self) -> Invariant: ...
+    @property
+    def mode(self) -> Mode: ...
+    def payload(self) -> list[dict[str, Any]]:
+        """This worker's evidence, as plain data for execnet."""
+        ...
+
+    def merge(self, payload: list[dict[str, Any]]) -> None: ...
+    def verdict(self) -> SessionVerdict: ...
+
+
 _WORKER_KEY: Final = "pynixd_invariants"
 REPORT_FILE: Final = "invariants.json"
 
 
 @dataclass
 class Ledger:
-    """The pytest plugin: every test's rows, and the session report (`invariants.json`, the terminal summary)."""
+    """The pytest plugin: every test's rows and every session source, merged across xdist workers, and the
+    session report (`invariants.json`, the terminal summary, the exit status of a gated session source)."""
 
     rows: list[Row] = field(default_factory=list)
     passed: set[str] = field(default_factory=set)
+    sources: list[SessionSource] = field(default_factory=list)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         # Under xdist the controller receives every worker's reports here.
@@ -205,25 +239,45 @@ class Ledger:
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: _Worker, error: object) -> None:  # noqa: ARG002 -- xdist's signature
         # A worker that crashed sends no output; xdist reports its error, and this must not raise over it.
-        self.rows.extend(Row(**row) for row in getattr(node, "workeroutput", {}).get(_WORKER_KEY, []))
+        output = getattr(node, "workeroutput", {}).get(_WORKER_KEY, {})
+        self.rows.extend(Row(**row) for row in output.get("rows", []))
+        for source in self.sources:
+            source.merge(output.get(source.invariant, []))
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         workeroutput = getattr(session.config, "workeroutput", None)
         if workeroutput is not None:
-            workeroutput[_WORKER_KEY] = [asdict(row) for row in self.rows]
+            workeroutput[_WORKER_KEY] = {
+                "rows": [asdict(row) for row in self.rows],
+                **{str(source.invariant): source.payload() for source in self.sources},
+            }
             return
+        # Pairs, not a dict: a dataclass source is unhashable.
+        verdicts = [(source, source.verdict()) for source in self.sources]
         log_dir = session.config.stash.get(_log_dir_key, None)
         if log_dir is not None:
             report = {
                 "tally": [asdict(entry) for entry in tally(self.rows)],
                 "stale_allowances": [asdict(entry) for entry in stale(self.rows, self.passed)],
                 "rows": [asdict(row) for row in self.rows if row.count],
+                "sessions": {
+                    str(source.invariant): {"mode": str(source.mode), **asdict(verdict)} for source, verdict in verdicts
+                },
             }
             (log_dir / REPORT_FILE).write_text(json.dumps(report, indent=1) + "\n")
+        gated = any(source.mode is Mode.GATE and verdict.violations for source, verdict in verdicts)
+        if gated and session.exitstatus == pytest.ExitCode.OK:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
         if hasattr(terminalreporter.config, "workeroutput"):
             return
+        for source in self.sources:
+            verdict = source.verdict()
+            terminalreporter.write_line(f"invariant {source.invariant} ({source.mode}): {verdict.summary}")
+            for line in verdict.violations:
+                terminalreporter.write_line(f"{str(source.invariant).upper()}: {line}, {source.mode}")
+            # Stale exemptions stay in the JSON: one suite alone does not reach the sites the others use.
         for entry in tally(self.rows):
             terminalreporter.write_line(
                 f"invariant {entry.invariant} ({entry.mode}): {entry.broken} tests broke it, "
@@ -239,7 +293,7 @@ class Ledger:
 class _Worker(Protocol):
     """What the controller reads of an xdist `WorkerController`; xdist ships no types."""
 
-    workeroutput: dict[str, list[dict[str, Any]]]
+    workeroutput: dict[str, dict[str, list[dict[str, Any]]]]
 
 
 _ledger_key: Final = pytest.StashKey[Ledger]()
@@ -250,6 +304,11 @@ def register(config: pytest.Config) -> None:
     ledger = Ledger()
     config.stash[_ledger_key] = ledger
     config.pluginmanager.register(ledger, "pynixd-invariants")
+
+
+def add_source(config: pytest.Config, source: SessionSource) -> None:
+    """Report and gate *source* with the session's ledger; `register` runs first."""
+    config.stash[_ledger_key].sources.append(source)
 
 
 def record(config: pytest.Config, rows: list[Row]) -> None:

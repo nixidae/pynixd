@@ -11,7 +11,8 @@ import anyio.to_thread
 import pytest
 
 from tests._conftest import loop_files
-from tests._conftest.loop_audit import Frame, Kind, LoopAudit, Mode, Roots, Site, classify, stale, violations
+from tests._conftest.invariants import Mode
+from tests._conftest.loop_audit import Frame, Kind, LoopAudit, Roots, Site, classify, stale, violations
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

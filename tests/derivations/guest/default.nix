@@ -115,7 +115,7 @@ vivariumLib.mkTest (
     knobs.loopAudit = {
       env = "PYNIXD_LOOP_AUDIT";
       default = "gate";
-      description = "gate fails a suite on a file call pynixd makes on the event loop that no exemption names; record only writes loop-file-calls.json; off";
+      description = "gate fails a suite on a file call pynixd makes on the event loop that no exemption names; record only reports it under sessions in invariants.json; off";
     };
     backend = config.resolved.backend.value;
 

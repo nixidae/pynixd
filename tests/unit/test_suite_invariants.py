@@ -9,7 +9,18 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from pynixd.store.pool import DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED
-from tests._conftest.invariants import CHECKS, Invariant, Mode, allowances, broken, judge, stale, tally
+from tests._conftest.invariants import (
+    CHECKS,
+    Invariant,
+    Ledger,
+    Mode,
+    SessionVerdict,
+    allowances,
+    broken,
+    judge,
+    stale,
+    tally,
+)
 
 if TYPE_CHECKING:
     from tests._conftest.invariants import Event
@@ -93,6 +104,42 @@ def test_one_case_that_fires_keeps_the_allowance() -> None:
 def test_a_case_that_did_not_pass_proves_no_allowance_stale() -> None:
     rows = judge(_item(ALLOWED), [OTHER], GATED)
     assert stale(rows, passed=set()) == []
+
+
+@dataclasses.dataclass
+class _Source:
+    mode: Mode
+    found: list[str] = dataclasses.field(default_factory=list)
+    invariant: Invariant = Invariant.LOOP_FILE_CALL
+
+    def payload(self) -> list[dict[str, Any]]:
+        return [{"line": line} for line in self.found]
+
+    def merge(self, payload: list[dict[str, Any]]) -> None:
+        self.found += [row["line"] for row in payload]
+
+    def verdict(self) -> SessionVerdict:
+        return SessionVerdict(summary="", violations=self.found, stale=[], detail={})
+
+
+@pytest.mark.parametrize(
+    ("mode", "status"), [(Mode.GATE, pytest.ExitCode.TESTS_FAILED), (Mode.RECORD, pytest.ExitCode.OK)]
+)
+def test_a_session_source_a_worker_found_a_violation_in_gates_by_its_mode(mode: Mode, status: pytest.ExitCode) -> None:
+    worker, controller = Ledger(sources=[_Source(mode)]), Ledger(sources=[_Source(mode)])
+    cast("_Source", worker.sources[0]).found.append("pynixd/x.py f")
+    worker_session = SimpleNamespace(config=SimpleNamespace(workeroutput={}))
+    worker.pytest_sessionfinish(cast("pytest.Session", worker_session))
+    controller.pytest_testnodedown(SimpleNamespace(workeroutput=worker_session.config.workeroutput), None)
+    session = SimpleNamespace(config=SimpleNamespace(stash={}), exitstatus=pytest.ExitCode.OK)
+    controller.pytest_sessionfinish(cast("pytest.Session", session))
+    assert session.exitstatus == status
+
+
+def test_a_crashed_worker_sends_nothing_and_raises_nothing() -> None:
+    ledger = Ledger(sources=[_Source(Mode.GATE)])
+    ledger.pytest_testnodedown(SimpleNamespace(), RuntimeError("worker died"))
+    assert ledger.rows == []
 
 
 def test_the_tally_counts_broken_and_allowed_tests_apart() -> None:
