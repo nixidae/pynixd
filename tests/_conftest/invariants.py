@@ -33,6 +33,7 @@ import nix_daemon_protocol
 import pynixd
 import pynixd_store
 from pynixd.store.pool import DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED
+from tests._conftest.abandoned_probe import ABANDONED
 from tests._conftest.asyncgen_probe import LATE_ASYNCGEN
 from tests._conftest.constants import _log_dir_key
 
@@ -43,6 +44,7 @@ Event = dict[str, Any]
 class Invariant(StrEnum):
     DIRTY_CONNECTION = "dirty-connection"
     LATE_ASYNCGEN = "late-asyncgen"
+    ABANDONED = "abandoned"
     LOOP_FILE_CALL = "loop-file-call"
     """Session scope: `loop_audit.LoopAudit` is its source."""
 
@@ -105,6 +107,13 @@ CHECKS: tuple[Check, ...] = (
         # nixidae/nixidae#1679: such a `finally` put a half-read connection back in its pool as clean.
         "the loop finalized a pynixd async generator its caller left unfinished, so its `finally` ran late",
         Mode.GATE,
+    ),
+    Check(
+        Invariant.ABANDONED,
+        _events_named(ABANDONED, fields=("kind", "detail")),
+        "work was dropped where no caller sees it: an exception the loop's handler logged, a coroutine never"
+        " awaited, or an exception ignored at collection",
+        Mode.RECORD,
     ),
 )
 
