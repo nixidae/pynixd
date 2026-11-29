@@ -14,8 +14,9 @@ from pynixd.sessions import SHUTDOWN_ERROR, ClientSessions
 class _Proxy:
     transport = "unix"
 
-    def __init__(self) -> None:
+    def __init__(self, current_op: tuple[str, float] | None = ("QueryPathInfo", 0.0)) -> None:
         self.errors: list[str] = []
+        self.current_op = current_op
 
     async def send_error(self, reason: str) -> None:
         self.errors.append(reason)
@@ -45,6 +46,30 @@ async def test_shutdown_answers_cancels_and_waits_for_each_session() -> None:
             assert cleaned.is_set(), "shutdown returns after the session's cleanup"
 
     assert proxy.errors == [SHUTDOWN_ERROR]
+    assert len(sessions) == 0
+
+
+@pytest.mark.anyio
+async def test_shutdown_closes_an_idle_session_without_an_error() -> None:
+    """An error frame no request asked for sits in the client's pool, and dirties its connection."""
+    sessions = ClientSessions()
+    idle = _Proxy(current_op=None)
+
+    async def run() -> None:
+        session = sessions.track(cast("Any", idle))
+        try:
+            with session.scope:
+                await anyio.sleep_forever()
+        finally:
+            sessions.untrack(session)
+
+    with anyio.fail_after(5):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(run)
+            await anyio.wait_all_tasks_blocked()
+            await sessions.shutdown()
+
+    assert idle.errors == []
     assert len(sessions) == 0
 
 

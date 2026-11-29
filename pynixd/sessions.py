@@ -83,7 +83,11 @@ class ClientSessions:
         session.ended.set()
 
     async def shutdown(self, reason: str = SHUTDOWN_ERROR) -> None:
-        """Answer every in-flight operation with *reason*, then close them.
+        """Answer every in-flight operation with *reason*, then close every session.
+
+        An idle session gets no error: its client reads nothing until its next
+        request, so the frame would wait in the client's connection pool and
+        make the connection dirty. It sees the close instead.
 
         The error goes out before the cancel: the client is blocked reading
         its response, and a `STDERR_ERROR` fails it fast. Cancelling first
@@ -98,8 +102,9 @@ class ClientSessions:
             return
         log.info("server_closing_client_sessions", count=len(sessions))
         for session in sessions:
-            with contextlib.suppress(Exception), anyio.move_on_after(ERROR_TIMEOUT):
-                await session.proxy.send_error(reason)
+            if session.proxy.current_op is not None:
+                with contextlib.suppress(Exception), anyio.move_on_after(ERROR_TIMEOUT):
+                    await session.proxy.send_error(reason)
             session.scope.cancel()
         with anyio.move_on_after(SHUTDOWN_DEADLINE):
             for session in sessions:
