@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from pynixd.store.pool import DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED
-from tests._conftest.invariants import CHECKS, Invariant, Mode, allowances, broken
+from tests._conftest.invariants import CHECKS, Invariant, Mode, allowances, broken, judge, stale, tally
 
 if TYPE_CHECKING:
     from tests._conftest.invariants import Event
@@ -19,37 +19,43 @@ OTHER: Event = {"event": "pool_reusing_conn", "store_id": "s"}
 [DIRTY] = [check for check in CHECKS if check.invariant is Invariant.DIRTY_CONNECTION]
 GATED = (dataclasses.replace(DIRTY, mode=Mode.GATE),)
 RECORDED = (dataclasses.replace(DIRTY, mode=Mode.RECORD),)
+ALLOWED = pytest.mark.allows(Invariant.DIRTY_CONNECTION, reason="it cuts a read short")
 
 
-def _dirty(name: str) -> list[Event]:
+def _dirty(name: str = DISCARDING_DIRTY_RETURNED) -> list[Event]:
     return [OTHER, {"event": name, "store_id": "s", "conn_id": "s-1", "op_log": "NarFromPathRequest"}]
 
 
-def _item(*marks: pytest.MarkDecorator) -> pytest.Item:
-    # The registry reads markers and nothing else of a test item.
-    return cast("pytest.Item", SimpleNamespace(iter_markers=lambda name: [m.mark for m in marks if m.name == name]))
+def _item(*marks: pytest.MarkDecorator, nodeid: str = "t.py::test_x") -> pytest.Item:
+    # The registry reads markers and the node id, nothing else of a test item.
+    return cast(
+        "pytest.Item",
+        SimpleNamespace(nodeid=nodeid, iter_markers=lambda name: [m.mark for m in marks if m.name == name]),
+    )
 
 
 @pytest.mark.parametrize("name", [DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED])
 def test_a_dirty_connection_breaks_the_invariant(name: str) -> None:
-    [line] = broken(_item(), _dirty(name), GATED)[Mode.GATE]
+    [line] = broken(judge(_item(), _dirty(name), GATED), GATED)[Mode.GATE]
     assert line.startswith(f"{Invariant.DIRTY_CONNECTION}:")
     assert "s-1" in line
 
 
 def test_a_recorded_invariant_does_not_gate() -> None:
-    lines = broken(_item(), _dirty(DISCARDING_DIRTY_RETURNED), RECORDED)
+    lines = broken(judge(_item(), _dirty(), RECORDED), RECORDED)
     assert len(lines[Mode.RECORD]) == 1
     assert lines[Mode.GATE] == []
 
 
 def test_a_clean_test_breaks_nothing() -> None:
-    assert broken(_item(), [OTHER], GATED) == {Mode.RECORD: [], Mode.GATE: []}
+    assert judge(_item(), [OTHER], GATED) == []
 
 
 def test_an_allowance_with_a_reason_exempts_the_test() -> None:
-    allowed = _item(pytest.mark.allows(Invariant.DIRTY_CONNECTION, reason="it cuts a read short"))
-    assert broken(allowed, _dirty(DISCARDING_DIRTY_RETURNED), GATED)[Mode.GATE] == []
+    rows = judge(_item(ALLOWED), _dirty(), GATED)
+    assert broken(rows, GATED)[Mode.GATE] == []
+    [row] = rows
+    assert (row.count, row.reason) == (1, "it cuts a read short")
 
 
 @pytest.mark.parametrize(
@@ -63,3 +69,35 @@ def test_an_allowance_with_a_reason_exempts_the_test() -> None:
 def test_an_allowance_must_name_an_invariant_and_a_reason(mark: Any, error: str) -> None:
     with pytest.raises(ValueError, match=error):
         allowances(_item(mark))
+
+
+def test_a_row_crosses_to_the_xdist_controller_as_builtins() -> None:
+    # execnet serializes by exact type: a StrEnum member kills the worker at the session's end.
+    [row] = judge(_item(ALLOWED), _dirty(), GATED)
+    assert {type(value) for value in dataclasses.astuple(row)} <= {str, int}
+
+
+def test_an_allowance_no_passing_case_needed_is_stale() -> None:
+    rows = judge(_item(ALLOWED, nodeid="t.py::test_x[a]"), [OTHER], GATED)
+    rows += judge(_item(ALLOWED, nodeid="t.py::test_x[b]"), [OTHER], GATED)
+    [entry] = stale(rows, passed={"t.py::test_x[a]", "t.py::test_x[b]"})
+    assert (entry.function, entry.invariant, entry.passed) == ("t.py::test_x", Invariant.DIRTY_CONNECTION, 2)
+
+
+def test_one_case_that_fires_keeps_the_allowance() -> None:
+    rows = judge(_item(ALLOWED, nodeid="t.py::test_x[a]"), [OTHER], GATED)
+    rows += judge(_item(ALLOWED, nodeid="t.py::test_x[b]"), _dirty(), GATED)
+    assert stale(rows, passed={"t.py::test_x[a]", "t.py::test_x[b]"}) == []
+
+
+def test_a_case_that_did_not_pass_proves_no_allowance_stale() -> None:
+    rows = judge(_item(ALLOWED), [OTHER], GATED)
+    assert stale(rows, passed=set()) == []
+
+
+def test_the_tally_counts_broken_and_allowed_tests_apart() -> None:
+    rows = judge(_item(nodeid="a"), _dirty(), GATED)
+    rows += judge(_item(ALLOWED, nodeid="b"), _dirty() + _dirty(DISCARDING_DIRTY_IDLE), GATED)
+    rows += judge(_item(ALLOWED, nodeid="c"), [OTHER], GATED)
+    [entry] = tally(rows, GATED)
+    assert (entry.broken, entry.allowed, entry.violations) == (1, 1, 3)

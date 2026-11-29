@@ -521,7 +521,9 @@ def test_logging(request: pytest.FixtureRequest, test_log_dir: Path) -> Generato
     _teardown_test_logging(file_handler, stderr_handler, events, log_dir)
     _captured_events = []
 
-    broken = invariants.broken(request.node, events)
+    rows = invariants.judge(request.node, events)
+    invariants.record(request.config, rows)
+    broken = invariants.broken(rows)
     if broken[invariants.Mode.RECORD]:
         (log_dir / "invariants.txt").write_text("\n".join(broken[invariants.Mode.RECORD]) + "\n")
     if broken[invariants.Mode.GATE]:

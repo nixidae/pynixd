@@ -5,6 +5,10 @@ answers its violations. `test_logging` runs every invariant after every test. A 
 purpose says so with `@pytest.mark.allows(Invariant.X, reason="...")`; the reason is required, and an
 unknown name fails the test.
 
+The `Ledger` plugin collects every test's rows, merged across xdist workers, and reports at the session's
+end: counts per invariant in the terminal summary and `invariants.json`, and the allowances no passing
+case needed.
+
 Add an invariant here, not as a fixture or a marker of its own: one registry, one marker, one report.
 Watch event names that pynixd exports as constants, so a renamed event fails the import instead of
 disarming the check. Plan and the next invariants: nixidae/nixidae#1681.
@@ -12,14 +16,16 @@ disarming the check. Plan and the next invariants: nixidae/nixidae#1681.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, Final, Protocol
 
 import pytest
 
 from pynixd.store.pool import DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED
+from tests._conftest.constants import _log_dir_key
 
 # A captured event: structlog's event dict, whose values are whatever the call site logged.
 Event = dict[str, Any]
@@ -86,14 +92,168 @@ def allowances(node: pytest.Item) -> dict[Invariant, str]:
     return allowed
 
 
-def broken(node: pytest.Item, events: list[Event], checks: tuple[Check, ...] = CHECKS) -> dict[Mode, list[str]]:
-    """One line per invariant *node* broke and does not allow, by the mode of its check."""
+@dataclass(frozen=True, slots=True)
+class Row:
+    """What one check found in one test. Rows cross from an xdist worker as plain dicts (`asdict`)."""
+
+    test: str
+    invariant: str
+    mode: str
+    count: int
+    reason: str | None
+    """The test's allowance for this invariant; None when it has none."""
+    sample: str
+
+
+def judge(node: pytest.Item, events: list[Event], checks: tuple[Check, ...] = CHECKS) -> list[Row]:
+    """One row per check that fired in *node* or that *node* allows: what the report and the gate read."""
     allowed = allowances(node)
-    lines: dict[Mode, list[str]] = {Mode.RECORD: [], Mode.GATE: []}
+    rows: list[Row] = []
     for check in checks:
-        if check.invariant in allowed:
-            continue
         found = check.violations(events)
-        if found:
-            lines[check.mode].append(f"{check.invariant}: {check.explain} ({len(found)} times): {found[:3]}")
+        reason = allowed.get(check.invariant)
+        if found or reason is not None:
+            # Plain `str`: execnet refuses a StrEnum member, and the worker dies in `pytest_sessionfinish`.
+            rows.append(Row(node.nodeid, str(check.invariant), str(check.mode), len(found), reason, str(found[:3])))
+    return rows
+
+
+def broken(rows: list[Row], checks: tuple[Check, ...] = CHECKS) -> dict[Mode, list[str]]:
+    """One line per invariant a test broke and does not allow, by the mode of its check."""
+    explain = {check.invariant: check.explain for check in checks}
+    lines: dict[Mode, list[str]] = {Mode.RECORD: [], Mode.GATE: []}
+    for row in rows:
+        if row.count and row.reason is None:
+            lines[Mode(row.mode)].append(
+                f"{row.invariant}: {explain[Invariant(row.invariant)]} ({row.count} times): {row.sample}"
+            )
     return lines
+
+
+@dataclass(frozen=True, slots=True)
+class Stale:
+    """An allowance on a test function that no passing case of it needed."""
+
+    function: str
+    invariant: str
+    reason: str
+    passed: int
+
+
+def _function(nodeid: str) -> str:
+    # The allowance sits on the function; its parametrized cases share it, and one case firing keeps it.
+    return nodeid.partition("[")[0]
+
+
+def stale(rows: list[Row], passed: set[str]) -> list[Stale]:
+    """Allowances whose function broke nothing in any case that passed. A skipped or failed case proves nothing."""
+    fired: dict[tuple[str, str], int] = {}
+    ran: dict[tuple[str, str], tuple[str, int]] = {}
+    for row in rows:
+        if row.reason is None or row.test not in passed:
+            continue
+        key = (_function(row.test), row.invariant)
+        fired[key] = fired.get(key, 0) + (row.count > 0)
+        ran[key] = (row.reason, ran.get(key, (row.reason, 0))[1] + 1)
+    return [Stale(fn, inv, *ran[fn, inv]) for (fn, inv), n in sorted(fired.items()) if n == 0]
+
+
+@dataclass(frozen=True, slots=True)
+class Tally:
+    invariant: str
+    mode: str
+    broken: int
+    """Tests that broke it without an allowance."""
+    allowed: int
+    """Tests that broke it under an allowance."""
+    violations: int
+
+
+def tally(rows: list[Row], checks: tuple[Check, ...] = CHECKS) -> list[Tally]:
+    """Counts per invariant over the session, one entry for every check, a silent one included."""
+    out = []
+    for check in checks:
+        mine = [row for row in rows if row.invariant == check.invariant and row.count]
+        out.append(
+            Tally(
+                check.invariant,
+                check.mode,
+                broken=sum(row.reason is None for row in mine),
+                allowed=sum(row.reason is not None for row in mine),
+                violations=sum(row.count for row in mine),
+            )
+        )
+    return out
+
+
+_WORKER_KEY: Final = "pynixd_invariants"
+REPORT_FILE: Final = "invariants.json"
+
+
+@dataclass
+class Ledger:
+    """The pytest plugin: every test's rows, and the session report (`invariants.json`, the terminal summary)."""
+
+    rows: list[Row] = field(default_factory=list)
+    passed: set[str] = field(default_factory=set)
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        # Under xdist the controller receives every worker's reports here.
+        if report.when == "call" and report.passed:
+            self.passed.add(report.nodeid)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: _Worker, error: object) -> None:  # noqa: ARG002 -- xdist's signature
+        # A worker that crashed sends no output; xdist reports its error, and this must not raise over it.
+        self.rows.extend(Row(**row) for row in getattr(node, "workeroutput", {}).get(_WORKER_KEY, []))
+
+    def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        workeroutput = getattr(session.config, "workeroutput", None)
+        if workeroutput is not None:
+            workeroutput[_WORKER_KEY] = [asdict(row) for row in self.rows]
+            return
+        log_dir = session.config.stash.get(_log_dir_key, None)
+        if log_dir is not None:
+            report = {
+                "tally": [asdict(entry) for entry in tally(self.rows)],
+                "stale_allowances": [asdict(entry) for entry in stale(self.rows, self.passed)],
+                "rows": [asdict(row) for row in self.rows if row.count],
+            }
+            (log_dir / REPORT_FILE).write_text(json.dumps(report, indent=1) + "\n")
+
+    def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
+        if hasattr(terminalreporter.config, "workeroutput"):
+            return
+        for entry in tally(self.rows):
+            terminalreporter.write_line(
+                f"invariant {entry.invariant} ({entry.mode}): {entry.broken} tests broke it, "
+                f"{entry.allowed} under an allowance, {entry.violations} violations"
+            )
+        for allowance in stale(self.rows, self.passed):
+            terminalreporter.write_line(
+                f"STALE ALLOWANCE: {allowance.function} allows {allowance.invariant} and broke nothing "
+                f"in {allowance.passed} passing runs ({allowance.reason})"
+            )
+
+
+class _Worker(Protocol):
+    """What the controller reads of an xdist `WorkerController`; xdist ships no types."""
+
+    workeroutput: dict[str, list[dict[str, Any]]]
+
+
+_ledger_key: Final = pytest.StashKey[Ledger]()
+
+
+def register(config: pytest.Config) -> None:
+    """Every run keeps a ledger: the report costs nothing beyond the checks `test_logging` already runs."""
+    ledger = Ledger()
+    config.stash[_ledger_key] = ledger
+    config.pluginmanager.register(ledger, "pynixd-invariants")
+
+
+def record(config: pytest.Config, rows: list[Row]) -> None:
+    """Add one test's rows to the session's ledger; a config without one (a pytester run) keeps nothing."""
+    ledger = config.stash.get(_ledger_key, None)
+    if ledger is not None:
+        ledger.rows.extend(rows)
