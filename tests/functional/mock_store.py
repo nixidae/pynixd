@@ -62,6 +62,7 @@ class MockConnection:
         self.features: set[str] = set()
         self.connected = True
         self.dirty = False
+        self.ended_by_error = False
         self.holds_roots = False
         self.op_log: list[str] = []
         # `ConnectionPool._too_old` reads this on every `acquire`, so a stand-in

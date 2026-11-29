@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import structlog
 
+from nix_daemon_protocol.logging import is_reply_error
+
 from . import metrics, wire
 from .exceptions import InfrastructureError
 from .protocol import DELEGATION_FEATURE, get_extension_features
@@ -231,6 +233,14 @@ class Connection:
         self.w = w
         self.connected: bool = False
         self.dirty: bool = False
+        self.error_reply: BaseException | None = None
+        """The daemon's error reply that ended the last exchange of `call`, read whole."""
+        self.ended_by_error: bool = False
+        """The holder left with `error_reply`: the wire is clean, but the pool closes the connection.
+
+        Nix's daemon closes a connection after an error it raised before `startWork`
+        (`daemon.cc:1125`) and keeps it after any other, and the wire does not say which came.
+        """
         self.op_log: list[str] = []
         self.opened_at: float = time.monotonic()
         """When this connection was made, for the lifetime rule of the pool.
@@ -276,13 +286,15 @@ class Connection:
     async def __aexit__(
         self,
         exc_type: type[BaseException] | None,
-        _exc_val: BaseException | None,
+        exc: BaseException | None,
         _exc_tb: TracebackType | None,
     ) -> None:
-        """Exit connection context. Marks as dirty if an exception occurred
-        or if buffers are not empty.
+        """Exit connection context. Marks as dirty if an exception other than
+        the last exchange's error reply occurred, or if buffers are not empty.
         """
-        if exc_type is not None:
+        if exc is not None and exc is self.error_reply:
+            self.ended_by_error = True
+        elif exc_type is not None:
             self.dirty = True
 
         if not self.dirty and (await self.r.is_dirty() or await self.w.is_dirty()):
@@ -398,11 +410,13 @@ class Connection:
         await self.apply_options(options if options is not None else (client.options if client else None))
 
         self.current_op = (type(request).__name__, time.monotonic())
+        self.error_reply = None
         try:
             await self.send_request(request, client.traceparent if client is not None else "")
             await self.w.drain()
             resp_cls = type(request).response_type
-            return await resp_cls.from_reader(
+            return await self._read_reply(
+                resp_cls,
                 ReadContext.from_conn(
                     self,
                     client=client,
@@ -433,17 +447,25 @@ class Connection:
         await self.apply_options(client.options if client else None)
 
         self.current_op = (type(request).__name__, time.monotonic())
+        self.error_reply = None
         try:
             await self.send_request(request, client.traceparent if client is not None else "")
             framed = self.w.framed()
             framed.write(payload)
             await framed.finalize()
             resp_cls = type(request).response_type
-            return await resp_cls.from_reader(
-                ReadContext.from_conn(self, client=client),
-            )
+            return await self._read_reply(resp_cls, ReadContext.from_conn(self, client=client))
         finally:
             self.current_op = None
+
+    async def _read_reply(self, resp_cls: type[WireModel], ctx: ReadContext) -> Any:
+        """Read the reply to a request sent whole, and keep an error reply for `__aexit__`."""
+        try:
+            return await resp_cls.from_reader(ctx)
+        except Exception as e:
+            if is_reply_error(e):
+                self.error_reply = e
+            raise
 
     # ── Handshake ───────────────────────────────────────────────────
 

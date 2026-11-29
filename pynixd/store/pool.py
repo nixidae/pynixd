@@ -27,6 +27,7 @@ log = structlog.get_logger(__name__)
 DISCARDING_DIRTY_IDLE: Final = "pool_discarding_dirty_conn"
 """An idle connection found dirty when it is taken: an earlier caller gave it back unclean."""
 DISCARDING_DIRTY_RETURNED: Final = "store_discarding_dirty_connection"
+CLOSING_AFTER_ERROR: Final = "pool_closing_after_daemon_error"
 """A connection given back dirty. The test suite fails a test that causes either (`tests/_conftest/invariants.py`)."""
 
 _RETIRE_WAIT = 5.0
@@ -405,7 +406,14 @@ class ConnectionPool:
         now = time.monotonic()
         retired = self._too_old(conn, now)
         # A closed store runs no sweep, so an idle connection would never expire.
-        if conn.dirty or conn.holds_roots or retired or not self.reuse or not self._background.open:
+        if (
+            conn.dirty
+            or conn.ended_by_error
+            or conn.holds_roots
+            or retired
+            or not self.reuse
+            or not self._background.open
+        ):
             if conn.dirty:
                 log.warning(
                     DISCARDING_DIRTY_RETURNED,
@@ -413,6 +421,8 @@ class ConnectionPool:
                     conn_id=conn.id,
                     op_log=" -> ".join(conn.op_log[-10:]) or "(empty)",
                 )
+            elif conn.ended_by_error:
+                log.debug(CLOSING_AFTER_ERROR, store_id=self.store_id, conn_id=conn.id, lane=self.lane)
             else:
                 log.debug(
                     "pool_retiring_old_connection" if retired else "pool_closing_used_connection",

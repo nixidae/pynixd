@@ -67,6 +67,11 @@ def reply_error[E: BaseException](exc: E) -> E:
     return exc
 
 
+def is_reply_error(exc: BaseException) -> bool:
+    """Whether *exc* is the daemon's own `STDERR_ERROR` reply, marked by `reply_error`."""
+    return exc in _REPLIES
+
+
 def log_deserialization_failure(ctx: ReadContext, model_type: type, exc: BaseException) -> None:
     """Report a failed outermost decode without including wire payload data."""
     reader = ctx.reader
