@@ -104,7 +104,7 @@ CHECKS: tuple[Check, ...] = (
         _pynixd_generators,
         # nixidae/nixidae#1679: such a `finally` put a half-read connection back in its pool as clean.
         "the loop finalized a pynixd async generator its caller left unfinished, so its `finally` ran late",
-        Mode.RECORD,
+        Mode.GATE,
     ),
 )
 
