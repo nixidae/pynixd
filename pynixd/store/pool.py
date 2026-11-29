@@ -27,8 +27,12 @@ log = structlog.get_logger(__name__)
 DISCARDING_DIRTY_IDLE: Final = "pool_discarding_dirty_conn"
 """An idle connection found dirty when it is taken: an earlier caller gave it back unclean."""
 DISCARDING_DIRTY_RETURNED: Final = "store_discarding_dirty_connection"
-CLOSING_AFTER_ERROR: Final = "pool_closing_after_daemon_error"
 """A connection given back dirty. The test suite fails a test that causes either (`tests/_conftest/invariants.py`)."""
+CLOSING_AFTER_ERROR: Final = "pool_closing_after_daemon_error"
+CLOSING_IN_USE: Final = "pool_closing_with_connections_in_use"
+"""The pool closed while a caller still held a connection: the caller outlived its store."""
+CLOSING_DIRTY_IDLE: Final = "pool_closing_dirty_idle_conn"
+"""The pool closed an idle connection that was dirty. No later `acquire` finds it, so this is the last chance."""
 
 _RETIRE_WAIT = 5.0
 """Seconds `retire_idle` waits for one idle worker to exit; an idle worker exits at once on EOF."""
@@ -499,6 +503,23 @@ class ConnectionPool:
         if self._sweep is not None:
             self._sweep.cancel()
             self._sweep = None
+
+        idle = [conn for conn, _ in self.idle_conns]
+        for conn in idle:
+            if conn.dirty or await conn.r.is_dirty():
+                log.warning(
+                    CLOSING_DIRTY_IDLE,
+                    store_id=self.store_id,
+                    conn_id=conn.id,
+                    op_log=" -> ".join(conn.op_log[-10:]) or "(empty)",
+                )
+        if self.active_connections:
+            log.warning(
+                CLOSING_IN_USE,
+                store_id=self.store_id,
+                active=self.active_connections,
+                op_logs=[" -> ".join(conn.op_log[-10:]) for conn in self.all_conns if conn not in idle],
+            )
 
         for conn in self.all_conns:
             with suppress(Exception):

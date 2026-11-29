@@ -35,7 +35,7 @@ import pytest
 import nix_daemon_protocol
 import pynixd
 import pynixd_store
-from pynixd.store.pool import DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED
+from pynixd.store.pool import CLOSING_DIRTY_IDLE, CLOSING_IN_USE, DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED
 from tests._conftest import abandoned_probe, asyncgen_probe, process_probe
 from tests._conftest.abandoned_probe import ABANDONED
 from tests._conftest.asyncgen_probe import LATE_ASYNCGEN
@@ -51,6 +51,7 @@ class Invariant(StrEnum):
     LATE_ASYNCGEN = "late-asyncgen"
     ABANDONED = "abandoned"
     LEFT_PROCESS = "left-process"
+    LEFT_CONNECTION = "left-connection"
     LOOP_FILE_CALL = "loop-file-call"
     """Session scope: `loop_audit.LoopAudit` is its source."""
 
@@ -125,6 +126,12 @@ CHECKS: tuple[Check, ...] = (
         Invariant.LEFT_PROCESS,
         _events_named(LEFT_PROCESS, fields=("pid", "cmdline")),
         "a child process the test started still ran after the test's fixtures closed",
+        Mode.RECORD,
+    ),
+    Check(
+        Invariant.LEFT_CONNECTION,
+        _events_named(CLOSING_IN_USE, CLOSING_DIRTY_IDLE, fields=("store_id", "active", "op_log", "op_logs")),
+        "a pool closed under a caller that still held a connection, or with a dirty connection idle in it",
         Mode.RECORD,
     ),
 )
