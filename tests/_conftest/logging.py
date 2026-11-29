@@ -30,7 +30,7 @@ import pytest
 import structlog
 from structlog import DropEvent
 
-from tests._conftest import invariants
+from tests._conftest import asyncgen_probe, invariants
 from tests._conftest.constants import _log_dir_key, log_folder_name
 
 # ── Life counter: cooperative vote-to-drop system ────────────────
@@ -521,7 +521,7 @@ def test_logging(request: pytest.FixtureRequest, test_log_dir: Path) -> Generato
     _teardown_test_logging(file_handler, stderr_handler, events, log_dir)
     _captured_events = []
 
-    rows = invariants.judge(request.node, events)
+    rows = invariants.judge(request.node, events + asyncgen_probe.drain())
     invariants.record(request.config, rows)
     broken = invariants.broken(rows)
     if broken[invariants.Mode.RECORD]:

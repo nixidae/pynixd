@@ -24,11 +24,16 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Final, Protocol
 
 import pytest
 
+import nix_daemon_protocol
+import pynixd
+import pynixd_store
 from pynixd.store.pool import DISCARDING_DIRTY_IDLE, DISCARDING_DIRTY_RETURNED
+from tests._conftest.asyncgen_probe import LATE_ASYNCGEN
 from tests._conftest.constants import _log_dir_key
 
 # A captured event: structlog's event dict, whose values are whatever the call site logged.
@@ -37,6 +42,7 @@ Event = dict[str, Any]
 
 class Invariant(StrEnum):
     DIRTY_CONNECTION = "dirty-connection"
+    LATE_ASYNCGEN = "late-asyncgen"
     LOOP_FILE_CALL = "loop-file-call"
     """Session scope: `loop_audit.LoopAudit` is its source."""
 
@@ -64,6 +70,27 @@ def _events_named(*names: str, fields: tuple[str, ...]) -> Callable[[list[Event]
     return violations
 
 
+def _first_party() -> tuple[str, ...]:
+    def prefix(module_file: str | None) -> str:
+        if module_file is None:
+            raise RuntimeError("a namespace package has no single directory")
+        return str(Path(module_file).resolve().parent) + "/"
+
+    return tuple(prefix(module.__file__) for module in (pynixd, pynixd_store, nix_daemon_protocol))
+
+
+FIRST_PARTY: Final = _first_party()
+"""Directory prefixes of the code the invariants hold for."""
+
+
+def _pynixd_generators(events: list[Event]) -> list[Event]:
+    return [
+        {"qualname": event.get("qualname"), "file": event.get("file")}
+        for event in events
+        if event.get("event") == LATE_ASYNCGEN and str(event.get("file", "")).startswith(FIRST_PARTY)
+    ]
+
+
 CHECKS: tuple[Check, ...] = (
     Check(
         Invariant.DIRTY_CONNECTION,
@@ -71,6 +98,13 @@ CHECKS: tuple[Check, ...] = (
         # sg1, 2026-11-29: every NAR read over ssh-ng discarded its connection, and every suite passed.
         "a connection went back to its pool dirty, so the next caller pays a new one",
         Mode.GATE,
+    ),
+    Check(
+        Invariant.LATE_ASYNCGEN,
+        _pynixd_generators,
+        # nixidae/nixidae#1679: such a `finally` put a half-read connection back in its pool as clean.
+        "the loop finalized a pynixd async generator its caller left unfinished, so its `finally` ran late",
+        Mode.RECORD,
     ),
 )
 

@@ -16,7 +16,7 @@ from pynixd import Server
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.op_routes import OpRoute
 from pynixd.store.local_db import LocalDBStore
-from tests._conftest import invariants, loop_audit
+from tests._conftest import asyncgen_probe, invariants, loop_audit
 from tests._conftest.constants import (
     _NO_PROBE_FEATURE_MATRIX,
     SESSION_NIX_CONFIG,
@@ -120,6 +120,7 @@ def pytest_configure(config: pytest.Config) -> None:
         config.pluginmanager.unregister(asyncio_plugin)
     install_session_keys()
     invariants.register(config)
+    asyncgen_probe.install()
     loop_audit.register(config)
     # Off by default, so on here: every build of every suite then runs the
     # trace's path through the scheduler. nixidae/nixidae#1070.
