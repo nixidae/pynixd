@@ -76,7 +76,7 @@ async def output_hashes(
     as the caller keeps it. The default is the one of this module, which lasts
     as long as the process. A test that wants no memory passes its own.
     """
-    inputs = await _input_hashes(parsed, read, _CACHE if cache is None else cache)
+    inputs = await input_hashes(parsed, read, _CACHE if cache is None else cache)
     if inputs is None:
         return None
     return parsed.hash_derivation_modulo(mask_outputs=True, input_drv_hashes=inputs)
@@ -91,7 +91,7 @@ async def _closure_hashes(drv_path: str, read: DerivationReader, cache: dict[str
     if parsed is None:
         log.debug("drv_hash_input_missing", drv_path=drv_path)
         return None
-    inputs = await _input_hashes(parsed, read, cache)
+    inputs = await input_hashes(parsed, read, cache)
     if inputs is None:
         return None
     hashes = parsed.hash_derivation_modulo(mask_outputs=False, input_drv_hashes=inputs)
@@ -99,7 +99,7 @@ async def _closure_hashes(drv_path: str, read: DerivationReader, cache: dict[str
     return hashes
 
 
-async def _input_hashes(
+async def input_hashes(
     parsed: Derivation,
     read: DerivationReader,
     cache: dict[str, OutputHashes],
