@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from nix_daemon_protocol.derivation_output import OutputKind
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 
 from .content_address import make_store_path
@@ -54,11 +55,41 @@ _CACHE: dict[str, OutputHashes] = {}
 _CACHE_LIMIT = 20000
 
 
-def _remember(cache: dict[str, OutputHashes], drv_path: str, hashes: OutputHashes) -> None:
+_DEFERRED: dict[str, bool] = {}
+
+
+def _remember[T](cache: dict[str, T], drv_path: str, value: T) -> None:
     if len(cache) >= _CACHE_LIMIT:
         for old in list(cache)[: _CACHE_LIMIT // 4]:
             del cache[old]
-    cache[drv_path] = hashes
+    cache[drv_path] = value
+
+
+async def has_deferred_input(parsed: Derivation, read: DerivationReader, cache: dict[str, bool] | None = None) -> bool:
+    """True when Nix master gives *parsed* no masked hash: `maskInputDrvs` (`derivation/masked.cc:93`) answers none.
+
+    An input with a dynamic output does that, and so does an input that is neither fixed nor input-addressed, at
+    any depth: its outputs are not known until it is built. Its dependents' outputs are then deferred too.
+    `output_hashes` still answers for such a derivation, because a daemon of Nix 2.x keys its realisations by
+    that hash. A missing input answers no here; `output_hashes` reports it.
+    """
+    if any(node.children for node in parsed.dynamic_input_drvs.values()):
+        return True
+    memo = _DEFERRED if cache is None else cache
+    for path in map(str, (*parsed.input_drvs, *parsed.dynamic_input_drvs)):
+        known = memo.get(path)
+        if known is None:
+            drv = await read(path)
+            if drv is None:
+                continue
+            known = not drv.is_fixed_output and (
+                any(kind is not OutputKind.INPUT_ADDRESSED for kind in drv.output_kinds())
+                or await has_deferred_input(drv, read, memo)
+            )
+            _remember(memo, path, known)
+        if known:
+            return True
+    return False
 
 
 async def output_hashes(

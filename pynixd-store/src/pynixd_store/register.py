@@ -26,7 +26,7 @@ from .content_address import (
     parse_any_sha256,
     store_path_name,
 )
-from .drv_hash import make_output_path, output_hashes, output_path_name
+from .drv_hash import has_deferred_input, make_output_path, output_hashes, output_path_name
 from .drv_parser import BUILDER_RPC, read_drv_file
 from .errors import PynixdError
 from .hintfmt import WARNING_PREFIX, magenta, missing_feature
@@ -162,10 +162,16 @@ async def _check_invariants(
         return await read_drv_file(path, layout)
 
     hashes: dict[str, str] | None = None
+    deferred: bool | None = None
     outputs: dict[str, str] = {}
     for output in parsed.outputs:
         kind = DerivationOutput(path=output.path, method=output.hash_algo, hash_digest=output.hash_value).kind
+        if kind in {OutputKind.INPUT_ADDRESSED, OutputKind.DEFERRED} and deferred is None:
+            # No masked hash (`derivations.cc:441`): an input's outputs are known only once it is built.
+            deferred = await has_deferred_input(parsed, read)
         if kind is OutputKind.INPUT_ADDRESSED:
+            if deferred:
+                raise RegistrationError(f"derivation has incorrect output '{magenta(output.path)}', should be deferred")
             if hashes is None:
                 hashes = await output_hashes(parsed, read)
                 if hashes is None:
@@ -185,6 +191,8 @@ async def _check_invariants(
             # With inputs that hash (`DrvHash`), Nix makes the path a deferred output would have, refuses a name
             # no path may carry, and warns that the output should have that path (`derivations.cc:1334`).
             # A deferred output needs no row.
+            if deferred:
+                continue
             if hashes is None:
                 hashes = await output_hashes(parsed, read)
             digest = None if hashes is None else hashes.get(output.name)
