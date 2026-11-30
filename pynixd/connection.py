@@ -25,7 +25,7 @@ import structlog
 
 from nix_daemon_protocol.logging import is_reply_error
 
-from . import metrics, wire
+from . import handshake, metrics, wire
 from .exceptions import InfrastructureError
 from .protocol import DELEGATION_FEATURE, get_extension_features
 from .serde.context import ReadContext, WriteContext
@@ -475,15 +475,15 @@ class Connection:
         w: NixWriter,
     ) -> None:
         """Perform daemon protocol handshake (client side)."""
-        self.w.write_uint64(wire.WORKER_MAGIC_1)
-        await w.drain()
-
-        magic = await self.r.read_uint64()
-        if magic != wire.WORKER_MAGIC_2:
-            raise ValueError(f"Bad magic: {magic:#x}")
-
-        server_version = await self.r.read_uint64()
-        self.version = min(wire.PROTOCOL_VERSION, server_version)
+        self.version, features = await handshake.client_handshake(
+            self.r,
+            self.w,
+            wire.PROTOCOL_VERSION,
+            get_extension_features()
+            | set(wire.SUPPORTED_STANDARD_FEATURES)
+            | set(wire.PYNIXD_FEATURES)
+            | {DELEGATION_FEATURE},
+        )
         if self.version < wire.MINIMUM_PROTOCOL:
             msg = (
                 f"Store {self.id} negotiated protocol {wire.proto_str(self.version)}, "
@@ -491,24 +491,10 @@ class Connection:
             )
             log.error("protocol_version_too_low", store_id=self.id, error=msg)
             raise InfrastructureError(msg)
-        log.debug(
-            "daemon_protocol_negotiated",
-            server_version=wire.proto_str(server_version),
-            negotiated=wire.proto_str(self.version),
-        )
+        log.debug("daemon_protocol_negotiated", negotiated=wire.proto_str(self.version))
 
-        self.w.write_uint64(wire.PROTOCOL_VERSION)
-
-        # Feature negotiation (1.38+) — before CPU/reserveSpace
         if self.version >= wire.FEATURE_EXCHANGE_PROTOCOL:
-            self.w.write_string_set(
-                get_extension_features()
-                | set(wire.SUPPORTED_STANDARD_FEATURES)
-                | set(wire.PYNIXD_FEATURES)
-                | {DELEGATION_FEATURE}
-            )
-            await w.drain()
-            self.features = await self.r.read_string_set()
+            self.features = set(features)
             # `self.features` holds what the daemon named, because the
             # extension names are a capability list that `store/daemon.py`
             # reads, and the `feature_matrix:` entries under it are data.

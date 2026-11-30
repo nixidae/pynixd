@@ -36,6 +36,8 @@ def _proxy(client_version: int) -> SimpleNamespace:
         r=_Reader([wire.WORKER_MAGIC_1, client_version]),
         w=SimpleNamespace(write_uint64=lambda _value: None, drain=_nothing),
         version=0,
+        honourable_features=frozenset,
+        server_features=lambda _honourable: set(),
     )
 
 

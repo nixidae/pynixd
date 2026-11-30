@@ -24,7 +24,7 @@ from nix_daemon_protocol.submit_output import SubmitOutputRequest
 from nix_daemon_protocol.wire_ops import WIRE_REGISTRY, WireResponse
 from pynixd_store.temp_roots import TempRoots
 
-from . import metrics, wire
+from . import handshake, metrics, wire
 from ._lazy import ssh_connection_lost
 from .config import ScheduleMode
 from .connection import ClientConn
@@ -449,38 +449,21 @@ class DaemonProxy:
 
     async def handshake(self) -> None:
         """Server-side daemon protocol handshake."""
-        magic = await self.r.read_uint64()
-        if magic != wire.WORKER_MAGIC_1:
-            raise ValueError(f"Bad client magic: {magic:#x}")
-
+        honourable = self.honourable_features()
+        named = self.server_features(honourable)
         # Present pynixd's supported protocol version to the client.
         # This enables feature negotiation (1.38+) even if the local store is older.
-        server_version = wire.PROTOCOL_VERSION
-        self.w.write_uint64(wire.WORKER_MAGIC_2)
-        self.w.write_uint64(server_version)
-        await self.w.drain()
-
-        client_version = await self.r.read_uint64()
-        if client_version < wire.MINIMUM_PROTOCOL:
+        self.version, client_features = await handshake.server_handshake(self.r, self.w, wire.PROTOCOL_VERSION, named)
+        if self.version < wire.MINIMUM_PROTOCOL:
             raise ValueError("the Nix client version is too old")
-        self.version = min(server_version, client_version)
-        log.info(
-            "client_protocol_negotiated",
-            client_version=wire.proto_str(client_version),
-            local_store_version=wire.proto_str(server_version),
-            negotiated_version=wire.proto_str(self.version),
-        )
+        log.info("client_protocol_negotiated", negotiated_version=wire.proto_str(self.version))
 
-        # Feature negotiation (1.38+) — before CPU/reserveSpace
         if self.version >= wire.FEATURE_EXCHANGE_PROTOCOL:
-            client_features = await self.r.read_string_set()
             # The intersection, and not what the client named. A client that
             # names `realisation-with-path-not-hash` gets the new codec only
             # when pynixd names it back, which is `intersectFeatures` at
             # `worker-protocol-connection.cc:148`. Issue #14. It is taken of what this proxy names, so a
             # feature that changes the client's bytes, such as `open-telemetry`, is read whenever it is named.
-            honourable = self.honourable_features()
-            named = self.server_features(honourable)
             self.standard_features = wire.negotiate_features(
                 client_features,
                 named & (wire.STANDARD_FEATURES | self.pynixd_features | {wire.FEATURE_SET_OPTIONS_BY_NAME}),
@@ -495,9 +478,6 @@ class DaemonProxy:
                 honourable_features=sorted(honourable),
                 standard_features=sorted(self.standard_features),
             )
-
-            self.w.write_string_set(named)
-            await self.w.drain()
             if wire.FEATURE_OPEN_TELEMETRY in self.standard_features:
                 # `processConnection` (`daemon.cc:1175` of Determinate v3.24.0), before the CPU affinity.
                 self._client_traceparent = await self.r.read_string()
