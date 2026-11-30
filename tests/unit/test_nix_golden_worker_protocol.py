@@ -22,6 +22,7 @@ from nix_daemon_protocol.content_address import ContentAddress as WireContentAdd
 from nix_daemon_protocol.context import ReadContext, WriteContext
 from nix_daemon_protocol.drv_output import DrvOutput
 from nix_daemon_protocol.io import BytesReader, BytesWriter
+from nix_daemon_protocol.keyed_drv_output import KeyedDrvOutput
 from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.opt_microseconds import OptMicroseconds
 from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
@@ -102,6 +103,20 @@ def path_info(value: dict[str, Any]) -> ValidPathInfo:  # one path info of Nix's
     return ValidPathInfo.model_construct(path=StorePath(value["path"]), info=unkeyed_path_info(value))
 
 
+def keyed_drv_output(value: dict[str, str]) -> KeyedDrvOutput:
+    return KeyedDrvOutput(drv_path=StorePath(value["drvPath"]), output_name=value["outputName"])
+
+
+def signature(value: dict[str, str]) -> Signature:
+    return Signature(f"{value['keyName']}:{value['sig']}")
+
+
+def unkeyed_realisation(value: dict[str, Any]) -> UnkeyedRealisation:  # one realisation of Nix's JSON
+    return UnkeyedRealisation.model_construct(
+        out_path=StorePath(value["outPath"]), signatures=nix_set(map(signature, value["signatures"]))
+    )
+
+
 def microseconds(value: int | None) -> OptMicroseconds:
     return OptMicroseconds() if value is None else OptMicroseconds(tag=1, value=value)
 
@@ -131,16 +146,7 @@ def build_result(value: dict[str, Any], *, by_name: bool) -> BuildResult:  # one
         cpu_user=microseconds(value.get("cpuUser")),
         cpu_system=microseconds(value.get("cpuSystem")),
         built_outputs=None if by_name else dict(sorted(old_shape.items())),
-        built_outputs_by_name=(
-            {
-                name: UnkeyedRealisation.model_construct(
-                    out_path=StorePath(v["outPath"]), signatures=nix_set(map(Signature, v["signatures"]))
-                )
-                for name, v in outputs.items()
-            }
-            if by_name
-            else None
-        ),
+        built_outputs_by_name=({name: unkeyed_realisation(v) for name, v in outputs.items()} if by_name else None),
         resources=BuildResources(),
     )
 
@@ -190,6 +196,17 @@ SHAPES: dict[str, Shape] = {
         lambda values: [build_result(v, by_name=False) for v in values],
         other_bytes="NIX-DEVIATION at `Realisation.to_writer`: the realisation JSON",
     ),
+    "drv-output-realisation-with-path-not-hash": Shape(
+        (KeyedDrvOutput,), lambda values: [*map(keyed_drv_output, values)]
+    ),
+    "unkeyed-realisation-realisation-with-path-not-hash": Shape(
+        (UnkeyedRealisation,), lambda value: [unkeyed_realisation(value)]
+    ),
+    # `RegisterDrvOutputRequest` carries Nix's one `Realisation` as two fields, in the wire's order.
+    "realisation-realisation-with-path-not-hash": Shape(
+        (KeyedDrvOutput, UnkeyedRealisation),
+        lambda value: [keyed_drv_output(value["key"]), unkeyed_realisation(value["value"])],
+    ),
     "build-result-realisation-with-path-not-hash": Shape(
         (BuildResult,), lambda values: [build_result(v, by_name=True) for v in values]
     ),
@@ -208,9 +225,6 @@ NOT_PORTED: dict[str, str] = {
     "partialOrderingEmptyFeatures": PENDING,
     "derivedPath_1_29": PENDING,
     "derivedPath_1_30": PENDING,
-    "drvOutput": PENDING,
-    "unkeyedRealisation_realisation_with_path": PENDING,
-    "realisation_realisation_with_path": PENDING,
     "buildResult_1_27": BELOW_FLOOR,
     "buildResult_1_28": BELOW_FLOOR,
     "keyedBuildResult_1_29": PENDING,
