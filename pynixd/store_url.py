@@ -31,6 +31,7 @@ from pynixd_store.url import (
     display_url,
     is_file_transport,
     query_error,
+    split_url,
     url_error,
     without_password,
 )
@@ -77,7 +78,7 @@ class StoreReference:
         """
         if url_error(url) is not None:
             return cls._fallback(url)
-        split = urlsplit(url)
+        split = split_url(url)
         scheme = url.partition(":")[0]
         # `url.cc:191`: a file URL with no path names the root.
         path = "/" if not split.path and is_file_transport(scheme) else split.path
@@ -382,8 +383,8 @@ def is_own_cache(url: str, settings: PynixdSettings) -> bool:
     every new local build on dynhetz, 675 timeouts in 30 minutes
     (nixidae/nixidae#1125); with none, it never ends.
     """
-    split = urlsplit(url)
-    port = settings.http_port if split.scheme == "http" else settings.https_port
+    split = split_url(url)
+    port = settings.http_port if split.scheme.lower() == "http" else settings.https_port
     if port is None or split.port != port:
         return False
     host = split.hostname or ""

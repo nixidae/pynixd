@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import string
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import SplitResult, unquote, urlunsplit
 
 import structlog
 
@@ -39,9 +39,26 @@ _ZONE_ID = re.compile(r"(?:[A-Za-z0-9\-._~]|%[0-9A-Fa-f]{2})+")
 _IPVFUTURE = re.compile(r"[vV][0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+")
 
 
+_SPLIT = re.compile(r"(?:([^:/?#]+):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?", re.DOTALL)
+"""RFC 3986, appendix B: a URL in parts, checked for nothing. Every group is optional, so it matches any text."""
+
+
+def split_url(url: str) -> SplitResult:
+    """*url* in parts, as `urlsplit` splits it, with no check of a bracketed host.
+
+    `urlsplit` hands the host to `ipaddress`, which refuses a zone id holding an escape (`[fe80::1%25%41x]`). RFC 6874
+    allows one and so does Nix; `url_error` checks the URL as Nix does.
+    """
+    match = _SPLIT.fullmatch(url)
+    if match is None:
+        raise RuntimeError(f"RFC 3986 appendix B matches any text, and not {url!r}")
+    scheme, netloc, path, query, fragment = match.groups()
+    return SplitResult(scheme or "", netloc or "", path, query or "", fragment or "")
+
+
 def display_url(url: str) -> str:
     """`FileTransferRequest::displayUri` (`filetransfer.cc`): *url* without its user and password, for a log line."""
-    split = urlsplit(url)
+    split = split_url(url)
     if "@" not in split.netloc:
         return url
     return urlunsplit(split._replace(netloc=split.netloc.rpartition("@")[2]))

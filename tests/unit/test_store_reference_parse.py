@@ -64,6 +64,13 @@ def test_an_unbracketed_ipv6_host_gets_its_brackets(url: str, authority: str) ->
     assert StoreReference.parse(url).authority == authority
 
 
+def test_a_zone_id_may_hold_an_escape() -> None:
+    """RFC 6874 allows an escape in a zone id, and so does Nix's `parseURL`. `urlsplit` hands the host to
+    `ipaddress`, which refuses it with a `ValueError` that is no `StoreURLError` (nixidae/nixidae#1709)."""
+    ref = StoreReference.parse("ssh://u@[fe80::1%25%41eth0]?a=b")
+    assert (ref.scheme, ref.authority, ref.path) == ("ssh", "u@[fe80::1%25%41eth0]", "")
+
+
 def test_the_scheme_keeps_its_case() -> None:
     """Nix's store registry matches a scheme exactly, so `HTTP://` opens no HTTP store; `urlsplit` lowers it."""
     assert StoreReference.parse("HTTP://cache/").scheme == "HTTP"
