@@ -995,6 +995,18 @@ let
       }
     );
 
+    # A large closure substituted from a local HTTP binary cache: curl, nix copy, and
+    # pynixd with no daemon. Not a gate on speed.
+    # `nix run --file . internal.tests.substitute-throughput.driver -- --out <abs>`.
+    substitute-throughput = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/substitute-throughput {
+        src = testSrc;
+        inherit vivariumLib package;
+        devEnv = guestEnv;
+        nix = defaultNix;
+      }
+    );
+
     # The same suites in a guest, where cleanup is a poweroff rather than
     # a promise.
     guest = withDefaultNix (pkgs.callPackage ./tests/derivations/guest guestArgs);
