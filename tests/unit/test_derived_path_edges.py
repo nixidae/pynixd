@@ -43,6 +43,13 @@ def test_an_empty_output_list_is_refused_at_read() -> None:
         DerivedPath(f"{DRV}!")
 
 
+def test_the_store_path_is_refused_before_the_outputs() -> None:
+    """`parseWithSingle` is an argument of `Built::parse` (`derived-path.cc:158`): Nix reads the derivation first.
+    Found by `tests/client/test_parse_derived_path.py` (nixidae/nixidae#1709)."""
+    with pytest.raises(ValueError, match="not an absolute path"):
+        DerivedPath.parse(f"0{DRV}^")
+
+
 def test_a_star_inside_a_chain_is_a_name_and_not_every_output() -> None:
     """`a.drv^*^bin`: the outer level asks for an output literally named `*`."""
     outer = DerivedPath(f"{DRV}!*!bin").outer

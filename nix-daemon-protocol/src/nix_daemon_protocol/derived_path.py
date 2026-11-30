@@ -203,10 +203,13 @@ def _parse(text: str, separator: str) -> tuple[SingleDerivedPath, OutputsSpec | 
     the command line and to `StorePathWithOutputs::toDerivedPath`, which the wire stopped using at protocol
     1.30; reading it here built the derivation of `builtins.unsafeDiscardOutputDependency drvPath`, where
     `nix-daemon` answers the path itself (`build.sh:91`).
+
+    The derivation is parsed before the outputs: `parseWithSingle` is an argument of `Built::parse`
+    (`derived-path.cc:158`), so a text bad in both is refused for its store path.
     """
     head, found, last = text.rpartition(separator)
     if not found:
         return SingleDerivedPath(path=_store_path(text)), None
-    outputs = parse_outputs_spec(last)
     root, *chain = head.split(separator)
-    return SingleDerivedPath(path=_store_path(root), outputs=tuple(chain)), outputs
+    drv = SingleDerivedPath(path=_store_path(root), outputs=tuple(chain))
+    return drv, parse_outputs_spec(last)
