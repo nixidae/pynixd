@@ -32,7 +32,7 @@ from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 from pynixd_store.content_address import content_addressed_path, fixed_output_address
 from pynixd_store.drv_hash import make_output_path, output_path_name
-from pynixd_store.drv_parser import ChildMapNode, _aterm_escape, drv_bytes
+from pynixd_store.drv_parser import ChildMapNode, drv_bytes, from_basic_derivation
 from pynixd_store.store_path import StorePath
 from pynixd_store.utils import nix32_encode
 
@@ -144,101 +144,17 @@ def unparse_basic_derivation(drv: BasicDerivation) -> str:
     derivation has no input derivation, so the form is `Derive(` and never
     `DrvWithVersion(`.
     """
-    return _unparse_basic_derivation(drv, mask_outputs=False)
-
-
-def _unparse_basic_derivation(drv: BasicDerivation, mask_outputs: bool = True) -> str:
-    """Serialize a BasicDerivation to ATerm format, optionally masking output paths."""
-    parts: list[str] = ["Derive("]
-
-    out_parts: list[str] = []
-    for name, o in sorted(drv.outputs.items()):
-        path = "" if mask_outputs else o.path
-        out_parts.append(
-            f'("{name}","{_aterm_escape(path)}","{_aterm_escape(o.method)}","{_aterm_escape(o.hash_digest)}")',
-        )
-    parts.append(f"[{','.join(out_parts)}],")
-
-    parts.append("[],")
-
-    srcs = ",".join(f'"{_aterm_escape(str(p))}"' for p in sorted(str(p) for p in drv.input_srcs))
-    parts.append(f"[{srcs}],")
-
-    parts.append(f'"{_aterm_escape(drv.platform)}",')
-    parts.append(f'"{_aterm_escape(drv.builder)}",')
-
-    args = ",".join(f'"{_aterm_escape(a)}"' for a in drv.args)
-    parts.append(f"[{args}],")
-
-    env_parts: list[str] = []
-    for k, v in sorted(drv.env.items()):
-        env_parts.append(f'("{_aterm_escape(k)}","{_aterm_escape(v)}")')
-    parts.append(f"[{','.join(env_parts)}]")
-
-    parts.append(")")
-    return "".join(parts)
-
-
-def _unparse_derivation_for_hash(
-    drv: Derivation,
-    input_drv_hashes: dict[str, list[str]] | None = None,
-) -> str:
-    """Serialize a Derivation to ATerm for hashDerivationModulo.
-
-    Like Derivation.serialize() but replaces input_drvs keys with the
-    given hex hash strings (matching what Nix's hashDerivationModulo
-    produces after substituting input drv references with their modulo
-    hashes).
-
-    Args:
-        drv: The derivation to serialize.
-        input_drv_hashes: {hex_hash: [output_names]} replacement for
-            input_drvs.  When None, the original input_drvs are used
-            with their store-path keys (same as serialize()).
-    """
-    parts: list[str] = ["Derive("]
-
-    out_parts = [
-        f'("{_aterm_escape(o.name)}","{_aterm_escape(o.path)}",'
-        f'"{_aterm_escape(o.hash_algo)}","{_aterm_escape(o.hash_value)}")'
-        for o in sorted(drv.outputs, key=lambda x: x.name)
-    ]
-    parts.append(f"[{','.join(out_parts)}],")
-
-    if input_drv_hashes is not None:
-        drv_parts = [
-            f'("{_aterm_escape(key)}",[{",".join(f'"{_aterm_escape(o)}"' for o in outs)}])'
-            for key, outs in sorted(input_drv_hashes.items(), key=lambda x: x[0])
-        ]
-    else:
-        drv_parts = [
-            f'("{_aterm_escape(str(drv_path))}",[{",".join(f'"{_aterm_escape(o)}"' for o in outputs)}])'
-            for drv_path, outputs in sorted(drv.input_drvs.items(), key=lambda x: str(x[0]))
-        ]
-    parts.append(f"[{','.join(drv_parts)}],")
-
-    srcs = ",".join(f'"{_aterm_escape(str(p))}"' for p in sorted(str(p) for p in drv.input_srcs))
-    parts.append(f"[{srcs}],")
-
-    parts.append(f'"{_aterm_escape(drv.platform)}",')
-    parts.append(f'"{_aterm_escape(drv.builder)}",')
-
-    args = ",".join(f'"{_aterm_escape(a)}"' for a in drv.args)
-    parts.append(f"[{args}],")
-
-    env_parts = [f'("{_aterm_escape(k)}","{_aterm_escape(v)}")' for k, v in sorted(drv.env.items())]
-    parts.append(f"[{','.join(env_parts)}]")
-
-    parts.append(")")
-    return "".join(parts)
+    return from_basic_derivation(drv).serialize()
 
 
 def _hash_derivation_modulo(
     drv: BasicDerivation,
     mask_outputs: bool = True,
 ) -> dict[str, bytes]:
-    """Compute the hashDerivationModulo for a BasicDerivation (one hash per output)."""
-    aterm = _unparse_basic_derivation(drv, mask_outputs=mask_outputs)
+    """`hashDerivation` of `fullyMaskDerivation` (`derivation/masked.cc:247`): a resolved derivation has no input
+    derivation, so the hash needs no lookup. One hash, for every output.
+    """
+    aterm = from_basic_derivation(drv).unparse(maskOutputs=mask_outputs)
     h = hashlib.sha256(drv_bytes(aterm)).digest()
     return dict.fromkeys(drv.outputs, h)
 
