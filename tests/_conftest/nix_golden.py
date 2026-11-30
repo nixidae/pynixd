@@ -114,7 +114,16 @@ TOP_LEVEL_CALL = re.compile(r"^(?P<indent>[ \t]*)(?P<macro>[A-Z][A-Z0-9_]*)\((?P
 indents its cases inside a namespace, and a body indents `ASSERT_EQ(`."""
 
 GTEST_MACROS = frozenset(
-    {"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "BENCHMARK_CAPTURE", "RC_GTEST_PROP", "RC_GTEST_FIXTURE_PROP"}
+    {
+        "TEST",
+        "TEST_F",
+        "TEST_P",
+        "TYPED_TEST",
+        "BENCHMARK_CAPTURE",
+        "RC_GTEST_PROP",
+        "RC_GTEST_FIXTURE_PROP",
+        "RC_GTEST_TYPED_FIXTURE_PROP",
+    }
 )
 """The macros whose first two arguments are the fixture and the test's name."""
 
