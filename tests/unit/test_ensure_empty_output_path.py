@@ -48,7 +48,7 @@ class RecordingStore:
 
 
 def _goal(store: RecordingStore) -> EnsureDerivedPathGoal:
-    engine = SimpleNamespace(ctx=SimpleNamespace(local_store=store))
+    engine = SimpleNamespace(hold=None, ctx=SimpleNamespace(local_store=store))
     return EnsureDerivedPathGoal(
         engine=cast("GoalEngine", engine),
         derived_path=DerivedPath(f"{_DRV}!out"),

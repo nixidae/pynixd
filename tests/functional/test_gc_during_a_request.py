@@ -17,6 +17,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
+from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.requests import BuildPathsWithResultsGoal
 from pynixd.store import LocalDBStore
 from tests._conftest.constants import SESSION_NIX_CONFIG
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nix_daemon_protocol.build_paths_with_results import BuildPathsWithResultsResponse
+    from pynixd_store.store_path import StorePath
 
 DYN_NIX_CONFIG = for_dynamic_derivations(substituters=host_daemon_substituters())
 
@@ -111,3 +113,40 @@ async def test_a_collection_during_the_request_leaves_the_drv_it_made_again(
     assert dead.strip() in swept[0], "the pass left a dead path, so it proves nothing"
     assert rc == 0, f"the read after a pass during its request failed:\n{stdboth}"
     assert stdout.strip() == "hello", stdout
+
+
+async def test_a_collection_after_the_check_leaves_an_input_that_was_valid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sg1, 2026-11-30: a pass deleted a valid input between its goal's check and its root (nixidae/nixidae#1701).
+
+    The build of its referrer then failed as "path '...-kubevirt-disk-images' is not valid".
+    """
+    async with _pressed(tmp_path) as (server, uri):
+        store = ["--option", "builders", "", "--store", uri]
+        build = [str(CLIENT_BIN), "build", *store, "--no-link", "--print-out-paths", "--file", str(TEST_NIX)]
+        _, leaf, _, _ = await run_subproc([*build, "minimal.leaf"], expected_retcode=0)
+        leaf = leaf.strip()
+        decoy = tmp_path / "decoy"
+        decoy.write_text("dead")
+        _, dead, _, _ = await run_subproc(
+            [str(CLIENT_BIN), "store", "add", *store, "--mode", "flat", str(decoy)], expected_retcode=0
+        )
+
+        checked = EnsureDerivedPathGoal._input_outputs_requiring_goals
+        swept: list[set[str]] = []
+
+        # A valid input gets no goal. The pass lands where sg1's did: after that check, before the build.
+        async def then_a_pass(self: EnsureDerivedPathGoal, drv_path: StorePath, output_names: list[str]) -> set[str]:
+            needed = await checked(self, drv_path, output_names)
+            if not needed:
+                done = await Collector(server.ctx).run(PynixdGCAction.EXECUTE)
+                swept.append({str(path) for path in done.store_paths})
+            return needed
+
+        monkeypatch.setattr(EnsureDerivedPathGoal, "_input_outputs_requiring_goals", then_a_pass)
+        rc, _, _, stdboth = await run_subproc([*build, "minimal.dependent"], expected_retcode=None)
+    assert swept, "no pass ran after the input's check"
+    assert dead.strip() in swept[0], "the pass left a dead path, so it proves nothing"
+    assert leaf not in swept[0], f"the pass deleted the input {leaf}"
+    assert rc == 0, f"the build after a pass failed:\n{stdboth}"

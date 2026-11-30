@@ -103,6 +103,19 @@ type InputNode = tuple[str, tuple[str, ...]]
 """An input derivation and the chain to it: what Nix makes one goal for."""
 
 
+async def _held_and_valid(engine: GoalEngine, path: StorePath) -> bool:
+    """Root *path* for the client, then say whether it is valid: `addTempRoot` before `isValidPath`.
+
+    The other order leaves a valid path unrooted until its goal ends, and a collection in between deletes it.
+    sg1, 2026-11-30: a valid input got no goal and no root, and its referrer's build failed with
+    "path '...-kubevirt-disk-images' is not valid". nixidae/nixidae#1701.
+    """
+    if engine.hold is not None:
+        await engine.hold([path])
+    response = await engine.ctx.local_store.execute(IsValidPathRequest(path=StorePath(path=str(path))), mark=False)
+    return bool(response.valid)
+
+
 @dataclass
 class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     """Coordinate the production of a derived path via substitution or build."""
@@ -816,10 +829,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         resolved_outputs: dict[str, StorePath] = {}
         for key, realisation in built.items():
             path = StorePath(str(realisation.out_path))
-            valid = await self.engine.ctx.local_store.execute(
-                IsValidPathRequest(path=StorePath(path=str(path))), mark=False
-            )
-            if not valid.valid:
+            if not await _held_and_valid(self.engine, path):
                 # A realisation outlives a collection of its path. Nix then
                 # substitutes the realised path (`derivation-goal.cc:113-122`)
                 # before it builds. nixidae/nixidae#1004.
@@ -936,10 +946,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         resolved_outputs: dict[str, StorePath] = {}
         for key, realisation in built.items():
             path = StorePath(str(realisation.out_path))
-            valid = await self.engine.ctx.local_store.execute(
-                IsValidPathRequest(path=StorePath(path=str(path))), mark=False
-            )
-            if not valid.valid:
+            if not await _held_and_valid(self.engine, path):
                 return None
             resolved_outputs[key.rpartition("!")[2]] = path
 
@@ -1649,10 +1656,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             if not output_path or self.build_mode == BuildMode.REPAIR:
                 needed.add(output_name)
                 continue
-            response = await self.engine.ctx.local_store.execute(
-                IsValidPathRequest(path=StorePath(path=str(output_path))), mark=False
-            )
-            if not response.valid:
+            if not await _held_and_valid(self.engine, StorePath(str(output_path))):
                 needed.add(output_name)
         return needed
 
@@ -1699,10 +1703,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
         results: dict[str, GoalResult] = {}
         for output_name, path in selected.items():
-            response = await self.engine.ctx.local_store.execute(
-                IsValidPathRequest(path=StorePath(path=str(path))), mark=False
-            )
-            if response.valid:
+            if await _held_and_valid(self.engine, path):
                 results[output_name] = GoalResult(
                     result=goal_success().result,
                     resolved_outputs={output_name: path},

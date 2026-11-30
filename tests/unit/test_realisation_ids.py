@@ -213,6 +213,9 @@ class FakeEngine:
     substitution_queue = None
     """No backend: the goal asks the daemon only for a client that names a substituter."""
 
+    hold = None
+    """No client session to root paths for."""
+
     def __init__(self, response: BuildResult) -> None:
         self.local_store = FakeLocalStore()
         self.ctx = cast("Any", _Ctx(self.local_store))

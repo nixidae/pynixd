@@ -76,6 +76,9 @@ class FakeGoalEngine:
     child_goal: ClassVar[type[FakeChildGoal]] = FakeChildGoal
     """The goal of an input derivation, which a test replaces to give it a result."""
 
+    hold = None
+    """No client session to root paths for."""
+
     def __init__(self) -> None:
         self.build_goals: list[FakeBuildGoal] = []
         self.child_goals: list[FakeChildGoal] = []

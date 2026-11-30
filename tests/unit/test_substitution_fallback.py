@@ -38,7 +38,7 @@ class InvalidStore:
 
 
 def _goal(*, fallback: bool) -> EnsureDerivedPathGoal:
-    engine = SimpleNamespace(ctx=SimpleNamespace(local_store=InvalidStore()))
+    engine = SimpleNamespace(hold=None, ctx=SimpleNamespace(local_store=InvalidStore()))
     goal = EnsureDerivedPathGoal(
         engine=cast("GoalEngine", engine),
         derived_path=DerivedPath(f"{_DRV}!out"),
