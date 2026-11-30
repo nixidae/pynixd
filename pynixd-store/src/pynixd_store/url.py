@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import string
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import structlog
 
@@ -11,6 +11,20 @@ log = structlog.get_logger(__name__)
 
 _URL_CHARS = frozenset(string.ascii_letters + string.digits + "-._~" + "!$&'()*+,;=" + ":@/%[]")
 """What RFC 3986 allows outside a query and a fragment: unreserved, sub-delims, the delimiters, `%`."""
+
+
+def display_url(url: str) -> str:
+    """`FileTransferRequest::displayUri` (`filetransfer.cc`): *url* without its user and password, for a log line."""
+    split = urlsplit(url)
+    if "@" not in split.netloc:
+        return url
+    return urlunsplit(split._replace(netloc=split.netloc.rpartition("@")[2]))
+
+
+def without_password(authority: str) -> str:
+    """*authority* with the user kept and the password dropped: a name that tells two users apart and holds no secret."""
+    userinfo, sep, host = authority.rpartition("@")
+    return f"{userinfo.partition(':')[0]}@{host}" if sep else authority
 
 
 def invalid_character(url: str) -> str | None:

@@ -27,6 +27,7 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.s3_url import DEFAULT_REGION
 from pynixd_store.signing import PublicKey, SecretKey, check_signatures, sign_path_info
+from pynixd_store.url import display_url
 
 from ..exceptions import CacheFault, CacheUnopened, PathGone
 from ..serde import QueryPathInfoRequest
@@ -223,7 +224,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             ) as response:
                 return response.status, await response.read()
         except (TimeoutError, aiohttp.ClientError, OSError) as e:
-            raise CacheFault(f"{method} {url}: {e!r}") from e
+            raise CacheFault(f"{method} {display_url(url)}: {e!r}") from e
 
     async def _expect(
         self, method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
@@ -249,7 +250,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             if status == 404:
                 text = cache_info_text(self.store_dir)
                 await self._expect("PUT", "nix-cache-info", text.encode(), content_type=CACHE_INFO_TYPE)
-                log.info("s3_cache_info_written", store_id=self.store_id, url=self.url)
+                log.info("s3_cache_info_written", store_id=self.store_id, url=display_url(self.url))
                 return parse_cache_info(text, self.priority, self.store_dir)
         except CacheFault as e:
             raise CacheUnopened(str(e)) from e

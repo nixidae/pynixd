@@ -18,6 +18,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.background import Background
 from pynixd_store.content_address import content_addressed_path, is_content_addressed, store_path_name
 from pynixd_store.source import Pieces
+from pynixd_store.url import display_url
 
 from . import metrics
 from .answer import Answer
@@ -249,7 +250,7 @@ class SubstitutionQueue:
         urls = [url for url in self.ctx.trust.substituters if reference_key(url) == store.reference_key]
         for url in urls:
             retry_in = self.client_substituters.start_failed(url)
-            log.warning("substituter_restarts_later", store_id=store.store_id, url=url, retry_in=retry_in)
+            log.warning("substituter_restarts_later", store_id=store.store_id, url=display_url(url), retry_in=retry_in)
         self.restarting = (*self.restarting, *(url for url in urls if url not in self.restarting))
 
     def note_daemon_substituters(self, substituters: Iterable[str]) -> None:

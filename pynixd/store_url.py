@@ -24,7 +24,7 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_dir import store_dir
-from pynixd_store.url import decode_query, invalid_character
+from pynixd_store.url import decode_query, display_url, invalid_character, without_password
 
 from .config import (
     ExternalUnixStoreSpec,
@@ -122,7 +122,13 @@ def _http(ref: StoreReference) -> StoreSpecBase | None:
     if settings is None:
         return None
     url = f"{ref.scheme}://{ref.authority}{ref.path}"
-    name = _name("http", ref.authority, ref.path, _store_dir_part(settings), "trusted" if settings["trusted"] else "")
+    name = _name(
+        "http",
+        without_password(ref.authority),
+        ref.path,
+        _store_dir_part(settings),
+        "trusted" if settings["trusted"] else "",
+    )
     return HTTPBinaryCacheSpec.model_validate({"store_id": StoreId(name), "url": url, **settings})
 
 
@@ -270,7 +276,7 @@ def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
     )
     # Two URLs to one host differ in a key or a command; the hash keeps their ids apart.
     digest = hashlib.sha256(repr(spec.reference_key()).encode()).hexdigest()[:8]
-    return spec.model_copy(update={"store_id": StoreId(_name("ssh-ng", ref.authority, digest))})
+    return spec.model_copy(update={"store_id": StoreId(_name("ssh-ng", without_password(ref.authority), digest))})
 
 
 SCHEMES: Final[Mapping[str, Callable[[StoreReference], StoreSpecBase | None]]] = MappingProxyType(
@@ -334,10 +340,10 @@ def substituter_spec(url: str, settings: PynixdSettings, *, prefix: str = "") ->
     if spec is None:
         return None
     if is_own_cache(url, settings):
-        log.info("substituter_is_own_cache", url=url)
+        log.info("substituter_is_own_cache", url=display_url(url))
         return None
     if isinstance(spec, LocalBinaryCacheSpec) and not os.access(spec.path, os.R_OK | os.X_OK):
-        log.info("substituter_unreadable", url=url)
+        log.info("substituter_unreadable", url=display_url(url))
         return None
     if prefix:
         spec = spec.model_copy(update={"store_id": StoreId(f"{prefix}{spec.store_id}")})

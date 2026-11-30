@@ -17,6 +17,7 @@ import structlog
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd_store.background import Background
+from pynixd_store.url import display_url
 
 from .config import BinaryCacheSpecBase
 from .cooldown import Cooldown
@@ -94,7 +95,7 @@ class ClientSubstituters:
             except (StoreDirMismatch, CacheUnopened, _StartFailed):
                 continue
             if store is None:
-                log.debug("client_substituter_only_the_daemon_reaches", url=url)
+                log.debug("client_substituter_only_the_daemon_reaches", url=display_url(url))
                 return None
             if not store.opened:
                 continue
@@ -128,7 +129,7 @@ class ClientSubstituters:
                 # check on a hit in the narinfo disk cache, whose row holds the StoreDir unread, so Nix keeps
                 # the cache once any client of `/nix/store` has used it. pynixd checks every time; the
                 # cache's answers are for paths of another store. nixidae/nixidae#1241.
-                log.warning("client_substituter_dropped", url=url, exc_info=True)
+                log.warning("client_substituter_dropped", url=display_url(url), exc_info=True)
                 self._dropped.add(key)
                 raise
             except CacheUnopened:
@@ -138,13 +139,15 @@ class ClientSubstituters:
                 # every client while a `Cooldown` runs, and opens it again after. Measure how often a cache
                 # opens on the first try after its cooldown to reverse it. nixidae/nixidae#1257.
                 cooldown = self._unopened.setdefault(key, Cooldown(now=self._now))
-                log.warning("client_substituter_unopened", url=url, retry_in=cooldown.failed(), exc_info=True)
+                log.warning(
+                    "client_substituter_unopened", url=display_url(url), retry_in=cooldown.failed(), exc_info=True
+                )
                 raise
             except Exception as e:
                 # Another store opens without a connection: `RemoteStore`'s pool connects on first use
                 # (`remote-store.cc:35`), so Nix keeps a dead ssh-ng host. The daemon answers for this one.
                 if self._runs_daemon():
-                    log.warning("client_substituter_start_failed", url=url, exc_info=True)
+                    log.warning("client_substituter_start_failed", url=display_url(url), exc_info=True)
                     return None
                 # NIX-DEVIATION (#27): Nix keeps the dead store (`remote-store.cc:35`), and each op fails when it
                 # uses it. pynixd has no daemon here to answer for it, so `None` would fail every substituting op
@@ -152,7 +155,9 @@ class ClientSubstituters:
                 # starts it again after: the op answers without that substituter. Measure how often a start
                 # succeeds on the first try after its cooldown to reverse it. nixidae/nixidae#1665.
                 cooldown = self._unopened.setdefault(key, Cooldown(now=self._now))
-                log.warning("client_substituter_start_failed", url=url, retry_in=cooldown.failed(), exc_info=True)
+                log.warning(
+                    "client_substituter_start_failed", url=display_url(url), retry_in=cooldown.failed(), exc_info=True
+                )
                 raise _StartFailed(url) from e
             self._unopened.pop(key, None)
             self._made[key] = store
@@ -173,7 +178,7 @@ class ClientSubstituters:
         except Exception:
             if not started:
                 raise
-            log.exception("client_substituter_failed", url=url)
+            log.exception("client_substituter_failed", url=display_url(url))
         finally:
             if self._made.get(key) is store:
                 del self._made[key]

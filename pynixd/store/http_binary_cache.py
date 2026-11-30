@@ -12,6 +12,8 @@ import anyio
 import structlog
 from yarl import URL
 
+from pynixd_store.url import display_url
+
 from ..config import HTTPBinaryCacheSpec
 from ..cooldown import Cooldown
 from ..exceptions import CacheFault, CacheUnopened, NarGone, StoreDirMismatch
@@ -77,7 +79,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
             log.warning(
                 "http_cache_info_fetch_failed",
                 store_id=self.store_id,
-                url=self.url,
+                url=display_url(self.url),
                 error=str(e),
                 retry_in=self.opening.failed(),
             )
@@ -105,19 +107,19 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
                 log.warning(
                     "http_cache_info_fetch_failed",
                     store_id=self.store_id,
-                    url=self.url,
+                    url=display_url(self.url),
                     error=str(e),
                     retry_in=self.opening.failed(),
                 )
                 continue
             except StoreDirMismatch:
                 # Nix's refusal (`binary-cache-store.cc:58`) is final: the cache stays out.
-                log.exception("http_cache_store_dir_mismatch", store_id=self.store_id, url=self.url)
+                log.exception("http_cache_store_dir_mismatch", store_id=self.store_id, url=display_url(self.url))
                 return
             self._take_cache_info(info)
             self.opening.succeeded()
             self._opened = True
-            log.info("http_cache_opened", store_id=self.store_id, url=self.url)
+            log.info("http_cache_opened", store_id=self.store_id, url=display_url(self.url))
 
     async def close(self) -> None:
         if self._session is not None:
@@ -146,7 +148,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
             timeout=_TRANSFER_TIMEOUT,
         ) as response:
             if response.status in (403, 404):
-                raise NarGone(f"file '{narinfo.url}' does not exist in binary cache '{self.url}'")
+                raise NarGone(f"file '{narinfo.url}' does not exist in binary cache '{display_url(self.url)}'")
             if response.status != 200:
                 raise RuntimeError(f"HTTP cache returned {response.status} for {nar_url}")
             if narinfo.compression == "none":
@@ -174,12 +176,12 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
                 self._sent(url), headers=await self._headers(url), raise_for_status=False
             ) as response:
                 if response.status == 404:
-                    raise CacheUnopened(f"'{self.url}' does not appear to be a binary cache")
+                    raise CacheUnopened(f"'{display_url(self.url)}' does not appear to be a binary cache")
                 if response.status != 200:
-                    raise CacheUnopened(f"{url}: HTTP {response.status}")
+                    raise CacheUnopened(f"{display_url(url)}: HTTP {response.status}")
                 text = await response.text()
         except (TimeoutError, aiohttp.ClientError, OSError) as e:
-            raise CacheUnopened(f"{url}: {e!r}") from e
+            raise CacheUnopened(f"{display_url(url)}: {e!r}") from e
         return parse_cache_info(text, self.priority, self.store_dir)
 
     async def _get_file(self, name: str) -> str | None:
@@ -196,10 +198,10 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
                     if response.status == 404:
                         return None
                     if response.status != 200:
-                        raise CacheFault(f"{url}: HTTP {response.status}")
+                        raise CacheFault(f"{display_url(url)}: HTTP {response.status}")
                     return await response.text()
             except (TimeoutError, aiohttp.ClientError, OSError) as ex:
-                raise CacheFault(f"{url}: {ex!r}") from ex
+                raise CacheFault(f"{display_url(url)}: {ex!r}") from ex
 
     def _sent(self, url: str) -> str | URL:
         """*url* as the request line carries it."""
