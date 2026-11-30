@@ -8,7 +8,6 @@ master's words for a base name (`MASTER_WORDS`).
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
@@ -16,14 +15,23 @@ import pytest
 from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 from hypothesis import given, strategies as st
 
-from nix_daemon_protocol.store_path import NIX32_CHARS, StorePath, canon_path, check_base
-from tests.client.parsers import EXTENDED, STANDARD, Accepted, Refused, mutated
+from nix_daemon_protocol.store_path import NIX32_CHARS, StorePath, check_base
+from tests.client.parsers import (
+    ANSI,
+    EXTENDED,
+    MASTER_WORDS,
+    NOT_TEXT,
+    STANDARD,
+    STORE,
+    Accepted,
+    Refused,
+    base_words_compare,
+    mutated,
+    text_of,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-STORE = "/nix/store"
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 _hashes = st.text(alphabet=sorted(NIX32_CHARS), min_size=32, max_size=32)
 _names = st.one_of(
@@ -40,37 +48,11 @@ paths = mutated(
 )
 
 
-NOT_TEXT = "<not UTF-8>"
-"""Nix names an illegal non-ASCII character by its first byte, so its message is no text; pynixd names the whole
-character (`check_name`). Such a refusal is compared by verdict alone."""
-
-
-def text_of(error: NixError) -> str:
-    # `info.msg_bytes()`, not `str(error)`: that one ends at a NUL byte of the input (nixidae/nixidae#1712).
-    try:
-        return _ANSI.sub("", error.info.msg_bytes().decode())
-    except UnicodeDecodeError:
-        return NOT_TEXT
-
-
-def _has_master_words() -> bool:
-    try:
-        huggorm.StorePath("e" * 33)
-    except NixError as error:
-        return "basename" in text_of(error)
-    raise AssertionError("Nix accepted a base name of 'e'")
-
-
-MASTER_WORDS = _has_master_words()
-"""Whether this lane's Nix checks a base name in master's order and words (NixOS/nix#16580), as pynixd does. On an
-older Nix, a refusal of the base name is compared by verdict alone."""
-
-
 def ours(read: Callable[[], str]) -> Accepted[str] | Refused:
     try:
         return Accepted(read())
     except ValueError as error:
-        return Refused(_ANSI.sub("", str(error)))
+        return Refused(ANSI.sub("", str(error)))
 
 
 def theirs(read: Callable[[], object]) -> Accepted[str] | Refused:
@@ -103,12 +85,9 @@ def store() -> Callable[[str], object]:
 
 
 def compare_path(parse: Callable[[str], object], path: str) -> None:
-    try:
-        in_store = canon_path(path).rpartition("/")[0] == STORE
-    except ValueError:
-        in_store = False
-    words = MASTER_WORDS or not in_store
-    same(ours(lambda: StorePath.in_store(path, STORE).name), theirs(lambda: parse(path)), words=words)
+    same(
+        ours(lambda: StorePath.in_store(path, STORE).name), theirs(lambda: parse(path)), words=base_words_compare(path)
+    )
 
 
 @STANDARD

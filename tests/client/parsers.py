@@ -9,12 +9,20 @@ deletes or replaces characters drawn from `TRICKY`.
 from __future__ import annotations
 
 import os
+import re
 import string
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
+from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 from hypothesis import HealthCheck, settings, strategies as st
 from hypothesis.database import DirectoryBasedExampleDatabase
+
+from nix_daemon_protocol.store_path import canon_path, check_base
+
+STORE = "/nix/store"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +57,50 @@ def mutated(draw: st.DrawFn, base: st.SearchStrategy[str]) -> str:
         piece = "" if edit == "delete" else draw(_pieces)
         text = text[:at] + piece + text[at + (edit != "insert") :]
     return text
+
+
+NOT_TEXT = "<not UTF-8>"
+"""Nix names an illegal non-ASCII character by its first byte, so its message is no text; pynixd names the whole
+character (`check_name`). Such a refusal is compared by verdict alone."""
+
+
+def text_of(error: NixError) -> str:
+    # `info.msg_bytes()`, not `str(error)`: that one ends at a NUL byte of the input (nixidae/nixidae#1712).
+    try:
+        return ANSI.sub("", error.info.msg_bytes().decode())
+    except UnicodeDecodeError:
+        return NOT_TEXT
+
+
+def _has_master_words() -> bool:
+    try:
+        huggorm.StorePath("e" * 33)
+    except NixError as error:
+        return "basename" in text_of(error)
+    raise AssertionError("Nix accepted a base name of 'e'")
+
+
+MASTER_WORDS = _has_master_words()
+"""Whether this lane's Nix checks a base name in master's order and words (NixOS/nix#16580), as pynixd does. On an
+older Nix, a refusal of the base name is compared by verdict alone."""
+
+
+def base_words_compare(path: str) -> bool:
+    """Whether a refusal of *path* compares in words on this lane: always with `MASTER_WORDS`, else unless the
+    refusal is of a base name in the store."""
+    if MASTER_WORDS:
+        return True
+    try:
+        parent, _, base = canon_path(path).rpartition("/")
+    except ValueError:
+        return True
+    if parent != STORE:
+        return True
+    try:
+        check_base(base)
+    except ValueError:
+        return False
+    return True
 
 
 def _database() -> DirectoryBasedExampleDatabase | None:
