@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import string
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -9,8 +10,21 @@ import structlog
 
 log = structlog.get_logger(__name__)
 
-_URL_CHARS = frozenset(string.ascii_letters + string.digits + "-._~" + "!$&'()*+,;=" + ":@/%[]")
-"""What RFC 3986 allows outside a query and a fragment: unreserved, sub-delims, the delimiters, `%`."""
+_PATH_CHARS = frozenset(string.ascii_letters + string.digits + "-._~" + "!$&'()*+,;=" + ":@/%")
+"""What RFC 3986 allows in a scheme and a path: unreserved, sub-delims, the delimiters, `%`."""
+
+_AUTHORITY_CHARS = _PATH_CHARS | frozenset("[]")
+"""The same plus the brackets of an IPv6 host."""
+
+_QUERY_CHARS = _AUTHORITY_CHARS | frozenset('? "')
+"""What Nix 2.35 accepts in a store URL's query: boost's query, with the space and the quote that the lenient
+parse encodes (`url.cc:103`). Probed: `[` and `?` pass, `^` and `<` fail."""
+
+_FRAGMENT_CHARS = _PATH_CHARS | frozenset('?#^ "')
+"""What Nix 2.35 accepts in a fragment, with the lenient parse's `^`, space and quote (`url.cc:98`). Probed: `#`
+and `?` pass, `[` and `<` fail."""
+
+_BAD_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 
 def display_url(url: str) -> str:
@@ -28,10 +42,23 @@ def without_password(authority: str) -> str:
 
 
 def invalid_character(url: str) -> str | None:
-    """The first character before the query that makes *url* no URL, as `parseURL(url, lenient=true)` (`url.cc:119`)
-    refuses it, or `None`. The lenient parse relaxes only the query and the fragment."""
-    head = url.partition("?")[0].partition("#")[0]
-    return next((char for char in head if char not in _URL_CHARS), None)
+    """The first character that makes *url* no URL, as `parseURL(url, lenient=true)` (`url.cc:119`) refuses it, or
+    `None`. A `%` that two hex digits do not follow is one: boost refuses it in every part of a URL."""
+    rest, _, fragment = url.partition("#")
+    head, _, query = rest.partition("?")
+    scheme, sep, after = head.partition("://")
+    authority, slash, path = after.partition("/") if sep else ("", "", head)
+    parts = (
+        (scheme + sep, _PATH_CHARS),
+        (authority, _AUTHORITY_CHARS),
+        (slash + path, _PATH_CHARS),
+        (query, _QUERY_CHARS),
+        (fragment, _FRAGMENT_CHARS),
+    )
+    char = next((char for part, chars in parts for char in part if char not in chars), None)
+    if char is None and _BAD_PERCENT.search(url):
+        return "%"
+    return char
 
 
 def decode_query(query: str) -> dict[str, str]:
