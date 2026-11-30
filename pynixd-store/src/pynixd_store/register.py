@@ -151,7 +151,8 @@ async def _check_invariants(
     # so no variable names one, and only a content-addressed derivation may use it.
     rpc_outputs = BUILDER_RPC in parsed.required_system_features
     kinds = [DerivationOutput(path=o.path, method=o.hash_algo, hash_digest=o.hash_value).kind for o in parsed.outputs]
-    if rpc_outputs and OutputKind.INPUT_ADDRESSED in kinds:
+    # `Type::InputAddressed` holds a deferred output too (`derivations.cc:396`).
+    if rpc_outputs and {OutputKind.INPUT_ADDRESSED, OutputKind.DEFERRED} & set(kinds):
         raise RegistrationError(
             f"derivation uses the '{magenta(BUILDER_RPC)}' feature, which may only be used with content-addressing "
             "derivations"
