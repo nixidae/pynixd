@@ -72,6 +72,10 @@ def derivation(doc: dict[str, Any]) -> Derivation:
             nested[StorePath(base)] = node(value)
         else:
             simple[StorePath(base)] = list(value["outputs"])
+    env = dict(doc["env"])
+    if "structuredAttrs" in doc:
+        # `StructuredAttrs::unparse`: nlohmann's `dump()`, keys sorted, no space.
+        env["__json"] = json.dumps(doc["structuredAttrs"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return Derivation(
         outputs=[output(doc["name"], name, value) for name, value in sorted(doc["outputs"].items())],
         input_drvs=simple,
@@ -79,7 +83,7 @@ def derivation(doc: dict[str, Any]) -> Derivation:
         platform=doc["system"],
         builder=doc["builder"],
         args=list(doc["args"]),
-        env=dict(doc["env"]),
+        env=env,
         is_dynamic=bool(nested),
         dynamic_input_drvs=nested,
     )
