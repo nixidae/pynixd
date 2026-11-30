@@ -99,7 +99,7 @@ async def prepare(info: ValidPathInfo, layout: StoreLayout, features: Collection
     outputs: dict[str, str] = {}
     warnings: list[str] = []
     if path.endswith(_DRV_EXTENSION):
-        outputs = await _derivation_outputs(path, layout, features, warnings)
+        outputs = await derivation_outputs(path, layout, features, warnings)
 
     deriver = str(unkeyed.deriver) if unkeyed.deriver else None
     return Registration(
@@ -118,7 +118,7 @@ async def prepare(info: ValidPathInfo, layout: StoreLayout, features: Collection
     )
 
 
-async def _derivation_outputs(
+async def derivation_outputs(
     drv_path: str, layout: StoreLayout, features: Collection[str], warnings: list[str]
 ) -> dict[str, str]:
     """`readInvalidDerivation`, `checkInvariants` and `outputsAndOptPaths` (`local-store.cc:731`).
