@@ -180,6 +180,15 @@ def runner_refusal(request: BuildDerivationRequest) -> str | None:
     return drv_refusal(request.derivation)
 
 
+def plain_pod_refusal(request: BuildDerivationRequest) -> str | None:
+    """Why a build pod without a runner cannot build *request*. Only a runner pod keeps the pod's network for a
+    fixed-output build (`NETWORK_ANNOTATION`); nixkube's NetworkPolicy gives every other build pod no egress, so
+    a fetch there can only fail, and a failed build is not retried elsewhere. nixidae/nixidae#1694."""
+    if any(output.kind is OutputKind.CA_FIXED for output in request.derivation.outputs.values()):
+        return "a build pod without a runner has no network for a fixed-output build"
+    return None
+
+
 class PodUnplaced(InfrastructureError):
     """No node took the pod in `schedule_seconds`."""
 
@@ -434,7 +443,8 @@ class BuildPodStore(ScheduledStore):
             size = size_pod(cores=self.spec.pod_cores, memory_bytes=None, model=None, cores_used=None)
         template = template or self.spec.templates[0]
         runner = self.runners.get(template)
-        if runner is not None and (refused := runner_refusal(request)) is not None:
+        refused = runner_refusal(request) if runner is not None else plain_pod_refusal(request)
+        if refused is not None:
             raise StoreRefuses(f"{self.store_id}: {refused}")
         if runner is not None and self.spec.farm is not None and runner_root is None:
             raise InfrastructureError(f"{self.store_id}: a runner pod's farm needs the runner's own store")

@@ -133,6 +133,21 @@ async def test_a_runner_pod_store_sends_a_build_it_refuses_elsewhere() -> None:
     assert issubclass(StoreRefuses, InfrastructureError)
 
 
+@pytest.mark.anyio
+async def test_a_build_pod_without_a_runner_sends_a_fixed_output_build_elsewhere() -> None:
+    """Only a runner pod keeps the pod's network (`NETWORK_ANNOTATION`); nixkube's NetworkPolicy gives any other
+    build pod no egress, so a fetch there can only fail. nixidae/nixidae#1694."""
+    store = BuildPodStoreSpec(templates=["buildpod"], central_host="10.0.0.1").to_store("pods")
+    store.runners = {"buildpod": None}
+    request = BuildDerivationRequest(drv_path=DRV, derivation=_drv(outputs={"out": FIXED}), build_mode=BuildMode.NORMAL)
+
+    async def ignored(_line: str) -> None:
+        pass
+
+    with pytest.raises(StoreRefuses, match="pods: a build pod without a runner has no network"):
+        await store.build(request, ignored, template="buildpod")
+
+
 def _template(resources: dict[str, object], container: str = "runner") -> KubernetesTemplateSettings:
     return KubernetesTemplateSettings(
         pod={
