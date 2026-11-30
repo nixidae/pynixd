@@ -20,8 +20,10 @@ from nix_daemon_protocol.build_resources import BuildResources
 from nix_daemon_protocol.build_result import DUMMY_DRV_HASH, BuildMode, BuildResult, BuildResultStatus
 from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
 from nix_daemon_protocol.context import ReadContext, WriteContext
+from nix_daemon_protocol.derived_path import DerivedPath as WireDerivedPath
 from nix_daemon_protocol.drv_output import DrvOutput
 from nix_daemon_protocol.io import BytesReader, BytesWriter
+from nix_daemon_protocol.keyed_build_result import KeyedBuildResult
 from nix_daemon_protocol.keyed_drv_output import KeyedDrvOutput
 from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.opt_microseconds import OptMicroseconds
@@ -34,6 +36,7 @@ from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_message import _find_reader, _find_writer
 from nix_daemon_protocol.wire_time import Time
+from pynixd.derived_path import DerivedPath, OutputsAll, OutputsNames, parse_derived_path_legacy
 from pynixd_store.content_address import ContentAddress, Method
 from tests._conftest.nix_golden import Case, cases, golden
 
@@ -101,6 +104,17 @@ def unkeyed_path_info(value: dict[str, Any]) -> UnkeyedValidPathInfo:  # one pat
 
 def path_info(value: dict[str, Any]) -> ValidPathInfo:  # one path info of Nix's JSON
     return ValidPathInfo.model_construct(path=StorePath(value["path"]), info=unkeyed_path_info(value))
+
+
+def derived_path(value: str | dict[str, Any]) -> WireDerivedPath:  # Nix's JSON: a path, or a derivation and outputs
+    """`DerivedPath` from Nix's JSON (`derived-path.cc`), rendered by `pynixd.derived_path`."""
+    if isinstance(value, str):
+        model = DerivedPath._from_components(StorePath(value), (), None)
+    else:
+        outputs = value["outputs"]
+        spec = OutputsAll() if outputs == ["*"] else OutputsNames(frozenset(outputs))
+        model = DerivedPath._from_components(StorePath(value["drvPath"]), (), spec)
+    return WireDerivedPath(str(model))
 
 
 def keyed_drv_output(value: dict[str, str]) -> KeyedDrvOutput:
@@ -196,6 +210,16 @@ SHAPES: dict[str, Shape] = {
         lambda values: [build_result(v, by_name=False) for v in values],
         other_bytes="NIX-DEVIATION at `Realisation.to_writer`: the realisation JSON",
     ),
+    "derived-path-1.30": Shape(
+        (WireDerivedPath,), lambda values: [*map(derived_path, values)], parse_derived_path_legacy
+    ),
+    "keyed-build-result-1.29": Shape(
+        (KeyedBuildResult,),
+        lambda values: [
+            KeyedBuildResult.model_construct(path=derived_path(v["path"]), result=build_result(v, by_name=False))
+            for v in values
+        ],
+    ),
     "drv-output-realisation-with-path-not-hash": Shape(
         (KeyedDrvOutput,), lambda values: [*map(keyed_drv_output, values)]
     ),
@@ -223,11 +247,10 @@ NOT_PORTED: dict[str, str] = {
     "partialOrderingUnordered": PENDING,
     "partialOrderingHigherNumberFewerFeatures": PENDING,
     "partialOrderingEmptyFeatures": PENDING,
-    "derivedPath_1_29": PENDING,
-    "derivedPath_1_30": PENDING,
+    # `StorePathWithOutputs` (`worker-protocol.cc:223`): a bare `.drv` means every output.
+    "derivedPath_1_29": BELOW_FLOOR,
     "buildResult_1_27": BELOW_FLOOR,
     "buildResult_1_28": BELOW_FLOOR,
-    "keyedBuildResult_1_29": PENDING,
     "unkeyedValidPathInfo_1_15": BELOW_FLOOR,
     "validPathInfo_1_15": BELOW_FLOOR,
     "clientHandshakeInfo_1_30": PENDING,
