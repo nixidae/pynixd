@@ -19,7 +19,7 @@ from huggorm.errors import NixError  # type: ignore[import-not-found]  # the typ
 from hypothesis import HealthCheck, settings, strategies as st
 from hypothesis.database import DirectoryBasedExampleDatabase
 
-from nix_daemon_protocol.store_path import canon_path, check_base
+from nix_daemon_protocol.store_path import HASH_LEN, canon_path, check_base
 
 STORE = "/nix/store"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -101,6 +101,27 @@ def base_words_compare(path: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _checks_the_dash() -> bool:
+    try:
+        huggorm.StorePath("0" * 33 + "-x")
+    except NixError:
+        return True
+    return False
+
+
+CHECKS_THE_DASH = _checks_the_dash()
+"""Whether this lane's Nix refuses a base name with no `-` after the hash, as pynixd does. Nix 2.34 does not (the
+NIX-DEFECT of `check_base`)."""
+
+
+def skips_the_dash(path: str) -> bool:
+    """Whether this lane's Nix reads the base name of *path* only because it skips the `-` after the hash."""
+    if CHECKS_THE_DASH:
+        return False
+    base = path.rstrip("/").rpartition("/")[2].encode()
+    return len(base) > HASH_LEN and base[HASH_LEN : HASH_LEN + 1] != b"-"
 
 
 def _database() -> DirectoryBasedExampleDatabase | None:

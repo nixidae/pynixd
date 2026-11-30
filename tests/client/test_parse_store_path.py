@@ -27,6 +27,7 @@ from tests.client.parsers import (
     Refused,
     base_words_compare,
     mutated,
+    skips_the_dash,
     text_of,
 )
 
@@ -74,7 +75,10 @@ def _base(base: str) -> str:
 
 
 def compare_base(base: str) -> None:
-    same(ours(lambda: _base(base)), theirs(lambda: huggorm.StorePath(base)), words=MASTER_WORDS)
+    mine, nix = ours(lambda: _base(base)), theirs(lambda: huggorm.StorePath(base))
+    if isinstance(mine, Refused) and isinstance(nix, Accepted) and skips_the_dash(base):
+        return
+    same(mine, nix, words=MASTER_WORDS)
 
 
 @pytest.fixture(scope="module")
@@ -85,9 +89,10 @@ def store() -> Callable[[str], object]:
 
 
 def compare_path(parse: Callable[[str], object], path: str) -> None:
-    same(
-        ours(lambda: StorePath.in_store(path, STORE).name), theirs(lambda: parse(path)), words=base_words_compare(path)
-    )
+    mine, nix = ours(lambda: StorePath.in_store(path, STORE).name), theirs(lambda: parse(path))
+    if isinstance(mine, Refused) and isinstance(nix, Accepted) and skips_the_dash(path):
+        return
+    same(mine, nix, words=base_words_compare(path))
 
 
 @STANDARD

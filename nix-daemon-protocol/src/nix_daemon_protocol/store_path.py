@@ -69,6 +69,10 @@ def check_base(base: str) -> None:
 
     Nix master's order and words (NixOS/nix#16580, after Nix 2.35): the hash's characters before the `-` after it,
     and "store path basename". Lengths in bytes, as C++ counts them.
+
+    NIX-DEFECT (#23): Nix 2.34's `StorePath::StorePath` (`path.cc:45`) checks no `-` after the hash: `name()`
+    (`path.hh:70`) starts one byte later, whatever that byte is, so `<hash>0-x` names `-x`. pynixd refuses it on
+    every version, as Nix 2.35 does.
     """
     raw = base.encode()
     if len(raw) < HASH_LEN + 1:
