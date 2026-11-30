@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 ROOT = Path("/sys/fs/cgroup")
 LEAF = "pynixd"
 CONTROLLERS = ("cpu", "memory", "io")
+#: `cpu.idle` (Linux 5.15) makes the group SCHED_IDLE; `cpu.weight` 1 is the floor where it is absent.
+LOWEST = (("cpu.weight", "1"), ("cpu.idle", "1"), ("io.weight", "default 1"))
 REMOVE_TRIES = 100
 REMOVE_PAUSE = 0.01
 """Seconds between two tries of `rmdir`: the kernel keeps a cgroup busy until each killed process is gone."""
@@ -150,6 +152,10 @@ def _make() -> Path | None:
     except OSError as e:
         _log.warning("build_cgroup_failed", cgroup=str(path), error=str(e))
         return None
+    # The least CPU and I/O beside pynixd's own leaf. A kernel or a delegation without a file builds at the rest.
+    for name, value in LOWEST:
+        with contextlib.suppress(OSError):
+            (path / name).write_text(value)
     return path
 
 

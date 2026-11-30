@@ -36,6 +36,7 @@ import socket
 import stat
 import struct
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -62,6 +63,13 @@ PR_SET_NO_NEW_PRIVS = 38
 SIOCSIFFLAGS = 0x8914
 IFF_UP, IFF_LOOPBACK, IFF_RUNNING = 0x1, 0x8, 0x40
 SYS_PIVOT_ROOT = {"x86_64": 155, "aarch64": 41, "riscv64": 41}
+SYS_IOPRIO_SET = {"x86_64": 251, "aarch64": 30, "riscv64": 30}
+IOPRIO_WHO_PROCESS = 1
+IOPRIO_CLASS_IDLE = 3
+IOPRIO_CLASS_SHIFT = 13
+#: The kernel lets a process without CAP_SYS_ADMIN change an autogroup's nice once per 100 ms, system-wide.
+AUTOGROUP_TRIES = 50
+AUTOGROUP_PAUSE = 0.02
 #: The same number on every architecture: landlock came after the unified syscall table.
 SYS_LANDLOCK_CREATE_RULESET = 444
 SYS_LANDLOCK_RESTRICT_SELF = 446
@@ -499,9 +507,37 @@ def _close_extra_fds(keep: int) -> None:
     os.closerange(keep + 1, limit if limit != resource.RLIM_INFINITY else 1 << 20)
 
 
+def _lowest_priority() -> None:
+    """Give the builder and all it starts the least CPU and I/O the kernel allows, below pynixd and any client.
+
+    A local Chromium build (`siso`, `ld.lld`, eslint on node) held load 128 on 16 cores, and pynixd's event loop
+    got 0.1-0.2 of a core: its REAPI reads waited 5 s and more. The calls only lower priority, which needs no
+    privilege, and a builder cannot raise it again. Each is best effort: a kernel without one builds at the rest.
+    """
+    with contextlib.suppress(OSError):
+        os.setpriority(os.PRIO_PROCESS, 0, 19)
+    if not LINUX:
+        return
+    with contextlib.suppress(OSError):
+        os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+    if (number := SYS_IOPRIO_SET.get(platform.machine())) is not None:
+        _libc.syscall(number, IOPRIO_WHO_PROCESS, 0, IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT)
+    # `setsid` made a new autogroup, which competes with pynixd's as an equal whatever its tasks' policy.
+    for _ in range(AUTOGROUP_TRIES):
+        try:
+            Path("/proc/self/autogroup").write_text("19")
+        except OSError as e:
+            if e.errno != errno.EAGAIN:
+                return  # no autogroup in this kernel, or it is off
+            time.sleep(AUTOGROUP_PAUSE)
+        else:
+            return
+
+
 def _run_child(spec: ChildSpec, status_fd: int) -> None:
     """`runChild` (`unix/build/derivation-builder.cc:933`) after `commonChildInit` (`child.cc:10`)."""
     os.setsid()
+    _lowest_priority()
     os.dup2(2, 1)
     null = os.open("/dev/null", os.O_RDWR | os.O_CLOEXEC)
     os.dup2(null, 0)

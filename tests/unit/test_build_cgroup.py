@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import anyio
 import pytest
 
-from pynixd_store.builder import sibling
+from pynixd_store.builder import cgroup, sibling
 from pynixd_store.builder.cgroup import (
     cgroup_cores,
     io_bytes,
@@ -23,6 +23,18 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pynixd_store.builder.usage import UsageSample
+
+
+def test_a_build_cgroup_gets_the_least_cpu_and_io(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beside pynixd's own leaf, a build waits for CPU and I/O: a local Chromium build starved pynixd's loop."""
+    monkeypatch.setattr(cgroup, "_base", lambda: tmp_path)
+    made = cgroup._make()
+    assert made is not None
+    assert {name: (made / name).read_text() for name, _ in cgroup.LOWEST} == {
+        "cpu.weight": "1",
+        "cpu.idle": "1",
+        "io.weight": "default 1",
+    }
 
 
 @pytest.mark.parametrize(("populated", "sampled"), [(0, False), (1, True)])

@@ -146,6 +146,40 @@ def test_the_killer_keeps_no_capability_in_the_sandbox_s_namespace() -> None:
     assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
 
 
+_PRIORITY = """
+import ctypes, json, os, platform, pathlib
+ioprio_get = {"x86_64": 252, "aarch64": 31, "riscv64": 31}[platform.machine()]
+autogroup = pathlib.Path("/proc/self/autogroup")
+print(json.dumps({
+    "policy": os.sched_getscheduler(0),
+    "nice": os.getpriority(os.PRIO_PROCESS, 0),
+    "io_class": ctypes.CDLL(None).syscall(ioprio_get, 1, 0) >> 13,
+    "autogroup": autogroup.read_text().split()[-1] if autogroup.exists() else None,
+}))
+"""
+
+
+@pytest.mark.parametrize("chroot", [True, False])
+def test_the_builder_runs_at_the_lowest_priority(tmp_path: Path, chroot: bool) -> None:
+    """A local Chromium build held load 128 on 16 cores and pynixd's loop got 0.1-0.2 of a core: a builder and all
+    it starts wait behind pynixd for CPU and I/O. The autogroup is the session's, which `setsid` made new."""
+    work = tmp_path / "work"
+    work.mkdir()
+    over: dict[str, object] = {"builder": sys.executable, "args": ["-c", _PRIORITY]}
+    if not chroot:
+        over |= {"chroot": False, "binds": [], "private_network": False, "work_dir": str(work)}
+    spec = _spec(tmp_path / "root", "", **over)
+    if not chroot:
+        spec["root"] = ""
+    code, out, status = _run(tmp_path, spec)
+    assert (code, status) == (0, ""), out
+    seen = json.loads(out.splitlines()[-1])
+    assert seen["policy"] == os.SCHED_IDLE
+    assert seen["nice"] == 19
+    assert seen["io_class"] == 3  # IOPRIO_CLASS_IDLE
+    assert seen["autogroup"] in {None, "19"}
+
+
 def test_without_the_chroot_the_builder_runs_on_the_host_as_its_caller(tmp_path: Path) -> None:
     """`LinuxDerivationBuilder` (`linux/build/linux-derivation-builder.hh:24`): no namespace, no chroot."""
     work = tmp_path / "work"
