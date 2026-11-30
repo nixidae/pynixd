@@ -22,7 +22,7 @@ import nacl.signing
 
 from .content_address import is_content_addressed
 from .hintfmt import magenta
-from .utils import nix32_encode
+from .utils import decode_base64 as decode_base64, nix32_encode
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -202,32 +202,6 @@ def sign_path_info(
 
 #: `ValidPathInfo::maxSigs`: what a content-addressed path counts as, since it needs no key.
 MAX_SIGS = sys.maxsize
-
-_BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-_BASE64_DIGITS = {c: i for i, c in enumerate(_BASE64)}
-
-
-def decode_base64(text: str) -> bytes:
-    """`base64::decode` at `base-n.cc:76`: stops at the first `=`, skips newlines, refuses anything else.
-
-    Not `b64decode`, which drops every character outside the alphabet and so accepts a key Nix refuses.
-    """
-    out = bytearray()
-    bits = acc = 0
-    for c in text:
-        if c == "=":
-            break
-        if c == "\n":
-            continue
-        digit = _BASE64_DIGITS.get(c)
-        if digit is None:
-            raise ValueError(f"invalid character in Base64 string: '{magenta(c)}'")
-        acc = (acc << 6 | digit) & 0xFFFF
-        bits += 6
-        if bits >= 8:
-            out.append(acc >> (bits - 8) & 0xFF)
-            bits -= 8
-    return bytes(out)
 
 
 def _parse_colon_base64(text: str, kind: str) -> tuple[str, bytes]:

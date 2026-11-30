@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
+import re
+
+from .hintfmt import magenta
 
 NIX32_CHARS = "0123456789abcdfghijklmnpqrsvwxyz"
 
@@ -47,6 +51,24 @@ def nix32_decode(text: str) -> bytes:
         elif carry:
             raise ValueError(f"invalid nix32 hash {text!r}")
     return bytes(out)
+
+
+_NOT_BASE64 = re.compile(r"[^A-Za-z0-9+/]")
+
+
+def decode_base64(text: str) -> bytes:
+    """`base64::decode` at `base-n.cc:73`: stops at the first `=`, skips newlines, refuses anything else.
+
+    `b64decode` alone does not do it: without `validate` it drops every character outside the alphabet, so it
+    accepts what Nix refuses; with it, it refuses a missing `=` and text after the padding, which Nix accepts.
+    """
+    digits = text.partition("=")[0].replace("\n", "")
+    if bad := _NOT_BASE64.search(digits):
+        raise ValueError(f"invalid character in Base64 string: '{magenta(bad[0])}'")
+    # Nix drops a last digit that completes no byte; `b64decode` refuses it.
+    if len(digits) % 4 == 1:
+        digits = digits[:-1]
+    return base64.b64decode(digits + "=" * (-len(digits) % 4), validate=True)
 
 
 def compress_hash(data: bytes, new_size: int) -> bytes:

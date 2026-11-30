@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 from dataclasses import dataclass
 from enum import StrEnum
@@ -17,7 +16,7 @@ import blake3
 from nix_daemon_protocol.store_path import check_name as check_name
 
 from .hintfmt import magenta, missing_feature
-from .utils import compress_hash, nix32_decode, nix32_encode
+from .utils import compress_hash, decode_base64, nix32_decode, nix32_encode
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -62,9 +61,19 @@ def parse_digest(text: str, algo: str) -> bytes:
     if len(text) == (size * 8 - 1) // 5 + 1:
         return nix32_decode(text)
     if len(text) == 4 * ((size + 2) // 3):
-        return base64.b64decode(text)
+        return _sized(decode_base64(text), size, "Base64", text)
     # `baseFromSize` (`hash.cc:140`).
     raise ValueError(f"hash '{magenta(text)}' has wrong length for hash algorithm '{magenta(algo)}'")
+
+
+def _sized(digest: bytes, size: int, encoding: str, text: str) -> bytes:
+    """The size check of `parseLowLevel` (`hash.cc:162`)."""
+    if len(digest) != size:
+        raise ValueError(
+            f"invalid {encoding} hash '{magenta(text)}', length {magenta(len(digest))} != "
+            f"expected length {magenta(size)}"
+        )
+    return digest
 
 
 @dataclass(frozen=True)
@@ -109,7 +118,8 @@ def parse_any_sha256(text: str) -> bytes:
     `sha256:`, or SRI. `ValueError` for anything else.
     """
     if text.startswith("sha256-"):
-        return base64.b64decode(text.removeprefix("sha256-"), validate=True)
+        rest = text.removeprefix("sha256-")
+        return _sized(decode_base64(rest), HASH_SIZES["sha256"], "SRI", rest)
     return parse_digest(text.removeprefix("sha256:"), "sha256")
 
 
