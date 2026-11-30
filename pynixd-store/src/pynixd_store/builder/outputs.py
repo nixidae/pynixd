@@ -840,6 +840,9 @@ def _rewrite(actual: Path, rewrites: Mapping[str, str], real_store_dir: Path) ->
 
 def _rewritten(pieces: Iterable[bytes], rewrites: Mapping[bytes, bytes]) -> Iterator[bytes]:
     """`RewritingSink`: keeps the longest key's length less one byte back, so a match across two pieces is found."""
+    if not rewrites:
+        yield from pieces
+        return
     pattern = re.compile(b"|".join(re.escape(old) for old in rewrites))
     keep = max(map(len, rewrites)) - 1
     prev = b""
