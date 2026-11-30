@@ -26,7 +26,7 @@ from pynixd_store.local_store_db import DatabaseError
 from . import metrics
 from .cold_queue import Lane, Stage, UploadQueue
 from .daemon_extensions import QueryClosureRequest
-from .exceptions import CacheFault, PathGone
+from .exceptions import BackendError, CacheFault, PathGone
 from .store.local_db import LocalDBStore
 from .store.s3_binary_cache import S3BinaryCacheStore
 from .store.s3_upload import Uploaded
@@ -284,6 +284,11 @@ class ColdUploader:
             except DatabaseError as e:
                 # A busy or locked database: the record could not be read or written, so the work stands.
                 self._fault(work, e)
+            except BackendError as e:
+                # The path's own files fail to read, as when a hard reset left them short of their path info.
+                # It is that path's failure, not the uploader's: escaping here ended the daemon on every
+                # restart. nixidae/nixidae#1698.
+                self._damaged(work.path, e)
             finally:
                 self._changed()
 
@@ -321,6 +326,13 @@ class ColdUploader:
         self._backoff = min(max(self._backoff * 2, _BACKOFF_FIRST_S), _BACKOFF_MAX_S)
         self._resume_at = max(self._resume_at, time.monotonic() + self._backoff)
         log.warning("cold_upload_fault", path=work.path, backoff=self._backoff, error=str(fault))
+
+    def _damaged(self, path: str, error: BackendError) -> None:
+        """Park a path whose local files cannot be read. Not a refusal: the bucket did nothing wrong, so it does
+        not count toward stopping the tier."""
+        metrics.COLD_UPLOAD_FAULTS.labels(kind="damaged").inc()
+        log.error("cold_path_damaged", path=path, error=str(error))
+        self._parked(self.queue.park(path))
 
     def _refuse(self, path: str, fault: CacheFault) -> None:
         metrics.COLD_UPLOAD_FAULTS.labels(kind="permanent").inc()

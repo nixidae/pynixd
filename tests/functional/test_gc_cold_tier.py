@@ -352,6 +352,32 @@ async def test_a_path_gone_before_its_upload_skips_only_itself(tmp_path: Path, m
             }
 
 
+async def test_a_damaged_path_is_parked_and_the_uploader_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A path whose files no longer match its path info (a hard reset left them zero-length) fails its own
+    upload, not the uploader: on sg1 it ended the daemon on every restart. nixidae/nixidae#1698."""
+    lab = await _lab(tmp_path)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _pynixd(lab, tmp_path, bucket.endpoint, target=1e-9) as (_server, tier):
+            stage = tier.cold.stage
+
+            async def damaged(local: Store, path: StorePath) -> object:
+                if str(path) == lab.fresh:
+                    raise BackendError(f"pynixd: the NAR of '{path}' broke off: the store's files dump to 0 bytes")
+                return await stage(local, path)
+
+            monkeypatch.setattr(tier.cold, "stage", damaged)
+            async with _uploading(tier) as uploader:
+                await _cover(uploader, {lab.stale, lab.parent, lab.child, lab.fresh})
+                assert not uploader.stopped
+            assert await tier.covered({lab.stale, lab.parent, lab.child, lab.fresh}) == {
+                lab.stale,
+                lab.parent,
+                lab.child,
+            }
+
+
 async def test_the_uploader_retries_a_transient_fault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The uploader the server starts: a NAR the bucket fails goes up on the next try."""
     lab = await _lab(tmp_path)
