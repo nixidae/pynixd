@@ -10,6 +10,8 @@ import base64
 import json
 from typing import TYPE_CHECKING, Any
 
+from nix_daemon_protocol.basic_derivation import BasicDerivation
+from nix_daemon_protocol.derivation_output import DerivationOutput
 from pynixd_store.content_address import content_addressed_path, fixed_output_address
 from pynixd_store.drv_hash import output_path_name
 from pynixd_store.drv_parser import ChildMapNode, Derivation
@@ -91,6 +93,37 @@ def derivation(doc: dict[str, Any]) -> Derivation:
 
 def load(path: Path) -> Derivation:
     return derivation(json.loads(path.read_text(encoding="utf-8")))
+
+
+# Any: a resolved derivation's JSON, whose `inputs` is a list of store paths.
+def basic_derivation(doc: dict[str, Any]) -> BasicDerivation:
+    """The `BasicDerivation` *doc* describes: a derivation with sources and no input derivation."""
+    env = dict(doc["env"])
+    if "structuredAttrs" in doc:
+        env["__json"] = json.dumps(doc["structuredAttrs"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return BasicDerivation(
+        outputs={
+            name: DerivationOutput(path=o.path, method=o.hash_algo, hash_digest=o.hash_value)
+            for name, value in doc["outputs"].items()
+            for o in [output(doc["name"], name, value)]
+        },
+        input_srcs={StorePath(base) for base in doc["inputs"]},
+        platform=doc["system"],
+        builder=doc["builder"],
+        args=list(doc["args"]),
+        env=env,
+    )
+
+
+def comparable_basic(drv: BasicDerivation) -> dict[str, object]:
+    return {
+        "outputs": {k: (v.path, v.method, v.hash_digest) for k, v in sorted(drv.outputs.items())},
+        "input_srcs": sorted(str(p) for p in drv.input_srcs),
+        "platform": drv.platform,
+        "builder": drv.builder,
+        "args": list(drv.args),
+        "env": dict(drv.env),
+    }
 
 
 def comparable_node(value: ChildMapNode) -> tuple[object, ...]:
