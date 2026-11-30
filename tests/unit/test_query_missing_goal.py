@@ -413,14 +413,16 @@ async def test_a_realisation_that_names_a_deleted_path_gets_built() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("wanted", ["not-an-output", ""])
+@pytest.mark.parametrize("wanted", ["not-an-output"])
 async def test_a_request_that_names_no_output_plans_nothing(wanted: str) -> None:
-    """**This test stands for `build.sh:98` and `build.sh:102`.**
+    """**This test stands for `build.sh:98`.**
 
-    Both lines assert that `nix build` fails: one sends
-    `multiple-outputs-a.drv^not-an-output`, and the other sends `^` with an
-    empty output list. The build fails either way, so the suite passed while
-    the plan was wrong, and `streams build` is what found it.
+    The line asserts that `nix build` fails for
+    `multiple-outputs-a.drv^not-an-output`. The build fails either way, so the
+    suite passed while the plan was wrong, and `streams build` is what found it.
+    `build.sh:102` sends `^` with no output; the client of Nix 2.34.8 and 2.35.2
+    refuses it before it connects, and the daemon refuses `drv!` in
+    `OutputsSpec::parse` (`test_nix_golden_outputs_spec.py`).
 
     `Store::queryMissing` reads `bfd.outputs` only to decide whether an output
     path is invalid, at `misc.cc:222`. A name that the derivation does not

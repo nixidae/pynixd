@@ -36,11 +36,11 @@ def test_a_bad_name_in_a_derived_path_is_refused() -> None:
         DerivedPath(f"{DRV}!*nope")
 
 
-def test_an_empty_output_list_is_an_empty_set() -> None:
-    """`build.sh:102`: Nix's daemon reads `drv^` and plans nothing (issue #26)."""
-    outputs = DerivedPath(f"{DRV}!").outputs
-    assert isinstance(outputs, OutputsNames)
-    assert outputs.names == frozenset()
+def test_an_empty_output_list_is_refused_at_read() -> None:
+    """`OutputsSpec::parse` (`outputs-spec.cc:34`) splits `drv!` into one empty name, and `checkName` refuses it
+    (nixidae/nixidae#1005, item 6). The clients of Nix 2.34.8 and 2.35.2 refuse `drv^` before they connect."""
+    with pytest.raises(ValueError, match="name must not be empty"):
+        DerivedPath(f"{DRV}!")
 
 
 def test_a_star_inside_a_chain_is_a_name_and_not_every_output() -> None:

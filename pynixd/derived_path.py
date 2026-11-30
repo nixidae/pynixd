@@ -57,11 +57,10 @@ OutputsSpec = OutputsAll | OutputsNames
 
 
 def _parse_outputs_spec(s: str) -> OutputsSpec:
+    """`OutputsSpec::parse` (`outputs-spec.cc`): `drv^` splits into one empty name, which `checkName` refuses."""
     if s == "*":
         return OutputsAll()
-    # An empty list stays empty: Nix's daemon reads `drv^` as no output, and
-    # plans nothing for it (`build.sh:102`, measured in issue #26).
-    names = frozenset(s.split(",")) if s else frozenset()
+    names = frozenset(s.split(","))
     for name in names:
         check_name(name)
     return OutputsNames(names)
