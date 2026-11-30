@@ -18,12 +18,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_dir import store_dir
+from pynixd_store.url import decode_query
 
 from .config import (
     ExternalUnixStoreSpec,
@@ -59,16 +60,14 @@ class StoreReference:
 
     @classmethod
     def parse(cls, url: str) -> StoreReference:
-        """*url* in parts, as `StoreReference::parse` (`store-reference.cc:72`); a repeated parameter keeps its last value.
+        """*url* in parts, as `StoreReference::parse` (`store-reference.cc:72`), its query as `decode_query` reads it.
 
         A string with no scheme and a `/` names the local store at that root, and `local` or `daemon` with
         parameters the local or the unix store they set (`store-reference.cc:93`). `local` or `daemon` alone is the
         machine's store, and keeps no scheme.
         """
         split = urlsplit(url)
-        params = MappingProxyType(
-            {key: values[-1] for key, values in parse_qs(split.query, keep_blank_values=True).items()}
-        )
+        params = MappingProxyType(decode_query(split.query))
         if not split.scheme and "/" in split.path:
             return cls("local", "", split.path, params)
         if not split.scheme and params and (shorthand := {"local": "local", "daemon": "unix"}.get(split.path)):

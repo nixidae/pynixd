@@ -87,6 +87,16 @@ def test_what_the_registry_cannot_read_is_left_to_the_daemon(url: str) -> None:
     assert spec_for(url) is None
 
 
+def test_a_query_is_decoded_as_nix_decodes_it() -> None:
+    """`decodeQuery` (`url.cc:277`) keeps a `+`, keeps the first of a repeated parameter, and drops one with no `=`.
+
+    `parse_qs` reads a `+` as a space: in a key path, or in a base64 host key, which then fails to parse.
+    """
+    spec = _ssh("ssh-ng://builder?priority=5&priority=9&compress&ssh-key=/etc/nix/a+b")
+    assert spec.client_keys == ["/etc/nix/a+b"]
+    assert spec.priority == 5
+
+
 def test_a_path_in_a_url_is_percent_decoded() -> None:
     """Nix decodes each path segment (`url.cc:194`), so a quoted `[` names the directory with a `[` in it."""
     cache, socket = spec_for("file:///tmp/a%5Bb/cache"), spec_for("unix:///tmp/a%5Bb/sock")

@@ -5,9 +5,10 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import dataclass
 from typing import Final, Literal, cast, get_args
-from urllib.parse import parse_qsl, quote, urlsplit
+from urllib.parse import quote, urlsplit
 
 from .hintfmt import magenta
+from .url import decode_query
 
 AddressingStyle = Literal["auto", "path", "virtual"]
 
@@ -46,10 +47,7 @@ def parse(url: str) -> ParsedS3URL:
     host = split.netloc.rpartition("@")[2]
     if not host.startswith("["):
         host = host.partition(":")[0]
-    query: dict[str, str] = {}
-    # `decodeQuery` keeps the first of a repeated parameter.
-    for name, value in parse_qsl(split.query, keep_blank_values=True):
-        query.setdefault(name, value)
+    query = decode_query(split.query)
     trace = (f"while parsing S3 URI: '{magenta(url)}'",)
     # A registered name, not an IP literal (`s3-url.cc:55`).
     if not host or host.startswith("[") or _is_ipv4(host):
