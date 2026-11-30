@@ -10,6 +10,7 @@ from .io import BytesWriter
 from .nar_hash import NARHash
 from .path_info import UnkeyedValidPathInfo
 from .signature import Signature
+from .store_dir import store_dir as default_store_dir
 from .store_dir import store_prefix
 from .store_path import StorePath
 from .wire_message import WireModel
@@ -50,7 +51,7 @@ class ValidPathInfo(WireModel):
 
             if key == "StorePath":
                 # `nar-info.cc:50`: the cache's own store directory, which *store_dir* names.
-                data["path"] = StorePath(path=val) if store_dir is None else StorePath.in_store(val, store_dir)
+                data["path"] = StorePath.in_store(val, store_dir or default_store_dir())
             elif key == "NarHash":
                 data["nar_hash"] = NARHash(hash=val.removeprefix("sha256:"))
             elif key == "NarSize":

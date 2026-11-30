@@ -24,7 +24,7 @@ import anyio
 import structlog
 import zstandard as zstd
 
-from nix_daemon_protocol.store_dir import store_dir
+from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.store_path import StorePath
 
@@ -392,7 +392,12 @@ def parse_narinfo(text: str, expected_path: StorePath | None, store_dir: str | N
         )
         return None
 
-    path = StorePath(path_raw) if store_dir is None else StorePath.in_store(path_raw, store_dir)
+    try:
+        # `nar-info.cc:50` parses it as `parseStorePath`, which refuses a name `checkName` refuses.
+        path = StorePath.in_store(path_raw, store_dir or default_store_dir())
+    except ValueError as error:
+        log.warning("narinfo_corrupt", store_path=path_raw, error=str(error))
+        return None
     if expected_path is not None and path != expected_path:
         return None
 

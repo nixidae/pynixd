@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Protocol
 
 import blake3
 
+from nix_daemon_protocol.store_path import check_name as check_name
+
 from .hintfmt import magenta, missing_feature
 from .utils import compress_hash, nix32_decode, nix32_encode
 
@@ -166,28 +168,6 @@ def fixed_output_address(method: str, hash_text: str) -> ContentAddress:
     """The address a fixed output of a derivation names: `r:sha256` and its hash, say."""
     found, algo = output_method(method)
     return ContentAddress(found, algo, parse_digest(hash_text, algo))
-
-
-MAX_NAME_LEN = 211
-"""`StorePath::MaxPathLen`."""
-
-
-def check_name(name: str) -> None:
-    """`checkName` (`path.cc:12`), with Nix's messages: `ValueError` for a name Nix refuses."""
-    if not name:
-        raise ValueError("name must not be empty")
-    if len(name) > MAX_NAME_LEN:
-        raise ValueError(f"name '{magenta(name)}' must be no longer than {magenta(MAX_NAME_LEN)} characters")
-    if name in {".", ".."}:
-        raise ValueError(f"name '{magenta(name)}' is not valid")
-    for dots in (".", ".."):
-        if name.startswith(dots + "-"):
-            raise ValueError(
-                f"name '{magenta(name)}' is not valid: first dash-separated component must not be '{magenta(dots)}'"
-            )
-    for char in name:
-        if not (char.isascii() and (char.isalnum() or char in "+-._?=")):
-            raise ValueError(f"name '{magenta(name)}' contains illegal character '{magenta(char)}'")
 
 
 def make_store_path(kind: str, algo: str, digest: bytes, name: str, store_dir: str) -> str:

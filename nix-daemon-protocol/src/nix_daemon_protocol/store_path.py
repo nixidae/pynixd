@@ -26,12 +26,70 @@ to answer, which is which form a path is in.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Self
 
 from pydantic_core import core_schema
 
+from .hintfmt import magenta
 from .store_dir import store_prefix
+
+MAX_NAME_LEN = 211
+"""`StorePath::MaxPathLen`."""
+HASH_LEN = 32
+NIX32_CHARS = frozenset("0123456789abcdfghijklmnpqrsvwxyz")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def check_name(name: str) -> None:
+    """`checkName` (`path.cc:12`), with Nix's messages: `ValueError` for a name Nix refuses."""
+    if not name:
+        raise ValueError("name must not be empty")
+    if len(name) > MAX_NAME_LEN:
+        raise ValueError(f"name '{magenta(name)}' must be no longer than {magenta(MAX_NAME_LEN)} characters")
+    if name in {".", ".."}:
+        raise ValueError(f"name '{magenta(name)}' is not valid")
+    for dots in (".", ".."):
+        if name.startswith(dots + "-"):
+            raise ValueError(
+                f"name '{magenta(name)}' is not valid: first dash-separated component must not be '{magenta(dots)}'"
+            )
+    for char in name:
+        if not (char.isascii() and (char.isalnum() or char in "+-._?=")):
+            raise ValueError(f"name '{magenta(name)}' contains illegal character '{magenta(char)}'")
+
+
+def check_base(base: str) -> None:
+    """`StorePath::StorePath` (`path.cc:49`): `ValueError` for a base name that is no store path."""
+    if len(base) < HASH_LEN + 1:
+        raise ValueError(f"'{magenta(base)}' is too short to be a valid store path basename")
+    for char in base[:HASH_LEN]:
+        if char not in NIX32_CHARS:
+            raise ValueError(
+                f"store path basename '{magenta(base)}' contains illegal base-32 character '{magenta(char)}'"
+            )
+    if base[HASH_LEN] != "-":
+        raise ValueError(f"'{magenta(base)}' can't name a store path because the hash part is not followed by a '-'")
+    try:
+        check_name(base[HASH_LEN + 1 :])
+    except ValueError as error:
+        # `checkPathName` (`path.cc:40`) quotes the inner message uncoloured.
+        raise ValueError(f"path '{magenta(base)}' is not a valid store path: {_ANSI.sub('', str(error))}") from None
+
+
+def canon_path(path: str) -> str:
+    """`canonPath` (`file-system.cc:96`) of a path it need not resolve: no `.`, `..`, doubled or trailing `/`."""
+    if not path.startswith("/"):
+        raise ValueError(f"not an absolute path: '{magenta(path)}'")
+    parts: list[str] = []
+    for part in path.split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part not in {"", "."}:
+            parts.append(part)
+    return "/" + "/".join(parts)
 
 
 class StorePath:
@@ -75,15 +133,19 @@ class StorePath:
 
     @classmethod
     def in_store(cls, path: str, directory: str) -> Self:
-        """*path* of the store at *directory*, as `StoreDirConfig::parseStorePath`; `ValueError` for another store.
+        """*path* of the store at *directory*, as `StoreDirConfig::parseStorePath` (`store-dir-config.cc:9`).
 
-        A binary cache may serve another store directory than pynixd's (`?store=`), and its narinfo names its paths
-        in that directory.
+        Like Nix, it takes a spelling `canonPath` cleans (`/nix/store//x-foo/`) and refuses a base name
+        `StorePath::StorePath` refuses. A binary cache may serve another store directory than pynixd's
+        (`?store=`), and its narinfo names its paths in that directory.
         """
-        prefix = directory.rstrip("/") + "/"
-        base = path.removeprefix(prefix)
-        if base == path or not base or "/" in base:
-            raise ValueError(f"{path!r} is not a path of the store at {directory!r}")
+        if not path:
+            raise ValueError("empty path is not a valid store path")
+        canonical = canon_path(path)
+        parent, _, base = canonical.rpartition("/")
+        if (parent or "/") != canon_path(directory):
+            raise ValueError(f"path '{magenta(canonical)}' is not in the Nix store")
+        check_base(base)
         return cls(base)
 
     # ── the wire ───────────────────────────────────────────────────

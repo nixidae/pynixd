@@ -43,12 +43,12 @@ import msgspec
 from nix_daemon_protocol.basic_derivation import BasicDerivation, bool_attr, required_features_of
 from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind
 from nix_daemon_protocol.store_dir import store_dir
+from nix_daemon_protocol.store_path import HASH_LEN, check_base
 
 from .content_address import (
     HASH_SIZES,
     ContentAddress,
     Method,
-    check_name,
     content_addressed_path,
     fixed_output_address,
     output_method,
@@ -671,10 +671,6 @@ _ESCAPED = re.compile(r"\\(.)", re.DOTALL)
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}
 """`escapes` (`aterm.cc:80`)."""
 
-_HASH_LEN = 32
-_NIX32_CHARS = frozenset("0123456789abcdfghijklmnpqrsvwxyz")
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
-
 
 _PIECE = 1 << 20
 """The most text one C call of the parser handles: about 6 ms of held GIL.
@@ -741,20 +737,7 @@ def parse_store_path_canonical(path: str) -> StorePath:
     if not path.startswith(directory) or path[len(directory) : len(directory) + 1] != "/":
         raise ValueError(f"path '{magenta(path)}' is not in the Nix store")
     base = path[len(directory) + 1 :]
-    if len(base) < _HASH_LEN + 1:
-        raise ValueError(f"'{magenta(base)}' is too short to be a valid store path basename")
-    for char in base[:_HASH_LEN]:
-        if char not in _NIX32_CHARS:
-            raise ValueError(
-                f"store path basename '{magenta(base)}' contains illegal base-32 character '{magenta(char)}'"
-            )
-    if base[_HASH_LEN] != "-":
-        raise ValueError(f"'{magenta(base)}' can't name a store path because the hash part is not followed by a '-'")
-    try:
-        check_name(base[_HASH_LEN + 1 :])
-    except ValueError as error:
-        # `checkPathName` (`path.cc:40`) quotes the inner message uncoloured.
-        raise ValueError(f"path '{magenta(base)}' is not a valid store path: {_ANSI.sub('', str(error))}") from None
+    check_base(base)
     return StorePath(base)
 
 
@@ -1182,7 +1165,7 @@ def parse_drv(content: str, name: str | None = None) -> Derivation:
 
 def drv_name(drv_path: StorePath | str) -> str:
     """`Derivation::nameFromPath` (`derivations.cc`): the name of a `.drv` path, without hash and extension."""
-    return StorePath(str(drv_path)).name[_HASH_LEN + 1 :].removesuffix(".drv")
+    return StorePath(str(drv_path)).name[HASH_LEN + 1 :].removesuffix(".drv")
 
 
 _INLINE_PARSE_BYTES = 256 * 1024
