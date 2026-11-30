@@ -43,10 +43,14 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def check_name(name: str) -> None:
-    """`checkName` (`path.cc:12`), with Nix's messages: `ValueError` for a name Nix refuses."""
+    """`checkName` (`path.cc:12`), with Nix's messages: `ValueError` for a name Nix refuses.
+
+    Nix counts the length in bytes. A non-ASCII character is illegal, and Nix names its first byte alone, which is no
+    text; pynixd names the whole character.
+    """
     if not name:
         raise ValueError("name must not be empty")
-    if len(name) > MAX_NAME_LEN:
+    if len(name.encode()) > MAX_NAME_LEN:
         raise ValueError(f"name '{magenta(name)}' must be no longer than {magenta(MAX_NAME_LEN)} characters")
     if name in {".", ".."}:
         raise ValueError(f"name '{magenta(name)}' is not valid")
@@ -61,15 +65,20 @@ def check_name(name: str) -> None:
 
 
 def check_base(base: str) -> None:
-    """`StorePath::StorePath` (`path.cc:49`): `ValueError` for a base name that is no store path."""
-    if len(base) < HASH_LEN + 1:
+    """`StorePath::StorePath` (`path.cc:49`): `ValueError` for a base name that is no store path.
+
+    Nix master's order and words (NixOS/nix#16580, after Nix 2.35): the hash's characters before the `-` after it,
+    and "store path basename". Lengths in bytes, as C++ counts them.
+    """
+    raw = base.encode()
+    if len(raw) < HASH_LEN + 1:
         raise ValueError(f"'{magenta(base)}' is too short to be a valid store path basename")
-    for char in base[:HASH_LEN]:
+    for char in raw[:HASH_LEN].decode(errors="replace"):
         if char not in NIX32_CHARS:
             raise ValueError(
                 f"store path basename '{magenta(base)}' contains illegal base-32 character '{magenta(char)}'"
             )
-    if base[HASH_LEN] != "-":
+    if raw[HASH_LEN : HASH_LEN + 1] != b"-":
         raise ValueError(f"'{magenta(base)}' can't name a store path because the hash part is not followed by a '-'")
     try:
         check_name(base[HASH_LEN + 1 :])
@@ -81,7 +90,8 @@ def check_base(base: str) -> None:
 def canon_path(path: str) -> str:
     """`canonPath` (`file-system.cc:96`) of a path it need not resolve: no `.`, `..`, doubled or trailing `/`."""
     if not path.startswith("/"):
-        raise ValueError(f"not an absolute path: '{magenta(path)}'")
+        # `PathFmt` (`fmt.hh:114`): double quotes, inside the colour.
+        raise ValueError(f"not an absolute path: {magenta(chr(34) + path + chr(34))}")
     parts: list[str] = []
     for part in path.split("/"):
         if part == "..":
@@ -144,7 +154,7 @@ class StorePath:
         canonical = canon_path(path)
         parent, _, base = canonical.rpartition("/")
         if (parent or "/") != canon_path(directory):
-            raise ValueError(f"path '{magenta(canonical)}' is not in the Nix store")
+            raise ValueError(f"path {magenta(chr(34) + canonical + chr(34))} is not in the Nix store")
         check_base(base)
         return cls(base)
 
