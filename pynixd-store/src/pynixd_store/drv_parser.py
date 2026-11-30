@@ -826,6 +826,13 @@ class _Parser:
     `\\x` as `x`, a raw LF in a string, an escape in a store path, a non-canonical store path and trailing input,
     so one derivation has several encodings and the text that hashes is not the text on disk. pynixd refuses
     them on every version, as master does since NixOS/nix#16284 and NixOS/nix#16287. nixidae/nixidae#1671.
+    Its `parseDerivationOutput` (`derivations.cc:312`) also drops a fixed output's stated path for the one its
+    content address gives, unchecked; pynixd refuses a mismatch, as master does since NixOS/nix#16318. And it
+    takes an input derivation whose path is no `.drv`, or that names no output (`derivations.cc:484`); pynixd
+    refuses both, as master's `aterm.cc:505` does. Last, 2.35's `StructuredAttrs::unparse`
+    (`parsed-derivations.cc`) prints a `__json` it read in its own encoding, so a derivation it reads and
+    writes again can hash differently; pynixd keeps the text, as master's `StructuredAttrs::verbatim`
+    (`parsed-derivations.hh:31`) does.
     """
 
     def __init__(self, text: str, drv_name: str | None = None) -> None:
