@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 import anyio
+import brotli
+import lz4.frame
 import structlog
 import zstandard as zstd
 
@@ -60,6 +62,11 @@ log = structlog.get_logger(__name__)
 _NARINFO_KEY_RE = re.compile(r"^([A-Za-z]+):\s*(.*)$")
 NAR_PIECE = 1024 * 1024
 """The most one `read` of a codec returns."""
+
+COMPRESSIONS = frozenset(
+    {"none", "br", "bzip2", "compress", "grzip", "gzip", "lrzip", "lz4", "lzip", "lzma", "lzop", "xz", "zstd"}
+)
+"""`NIX_FOR_EACH_COMPRESSION_ALGO` (`compression-algo.hh:10`): the names a narinfo's `Compression` may take."""
 
 
 @dataclass(frozen=True)
@@ -344,12 +351,46 @@ def open_codec(compression: str, raw: io.BufferedReader) -> _Codec:
             return gzip.GzipFile(fileobj=raw)
         case "xz":
             return lzma.LZMAFile(raw)
+        case "lzma":
+            return lzma.LZMAFile(raw, format=lzma.FORMAT_ALONE)
         case "zstd":
             # Nix writes independent frames (`ZstdMultiFrameCompressionSink`);
             # without `read_across_frames` the NAR ends at the first.
             return zstd.ZstdDecompressor().stream_reader(raw, read_across_frames=True)
+        case "br":
+            return _BrotliReader(raw)
+        case "lz4":
+            lz4_reader: _Codec = lz4.frame.LZ4FrameFile(raw)  # lz4 ships no type hints
+            return lz4_reader
         case _:
-            raise RuntimeError(f"unsupported NAR compression: {compression}")
+            # libarchive decodes these for Nix (`ArchiveDecompressionSource`); pynixd has no reader for them.
+            raise CacheFault(f"pynixd cannot decompress a NAR compressed with '{compression}'")
+
+
+class _BrotliReader:
+    """`BrotliDecompressionSink`, pulled as the other codecs are: about *size* bytes for each `read`."""
+
+    def __init__(self, raw: io.BufferedReader) -> None:
+        self._raw = raw
+        self._brotli = brotli.Decompressor()
+        self._held = bytearray()
+        """Output past what `read` asked for: `output_buffer_limit` is a floor, and measured 2 MiB on a 1 MiB limit."""
+
+    def read(self, size: int = -1, /) -> bytes:
+        while (size < 0 or len(self._held) < size) and not self._brotli.is_finished():
+            data = self._raw.read(NAR_PIECE) if self._brotli.can_accept_more_data() else b""
+            piece = self._brotli.process(data, output_buffer_limit=NAR_PIECE)
+            # Input at its end and no output held back: the stream stops short of its last block.
+            if not data and not piece and not self._brotli.is_finished():
+                raise EOFError("the Brotli stream ended before its end")
+            self._held += piece
+        end = len(self._held) if size < 0 else size
+        out = bytes(self._held[:end])
+        del self._held[:end]
+        return out
+
+    def close(self) -> None:
+        self._raw.close()
 
 
 async def pull(codec: _Codec) -> AsyncGenerator[bytes]:
@@ -392,6 +433,13 @@ def parse_narinfo(text: str, expected_path: StorePath | None, store_dir: str | N
         )
         return None
 
+    # Absent or empty means bzip2 (`nar-info.cc:58`, `:122`), not none.
+    compression = fields.get("Compression") or "bzip2"
+    if compression not in COMPRESSIONS:
+        # `parseCompressionAlgo` refuses it, and `nar-info.cc:60` calls the narinfo corrupt.
+        log.warning("narinfo_corrupt", store_path=path_raw, error="invalid Compression", compression=compression)
+        return None
+
     try:
         # `nar-info.cc:50` parses it as `parseStorePath`, which refuses a name `checkName` refuses.
         path = StorePath.in_store(path_raw, store_dir or default_store_dir())
@@ -408,8 +456,7 @@ def parse_narinfo(text: str, expected_path: StorePath | None, store_dir: str | N
     return NarInfo(
         path=path,
         url=url,
-        # Absent or empty means bzip2 (`nar-info.cc:58`, `:122`), not none.
-        compression=fields.get("Compression") or "bzip2",
+        compression=compression,
         file_hash=fields.get("FileHash", ""),
         file_size=_parse_int(fields.get("FileSize")),
         valid_path_info=valid_path_info,
