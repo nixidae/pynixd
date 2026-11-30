@@ -58,6 +58,11 @@ def golden(source: str, stem: str, suffix: str) -> Path:
     return src / test_dir / "data" / protocol / f"{stem}{suffix}"
 
 
+def unit_test_data(source: str) -> Path:
+    """`getUnitTestData()` of the suite that holds *source*: `libstore-tests/data`."""
+    return nix_src() / Path(source).parts[0] / "data"
+
+
 def arguments(text: str, start: int) -> tuple[list[str], int]:
     """The top-level arguments of the call whose `(` is at *start*, and the index after its `)`."""
     depth, quote, escaped = 0, "", False
@@ -98,6 +103,49 @@ def version_of(argument: str, default: int) -> tuple[int, frozenset[str]]:
     features = FEATURES.search(argument)
     named = frozenset(re.findall(r'"([^"]+)"', features[1])) if features else frozenset()
     return (int(major[1]) << 8) | int(minor[1]), named
+
+
+TOP_LEVEL_CALL = re.compile(r"^(?P<macro>[A-Z][A-Z0-9_]*)\(", re.MULTILINE)
+
+GTEST_MACROS = frozenset({"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "BENCHMARK_CAPTURE"})
+"""The macros whose first two arguments are the fixture and the test's name."""
+
+NOT_A_CASE = frozenset({"INSTANTIATE_TEST_SUITE_P", "TYPED_TEST_SUITE", "JSON_IMPL"})
+"""Macros that declare no test: they name the parameters or the types of tests declared elsewhere."""
+
+
+@dataclass(frozen=True, slots=True)
+class GtestCase:
+    """One top-level test declaration of a Nix unit-test file.
+
+    A file's own macro (`MAKE_TEST_P(X)`, `TEST_ATERM_JSON(a, "b")`) is a case too, its fixture the macro and its
+    name the arguments: a macro the scan does not know still needs a port or a reason.
+    """
+
+    fixture: str
+    name: str
+    line: int
+
+    @property
+    def key(self) -> str:
+        return f"{self.fixture}.{self.name}"
+
+
+def gtest_cases(source: str) -> list[GtestCase]:
+    """Every top-level test declaration of *source*, a path relative to `src`, in file order."""
+    text = (nix_src() / source).read_text(encoding="utf-8")
+    result = []
+    for match in TOP_LEVEL_CALL.finditer(text):
+        macro = match["macro"]
+        if macro in NOT_A_CASE:
+            continue
+        args, _ = arguments(text, match.end() - 1)
+        line = text.count("\n", 0, match.start()) + 1
+        if macro in GTEST_MACROS:
+            result.append(GtestCase(args[0], args[1], line))
+        else:
+            result.append(GtestCase(macro, ",".join(a.strip('"') for a in args), line))
+    return result
 
 
 def cases(source: str) -> list[Case]:
