@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from base64 import b64decode, b64encode
+from base64 import b64encode
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -44,22 +44,27 @@ def get_default_signing_key() -> SecretKey | None:
     return SecretKey.from_string(val)
 
 
-@dataclass
+@dataclass(frozen=True)
 class SecretKey:
-    """An Ed25519 secret key in Nix format.
+    """`SecretKey` (`local-keys.cc:104`): `<name>:<base64>` of libsodium's 64 bytes, the seed and the public key.
 
-    The key file contains ``<name>:<base64>`` where the base64 decodes to
-    a 32-byte Ed25519 seed.
+    Signing and the public key read those 64 bytes as libsodium does: the public half comes from the key, and is
+    not derived again from the seed.
     """
 
-    _signing_key: nacl.signing.SigningKey = field(repr=False)
-    name: str = ""
+    key: bytes = field(repr=False)
+    name: str
+
+    @classmethod
+    def generate(cls, name: str) -> SecretKey:
+        """`SecretKey::generate`."""
+        _, key = nacl.bindings.crypto_sign_keypair()
+        return cls(key, name)
 
     @classmethod
     def from_file(cls, path: Path) -> SecretKey:
         """Load a secret key from a Nix-format file."""
-        text = path.read_text().strip()
-        return cls._parse(text)
+        return cls._parse(path.read_text().strip())
 
     @classmethod
     def from_string(cls, text: str) -> SecretKey:
@@ -68,30 +73,23 @@ class SecretKey:
 
     @classmethod
     def _parse(cls, text: str) -> SecretKey:
-        split = text.split(":", 1)
-        name = split[0]
-        raw = b64decode(split[1])
-        if len(raw) == 64:
-            # Full libsodium secret key (seed + public key)
-            seed = raw[:32]
-        elif len(raw) == 32:
-            # Seed-only
-            seed = raw
-        else:
-            raise ValueError(f"Secret key must be 32 or 64 bytes, got {len(raw)}")
-        return cls(
-            _signing_key=nacl.signing.SigningKey(seed),
-            name=name,
-        )
+        name, raw = _parse_colon_base64(text, "key")
+        if len(raw) != nacl.bindings.crypto_sign_SECRETKEYBYTES:
+            raise ValueError("secret key is not valid")
+        return cls(raw, name)
+
+    def to_string(self) -> str:
+        """`Key::to_string`."""
+        return f"{self.name}:{b64encode(self.key).decode()}"
 
     @property
     def public_key_bytes(self) -> bytes:
-        """The 32-byte Ed25519 public key."""
-        return bytes(self._signing_key.verify_key)
+        """`crypto_sign_ed25519_sk_to_pk`: the second half of the key."""
+        return self.key[nacl.bindings.crypto_sign_SEEDBYTES :]
 
     def sign(self, data: bytes) -> bytes:
-        """Sign data, returning a 64-byte Ed25519 signature."""
-        return self._signing_key.sign(data).signature
+        """`crypto_sign_detached` (`local-keys.cc:131`): a 64-byte Ed25519 signature."""
+        return nacl.bindings.crypto_sign(data, self.key)[: nacl.bindings.crypto_sign_BYTES]
 
     def sign_fingerprint(self, fingerprint: str) -> str:
         """Sign a fingerprint string, return ``<name>:<base64>`` signature."""

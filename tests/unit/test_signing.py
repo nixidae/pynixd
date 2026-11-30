@@ -20,41 +20,38 @@ from pynixd_store.signing import SecretKey, fingerprint, get_default_signing_key
 from pynixd_store.store_path import StorePath
 
 _SEED_32 = b"\x00" * 32
-_SEED_32_B64 = base64.b64encode(_SEED_32).decode()
 _verify_key = nacl.bindings.crypto_sign_seed_keypair(_SEED_32)[0]
 _SEED_64 = _SEED_32 + _verify_key
 _SEED_64_B64 = base64.b64encode(_SEED_64).decode()
 
 
 class TestSecretKeyParse:
-    def test_parse_32_byte_seed(self) -> None:
-        key = SecretKey._parse(f"test:{_SEED_32_B64}")
-        assert key.name == "test"
-
     def test_parse_64_byte_libsodium(self) -> None:
         key = SecretKey._parse(f"test:{_SEED_64_B64}")
         assert key.name == "test"
 
     def test_parse_from_string(self) -> None:
-        key = SecretKey.from_string(f"mykey:{_SEED_32_B64}")
+        key = SecretKey.from_string(f"mykey:{_SEED_64_B64}")
         assert key.name == "mykey"
 
-    def test_parse_invalid_length(self) -> None:
-        with pytest.raises(ValueError, match="Secret key must be 32 or 64 bytes"):
-            SecretKey._parse("bad:" + base64.b64encode(b"\x01" * 16).decode())
+    @pytest.mark.parametrize("raw", [_SEED_32, b"\x01" * 16])
+    def test_a_key_that_is_not_64_bytes_is_refused(self, raw: bytes) -> None:
+        """`SecretKey::SecretKey` (`local-keys.cc:104`) takes libsodium's 64 bytes, and no bare seed."""
+        with pytest.raises(ValueError, match="secret key is not valid"):
+            SecretKey._parse("bad:" + base64.b64encode(raw).decode())
 
     def test_parse_empty_key(self) -> None:
-        with pytest.raises(ValueError):  # noqa: PT011
+        with pytest.raises(ValueError, match="is corrupt"):
             SecretKey._parse("empty:")
 
     def test_public_key_derivation(self) -> None:
-        key = SecretKey._parse(f"test:{_SEED_32_B64}")
+        key = SecretKey._parse(f"test:{_SEED_64_B64}")
         pub = key.public_key_bytes
         expected_pub = nacl.bindings.crypto_sign_seed_keypair(_SEED_32)[0]
         assert pub == expected_pub
 
     def test_public_key_string_format(self) -> None:
-        key = SecretKey._parse(f"test:{_SEED_32_B64}")
+        key = SecretKey._parse(f"test:{_SEED_64_B64}")
         pks = key.public_key_string()
         assert pks.startswith("test:")
         name, b64 = pks.split(":", 1)
@@ -65,7 +62,7 @@ class TestSecretKeyParse:
 
 class TestSecretKeySign:
     def test_sign_deterministic(self) -> None:
-        key = SecretKey._parse(f"test:{_SEED_32_B64}")
+        key = SecretKey._parse(f"test:{_SEED_64_B64}")
         data = b"hello world"
         sig1 = key.sign(data)
         sig2 = key.sign(data)
@@ -73,7 +70,7 @@ class TestSecretKeySign:
         assert len(sig1) == 64
 
     def test_sign_fingerprint_format(self) -> None:
-        key = SecretKey._parse(f"test:{_SEED_32_B64}")
+        key = SecretKey._parse(f"test:{_SEED_64_B64}")
         fp = "1;/nix/store/abc123-foo;sha256:xyz;42;"
         sig_str = key.sign_fingerprint(fp)
         assert sig_str.startswith("test:")
@@ -83,7 +80,7 @@ class TestSecretKeySign:
         assert len(decoded) == 64
 
     def test_verify_with_public_key(self) -> None:
-        key = SecretKey._parse(f"test:{_SEED_32_B64}")
+        key = SecretKey._parse(f"test:{_SEED_64_B64}")
         data = b"verify me"
         sig = key.sign(data)
         pub = key.public_key_bytes
@@ -171,7 +168,7 @@ class TestFingerprint:
 class TestSignPathInfo:
     def test_sign_path_info_roundtrip(self) -> None:
 
-        key = SecretKey._parse(f"test:{_SEED_32_B64}")
+        key = SecretKey._parse(f"test:{_SEED_64_B64}")
         path = StorePath(path="/nix/store/abc123-foo")
         references = {StorePath(path="/nix/store/ref1-dep")}
         info = ValidPathInfo(
@@ -204,7 +201,7 @@ class TestGetDefaultSigningKey:
         assert get_default_signing_key() is None
 
     def test_with_env_var(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        key_str = f"mykey:{_SEED_32_B64}"
+        key_str = f"mykey:{_SEED_64_B64}"
         monkeypatch.setenv("PYNIXD_SIGNING_KEY", key_str)
 
         key = get_default_signing_key()

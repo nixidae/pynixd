@@ -11,7 +11,6 @@ import base64
 import json
 from typing import TYPE_CHECKING
 
-import nacl.signing
 import pytest
 
 from pynixd_store.signing import PublicKey, SecretKey, realisation_fingerprint
@@ -100,7 +99,7 @@ def test_nixs_signature_verifies(name: str, out: str) -> None:
 @pytest.mark.parametrize("out", CASES.values())
 def test_another_key_does_not_verify(out: str) -> None:
     fp = realisation_fingerprint(DRV, "foo", out).encode()
-    wrong = SecretKey(nacl.signing.SigningKey.generate(), "wrong-key")
+    wrong = SecretKey.generate("wrong-key")
     assert not public(wrong).verify(fp, TEST_KEY.sign(fp))
 
 
