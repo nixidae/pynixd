@@ -20,6 +20,7 @@ import nix_daemon_protocol
 from nix_daemon_protocol import PROTOCOL_VERSION
 from nix_daemon_protocol.constants import FEATURE_NAMED_ACTIVITIES
 from nix_daemon_protocol.context import ReadContext, WriteContext
+from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.io import BytesReader, BytesWriter
 from nix_daemon_protocol.logs import LogStartActivityStringly
 from nix_daemon_protocol.wire_integer import WireUInt64
@@ -32,6 +33,9 @@ OWN_SHAPE_FEATURES: dict[type[WireModel], frozenset[str]] = {
     LogStartActivityStringly: frozenset({FEATURE_NAMED_ACTIVITIES}),
 }
 """Models that write another model's shape to a peer without the feature, and their own under it."""
+
+PARSED_SCALARS: dict[type, str] = {DerivedPath: f"/nix/store/{'0' * 32}-example.drv!out"}
+"""Scalars that parse their text where they are read, and a text each accepts. Every other scalar takes any text."""
 
 
 def _concrete_wire_models() -> list[type[WireModel]]:
@@ -81,7 +85,7 @@ def _example_value(annotation: Any, field_name: str) -> Any:
     # known by `from_wire`/`to_wire`, and `StorePath` no longer inherits the
     # base class.
     if is_wire_scalar(annotation):
-        return annotation.from_wire(f"{field_name}-value")
+        return annotation.from_wire(PARSED_SCALARS.get(annotation, f"{field_name}-value"))
     if inspect.isclass(annotation) and issubclass(annotation, Enum):
         return next(iter(annotation))
     if inspect.isclass(annotation) and issubclass(annotation, WireModel):
