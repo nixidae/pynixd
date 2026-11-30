@@ -50,6 +50,18 @@ def test_the_store_path_is_refused_before_the_outputs() -> None:
         DerivedPath.parse(f"0{DRV}^")
 
 
+def test_of_several_bad_names_the_first_by_byte_is_named() -> None:
+    """`OutputsSpec::parse` (`outputs-spec.cc:38`) checks a `std::set` in order: `!out` before `"out`, whatever the
+    order in the text. Found by `tests/client/test_parse_derived_path.py` (nixidae/nixidae#1709).
+
+    Six names in each of four sets: a check in hash order names the first by byte in all four by chance once in
+    1296 runs."""
+    for suffix in "wxyz":
+        names = [f"{c}{suffix}" for c in '&%$#"!']
+        with pytest.raises(ValueError, match=f"name '.*!{suffix}.*' contains"):
+            DerivedPath.parse(f"{DRV}^{','.join(names)}")
+
+
 def test_a_star_inside_a_chain_is_a_name_and_not_every_output() -> None:
     """`a.drv^*^bin`: the outer level asks for an output literally named `*`."""
     outer = DerivedPath(f"{DRV}!*!bin").outer

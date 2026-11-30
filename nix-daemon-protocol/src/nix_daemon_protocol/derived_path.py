@@ -41,18 +41,27 @@ class OutputsNames:
 
     def to_string(self) -> str:
         """`OutputsSpec::to_string`: the names of a `std::set`, so sorted."""
-        return ",".join(sorted(self.names))
+        return ",".join(sorted(self.names, key=_set_order))
 
 
 OutputsSpec = OutputsAll | OutputsNames
 
 
+def _set_order(name: str) -> bytes:
+    """The order of a `std::set<std::string>`: by byte. A name from the wire keeps a byte that is no UTF-8 as a
+    surrogate, which `str` order puts elsewhere."""
+    return name.encode("utf-8", "surrogateescape")
+
+
 def parse_outputs_spec(text: str) -> OutputsSpec:
-    """`OutputsSpec::parse` (`outputs-spec.cc`): `drv^` splits into one empty name, which `checkName` refuses."""
+    """`OutputsSpec::parse` (`outputs-spec.cc:31`): `drv^` splits into one empty name, which `checkName` refuses.
+
+    `checkName` runs over the `StringSet`, in its order, so of two bad names Nix names the first by byte.
+    """
     if text == "*":
         return OutputsAll()
     names = frozenset(text.split(","))
-    for name in names:
+    for name in sorted(names, key=_set_order):
         check_name(name)
     return OutputsNames(names)
 
