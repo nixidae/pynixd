@@ -1,6 +1,7 @@
 """What central gives a build pod, and what the pod gives back. nixidae/nixidae#1560, spike.
 
-Central writes a `Job` and an SSH key into the pod's Secret. The pod writes
+Central writes a `Job` and an SSH key into the pod's Secret, and the pod reads
+the `BuildDerivation` request from central over SSH (`PynixdBuildJob`). The pod writes
 the `BuildDerivation` response, as its wire form in base64, to its
 termination message.
 """
@@ -57,21 +58,24 @@ class Job(BaseModel):
     central_port: int
     central_host_key: str
     """Central's SSH host key, an OpenSSH public key line: the pod accepts no other."""
-    request: str
-    """The `BuildDerivation` request in base64 wire form: the derivation need not be valid in central's store."""
     result_token: str
     """Marks the pod's result line (`result_line`). The builder's lines reach the same log, and only pynixd's
     container mounts the job, so a builder cannot write the line."""
 
 
-async def encode(model: WireModel) -> str:
+async def wire_form(model: WireModel) -> bytes:
+    """*model* in the job's wire form: the derivation need not be valid in central's store, so it travels whole."""
     writer = BytesWriter("job")
     await model.to_writer(WriteContext(writer=writer, version=PROTOCOL_VERSION, features=JOB_FEATURES))
-    return base64.b64encode(writer.get_bytes()).decode()
+    return writer.get_bytes()
 
 
-async def decode_request(text: str) -> BuildDerivationRequest:
-    reader = BytesReader(base64.b64decode(text), "job")
+async def encode(model: WireModel) -> str:
+    return base64.b64encode(await wire_form(model)).decode()
+
+
+async def decode_request(data: bytes) -> BuildDerivationRequest:
+    reader = BytesReader(data, "job")
     # A request's wire form starts with its op code, which `from_reader` does not read.
     if (op := await reader.read_uint64()) != BuildDerivationRequest.op:
         raise ValueError(f"the job holds operation {op}, not BuildDerivation")

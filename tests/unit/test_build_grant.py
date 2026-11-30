@@ -21,9 +21,11 @@ from pynixd.build_grant import BuildGrant
 from pynixd.config import PynixdSettings
 from pynixd.connection import Connection
 from pynixd.context import PynixdContext
+from pynixd.daemon_extensions.pynixd_build_job import PynixdBuildJobRequest, PynixdBuildJobResponse
 from pynixd.exceptions import ClosingError
 from pynixd.handlers.add_multiple_to_store import _paths
 from pynixd.handlers.add_to_store_nar import AddToStoreNarHandler
+from pynixd.handlers.pynixd_build_job import PynixdBuildJobHandler
 from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext, WriteContext
 from pynixd.ssh_server import start_ssh_server
@@ -63,6 +65,34 @@ async def _handle(handler: Any, body: bytes, upstream: Upstream) -> None:
     )
     proxy.read_context = ReadContext(reader=proxy.r, version=proxy.version, features=proxy.standard_features)
     await handler.handle(cast("Any", SimpleNamespace(proxy=proxy, role=Role.USER)))
+
+
+@pytest.mark.anyio
+async def test_a_pod_reads_its_job_from_its_grant_alone() -> None:
+    """The request does not fit a Secret (nixidae/nixidae#1724): the pod reads it over its own session."""
+    GRANT.check_op(PynixdBuildJobRequest.op)
+    body = await _framed(PynixdBuildJobRequest(), b"")
+    granted = BuildGrant(drv_path=GRANT.drv_path, outputs=GRANT.outputs, request=b"the job" * 300_000)
+    sent: list[str] = []
+
+    async def send_error(message: str) -> None:
+        sent.append(message)
+
+    def proxy(grant: BuildGrant | None) -> SimpleNamespace:
+        reader = BytesReader(body, "test")
+        return SimpleNamespace(
+            read_context=ReadContext(reader=reader, version=PROTOCOL_VERSION, features=frozenset()),
+            grant=grant,
+            send_error=send_error,
+        )
+
+    answer = await PynixdBuildJobHandler().handle(cast("Any", SimpleNamespace(proxy=proxy(granted), role=Role.USER)))
+    assert isinstance(answer, PynixdBuildJobResponse)
+    assert answer.request == granted.request
+    assert (
+        await PynixdBuildJobHandler().handle(cast("Any", SimpleNamespace(proxy=proxy(None), role=Role.ADMIN))) is None
+    )
+    assert sent == ["Operation 'PynixdBuildJob' is for a build pod's session only."]
 
 
 def test_a_grant_refuses_an_op_that_builds_and_admits_an_add() -> None:

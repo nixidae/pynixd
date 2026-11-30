@@ -40,11 +40,11 @@ from ..build_job import (
     PodPart,
     RunnerJob,
     decode_response,
-    encode,
     read_result_line,
     read_seconds,
     read_usage_line,
     seconds_line,
+    wire_form,
 )
 from ..build_result import failure, result_succeeded
 from ..exceptions import InfrastructureError, StoreRefuses
@@ -476,12 +476,13 @@ class BuildPodStore(ScheduledStore):
             central_host=self.spec.central_host,
             central_port=self.spec.central_port,
             central_host_key=self.central_host_key,
-            request=await encode(request),
             runner=runner_job,
             build_cores=size.cores,
             result_token=secrets.token_hex(16),
         )
-        self.grants.grant(public, BuildGrant(drv_path=str(request.drv_path), outputs=outputs))
+        self.grants.grant(
+            public, BuildGrant(drv_path=str(request.drv_path), outputs=outputs, request=await wire_form(request))
+        )
         try:
             secret = {JOB_NAME: job.model_dump_json(), KEY_NAME: key.export_private_key().decode()}
             farm = (

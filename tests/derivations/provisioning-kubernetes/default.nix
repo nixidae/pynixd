@@ -690,6 +690,11 @@ vivariumLib.mkTest {
           script = ../../provisioning/kubernetes_pod_build.py;
           after = [ "cluster" ];
         };
+        # Its own phase: the derivation is bigger than a Secret. nixidae/nixidae#1724.
+        pod-big-derivation = {
+          script = ../../provisioning/kubernetes_pod_big_derivation.py;
+          after = [ "cluster" ];
+        };
         pod-refused = {
           script = ../../provisioning/kubernetes_pod_refused.py;
           after = [ "cluster" ];

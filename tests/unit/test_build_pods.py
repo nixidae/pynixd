@@ -24,7 +24,6 @@ from pynixd.build_job import (
     PodPart,
     decode_request,
     decode_response,
-    encode,
     read_result_line,
     read_seconds,
     read_usage_line,
@@ -32,6 +31,7 @@ from pynixd.build_job import (
     result_message,
     seconds_line,
     usage_line,
+    wire_form,
 )
 from pynixd.build_result import failure
 from pynixd.config import (
@@ -91,7 +91,7 @@ async def test_the_job_and_the_result_read_back_as_written() -> None:
     )
     response = BuildDerivationResponse(result=failure("x" * 10_000))
 
-    assert await decode_request(await encode(request)) == request
+    assert await decode_request(await wire_form(request)) == request
     message = await result_message(response)
     assert len(message) <= RESULT_BYTES
     assert (await decode_response(message)).result.error_msg.endswith("x" * 100)

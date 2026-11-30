@@ -51,8 +51,10 @@ def nix_string(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def feature_expression(settings: Mapping[str, str], name: str, script: str, feature: str | None = None) -> str:
-    """The Nix expression of `feature_drv`; an empty *feature* asks for none."""
+def feature_expression(
+    settings: Mapping[str, str], name: str, script: str, feature: str | None = None, extra: str = ""
+) -> str:
+    """The Nix expression of `feature_drv`; an empty *feature* asks for none. *extra* holds more attributes."""
     wanted = settings["feature"] if feature is None else feature
     return (
         f'let bb = builtins.storePath "{settings["busybox"]}"; in derivation {{'
@@ -61,16 +63,16 @@ def feature_expression(settings: Mapping[str, str], name: str, script: str, feat
         ' builder = "${bb}/bin/sh";'
         f' args = [ "-c" {nix_string(script)} ];'
         f" requiredSystemFeatures = [ {nix_string(wanted) if wanted else ''} ];"
-        " }"
+        f" {extra} }}"
     )
 
 
 async def feature_drv(
-    vm: Machine, settings: Mapping[str, str], name: str, script: str, feature: str | None = None
+    vm: Machine, settings: Mapping[str, str], name: str, script: str, feature: str | None = None, extra: str = ""
 ) -> tuple[str, str]:
     """A derivation only a store with *feature* builds, the pool's by default: its `.drv` and its output.
     `${bb}` is busybox."""
-    expression = feature_expression(settings, name, script, feature)
+    expression = feature_expression(settings, name, script, feature, extra)
     drv = store_path(await as_tester(vm, f"nix-instantiate --expr {shlex.quote(expression)}"))
     out = (await vm.succeed(f"nix-store -q --outputs {drv}")).stdout.strip()
     return drv, out

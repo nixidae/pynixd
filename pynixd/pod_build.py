@@ -45,6 +45,7 @@ from .build_job import (
 from .build_result import failure, result_succeeded
 from .cli.base import load_settings, setup_logging
 from .config import LocalSocketStoreSpec, SSHSubprocessStoreSpec
+from .daemon_extensions.pynixd_build_job import PynixdBuildJobRequest, PynixdBuildJobResponse
 from .execution import without_error_prefix
 from .instance import Server
 from .recursive import restricted_server
@@ -113,7 +114,6 @@ def process_started() -> float:
 async def build_one(job_dir: Path, result_path: Path, clock: PodClock) -> int:
     """Build the job in *job_dir*; 0 when the pod did its part, whatever the build's outcome."""
     job = Job.model_validate_json(await anyio.Path(job_dir / JOB_NAME).read_text())
-    request = await decode_request(job.request)
     settings = load_settings()
     without_probe(settings)
     settings.stores[str(CENTRAL)] = SSHSubprocessStoreSpec(
@@ -138,6 +138,10 @@ async def build_one(job_dir: Path, result_path: Path, clock: PodClock) -> int:
             raise SystemExit("pynixd build-one: the local store is not one pynixd builds into")
         if not isinstance(central, DaemonStore):
             raise SystemExit("pynixd build-one: central is not a daemon store")
+        answer = await central.execute(PynixdBuildJobRequest())
+        if not isinstance(answer, PynixdBuildJobResponse):
+            raise SystemExit(f"pynixd build-one: central answered the job with {type(answer).__name__}")
+        request = await decode_request(answer.request)
         # A nested recursive-nix build: central's key would refuse whatever the pod built for it.
         local.recursive_server = restricted_server(server.ctx, builds_at=central)
         inputs = {StorePath(path=str(p)) for p in request.derivation.input_srcs}
