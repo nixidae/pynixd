@@ -340,7 +340,7 @@ def _find_writer(ann: type, version: int = 0, features: frozenset[str] = frozens
     # element as it reads it (`:97`, `:121`), so the order carries no meaning. Sorting costs about
     # as much as the write: for a set of 100 000 store paths, 76 ms to write and 44 ms to sort
     # (nixidae/nixidae#1693). Reverse this when a reader depends on the order. The golden tests of
-    # `tests/unit/test_nix_golden_worker_protocol.py` compare a set without its order.
+    # `tests/unit/test_nix_golden_worker_protocol.py` give the writer sets that iterate in Nix's order.
     if origin is set:
         element = _find_writer(args[0], version, features)
 
