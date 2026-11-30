@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Self
 
+from nix_daemon_protocol.store_dir import store_dir
 from pynixd_store.content_address import check_name
 from pynixd_store.store_path import StorePath
 
@@ -256,6 +257,11 @@ class DerivedPath:
 # ── Internal parsing helpers ------------------------------------------
 
 
+def _store_path(s: str) -> StorePath:
+    """`DerivedPath::Opaque::parse`: `parseStorePath`, which refuses what is no path of this store."""
+    return StorePath.in_store(s, store_dir())
+
+
 def _parse_components(
     s: str,
     sep: str,
@@ -280,7 +286,7 @@ def _parse_components(
         # `builtins.unsafeDiscardOutputDependency drvPath` built the
         # derivation. `nix-daemon` makes the path valid and answers the path
         # itself, and `build.sh:91` reads that answer.
-        return (StorePath(s), (), None)
+        return (_store_path(s), (), None)
 
     outputs = _parse_outputs_spec(s[n + 1 :])
     remaining = s[:n]
@@ -289,8 +295,7 @@ def _parse_components(
     while True:
         m = remaining.rfind(sep)
         if m == -1:
-            drv_path = StorePath(remaining)
-            return (drv_path, tuple(reversed(chain_parts)), outputs)
+            return (_store_path(remaining), tuple(reversed(chain_parts)), outputs)
         chain_parts.append(remaining[m + 1 :])
         remaining = remaining[:m]
 
