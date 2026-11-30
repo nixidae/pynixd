@@ -35,7 +35,6 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import anyio
@@ -48,6 +47,7 @@ from nix_daemon_protocol.store_dir import store_dir
 from .content_address import (
     HASH_SIZES,
     ContentAddress,
+    Method,
     check_name,
     content_addressed_path,
     fixed_output_address,
@@ -56,7 +56,6 @@ from .content_address import (
 from .errors import PynixdError
 from .hintfmt import magenta
 from .store_path import DrvOutput, StorePath
-from .utils import compress_hash, nix32_encode
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -403,52 +402,16 @@ class Derivation:
         """
         return self.unparse(maskOutputs=False, actualInputs=None)
 
-    @staticmethod
-    def _make_store_path(
-        type_str: str,
-        hash_str: str,
-        name: str,
-        store_dir: str = "/nix/store",
-    ) -> str:
-        """Build a store path in the canonical Nix fashion.
+    def compute_store_path(self, name: str) -> StorePath:
+        """`computeStorePath` (`derivations.cc:112`): the path of this derivation's `.drv` as *name*.
 
-        Computes ``sha256(type + ":" + hash + ":" + storeDir + ":" + name)``,
-        compresses to 20 bytes, and formats as ``<hash>-<name>``.
+        The references are the base path of every input (`infoForDerivation`, `derivations.cc:92`), sources and
+        derivations, dynamic ones included, in one sorted set. The name is the derivation's own, not an
+        environment variable: a derivation needs none called `name`.
         """
-        digest = hashlib.sha256(f"{type_str}:{hash_str}:{store_dir}:{name}".encode()).digest()
-        compressed = compress_hash(digest, 20)
-        return f"{store_dir}/{nix32_encode(compressed)}-{name}"
-
-    def compute_storepath(self, store_dir: Path | str = Path("/nix/store")) -> Path:
-        """Compute the store path of this .drv file itself.
-
-        Nix uses ``Store::makeFixedOutputPathFromCA`` with ``TextInfo``,
-        which calls ``makeStorePath(type, hash, name)`` where::
-
-            type = "text" + ":" + ref1 + ":" + ref2 + ...
-            hash = "sha256:" + hex(content_hash)
-            name = "<drv_name>.drv"
-
-            s = type + ":" + hash + ":" + storeDir + ":" + name
-            digest = sha256(s)
-            storePath = compress(digest, 20).toBase32 + "-" + name
-        """
-        store_dir = Path(store_dir)
-        raw = drv_bytes(self.unparse(maskOutputs=False))
-        content_hash = hashlib.sha256(raw).hexdigest()
-
-        drv_name = self.env.get("name", "unknown")
-        name = f"{drv_name}.drv"
-
-        # Build type string: "text" + ":" + ref1 + ":" + ref2 + ...
-        type_str = "text"
-        for p in sorted(self.input_drvs, key=str):
-            type_str += ":" + str(p)
-        for p in sorted(self.input_srcs, key=str):
-            type_str += ":" + str(p)
-
-        hash_str = f"sha256:{content_hash}"
-        return Path(self._make_store_path(type_str, hash_str, name, str(store_dir)))
+        address = ContentAddress(Method.TEXT, "sha256", hashlib.sha256(drv_bytes(self.serialize())).digest())
+        references = {str(p) for p in (*self.input_srcs, *self.input_drvs, *self.dynamic_input_drvs)}
+        return StorePath(content_addressed_path(address, f"{name}.drv", references, store_dir()))
 
     @staticmethod
     def _print_unquoted_string(s: str) -> str:
