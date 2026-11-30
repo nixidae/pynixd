@@ -9,7 +9,7 @@ words.
 from __future__ import annotations
 
 import string
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 import pytest
@@ -17,6 +17,7 @@ from huggorm.errors import NixError  # type: ignore[import-not-found]  # the typ
 from hypothesis import given, reject, strategies as st
 
 from pynixd.store_url import StoreReference, StoreURLError
+from pynixd_store.url import split_url
 from tests._conftest.nix_golden import nix_src
 from tests.client.parsers import EXTENDED, STANDARD, TRICKY, Accepted, Refused, mutated
 
@@ -68,12 +69,12 @@ ARMS = {
 
 
 def decoded(scheme: str, authority_and_path: str, params: dict[str, str]) -> Parts:
+    # `split_url`, not `urlsplit`: that one refuses a zone id with an escape, which Nix and pynixd accept.
+    split = split_url(f"//{authority_and_path}")
     try:
-        split = urlsplit(f"//{authority_and_path}")
         port = split.port
     except ValueError:
-        # Not an authority: Nix's IPv6 fallback writes one no URL parser reads (`[::1%2525x]]`), and a URL with no
-        # authority keeps only its path (`a::b`). Compare it decoded and whole.
+        # No port: a URL with no authority keeps only its path (`a::b`). Compare it decoded and whole.
         return (scheme, None, None, unquote(authority_and_path), None, [], params)
 
     def part(value: str | None) -> str | None:
@@ -120,8 +121,22 @@ def pynixd(url: str) -> Accepted[Parts] | Refused:
     return Accepted(decoded(ref.scheme, ref.authority + ref.path, dict(ref.params)))
 
 
+def _pads_a_zone() -> bool:
+    ref = huggorm.parse_store_reference("ssh://[fe80::1%25eth0]")
+    # Nix percent-encodes the NUL bytes again: `[fe80::1%25eth0%00%00]`.
+    return "%00" in ref.variant().authority()
+
+
+PADS_A_ZONE = _pads_a_zone()
+"""Whether this lane's Nix pads the host of an IPv6 zone id with NUL bytes, two for each escape. Determinate's
+lane does, likely through boost.url 1.91 (nixidae/nixidae#1730); pynixd reads it as the other lanes do."""
+
+
 def compare(url: str) -> None:
-    assert pynixd(url) == nix(url)
+    ours, theirs = pynixd(url), nix(url)
+    if PADS_A_ZONE and isinstance(theirs, Accepted) and "\x00" in (theirs.parts[3] or "") and "\x00" not in url:
+        return
+    assert ours == theirs
 
 
 @pytest.mark.parametrize("url", SEEDS)
