@@ -184,7 +184,18 @@ def failing(what: str, seconds: float = REQUEST_SECONDS) -> Iterator[None]:
     except TimeoutError as error:
         raise ProviderError(f"kubernetes: {what}: no answer in {seconds:g} s") from error
     except _FAILURES as error:
-        raise ProviderError(f"kubernetes: {what}: {error}") from error
+        raise ProviderError(f"kubernetes: {what}: {_described(error)}") from error
+
+
+def _described(error: Exception) -> str:
+    """*error*'s text, or its class and HTTP status when it has none: an httpx transport error and an API server
+    answer with no `message` both stringify to "" (nixidae/nixidae#1724)."""
+    if text := str(error):
+        return text
+    response = error.response if isinstance(error, kr8s.ServerError) else None
+    if response is None:
+        return type(error).__name__
+    return f"{type(error).__name__}, HTTP {response.status_code} {response.reason_phrase}"
 
 
 class KubernetesProvider:

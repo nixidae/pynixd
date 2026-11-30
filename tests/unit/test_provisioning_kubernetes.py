@@ -153,6 +153,24 @@ async def test_api_failures_are_provider_errors(error: Exception) -> None:
     assert raised.value.__cause__ is error
 
 
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        # sg1, 2026-11-30: "creating secret pynixd-build-...: " and nothing after it (nixidae/nixidae#1724).
+        (httpx.WriteError(""), "WriteError"),
+        (
+            kr8s.ServerError("", response=httpx.Response(413, request=httpx.Request("POST", "https://k"))),
+            "ServerError, HTTP 413 Request Entity Too Large",
+        ),
+    ],
+    ids=["transport", "server"],
+)
+async def test_an_error_with_no_text_is_named(error: Exception, said: str) -> None:
+    with pytest.raises(ProviderError) as raised, failing("creating secret s"):
+        raise error
+    assert str(raised.value) == f"kubernetes: creating secret s: {said}"
+
+
 async def test_other_errors_pass_through() -> None:
     with pytest.raises(KeyError), failing("listing pods"):
         raise KeyError("a bug, not a failed call")
