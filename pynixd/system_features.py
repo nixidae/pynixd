@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Final
 
 from nix_daemon_protocol.basic_derivation import BasicDerivation
+from nix_daemon_protocol.derivation_output import OutputKind
 
 
 class SystemFeature:
@@ -86,8 +87,23 @@ def effective_required_features(derivation: BasicDerivation) -> set[str]:
     `pynixd/serde/_derivation_compat.py`. No type checker can see an
     attribute attached that way, so every call site read as an error, and the
     module had to stay imported for reasons nothing in it stated.
+
+    **An output with no path asks for `ca-derivations`, named or not.**
+    `getRequiredSystemFeatures` (`derivation-options.cc:348`) adds it when the
+    derivation's output paths are unknown: a floating, deferred or impure
+    output (`Type::hasKnownOutputPaths`, `derivations.cc:51`). A store
+    advertises it while the feature is on (`store-api.cc:400`), so a store
+    that cannot build such an output is not picked. `advanced-attrs.cc` of
+    Nix's unit tests is the test.
     """
-    return derivation.required_system_features - PYNIXD_HANDLED_FEATURES
+    features = derivation.required_system_features - PYNIXD_HANDLED_FEATURES
+    if any(output.kind in UNKNOWN_PATH_KINDS for output in derivation.outputs.values()):
+        features.add(SystemFeature.CA_DERIVATIONS)
+    return features
+
+
+UNKNOWN_PATH_KINDS: Final = frozenset({OutputKind.CA_FLOATING, OutputKind.DEFERRED, OutputKind.IMPURE})
+"""The outputs whose path `Type::hasKnownOutputPaths` (`derivations.cc:51`) does not know."""
 
 
 BUILTIN_SYSTEM: Final = "builtin"
