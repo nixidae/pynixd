@@ -124,6 +124,12 @@ def skips_the_dash(path: str) -> bool:
     return len(base) > HASH_LEN and base[HASH_LEN : HASH_LEN + 1] != b"-"
 
 
+_VERSION = re.match(r"(\d+)\.(\d+)", huggorm.nix_version())
+EMPTY_PATH_ABORTS = _VERSION is not None and (int(_VERSION[1]), int(_VERSION[2])) < (2, 35)
+"""Whether this lane's `canonPath` asserts a non-empty path (Nix 2.34, `file-system.cc:99`), so an empty store path
+ends the process instead of raising. Not probed: the probe would end the test run."""
+
+
 def _database() -> DirectoryBasedExampleDatabase | None:
     # A shrunk failure outlives the guest only under `/artifacts`.
     logs = os.environ.get("PYNIXD_TEST_LOG_DIR")

@@ -20,6 +20,7 @@ from hypothesis import assume, given, strategies as st
 from nix_daemon_protocol.derived_path import DerivedPath
 from tests.client.parsers import (
     ANSI,
+    EMPTY_PATH_ABORTS,
     EXTENDED,
     NOT_TEXT,
     STANDARD,
@@ -76,6 +77,7 @@ def pynixd(text: str) -> Accepted[str] | Refused:
 
 def compare(store: huggorm.Store, text: str) -> None:
     assume(text != "")
+    assume(not (EMPTY_PATH_ABORTS and text.split("^", 1)[0] == ""))
     ours, theirs = pynixd(text), nix(store, text)
     if isinstance(ours, Refused) and isinstance(theirs, Accepted) and skips_the_dash(text.split("^", 1)[0]):
         return
