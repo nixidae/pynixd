@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import os
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -68,8 +67,6 @@ class Machine:
         reads one (`store-reference.cc`, `isNonUriPath`).
         """
         ref = StoreReference.parse(self.store_uri)
-        if "://" not in self.store_uri and "/" in self.store_uri.split("?", 1)[0]:
-            ref = StoreReference("local", "", os.path.abspath(ref.path), ref.params)
         return StoreReference(ref.scheme, ref.authority, ref.path, MappingProxyType(dict(self.params)))
 
 

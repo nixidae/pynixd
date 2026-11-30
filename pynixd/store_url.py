@@ -12,19 +12,28 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import ipaddress
 import os
 import posixpath
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_dir import store_dir
-from pynixd_store.url import decode_query, display_url, invalid_character, without_password
+from pynixd_store.roots import abs_path
+from pynixd_store.url import (
+    decode_query,
+    display_url,
+    is_file_transport,
+    query_error,
+    url_error,
+    without_password,
+)
 
 from .config import (
     ExternalUnixStoreSpec,
@@ -60,19 +69,65 @@ class StoreReference:
 
     @classmethod
     def parse(cls, url: str) -> StoreReference:
-        """*url* in parts, as `StoreReference::parse` (`store-reference.cc:72`), its query as `decode_query` reads it.
+        """*url* in parts, as `StoreReference::parse` (`store-reference.cc:72`) reads it; `StoreURLError` where Nix
+        refuses it.
 
-        A string with no scheme and a `/` names the local store at that root, and `local` or `daemon` with
-        parameters the local or the unix store they set (`store-reference.cc:93`). `local` or `daemon` alone is the
-        machine's store, and keeps no scheme.
+        A URL that `parseURL` reads keeps its scheme as written: `urlsplit` lowers its case, and Nix's store registry
+        matches it exactly. Any other text takes Nix's fallback (`_fallback`).
         """
+        if url_error(url) is not None:
+            return cls._fallback(url)
         split = urlsplit(url)
-        params = MappingProxyType(decode_query(split.query))
-        if not split.scheme and "/" in split.path:
-            return cls("local", "", split.path, params)
-        if not split.scheme and params and (shorthand := {"local": "local", "daemon": "unix"}.get(split.path)):
-            return cls(shorthand, "", "", params)
-        return cls(split.scheme, split.netloc, split.path, params)
+        scheme = url.partition(":")[0]
+        # `url.cc:191`: a file URL with no path names the root.
+        path = "/" if not split.path and is_file_transport(scheme) else split.path
+        return cls(scheme, split.netloc, path, MappingProxyType(decode_query(split.query)))
+
+    @classmethod
+    def _fallback(cls, url: str) -> StoreReference:
+        """`StoreReference::parse` on text `parseURL` refuses (`store-reference.cc:86`), its query split off at the
+        first `?`.
+
+        `auto` or nothing is the configured store, and `daemon` or `local` alone the machine's: each keeps no scheme,
+        and its word stays as the path. With parameters, `daemon` and `local` are the unix and the local store. Text
+        with a `/` and no `://` names the local store at that root, made absolute and percent-encoded. An authority
+        that is an IPv6 address without brackets gets its brackets, and a zone id after a bare `%` gets its `%`
+        escaped.
+        """
+        base, _, query = url.partition("?")
+        if (error := query_error(query)) is not None:
+            raise StoreURLError(f"invalid URI query '{query}': {error}")
+        params = MappingProxyType(decode_query(query))
+        if base in {"", "auto"}:
+            return cls("", "", base, params)
+        if base in {"daemon", "local"}:
+            return cls({"daemon": "unix", "local": "local"}[base], "", "", params) if params else cls("", "", base, {})
+        if "://" not in base and "/" in base:
+            # Encoded, as `encodeUrlPath` does: a reader decodes the path, and `%41` in a directory's name stays `%41`.
+            return cls("local", "", quote(abs_path(base), safe="/:@"), params)
+        scheme, colon, authority = base.partition(":")
+        authority = authority.removeprefix("//")
+        userinfo, at, host = authority.partition("@")
+        if not at:
+            userinfo, host = "", authority
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
+        address, percent, zone = host.partition("%")
+        if not colon or not _is_ipv6(address):
+            raise StoreURLError(f"Cannot parse Nix store '{url}'")
+        return cls(scheme, f"{userinfo}{at}[{address}{'%25' + zone if percent else ''}]", "", params)
+
+
+def _is_ipv6(address: str) -> bool:
+    try:
+        ipaddress.IPv6Address(address)
+    except ValueError:
+        return False
+    return True
+
+
+class StoreURLError(ValueError):
+    """Nix refuses the store URL: `StoreReference::parse` throws `UsageError`."""
 
 
 def _flag(value: str | None) -> bool | None:
@@ -299,10 +354,15 @@ def spec_for(url: str) -> StoreSpecBase | None:
     Pure: it reads no file and opens nothing, so a caller may use it only to
     compare `reference_key`s.
     """
-    if "://" in url and invalid_character(url) is not None:
-        # Nix refuses it (`store-reference.cc:75`); the daemon answers in its words.
+    base = url.partition("?")[0]
+    if "://" not in base and "/" in base and not base.startswith("/"):
+        # Nix makes a relative path absolute against its own working directory, which pynixd does not share.
         return None
-    ref = StoreReference.parse(url)
+    try:
+        ref = StoreReference.parse(url)
+    except StoreURLError:
+        # Nix refuses it; the daemon answers in its words.
+        return None
     factory = SCHEMES.get(ref.scheme)
     return None if factory is None else factory(ref)
 
