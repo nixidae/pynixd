@@ -1080,7 +1080,8 @@ class ReverseAcceptorSettings(BaseModel):
     port: int = 2235
     host_key_path: Path | None = None
     authorized_builder_keys: list[Path] | None
-    """Builder host public keys the acceptor pins, or `None` for none.
+    """Builder host public keys the acceptor pins, or `None` for none. An empty list pins no key: only a
+    builder with a provisioner's join token registers.
 
     This field has no default, so a configuration has to answer it.
     `None` accepts any builder key: reachable only for loopback tests

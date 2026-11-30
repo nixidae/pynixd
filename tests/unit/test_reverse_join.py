@@ -55,7 +55,18 @@ async def test_without_a_token_the_key_must_be_pinned() -> None:
 
     assert await admit({"store_id": "b"}, _key(), [pinned], joiner, "fallback") is None
     assert await admit({"store_id": "b"}, pinned, [pinned], joiner, "fallback") == Admitted(StoreId("b"))
-    assert await admit({}, _key(), [], None, "fallback") == Admitted(StoreId("fallback"))
+    assert await admit({}, _key(), None, None, "fallback") == Admitted(StoreId("fallback"))
+
+
+async def test_an_empty_pin_list_admits_join_tokens_only() -> None:
+    """A provisioning acceptor on a public port, with no builder of its own to pin."""
+    joiner = _Joiner({"good": "i-1"})
+
+    assert await admit({"store_id": "b"}, _key(), [], joiner, "fallback") is None
+    assert await admit({}, None, [], None, "fallback") is None
+    assert await admit({"join_token": "good"}, _key(), [], joiner, "fallback") == Admitted(
+        StoreId("i-1"), frozenset({"aws"})
+    )
 
 
 def test_a_ticketed_builder_serves_only_the_controller_it_names() -> None:

@@ -100,7 +100,7 @@ class Joiner(Protocol):
 async def admit(
     reg: dict[str, object],
     presented: asyncssh.SSHKey | None,
-    pins: list[asyncssh.SSHKey],
+    pins: list[asyncssh.SSHKey] | None,
     joiner: Joiner | None,
     fallback_id: str,
 ) -> Admitted | None:
@@ -109,7 +109,7 @@ async def admit(
     A builder that sends a join token is admitted by the token alone, under
     the id of its instance: a token holder cannot take another store's id.
     A wrong token is refused even from a pinned key. Without a token, the
-    key must be pinned, or nothing is pinned.
+    key must be among *pins*; `None` pins nothing and admits any key.
     """
     token = reg.get("join_token")
     if token is not None:
@@ -120,7 +120,7 @@ async def admit(
         if admitted is None:
             log.warning("reverse_join_refused", reason="unknown, used or ended join token")
         return admitted
-    if pins and (presented is None or presented not in pins):
+    if pins is not None and (presented is None or presented not in pins):
         log.warning("reverse_builder_key_not_pinned", store_id=reg.get("store_id"))
         return None
     return Admitted(StoreId(str(reg.get("store_id") or fallback_id)))
@@ -214,12 +214,15 @@ async def start_reverse_acceptor(
     if host_key is None:
         host_key = client_key(settings)
 
-    # Pinned builder host keys, or empty for an explicit no-pins setup.
+    # Pinned builder host keys; `None` for an explicit no-pins setup.
     # A missing file raises here, failing the acceptor at startup rather
     # than opening it: an unreadable pin must never read as no pins.
-    pins = load_pinned_keys(settings.authorized_builder_keys or [])
+    keys = settings.authorized_builder_keys
+    pins = None if keys is None else load_pinned_keys(keys)
     if pins:
         log.info("reverse_builder_keys_pinned", keys=len(pins))
+    elif pins is not None:
+        log.info("reverse_builder_join_tokens_only")
     else:
         log.warning(
             "reverse_acceptor_unpinned",
