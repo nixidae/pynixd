@@ -22,6 +22,7 @@ import os
 import random
 import stat
 from dataclasses import dataclass, field
+from enum import IntEnum
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -420,31 +421,53 @@ def content_hash(
     return sink.finish()
 
 
-def git_hash(path: Path, algo: str) -> tuple[int, bytes]:
-    """`git::dumpHash` (`libutil/git.cc:314`): the Git mode and object hash of *path*.
+class GitMode(IntEnum):
+    """`git::Mode` (`git.hh`): the raw mode of a tree entry."""
 
-    A tree sorts its entries by name as bytes, a directory's name with a trailing `/`.
+    DIRECTORY = 0o40000
+    REGULAR = 0o100644
+    EXECUTABLE = 0o100755
+    SYMLINK = 0o120000
+
+
+def git_blob_prefix(size: int) -> bytes:
+    """`git::dumpBlobPrefix`: the header of a blob of *size* bytes."""
+    return b"blob %d\0" % size
+
+
+def git_tree(entries: Iterable[tuple[bytes, int, bytes]]) -> bytes:
+    """`git::dumpTree`: the tree object of (name, mode, digest) entries.
+
+    Entries sort by name as bytes, a directory's name with a trailing `/`.
     """
+    keyed = sorted(
+        (name + b"/" if mode == GitMode.DIRECTORY else name, name, mode, digest) for name, mode, digest in entries
+    )
+    body = b"".join(b"%o %s\0" % (mode, name) + digest for _, name, mode, digest in keyed)
+    return b"tree %d\0" % len(body) + body
+
+
+def git_hash(path: Path, algo: str) -> tuple[GitMode, bytes]:
+    """`git::dumpHash` (`libutil/git.cc:314`): the Git mode and object hash of *path*."""
     st = os.lstat(path)
     h = new_hash(algo)
     if stat.S_ISREG(st.st_mode):
-        h.update(b"blob %d\0" % st.st_size)
+        h.update(git_blob_prefix(st.st_size))
         with open(path, "rb") as file:
             while piece := file.read(64 * 1024):
                 h.update(piece)
-        return (0o100755 if st.st_mode & stat.S_IXUSR else 0o100644), h.digest()
+        return (GitMode.EXECUTABLE if st.st_mode & stat.S_IXUSR else GitMode.REGULAR), h.digest()
     if stat.S_ISLNK(st.st_mode):
         target = os.readlink(os.fsencode(path))
-        h.update(b"blob %d\0" % len(target) + target)
-        return 0o120000, h.digest()
+        h.update(git_blob_prefix(len(target)) + target)
+        return GitMode.SYMLINK, h.digest()
     if stat.S_ISDIR(st.st_mode):
-        entries: dict[bytes, tuple[bytes, int, bytes]] = {}
+        entries = []
         for name in os.listdir(os.fsencode(path)):
             mode, digest = git_hash(path / os.fsdecode(name), algo)
-            entries[name + b"/" if mode == 0o40000 else name] = (name, mode, digest)
-        body = b"".join(b"%o %s\0" % (mode, name) + digest for _, (name, mode, digest) in sorted(entries.items()))
-        h.update(b"tree %d\0" % len(body) + body)
-        return 0o40000, h.digest()
+            entries.append((name, mode, digest))
+        h.update(git_tree(entries))
+        return GitMode.DIRECTORY, h.digest()
     raise AddError(f"file '{magenta(str(path))}' has an unsupported type")
 
 
