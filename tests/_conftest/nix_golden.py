@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CASE_MACRO = re.compile(
-    r"^(?P<macro>VERSIONED_(?:READ_|WRITE_)?CHARACTERIZATION_TEST(?:_NO_JSON)?|TEST_F|TEST)\(",
+    r"^(?P<macro>(?:VERSIONED_(?:READ_|WRITE_)?)?CHARACTERIZATION_TEST(?:_NO_JSON)?|TEST_F|TEST)\(",
     re.MULTILINE,
 )
 DEFAULT_VERSION = re.compile(r"defaultVersion = \{\s*\.number =\s*\{\s*\.major = (\d+),\s*\.minor = (\d+),")
@@ -33,7 +33,7 @@ class Case:
     stem: str | None = None
     """The golden file's name without `.bin` or `.json`; `None` for a plain `TEST_F`."""
     version: int = 0
-    """`(major << 8) | minor`, as `GET_PROTOCOL_MAJOR` reads it."""
+    """`(major << 8) | minor`, as `GET_PROTOCOL_MAJOR` reads it; 0 for a protocol with no version."""
     features: frozenset[str] = frozenset()
     reads: bool = False
     writes: bool = False
@@ -112,6 +112,10 @@ def cases(source: str) -> list[Case]:
         line = text.count("\n", 0, match.start()) + 1
         if macro in {"TEST_F", "TEST"}:
             result.append(Case(source, args[1], line))
+            continue
+        if not macro.startswith("VERSIONED_"):
+            # `CHARACTERIZATION_TEST(NAME, STEM, VALUE)` of `common-protocol.cc`, which has no version.
+            result.append(Case(source, args[0], line, stem=args[1].strip('"'), reads=True, writes=True))
             continue
         version, features = version_of(args[3], default)
         result.append(
