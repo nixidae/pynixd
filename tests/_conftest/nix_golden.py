@@ -11,6 +11,10 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 CASE_MACRO = re.compile(
     r"^(?P<macro>(?:VERSIONED_(?:READ_|WRITE_)?)?CHARACTERIZATION_TEST(?:_NO_JSON)?|TEST_F|TEST)\(",
@@ -107,11 +111,15 @@ def version_of(argument: str, default: int) -> tuple[int, frozenset[str]]:
 
 TOP_LEVEL_CALL = re.compile(r"^(?P<macro>[A-Z][A-Z0-9_]*)\(", re.MULTILINE)
 
-GTEST_MACROS = frozenset({"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "BENCHMARK_CAPTURE"})
+GTEST_MACROS = frozenset(
+    {"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "BENCHMARK_CAPTURE", "RC_GTEST_PROP", "RC_GTEST_FIXTURE_PROP"}
+)
 """The macros whose first two arguments are the fixture and the test's name."""
 
-NOT_A_CASE = frozenset({"INSTANTIATE_TEST_SUITE_P", "TYPED_TEST_SUITE", "JSON_IMPL"})
-"""Macros that declare no test: they name the parameters or the types of tests declared elsewhere."""
+NOT_A_CASE = frozenset(
+    {"INSTANTIATE_TEST_SUITE_P", "INSTANTIATE_TEST_CASE_P", "TYPED_TEST_SUITE", "JSON_IMPL", "MATCHER_P"}
+)
+"""Macros that declare no test: they name the parameters or the types of tests declared elsewhere, or a matcher."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +133,8 @@ class GtestCase:
     fixture: str
     name: str
     line: int
+    args: tuple[str, ...] = ()
+    """The macro's arguments as the source spells them."""
 
     @property
     def key(self) -> str:
@@ -142,10 +152,40 @@ def gtest_cases(source: str) -> list[GtestCase]:
         args, _ = arguments(text, match.end() - 1)
         line = text.count("\n", 0, match.start()) + 1
         if macro in GTEST_MACROS:
-            result.append(GtestCase(args[0], args[1], line))
+            result.append(GtestCase(args[0], args[1], line, tuple(args)))
         else:
-            result.append(GtestCase(macro, ",".join(a.strip('"') for a in args), line))
+            result.append(GtestCase(macro, ",".join(a.strip('"') for a in args), line, tuple(args)))
     return result
+
+
+C_TOKEN = re.compile(r'\s*(?:"(?P<literal>(?:[^"\\]|\\.)*)"|(?P<name>[A-Za-z_][A-Za-z0-9_]*))')
+
+
+def c_string(expression: str, defines: dict[str, str]) -> str:
+    """The string a C++ expression of adjacent literals and macros names: `STORE_DIR HASH_PART "-foo"`."""
+    pieces, pos = [], 0
+    while pos < len(expression.rstrip()):
+        token = C_TOKEN.match(expression, pos)
+        if token is None:
+            raise ValueError(f"not a string expression: {expression!r}")
+        literal = token["literal"]
+        pieces.append(defines[token["name"]] if literal is None else literal.encode().decode("unicode_escape"))
+        pos = token.end()
+    return "".join(pieces)
+
+
+def unaccounted(source: str, ported: Iterable[str], reasons: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The cases of *source* with neither a port nor a reason, and the entries that name no case of it.
+
+    A key two declarations share would hide one of them, so a duplicate raises.
+    """
+    found = [c.key for c in gtest_cases(source)]
+    if not found:
+        raise AssertionError(f"the scan found no case in {source}")
+    if len(set(found)) != len(found):
+        raise AssertionError(f"two cases of {source} share a key: {sorted(k for k in found if found.count(k) > 1)}")
+    claimed = set(ported) | set(reasons)
+    return sorted(set(found) - claimed), sorted(claimed - set(found))
 
 
 def cases(source: str) -> list[Case]:
