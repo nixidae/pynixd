@@ -18,8 +18,12 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
     from types import TracebackType
 
-CHUNK = 64 * 1024
-"""What `BlockingReader` asks for at once: one hop to the event loop per frame, not per NAR token."""
+CHUNK = 1024 * 1024
+"""What `BlockingReader` asks for at once: one hop to the event loop per frame or decoded piece, not per NAR token.
+
+A source answers with what it has, at most this: a client's frame (32 KiB from Nix), or one piece of a decoded
+cache NAR (`NAR_PIECE`, 1 MiB). At 64 KiB, a piece took 16 hops, and a busy loop made each one wait its turn.
+"""
 
 
 class Source(Protocol):

@@ -27,7 +27,13 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-_HTTP_CHUNK_SIZE = 1024 * 256
+_HTTP_CHUNK_SIZE = 1024 * 1024
+"""What one hop to the event loop takes of a NAR's body, and half of what aiohttp buffers before it stops reading.
+
+aiohttp's default (`read_bufsize` 64 KiB) pauses the socket at 128 KiB, so a busy loop stalls the download too.
+With 8 clients keeping the loop busy, the zstd toolchain came at 29.0 MB/s with 256 KiB and the default, and at
+35.9 MB/s with this (`internal.tests.substitute-throughput`).
+"""
 # A stall, not a total: Nix bounds a transfer by `connect-timeout` and
 # `stalled-download-timeout` (`filetransfer.hh:56`, `:66`), never its length.
 # A total turns a slow narinfo read into "no substitute". nixidae/nixidae#1265.
@@ -61,6 +67,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
         self._session = aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(limit=100, force_close=False),
             timeout=aiohttp.ClientTimeout(total=30),
+            read_bufsize=_HTTP_CHUNK_SIZE,
         )
         try:
             info = await self._load_cache_info()

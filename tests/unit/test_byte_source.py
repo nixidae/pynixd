@@ -90,6 +90,24 @@ async def test_pieces_closes_its_iterator_unread() -> None:
     assert closed == [True]
 
 
+async def test_a_blocking_reader_takes_a_decoded_piece_in_one_hop() -> None:
+    """A cache NAR comes as 1 MiB pieces (`NAR_PIECE`). Taken 64 KiB at a time, each piece cost 16 hops to the event
+    loop, and with 8 clients keeping the loop busy, the zstd toolchain came at 10.9 MB/s against 58 MB/s idle."""
+    piece = b"x" * (1024 * 1024)
+    hops: list[int] = []
+    async with Pieces(_pieces(piece, piece, piece, piece)) as pieces:
+        reader = BlockingReader(Metered(pieces, hops.append))
+
+        def parse() -> int:
+            total = 0
+            while token := reader(8):
+                total += len(token)
+            return total
+
+        assert await anyio.to_thread.run_sync(parse) == 4 * len(piece)
+    assert hops == [len(piece)] * 4 + [0]
+
+
 async def test_metered_counts_each_read() -> None:
     seen: list[int] = []
     source = Metered(_frames(b"abc", b"de"), seen.append)
