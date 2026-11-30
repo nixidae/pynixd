@@ -61,6 +61,10 @@ def decode_base64(text: str) -> bytes:
 
     `b64decode` alone does not do it: without `validate` it drops every character outside the alphabet, so it
     accepts what Nix refuses; with it, it refuses a missing `=` and text after the padding, which Nix accepts.
+
+    NIX-DEFECT (#23): `base-n.cc:101` names the bad character with `%c` in a `HintFmt`, which colours the argument,
+    so boost keeps the first byte of the colour code and Nix names `\\x1b`. pynixd names the character.
+    Lillecarl/nix#441.
     """
     digits = text.partition("=")[0].replace("\n", "")
     if bad := _NOT_BASE64.search(digits):
