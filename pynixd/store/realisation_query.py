@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Protocol
 
 import structlog
 
 from ..serde import KeyedDrvOutput, QueryRealisationRequest, Realisation, StorePath
 
 if TYPE_CHECKING:
+    from nix_daemon_protocol.wire_ops import WireRequest
+
+    from ..connection import ClientConn
     from ..serde import DrvOutput, QueryRealisationResponse
-    from .base import Store
 
 log = structlog.get_logger(__name__)
 
 
-async def query_realisation_over_wire(store: Store, key: DrvOutput, drv_path: StorePath) -> Realisation | None:
+class Answers(Protocol):
+    """A store that answers an operation: all this module asks of one."""
+
+    async def execute(self, request: WireRequest, client: ClientConn | None = None) -> Any: ...
+
+
+async def query_realisation_over_wire(store: Answers, key: DrvOutput, drv_path: StorePath) -> Realisation | None:
     """The realisation of *key* that *store* answers to `QueryRealisation` (op 43), or `None`."""
     # **Both shapes go in, and the codec writes the one the peers agreed
     # on.** `realisation-with-path-not-hash` decides whether the wire
