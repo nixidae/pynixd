@@ -95,18 +95,27 @@ async def test_keep_going_is_read_per_request() -> None:
 
 
 def test_several_failures_read_as_nix_names_them() -> None:
-    """`entry-points.cc:36-43`: one failure is its own message, several are named."""
+    """`entry-points.cc:36-43`: one failure is its own message, several are named by `drvReq->to_string`.
+
+    A nested path names its derivation with `^` between the levels and leaves out its last output list.
+    """
     one = SimpleNamespace(
-        path="/nix/store/00000000000000000000000000000001-a.drv!out", result=BuildResult(status=1, error_msg="boom")
+        path=DerivedPath("/nix/store/00000000000000000000000000000001-a.drv!out"),
+        result=BuildResult(status=1, error_msg="boom"),
     )
     two = SimpleNamespace(
-        path="/nix/store/00000000000000000000000000000002-b", result=BuildResult(status=1, error_msg="x")
+        path=DerivedPath("/nix/store/00000000000000000000000000000002-b"), result=BuildResult(status=1, error_msg="x")
+    )
+    nested = SimpleNamespace(
+        path=DerivedPath("/nix/store/00000000000000000000000000000003-c.drv!out!bin,dev"),
+        result=BuildResult(status=1, error_msg="y"),
     )
 
     assert _build_failure_message([one]) == "boom"
-    assert _build_failure_message([one, two]) == (
+    assert _build_failure_message([one, two, nested]) == (
         "build of '/nix/store/00000000000000000000000000000001-a.drv', "
-        "'/nix/store/00000000000000000000000000000002-b' failed"
+        "'/nix/store/00000000000000000000000000000002-b', "
+        "'/nix/store/00000000000000000000000000000003-c.drv^out' failed"
     )
 
 

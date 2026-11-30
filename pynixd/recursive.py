@@ -54,7 +54,6 @@ from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversRequest, 
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest
 from nix_daemon_protocol.set_options import SetOptionsRequest, SetOptionsResponse
-from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.submit_output import SubmitOutputRequest, SubmitOutputResponse
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -82,6 +81,7 @@ if TYPE_CHECKING:
 
     from anyio.abc import SocketStream
 
+    from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
     from pynixd_store.builder.restriction import RecursiveServer, RestrictionContext
     from pynixd_store.engine import StoreEngine
@@ -126,19 +126,6 @@ def _unsupported(op: str) -> RestrictedError:
 
 def _quoted(text: str) -> str:
     return f"'{magenta(text)}'"
-
-
-def _path_part(derived: str) -> str:
-    """`pathPartOfReq`: the store path a derived path starts from."""
-    return derived.split("!", 1)[0]
-
-
-def _path_of(derived: str) -> StorePath | None:
-    """The store path a derived path starts from, or `None` when its text names no path of this store."""
-    try:
-        return StorePath.in_store(_path_part(derived), store_dir())
-    except ValueError:
-        return None
 
 
 class RestrictedProxy(DaemonProxy):
@@ -284,10 +271,9 @@ class RestrictedProxy(DaemonProxy):
             raise RestrictedError(f"path '{magenta(path)}' is not valid")
         return AddToStoreScanningResponse(info=ValidPathInfo(path=StorePath(path), info=found.info))
 
-    def _knows(self, derived: str) -> bool:
-        """Whether the build may see the store path a derived path starts from."""
-        path = _path_of(derived)
-        return path is not None and self.restriction.is_allowed(path)
+    def _knows(self, derived: DerivedPath) -> bool:
+        """Whether the build may see the store path a derived path starts from (`pathPartOfReq`)."""
+        return self.restriction.is_allowed(derived.base_store_path())
 
     async def _add_dependency(self, path: StorePath) -> None:
         try:
@@ -413,9 +399,10 @@ class RestrictedProxy(DaemonProxy):
         if request.build_mode != BuildMode.NORMAL:
             raise RestrictedError("unsupported build mode")
         for derived in request.derived_paths:
-            if not self._knows(str(derived)):
-                text = str(derived).replace("!", "^")
-                raise RestrictedError(f"cannot build {_quoted(text)} in recursive Nix because path is unknown")
+            if not self._knows(derived):
+                raise RestrictedError(
+                    f"cannot build {_quoted(derived.to_string())} in recursive Nix because path is unknown"
+                )
         results = await self._build_next(
             BuildPathsWithResultsRequest(derived_paths=request.derived_paths, build_mode=request.build_mode)
         )
@@ -428,7 +415,7 @@ class RestrictedProxy(DaemonProxy):
             by_name = keyed.result.built_outputs_by_name or {}
             for name, unkeyed in by_name.items():
                 built.add(str(unkeyed.out_path))
-                self.restriction.added_drv_outputs.add(f"{_path_part(str(keyed.path))}^{name}")
+                self.restriction.added_drv_outputs.add(f"{keyed.path.base_store_path()}^{name}")
             for key, realisation in (keyed.result.built_outputs or {}).items():
                 if realisation.out_path is not None:
                     built.add(str(realisation.out_path))
@@ -452,7 +439,7 @@ class RestrictedProxy(DaemonProxy):
         """
         if self.builds_at is None:
             return await self._next(request)
-        drvs = {StorePath(_path_part(str(derived))) for derived in request.derived_paths}
+        drvs = {derived.base_store_path() for derived in request.derived_paths}
         await stream_paths_store_to_store(self.local_store, self.builds_at, drvs)
         results = await self.builds_at.execute(request)
         if not isinstance(results, BuildPathsWithResultsResponse):
@@ -469,8 +456,8 @@ class RestrictedProxy(DaemonProxy):
 
     async def _missing(self, request: QueryMissingRequest) -> WireResponse:
         """`queryMissing` (`restricted-store.cc:283`): an unknown path is unknown, and the rest is asked."""
-        allowed = {d for d in request.derived_paths if self._knows(str(d))}
-        unknown = {StorePath(_path_part(str(d))) for d in request.derived_paths - allowed}
+        allowed = {d for d in request.derived_paths if self._knows(d)}
+        unknown = {d.base_store_path() for d in request.derived_paths - allowed}
         response = await self._next(request.model_copy(update={"derived_paths": allowed}))
         if not isinstance(response, QueryMissingResponse):
             raise TypeError(f"QueryMissing answered {type(response).__name__}")

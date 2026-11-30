@@ -91,7 +91,7 @@ def _build_failure_message(failed: list[Any]) -> str:
         return str(failed[0].result.error_msg)
     # `drvReq->to_string` or the substituted path: the derived path without
     # its last output list, `^` between the levels.
-    names = sorted({"^".join(str(item.path).split("!")[:-1]) or str(item.path) for item in failed})
+    names = sorted({str(item.path.drv) for item in failed})
     return "build of " + ", ".join(f"'{name}'" for name in names) + " failed"
 
 
