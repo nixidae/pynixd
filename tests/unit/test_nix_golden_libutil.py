@@ -23,6 +23,7 @@ from tests.unit import (
     test_nix_golden_local_keys as local_keys,
     test_nix_golden_logging as logging,
     test_nix_golden_serialise as serialise,
+    test_nix_golden_source_accessor as source_accessor,
     test_nix_golden_topo_sort as topo_sort,
     test_nix_golden_url as url,
     test_nix_golden_util as util,
@@ -43,6 +44,7 @@ PORTS: list[ModuleType] = [
     local_keys,
     logging,
     serialise,
+    source_accessor,
     topo_sort,
     url,
     util,
@@ -148,7 +150,6 @@ WHOLE_FILE: dict[str, tuple[str, dict[str, int]]] = {
             "SortProperty": 5,
         },
     ),
-    "source-accessor.cc": (EVALUATOR, {"FSSourceAccessorTest": 4}),
     "spawn.cc": (OS, {"SpawnTest": 2}),
     "strings.cc": (
         STRINGS,
