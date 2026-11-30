@@ -21,6 +21,7 @@ import anyio
 import anyio.to_thread
 from anyio.lowlevel import checkpoint
 
+from nix_daemon_protocol.exceptions import check_padding
 from nix_daemon_protocol.logs import LogMessage, drain as drain_log_stream, read_stream as read_log_stream
 from nix_daemon_protocol.wire_message import precompile
 
@@ -173,7 +174,7 @@ class NixReader:
         data = await self.readexactly(length)
         pad = _nar_pad(length)
         if pad:
-            await self.readexactly(pad)
+            check_padding(await self.readexactly(pad))
         return data
 
     @overload

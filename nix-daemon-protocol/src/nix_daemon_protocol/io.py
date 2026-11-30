@@ -6,6 +6,8 @@ import builtins
 import struct
 from typing import TYPE_CHECKING, Protocol, overload
 
+from .exceptions import check_padding
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -137,6 +139,7 @@ class BytesReader:
                 f"(total {len(self._data)}, at offset {position})",
             )
         self._position = padded_end
+        check_padding(self._data[end:padded_end])
         return self._data[position:end]
 
     @overload
