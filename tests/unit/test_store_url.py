@@ -81,6 +81,7 @@ def test_the_parameters_nix_reads_reach_the_spec() -> None:
         "file:///srv/cache?want-mass-query=maybe",
         "ssh-ng://builder/some/path",
         "ssh-ng://",
+        "https://cache with spaces/",
     ],
 )
 def test_what_the_registry_cannot_read_is_left_to_the_daemon(url: str) -> None:

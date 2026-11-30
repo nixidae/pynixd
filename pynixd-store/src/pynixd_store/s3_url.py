@@ -8,7 +8,7 @@ from typing import Final, Literal, cast, get_args
 from urllib.parse import quote, urlsplit
 
 from .hintfmt import magenta
-from .url import decode_query
+from .url import decode_query, invalid_character
 
 AddressingStyle = Literal["auto", "path", "virtual"]
 
@@ -43,6 +43,9 @@ class ParsedS3URL:
 
 def parse(url: str) -> ParsedS3URL:
     """`ParsedS3URL::parse` (`s3-url.cc:44`); `S3URLError` with Nix's text and its trace."""
+    if (char := invalid_character(url)) is not None:
+        # Nix gives boost's reason after the colon; pynixd names the character.
+        raise S3URLError("'{}' is not a valid URL: invalid character '{}'", url, char)
     split = urlsplit(url)
     host = split.netloc.rpartition("@")[2]
     if not host.startswith("["):

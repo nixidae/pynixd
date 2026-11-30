@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import string
 from urllib.parse import unquote
 
 import structlog
 
 log = structlog.get_logger(__name__)
+
+_URL_CHARS = frozenset(string.ascii_letters + string.digits + "-._~" + "!$&'()*+,;=" + ":@/%[]")
+"""What RFC 3986 allows outside a query and a fragment: unreserved, sub-delims, the delimiters, `%`."""
+
+
+def invalid_character(url: str) -> str | None:
+    """The first character before the query that makes *url* no URL, as `parseURL(url, lenient=true)` (`url.cc:119`)
+    refuses it, or `None`. The lenient parse relaxes only the query and the fragment."""
+    head = url.partition("?")[0].partition("#")[0]
+    return next((char for char in head if char not in _URL_CHARS), None)
 
 
 def decode_query(query: str) -> dict[str, str]:

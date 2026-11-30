@@ -24,7 +24,7 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_dir import store_dir
-from pynixd_store.url import decode_query
+from pynixd_store.url import decode_query, invalid_character
 
 from .config import (
     ExternalUnixStoreSpec,
@@ -293,6 +293,9 @@ def spec_for(url: str) -> StoreSpecBase | None:
     Pure: it reads no file and opens nothing, so a caller may use it only to
     compare `reference_key`s.
     """
+    if "://" in url and invalid_character(url) is not None:
+        # Nix refuses it (`store-reference.cc:75`); the daemon answers in its words.
+        return None
     ref = StoreReference.parse(url)
     factory = SCHEMES.get(ref.scheme)
     return None if factory is None else factory(ref)
