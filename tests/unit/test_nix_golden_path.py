@@ -13,10 +13,10 @@ import re
 from typing import TYPE_CHECKING
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import assume, given, strategies as st
 from pydantic import TypeAdapter
 
-from nix_daemon_protocol.store_path import check_base
+from nix_daemon_protocol.store_path import canon_path, check_base
 from pynixd_store.content_address import check_name
 from pynixd_store.drv_parser import parse_store_path_canonical
 from pynixd_store.store_path import StorePath
@@ -156,7 +156,10 @@ fuzzed_names = st.text(
 @ports("StorePathTest.prop_check_regex_eq_parse")
 @given(fuzzed_names)
 def test_the_parser_takes_what_the_regex_takes(name: str) -> None:
+    """`parseStorePath` runs `canonPath` first, so `-0/` parses as `-0` while the regex refuses `0/`. Nix's property
+    (`path.cc:143`) has the same gap; a name `canonPath` rewrites is left out (Lillecarl/nix#440)."""
     path = f"/nix/store/575s52sh487i0ylmbs9pvi606ljdszr0-{name}"
+    assume(canon_path(path) == path)
     try:
         StorePath.in_store(path, "/nix/store")
     except ValueError:
@@ -164,6 +167,13 @@ def test_the_parser_takes_what_the_regex_takes(name: str) -> None:
     else:
         parsed = True
     assert parsed == (name_regex().fullmatch(name) is not None)
+
+
+def test_a_name_canon_path_rewrites_parses_where_the_regex_refuses() -> None:
+    """Why the property above leaves such a name out: `0/` parses as `0` (Lillecarl/nix#440)."""
+    path = "/nix/store/575s52sh487i0ylmbs9pvi606ljdszr0-0/"
+    assert StorePath.in_store(path, "/nix/store") == StorePath(path.rstrip("/"))
+    assert name_regex().fullmatch("0/") is None
 
 
 @ports("StorePathTest.mustBeDashAfterHashPart")
