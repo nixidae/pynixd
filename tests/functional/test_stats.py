@@ -365,6 +365,14 @@ async def test_the_memory_model_of_rows_without_cores_is_their_median() -> None:
         assert await _peak(db, vmpkg) == 900
         other = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "otherpkg"}))
         assert await db.memory_model(other) is None
+        # `rusage` counts the largest single process; a cgroup counts the whole build.
+        mixed = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "mixedpkg"}))
+        for source, peak in (("rusage", 100), ("cgroup", 700), ("rusage", 200)):
+            await db.record_build_observation(
+                mixed,
+                BuildObservation(store_id="a", status=0, build_ms=1, resource_source=source, peak_memory_bytes=peak),
+            )
+        assert await _peak(db, mixed) == 700
 
 
 async def test_pruning_keeps_the_last_successful_build_of_an_identity() -> None:

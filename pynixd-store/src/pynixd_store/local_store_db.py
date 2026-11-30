@@ -40,6 +40,7 @@ import anyio.to_thread
 import structlog
 
 from .build_stats import BuildEstimateSource, ExpectedBytes, StoreLink
+from .builder.usage import UsageSource
 from .database import Backend, DatabaseError, Params, Row, Session
 from .db_migrations import SchemaState
 from .held_by_tables import HeldByTables
@@ -712,8 +713,13 @@ class LocalStoreDB:
                 rows = await self.fetchall(query, params)
                 if rows:
                     return fit(
-                        MemoryPoint(cores=int(cores or 0), peak_bytes=int(peak), killed=bool(kills))
-                        for cores, peak, kills in rows
+                        MemoryPoint(
+                            cores=int(cores or 0),
+                            peak_bytes=int(peak),
+                            killed=bool(kills),
+                            whole=source != UsageSource.RUSAGE,
+                        )
+                        for cores, peak, kills, source in rows
                     )
         except DatabaseError:
             log.debug("memory_model_failed", name=identity.name, exc_info=True)

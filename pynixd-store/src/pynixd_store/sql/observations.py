@@ -21,7 +21,8 @@ class ObservationSql:
     build_ms_of_shape_on_store: str
     build_ms_of_name: str
     memory_points_of_shape: str
-    """The cores, peak and OOM kills of the identity's `BUILT` attempts and its killed ones, newest first."""
+    """The cores, peak, OOM kills and measuring source of the identity's `BUILT` attempts and its killed ones,
+    newest first."""
     memory_points_of_name: str
     cpu_of_shape: str
     """The CPU time and build time of the identity's `BUILT` builds, newest first."""
@@ -83,13 +84,15 @@ WHERE name = ? AND system = ? AND status = 0 AND buildMs IS NOT NULL
 ORDER BY id DESC LIMIT ?
 """,
     memory_points_of_shape=f"""
-SELECT cores, coalesce(hostPeakMemoryBytes, peakMemoryBytes), oomKills FROM {BUILD_OBSERVATION_TABLE}
+SELECT cores, coalesce(hostPeakMemoryBytes, peakMemoryBytes), oomKills,
+CASE WHEN hostPeakMemoryBytes IS NULL THEN resourceSource ELSE hostResourceSource END FROM {BUILD_OBSERVATION_TABLE}
 WHERE name = ? AND system = ? AND shape = ? AND (status = 0 OR oomKills > 0)
 AND coalesce(hostPeakMemoryBytes, peakMemoryBytes) IS NOT NULL
 ORDER BY id DESC LIMIT ?
 """,
     memory_points_of_name=f"""
-SELECT cores, coalesce(hostPeakMemoryBytes, peakMemoryBytes), oomKills FROM {BUILD_OBSERVATION_TABLE}
+SELECT cores, coalesce(hostPeakMemoryBytes, peakMemoryBytes), oomKills,
+CASE WHEN hostPeakMemoryBytes IS NULL THEN resourceSource ELSE hostResourceSource END FROM {BUILD_OBSERVATION_TABLE}
 WHERE name = ? AND system = ? AND (status = 0 OR oomKills > 0)
 AND coalesce(hostPeakMemoryBytes, peakMemoryBytes) IS NOT NULL
 ORDER BY id DESC LIMIT ?
@@ -174,13 +177,15 @@ WHERE name = %s AND system = %s AND status = 0 AND buildMs IS NOT NULL
 ORDER BY id DESC LIMIT %s
 """,
     memory_points_of_shape=f"""
-SELECT cores, coalesce(hostPeakMemoryBytes, peakMemoryBytes), oomKills FROM {BUILD_OBSERVATION_TABLE}
+SELECT cores, coalesce(hostPeakMemoryBytes, peakMemoryBytes), oomKills,
+CASE WHEN hostPeakMemoryBytes IS NULL THEN resourceSource ELSE hostResourceSource END FROM {BUILD_OBSERVATION_TABLE}
 WHERE name = %s AND system = %s AND shape = %s AND (status = 0 OR oomKills > 0)
 AND coalesce(hostPeakMemoryBytes, peakMemoryBytes) IS NOT NULL
 ORDER BY id DESC LIMIT %s
 """,
     memory_points_of_name=f"""
-SELECT cores, coalesce(hostPeakMemoryBytes, peakMemoryBytes), oomKills FROM {BUILD_OBSERVATION_TABLE}
+SELECT cores, coalesce(hostPeakMemoryBytes, peakMemoryBytes), oomKills,
+CASE WHEN hostPeakMemoryBytes IS NULL THEN resourceSource ELSE hostResourceSource END FROM {BUILD_OBSERVATION_TABLE}
 WHERE name = %s AND system = %s AND (status = 0 OR oomKills > 0)
 AND coalesce(hostPeakMemoryBytes, peakMemoryBytes) IS NOT NULL
 ORDER BY id DESC LIMIT %s

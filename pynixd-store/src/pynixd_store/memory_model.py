@@ -24,6 +24,8 @@ class MemoryPoint:
     cores: int
     peak_bytes: int
     killed: bool = False
+    whole: bool = True
+    """The peak counts every process of the build (a cgroup). `False`: the largest single process (`rusage`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,11 +58,15 @@ def fit(points: Iterable[MemoryPoint]) -> MemoryModel | None:
     gives a line through zero, which overestimates above that count. A slope down is noise: the highest peak
     stands for every count. A kill then raises the line above its peak. An attempt that names no cores (0, a row
     from before pynixd stored them) counts only when no other does: its median peak, at any cores.
+
+    A single process's peak counts only when no attempt measured the whole build. On sg1 nix-store peaked at
+    1.2 GB by `rusage` at 32 cores and 5.2 GB by cgroup at 8, and the fit of both expected 0.7 GB.
     """
     measured = [p for p in points if p.peak_bytes > 0]
+    whole = any(p.whole and not p.killed for p in measured)
     by_cores: dict[int, list[int]] = {}
     for point in measured:
-        if not point.killed:
+        if not point.killed and (point.whole or not whole):
             by_cores.setdefault(point.cores, []).append(point.peak_bytes)
     uncounted = by_cores.pop(0, [])
     medians = {cores: statistics.median(peaks) for cores, peaks in by_cores.items()}

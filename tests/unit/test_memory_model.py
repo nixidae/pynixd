@@ -57,6 +57,17 @@ def test_a_kill_raises_the_line_above_its_peak() -> None:
     assert cores < 16
 
 
+def test_a_single_process_peak_gives_way_to_a_whole_build_peak() -> None:
+    """sg1, nix-store: builder Jobs measured 1.2 GB at 32 cores by `rusage`, build pods 5.2 GB at 8 by cgroup."""
+    model = fit([MemoryPoint(cores=32, peak_bytes=1 * GIB, whole=False), MemoryPoint(cores=8, peak_bytes=5 * GIB)])
+    assert model == MemoryModel(0.0, 5 / 8 * GIB)
+
+
+def test_single_process_peaks_alone_still_give_a_model() -> None:
+    model = fit([MemoryPoint(cores=32, peak_bytes=1 * GIB, whole=False)])
+    assert model == MemoryModel(0.0, 1 / 32 * GIB)
+
+
 def test_a_kill_alone_is_a_lower_bound() -> None:
     model = fit([MemoryPoint(cores=64, peak_bytes=32 * GIB, killed=True)])
     assert model is not None
