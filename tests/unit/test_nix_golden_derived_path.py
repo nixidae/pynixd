@@ -1,7 +1,8 @@
 """Derived paths against `src/libstore-tests/derived-path.cc` (nixidae/nixidae#1693).
 
-`DerivedPath::parse` is `parse_derived_path` and `to_string` is `DerivedPath.to_string`. pynixd keeps a nested
-path as a root, a chain of output names and the outputs of the last level, where Nix nests `SingleDerivedPath`s.
+`DerivedPath::parse` is `DerivedPath.parse` and `to_string` is `DerivedPath.to_string`. pynixd keeps a nested
+path as a `SingleDerivedPath` (a root and a chain of output names) and the outputs of the last level, where Nix
+nests `SingleDerivedPath`s.
 """
 
 from __future__ import annotations
@@ -11,7 +12,8 @@ from typing import TYPE_CHECKING
 import pytest
 from hypothesis import given, strategies as st
 
-from pynixd.derived_path import DerivedPath, OutputsAll, OutputsNames, parse_derived_path
+from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll, OutputsNames
+from nix_daemon_protocol.single_derived_path import SingleDerivedPath
 from pynixd_store.store_path import StorePath
 from tests._conftest.nix_golden import gtest_cases, unaccounted
 
@@ -67,7 +69,7 @@ def test_every_case_is_ported_or_has_a_reason() -> None:
 
 @ports("DerivedPathTest.opaque")
 def test_an_opaque_path_round_trips() -> None:
-    path = parse_derived_path(ROOT)
+    path = DerivedPath.parse(ROOT)
     assert path.is_opaque
     assert path.base_store_path() == StorePath(ROOT)
     assert path.to_string() == ROOT
@@ -76,7 +78,7 @@ def test_an_opaque_path_round_trips() -> None:
 @ports("DerivedPathTest.built_opaque")
 def test_a_built_path_round_trips() -> None:
     text = f"{ROOT}.drv^bar,foo"
-    path = parse_derived_path(text)
+    path = DerivedPath.parse(text)
     assert path.outputs == OutputsNames(frozenset({"foo", "bar"}))
     assert (path.base_store_path(), path.chain) == (StorePath(f"{ROOT}.drv"), ())
     assert path.to_string() == text
@@ -85,7 +87,7 @@ def test_a_built_path_round_trips() -> None:
 @ports("DerivedPathTest.built_built")
 def test_a_nested_built_path_round_trips() -> None:
     text = f"{ROOT}.drv^foo^bar,baz"
-    path = parse_derived_path(text)
+    path = DerivedPath.parse(text)
     assert path.outputs == OutputsNames(frozenset({"bar", "baz"}))
     assert (path.base_store_path(), path.chain) == (StorePath(f"{ROOT}.drv"), ("foo",))
     assert path.to_string() == text
@@ -103,9 +105,9 @@ ROOTS = st.builds(
 OUTPUTS = st.one_of(st.just(OutputsAll()), st.frozensets(NAMES, min_size=1, max_size=4).map(OutputsNames))
 
 DERIVED_PATHS = st.one_of(
-    ROOTS.map(lambda root: DerivedPath._from_components(drv_path=root, chain=(), outputs=None)),
+    ROOTS.map(DerivedPath.opaque),
     st.builds(
-        lambda root, chain, outputs: DerivedPath._from_components(drv_path=root, chain=tuple(chain), outputs=outputs),
+        lambda root, chain, outputs: DerivedPath.built(SingleDerivedPath(path=root, outputs=tuple(chain)), outputs),
         ROOTS,
         st.lists(NAMES, max_size=3),
         OUTPUTS,
@@ -117,7 +119,7 @@ DERIVED_PATHS = st.one_of(
 @ports("DerivedPathTest.prop_round_rip")
 @given(DERIVED_PATHS)
 def test_a_rendered_derived_path_parses_back(path: DerivedPath) -> None:
-    assert parse_derived_path(path.to_string()) == path
+    assert DerivedPath.parse(path.to_string()) == path
 
 
 @pytest.mark.parametrize(

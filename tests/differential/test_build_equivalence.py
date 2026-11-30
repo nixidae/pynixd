@@ -37,7 +37,7 @@ from pynixd.instance import Server
 from pynixd.serde import (
     BuildMode,
     BuildPathsWithResultsRequest,
-    DerivedPath as SerdeDerivedPath,
+    DerivedPath,
 )
 from pynixd.store.local_daemon import LocalStore
 from pynixd.store.local_db import LocalDBStore
@@ -151,9 +151,9 @@ async def _build_with_pynixd(root: Path, drv_path: str, case: Case) -> Any:
     ) as server:
         engine = GoalEngine(server.ctx)
         # `!` and not `^`: the request carries the wire spelling of a derived
-        # path, and `parse_derived_path_legacy` is what reads it.
+        # path, and `DerivedPath` is what reads it.
         request = BuildPathsWithResultsRequest(
-            derived_paths=cast("Any", {SerdeDerivedPath(value=f"{drv_path}!*")}),
+            derived_paths=cast("Any", {DerivedPath(f"{drv_path}!*")}),
             build_mode=BuildMode.NORMAL,
         )
         return await engine.build_paths_with_results(request)
@@ -205,7 +205,7 @@ async def _build_with_pynixd_fleet(
     ) as server:
         engine = GoalEngine(server.ctx)
         request = BuildPathsWithResultsRequest(
-            derived_paths=cast("Any", {SerdeDerivedPath(value=f"{drv_path}!*")}),
+            derived_paths=cast("Any", {DerivedPath(f"{drv_path}!*")}),
             build_mode=BuildMode.NORMAL,
         )
         # No wait for the outputs to arrive, and that is deliberate.
@@ -511,7 +511,7 @@ async def test_a_client_fetches_a_backend_built_output_through_pynixd(
         engine = GoalEngine(server.ctx)
         response_a = await engine.build_paths_with_results(
             BuildPathsWithResultsRequest(
-                derived_paths=cast("Any", {SerdeDerivedPath(value=f"{drv}!*")}),
+                derived_paths=cast("Any", {DerivedPath(f"{drv}!*")}),
                 build_mode=BuildMode.NORMAL,
             ),
         )

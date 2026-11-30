@@ -31,12 +31,12 @@ if TYPE_CHECKING:
 
     from anyio.abc import TaskGroup
 
+    from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.logs import LogMessage
     from pynixd_store.build_stats import BuildObservation, StoreEstimate
     from pynixd_store.memory_model import MemoryModel
 
     from .connection import ClientConn
-    from .derived_path import DerivedPath
     from .placement_trace import PlacementDecision
     from .serde import BuildDerivationRequest, SetOptionsRequest
 log = structlog.get_logger(__name__)

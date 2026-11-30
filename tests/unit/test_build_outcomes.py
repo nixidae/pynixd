@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.ids import RequestId
 from pynixd.build_queue import BuildQueue
-from pynixd.derived_path import DerivedPath
 from pynixd.goals.engine import _build_failure_message  # noqa: PLC2701 -- the text is the unit
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.serde import (

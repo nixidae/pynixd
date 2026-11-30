@@ -8,14 +8,14 @@ from typing import TYPE_CHECKING
 import anyio
 import structlog
 
+from nix_daemon_protocol.derived_path import DerivedPath
+
 from ..build_result import result_succeeded
-from ..derived_path import DerivedPath
 from ..exceptions import BackendError
 from ..serde import (
     BuildPathsWithResultsRequest,
     BuildPathsWithResultsResponse,
     BuildResultStatus,
-    DerivedPath as SerdeDerivedPath,
     KeyedBuildResult,
 )
 from .dispatch_order import DispatchOrder
@@ -110,7 +110,7 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
     engine: GoalEngine
     request: BuildPathsWithResultsRequest
     client: ClientConn | None = None
-    _root_goals: list[tuple[SerdeDerivedPath, EnsureDerivedPathGoal]] = field(default_factory=list)
+    _root_goals: list[tuple[DerivedPath, EnsureDerivedPathGoal]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Initialize the ExecutionGoal base with the shared engine."""
@@ -123,13 +123,12 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
         # reads the answers by position, and `build.sh:8` of the functional
         # suite states which entry is which derivation. `Store::buildPaths` of
         # Nix keeps the order of the request. Issue nixidae/nixidae#219.
-        for serde_path in self.request.derived_paths:
-            path = DerivedPath(str(serde_path))
+        for path in self.request.derived_paths:
             goal = await self.engine.get_ensure_derived_path_goal(
                 path, self.request.build_mode, substituter_ids, keys=keys_for(self.client)
             )
             await goal.subscribe(self.client)
-            self._root_goals.append((SerdeDerivedPath(value=str(path)), goal))
+            self._root_goals.append((path, goal))
 
         root_results = await self._run_the_root_goals([goal for _, goal in self._root_goals])
         raised = self._the_error_that_ends_the_request(root_results)

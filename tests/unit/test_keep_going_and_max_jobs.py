@@ -20,14 +20,13 @@ from typing import TYPE_CHECKING, Any, cast
 import anyio
 import pytest
 
+from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
-from pynixd.derived_path import DerivedPath
 from pynixd.goals.requests import BuildPathsWithResultsGoal
 from pynixd.goals.results import GoalResult, goal_failure, goal_success
 from pynixd.serde import (
     BuildMode,
     BuildPathsWithResultsRequest,
-    DerivedPath as SerdeDerivedPath,
     SetOptionsRequest,
     TimeSpan,
     Verbosity,
@@ -189,7 +188,7 @@ async def _run(
     }
     engine = FakeEngine(goals, has_a_backend=has_a_backend, has_a_substituter=has_a_substituter)
     request = BuildPathsWithResultsRequest(
-        derived_paths=[SerdeDerivedPath(value=path) for path in paths],
+        derived_paths=[DerivedPath(path) for path in paths],
         build_mode=BuildMode.NORMAL,
     )
 

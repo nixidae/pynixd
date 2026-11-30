@@ -110,7 +110,7 @@ async def _build_through(socket: Path, root: Path) -> str:
     client_spec = ExternalUnixStoreSpec(store_id=StoreId("client"), socket_path=socket, store_path=root)
     async with ExternalUnixStore(client_spec) as client:
         request = BuildPathsWithResultsRequest(
-            derived_paths=[DerivedPath(value=f"{drv.strip()}!*")], build_mode=BuildMode.NORMAL
+            derived_paths=[DerivedPath(f"{drv.strip()}!*")], build_mode=BuildMode.NORMAL
         )
         response = await client.call(request, skip_probe=True)
     [keyed] = response.results

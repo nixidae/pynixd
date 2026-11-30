@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from pynixd.derived_path import DerivedPath, OutputsAll, OutputsNames
+from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll, OutputsNames
 from pynixd_store.content_address import check_name
 from pynixd_store.hintfmt import magenta
 

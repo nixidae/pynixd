@@ -55,12 +55,12 @@ if TYPE_CHECKING:
 
     from anyio.abc import TaskGroup
 
+    from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
 
     from .answer import Answer
     from .connection import ClientConn
     from .context import PynixdContext
-    from .derived_path import DerivedPath
     from .psi import SystemHealth
     from .serde import (
         BuildDerivationRequest,

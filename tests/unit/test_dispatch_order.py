@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, ClassVar, cast
 import anyio
 import pytest
 
-from pynixd.derived_path import DerivedPath
+from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals.dispatch_order import DispatchOrder
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.goal import Goal

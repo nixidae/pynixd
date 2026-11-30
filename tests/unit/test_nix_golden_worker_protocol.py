@@ -14,14 +14,13 @@ import anyio
 import pytest
 
 from nix_daemon_protocol.build_result import BuildMode, BuildResult
-from nix_daemon_protocol.derived_path import DerivedPath as WireDerivedPath
+from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.keyed_build_result import KeyedBuildResult
 from nix_daemon_protocol.keyed_drv_output import KeyedDrvOutput
 from nix_daemon_protocol.protocol import OptTrusted
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd import handshake, wire
-from pynixd.derived_path import parse_derived_path_legacy
 from pynixd.unix_socket import link_socket
 from pynixd.wire import UnixNixReader, UnixNixWriter, proto
 from tests._conftest.nix_golden import Case, cases, golden
@@ -58,9 +57,7 @@ SHAPES: dict[str, Shape] = {
         lambda values: [build_result(v, by_name=False) for v in values],
         other_bytes="NIX-DEVIATION at `Realisation.to_writer`: the realisation JSON",
     ),
-    "derived-path-1.30": Shape(
-        (WireDerivedPath,), lambda values: [*map(derived_path, values)], parse_derived_path_legacy
-    ),
+    "derived-path-1.30": Shape((DerivedPath,), lambda values: [*map(derived_path, values)]),
     "keyed-build-result-1.29": Shape(
         (KeyedBuildResult,),
         lambda values: [

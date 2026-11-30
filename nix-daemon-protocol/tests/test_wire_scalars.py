@@ -22,6 +22,8 @@ from nix_daemon_protocol.io import BytesReader, BytesWriter
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+DERIVED = "/nix/store/00000000000000000000000000000000-example.drv!out"
+
 
 class ScalarEnvelope(WireModel):
     """A message proving scalar Pydantic and generic-wire integration."""
@@ -46,7 +48,7 @@ async def test_wire_scalars_are_native_strings_on_the_generic_wire() -> None:
             "path": "/nix/store/0123456789abcdefghijklmnopqrstuv-output",
             "nar_hash": "sha256:abc",
             "content_address": "fixed:sha256:def",
-            "derived_path": "example.drv!out",
+            "derived_path": DERIVED,
             "signature": "cache:signature",
             "drv_output": "sha256:drv!out",
             "time": 1_700_000_000,
@@ -55,9 +57,13 @@ async def test_wire_scalars_are_native_strings_on_the_generic_wire() -> None:
     )
     # **`StorePath` is deliberately not a `str`.** Nix's holds the base name
     # and the store directory belongs to the store (#4), so the test asks for
-    # the wire string by name rather than by inheritance. Every other scalar
+    # the wire string by name rather than by inheritance. A `DerivedPath` is
+    # parsed where it is read, so it is no `str` either. Every other scalar
     # here is still a `WireScalar`, and so still a `str`.
     assert not isinstance(value.path, str)
+    assert not isinstance(value.derived_path, str)
+    assert value.derived_path.to_wire() == DERIVED
+    assert value.derived_path.output_names == {"out"}
     assert value.path.to_wire() == "/nix/store/0123456789abcdefghijklmnopqrstuv-output"
     assert value.path.path == str(value.path)
     assert isinstance(value.nar_hash, str)
@@ -90,7 +96,6 @@ def test_wire_scalar_keyword_constructors_remain_compatible() -> None:
     assert StorePath(path="/nix/store/example").path == "/nix/store/example"
     assert NARHash(hash="sha256:example").hash == "example", "the wire carries the digest alone"
     assert ContentAddress(value="text:sha256:example").value == "text:sha256:example"
-    assert DerivedPath(value="example.drv!out").value == "example.drv!out"
     assert Signature(name="cache", signature="signed") == "cache:signed"
     assert DrvOutput(drv_hash="sha256:drv", output_name="out") == "sha256:drv!out"
     assert Time(ts=1).datetime.timestamp() == 1
@@ -103,7 +108,7 @@ _SAMPLES: dict[type, str | int] = {
     StorePath: "/nix/store/0123456789abcdefghijklmnopqrstuv-output.drv",
     NARHash: "sha256:abc",
     ContentAddress: "fixed:sha256:def",
-    DerivedPath: "example.drv!out",
+    DerivedPath: DERIVED,
     Signature: "cache:signature",
     DrvOutput: "sha256:drv!out",
     Time: 1_700_000_000,

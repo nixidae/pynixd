@@ -28,7 +28,6 @@ from . import handshake, metrics, wire
 from ._lazy import ssh_connection_lost
 from .config import ScheduleMode
 from .connection import ClientConn
-from .derived_path import DerivedPath
 from .exceptions import (
     ClosingError,
     OpNotImplementedError,
@@ -607,15 +606,6 @@ class DaemonProxy:
             # `WorkerProto::Serialise<BuildMode>::read` throws while the
             # request is read, before `startWork` (`worker-protocol.cc:70`).
             raise ClosingError("Invalid build mode")
-        if isinstance(request, BuildPathsRequest | BuildPathsWithResultsRequest | QueryMissingRequest):
-            # Nix parses each derived path while it reads the request, before
-            # `startWork` (`derived-path.cc:117`, `path.cc:12`), so a bad
-            # output name closes the session. nixidae/nixidae#1005.
-            for wire_path in request.derived_paths:
-                try:
-                    DerivedPath(wire_path.value)
-                except ValueError as exc:
-                    raise ClosingError(str(exc)) from exc
         if isinstance(request, BuildPathsWithResultsRequest | BuildPathsRequest | QueryMissingRequest):
             engine = self.goal_engine
             self.request_id = engine.request_id
@@ -765,7 +755,14 @@ class DaemonProxy:
 
         # NEW: try serde wire registry for handler-less ops
         if wire_cls := WIRE_REGISTRY.get(op_num):
-            req = await wire_cls.from_reader(self.read_context)
+            try:
+                req = await wire_cls.from_reader(self.read_context)
+            except ValueError as exc:
+                # Nix parses a value while it reads the request, before `startWork`, so a value it refuses (a
+                # derived path with a bad output name, `derived-path.cc:117`, `path.cc:12`) closes the session
+                # (`daemon.cc:1218`). The rest of the request is unread, so the stream is out of step anyway.
+                # nixidae/nixidae#1005.
+                raise ClosingError(str(exc)) from exc
             executed: WireResponse | None = await self.execute(req)
             return executed
 

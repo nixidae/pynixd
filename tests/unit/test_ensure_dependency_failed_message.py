@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from pynixd.derived_path import DerivedPath
+from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals.ensure import (
     EnsureDerivedPathGoal,
     _as_an_error,  # noqa: PLC2701 -- the exact bytes are the unit under test

@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from pynixd.derived_path import DerivedPath
+from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.results import GoalResult, goal_success
 from pynixd.serde import BuildMode, DrvOutput as SerdeDrvOutput, IsValidPathResponse, Realisation

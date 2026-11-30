@@ -21,15 +21,15 @@ from pynixd.serde import (
     BuildPathsWithResultsRequest,
     BuildPathsWithResultsResponse,
     BuildResultStatus,
-    DerivedPath as SerdeDerivedPath,
+    DerivedPath,
 )
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from nix_daemon_protocol.derived_path import DerivedPath
     from pynixd.connection import ClientConn
-    from pynixd.derived_path import DerivedPath
     from pynixd.goals.dispatch_order import DispatchTurn
 
 
@@ -114,13 +114,13 @@ class FakeEngine:
 
 
 def _serde_path(path: str) -> Any:
-    return SerdeDerivedPath(value=path)
+    return DerivedPath(path)
 
 
 def _request(paths: set[str]) -> BuildPathsWithResultsRequest:
     derived_paths: list[Any] = [_serde_path(path) for path in sorted(paths)]
     return BuildPathsWithResultsRequest(
-        derived_paths=cast("list[SerdeDerivedPath]", derived_paths),
+        derived_paths=cast("list[DerivedPath]", derived_paths),
         build_mode=BuildMode.NORMAL,
     )
 
@@ -189,7 +189,7 @@ async def test_build_paths_reports_failure_when_any_root_fails() -> None:
         await GoalEngine.build_paths(
             cast("GoalEngine", engine),
             BuildPathsRequest(
-                derived_paths=cast("list[SerdeDerivedPath]", derived_paths),
+                derived_paths=cast("list[DerivedPath]", derived_paths),
                 build_mode=BuildMode.NORMAL,
             ),
         )
@@ -207,7 +207,7 @@ async def test_build_paths_answers_one_when_every_root_succeeds() -> None:
     response = await GoalEngine.build_paths(
         cast("GoalEngine", engine),
         BuildPathsRequest(
-            derived_paths=cast("list[SerdeDerivedPath]", derived_paths),
+            derived_paths=cast("list[DerivedPath]", derived_paths),
             build_mode=BuildMode.NORMAL,
         ),
     )
@@ -282,7 +282,7 @@ async def test_the_answers_come_back_in_the_order_of_the_request() -> None:
         BuildPathsWithResultsGoal(
             cast("GoalEngine", engine),
             BuildPathsWithResultsRequest(
-                derived_paths=cast("list[SerdeDerivedPath]", derived_paths),
+                derived_paths=cast("list[DerivedPath]", derived_paths),
                 build_mode=BuildMode.NORMAL,
             ),
         )
@@ -304,7 +304,7 @@ async def test_a_repeated_path_gets_one_answer_for_each_request() -> None:
         BuildPathsWithResultsGoal(
             cast("GoalEngine", engine),
             BuildPathsWithResultsRequest(
-                derived_paths=cast("list[SerdeDerivedPath]", derived_paths),
+                derived_paths=cast("list[DerivedPath]", derived_paths),
                 build_mode=BuildMode.NORMAL,
             ),
         )

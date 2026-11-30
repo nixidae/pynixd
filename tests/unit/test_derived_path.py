@@ -1,18 +1,11 @@
-"""Unit tests for pynixd.derived_path — derived path parsing and serialization.
-
-Tests the single-class DerivedPath with property-based dispatch,
-OutputsSpec, parsing with both `^` and `!` separators, chain walking,
-and all public properties/methods.
-"""
+"""`nix_daemon_protocol.derived_path`: `DerivedPath` and `OutputsSpec`, both separators, chain walking."""
 
 from __future__ import annotations
 
-from pynixd.derived_path import (
+from nix_daemon_protocol.derived_path import (
     DerivedPath,
     OutputsAll,
     OutputsNames,
-    parse_derived_path,
-    parse_derived_path_legacy,
 )
 from pynixd_store.store_path import StorePath
 
@@ -72,7 +65,7 @@ class TestDerivedPathOpaque:
         assert dp.drv_path == "/nix/store/cccccccccccccccccccccccccccccccc-abc.drv"
 
     def test_a_bare_drv_is_opaque_in_the_legacy_parser_too(self) -> None:
-        dp = parse_derived_path_legacy("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv")
+        dp = DerivedPath("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv")
         assert dp.is_opaque is True
         assert dp.output_names == set()
 
@@ -163,29 +156,29 @@ class TestDerivedPathNested:
 
 class TestParseDerivedPath:
     def test_opaque_path(self) -> None:
-        dp = parse_derived_path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo")
+        dp = DerivedPath.parse("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo")
         assert dp.is_opaque is True
         assert dp.drv_path == "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo"
 
     def test_a_bare_drv_is_opaque(self) -> None:
-        dp = parse_derived_path("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv")
+        dp = DerivedPath.parse("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv")
         assert dp.is_opaque is True
         assert dp.outputs is None
 
     def test_built_with_output(self) -> None:
-        dp = parse_derived_path("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv^out")
+        dp = DerivedPath.parse("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv^out")
         assert dp.is_opaque is False
         assert isinstance(dp.outputs, OutputsNames)
         assert dp.output_names == {"out"}
 
     def test_nested_built(self) -> None:
-        dp = parse_derived_path("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv^out^lib")
+        dp = DerivedPath.parse("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv^out^lib")
         assert dp.is_opaque is False
         assert dp.is_nested is True
         assert dp.chain == ("out",)
 
     def test_multiple_outputs(self) -> None:
-        dp = parse_derived_path("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv^out,lib")
+        dp = DerivedPath.parse("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv^out,lib")
         assert dp.is_opaque is False
         assert isinstance(dp.outputs, OutputsNames)
         assert dp.output_names == {"out", "lib"}
@@ -193,13 +186,13 @@ class TestParseDerivedPath:
 
 class TestParseDerivedPathLegacy:
     def test_legacy_built_with_output(self) -> None:
-        dp = parse_derived_path_legacy("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv!out")
+        dp = DerivedPath("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv!out")
         assert dp.is_opaque is False
         assert isinstance(dp.outputs, OutputsNames)
         assert dp.output_names == {"out"}
 
     def test_legacy_bare_drv(self) -> None:
-        dp = parse_derived_path_legacy("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv")
+        dp = DerivedPath("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv")
         assert dp.is_opaque is True
         assert dp.outputs is None
 
@@ -242,22 +235,19 @@ class TestHelperAccessors:
         assert dp.is_nested is True
 
 
-class TestDerivedPathStrSubclass:
+class TestDerivedPathFromWireText:
     def test_construction_from_opaque(self) -> None:
         dp = DerivedPath("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo")
-        assert dp.derived is dp
         assert dp.drv_path == "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo"
         assert dp.output_names == set()
 
     def test_construction_from_built_legacy(self) -> None:
         dp = DerivedPath("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv!out")
-        assert dp.derived is dp
         assert dp.drv_path == "/nix/store/cccccccccccccccccccccccccccccccc-abc.drv"
         assert dp.output_names == {"out"}
 
     def test_construction_from_bare_drv(self) -> None:
         dp = DerivedPath("/nix/store/cccccccccccccccccccccccccccccccc-abc.drv")
-        assert dp.derived is dp
         assert dp.drv_path == "/nix/store/cccccccccccccccccccccccccccccccc-abc.drv"
         assert dp.output_names == set()
 

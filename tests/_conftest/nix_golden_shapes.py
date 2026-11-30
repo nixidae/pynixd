@@ -16,7 +16,7 @@ from nix_daemon_protocol.build_resources import BuildResources
 from nix_daemon_protocol.build_result import DUMMY_DRV_HASH, BuildResult, BuildResultStatus
 from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
 from nix_daemon_protocol.context import ReadContext, WriteContext
-from nix_daemon_protocol.derived_path import DerivedPath as WireDerivedPath
+from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll, OutputsNames
 from nix_daemon_protocol.drv_output import DrvOutput
 from nix_daemon_protocol.io import BytesReader, BytesWriter
 from nix_daemon_protocol.keyed_drv_output import KeyedDrvOutput
@@ -31,7 +31,6 @@ from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_message import _find_reader, _find_writer
 from nix_daemon_protocol.wire_time import Time
-from pynixd.derived_path import DerivedPath, OutputsAll, OutputsNames
 from pynixd_store.content_address import ContentAddress, Method
 from tests._conftest.nix_golden import golden
 
@@ -99,15 +98,14 @@ def path_info(value: dict[str, Any]) -> ValidPathInfo:  # one path info of Nix's
     return ValidPathInfo.model_construct(path=StorePath(value["path"]), info=unkeyed_path_info(value))
 
 
-def derived_path(value: str | dict[str, Any]) -> WireDerivedPath:  # Nix's JSON: a path, or a derivation and outputs
-    """`DerivedPath` from Nix's JSON (`derived-path.cc`), rendered by `pynixd.derived_path`."""
+def derived_path(value: str | dict[str, Any]) -> DerivedPath:  # Nix's JSON: a path, or a derivation and outputs
+    """`DerivedPath` from Nix's JSON (`derived-path.cc`)."""
     if isinstance(value, str):
-        model = DerivedPath._from_components(StorePath(value), (), None)
-    else:
-        outputs = value["outputs"]
-        spec = OutputsAll() if outputs == ["*"] else OutputsNames(frozenset(outputs))
-        model = DerivedPath._from_components(StorePath(value["drvPath"]), (), spec)
-    return WireDerivedPath(str(model))
+        return DerivedPath.opaque(StorePath(value))
+    outputs = value["outputs"]
+    return DerivedPath.built(
+        StorePath(value["drvPath"]), OutputsAll() if outputs == ["*"] else OutputsNames(frozenset(outputs))
+    )
 
 
 def keyed_drv_output(value: dict[str, str]) -> KeyedDrvOutput:

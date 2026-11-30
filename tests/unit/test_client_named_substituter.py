@@ -19,7 +19,7 @@ from pynixd.goals.query_missing import client_names_a_substituter, daemon_substi
 from pynixd.instance import _add_substituter_stores
 from pynixd.serde import (
     ContentAddress,
-    DerivedPath as SerdeDerivedPath,
+    DerivedPath,
     EnsurePathRequest,
     EnsurePathResponse,
     IsValidPathRequest,
@@ -116,8 +116,8 @@ async def _plan(
         "PynixdContext",
         SimpleNamespace(local_store=store, scheduler=scheduler),
     )
-    derived_paths: set[Any] = {SerdeDerivedPath(value=PATH)}
-    request = QueryMissingRequest(derived_paths=cast("set[SerdeDerivedPath]", derived_paths))
+    derived_paths: set[Any] = {DerivedPath(PATH)}
+    request = QueryMissingRequest(derived_paths=cast("set[DerivedPath]", derived_paths))
     return await GoalEngine(ctx).query_missing(request, client)
 
 

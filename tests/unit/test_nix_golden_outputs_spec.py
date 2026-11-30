@@ -1,6 +1,6 @@
 """Output specs against `src/libstore-tests/outputs-spec.cc` (nixidae/nixidae#1693).
 
-`OutputsSpec::parse` is `_parse_outputs_spec`, which reads the outputs of a derived path on the wire. Nix's
+`OutputsSpec::parse` is `parse_outputs_spec`, which reads the outputs of a derived path on the wire. Nix's
 `ExtendedOutputsSpec` is the form of an installable on the command line, and the subset, union and JSON forms
 serve the client too; pynixd has none of them.
 """
@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 from hypothesis import given, strategies as st
 
-from pynixd.derived_path import OutputsAll, OutputsNames, OutputsSpec, _parse_outputs_spec
+from nix_daemon_protocol.derived_path import OutputsAll, OutputsNames, OutputsSpec, parse_outputs_spec
 from tests._conftest.nix_golden import GtestCase, c_string, gtest_cases, nix_src, unaccounted
 
 if TYPE_CHECKING:
@@ -73,7 +73,7 @@ def test_every_case_is_ported_or_has_a_reason() -> None:
 def test_an_empty_list_of_names_is_refused() -> None:
     """Nix asserts a `Names` is never empty; the parse is where pynixd would make one (`drv^`)."""
     with pytest.raises(ValueError, match="name must not be empty"):
-        _parse_outputs_spec("")
+        parse_outputs_spec("")
 
 
 BAD = bad("OutputsSpecTest")
@@ -83,7 +83,7 @@ HAND_PORTED.update(c.key for c in BAD)
 @pytest.mark.parametrize("case", BAD, ids=lambda c: c.args[0])
 def test_a_bad_spec_is_refused(case: GtestCase) -> None:
     with pytest.raises(ValueError):
-        _parse_outputs_spec(c_string(case.args[1], {}))
+        parse_outputs_spec(c_string(case.args[1], {}))
 
 
 @ports(
@@ -104,7 +104,7 @@ def test_a_bad_spec_is_refused(case: GtestCase) -> None:
     ],
 )
 def test_a_spec_parses_and_renders_as_nix_does(text: str, expected: OutputsSpec, rendered: str) -> None:
-    assert _parse_outputs_spec(text) == expected
+    assert parse_outputs_spec(text) == expected
     assert expected.to_string() == rendered
 
 
@@ -119,4 +119,4 @@ SPECS = st.one_of(st.just(OutputsAll()), st.frozensets(NAMES, min_size=1, max_si
 @ports("OutputsSpec.prop_round_rip")
 @given(SPECS)
 def test_a_rendered_spec_parses_back(spec: OutputsSpec) -> None:
-    assert _parse_outputs_spec(spec.to_string()) == spec
+    assert parse_outputs_spec(spec.to_string()) == spec

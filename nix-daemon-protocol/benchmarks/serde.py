@@ -95,7 +95,11 @@ def _workload() -> tuple[WireModel, ...]:
         ),
         QueryPathInfoResponse(valid=True, info=info),
         BuildPathsWithResultsResponse(
-            results=[KeyedBuildResult(path=DerivedPath(value="example.drv!out"), result=result)],
+            results=[
+                KeyedBuildResult(
+                    path=DerivedPath("/nix/store/00000000000000000000000000000000-example.drv!out"), result=result
+                )
+            ],
         ),
     )
 

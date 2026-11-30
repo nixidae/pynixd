@@ -21,8 +21,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.build_result import result_succeeded
-from pynixd.derived_path import DerivedPath
 from pynixd.goals.ensure import (
     _ERROR_PREFIX,  # noqa: PLC2701 -- the exact bytes are the unit under test
     EnsureDerivedPathGoal,

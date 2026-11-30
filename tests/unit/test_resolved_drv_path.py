@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from pynixd.derived_path import DerivedPath
+from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.serde import BuildMode, IsValidPathResponse, QueryRealisationRequest, QueryRealisationResponse
 from pynixd_store.drv_parser import Derivation, parse_drv

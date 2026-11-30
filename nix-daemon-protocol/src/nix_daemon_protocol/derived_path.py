@@ -1,21 +1,212 @@
-"""DerivedPath — a Nix derived path expression, plain string on the wire."""
+"""A derived path, as `derived-path.hh` of Nix models it: one class, parsed where it is read.
+
+`DerivedPath::Opaque` is a store path. `DerivedPath::Built` is the derivation, a `SingleDerivedPath` (which may
+itself be an output of another derivation), and the `OutputsSpec` of the outputs wanted. pynixd keeps one class
+and tells the two cases apart by `outputs`: `None` is opaque.
+
+The daemon wire carries the legacy text, `!` between the parts: `WorkerProto::Serialise<DerivedPath>::read`
+calls `parseLegacy` from protocol 1.30 on (`worker-protocol.cc`), and the floor is 1.35. The command line and
+the messages of Nix use `^` (`to_string`). Parsing follows `parseWith` (`derived-path.cc`): the outputs after the
+last separator, the chain from right to left, so `a.drv!out!lib` builds `a.drv`, takes `out` (a `.drv`), builds
+that and takes `lib`.
+"""
 
 from __future__ import annotations
 
-from .wire_scalar import WireScalar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from .single_derived_path import SingleDerivedPath
+from .store_dir import store_dir
+from .store_path import StorePath, check_name
+from .wire_scalar import wire_scalar_schema
+
+if TYPE_CHECKING:
+    from pydantic_core import CoreSchema
 
 
-class DerivedPath(WireScalar):
-    """A Nix derived path — ``drv!out`` format, plain string on wire."""
+@dataclass(frozen=True, slots=True)
+class OutputsAll:
+    """`OutputsSpec::All`: `*`."""
 
-    def __new__(cls, value: str = "", *, derived_path: str | None = None) -> DerivedPath:
-        if derived_path is not None:
-            if value and value != derived_path:
-                raise ValueError("DerivedPath value and derived_path disagree")
-            value = derived_path
-        return super().__new__(cls, value)
+    def to_string(self) -> str:
+        return "*"
+
+
+@dataclass(frozen=True, slots=True)
+class OutputsNames:
+    """`OutputsSpec::Names`: a non-empty set of output names."""
+
+    names: frozenset[str]
+
+    def to_string(self) -> str:
+        """`OutputsSpec::to_string`: the names of a `std::set`, so sorted."""
+        return ",".join(sorted(self.names))
+
+
+OutputsSpec = OutputsAll | OutputsNames
+
+
+def parse_outputs_spec(text: str) -> OutputsSpec:
+    """`OutputsSpec::parse` (`outputs-spec.cc`): `drv^` splits into one empty name, which `checkName` refuses."""
+    if text == "*":
+        return OutputsAll()
+    names = frozenset(text.split(","))
+    for name in names:
+        check_name(name)
+    return OutputsNames(names)
+
+
+class DerivedPath:
+    """A store path (`outputs is None`), or the outputs of a derivation.
+
+    `DerivedPath(text)` reads the wire's `!` form, as `StorePath(text)` reads a wire path; `parse` reads `^`.
+    `str()` is the `!` form, `to_string()` the `^` form.
+    """
+
+    __slots__ = ("drv", "outputs")
+
+    drv: SingleDerivedPath
+    outputs: OutputsSpec | None
+
+    def __init__(self, text: str | StorePath) -> None:
+        if isinstance(text, StorePath):
+            text = str(text)
+        self.drv, self.outputs = _parse(text, "!")
+
+    @classmethod
+    def _of(cls, drv: SingleDerivedPath, outputs: OutputsSpec | None) -> DerivedPath:
+        instance = object.__new__(cls)
+        instance.drv = drv
+        instance.outputs = outputs
+        return instance
+
+    @classmethod
+    def parse(cls, text: str) -> DerivedPath:
+        """`DerivedPath::parse`: the `^` form of the command line."""
+        return cls._of(*_parse(text, "^"))
+
+    @classmethod
+    def opaque(cls, path: StorePath) -> DerivedPath:
+        return cls._of(SingleDerivedPath(path=path), None)
+
+    @classmethod
+    def built(cls, drv: StorePath | SingleDerivedPath, outputs: OutputsSpec) -> DerivedPath:
+        if isinstance(drv, StorePath):
+            drv = SingleDerivedPath(path=drv)
+        return cls._of(drv, outputs)
+
+    # ── the wire ───────────────────────────────────────────────────
+
+    @classmethod
+    def from_wire(cls, value: str) -> DerivedPath:
+        return cls(value)
+
+    def to_wire(self) -> str:
+        return str(self)
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, _source: Any, _handler: Any) -> CoreSchema:
+        return wire_scalar_schema(cls)
+
+    # ── accessors ──────────────────────────────────────────────────
+
+    def base_store_path(self) -> StorePath:
+        """The root store path: the path of an opaque one, the first derivation of a built one."""
+        return self.drv.path
 
     @property
-    def value(self) -> str:
-        """Compatibility spelling for the canonical string value."""
-        return self
+    def drv_path(self) -> str:
+        """`base_store_path()` as a whole path."""
+        return str(self.drv.path)
+
+    @property
+    def chain(self) -> tuple[str, ...]:
+        """The intermediate output names, from the root derivation outwards. Empty unless nested."""
+        return self.drv.outputs
+
+    @property
+    def is_opaque(self) -> bool:
+        return self.outputs is None
+
+    @property
+    def is_nested(self) -> bool:
+        """Whether a build produces the `.drv` to build next (dynamic derivations)."""
+        return bool(self.drv.outputs)
+
+    @property
+    def output_names(self) -> set[str]:
+        """The names wanted: none for an opaque path, `{"*"}` for every output."""
+        if self.outputs is None:
+            return set()
+        if isinstance(self.outputs, OutputsAll):
+            return {"*"}
+        return set(self.outputs.names)
+
+    # ── chain walking (build-goal decomposition) ───────────────────
+
+    @property
+    def outer(self) -> DerivedPath:
+        """One level less nested: the path whose build gives the next `.drv`. `self` if not nested."""
+        if not self.drv.outputs:
+            return self
+        chain = list(self.drv.outputs)
+        last = chain.pop()
+        return DerivedPath._of(
+            SingleDerivedPath(path=self.drv.path, outputs=tuple(chain)), OutputsNames(frozenset({last}))
+        )
+
+    def wrap(self, result: StorePath) -> DerivedPath:
+        """The next level, after `outer` built *result*: *result* with the outputs of this path."""
+        return DerivedPath._of(SingleDerivedPath(path=result), self.outputs)
+
+    # ── text ───────────────────────────────────────────────────────
+
+    def _render(self, separator: str) -> str:
+        if self.outputs is None:
+            return str(self.drv.path)
+        return separator.join((str(self.drv.path), *self.drv.outputs, self.outputs.to_string()))
+
+    def to_string(self) -> str:
+        """`DerivedPath::to_string`: the `^` form."""
+        return self._render("^")
+
+    def __str__(self) -> str:
+        """`DerivedPath::to_string_legacy`: the `!` form of the wire."""
+        return self._render("!")
+
+    def __format__(self, format_spec: str) -> str:
+        return format(str(self), format_spec)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, DerivedPath):
+            return NotImplemented
+        return (self.drv.path, self.drv.outputs, self.outputs) == (other.drv.path, other.drv.outputs, other.outputs)
+
+    def __hash__(self) -> int:
+        return hash((self.drv.path, self.drv.outputs, self.outputs))
+
+    def __repr__(self) -> str:
+        return f"DerivedPath({str(self)!r})"
+
+
+def _store_path(text: str) -> StorePath:
+    """`DerivedPath::Opaque::parse`: `parseStorePath`, which refuses what is no path of this store."""
+    return StorePath.in_store(text, store_dir())
+
+
+def _parse(text: str, separator: str) -> tuple[SingleDerivedPath, OutputsSpec | None]:
+    """`DerivedPath::parseWith` (`derived-path.cc`).
+
+    **A text with no separator is opaque, and a `.drv` name changes nothing.** Nix answers
+    `DerivedPath::Opaque` for one, in both forms. The rule that reads a bare `.drv` as every output belongs to
+    the command line and to `StorePathWithOutputs::toDerivedPath`, which the wire stopped using at protocol
+    1.30; reading it here built the derivation of `builtins.unsafeDiscardOutputDependency drvPath`, where
+    `nix-daemon` answers the path itself (`build.sh:91`).
+    """
+    head, found, last = text.rpartition(separator)
+    if not found:
+        return SingleDerivedPath(path=_store_path(text)), None
+    outputs = parse_outputs_spec(last)
+    root, *chain = head.split(separator)
+    return SingleDerivedPath(path=_store_path(root), outputs=tuple(chain)), outputs

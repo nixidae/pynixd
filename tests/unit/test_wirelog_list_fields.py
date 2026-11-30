@@ -10,7 +10,7 @@ from pynixd.serde import BuildPathsWithResultsResponse, BuildResult, DerivedPath
 def _fields(start: int) -> dict[str, str]:
     result = BuildResult(status=0, error_msg="", times_built=0, is_non_deterministic=0, start_time=start, stop_time=0)
     response = BuildPathsWithResultsResponse(
-        results=[KeyedBuildResult(path=DerivedPath(value="/nix/store/a-b.drv!out"), result=result)]
+        results=[KeyedBuildResult(path=DerivedPath(f"/nix/store/{'0' * 32}-b.drv!out"), result=result)]
     )
     out: dict[str, str] = {}
     _flatten(response, "", out)

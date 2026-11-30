@@ -55,7 +55,7 @@ async def test_a_build_on_a_nix_daemon_answers_when_it_ran(tmp_path: Path) -> No
         client_spec = ExternalUnixStoreSpec(store_id=StoreId("client"), socket_path=socket, store_path=root)
         async with ExternalUnixStore(client_spec) as client:
             request = BuildPathsWithResultsRequest(
-                derived_paths=[DerivedPath(value=f"{drv.strip()}!*")], build_mode=BuildMode.NORMAL
+                derived_paths=[DerivedPath(f"{drv.strip()}!*")], build_mode=BuildMode.NORMAL
             )
             response = await client.call(request, skip_probe=True)
         after = int(time.time())

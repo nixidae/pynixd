@@ -9,8 +9,10 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
+from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll, OutputsNames
 from nix_daemon_protocol.exceptions import DaemonProtocolError
 from nix_daemon_protocol.protocol import Verbosity
+from nix_daemon_protocol.single_derived_path import SingleDerivedPath
 from pynixd_store.drv_hash import output_hashes
 from pynixd_store.drv_parser import ChildMapNode, to_basic_derivation
 from pynixd_store.hintfmt import (
@@ -23,7 +25,6 @@ from pynixd_store.hintfmt import (
 from pynixd_store.store_path import StorePath
 
 from ..build_result import result_succeeded
-from ..derived_path import DerivedPath, OutputsAll, OutputsNames
 from ..exceptions import BackendError
 from ..serde import (
     BuildDerivationRequest,
@@ -31,7 +32,6 @@ from ..serde import (
     BuildPathsRequest,
     BuildResult,
     BuildResultStatus,
-    DerivedPath as SerdeDerivedPath,
     DrvOutput,
     EnsurePathRequest,
     IsValidPathRequest,
@@ -908,18 +908,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # person types, and `!` is what the wire carries. A hand-made string
         # with `^` in it reaches the daemon as one store path, and it answers
         # "name '...drv^first' contains illegal character '^'".
-        derived = str(
-            DerivedPath._from_components(  # noqa: SLF001 -- the constructor for a path pynixd makes itself
-                drv_path=StorePath(str(build_drv_path)),
-                chain=(),
-                outputs=OutputsNames(frozenset(wanted)),
-            ),
-        )
-        log.debug("resolved_realise_asking", derived_path=derived, wanted=sorted(wanted))
+        derived = DerivedPath.built(StorePath(str(build_drv_path)), OutputsNames(frozenset(wanted)))
+        log.debug("resolved_realise_asking", derived_path=str(derived), wanted=sorted(wanted))
         try:
             await self.engine.ctx.local_store.execute(
                 BuildPathsRequest(
-                    derived_paths=[SerdeDerivedPath(value=derived)],
+                    derived_paths=[derived],
                     build_mode=int(self.build_mode),
                 ),
                 client=client,
@@ -1006,7 +1000,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return await self._already_realised(parsed, wanted)
 
         request = BuildPathsRequest(
-            derived_paths=[SerdeDerivedPath(value=str(self.derived_path))],
+            derived_paths=[self.derived_path],
             build_mode=int(self.build_mode),
         )
         # One line for each attempt, so a run can say whether the upstream
@@ -1393,7 +1387,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             if deriver is None:
                 substitutes.append(StorePath(member))
                 continue
-            dp = DerivedPath._from_components(drv_path=StorePath(deriver), chain=(), outputs=OutputsAll())
+            dp = DerivedPath.built(StorePath(deriver), OutputsAll())
             rebuilds.append(
                 await self.engine.get_ensure_derived_path_goal(
                     dp, BuildMode.REPAIR, self.substituter_ids, keys=self.keys
@@ -1661,11 +1655,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         return needed
 
     async def _child_goal(self, drv_path: StorePath, output_name: str) -> EnsureDerivedPathGoal:
-        dp = DerivedPath._from_components(
-            drv_path=drv_path,
-            chain=(),
-            outputs=OutputsNames(frozenset({output_name})),
-        )
+        dp = DerivedPath.built(drv_path, OutputsNames(frozenset({output_name})))
         return await self.engine.get_ensure_derived_path_goal(
             dp, self._input_mode, self.substituter_ids, keys=self.keys
         )
@@ -1875,10 +1865,8 @@ def _child_map_to_derived_paths(drv_path: StorePath, node: ChildMapNode) -> list
             walk(child_node, (*chain, child_name))
         results.extend(
             [
-                DerivedPath._from_components(
-                    drv_path=drv_path,
-                    chain=chain,
-                    outputs=OutputsNames(frozenset({output_name})),
+                DerivedPath.built(
+                    SingleDerivedPath(path=drv_path, outputs=chain), OutputsNames(frozenset({output_name}))
                 )
                 for output_name in current.outputs
             ]

@@ -19,11 +19,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.ids import StoreId
 from pynixd.build_result import result_succeeded
 from pynixd.config import StoreSpecBase
 from pynixd.context import PynixdContext
-from pynixd.derived_path import DerivedPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.serde import BuildMode, IsValidPathResponse, QueryValidPathsRequest, QueryValidPathsResponse
 from pynixd.store.daemon import DaemonStore

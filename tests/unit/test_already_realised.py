@@ -26,7 +26,7 @@ from test_drv_hash import (  # type: ignore[import-not-found]  # pytest puts tes
     BASE_TEXT,
 )
 
-from pynixd.derived_path import DerivedPath
+from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.results import GoalResult
 from pynixd.serde import (

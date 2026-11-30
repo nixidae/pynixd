@@ -9,18 +9,18 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
+from nix_daemon_protocol.derived_path import DerivedPath, OutputsNames
 from nix_daemon_protocol.exceptions import DaemonProtocolError
+from nix_daemon_protocol.single_derived_path import SingleDerivedPath
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 from pynixd_store.builder.env import export_graph_error
 from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 
-from ..derived_path import DerivedPath
 from ..exceptions import BackendError
 from ..serde import (
     ContentAddress as WireAddress,
-    DerivedPath as SerdeDerivedPath,
     IsValidPathRequest,
     LogNext,
     QueryMissingRequest,
@@ -114,7 +114,7 @@ class _Walk:
 
     plan: QueryMissingPlan
     task_group: TaskGroup
-    seen: set[str] = field(default_factory=set)
+    seen: set[DerivedPath] = field(default_factory=set)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -149,8 +149,8 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         walk: _Walk | None = None
         async with anyio.create_task_group() as tg:
             walk = _Walk(plan=plan, task_group=tg)
-            for wire_path in self.request.derived_paths:
-                self._enqueue(walk, wire_path.value)
+            for derived_path in self.request.derived_paths:
+                self._enqueue(walk, derived_path)
 
         log.debug(
             "query_missing_goal_plan",
@@ -170,7 +170,7 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
             response.logs.add(LogNext(text=f"warning: {text}\n"))
         return response
 
-    def _enqueue(self, walk: _Walk, wire_path: str) -> None:
+    def _enqueue(self, walk: _Walk, derived_path: DerivedPath) -> None:
         """Classify one derived path, unless the walk did that already.
 
         `doPath` of `Store::queryMissing` keeps a `done` set of the string form
@@ -180,13 +180,12 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         The check and the insertion take no await between them, so two tasks
         cannot both pass it.
         """
-        if wire_path in walk.seen:
+        if derived_path in walk.seen:
             return
-        walk.seen.add(wire_path)
-        walk.task_group.start_soon(self._classify_wire_path, wire_path, walk)
+        walk.seen.add(derived_path)
+        walk.task_group.start_soon(self._classify, derived_path, walk)
 
-    async def _classify_wire_path(self, wire_path: str, walk: _Walk) -> None:
-        derived_path = DerivedPath(wire_path)
+    async def _classify(self, derived_path: DerivedPath, walk: _Walk) -> None:
         base_path = derived_path.base_store_path()
         # **The question is the shape of the derived path, and not the name of
         # the store path.** `Store::queryMissing` at `misc.cc:102` reads the
@@ -221,25 +220,24 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         for input_drv_path, output_names in parsed.input_drvs.items():
             if not output_names:
                 continue
-            self._enqueue(walk, f"{input_drv_path}!{','.join(sorted(output_names))}")
+            self._enqueue(
+                walk, DerivedPath.built(StorePath(str(input_drv_path)), OutputsNames(frozenset(output_names)))
+            )
         for input_drv_path, node in parsed.dynamic_input_drvs.items():
-            self._enqueue_child_map(walk, str(input_drv_path), node)
+            self._enqueue_child_map(walk, SingleDerivedPath(path=StorePath(str(input_drv_path))), node)
 
-    def _enqueue_child_map(self, walk: _Walk, prefix: str, node: ChildMapNode) -> None:
+    def _enqueue_child_map(self, walk: _Walk, drv: SingleDerivedPath, node: ChildMapNode) -> None:
         """Enqueue one derived path for each level of a dynamic input.
 
         `enqueueDerivedPaths` at `misc.cc:130` takes the direct outputs of the
         level first, and then goes one level deeper for each child. The prefix
         grows by one output name at each step, which is
         `SingleDerivedPath::Built` of Nix.
-
-        The separator is `!`, which is the one that `DerivedPath.__str__` and
-        the rest of this walk use. Nix prints `^` and reads both.
         """
         if node.outputs:
-            self._enqueue(walk, f"{prefix}!{','.join(sorted(node.outputs))}")
+            self._enqueue(walk, DerivedPath.built(drv, OutputsNames(frozenset(node.outputs))))
         for output_name, child in node.children.items():
-            self._enqueue_child_map(walk, f"{prefix}!{output_name}", child)
+            self._enqueue_child_map(walk, SingleDerivedPath(path=drv.path, outputs=(*drv.outputs, output_name)), child)
 
     async def _classify_derivation(self, derived_path: DerivedPath, walk: _Walk) -> None:
         drv_path = derived_path.base_store_path()
@@ -340,7 +338,7 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
                 self._must_build(drv_path, parsed, walk)
                 return
         for path in invalid:
-            self._enqueue(walk, str(path))
+            self._enqueue(walk, DerivedPath.opaque(StorePath(str(path))))
 
     async def _substitutable_paths(
         self, parsed: Derivation, unnamed: list[str], drv_path: StorePath
@@ -403,10 +401,9 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         """
         if not await daemon_substitutes(self.client, self.engine.substitution_queue):
             return False
-        wire_path = SerdeDerivedPath(value=str(derived_path))
         try:
             response = await self.engine.ctx.local_store.execute(
-                QueryMissingRequest(derived_paths={wire_path}), client=self.client, mark=False
+                QueryMissingRequest(derived_paths={derived_path}), client=self.client, mark=False
             )
         except (BackendError, DaemonProtocolError, OSError, EOFError) as ex:
             # The plan is a question, and a question that fails is not a
@@ -478,7 +475,7 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         walk.plan.add_substitute(path, availability)
         for reference in sorted(availability.references):
             if reference != str(path):
-                self._enqueue(walk, reference)
+                self._enqueue(walk, DerivedPath.opaque(StorePath(reference)))
 
     async def _is_valid(self, path: StorePath) -> bool:
         response = await self.engine.ctx.local_store.execute(

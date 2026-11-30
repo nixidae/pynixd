@@ -18,8 +18,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.build_result import result_succeeded
-from pynixd.derived_path import DerivedPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.results import GoalResult, goal_failure
 from pynixd.serde import BuildMode, BuildResultStatus

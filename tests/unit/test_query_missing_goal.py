@@ -10,7 +10,7 @@ import pytest
 
 from pynixd.goals.engine import GoalEngine
 from pynixd.serde import (
-    DerivedPath as SerdeDerivedPath,
+    DerivedPath,
     DrvOutput as SerdeDrvOutput,
     IsValidPathResponse,
     LogNext,
@@ -122,17 +122,17 @@ class BlockingSubstitutionQueue(ServesAsBackends):
         return SubstitutionAvailability.unavailable()
 
 
-def _derived_path_set(path: str) -> set[SerdeDerivedPath]:
-    derived_path: Any = SerdeDerivedPath(value=path)
-    return cast("set[SerdeDerivedPath]", {derived_path})
+def _derived_path_set(path: str) -> set[DerivedPath]:
+    derived_path: Any = DerivedPath(path)
+    return cast("set[DerivedPath]", {derived_path})
 
 
-def _derived_paths(paths: set[str]) -> set[SerdeDerivedPath]:
+def _derived_paths(paths: set[str]) -> set[DerivedPath]:
     derived_paths: set[Any] = set()
     for path in paths:
-        derived_path: Any = SerdeDerivedPath(value=path)
+        derived_path: Any = DerivedPath(path)
         derived_paths.add(derived_path)
-    return cast("set[SerdeDerivedPath]", derived_paths)
+    return cast("set[DerivedPath]", derived_paths)
 
 
 def _derivation(output_path: str, *, is_dynamic: bool = False) -> Derivation:

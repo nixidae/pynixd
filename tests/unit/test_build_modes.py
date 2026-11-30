@@ -24,7 +24,7 @@ from pynixd.serde import (
     BuildPathsResponse,
     BuildPathsWithResultsRequest,
     BuildPathsWithResultsResponse,
-    DerivedPath as SerdeDerivedPath,
+    DerivedPath,
     IsValidPathRequest,
     IsValidPathResponse,
 )
@@ -71,9 +71,9 @@ def _engine(store: RecordingStore) -> GoalEngine:
     return GoalEngine(ctx)
 
 
-def _derived_paths() -> list[SerdeDerivedPath]:
-    one: Any = SerdeDerivedPath(value=f"{DRV}!out")
-    return cast("list[SerdeDerivedPath]", [one])
+def _derived_paths() -> list[DerivedPath]:
+    one: Any = DerivedPath(f"{DRV}!out")
+    return cast("list[DerivedPath]", [one])
 
 
 @pytest.mark.anyio

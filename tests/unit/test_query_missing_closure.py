@@ -18,7 +18,7 @@ import pytest
 
 from pynixd.goals.engine import GoalEngine
 from pynixd.serde import (
-    DerivedPath as SerdeDerivedPath,
+    DerivedPath,
     IsValidPathResponse,
     QueryMissingRequest,
     SetOptionsRequest,
@@ -79,7 +79,7 @@ async def _plan(
         "PynixdContext",
         SimpleNamespace(local_store=store or Store(), scheduler=SimpleNamespace(substitution_queue=Queue(known))),
     )
-    request = QueryMissingRequest(derived_paths={SerdeDerivedPath(value=path)})
+    request = QueryMissingRequest(derived_paths={DerivedPath(path)})
     return await GoalEngine(ctx).query_missing(request, client)
 
 

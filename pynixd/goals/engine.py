@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import structlog
 
+from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
 from nix_daemon_protocol.protocol import Verbosity
 from pynixd_store.background import Background
@@ -19,7 +20,6 @@ from pynixd_store.store_path import StorePath
 from pynixd_store.verify import RepairError
 
 from ..build_result import result_succeeded
-from ..derived_path import DerivedPath, OutputsAll
 from ..exceptions import BackendError
 from ..op_routes import OpRoute
 from ..serde import (
@@ -330,8 +330,7 @@ class GoalEngine:
             return True
         if request.build_mode == BuildMode.REPAIR and not await self.repairs_here(client):
             return True
-        for wire_path in request.derived_paths:
-            path = DerivedPath(wire_path.value)
+        for path in request.derived_paths:
             if path.is_opaque:
                 continue
             parsed = await self.ctx.local_store.read_derivation(path.drv_path)
@@ -372,7 +371,7 @@ class GoalEngine:
                 deriver = str(info.info.deriver) if info is not None else ""
                 if not deriver or not await engine.is_valid_path_uncached(deriver):
                     raise RepairError(f"cannot repair path '{magenta(str(path))}'")
-                every = DerivedPath._from_components(drv_path=StorePath(deriver), chain=(), outputs=OutputsAll())
+                every = DerivedPath.built(StorePath(deriver), OutputsAll())
                 goal = await self.get_ensure_derived_path_goal(every, BuildMode.REPAIR, ids)
                 await goal.subscribe(client)
                 await goal.result()
