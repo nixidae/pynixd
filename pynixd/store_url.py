@@ -61,8 +61,9 @@ class StoreReference:
     def parse(cls, url: str) -> StoreReference:
         """*url* in parts, as `StoreReference::parse` (`store-reference.cc:72`); a repeated parameter keeps its last value.
 
-        A string with no scheme and a `/` names the local store at that root, and `local` with parameters the local
-        store they set (`store-reference.cc:103`, `:111`). `local` alone is the machine's store, and keeps no scheme.
+        A string with no scheme and a `/` names the local store at that root, and `local` or `daemon` with
+        parameters the local or the unix store they set (`store-reference.cc:93`). `local` or `daemon` alone is the
+        machine's store, and keeps no scheme.
         """
         split = urlsplit(url)
         params = MappingProxyType(
@@ -70,8 +71,8 @@ class StoreReference:
         )
         if not split.scheme and "/" in split.path:
             return cls("local", "", split.path, params)
-        if not split.scheme and split.path == "local" and params:
-            return cls("local", "", "", params)
+        if not split.scheme and params and (shorthand := {"local": "local", "daemon": "unix"}.get(split.path)):
+            return cls(shorthand, "", "", params)
         return cls(split.scheme, split.netloc, split.path, params)
 
 
