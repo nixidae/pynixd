@@ -102,6 +102,29 @@ async def test_a_build_runs_as_a_build_user_mapped_to_uid_1000(tmp_path: Path) -
     assert output.stat().st_uid == 0, "a registered output belongs to root"
 
 
+FIXED_OUTPUT = (
+    'derivation { name = "fixed"; system = builtins.currentSystem; builder = "/bin/sh"; '
+    'args = [ "-c" "test -e /etc/resolv.conf && echo yes > $out" ]; '
+    'outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = builtins.hashString "sha256" "yes\\n"; }'
+)
+
+
+@pytest.mark.parametrize("route", [OpRoute.pynixd, OpRoute.daemon])
+async def test_a_fixed_output_build_gets_the_hosts_resolv_conf(tmp_path: Path, route: OpRoute) -> None:
+    """The child binds `/etc/resolv.conf` into the chroot's `/etc` before `/etc` turns read-only
+    (`linux-derivation-builder.cc:881`). Root owns `/etc`, and with build users the namespace does not map
+    root, so a read-only `/etc` refuses the bind's new file (nixidae/nixidae#1694)."""
+    if not Path("/etc/resolv.conf").exists():
+        pytest.fail("the host has no /etc/resolv.conf, so this test proves nothing")
+    async with _serve(tmp_path, route) as url:
+        rc, out, _err, both = await run_subproc(
+            [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", FIXED_OUTPUT]
+        )
+    assert rc == 0, both
+    real = HERE / route.name / "store" / out.strip().lstrip("/")
+    assert real.read_text() == "yes\n"
+
+
 async def test_a_build_user_build_writes_what_the_daemons_writes(tmp_path: Path) -> None:
     """The daemon, as root, builds with the same users: the same ids inside, the same owners outside."""
     here = await _build_who(tmp_path, OpRoute.pynixd)

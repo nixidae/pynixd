@@ -378,6 +378,11 @@ def _enter_chroot(spec: ChildSpec) -> None:
     _mount(None, store, None, MS_SHARED)
     for in_sandbox, source, optional in spec["binds"]:
         _bind(source, root, in_sandbox.lstrip("/"), optional)
+    # `linux-derivation-builder.cc:881`: after the binds, which create files in it. With build users the
+    # namespace does not map root, which owns `/etc`, so only its owner bits let a bind create one there
+    # (nixidae/nixidae#1694). A `uid-range` build's builder owns `/etc` and keeps it writable.
+    if not spec["id_range"]:
+        (root / "etc").chmod(0o555)
 
     (root / "proc").mkdir(exist_ok=True)
     if spec["pid_namespace"]:

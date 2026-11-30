@@ -607,7 +607,6 @@ def _binds(
         (root / "etc/nsswitch.conf").write_text(NETWORK_NSSWITCH)
     else:
         (root / "etc/hosts").write_text(SANDBOX_HOSTS)
-    (root / "etc").chmod(0o555)
     return [(target, source, optional) for target, (source, optional) in sorted(binds.items())]
 
 
