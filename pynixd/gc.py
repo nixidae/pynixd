@@ -21,6 +21,7 @@ from __future__ import annotations
 import time
 from collections import deque
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from itertools import batched
 from typing import TYPE_CHECKING
 
@@ -80,6 +81,14 @@ _MAX_FREED = 2**63 - 1
 _DELETE_BATCH_SIZE = 100
 _DELETE_TIMEOUT_S = 60
 """Bound each delete and recovery query; cancelled connections are discarded."""
+
+
+@dataclass(frozen=True, slots=True)
+class ColdWindow:
+    """What a pressed pass would delete first: the paths still to upload, and how many the tier already holds."""
+
+    uncovered: list[str]
+    covered: int
 
 
 def _request(action: GCAction, paths: set[StorePath]) -> CollectGarbageRequest:
@@ -425,7 +434,7 @@ class Collector:
             await client.send(line)
         return False
 
-    async def cold_window(self, tier: ColdTier, budget: int) -> list[str]:
+    async def cold_window(self, tier: ColdTier, budget: int) -> ColdWindow:
         """The uncovered paths a pressed pass would delete first, up to *budget* bytes: what to upload first.
 
         The plan is the pressed one, every dead path in `self.order`: the pass the
@@ -436,7 +445,7 @@ class Collector:
         local = self.ctx.local_store
         db = self.planner().plan_database()
         if db is None:
-            return []
+            return ColdWindow(uncovered=[], covered=0)
         volatile = await run_sync(self.planner().volatile_roots)
         vetoed = await self._veto_closure(volatile)
         live = await self._live_paths(local)
@@ -462,7 +471,7 @@ class Collector:
             closed=len(closed),
             covered=len(covered),
         )
-        return head
+        return ColdWindow(uncovered=head, covered=len(covered))
 
     async def store_state(self) -> tuple[int, ...] | None:
         """What a pressed plan reads that one cheap query sees change: the newest valid row, the valid count,

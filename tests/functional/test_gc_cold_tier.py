@@ -235,8 +235,8 @@ async def test_the_cold_window_names_what_the_pressed_pass_takes(
     dead = {lab.stale, lab.parent, lab.child, lab.fresh}
     with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
         async with _pynixd(lab, tmp_path, bucket.endpoint, target=1e-9) as (server, tier):
-            assert await Collector(server.ctx).cold_window(tier, 0) == []
-            window = await Collector(server.ctx).cold_window(tier, 2**62)
+            assert (await Collector(server.ctx).cold_window(tier, 0)).uncovered == []
+            window = (await Collector(server.ctx).cold_window(tier, 2**62)).uncovered
             assert set(window) == dead
             async with _uploading(tier) as uploader:
                 await _cover(uploader, set(window))
@@ -266,7 +266,7 @@ async def test_the_cold_window_takes_the_referrers_a_covered_window_waits_on(
     with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
         async with _pynixd(lab, tmp_path, bucket.endpoint, target=1e-9) as (server, tier):
             await tier.upload_closure({StorePath(lab.child)})
-            assert await Collector(server.ctx).cold_window(tier, 1) == [lab.parent]
+            assert (await Collector(server.ctx).cold_window(tier, 1)).uncovered == [lab.parent]
 
 
 @pytest.mark.parametrize("signer", ["trusted-key", "own-key", "foreign-key"])

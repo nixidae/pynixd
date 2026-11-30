@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from pynixd.gc import Collector
+from pynixd.gc import ColdWindow, Collector
 from pynixd.instance import Server
 from pynixd_store.gc import pressure_usage
 
@@ -87,6 +87,41 @@ async def test_drive_stops_at_the_cap() -> None:
     fake = FakeDrive(pressured=[True] * 10, freed=[10] * 10, covers=[True] * 10, cap=3)
     assert not await _drive(fake)
     assert fake.runs == 3
+
+
+@pytest.mark.parametrize(("covered", "expected"), [(4, True), (0, False)])
+async def test_a_window_covered_since_the_last_pass_runs_the_next_at_once(
+    monkeypatch: pytest.MonkeyPatch, covered: int, expected: bool
+) -> None:
+    """The uploader covered the whole window after the pass planned: nothing to wait for, but the next pass
+    takes it. No later upload changes the store's state, so ending the drive here strands it. #1680."""
+
+    async def cold_window(_self: Collector, _tier: object, _budget: int) -> ColdWindow:
+        return ColdWindow(uncovered=[], covered=covered)
+
+    monkeypatch.setattr(Collector, "cold_window", cold_window)
+    monkeypatch.setattr(Collector, "_disk_usage", staticmethod(lambda local: (90, 100)))
+
+    class Queue:
+        def pending(self, paths: set[str]) -> set[str]:
+            return set(paths)
+
+    class Uploader:
+        tier = object()
+        stopped = False
+        queue = Queue()
+
+        async def urge(self, paths: list[str]) -> set[str]:
+            assert paths == []
+            return set()
+
+    server = SimpleNamespace(
+        ctx=SimpleNamespace(
+            settings=SimpleNamespace(gc_high_watermark=0.9, gc_cold_ahead=None),
+            local_store=SimpleNamespace(gc_target_usage=0.5),
+        )
+    )
+    assert await Server._wait_for_cover(cast(Server, server), cast("Any", Uploader())) is expected
 
 
 class _Polled(Exception):

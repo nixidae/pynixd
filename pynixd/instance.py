@@ -786,7 +786,9 @@ class Server:
         """Put the uncovered paths the next pass would delete first in the upload queue, and wait for half.
 
         Each pass plans the whole store, so the drive waits for half the window rather than pass after each
-        path. Answers `False` when there is nothing to wait for: no uncovered window, or the tier stopped.
+        path. Answers whether the next pass has covered paths to take: `False` when the window is empty or
+        the tier stopped. A window the uploader covered after the last pass planned answers `True` at once:
+        no later upload changes the store's state, so no later drive would take it. nixidae/nixidae#1680.
         """
         settings = self.ctx.settings
         local = self.ctx.local_store
@@ -803,15 +805,15 @@ class Server:
             # At least what the next pass must free to reach the target.
             budget = max(int(total * ahead), used - int(total * (target or 0.0)))
             window = await Collector(self.ctx).cold_window(uploader.tier, budget)
-            pending = await uploader.urge(window)
+            pending = await uploader.urge(window.uncovered)
         except DatabaseError:
             log.warning("gc_cold_window_failed", exc_info=True)
             return False
         goal = len(pending) // 2
-        log.info("gc_waits_for_cover", window=len(window), pending=len(pending))
+        log.info("gc_waits_for_cover", window=len(window.uncovered), covered=window.covered, pending=len(pending))
         while len(uploader.queue.pending(pending)) > goal and not uploader.stopped:
             await uploader.progress()
-        return bool(pending) and not uploader.stopped
+        return bool(pending or window.covered) and not uploader.stopped
 
     def _over_gc_target(self) -> bool:
         """Continue an active drive until the local store reaches its target. A `statvfs`: call it in a thread."""
