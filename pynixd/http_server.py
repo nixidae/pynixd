@@ -36,6 +36,7 @@ from passlib.apache import HtpasswdFile
 
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
+from pynixd_store.nar_info import parse_nar_info
 from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
 
@@ -513,29 +514,17 @@ class PynixdHttpServer:
         content = await request.text()
 
         try:
-            vinfo = ValidPathInfo.from_narinfo(content)
-        except (ValueError, KeyError, IndexError) as e:
+            parsed = parse_nar_info(content, store_dir(), request.path)
+        except ValueError as e:
             log.warning("invalid_narinfo_upload", error=str(e))
             return web.Response(
                 status=HTTPStatus.BAD_REQUEST,
                 text=f"Invalid .narinfo: {e}\n",
             )
+        vinfo = parsed.path_info()
 
-        # Determine the NAR filename from the 'URL' field in .narinfo
-        nar_url = ""
-        for line in content.splitlines():
-            if line.startswith("URL: "):
-                nar_url = line.split(": ", 1)[1].strip()
-                break
-
-        if not nar_url:
-            return web.Response(
-                status=HTTPStatus.BAD_REQUEST,
-                text="Missing 'URL' field in .narinfo\n",
-            )
-
-        # nar_url is usually "nar/<narhash>.nar[.comp]"
-        nar_filename = nar_url.split("/")[-1]
+        # The URL is usually "nar/<narhash>.nar[.comp]"; `parse_nar_info` refuses a narinfo without one.
+        nar_filename = parsed.url.split("/")[-1]
         nar_hash_part = nar_filename.split(".", 1)[0]
 
         # Check for any compressed variant

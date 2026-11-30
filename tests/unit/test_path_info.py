@@ -1,10 +1,12 @@
-"""Unit tests for serde ValidPathInfo narinfo serialization.
+"""`ValidPathInfo.to_narinfo`, read back by `parse_nar_info` as Nix reads a narinfo. All tests are pure — no I/O.
 
-Tests from_narinfo parsing and to_narinfo serialization with various
-combinations of fields. All tests are pure — no I/O.
+Every value is one Nix reads: a real hash, a signature of 64 bytes, a content address Nix renders. How a narinfo Nix
+refuses is read is in `test_narinfo_as_nix_reads_it.py`.
 """
 
 from __future__ import annotations
+
+import base64
 
 from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.nar_hash import NARHash
@@ -12,6 +14,12 @@ from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.wire_time import Time
 from pynixd.serde import StorePath, ValidPathInfo
+from pynixd_store.nar_info import parse_nar_info
+from pynixd_store.utils import nix32_encode
+
+NAR_HASH = "sha256:" + "ab" * 32
+SIGS = {f"key{n}:{base64.b64encode(bytes([n]) * 64).decode()}" for n in (1, 2)}
+CA = f"fixed:r:sha256:{nix32_encode(bytes(range(32)))}"
 
 
 def path(value: str) -> StorePath:
@@ -43,15 +51,14 @@ def info(
     )
 
 
+def round_trip(vpi: ValidPathInfo) -> ValidPathInfo:
+    return parse_nar_info(vpi.to_narinfo(), "/nix/store", "t.narinfo").path_info()
+
+
 class TestNarinfoRoundtrip:
     def test_minimal(self) -> None:
-        vpi = info(
-            store_path="/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-foo",
-            nar_hash="sha256:abc123",
-            nar_size=42,
-        )
-        narinfo = vpi.to_narinfo()
-        parsed = ValidPathInfo.from_narinfo(narinfo)
+        vpi = info(store_path="/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-foo", nar_hash=NAR_HASH, nar_size=42)
+        parsed = round_trip(vpi)
         assert parsed.path == vpi.path
         assert parsed.info.nar_hash == vpi.info.nar_hash
         assert parsed.info.nar_size == vpi.info.nar_size
@@ -60,69 +67,20 @@ class TestNarinfoRoundtrip:
         assert parsed.info.sigs == set()
         assert parsed.info.ca == ""
 
-    def test_with_references(self) -> None:
-        vpi = info(
-            store_path="/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-foo",
-            nar_hash="sha256:abc123",
-            nar_size=100,
-            references={
-                "/nix/store/dddddddddddddddddddddddddddddddd-bar",
-                "/nix/store/ffffffffffffffffffffffffffffffff-baz",
-            },
-        )
-        narinfo = vpi.to_narinfo()
-        parsed = ValidPathInfo.from_narinfo(narinfo)
-        assert parsed.path == vpi.path
-        assert parsed.info.references == vpi.info.references
-
-    def test_with_deriver(self) -> None:
-        vpi = info(
-            store_path="/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-foo",
-            nar_hash="sha256:abc123",
-            nar_size=50,
-            deriver="/nix/store/cccccccccccccccccccccccccccccccc-bar.drv",
-        )
-        narinfo = vpi.to_narinfo()
-        parsed = ValidPathInfo.from_narinfo(narinfo)
-        assert parsed.info.deriver == vpi.info.deriver
-
-    def test_with_signatures(self) -> None:
-        vpi = info(
-            store_path="/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-foo",
-            nar_hash="sha256:abc123",
-            nar_size=50,
-            sigs={"key1:sig1", "key2:sig2"},
-        )
-        narinfo = vpi.to_narinfo()
-        parsed = ValidPathInfo.from_narinfo(narinfo)
-        assert parsed.info.sigs == vpi.info.sigs
-
-    def test_with_ca(self) -> None:
-        vpi = info(
-            store_path="/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-foo",
-            nar_hash="sha256:abc123",
-            nar_size=50,
-            ca="text:sha256:xyz",
-        )
-        narinfo = vpi.to_narinfo()
-        parsed = ValidPathInfo.from_narinfo(narinfo)
-        assert parsed.info.ca == vpi.info.ca
-
     def test_full_roundtrip(self) -> None:
         vpi = info(
             store_path="/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-foo",
             deriver="/nix/store/cccccccccccccccccccccccccccccccc-bar.drv",
-            nar_hash="sha256:abc123def456",
+            nar_hash=NAR_HASH,
             references={
                 "/nix/store/dddddddddddddddddddddddddddddddd-bar",
                 "/nix/store/ffffffffffffffffffffffffffffffff-baz",
             },
             nar_size=999,
-            sigs={"key1:sig1", "key2:sig2"},
-            ca="text:sha256:xyz",
+            sigs=SIGS,
+            ca=CA,
         )
-        narinfo = vpi.to_narinfo()
-        parsed = ValidPathInfo.from_narinfo(narinfo)
+        parsed = round_trip(vpi)
         assert parsed.path == vpi.path
         assert parsed.info.deriver == vpi.info.deriver
         assert parsed.info.nar_hash == vpi.info.nar_hash
@@ -133,75 +91,5 @@ class TestNarinfoRoundtrip:
 
     def test_nar_hash_without_prefix(self) -> None:
         """to_narinfo should add sha256: prefix if missing."""
-        vpi = info(
-            store_path="/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-foo",
-            nar_hash="abc123",
-            nar_size=50,
-        )
-        narinfo = vpi.to_narinfo()
-        # The roundtrip should add sha256: prefix
-        assert "sha256:abc123" in narinfo
-
-
-class TestNarinfoParsingEdgeCases:
-    def test_empty_content(self) -> None:
-        parsed = ValidPathInfo.from_narinfo("")
-        assert parsed.path == path("")
-
-    def test_comment_lines(self) -> None:
-        content = """# This is a comment
-StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo
-NarHash: sha256:xyz
-NarSize: 10
-"""
-        parsed = ValidPathInfo.from_narinfo(content)
-        assert parsed.path == path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo")
-
-    def test_empty_lines(self) -> None:
-        content = """StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo
-
-NarHash: sha256:xyz
-
-NarSize: 10
-"""
-        parsed = ValidPathInfo.from_narinfo(content)
-        assert parsed.path == path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo")
-
-    def test_references_without_prefix(self) -> None:
-        """References without /nix/store/ prefix should be fixed up."""
-        content = """StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo
-NarHash: sha256:xyz
-NarSize: 10
-References: dddddddddddddddddddddddddddddddd-bar ffffffffffffffffffffffffffffffff-baz
-"""
-        parsed = ValidPathInfo.from_narinfo(content)
-        assert path("/nix/store/dddddddddddddddddddddddddddddddd-bar") in parsed.info.references
-
-    def test_deriver_without_prefix(self) -> None:
-        content = """StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo
-NarHash: sha256:xyz
-NarSize: 10
-Deriver: cccccccccccccccccccccccccccccccc-bar.drv
-"""
-        parsed = ValidPathInfo.from_narinfo(content)
-        assert parsed.info.deriver == path("/nix/store/cccccccccccccccccccccccccccccccc-bar.drv")
-
-    def test_empty_deriver(self) -> None:
-        content = """StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo
-NarHash: sha256:xyz
-NarSize: 10
-Deriver:
-"""
-        parsed = ValidPathInfo.from_narinfo(content)
-        assert parsed.info.deriver is None
-
-    def test_unknown_keys_ignored(self) -> None:
-        content = """StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo
-NarHash: sha256:xyz
-NarSize: 10
-URL: nar/xyz.nar
-Compression: none
-"""
-        parsed = ValidPathInfo.from_narinfo(content)
-        assert parsed.path == path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo")
-        assert str(parsed.info.nar_hash) == "xyz"
+        vpi = info(store_path="/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-foo", nar_hash="abc123", nar_size=50)
+        assert "sha256:abc123" in vpi.to_narinfo()

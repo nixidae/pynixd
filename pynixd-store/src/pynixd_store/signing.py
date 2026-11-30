@@ -213,6 +213,12 @@ def _parse_colon_base64(text: str, kind: str) -> tuple[str, bytes]:
     return name, raw
 
 
+def parse_signature(text: str) -> str:
+    """`Signature::parse` (`local-keys.cc:50`), printed again as `Signature::to_string` does: `<key name>:<base64>`."""
+    name, raw = _parse_colon_base64(text, "signature")
+    return f"{name}:{b64encode(raw).decode()}"
+
+
 def read_secret_keys(files: Iterable[str]) -> list[SecretKey]:
     """Each key file of `secret-key-files`, read again. Blocking: an async caller runs it in a thread."""
     return [SecretKey.from_file(Path(file)) for file in files]

@@ -30,13 +30,15 @@ if TYPE_CHECKING:
     from pynixd.context import PynixdContext
 
 _HASH = "a" * 32
+_FILE_HASH = "sha256:" + "bb" * 32
+_NAR_HASH = "sha256:" + "cc" * 32
 _NARINFO = (
     f"StorePath: /nix/store/{_HASH}-widget\n"
     "URL: nar/deadbeef.nar.xz\n"
     "Compression: xz\n"
-    "FileHash: sha256:bbbb\n"
+    f"FileHash: {_FILE_HASH}\n"
     "FileSize: 123\n"
-    "NarHash: sha256:cccc\n"
+    f"NarHash: {_NAR_HASH}\n"
     "NarSize: 456\n"
     "References: \n"
     "Sig: cache.nixos.org-1:dddd\n"
@@ -201,7 +203,7 @@ async def test_upstream_narinfo_describes_the_raw_nar() -> None:
     assert "Compression: none\n" in response.text
     assert "URL: nar/deadbeef.nar.xz" not in response.text
     assert "Sig: cache.nixos.org-1:dddd" in response.text
-    assert "NarHash: sha256:cccc" in response.text
+    assert f"NarHash: {_NAR_HASH}" in response.text
 
 
 def test_uncompressed_narinfo_drops_the_upstream_file() -> None:
@@ -209,7 +211,7 @@ def test_uncompressed_narinfo_drops_the_upstream_file() -> None:
     rewritten = _uncompressed_narinfo(_NARINFO, _HASH)
     assert rewritten.splitlines() == [
         f"StorePath: /nix/store/{_HASH}-widget",
-        "NarHash: sha256:cccc",
+        f"NarHash: {_NAR_HASH}",
         "NarSize: 456",
         "References: ",
         "Sig: cache.nixos.org-1:dddd",

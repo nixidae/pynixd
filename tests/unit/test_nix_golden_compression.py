@@ -147,8 +147,9 @@ NARINFO = """StorePath: /nix/store/00000000000000000000000000000001-a
 URL: nar/a.nar
 NarHash: sha256:0000000000000000000000000000000000000000000000000000
 NarSize: 8
-References:
-"""
+References: \n"""
+"""As `NarInfo::to_string` writes it (`nar-info.cc:130`): `References: ` with its space, even when empty. Without the
+space, Nix reads the next line as the value (`nar-info.cc:47`)."""
 
 
 @pytest.mark.parametrize(

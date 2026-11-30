@@ -96,5 +96,4 @@ async def test_add_to_store_nar_carries_provenance_before_repair() -> None:
 def test_a_narinfo_keeps_its_provenance_line() -> None:
     text = _info().to_narinfo()
     assert f"Provenance: {PROVENANCE}\n" in text
-    assert ValidPathInfo.from_narinfo(text).info.provenance == PROVENANCE
     assert "Provenance" not in _info(provenance="").to_narinfo()

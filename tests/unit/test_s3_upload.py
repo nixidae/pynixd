@@ -83,7 +83,8 @@ def test_a_narinfo_with_no_references_still_names_them() -> None:
 def test_a_narinfo_reads_back_with_every_signature() -> None:
     sigs = {Signature("a:AAAA"), Signature("b:BBBB")}
     info = _info({StorePath("/nix/store/11111111111111111111111111111111-dep")}, sigs)
-    text = narinfo_text(info, url="nar/x.nar.zst", compression="zstd", file_hash="f" * 52, file_size=9)
+    # A real digest: Nix calls 52 `f`s a bad hash, since the first digit overflows 256 bits.
+    text = narinfo_text(info, url="nar/x.nar.zst", compression="zstd", file_hash="0" * 52, file_size=9)
     assert [line.partition(":")[0] for line in text.splitlines()] == [
         "StorePath",
         "URL",

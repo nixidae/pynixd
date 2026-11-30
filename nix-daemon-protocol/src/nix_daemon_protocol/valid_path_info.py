@@ -2,19 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from .content_address import ContentAddress
 from .context import WriteContext
 from .io import BytesWriter
-from .nar_hash import NARHash
 from .path_info import UnkeyedValidPathInfo
-from .signature import Signature
-from .store_dir import store_dir as default_store_dir
-from .store_dir import store_prefix
 from .store_path import StorePath
 from .wire_message import WireModel
-from .wire_time import Time
 
 
 class ValidPathInfo(WireModel):
@@ -34,59 +26,6 @@ class ValidPathInfo(WireModel):
         ctx = WriteContext(writer=buf, version=version, features=features)
         await self.to_writer(ctx)
         return buf.bytes()
-
-    @classmethod
-    def from_narinfo(cls, content: str, store_dir: str | None = None) -> ValidPathInfo:
-        data: dict[str, Any] = {
-            "references": set(),
-            "sigs": set(),
-        }
-        for line in content.splitlines():
-            line = line.strip()
-            if not line or ":" not in line or line.startswith("#"):
-                continue
-            key, val = line.split(":", 1)
-            key = key.strip()
-            val = val.strip()
-
-            if key == "StorePath":
-                # `nar-info.cc:50`: the cache's own store directory, which *store_dir* names.
-                data["path"] = StorePath.in_store(val, store_dir or default_store_dir())
-            elif key == "NarHash":
-                data["nar_hash"] = NARHash(hash=val.removeprefix("sha256:"))
-            elif key == "NarSize":
-                data["nar_size"] = int(val)
-            elif key == "References":
-                for ref in val.split():
-                    if ref:
-                        ref_path = ref if ref.startswith(store_prefix()) else f"{store_prefix()}{ref}"
-                        data["references"].add(StorePath(path=ref_path))
-            elif key == "Deriver":
-                if val and val != "unknown-deriver":
-                    deriver = val if val.startswith(store_prefix()) else f"{store_prefix()}{val}"
-                    data["deriver"] = StorePath(path=deriver)
-                else:
-                    data["deriver"] = None
-            elif key == "Sig":
-                data["sigs"].add(Signature(**Signature.from_str(val)))
-            elif key == "CA":
-                data["ca"] = ContentAddress(value=val)
-            elif key == "Provenance":
-                # `nar-info.cc:94` of Determinate v3.24.0: one JSON value on the line.
-                data["provenance"] = val
-
-        info = UnkeyedValidPathInfo(
-            deriver=data.get("deriver"),
-            nar_hash=data.get("nar_hash", NARHash(hash="")),
-            references=data.get("references", set()),
-            registration_time=Time(ts=data.get("registration_time", 0)),
-            nar_size=data.get("nar_size", 0),
-            ultimate=bool(data.get("ultimate", False)),
-            sigs=data.get("sigs", set()),
-            ca=data.get("ca", ContentAddress(value="")),
-            provenance=data.get("provenance", ""),
-        )
-        return cls(path=data.get("path", StorePath(path="")), info=info)
 
     def to_narinfo(self) -> str:
         nar_hash = str(self.info.nar_hash)

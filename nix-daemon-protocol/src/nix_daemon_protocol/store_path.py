@@ -74,7 +74,8 @@ def check_base(base: str) -> None:
     (`path.hh:70`) starts one byte later, whatever that byte is, so `<hash>0-x` names `-x`. pynixd refuses it on
     every version, as Nix 2.35 does.
     """
-    raw = base.encode()
+    # Bytes that are no UTF-8 arrive as surrogates, and are refused below as Nix refuses the bytes.
+    raw = base.encode(errors="surrogateescape")
     if len(raw) < HASH_LEN + 1:
         raise ValueError(f"'{magenta(base)}' is too short to be a valid store path basename")
     for char in raw[:HASH_LEN].decode(errors="replace"):

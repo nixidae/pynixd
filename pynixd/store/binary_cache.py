@@ -14,7 +14,6 @@ import bz2
 import contextlib
 import gzip
 import lzma
-import re
 from abc import abstractmethod
 from collections import deque
 from dataclasses import dataclass
@@ -28,7 +27,9 @@ import zstandard as zstd
 
 from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
+from pynixd_store.nar_info import COMPRESSIONS as COMPRESSIONS, parse_nar_info
 from pynixd_store.store_path import StorePath
+from pynixd_store.utils import nix32_encode
 
 from .. import metrics
 from ..exceptions import CacheFault, NarGone, OpNotImplementedError, StoreDirMismatch
@@ -59,14 +60,8 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-_NARINFO_KEY_RE = re.compile(r"^([A-Za-z]+):\s*(.*)$")
 NAR_PIECE = 1024 * 1024
 """The most one `read` of a codec returns."""
-
-COMPRESSIONS = frozenset(
-    {"none", "br", "bzip2", "compress", "grzip", "gzip", "lrzip", "lz4", "lzip", "lzma", "lzop", "xz", "zstd"}
-)
-"""`NIX_FOR_EACH_COMPRESSION_ALGO` (`compression-algo.hh:10`): the names a narinfo's `Compression` may take."""
 
 
 @dataclass(frozen=True)
@@ -310,7 +305,7 @@ class BinaryCacheStore(Store):
         raw = await self._get_narinfo_raw(hash_part)
         if raw is None:
             return None
-        info = parse_narinfo(raw, expected_path=None, store_dir=self.store_dir)
+        info = parse_narinfo(raw, expected_path=None, store_dir=self.store_dir, whence=f"{hash_part}.narinfo")
         if info is None:
             return None
         return raw, info
@@ -409,64 +404,28 @@ async def pull(codec: _Codec) -> AsyncGenerator[bytes]:
         codec.close()
 
 
-def parse_narinfo(text: str, expected_path: StorePath | None, store_dir: str | None = None) -> NarInfo | None:
-    """*text* as a narinfo of the store at *store_dir*, pynixd's own when `None`."""
-    fields: dict[str, str] = {}
-    for line in text.splitlines():
-        match = _NARINFO_KEY_RE.match(line)
-        if match is None:
-            continue
-        key = match.group(1)
-        if key == "Sig":
-            continue
-        fields[key] = match.group(2)
+def parse_narinfo(
+    text: str, expected_path: StorePath | None, store_dir: str | None = None, whence: str = "narinfo"
+) -> NarInfo | None:
+    """*text* as a narinfo of the store at *store_dir*, pynixd's own when `None`, or `None` with a warning for one
+    Nix refuses (`parse_nar_info`). *whence* names the file in the warning.
 
-    path_raw = fields.get("StorePath")
-    url = fields.get("URL")
-    if not path_raw or not url:
-        return None
-    # Nix calls such a narinfo corrupt (`nar-info.cc:97-107`); it names no
-    # NAR that could be checked.
-    if not fields.get("NarHash") or _parse_int(fields.get("NarSize")) == 0:
-        log.warning(
-            "narinfo_corrupt", store_path=path_raw, nar_hash=fields.get("NarHash"), nar_size=fields.get("NarSize")
-        )
-        return None
-
-    # Absent or empty means bzip2 (`nar-info.cc:58`, `:122`), not none.
-    compression = fields.get("Compression") or "bzip2"
-    if compression not in COMPRESSIONS:
-        # `parseCompressionAlgo` refuses it, and `nar-info.cc:60` calls the narinfo corrupt.
-        log.warning("narinfo_corrupt", store_path=path_raw, error="invalid Compression", compression=compression)
-        return None
-
+    NIX-DEVIATION (#27): Nix raises on a corrupt narinfo (`nar-info.cc:22`), and the substitution of that path
+    fails. pynixd answers the path as absent from this cache, so the next substituter may still have it. Measure
+    how often a cache serves a corrupt narinfo before reversing it.
+    """
     try:
-        # `nar-info.cc:50` parses it as `parseStorePath`, which refuses a name `checkName` refuses.
-        path = StorePath.in_store(path_raw, store_dir or default_store_dir())
+        parsed = parse_nar_info(text, store_dir or default_store_dir(), whence)
     except ValueError as error:
-        log.warning("narinfo_corrupt", store_path=path_raw, error=str(error))
+        log.warning("narinfo_corrupt", whence=whence, error=str(error))
         return None
-    if expected_path is not None and path != expected_path:
+    if expected_path is not None and parsed.path != expected_path:
         return None
-
-    valid_path_info = ValidPathInfo.from_narinfo(text, store_dir)
-    if not str(valid_path_info.path):
-        return None
-
     return NarInfo(
-        path=path,
-        url=url,
-        compression=compression,
-        file_hash=fields.get("FileHash", ""),
-        file_size=_parse_int(fields.get("FileSize")),
-        valid_path_info=valid_path_info,
+        path=parsed.path,
+        url=parsed.url,
+        compression=parsed.compression,
+        file_hash="" if parsed.file_hash is None else f"{parsed.file_hash[0]}:{nix32_encode(parsed.file_hash[1])}",
+        file_size=parsed.file_size,
+        valid_path_info=parsed.path_info(),
     )
-
-
-def _parse_int(raw: str | None) -> int:
-    if not raw:
-        return 0
-    try:
-        return int(raw)
-    except ValueError:
-        return 0
