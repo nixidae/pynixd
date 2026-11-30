@@ -26,6 +26,7 @@ from nix_daemon_protocol.wire_time import TimeSpan
 from pynixd_store.build_stats import BuildObservation, identity_of
 from pynixd_store.builder.settings import NotBuiltHere
 from pynixd_store.builder.usage import UsageSource
+from pynixd_store.drv_parser import from_basic_derivation
 from pynixd_store.memory_model import MemoryModel
 from pynixd_store.store_path import StorePath
 
@@ -43,9 +44,14 @@ from .serde import (
     AddTempRootsRequest,
     BuildDerivationResponse,
     BuildResultStatus,
+    DrvOutput,
+    KeyedDrvOutput,
     LogNext,
     QueryValidPathsRequest,
+    Realisation,
+    RegisterDrvOutputRequest,
     SetOptionsRequest,
+    UnkeyedRealisation,
 )
 from .store.base import get_current_system
 from .store.build_pods import (
@@ -59,6 +65,7 @@ from .store.build_pods import (
     runner_references,
 )
 from .store.local_db import LocalDBStore
+from .store.realisation_query import query_realisation_over_wire
 from .system_features import effective_required_features
 from .tracing import Phase
 from .trust import warning_text
@@ -576,6 +583,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         add_build_log: Callable[[str, bytes], Awaitable[object]],
         output_locations: MutableMapping[str, StoreId],
         trace: PlacementTrace,
+        ca_derivations: Callable[[], bool] = lambda: False,
         builder_may_come: Callable[[QueuedBuild, set[str]], bool] = lambda _build, _features: False,
         pull_backoff: float = PULL_BACKOFF_SECONDS,
         silent_build_probe: float = SILENT_BUILD_PROBE,
@@ -598,6 +606,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         self._add_build_log = add_build_log
         self.output_locations = output_locations
         self.trace = trace
+        self.ca_derivations = ca_derivations
+        """Whether the local store keeps a build trace: `ca-derivations` is on."""
         self.builder_may_come = builder_may_come
         """Whether a builder that is not registered yet may still take a build: `Placer.builder_may_come`."""
         self.pull_backoff = pull_backoff
@@ -732,6 +742,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                         return
 
                     build_resp = await self.post_build_hook_here(build, store, build_resp)
+                    await self.record_the_build_trace(build, build_resp)
                     await self.queue.complete(build.build_id, build_resp)
                     completed = True
                     self.trigger()
@@ -824,6 +835,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             await self._record_observation(build, resp)
             for path in output_paths(build, resp):
                 self.output_locations[str(path)] = store.store_id
+            await self.record_the_build_trace(build, resp)
         elif (fault := self.retryable_elsewhere(build, store, resp)) is not None:
             await self.retry_elsewhere(build, store, resp, fault)
             return
@@ -928,6 +940,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             if self.here is not None:
                 await self.here.sign_pulled(outputs)
             await self._record_observation(build, resp)
+            await self.record_the_build_trace(build, resp)
         await self.queue.complete(build.build_id, resp)
         self.trigger()
 
@@ -1086,6 +1099,40 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         conn = await held.enter_async_context(store.transfer_conn())
         await add_temp_roots(conn, output_paths(build, resp))
 
+    async def record_the_build_trace(self, build: QueuedBuild, resp: BuildDerivationResponse) -> None:
+        """Register each output of the derivation it built in the local store, wherever it built.
+
+        `DerivationBuildingGoal::checkPathValidity` (`derivation-building-goal.cc:1329`) does this after every
+        build, a remote one included. A Nix 2.35 client resolves a derivation with content-addressed inputs itself
+        and asks for the realisation of the resolved one (`resolveDerivation`, `outputs-query.cc`). The store that
+        built it held that realisation, and the local store did not: "cannot operate on output 'out' of the unbuilt
+        derivation". nixidae/nixidae#1719.
+
+        No signatures: a builder signed under its own key shape, which may not be this store's.
+        """
+        derivation = build.request.derivation
+        if not result_succeeded(resp.result) or derivation.has_impure or not self.ca_derivations():
+            return
+        paths = derivation.output_paths()
+        for name, realisation in resp.result.realised_outputs().items():
+            if realisation.out_path:
+                paths[name] = StorePath(str(realisation.out_path)).with_store_prefix()
+        paths = {name: path for name, path in paths.items() if path}
+        valid = await self.local.execute(QueryValidPathsRequest(paths=set(paths.values()), substitute=0))
+        hashes = from_basic_derivation(derivation).hash_derivation_modulo(mask_outputs=True)
+        drv_path = build.request.drv_path
+        for name, path in paths.items():
+            key = DrvOutput(drv_hash=f"sha256:{hashes[name]}", output_name=name)
+            if path not in valid.paths or await query_realisation_over_wire(self.local, key, drv_path) is not None:
+                continue
+            await self.local.execute(
+                RegisterDrvOutputRequest(
+                    realisation=Realisation(id=key, out_path=path),
+                    keyed_drv_output=KeyedDrvOutput(drv_path=StorePath(str(drv_path)), output_name=name),
+                    unkeyed_realisation=UnkeyedRealisation(out_path=path, signatures=set()),
+                )
+            )
+
     async def collect_outputs(self, build: QueuedBuild, store: S, resp: BuildDerivationResponse) -> None:
         """Pull outputs back to local store, register realisations, record stats.
 
@@ -1094,11 +1141,6 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         if not result_succeeded(resp.result):
             return
 
-        # `realised_outputs` reads whichever of the two wire shapes the answer
-        # carried. Issue #14.
-        realised = resp.result.realised_outputs()
-        if realised:
-            build.ca_realisations = list(realised.values())
         all_output_paths = output_paths(build, resp)
         log.info("pulling_paths", store_id=store.store_id, count=len(all_output_paths))
 

@@ -1,0 +1,143 @@
+"""A resolved derivation that another store builds leaves its build trace in the local store (nixidae/nixidae#1719).
+
+sg1, 2026-11-30: pynixd resolved `...-manifest.json.drv`, which has content-addressed inputs, and a builder built the
+resolved derivation. pynixd registered the realisation under the original derivation only. Nix 2.35 resolves the
+derivation itself and asks for the realisation of the resolved one (`outputs-query.cc`, `resolveDerivation`), so the
+client's read failed with "cannot operate on output 'out' of the unbuilt derivation".
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from nix_daemon_protocol.ids import StoreId
+from pynixd import Server
+from pynixd.config import PynixdSettings, ReverseAcceptorSettings, ReverseInitiatorSettings, StoreRankingSettings
+from pynixd.store import LocalDBStore, LocalSocketStore
+from tests._conftest.constants import SESSION_NIX_CONFIG
+from tests._conftest.nix_config import for_ca_derivations, host_daemon_substituters
+from tests.conftest import CLIENT_BIN, STORE_PREFIX, TEST_NIX, make_test_spec, rmtree_robust, run_subproc
+from tests.functional.test_reverse_store import _keypair, _wait_for_builder
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+CA_NIX_CONFIG = for_ca_derivations(substituters=host_daemon_substituters())
+ATTRS = ["ca.non_ca_depends_on_ca", "ca.depends_on_ca"]
+
+
+async def _build_then_read(uri: str, attr: str, builder: str) -> None:
+    """Build *attr* through *uri*, then read its output as ekn's `realise_string` does."""
+    store = ["--store", uri]
+    by_attr = ["--impure", "--file", str(TEST_NIX), attr]
+    _, _, built, _ = await run_subproc(
+        [str(CLIENT_BIN), "build", *store, *by_attr, "--no-link", "-L"], nix_config=CA_NIX_CONFIG, expected_retcode=0
+    )
+    assert f"building on {builder}" in built, f"{builder} did not build it, so this proves nothing:\n{built}"
+    rc, read, _, stdboth = await run_subproc(
+        [str(CLIENT_BIN), "eval", *store, *by_attr, "--apply", "builtins.readFile", "--raw"],
+        nix_config=CA_NIX_CONFIG,
+        expected_retcode=None,
+    )
+    assert rc == 0, f"the read of a resolved build from another store failed:\n{stdboth}"
+    assert read.startswith("dep-on-"), read
+
+
+@pytest.mark.ca_derivations
+@pytest.mark.parametrize("attr", ATTRS)
+async def test_a_resolved_build_in_another_local_store_reads_back(tmp_path: Path, attr: str) -> None:
+    local_path, builder_path = STORE_PREFIX / "resolved-local", STORE_PREFIX / "resolved-builder"
+    rmtree_robust(local_path)
+    rmtree_robust(builder_path)
+    # No system for the local store, so the builder store builds every derivation.
+    local = LocalDBStore(
+        make_test_spec(
+            store_id="local", store_path=local_path, nix_config=SESSION_NIX_CONFIG, no_probe=True, feature_matrix={}
+        )
+    )
+    builder = LocalDBStore(
+        make_test_spec(store_id="builder", store_path=builder_path, nix_config=SESSION_NIX_CONFIG, no_probe=True)
+    )
+    socket = tmp_path / "pynixd.sock"
+    try:
+        async with Server(
+            stores={StoreId("local"): local, StoreId("builder"): builder},
+            unix_path=socket,
+            ssh_port=None,
+            http_port=None,
+        ):
+            await _build_then_read(f"unix://{socket}?root={local_path}", attr, "builder")
+    finally:
+        rmtree_robust(local_path)
+        rmtree_robust(builder_path)
+
+
+@pytest.mark.ca_derivations
+@pytest.mark.parametrize("attr", ATTRS)
+async def test_a_resolved_build_on_a_reverse_builder_reads_back(tmp_path: Path, attr: str) -> None:
+    """sg1's shape: a pynixd builder that dialled in builds it, over its daemon's connection."""
+    builder_id = "resolved-reverse"
+    local_path, builder_path = STORE_PREFIX / "resolved-controller", STORE_PREFIX / builder_id
+    rmtree_robust(local_path)
+    rmtree_robust(builder_path)
+    builder_priv, builder_pub = _keypair(tmp_path, "builder")
+    local = LocalSocketStore(
+        make_test_spec(
+            daemon=True,
+            store_id="local",
+            store_path=local_path,
+            nix_config=SESSION_NIX_CONFIG,
+            no_probe=True,
+            feature_matrix={},
+        )
+    )
+    controller_settings = PynixdSettings(
+        ssh_port=None,
+        unix_path=tmp_path / "controller.sock",
+        reverse_acceptor=ReverseAcceptorSettings(
+            enabled=True,
+            host="127.0.0.1",
+            port=0,
+            host_key_path=_keypair(tmp_path, "controller")[0],
+            authorized_builder_keys=[builder_pub],
+        ),
+        ranking=StoreRankingSettings(min_schedule_score=float("-inf")),
+    )
+    try:
+        async with Server(stores={StoreId("local"): local}, settings=controller_settings) as controller:
+            if controller.reverse_acceptor is None:
+                pytest.fail("the reverse acceptor did not start")
+            builder_local = LocalSocketStore(
+                make_test_spec(
+                    daemon=True,
+                    store_id="local",
+                    store_path=builder_path,
+                    nix_config=SESSION_NIX_CONFIG,
+                    no_probe=True,
+                )
+            )
+            builder_settings = PynixdSettings(
+                ssh_port=None,
+                unix_path=tmp_path / "builder.sock",
+                reverse_acceptor=ReverseAcceptorSettings(enabled=False, authorized_builder_keys=None),
+                reverse_initiator=ReverseInitiatorSettings(
+                    enabled=True,
+                    acceptor_host="127.0.0.1",
+                    acceptor_port=controller.reverse_acceptor.get_port(),
+                    store_id=builder_id,
+                    systems=["x86_64-linux"],
+                    system_features=["ca-derivations"],
+                    server_host_key_paths=[builder_priv],
+                    reconnect_min_delay=0.1,
+                    reconnect_max_delay=1.0,
+                ),
+            )
+            async with Server(stores={StoreId("local"): builder_local}, settings=builder_settings):
+                await _wait_for_builder(controller, builder_id)
+                uri = f"unix://{controller_settings.unix_path}?root={local_path}"
+                await _build_then_read(uri, attr, builder_id)
+    finally:
+        rmtree_robust(local_path)
+        rmtree_robust(builder_path)

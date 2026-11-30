@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from .connection import ClientConn
     from .derived_path import DerivedPath
     from .placement_trace import PlacementDecision
-    from .serde import BuildDerivationRequest, Realisation, SetOptionsRequest
+    from .serde import BuildDerivationRequest, SetOptionsRequest
 log = structlog.get_logger(__name__)
 
 MAX_STORE_RETRIES = 3
@@ -200,11 +200,6 @@ class QueuedBuild:
         worker enters the scope cancels it on entry."""
 
         self.from_goal_path: bool = False
-
-        # CA realisations from this build's outputs, populated after successful
-        # build completion. Used to register realisations on builder stores
-        # before building dependent (deferred) derivations.
-        self.ca_realisations: list[Realisation] = []
 
         # The store that was assigned to execute this build, set when
         # Executor.run begins.
