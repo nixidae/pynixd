@@ -109,7 +109,9 @@ def version_of(argument: str, default: int) -> tuple[int, frozenset[str]]:
     return (int(major[1]) << 8) | int(minor[1]), named
 
 
-TOP_LEVEL_CALL = re.compile(r"^(?P<macro>[A-Z][A-Z0-9_]*)\(", re.MULTILINE)
+TOP_LEVEL_CALL = re.compile(r"^(?P<indent>[ \t]*)(?P<macro>[A-Z][A-Z0-9_]*)\((?P<rest>.*)$", re.MULTILINE)
+"""A call at the start of a line. Indented, it counts only as a gtest macro outside a `#define`: `logging.cc`
+indents its cases inside a namespace, and a body indents `ASSERT_EQ(`."""
 
 GTEST_MACROS = frozenset(
     {"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "BENCHMARK_CAPTURE", "RC_GTEST_PROP", "RC_GTEST_FIXTURE_PROP"}
@@ -149,7 +151,9 @@ def gtest_cases(source: str) -> list[GtestCase]:
         macro = match["macro"]
         if macro in NOT_A_CASE:
             continue
-        args, _ = arguments(text, match.end() - 1)
+        if match["indent"] and (macro not in GTEST_MACROS or match["rest"].rstrip().endswith("\\")):
+            continue
+        args, _ = arguments(text, match.start("rest") - 1)
         line = text.count("\n", 0, match.start()) + 1
         if macro in GTEST_MACROS:
             result.append(GtestCase(args[0], args[1], line, tuple(args)))
