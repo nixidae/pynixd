@@ -1,0 +1,129 @@
+"""The cases of Nix's C++ unit tests, read from the Nix source the tests pin (nixidae/nixidae#1693).
+
+`NIX_UNIT_TESTS` names that source's `src` directory: `nixVersions.git`, set by the dev shell, the
+guest and the pytest derivation. A run without it fails rather than skips, so a runner that loses
+the variable cannot pass with the port switched off.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+CASE_MACRO = re.compile(
+    r"^(?P<macro>VERSIONED_(?:READ_|WRITE_)?CHARACTERIZATION_TEST(?:_NO_JSON)?|TEST_F|TEST)\(",
+    re.MULTILINE,
+)
+DEFAULT_VERSION = re.compile(r"defaultVersion = \{\s*\.number =\s*\{\s*\.major = (\d+),\s*\.minor = (\d+),")
+MAJOR = re.compile(r"\.major = (\d+)")
+MINOR = re.compile(r"\.minor = (\d+)")
+FEATURES = re.compile(r"\.features = \{([^}]*)\}")
+
+
+@dataclass(frozen=True, slots=True)
+class Case:
+    """One test of a Nix unit-test file. A characterization macro is one case for all the tests it expands to."""
+
+    source: str
+    """The file, relative to `src`: `libstore-tests/worker-protocol.cc`."""
+    name: str
+    line: int
+    stem: str | None = None
+    """The golden file's name without `.bin` or `.json`; `None` for a plain `TEST_F`."""
+    version: int = 0
+    """`(major << 8) | minor`, as `GET_PROTOCOL_MAJOR` reads it."""
+    features: frozenset[str] = frozenset()
+    reads: bool = False
+    writes: bool = False
+
+
+def nix_src() -> Path:
+    """The `src` directory of the Nix whose unit tests pynixd ports."""
+    try:
+        src = Path(os.environ["NIX_UNIT_TESTS"])
+    except KeyError:
+        raise RuntimeError("NIX_UNIT_TESTS is unset: run in the dev shell or the guest") from None
+    if not (src / "libstore-tests").is_dir():
+        raise RuntimeError(f"NIX_UNIT_TESTS={src} holds no libstore-tests")
+    return src
+
+
+def golden(source: str, stem: str, suffix: str) -> Path:
+    """The golden file of *stem* beside the data directory *source* reads: `<dir>/data/<protocol>/<stem><suffix>`."""
+    src = nix_src()
+    test_dir = Path(source).parent
+    protocol = Path(source).stem
+    return src / test_dir / "data" / protocol / f"{stem}{suffix}"
+
+
+def arguments(text: str, start: int) -> tuple[list[str], int]:
+    """The top-level arguments of the call whose `(` is at *start*, and the index after its `)`."""
+    depth, quote, escaped = 0, "", False
+    pieces: list[str] = []
+    piece_start = start + 1
+    for index in range(start, len(text)):
+        char = text[index]
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            continue
+        if char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth == 0:
+                pieces.append(text[piece_start:index].strip())
+                return pieces, index + 1
+        elif char == "," and depth == 1:
+            pieces.append(text[piece_start:index].strip())
+            piece_start = index + 1
+    raise ValueError(f"unbalanced call at offset {start}")
+
+
+def version_of(argument: str, default: int) -> tuple[int, frozenset[str]]:
+    """The version and features a `WorkerProto::Version{...}` argument names, or the fixture's default."""
+    if argument.strip("() ") == "defaultVersion":
+        return default, frozenset()
+    major, minor = MAJOR.search(argument), MINOR.search(argument)
+    if major is None or minor is None:
+        raise ValueError(f"no version in {argument!r}")
+    features = FEATURES.search(argument)
+    named = frozenset(re.findall(r'"([^"]+)"', features[1])) if features else frozenset()
+    return (int(major[1]) << 8) | int(minor[1]), named
+
+
+def cases(source: str) -> list[Case]:
+    """Every test of *source*, a path relative to `src`, in file order."""
+    text = (nix_src() / source).read_text(encoding="utf-8")
+    found = DEFAULT_VERSION.search(text)
+    default = (int(found[1]) << 8) | int(found[2]) if found else 0
+    result = []
+    for match in CASE_MACRO.finditer(text):
+        macro = match["macro"]
+        args, _ = arguments(text, match.end() - 1)
+        line = text.count("\n", 0, match.start()) + 1
+        if macro in {"TEST_F", "TEST"}:
+            result.append(Case(source, args[1], line))
+            continue
+        version, features = version_of(args[3], default)
+        result.append(
+            Case(
+                source,
+                args[1],
+                line,
+                stem=args[2].strip('"'),
+                version=version,
+                features=features,
+                reads="WRITE_" not in macro,
+                writes="READ_" not in macro,
+            )
+        )
+    return result

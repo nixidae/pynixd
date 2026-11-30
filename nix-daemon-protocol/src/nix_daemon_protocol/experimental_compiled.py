@@ -512,6 +512,7 @@ def _writer_for(annotation: type, version: int, features: frozenset[str]) -> Wri
 
         return write_list
     if origin is set:
+        # Unsorted, as `wire_message._find_writer` gives the reason for (NIX-DEVIATION).
         writer = _writer_for(arguments[0], version, features)
 
         async def write_set(value: set[Any], ctx: WriteContext) -> None:

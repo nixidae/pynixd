@@ -49,6 +49,8 @@ pkgs.runCommand "pynixd-pytest"
     export NIX_PATH="nixpkgs=${pkgs.path}"
 
     export NIX_BIN=${nix}/bin/nix
+    # `tests/_conftest/nix_golden.py`: Nix's unit tests, which `tests/unit` ports.
+    export NIX_UNIT_TESTS=${pkgs.nixVersions.git.src}/src
 
     # Copy source to a writable directory
     cp -r ${src} $HOME/src

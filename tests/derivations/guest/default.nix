@@ -216,6 +216,8 @@ vivariumLib.mkTest (
       environment = {
         NIX_BIN = if suite ? lane then lib.getExe (laneOf suite).nix else "$(command -v nix)";
         NIX_GIT_BIN = "${nixGit}/bin/nix";
+        # `tests/_conftest/nix_golden.py`: Nix's unit tests, which `tests/unit` ports.
+        NIX_UNIT_TESTS = "${nixGit.src}/src";
         NIX_FLOOR_BIN = "${nixFloor}/bin/nix";
         # The server of the PostgreSQL store tests (`tests/_conftest/postgres.py`). Not on the
         # system PATH: `initdb` finds `share/postgresql` beside its own binary, and the profile links no `share/postgresql`.

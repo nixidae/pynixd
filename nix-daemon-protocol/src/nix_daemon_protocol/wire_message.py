@@ -334,6 +334,13 @@ def _find_writer(ann: type, version: int = 0, features: frozenset[str] = frozens
         return _write_list
 
     # -- set generics --
+    # NIX-DEVIATION (#27): Nix writes a `std::set` and a `std::map` in sorted order
+    # (`length-prefixed-protocol-helper.hh:103`, `:127`), because the container is sorted. pynixd
+    # writes a set in iteration order and a dict in insertion order. Every Nix reader inserts each
+    # element as it reads it (`:97`, `:121`), so the order carries no meaning. Sorting costs about
+    # as much as the write: for a set of 100 000 store paths, 76 ms to write and 44 ms to sort
+    # (nixidae/nixidae#1693). Reverse this when a reader depends on the order. The golden tests of
+    # `tests/unit/test_nix_golden_worker_protocol.py` compare a set without its order.
     if origin is set:
         element = _find_writer(args[0], version, features)
 

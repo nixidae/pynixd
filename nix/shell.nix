@@ -49,6 +49,8 @@ mkShell {
     unset PYTHONPATH
     export NIX_BIN=${lib.getExe nix}
     export NIX_GIT_BIN=${lib.getExe nixGit}
+    # `tests/_conftest/nix_golden.py`: Nix's unit tests, which `tests/unit` ports.
+    export NIX_UNIT_TESTS=${nixGit.src}/src
     export POSTGRES_BIN=${postgresql}/bin
     export VICTORIATRACES_BIN=${lib.getExe victoriatraces}
 
