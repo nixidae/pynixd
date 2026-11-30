@@ -9,21 +9,27 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from nix_daemon_protocol.build_result import BuildMode
+from nix_daemon_protocol.build_resources import BuildResources
+from nix_daemon_protocol.build_result import DUMMY_DRV_HASH, BuildMode, BuildResult, BuildResultStatus
 from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
 from nix_daemon_protocol.context import ReadContext, WriteContext
+from nix_daemon_protocol.drv_output import DrvOutput
 from nix_daemon_protocol.io import BytesReader, BytesWriter
 from nix_daemon_protocol.nar_hash import NARHash
+from nix_daemon_protocol.opt_microseconds import OptMicroseconds
 from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.protocol import OptTrusted
+from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_path import StorePath
+from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_message import _find_reader, _find_writer
 from nix_daemon_protocol.wire_time import Time
@@ -96,6 +102,49 @@ def path_info(value: dict[str, Any]) -> ValidPathInfo:  # one path info of Nix's
     return ValidPathInfo.model_construct(path=StorePath(value["path"]), info=unkeyed_path_info(value))
 
 
+def microseconds(value: int | None) -> OptMicroseconds:
+    return OptMicroseconds() if value is None else OptMicroseconds(tag=1, value=value)
+
+
+def realisation(name: str, value: dict[str, Any]) -> Realisation:  # one realisation of Nix's JSON
+    """A `Realisation` of the old shape. A JSON without an `id` is the compat shape, which names `Hash::dummy`."""
+    return Realisation.model_construct(
+        id=DrvOutput(value.get("id", f"{DUMMY_DRV_HASH}!{name}")),
+        out_path=StorePath(value["outPath"]),
+        signatures=value["signatures"],
+        dependent_realisations=value.get("dependentRealisations", {}),
+    )
+
+
+def build_result(value: dict[str, Any], *, by_name: bool) -> BuildResult:  # one build result of Nix's JSON
+    """`BuildResult` from Nix's JSON (`build-result.cc`). *by_name*: `realisation-with-path-not-hash`."""
+    status = BuildResultStatus[re.sub(r"(?<!^)(?=[A-Z])", "_", value["status"]).upper()]
+    outputs = dict(sorted(value.get("builtOutputs", {}).items()))
+    old_shape = {str(r.id): r for r in (realisation(name, v) for name, v in outputs.items())}
+    return BuildResult.model_construct(
+        status=status,
+        error_msg=value.get("errorMsg", ""),
+        times_built=value["timesBuilt"],
+        is_non_deterministic=int(value.get("isNonDeterministic", False)),
+        start_time=value["startTime"],
+        stop_time=value["stopTime"],
+        cpu_user=microseconds(value.get("cpuUser")),
+        cpu_system=microseconds(value.get("cpuSystem")),
+        built_outputs=None if by_name else dict(sorted(old_shape.items())),
+        built_outputs_by_name=(
+            {
+                name: UnkeyedRealisation.model_construct(
+                    out_path=StorePath(v["outPath"]), signatures=nix_set(map(Signature, v["signatures"]))
+                )
+                for name, v in outputs.items()
+            }
+            if by_name
+            else None
+        ),
+        resources=BuildResources(),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Shape:
     """How pynixd reads one golden file: the annotation of each value, and Nix's JSON as the values in wire order.
@@ -106,6 +155,8 @@ class Shape:
     annotations: tuple[Any, ...]  # wire annotations: a class or a generic alias such as `set[StorePath]`
     expected: Callable[[Any], list[Any]]
     comparable: Callable[[Any], object] = lambda value: value
+    other_bytes: str = ""
+    """The marker that lets pynixd write other bytes than Nix: the write is then read back instead."""
 
     def annotation(self, index: int) -> Any:  # a wire annotation, as above
         return self.annotations[min(index, len(self.annotations) - 1)]
@@ -130,14 +181,23 @@ SHAPES: dict[str, Shape] = {
     "build-mode": Shape((BuildMode,), lambda values: [BuildMode(v) for v in values]),
     "optional-trusted-flag": Shape((OptTrusted,), lambda values: [trusted(v) for v in values]),
     "valid-path-info-1.16": Shape((ValidPathInfo,), lambda values: [*map(path_info, values)]),
+    **{
+        stem: Shape((BuildResult,), lambda values: [build_result(v, by_name=False) for v in values])
+        for stem in ("build-result-1.29", "build-result-1.37")
+    },
+    "build-result-1.29-compat": Shape(
+        (BuildResult,),
+        lambda values: [build_result(v, by_name=False) for v in values],
+        other_bytes="NIX-DEVIATION at `Realisation.to_writer`: the realisation JSON",
+    ),
+    "build-result-realisation-with-path-not-hash": Shape(
+        (BuildResult,), lambda values: [build_result(v, by_name=True) for v in values]
+    ),
 }
 
 
 PENDING = "not ported yet: nixidae/nixidae#1693"
-BELOW_FLOOR = (
-    "below pynixd's floor, 1.35 (`MINIMUM_PROTOCOL`), where the serialiser has no branch: the 1.16 case "
-    "holds the bytes every supported peer sends"
-)
+BELOW_FLOOR = "below pynixd's floor, 1.35 (`MINIMUM_PROTOCOL`): no supported peer sends this shape"
 
 NOT_PORTED: dict[str, str] = {
     "ordering": PENDING,
@@ -151,11 +211,8 @@ NOT_PORTED: dict[str, str] = {
     "drvOutput": PENDING,
     "unkeyedRealisation_realisation_with_path": PENDING,
     "realisation_realisation_with_path": PENDING,
-    "buildResult_1_27": PENDING,
-    "buildResult_1_28": PENDING,
-    "buildResult_1_29": PENDING,
-    "buildResult_1_37": PENDING,
-    "buildResult_realisation_with_path": PENDING,
+    "buildResult_1_27": BELOW_FLOOR,
+    "buildResult_1_28": BELOW_FLOOR,
     "keyedBuildResult_1_29": PENDING,
     "unkeyedValidPathInfo_1_15": BELOW_FLOOR,
     "validPathInfo_1_15": BELOW_FLOOR,
@@ -167,7 +224,6 @@ NOT_PORTED: dict[str, str] = {
     "handshake_client_replay": PENDING,
     "handshake_client_truncated_replay_throws": PENDING,
     "handshake_client_corrupted_throws": PENDING,
-    "buildResult_1_29_compat": PENDING,
 }
 """Each case of the file with no port here, and why."""
 
@@ -216,6 +272,19 @@ async def test_pynixd_writes_what_nix_wrote(case: Case) -> None:
     shape = shape_of(case)
     writer = BytesWriter()
     context = WriteContext(writer=writer, version=case.version, features=case.features)
-    for index, value in enumerate(expected(case)):
+    values = expected(case)
+    for index, value in enumerate(values):
         await _find_writer(shape.annotation(index), case.version, case.features)(value, context)
-    assert writer.bytes() == golden(SOURCE, case.stem, ".bin").read_bytes()
+    nix_bytes = golden(SOURCE, case.stem, ".bin").read_bytes()
+    if not shape.other_bytes:
+        assert writer.bytes() == nix_bytes
+        return
+    assert writer.bytes() != nix_bytes, f"the deviation is gone: drop `other_bytes` ({shape.other_bytes})"
+    reader = BytesReader(writer.bytes())
+    read_context = ReadContext(reader=reader, version=case.version, features=case.features)
+    got = [
+        await _find_reader(shape.annotation(index), case.version, case.features)(read_context)
+        for index in range(len(values))
+    ]
+    assert [shape.comparable(v) for v in got] == [shape.comparable(v) for v in values]
+    assert reader.remaining() == b""

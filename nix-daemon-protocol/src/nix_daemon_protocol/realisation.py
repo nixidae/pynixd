@@ -41,6 +41,12 @@ class Realisation(WireModel):
             return cls.from_json(raw)
 
     async def to_writer(self, ctx: WriteContext) -> None:
+        # NIX-DEVIATION (#27): the old shape of `builtOutputs` (`worker-protocol.cc:380` of Nix
+        # master) writes `{"id","outPath"}` and drops the signatures; Nix 2.34 writes all four keys
+        # in sorted order. pynixd writes all four in field order. Each Nix reader parses the JSON
+        # (`worker-protocol.cc:327`), so neither the order nor the extra keys change what it reads,
+        # and the signatures survive. Reverse it when a reader compares the bytes. The golden case
+        # `buildResult_1_29_compat` reads pynixd's bytes back (nixidae/nixidae#1693).
         ctx.writer.write_bytes(self.__pydantic_serializer__.to_json(self, by_alias=True))
 
     def to_json(self, **kwargs: Any) -> str:
