@@ -138,6 +138,8 @@ def _database() -> DirectoryBasedExampleDatabase | None:
 
 # A parse takes microseconds, so even the standard set is large. Derandomised: the same texts every run.
 STANDARD = settings(max_examples=2000, derandomize=True, database=None, deadline=None)
+# Sized to the client phase's 2400 s timeout, with every parser test in one guest. At 100 000 examples on the git
+# lane (2026-11-30): derivations 6 min, derived paths 21 min, hashes 8 min, base names past 15 min.
 EXTENDED = settings(
-    max_examples=100_000, database=_database(), deadline=None, suppress_health_check=[HealthCheck.too_slow]
+    max_examples=20_000, database=_database(), deadline=None, suppress_health_check=[HealthCheck.too_slow]
 )
