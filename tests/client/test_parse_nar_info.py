@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 import pytest
 from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
-from hypothesis import assume, given, reject, strategies as st
+from hypothesis import assume, given, strategies as st
 
 from pynixd_store.nar_info import COMPRESSIONS, parse_nar_info
 from pynixd_store.utils import NIX32_CHARS, nix32_encode
@@ -118,13 +118,8 @@ def nix(store: huggorm.Store, text: str) -> Accepted[Parts] | Refused:
         info = store.parse_nar_info(text, "x.narinfo")
     except NixError as error:
         return Refused(text_of(error))
-    try:
-        url, sigs = info.url(), [s.to_string() for s in info.path_info().sigs()]
-        compression = str(info.compression())
-    except UnicodeDecodeError:
-        # Nix holds a URL or a key name that is not UTF-8, and huggorm cannot read it yet (nixidae/nixidae#1711).
-        # pynixd refuses both: the NIX-DEVIATION of `parse_nar_info`. So does 2.34's unchecked `Compression:`.
-        reject()
+    url, sigs = info.url(), [s.to_string() for s in info.path_info().sigs()]
+    compression = str(info.compression())
     path_info = info.path_info()
     file_hash, deriver, ca = info.file_hash(), path_info.deriver(), path_info.ca()
     return Accepted(
@@ -194,6 +189,17 @@ def _lane_reads_more(ours: Refused, theirs: Accepted[Parts]) -> bool:
     return not CHECKS_COMPRESSION and "invalid Compression" in ours.why
 
 
+def _not_text(text: str) -> bool:
+    """Whether *text* holds a byte that is no UTF-8, as huggorm reads one: a lone surrogate."""
+    return any("\udc80" <= char <= "\udcff" for char in text)
+
+
+def _deviates(ours: Refused, theirs: Accepted[Parts]) -> bool:
+    """The NIX-DEVIATION of `parse_nar_info`: Nix reads a URL or a key name that is no UTF-8, and pynixd refuses it."""
+    held = [theirs.parts.url, *(sig.partition(":")[0] for sig in theirs.parts.sigs)]
+    return ours.why.startswith("'utf-8' codec") and any(map(_not_text, held))
+
+
 def _words(ours: Refused, theirs: Refused) -> tuple[str, str]:
     """Both refusals' words, as far as this lane compares them.
 
@@ -218,12 +224,34 @@ def compare(store: huggorm.Store, text: str) -> None:
     # 2.34's `canonPath` asserts a non-empty path: an empty `StorePath:` would end the test run.
     assume(not (EMPTY_PATH_ABORTS and _EMPTY_STORE_PATH.search(text)))
     ours, theirs = pynixd(text), nix(store, text)
-    if isinstance(ours, Refused) and isinstance(theirs, Accepted) and _lane_reads_more(ours, theirs):
+    if (
+        isinstance(ours, Refused)
+        and isinstance(theirs, Accepted)
+        and (_lane_reads_more(ours, theirs) or _deviates(ours, theirs))
+    ):
         return
     assert ours == theirs
     if isinstance(ours, Refused) and isinstance(theirs, Refused):
         mine, other = _words(ours, theirs)
         assert mine == other
+
+
+_FOUND_HEAD = f"StorePath: /nix/store/{'0' * 32}-x\n"
+_FOUND_TAIL = f"NarHash: sha256:{'0' * 52}\nNarSize: 1\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Nix skips two bytes after the `:`, and the second is half of the `é`: the URL starts with `\xa9`.
+        f"{_FOUND_HEAD}URL:é nar/0.nar\n{_FOUND_TAIL}",
+        f"{_FOUND_HEAD}URL: nar/0.nar\nSig:é cache-1:{'A' * 86}==\n{_FOUND_TAIL}",
+    ],
+    ids=["url", "key-name"],
+)
+def test_a_found_nar_info_reads_the_same(store: huggorm.Store, text: str) -> None:
+    """Texts the extended run found once huggorm read bytes that are no UTF-8 (nixidae/nixidae#1711)."""
+    compare(store, text)
 
 
 @STANDARD
