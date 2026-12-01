@@ -1,0 +1,284 @@
+"""A client's build request and GC action: pynixd's readers against Nix's (nixidae/nixidae#1709).
+
+`BuildPaths` and `BuildPathsWithResults` carry `DerivedPaths`, then a `BuildMode` (`daemon.cc:585`). huggorm's
+`Store.read_derived_paths_wire` and `read_build_mode_wire` run Nix's readers, in that order, on the bytes that
+`BuildPathsRequest.from_reader` reads. `CollectGarbage` starts with a `GCAction`, `read_gc_action_wire`. Both sides
+accept and agree, or both refuse in the same words, except where a lane's words differ from master's
+(`parsers.words_compare`). Each case runs on both of pynixd's codecs, which must agree.
+
+Each case draws the daemon's experimental features: a nested derived path needs `dynamic-derivations`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import anyio
+import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
+import pytest
+from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
+from hypothesis import given, reject, settings, strategies as st
+
+from nix_daemon_protocol import wire_message
+from nix_daemon_protocol.build_paths import BuildPathsRequest
+from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
+from nix_daemon_protocol.context import ReadContext
+from nix_daemon_protocol.exceptions import DaemonProtocolError
+from tests.client.parsers import (
+    ANSI,
+    CHECKS_THE_DASH,
+    EMPTY_PATH_ABORTS,
+    EXTENDED,
+    NO_DASH,
+    STANDARD,
+    TOO_BIG,
+    Give,
+    Lengths,
+    enc,
+    frame,
+    text_of,
+    words_compare,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+STORE = huggorm.Store("dummy://")
+GOOD = f"/nix/store/{'a' * 32}-x"
+DRV = f"/nix/store/{'b' * 32}-y.drv"
+PATHS = [GOOD, DRV, f"{DRV}!out", f"{DRV}!*", f"{DRV}!out,dev", f"{DRV}!out!lib", f"{DRV}!out!*", f"{DRV}!a!b!c",
+         f"{DRV}!", f"{DRV}!!", f"{DRV}!a b", f"{DRV}!out!", f"{GOOD}!out", "", "!out", "/nix/store/",
+         f"/nix/store/{'a' * 31}-x", f"/nix/store/{'a' * 32}0x", f"/other/{'a' * 32}-x", f"{GOOD}/y",
+         f"/nix/store/{'e' * 32}-x!out!lib"]  # fmt: skip
+NUMBERS = [0, 1, 2, 3, 4, 255, 256, (1 << 32) - 1, 1 << 32, (1 << 64) - 1]
+XP = ["dynamic-derivations"]
+V38 = (1 << 8) | 38
+
+
+@dataclass(frozen=True)
+class Case:
+    data: bytes
+    version: int
+    features: frozenset[str]
+
+
+@st.composite
+def build_requests(draw: st.DrawFn) -> Case:
+    """Derived paths and a mode, with up to two token edits and a cut, a changed byte or bytes after it."""
+    paths = draw(st.lists(st.sampled_from(PATHS), max_size=3))
+    tokens: list[bytes | int] = [len(paths), *map(enc, paths), draw(st.sampled_from(NUMBERS))]
+    for _ in range(draw(st.integers(0, 2))):
+        at = draw(st.integers(0, len(tokens)))
+        edit = draw(st.sampled_from(("insert", "delete", "replace")))
+        piece = draw(st.one_of(st.sampled_from(NUMBERS), st.sampled_from(PATHS).map(enc)))
+        tokens[at : at + (edit != "insert")] = [] if edit == "delete" else [piece]
+    data = b"".join(map(frame, tokens))
+    match draw(st.integers(0, 5)):
+        case 0:
+            data = data[: draw(st.integers(0, len(data)))]
+        case 1 if data:
+            at = draw(st.integers(0, len(data) - 1))
+            data = data[:at] + bytes([draw(st.integers(0, 255))]) + data[at + 1 :]
+        case 2:
+            data += draw(st.binary(min_size=1, max_size=9))
+        case _:
+            pass
+    return Case(data, (1 << 8) | draw(st.integers(35, 38)), frozenset(draw(st.sets(st.sampled_from(XP)))))
+
+
+@dataclass(frozen=True)
+class Read:
+    """An accepted request, field by field, and the bytes Nix's readers left."""
+
+    fields: tuple[object, ...]
+    left: int
+
+
+@dataclass(frozen=True)
+class Refusal:
+    why: str
+    longest: int = field(default=0, compare=False)
+    """pynixd's alone: the longest string length its reader met."""
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore_features() -> Iterator[None]:
+    features = huggorm.get_setting("experimental-features")
+    try:
+        yield
+    finally:
+        huggorm.set_setting("experimental-features", features)
+
+
+class Numbers(huggorm.Source):  # type: ignore[misc]  # the type gate has no huggorm; see default.nix
+    """The bytes of a case, to a reader of numbers alone: no number is a string length, so `Give` would hold back
+    one in `TAKES_MEMORY` for nothing."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__()
+        self.data = data
+        self.too_big = False
+
+    def read(self, n: int) -> bytes:
+        out: bytes = self.data[:n]
+        self.data = self.data[n:]
+        return out
+
+
+def nix(
+    case: Case, read: Callable[[Give | Numbers], tuple[object, ...]], source_type: type[Give | Numbers] = Give
+) -> Read | Refusal:
+    huggorm.set_setting("experimental-features", " ".join(sorted(case.features)))
+    source = source_type(case.data)
+    try:
+        fields = read(source)
+    except NixError as error:
+        if source.too_big:
+            reject()
+        why = text_of(error)
+        return Refusal("EOF" if why == "the Source ended" else why)
+    if source.too_big:
+        reject()
+    return Read(fields, len(source.data))
+
+
+def nix_build_request(case: Case) -> Read | Refusal:
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        paths = STORE.read_derived_paths_wire(source, case.version, [])
+        mode = STORE.read_build_mode_wire(source, case.version, [])
+        # huggorm answers a word as a `str`.
+        return (tuple(STORE.print_derived_path(p) for p in paths), str(mode))
+
+    return nix(case, read)
+
+
+def pynixd_on_one_codec(case: Case) -> Read | Refusal:
+    reader = Lengths(case.data)
+    context = ReadContext(reader=reader, version=case.version, experimental_features=case.features)
+    try:
+        request = anyio.run(BuildPathsRequest.from_reader, context)
+    except EOFError:
+        return Refusal("EOF", reader.longest)
+    except (ValueError, DaemonProtocolError) as error:
+        return Refusal(ANSI.sub("", str(error)), reader.longest)
+    fields = (tuple(p.to_string() for p in request.derived_paths), request.build_mode.name.lower())
+    return Read(fields, len(reader.remaining()))
+
+
+def pynixd_interpreted(case: Case) -> Read | Refusal:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(wire_message, "_compiled_or_none", lambda *_, **__: None)
+        return pynixd_on_one_codec(case)
+
+
+CODECS: tuple[Callable[[Case], Read | Refusal], ...] = (pynixd_on_one_codec, pynixd_interpreted)
+
+
+def pynixd(case: Case, codecs: tuple[Callable[[Case], Read | Refusal], ...]) -> Read | Refusal:
+    """The answer of each codec in *codecs*, which must agree."""
+    first, *others = (codec(case) for codec in codecs)
+    assert all(other == first for other in others), (first, others)
+    return first
+
+
+def compare(case: Case, codecs: tuple[Callable[[Case], Read | Refusal], ...] = CODECS) -> None:
+    ours = pynixd(case, codecs)
+    if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
+        reject()
+    if EMPTY_PATH_ABORTS and isinstance(ours, Refusal) and ours.why == "empty path is not a valid store path":
+        # pynixd reads in Nix's order, so Nix 2.34 reaches the same empty path, and its `canonPath` asserts.
+        reject()
+    if not CHECKS_THE_DASH and isinstance(ours, Refusal) and NO_DASH in ours.why:
+        # The NIX-DEFECT of `check_base`: Nix 2.34 reads a hash with no `-` after it. Nix is not asked.
+        return
+    theirs = nix_build_request(case)
+    assert type(ours) is type(theirs), (ours, theirs)
+    if isinstance(ours, Refusal) and isinstance(theirs, Refusal):
+        if words_compare(theirs.why):
+            assert ours.why == theirs.why
+        return
+    assert ours == theirs
+
+
+def _request(*paths: str, mode: int = 0) -> bytes:
+    return b"".join(map(frame, [len(paths), *map(enc, paths), mode]))
+
+
+NESTED = frozenset(XP)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(_request(GOOD, f"{DRV}!out,dev") + b"after", V38, frozenset()),
+        Case(_request(f"{DRV}!out!lib"), V38, frozenset()),
+        Case(_request(f"{DRV}!out!lib"), V38, NESTED),
+        Case(_request(f"{DRV}!out!a b"), V38, frozenset()),
+        Case(_request(f"/other/{'a' * 32}-x!out!lib"), V38, frozenset()),
+        Case(_request(GOOD, mode=2), V38, frozenset()),
+        Case(_request(GOOD, mode=3), V38, frozenset()),
+        Case(_request(GOOD, mode=256), V38, frozenset()),
+        Case(_request(GOOD, mode=(1 << 64) - 1), V38, frozenset()),
+        Case(_request(GOOD)[:-4], V38, frozenset()),
+        Case(frame(1 << 60) + frame(enc(GOOD)), V38, frozenset()),
+    ],
+    ids=[
+        "two",
+        "nested",
+        "nested-enabled",
+        "nested-bad-outputs",
+        "nested-bad-path",
+        "check",
+        "mode-3",
+        "mode-256",
+        "mode-max",
+        "cut",
+        "count",
+    ],
+)
+def test_a_known_build_request_reads_the_same(case: Case) -> None:
+    compare(case)
+
+
+# One codec per drawn example, and fewer examples than `EXTENDED`: a refusal costs about 55 ms in the test guest, most
+# of it the traceback pynixd logs (nixidae/nixidae#1741). 20 000 examples took 1100 s of the client phase's 2400 s,
+# where every other parser test together takes about 1300 s (2026-12-01). The fixed cases above read both codecs.
+_one_codec = st.sampled_from(CODECS).map(lambda codec: (codec,))
+_EXTENDED_BUILD_REQUESTS = settings(EXTENDED, max_examples=4000)
+
+
+@STANDARD
+@given(case=build_requests(), codecs=_one_codec)
+def test_a_build_request_reads_the_same_sample(case: Case, codecs: tuple[Callable[[Case], Read | Refusal]]) -> None:
+    compare(case, codecs)
+
+
+@pytest.mark.extended
+@_EXTENDED_BUILD_REQUESTS
+@given(case=build_requests(), codecs=_one_codec)
+def test_a_build_request_reads_the_same(case: Case, codecs: tuple[Callable[[Case], Read | Refusal]]) -> None:
+    compare(case, codecs)
+
+
+GC_REST = frame(0) + frame(0) + frame(0) + frame(0) + frame(0) + frame(0)
+"""The rest of a `CollectGarbage` request without `delete-dead-specific-referrers`: no paths, `ignoreLiveness`,
+`maxFreed` and the three obsolete fields. Nix's reader of the action reads none of it."""
+
+
+@pytest.mark.parametrize("data", [*(frame(n) for n in NUMBERS), frame(0)[:5]], ids=[*map(str, NUMBERS), "cut"])
+def test_a_gc_action_reads_the_same(data: bytes) -> None:
+    rest = GC_REST if len(data) == 8 else b""
+    case = Case(data + rest, V38, frozenset())
+    theirs = nix(case, lambda source: (str(STORE.read_gc_action_wire(source, case.version, [])),), Numbers)
+    reader = Lengths(case.data)
+    context = ReadContext(reader=reader, version=case.version, experimental_features=case.features)
+    try:
+        request = anyio.run(CollectGarbageRequest.from_reader, context)
+    except EOFError:
+        ours: Read | Refusal = Refusal("EOF")
+    except (ValueError, DaemonProtocolError) as error:
+        ours = Refusal(ANSI.sub("", str(error)))
+    else:
+        ours = Read((request.action.name.lower().replace("_", "-"),), len(rest))
+    assert ours == theirs
