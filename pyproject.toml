@@ -130,4 +130,5 @@ markers = [
     "legacy_nix_commands: tests using nix-store, nix-instantiate, etc.",
     "differential: builds one derivation through both goal systems and compares the stores",
     "allows(invariant, reason): the test breaks a suite invariant on purpose (tests/_conftest/invariants.py)",
+    "no_profile: the `profiler` fixture leaves the test alone (tests/_conftest/fixtures.py)",
 ]

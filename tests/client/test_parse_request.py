@@ -7,7 +7,9 @@
 name, a method and an algorithm, the references and a repair flag (`daemon.cc:452`). `AddMultipleToStore`,
 `AddToStoreNar`, `VerifyStore` and `QueryValidPaths` carry flags and a `readInt`. `CollectGarbage` starts with a
 `GCAction`, `read_gc_action_wire`. `SetOptions` reads twelve numbers and the overrides, `AddBuildLog` a base name and
-`AddPermRoot` a store path and a root. Both sides accept and agree, or both refuse in the same words, except where a
+`AddPermRoot` a store path and a root. `RegisterDrvOutput` reads a realisation and `QueryRealisation` its key, from
+2.35 as fields under `realisation-with-path-not-hash`, on 2.34 as one string that `handlers/realisation.py` reads
+with `build_trace`. Both sides accept and agree, or both refuse in the same words, except where a
 lane's words differ from master's (`parsers.words_compare`). Each case runs on both of pynixd's codecs, which must
 agree.
 
@@ -16,6 +18,7 @@ Each case draws the daemon's experimental features: a nested derived path needs 
 
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -23,7 +26,10 @@ from typing import TYPE_CHECKING
 import anyio
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 import pytest
-from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
+from huggorm.errors import (  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
+    JSONError,
+    NixError,
+)
 from hypothesis import given, reject, settings, strategies as st
 
 from nix_daemon_protocol import wire_message
@@ -34,12 +40,16 @@ from nix_daemon_protocol.add_to_store import AddToStoreRequest
 from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest
 from nix_daemon_protocol.build_paths import BuildPathsRequest
 from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
+from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.context import ReadContext
 from nix_daemon_protocol.exceptions import DaemonProtocolError
 from nix_daemon_protocol.query_missing import QueryMissingRequest
+from nix_daemon_protocol.query_realisation import QueryRealisationRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
+from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest
 from nix_daemon_protocol.set_options import SetOptionsRequest
 from nix_daemon_protocol.verify_store import VerifyStoreRequest
+from pynixd_store import build_trace
 from tests.client.parsers import (
     ANSI,
     CHECKS_THE_DASH,
@@ -51,6 +61,7 @@ from tests.client.parsers import (
     TOO_BIG,
     Give,
     Lengths,
+    as_nix_words,
     base_skips_the_dash,
     enc,
     frame,
@@ -60,7 +71,7 @@ from tests.client.parsers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Sequence
     from typing import Any
 
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -82,6 +93,8 @@ class Case:
     data: bytes
     version: int
     features: frozenset[str]
+    protocol: frozenset[str] = frozenset()
+    """The negotiated protocol features; `features` is the daemon's experimental features."""
 
 
 def _mutated(draw: st.DrawFn, tokens: list[bytes | int], pieces: st.SearchStrategy[bytes | int]) -> bytes:
@@ -192,7 +205,9 @@ def _pynixd_reads[R: WireRequest](
     case: Case, request_type: type[R], fields: Callable[[R], tuple[object, ...]]
 ) -> Read | Refusal:
     reader = Lengths(case.data)
-    context = ReadContext(reader=reader, version=case.version, experimental_features=case.features)
+    context = ReadContext(
+        reader=reader, version=case.version, features=case.protocol, experimental_features=case.features
+    )
     try:
         request = anyio.run(request_type.from_reader, context)
     except EOFError:
@@ -635,7 +650,7 @@ def _same_verdict(ours: Read | Refusal, theirs: Read | Refusal) -> None:
     assert type(ours) is type(theirs), (ours, theirs)
     if isinstance(ours, Refusal) and isinstance(theirs, Refusal):
         if words_compare(theirs.why):
-            assert ours.why == theirs.why
+            assert as_nix_words(ours.why, theirs.why) == theirs.why
         return
     assert ours == theirs
 
@@ -689,3 +704,262 @@ def test_an_add_perm_root_reads_the_same(path: str, root: str) -> None:
         assert isinstance(theirs, Refusal), theirs
         return
     _same_verdict(ours, theirs)
+
+
+KEYS_BY_HASH = hasattr(huggorm, "parse_drv_output")
+"""Whether this lane's Nix carries a realisation as one JSON string and its key as `<hash>!<output>`: 2.34. From 2.35
+`Serialise<DrvOutput>` reads a store path and an output name, and `Serialise<Realisation>` the key, a store path and a
+set of signatures, both only with `realisation-with-path-not-hash` negotiated (`worker-protocol.cc:543`, `:571`)."""
+
+by_path = pytest.mark.skipif(KEYS_BY_HASH, reason="this Nix keys a realisation by a hash")
+every_lane = pytest.mark.parametrize("run", ["standard", pytest.param("extended", marks=pytest.mark.extended)])
+"""A lane runs the extended set alone, and the standard run has the default lane alone: a known case runs in both."""
+WITH_PATH = frozenset({FEATURE_REALISATION_WITH_PATH})
+SIG = "k:" + base64.b64encode(bytes(64)).decode()
+OUTPUTS = ["out", "", "a!b", "a b", "\udcff"]
+SIGNATURES = [SIG, "k:", ":" + SIG[2:], "k:!!", "nocolon", "k:" + SIG[2:-2]]
+
+
+def _signature(sig: Any) -> str:
+    return f"{sig.key_name()}:{base64.b64encode(sig.sig()).decode()}"
+
+
+def _key_tokens(drv: str, output: str) -> list[bytes | int]:
+    return [enc(drv), enc(output)]
+
+
+def _realisation_tokens(drv: str, output: str, out: str, sigs: Sequence[str]) -> list[bytes | int]:
+    return [*_key_tokens(drv, output), enc(out), len(sigs), *map(enc, sigs)]
+
+
+def nix_realisation(case: Case, source_type: type[Give | Numbers] = Give) -> Read | Refusal:
+    """`RegisterDrvOutput` reads `Serialise<Realisation>` after `startWork` (`daemon.cc:1073`)."""
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        realisation = STORE.read_realisation_wire(source, case.version, sorted(case.protocol))
+        key = realisation.id()
+        return (
+            STORE.print_store_path(key.drv_path()),
+            key.output_name(),
+            STORE.print_store_path(realisation.out_path()),
+            tuple(sorted(map(_signature, realisation.signatures()))),
+        )
+
+    return nix(case, read, source_type)
+
+
+def _realisation_fields(r: RegisterDrvOutputRequest) -> tuple[object, ...]:
+    assert r.keyed_drv_output is not None
+    assert r.unkeyed_realisation is not None
+    return (
+        str(r.keyed_drv_output.drv_path),
+        r.keyed_drv_output.output_name,
+        str(r.unkeyed_realisation.out_path),
+        tuple(sorted(r.unkeyed_realisation.signatures)),
+    )
+
+
+def nix_drv_output(case: Case, source_type: type[Give | Numbers] = Give) -> Read | Refusal:
+    """`QueryRealisation` reads `Serialise<DrvOutput>` after `startWork` (`daemon.cc:1081`)."""
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        key = STORE.read_drv_output_wire(source, case.version, sorted(case.protocol))
+        return (STORE.print_store_path(key.drv_path()), key.output_name())
+
+    return nix(case, read, source_type)
+
+
+def _drv_output_fields(r: QueryRealisationRequest) -> tuple[object, ...]:
+    assert r.keyed_drv_output is not None
+    return (str(r.keyed_drv_output.drv_path), r.keyed_drv_output.output_name)
+
+
+def _realisation_case(tokens: list[bytes | int], cut: int = 0) -> Case:
+    data = b"".join(map(frame, tokens))
+    return Case(data[: len(data) - cut], V38, frozenset(), WITH_PATH)
+
+
+KNOWN_REALISATIONS = {
+    "good": _realisation_tokens(DRV, "out", GOOD, [SIG]),
+    "no-signature": _realisation_tokens(DRV, "out", GOOD, []),
+    "repeated-signature": _realisation_tokens(DRV, "out", GOOD, [SIG, SIG]),
+    **{f"output-{o!r}": _realisation_tokens(DRV, o, GOOD, [SIG]) for o in OUTPUTS},
+    **{f"drv-{p!r}": _realisation_tokens(p, "out", GOOD, []) for p in STORE_PATHS},
+    **{f"out-{p!r}": _realisation_tokens(DRV, "out", p, []) for p in STORE_PATHS},
+    **{f"signature-{s!r}": _realisation_tokens(DRV, "out", GOOD, [s]) for s in SIGNATURES},
+    "count-2^32": [*_key_tokens(DRV, "out"), enc(GOOD), 1 << 32],
+}
+
+
+@by_path
+@every_lane
+@pytest.mark.parametrize("tokens", KNOWN_REALISATIONS.values(), ids=KNOWN_REALISATIONS)
+def test_a_known_realisation_reads_the_same(tokens: list[bytes | int], run: str) -> None:
+    case = _realisation_case(tokens)
+    ours = _both_codecs(case, RegisterDrvOutputRequest, _realisation_fields)
+    _same_verdict(ours, nix_realisation(case, Numbers))
+    if tokens is KNOWN_REALISATIONS["good"]:
+        assert isinstance(ours, Read), ours
+
+
+@by_path
+@every_lane
+@pytest.mark.parametrize("cut", [1, 8, 9, 30, 60])
+def test_a_cut_realisation_reads_the_same(cut: int, run: str) -> None:
+    case = _realisation_case(_realisation_tokens(DRV, "out", GOOD, [SIG]), cut)
+    ours = _both_codecs(case, RegisterDrvOutputRequest, _realisation_fields)
+    _same_verdict(ours, nix_realisation(case, Numbers))
+
+
+@st.composite
+def realisations(draw: st.DrawFn) -> Case:
+    """A realisation from the pieces above, mutated."""
+    paths = st.sampled_from([*STORE_PATHS, DRV])
+    tokens = _realisation_tokens(
+        draw(paths),
+        draw(st.sampled_from(OUTPUTS)),
+        draw(paths),
+        draw(st.lists(st.sampled_from(SIGNATURES), max_size=2)),
+    )
+    pieces = st.one_of(st.sampled_from(SMALL), st.sampled_from([*STORE_PATHS, *OUTPUTS, *SIGNATURES]).map(enc))
+    return Case(_mutated(draw, tokens, pieces), V38, frozenset(), WITH_PATH)
+
+
+def _compare_realisation(case: Case) -> None:
+    ours = _both_codecs(case, RegisterDrvOutputRequest, _realisation_fields)
+    if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
+        reject()
+    _same_verdict(ours, nix_realisation(case))
+
+
+@by_path
+@STANDARD
+@given(case=realisations())
+def test_a_realisation_reads_the_same_sample(case: Case) -> None:
+    _compare_realisation(case)
+
+
+_EXTENDED_REALISATIONS = settings(EXTENDED, max_examples=4000)
+"""20 000 examples took 207 s on the git lane (2026-12-02), and the client phase on 2.34 already takes 1840 s of its
+2400."""
+
+
+@by_path
+@pytest.mark.extended
+@pytest.mark.no_profile  # Rendering the profile of 20 000 examples took 725 s.
+@_EXTENDED_REALISATIONS
+@given(case=realisations())
+def test_a_realisation_reads_the_same(case: Case) -> None:
+    _compare_realisation(case)
+
+
+KNOWN_KEYS = {
+    "good": _key_tokens(DRV, "out"),
+    **{f"output-{o!r}": _key_tokens(DRV, o) for o in OUTPUTS},
+    **{f"drv-{p!r}": _key_tokens(p, "out") for p in STORE_PATHS},
+}
+
+
+@by_path
+@every_lane
+@pytest.mark.parametrize("tokens", KNOWN_KEYS.values(), ids=KNOWN_KEYS)
+def test_a_known_drv_output_reads_the_same(tokens: list[bytes | int], run: str) -> None:
+    case = _realisation_case(tokens)
+    ours = _both_codecs(case, QueryRealisationRequest, _drv_output_fields)
+    _same_verdict(ours, nix_drv_output(case, Numbers))
+    if tokens is KNOWN_KEYS["good"]:
+        assert isinstance(ours, Read), ours
+
+
+by_hash = pytest.mark.skipif(not KEYS_BY_HASH, reason="this Nix keys a realisation by a store path")
+HASH = "sha256:" + "ab" * 32
+JSON = "<JSON>"
+"""What nlohmann refuses, on either side: compared by verdict."""
+
+
+def nix_by_hash(case: Case, read: Callable[[Give | Numbers], tuple[object, ...]]) -> Read | Refusal:
+    try:
+        return nix(case, read, Numbers)
+    except JSONError:
+        return Refusal(JSON)
+
+
+def pynixd_by_hash[T](
+    case: Case, parse: Callable[[str], T], fields: Callable[[T], tuple[object, ...]]
+) -> Read | Refusal:
+    """What `handlers/realisation.py` reads without `realisation-with-path-not-hash`: one string, decoded as Nix's bytes,
+    and then a port of Nix's reader."""
+    reader = Lengths(case.data)
+    try:
+        value = parse(anyio.run(reader.read_bytes).decode(errors="surrogateescape"))
+    except EOFError:
+        return Refusal("EOF")
+    except build_trace.JSONError:
+        return Refusal(JSON)
+    except ValueError as error:
+        return Refusal(ANSI.sub("", str(error)))
+    return Read(fields(value), len(reader.remaining()))
+
+
+def _json_verdict(ours: Read | Refusal, theirs: Read | Refusal) -> None:
+    if isinstance(theirs, Refusal) and theirs.why == JSON:
+        assert ours == Refusal(JSON)
+        return
+    _same_verdict(ours, theirs)
+
+
+KEYS_AS_TEXT = [f"{HASH}!out", f"{HASH}!", f"{HASH}!a!b", HASH, f"sha256:{'ab' * 31}!out", "!out", "", "x!out"]
+
+
+@by_hash
+@every_lane
+@pytest.mark.parametrize("cut", [0, 1])
+@pytest.mark.parametrize("text", KEYS_AS_TEXT)
+def test_a_known_drv_output_by_hash_reads_the_same(text: str, cut: int, run: str) -> None:
+    """Nix 2.34 reads a `QueryRealisation` key as one string, `DrvOutput::parse` (`common-protocol.cc:67`)."""
+    data = frame(enc(text))
+    case = Case(data[: len(data) - cut], V38, frozenset())
+    theirs = nix(case, lambda source: (STORE.read_drv_output_wire(source, case.version, []).to_string(),), Numbers)
+    ours = pynixd_by_hash(case, build_trace.parse_drv_output, lambda key: (key.to_string(),))
+    _same_verdict(ours, theirs)
+    if text == KEYS_AS_TEXT[0] and not cut:
+        assert isinstance(ours, Read), ours
+
+
+REALISATIONS_AS_TEXT = [
+    f'{{"id": "{HASH}!out", "outPath": "{GOOD[11:]}", "signatures": ["{SIG}", "{SIG}"]}}',
+    f'{{"id": "{HASH}!out", "outPath": "{GOOD[11:]}"}}',
+    f'{{"id": "{HASH}!out", "outPath": "{GOOD}"}}',
+    f'{{"id": "{HASH}!out", "outPath": "{GOOD[11:]}", "signatures": ["nocolon"]}}',
+    f'{{"id": "{HASH}!out", "outPath": "{GOOD[11:]}", "signatures": ["k:!!"]}}',
+    f'{{"id": "{HASH}!out", "outPath": "{GOOD[11:]}", "dependentRealisations": {{"a": "b"}}}}',
+    f'{{"id": "x!out", "outPath": "{GOOD[11:]}"}}',
+    f'{{"outPath": "{GOOD[11:]}"}}',
+    f'{{"id": "{HASH}!out"}}',
+    "{",
+    "",
+]
+
+
+@by_hash
+@every_lane
+@pytest.mark.parametrize("text", REALISATIONS_AS_TEXT, ids=range(len(REALISATIONS_AS_TEXT)))
+def test_a_known_realisation_by_hash_reads_the_same(text: str, run: str) -> None:
+    """Nix 2.34 reads a `RegisterDrvOutput` realisation as one string of JSON (`common-protocol.cc:50`)."""
+    case = Case(frame(enc(text)), V38, frozenset())
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        realisation = STORE.read_realisation_wire(source, case.version, [])
+        return (
+            realisation.id().to_string(),
+            STORE.print_store_path(realisation.out_path()),
+            tuple(sorted(map(_signature, realisation.signatures()))),
+        )
+
+    def fields(entry: build_trace.BuildTraceEntry) -> tuple[object, ...]:
+        return (entry.key.to_string(), str(entry.value.out_path), tuple(sorted(entry.value.signatures)))
+
+    ours = pynixd_by_hash(case, build_trace.parse_build_trace_entry, fields)
+    _json_verdict(ours, nix_by_hash(case, read))
+    if text == REALISATIONS_AS_TEXT[0]:
+        assert isinstance(ours, Read), ours

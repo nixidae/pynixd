@@ -208,6 +208,15 @@ NO_DASH = "can't name a store path because the hash part is not followed by a '-
 _BASE_NAME = re.compile(r"store path basename|illegal base-32 character|can't name a store path|too short to be")
 
 
+_BASE64_CHAR = re.compile(r"(Base64 string: ').", re.DOTALL)
+
+
+def as_nix_words(ours: str, theirs: str) -> str:
+    """*ours* as this lane's Nix words it. The NIX-DEFECT of `decode_base64` (Lillecarl/nix#441): Nix names the
+    colour code's first byte, and not the character it refuses."""
+    return _BASE64_CHAR.sub("\\1\x1b", ours) if "Base64 string: '\x1b'" in theirs else ours
+
+
 def words_compare(theirs: str) -> bool:
     """Whether Nix's words for this refusal are the ones pynixd must match on this lane."""
     if theirs == NOT_TEXT:
