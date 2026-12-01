@@ -147,25 +147,19 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
     if origin is types.UnionType:
         non_none = tuple(a for a in args if a is not type(None))
         if len(non_none) == 1:
-            inner = _find_reader(non_none[0], version, features)
-            if is_wire_scalar(non_none[0]):
+            scalar = non_none[0]
+            if is_wire_scalar(scalar):
                 # Nix writes an absent scalar as the empty string, which
-                # `_write_optional_scalar` below answers for `None`. Without this the
-                # value comes back as the empty scalar rather than as `None`,
-                # so a caller that tests `is None` never takes that branch.
-                # The bytes do not move; only the Python value does. Issue nixidae/nixidae#233.
+                # `_write_optional_scalar` below answers for `None`. The test is
+                # on the wire string, before `from_wire`: Nix reads
+                # `std::optional<StorePath>` the same way (`common-protocol.cc:53`),
+                # and `StorePath.from_wire` refuses the empty string. Issue nixidae/nixidae#233.
                 async def _read_optional_scalar(ctx: Any) -> Any:
-                    value = await inner(ctx)
-                    # `not value` and not `value == ""`. A scalar that keeps
-                    # its own type does not compare equal to a string, so the
-                    # equality silently stopped matching and an absent
-                    # `deriver` came back as `StorePath("")` instead of
-                    # `None`. Every scalar is falsy when its wire string is
-                    # empty, so emptiness is the test.
-                    return value or None
+                    raw = await ctx.reader.read_string(str)
+                    return scalar.from_wire(raw) if raw else None
 
                 return _read_optional_scalar
-            return inner
+            return _find_reader(scalar, version, features)
 
     # -- list generics --
     if origin is list:

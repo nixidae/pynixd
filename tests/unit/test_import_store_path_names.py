@@ -75,12 +75,17 @@ async def _pieces(data: bytes) -> AsyncIterator[bytes]:
 
 
 async def _import(tmp_path: Path, path: str) -> Path:
-    """Import a one-file NAR as *path*, its info read off the wire as a client sends it; the real store directory."""
+    """Import a one-file NAR as *path*; the real store directory.
+
+    The wire's reader refuses such a path itself, so the info is read with a good one and given *path* after: the
+    import must hold on its own.
+    """
     (tmp_path / "file").write_bytes(b"payload")
     nar = b"".join(dump_path(tmp_path / "file"))
     digest = hashlib.sha256(nar).hexdigest().encode()
-    wire = b"".join(map(_frame, [path.encode(), b"", digest, 0, 0, len(nar), 0, 0, b""]))
-    info = await ValidPathInfo.from_reader(ReadContext(reader=BytesReader(wire), version=(1 << 8) | 38))
+    wire = b"".join(map(_frame, [f"/nix/store/{GOOD}".encode(), b"", digest, 0, 0, len(nar), 0, 0, b""]))
+    read = await ValidPathInfo.from_reader(ReadContext(reader=BytesReader(wire), version=(1 << 8) | 38))
+    info = read.model_copy(update={"path": StorePath.unchecked(path)})
     async with _engine(tmp_path / "root") as engine:
         store = engine.layout.real_store_dir
         (store / "kept").write_text("")

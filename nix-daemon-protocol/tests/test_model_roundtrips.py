@@ -23,6 +23,7 @@ from nix_daemon_protocol.context import ReadContext, WriteContext
 from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.io import BytesReader, BytesWriter
 from nix_daemon_protocol.logs import LogStartActivityStringly
+from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.wire_integer import WireUInt64
 from nix_daemon_protocol.wire_message import WireModel
 from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
@@ -34,7 +35,10 @@ OWN_SHAPE_FEATURES: dict[type[WireModel], frozenset[str]] = {
 }
 """Models that write another model's shape to a peer without the feature, and their own under it."""
 
-PARSED_SCALARS: dict[type, str] = {DerivedPath: f"/nix/store/{'0' * 32}-example.drv!out"}
+PARSED_SCALARS: dict[type, str] = {
+    DerivedPath: f"/nix/store/{'0' * 32}-example.drv!out",
+    StorePath: f"/nix/store/{'0' * 32}-example",
+}
 """Scalars that parse their text where they are read, and a text each accepts. Every other scalar takes any text."""
 
 

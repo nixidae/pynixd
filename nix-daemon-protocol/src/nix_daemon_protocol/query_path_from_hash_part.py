@@ -9,9 +9,12 @@ from .wire_ops import WireRequest, WireResponse
 
 
 class QueryPathFromHashPartResponse(WireResponse):
-    """QueryPathFromHashPart response — resolved StorePath."""
+    """QueryPathFromHashPart response: the path, or `None` when no valid path has the hash part.
 
-    value: StorePath
+    Nix writes `std::optional<StorePath>` (`daemon.cc:446`): the empty string for none.
+    """
+
+    value: StorePath | None = None
 
 
 class QueryPathFromHashPartRequest(WireRequest):

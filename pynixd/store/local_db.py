@@ -1697,12 +1697,12 @@ class LocalDBStore(Store):
         A miss is the empty path. A hash part of another length goes to the
         daemon, which refuses it with Nix's own error.
         """
-        from pynixd.serde import QueryPathFromHashPartResponse, StorePath
+        from pynixd.serde import QueryPathFromHashPartResponse
 
         if len(request.path) != _HASH_PART_LENGTH:
             return None
         found = await self.engine.query_path_from_hash_part(str(request.path))
-        return QueryPathFromHashPartResponse.fast(value=found or StorePath(path=""))
+        return QueryPathFromHashPartResponse.fast(value=found)
 
     async def query_closure(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryClosure, from the engine."""

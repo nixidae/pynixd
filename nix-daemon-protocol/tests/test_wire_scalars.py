@@ -45,7 +45,7 @@ async def test_wire_scalars_are_native_strings_on_the_generic_wire() -> None:
     # instance arm instead.
     value = ScalarEnvelope.model_validate(
         {
-            "path": "/nix/store/0123456789abcdefghijklmnopqrstuv-output",
+            "path": "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-output",
             "nar_hash": "sha256:abc",
             "content_address": "fixed:sha256:def",
             "derived_path": DERIVED,
@@ -64,7 +64,7 @@ async def test_wire_scalars_are_native_strings_on_the_generic_wire() -> None:
     assert not isinstance(value.derived_path, str)
     assert value.derived_path.to_wire() == DERIVED
     assert value.derived_path.output_names == {"out"}
-    assert value.path.to_wire() == "/nix/store/0123456789abcdefghijklmnopqrstuv-output"
+    assert value.path.to_wire() == "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-output"
     assert value.path.path == str(value.path)
     assert isinstance(value.nar_hash, str)
     assert value.signature.name == "cache"
@@ -105,7 +105,7 @@ def test_wire_scalar_keyword_constructors_remain_compatible() -> None:
 # Every scalar, with a value that each helper of that scalar can read. The
 # store path ends in `.drv` so that `is_derivation` takes its True branch.
 _SAMPLES: dict[type, str | int] = {
-    StorePath: "/nix/store/0123456789abcdefghijklmnopqrstuv-output.drv",
+    StorePath: "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-output.drv",
     NARHash: "sha256:abc",
     ContentAddress: "fixed:sha256:def",
     DerivedPath: DERIVED,

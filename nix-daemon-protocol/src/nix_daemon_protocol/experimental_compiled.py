@@ -100,7 +100,7 @@ class _OptionalScalar:
     `None`. It holds for every scalar rather than for `StorePath` alone.
     """
 
-    value: WireNode
+    value: _Scalar
 
 
 @dataclass(frozen=True)
@@ -181,10 +181,9 @@ def _wire_node(annotation: type, errors: str = "strict") -> WireNode:
     if origin is types.UnionType:
         non_none = tuple(arg for arg in arguments if arg is not type(None))
         if len(non_none) == 1:
-            value = _wire_node(non_none[0], errors)
             if is_wire_scalar(non_none[0]):
-                return _OptionalScalar(value)
-            return value
+                return _OptionalScalar(_Scalar(non_none[0]))
+            return _wire_node(non_none[0], errors)
     if origin is list:
         return _Sequence("list", _wire_node(arguments[0], errors))
     if origin is set:
@@ -372,10 +371,18 @@ class _AstLowerer:
             ]
         if isinstance(node, _OptionalScalar):
             # The read half of the rule above: an empty wire string answers
-            # `None`, spelled exactly as the generic codec spells it.
+            # `None` before `from_wire`, as the generic codec does.
+            text = self.local("text")
             return [
-                *self.read_value(node.value, target),
-                ast.Assign([target], ast.BoolOp(ast.Or(), [target_value, ast.Constant(None)])),
+                ast.Assign([text], ast.Await(_call(_reader_method("string"), _name("str")))),
+                ast.Assign(
+                    [target],
+                    ast.IfExp(
+                        test=_name(text.id),
+                        body=_call(self._adapter(node.value.scalar.from_wire), _name(text.id)),
+                        orelse=ast.Constant(None),
+                    ),
+                ),
             ]
         if isinstance(node, _Sequence):
             item = self.local("item")

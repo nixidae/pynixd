@@ -33,7 +33,7 @@ from typing import Any, Self
 from pydantic_core import core_schema
 
 from .hintfmt import magenta
-from .store_dir import store_prefix
+from .store_dir import store_dir, store_prefix
 
 MAX_NAME_LEN = 211
 """`StorePath::MaxPathLen`."""
@@ -141,8 +141,6 @@ class StorePath:
         if path.startswith(prefix):
             return path[len(prefix) :]
         if path.startswith("/"):
-            from .store_dir import store_dir
-
             raise ValueError(f"{path!r} is not a path of the store at {store_dir()!r}")
         return path
 
@@ -166,8 +164,19 @@ class StorePath:
     # ── the wire ───────────────────────────────────────────────────
 
     @classmethod
-    def from_wire(cls, value: str) -> Self:
+    def unchecked(cls, value: str) -> Self:
+        """A path pynixd built itself: the base name or the whole path, not parsed."""
         return cls(value)
+
+    @classmethod
+    def from_wire(cls, value: str) -> Self:
+        """A path off the daemon wire, as `CommonProto::Serialise<StorePath>::read` reads it: `parseStorePath`.
+
+        `ValueError` in Nix's words for anything else. A client names paths here, and pynixd names files after
+        them. An absent path (`std::optional<StorePath>`) is the empty string, which the optional reader answers
+        before this.
+        """
+        return cls.in_store(value, store_dir())
 
     def to_wire(self) -> str:
         """The whole path, which is what the daemon wire carries.
@@ -199,13 +208,15 @@ class StorePath:
         """Read either form, write the JSON one.
 
         The instance arm comes first so a `StorePath` passes through; a string
-        goes to the constructor, which takes the base name or the whole path.
+        goes to the constructor, which takes the base name or the whole path,
+        and checks neither: pynixd builds these values itself. The wire's
+        reader is `from_wire`.
         """
         return core_schema.union_schema(
             [
                 core_schema.is_instance_schema(cls),
                 core_schema.no_info_after_validator_function(
-                    cls.from_wire,
+                    cls.unchecked,
                     core_schema.str_schema(),
                 ),
             ],

@@ -29,14 +29,14 @@ from nix_daemon_protocol.wire_ops import WireRequest
 
 
 def _values() -> tuple[WireModel, ...]:
-    output = StorePath(path="/nix/store/0123456789abcdefghijklmnopqrstuv-output")
+    output = StorePath(path="/nix/store/0123456789abcdfghijklmnpqrsvwxyz-output")
     return (
         AddBuildLogRequest(path=output.name),
         BasicDerivation(
             outputs={"out": DerivationOutput(path=str(output))},
             input_srcs=set(),
             platform="x86_64-linux",
-            builder="/nix/store/0123456789abcdefghijklmnopqrstuv-builder",
+            builder="/nix/store/0123456789abcdfghijklmnpqrsvwxyz-builder",
             args=["--arg", "value"],
             env={"PATH": "/bin"},
         ),
@@ -51,7 +51,7 @@ def _values() -> tuple[WireModel, ...]:
             cpu_system=OptMicroseconds(tag=1, value=250),
             built_outputs={
                 "out": Realisation(
-                    id=DrvOutput(drv_hash="sha256:0123456789abcdefghijklmnopqrstuv", output_name="out"),
+                    id=DrvOutput(drv_hash="sha256:0123456789abcdfghijklmnpqrsvwxyz", output_name="out"),
                     out_path=output,
                     signatures=[Signature("cache:signature")],
                     dependent_realisations={},
@@ -137,7 +137,7 @@ async def test_compiled_codec_follows_features() -> None:
     it. The shapes must differ across features and agree within one.
     """
     version = SUPPORTED_PROTOCOL_VERSIONS[-1]
-    output = StorePath(path="/nix/store/0123456789abcdefghijklmnopqrstuv-output")
+    output = StorePath(path="/nix/store/0123456789abcdfghijklmnpqrsvwxyz-output")
     plain_value = BuildResult(
         status=0,
         error_msg="",
@@ -146,8 +146,8 @@ async def test_compiled_codec_follows_features() -> None:
         start_time=1_700_000_000,
         stop_time=1_700_000_100,
         built_outputs={
-            "sha256:0123456789abcdefghijklmnopqrstuv!out": Realisation(
-                id=DrvOutput(drv_hash="sha256:0123456789abcdefghijklmnopqrstuv", output_name="out"),
+            "sha256:0123456789abcdfghijklmnpqrsvwxyz!out": Realisation(
+                id=DrvOutput(drv_hash="sha256:0123456789abcdfghijklmnpqrsvwxyz", output_name="out"),
                 out_path=output,
                 signatures=[],
                 dependent_realisations={},
