@@ -1,4 +1,4 @@
-"""A binary cache's build-trace file, read as Nix reads it.
+"""A build-trace entry, read as Nix reads it: a binary cache's file, and Nix 2.34's realisation on the daemon protocol.
 
 `BinaryCacheStore::queryRealisationUncached` (`binary-cache-store.cc:687` of 2.35) reads the file with
 `nlohmann::json::parse` and converts the value to an `UnkeyedRealisation` (`realisation.cc`): an object with an
@@ -15,6 +15,7 @@ from typing import Any
 
 from nix_daemon_protocol.store_path import check_base
 
+from .content_address import parse_any_prefixed
 from .hintfmt import magenta
 from .signing import parse_signature
 from .store_path import StorePath
@@ -33,6 +34,28 @@ class BuildTraceValue:
     out_path: StorePath
     signatures: frozenset[str]
     """Each as `Signature::to_string` prints it: `<key name>:<base64>`."""
+
+
+@dataclass(frozen=True, slots=True)
+class DrvOutputKey:
+    """2.34's `DrvOutput`: a derivation's hash modulo and one of its outputs. 2.35 names the derivation by its
+    store path instead."""
+
+    algo: str
+    digest: bytes
+    output_name: str
+
+    def to_string(self) -> str:
+        """`DrvOutput::to_string`: the hash in base16 with its algorithm, as the store's database keys it."""
+        return f"{self.algo}:{self.digest.hex()}!{self.output_name}"
+
+
+@dataclass(frozen=True, slots=True)
+class BuildTraceEntry:
+    """2.34's `Realisation`: a key and what that output turned out to be."""
+
+    key: DrvOutputKey
+    value: BuildTraceValue
 
 
 def _type_name(value: object) -> str:
@@ -135,7 +158,30 @@ def _parse(text: str) -> object:
 def parse_build_trace_value(text: str) -> BuildTraceValue:
     """`UnkeyedRealisation` from the JSON of *text*. `JSONError` for what nlohmann refuses, `ValueError` in Nix's
     words for a field Nix refuses."""
+    return _value(_get_object(_parse(text)))
+
+
+def parse_drv_output(text: str) -> DrvOutputKey:
+    """`DrvOutput::parse` (`realisation.cc:11` of 2.34): the hash before the first `!`, and the rest as the output
+    name, unchecked."""
+    hash_text, bang, output_name = text.partition("!")
+    if not bang:
+        raise ValueError(f"Invalid derivation output id {magenta(text)}")
+    algo, digest = parse_any_prefixed(hash_text)
+    return DrvOutputKey(algo=algo, digest=digest, output_name=output_name)
+
+
+def parse_build_trace_entry(text: str) -> BuildTraceEntry:
+    """2.34's `Realisation` from the JSON of *text*, as `CommonProto::Serialise<Realisation>::read`
+    (`common-protocol.cc:56` of 2.34) reads the one string of the daemon protocol. The value first, then the key
+    (`realisation.cc:111`). Raises as `parse_build_trace_value` does."""
     obj = _get_object(_parse(text))
+    value = _value(obj)
+    return BuildTraceEntry(key=parse_drv_output(_get_string(_value_at(obj, "id"))), value=value)
+
+
+def _value(obj: dict[str, Any]) -> BuildTraceValue:
+    """`adl_serializer<UnkeyedRealisation>::from_json` of an object."""
     base = _get_string(_value_at(obj, "outPath"))
     check_base(base)
     signatures: frozenset[str] = frozenset()

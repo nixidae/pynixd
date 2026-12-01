@@ -150,6 +150,13 @@ def parse_any(text: str, algo: str | None = None) -> tuple[str, bytes]:
     return resolved, _parse_low_level(rest, resolved, encoding)
 
 
+def parse_any_prefixed(text: str) -> tuple[str, bytes]:
+    """`Hash::parseAnyPrefixed` (`hash.cc:225`): `Hash::parseAny` with the algorithm named by the text alone."""
+    if ":" not in text and "-" not in text:
+        raise ValueError(f"hash '{magenta(text)}' does not include a type")
+    return parse_any(text)
+
+
 @dataclass(frozen=True)
 class ContentAddress:
     method: Method

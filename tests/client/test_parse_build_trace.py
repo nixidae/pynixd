@@ -12,7 +12,7 @@ import base64
 import json
 import re
 import string
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 import pytest
@@ -23,7 +23,8 @@ from huggorm.errors import (  # type: ignore[import-not-found]  # the type gate 
 from hypothesis import given, strategies as st
 
 from pynixd_store import build_trace
-from pynixd_store.utils import NIX32_CHARS
+from pynixd_store.content_address import HASH_SIZES
+from pynixd_store.utils import NIX32_CHARS, nix32_encode
 from tests.client.parsers import (
     ANSI,
     EXTENDED,
@@ -36,6 +37,9 @@ from tests.client.parsers import (
     mutated,
     text_of,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 type Parts = tuple[str, tuple[str, ...]]
 """The output path's base name, and each signature as `<key name>:<base64>`, sorted."""
@@ -151,7 +155,7 @@ def _signature_non_strings(text: str) -> bool:
     return isinstance(listed, list) and any(not isinstance(item, str) for item in listed)
 
 
-def _lane_reads_less(ours: Accepted[Parts] | Refused, theirs: Accepted[Parts] | Refused, text: str) -> bool:
+def _lane_reads_less[T](ours: Accepted[T] | Refused, theirs: Accepted[T] | Refused, text: str) -> bool:
     """Whether the two differ only by what this lane's Nix reads that pynixd does not, or the reverse: a base name
     with no `-` after its hash (Nix 2.34, the NIX-DEFECT of `check_base`), or a signature object (before 2.35)."""
     out_path = _out_path(text)
@@ -170,6 +174,10 @@ def _words(ours: Refused, theirs: Refused, text: str) -> tuple[str, str]:
     if not READS_SIGNATURE_OBJECTS and _signature_non_strings(text):
         return "", ""
     if not MASTER_WORDS and "store path" in theirs.why:
+        return "", ""
+    out_path = _out_path(text)
+    if isinstance(out_path, str) and base_skips_the_dash(out_path):
+        # This lane's Nix reads the base name, so it refuses a later field.
         return "", ""
     if "Base64 string: '\x1b'" in theirs.why:
         return _BASE64_CHAR.sub("\\1\x1b", ours.why), theirs.why
@@ -197,3 +205,124 @@ def test_a_build_trace_value_reads_the_same_sample(text: str) -> None:
 @given(text=texts)
 def test_a_build_trace_value_reads_the_same(text: str) -> None:
     compare(text)
+
+
+KEYS_BY_HASH = hasattr(huggorm, "parse_drv_output")
+"""Whether this lane's Nix keys a realisation by a hash, and carries it on the daemon protocol as one JSON string:
+2.34. From 2.35 the key is a derivation's store path, and the protocol carries the fields."""
+
+by_hash = pytest.mark.skipif(not KEYS_BY_HASH, reason="the daemon protocol carries no realisation as JSON here")
+
+FEATURES = "blake3-hashes"
+"""What Nix needs to read a BLAKE3 key. pynixd reads one with no settings (nixidae/nixidae#1732)."""
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _blake3() -> Iterator[None]:
+    features = huggorm.get_setting("experimental-features")
+    huggorm.set_setting("extra-experimental-features", FEATURES)
+    try:
+        yield
+    finally:
+        huggorm.set_setting("experimental-features", features)
+
+
+@st.composite
+def _hashes(draw: st.DrawFn) -> str:
+    """A hash in each spelling `Hash::parseAnyPrefixed` reads, or near one."""
+    algo = draw(st.sampled_from(["sha256", "sha1", "sha512", "md5", "blake3", "foo"]))
+    digest = draw(st.binary(min_size=HASH_SIZES.get(algo, 32), max_size=HASH_SIZES.get(algo, 32)))
+    match draw(st.sampled_from(["base16", "nix32", "base64", "sri", "bare", "short", "other"])):
+        case "base16":
+            return f"{algo}:{digest.hex()}"
+        case "nix32":
+            return f"{algo}:{nix32_encode(digest)}"
+        case "base64":
+            return f"{algo}:{base64.b64encode(digest).decode()}"
+        case "sri":
+            return f"{algo}-{base64.b64encode(digest).decode()}"
+        case "bare":
+            return digest.hex()
+        case "short":
+            return f"{algo}:{digest.hex()[:-2]}"
+        case _:
+            return draw(st.sampled_from(["", "sha256:", "sha256-", ":ab", "-ab"]))
+
+
+_ids = st.one_of(
+    st.builds(lambda h, n: f"{h}!{n}", _hashes(), st.sampled_from(["out", "dev", "", "a!b", "o u t", "../x"])),
+    _hashes(),
+    st.sampled_from([5, None, ["x"]]),
+)
+
+
+@st.composite
+def _entries(draw: st.DrawFn) -> str:
+    """The JSON of a 2.34 realisation, or of one edited at the level of its values."""
+    doc: dict[str, Any] = {"id": draw(_ids), "outPath": draw(_out_paths)}
+    if draw(st.booleans()):
+        doc["signatures"] = draw(st.lists(_signatures, max_size=2))
+    if draw(st.booleans()):
+        doc["dependentRealisations"] = draw(st.sampled_from([{}, {"a": "b"}, 5, None]))
+    match draw(st.sampled_from(["none", "none", "none", "drop_id", "drop_out", "trail"])):
+        case "drop_id":
+            del doc["id"]
+        case "drop_out":
+            del doc["outPath"]
+        case "trail":
+            return json.dumps(doc) + " x"
+    return json.dumps(doc)
+
+
+entry_texts = st.one_of(_entries(), mutated(_entries()))
+
+type Entry = tuple[str, Parts]
+"""The key as `DrvOutput::to_string` prints it, and the value's parts."""
+
+
+def nix_entry(text: str) -> Accepted[Entry] | Refused:
+    try:
+        realisation = huggorm.parse_realisation(text)
+    except JSONError:
+        return Refused(JSON)
+    except NixError as error:
+        return Refused(text_of(error))
+    signatures = (f"{s.key_name()}:{base64.b64encode(s.sig()).decode()}" for s in realisation.signatures())
+    value = (realisation.out_path().to_string(), tuple(sorted(signatures)))
+    return Accepted((realisation.id().to_string(), value))
+
+
+def pynixd_entry(text: str) -> Accepted[Entry] | Refused:
+    try:
+        entry = build_trace.parse_build_trace_entry(text)
+    except build_trace.JSONError:
+        return Refused(JSON)
+    except ValueError as error:
+        return Refused(ANSI.sub("", str(error)))
+    value = (entry.value.out_path.base(), tuple(sorted(entry.value.signatures)))
+    return Accepted((entry.key.to_string(), value))
+
+
+def compare_entry(text: str) -> None:
+    ours, theirs = pynixd_entry(text), nix_entry(text)
+    if ours != theirs and _lane_reads_less(ours, theirs, text):
+        return
+    assert ours == theirs
+    if isinstance(ours, Refused) and isinstance(theirs, Refused):
+        mine, other = _words(ours, theirs, text)
+        assert mine == other
+
+
+@by_hash
+@STANDARD
+@given(text=entry_texts)
+def test_a_realisation_reads_the_same_sample(text: str) -> None:
+    compare_entry(text)
+
+
+@by_hash
+@pytest.mark.extended
+@EXTENDED
+@given(text=entry_texts)
+def test_a_realisation_reads_the_same(text: str) -> None:
+    compare_entry(text)
