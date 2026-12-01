@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Protocol
 
 from .exceptions import DaemonProtocolError
+from .experimental_features import experimental_features
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -59,6 +60,8 @@ class ReadContext:
     it. A field with `needs_features` or `unless_features` reads this set.
     Issue #14.
     """
+    experimental_features: frozenset[str] = field(default_factory=experimental_features)
+    """What a scalar's parse requires, such as `git-hashing`: the process's set when this context was made."""
 
 
 @dataclass(frozen=True)

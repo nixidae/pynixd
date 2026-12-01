@@ -99,6 +99,7 @@ def _nested_context(ctx: ReadContext) -> ReadContext:
         error_factory=ctx.error_factory,
         logger=ctx.logger,
         features=ctx.features,
+        experimental_features=ctx.experimental_features,
     )
 
 

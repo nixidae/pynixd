@@ -18,6 +18,7 @@ import anyio.to_thread
 import structlog
 
 from nix_daemon_protocol.add_multiple_to_store import UNVERSIONED_PATH_INFO
+from nix_daemon_protocol.experimental_features import set_experimental_features
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from nix_daemon_protocol.store_dir import set_real_store_dir, set_store_dir
 from pynixd_store.background import Background
@@ -1070,6 +1071,7 @@ class Server:
         await self._background.start(self._host_store, local_store, False, None, True)
 
         self.ctx.trust = await local_store.trust_policy()
+        set_experimental_features(self.ctx.trust.experimental_features)
         self.ctx.daemon_header = await local_store.daemon_header()
         log.info(
             "trust_policy",

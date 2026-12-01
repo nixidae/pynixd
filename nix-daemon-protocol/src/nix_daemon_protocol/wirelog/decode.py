@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING
 
 from ..constants import FEATURE_OPEN_TELEMETRY, STDERR_LAST, WORKER_MAGIC_1, WORKER_MAGIC_2, proto
 from ..context import ReadContext
+from ..experimental_features import CHECKED_AT_READ, reading_experimental_features
 from ..io import BytesReader, BytesWriter
 from ..logs import LogError, LogNext, read_stream
 from ..store_dir import reading_store_dir
@@ -314,9 +315,12 @@ async def decode(path: Path) -> Session:
     wire do. A recording of Nix's functional suite names that test's own
     store, and reading it against this process's store refuses every path.
     Issue #37.
+
+    A recording does not say which experimental features its daemon had, and the daemon accepted what it read, so
+    a parse off the recording requires none of them.
     """
     recording = read_recording(path)
-    with reading_store_dir(recording.store_dir):
+    with reading_store_dir(recording.store_dir), reading_experimental_features(CHECKED_AT_READ):
         return await _decode(recording.chunks, path)
 
 
