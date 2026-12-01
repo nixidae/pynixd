@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import string
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from huggorm.errors import NixError  # type: ignore[import-not-found]  # the typ
 from hypothesis import HealthCheck, settings, strategies as st
 from hypothesis.database import DirectoryBasedExampleDatabase
 
+from nix_daemon_protocol.io import BytesReader
 from nix_daemon_protocol.store_path import HASH_LEN, canon_path, check_base
 
 STORE = "/nix/store"
@@ -148,3 +150,66 @@ STANDARD = settings(max_examples=2000, derandomize=True, database=None, deadline
 EXTENDED = settings(
     max_examples=20_000, database=_database(), deadline=None, suppress_health_check=[HealthCheck.too_slow]
 )
+
+
+TOO_BIG = range(1 << 24, 1 << 64)
+"""A string length the test never hands Nix. Nix 2.34, 2.35 and Determinate allocate the length before they read
+the bytes (`readString`); master grows the string with the data instead (NixOS/nix#16398). Below 2^48 the allocation
+succeeds on this host's overcommit and takes the memory. Above it, 2.34 and 2.35 raise `std::length_error` or
+`std::bad_alloc`, and Determinate ends the process: "error: ran out of memory", exit 12, from 2^48 on (measured
+2026-12-01). `Lengths` finds such a length before Nix reads; `Give` stops one below 2^48 that pynixd did not reach,
+because it cannot tell a length from a number there."""
+
+TAKES_MEMORY = range(1 << 24, 1 << 48)
+
+
+def frame(token: bytes | int) -> bytes:
+    if isinstance(token, int):
+        return struct.pack("<Q", token)
+    return struct.pack("<Q", len(token)) + token + b"\0" * (-len(token) % 8)
+
+
+def enc(text: str) -> bytes:
+    return text.encode(errors="surrogateescape")
+
+
+class Give(huggorm.Source):  # type: ignore[misc]  # the type gate has no huggorm; see default.nix
+    """The bytes of a case, to Nix's reader. A number in `TAKES_MEMORY` ends them and marks the case."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__()
+        self.data = data
+        self.too_big = False
+
+    def read(self, n: int) -> bytes:
+        out: bytes = self.data[:n]
+        if n == 8 and len(out) == 8 and struct.unpack("<Q", out)[0] in TAKES_MEMORY:
+            self.too_big = True
+            self.data = b""
+            return b""
+        self.data = self.data[n:]
+        return out
+
+
+class Lengths(BytesReader):
+    """pynixd's reader, noting the longest string length it meets. pynixd reads in Nix's order, so a case whose
+    length is in `TOO_BIG` never reaches Nix: `Give` cannot tell a length from a number, both 8 bytes."""
+
+    longest = 0
+
+    async def read_bytes(self) -> bytes:
+        head = self.remaining()[:8]
+        if len(head) == 8:
+            self.longest = max(self.longest, struct.unpack("<Q", head)[0])
+        return await super().read_bytes()
+
+
+NO_DASH = "can't name a store path because the hash part is not followed by a '-'"
+_BASE_NAME = re.compile(r"store path basename|illegal base-32 character|can't name a store path|too short to be")
+
+
+def words_compare(theirs: str) -> bool:
+    """Whether Nix's words for this refusal are the ones pynixd must match on this lane."""
+    if theirs == NOT_TEXT:
+        return False
+    return MASTER_WORDS or not _BASE_NAME.search(theirs)

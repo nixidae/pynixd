@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import base64
 import re
-import struct
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -25,17 +24,21 @@ from hypothesis import given, reject, strategies as st
 
 from nix_daemon_protocol.context import ReadContext
 from nix_daemon_protocol.exceptions import DaemonProtocolError
-from nix_daemon_protocol.io import BytesReader
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from tests.client.parsers import (
     ANSI,
     CHECKS_THE_DASH,
     EMPTY_PATH_ABORTS,
     EXTENDED,
-    MASTER_WORDS,
-    NOT_TEXT,
+    NO_DASH,
     STANDARD,
+    TOO_BIG,
+    Give,
+    Lengths,
+    enc,
+    frame,
     text_of,
+    words_compare,
 )
 
 if TYPE_CHECKING:
@@ -59,16 +62,6 @@ CAS = ["", f"fixed:r:sha256:{NIX32}", f"text:sha256:{NIX32}", f"fixed:sha256:{NI
 NUMBERS = [0, 1, 2, 7, (1 << 63) - 1, 1 << 63, (1 << 64) - 1]
 XP = ["git-hashing", "blake3-hashes"]
 
-TOO_BIG = range(1 << 24, 1 << 64)
-"""A string length the test never hands Nix. Nix 2.34, 2.35 and Determinate allocate the length before they read
-the bytes (`readString`); master grows the string with the data instead (NixOS/nix#16398). Below 2^48 the allocation
-succeeds on this host's overcommit and takes the memory. Above it, 2.34 and 2.35 raise `std::length_error` or
-`std::bad_alloc`, and Determinate ends the process: "error: ran out of memory", exit 12, from 2^48 on (measured
-2026-12-01). `_Lengths` finds such a length before Nix reads; `_Give` stops one below 2^48 that pynixd did not reach,
-because it cannot tell a length from a number there."""
-
-TAKES_MEMORY = range(1 << 24, 1 << 48)
-
 
 @dataclass(frozen=True)
 class Case:
@@ -77,32 +70,22 @@ class Case:
     features: frozenset[str]
 
 
-def _frame(token: bytes | int) -> bytes:
-    if isinstance(token, int):
-        return struct.pack("<Q", token)
-    return struct.pack("<Q", len(token)) + token + b"\0" * (-len(token) % 8)
-
-
-def _enc(text: str) -> bytes:
-    return text.encode(errors="surrogateescape")
-
-
 @st.composite
 def _well_formed(draw: st.DrawFn) -> list[bytes | int]:
     refs = draw(st.lists(st.sampled_from([GOOD, DRV]), max_size=2))
     sigs = draw(st.lists(st.sampled_from([SIG, "j:" + base64.b64encode(bytes(range(64))).decode()]), max_size=2))
     return [
-        _enc(draw(st.sampled_from([GOOD, DRV]))),
-        _enc(draw(st.sampled_from(["", DRV]))),
-        _enc(draw(st.sampled_from(HASHES[:5]))),
+        enc(draw(st.sampled_from([GOOD, DRV]))),
+        enc(draw(st.sampled_from(["", DRV]))),
+        enc(draw(st.sampled_from(HASHES[:5]))),
         len(refs),
-        *map(_enc, refs),
+        *map(enc, refs),
         draw(st.sampled_from(NUMBERS[:5])),
         draw(st.sampled_from(NUMBERS[:5])),
         draw(st.sampled_from([0, 1])),
         len(sigs),
-        *map(_enc, sigs),
-        _enc(draw(st.sampled_from(CAS[:5]))),
+        *map(enc, sigs),
+        enc(draw(st.sampled_from(CAS[:5]))),
     ]
 
 
@@ -111,17 +94,17 @@ def _any_field(draw: st.DrawFn) -> list[bytes | int]:
     refs = draw(st.lists(st.sampled_from(PATHS), max_size=3))
     sigs = draw(st.lists(st.sampled_from(SIGS), max_size=2))
     return [
-        _enc(draw(st.sampled_from(PATHS))),
-        _enc(draw(st.sampled_from(["", *PATHS[:4]]))),
-        _enc(draw(st.sampled_from(HASHES))),
+        enc(draw(st.sampled_from(PATHS))),
+        enc(draw(st.sampled_from(["", *PATHS[:4]]))),
+        enc(draw(st.sampled_from(HASHES))),
         len(refs),
-        *map(_enc, refs),
+        *map(enc, refs),
         draw(st.sampled_from(NUMBERS)),
         draw(st.sampled_from(NUMBERS)),
         draw(st.sampled_from([0, 1, 2])),
         len(sigs),
-        *map(_enc, sigs),
-        _enc(draw(st.sampled_from(CAS))),
+        *map(enc, sigs),
+        enc(draw(st.sampled_from(CAS))),
     ]
 
 
@@ -133,9 +116,9 @@ def cases(draw: st.DrawFn) -> Case:
     for _ in range(draw(st.integers(0, 2))):
         at = draw(st.integers(0, len(tokens)))
         edit = draw(st.sampled_from(("insert", "delete", "replace")))
-        piece = draw(st.one_of(st.sampled_from(NUMBERS), st.sampled_from([*PATHS, *HASHES, *SIGS, *CAS]).map(_enc)))
+        piece = draw(st.one_of(st.sampled_from(NUMBERS), st.sampled_from([*PATHS, *HASHES, *SIGS, *CAS]).map(enc)))
         tokens[at : at + (edit != "insert")] = [] if edit == "delete" else [piece]
-    data = b"".join(map(_frame, tokens))
+    data = b"".join(map(frame, tokens))
     match draw(st.integers(0, 5)):
         case 0:
             data = data[: draw(st.integers(0, len(data)))]
@@ -147,24 +130,6 @@ def cases(draw: st.DrawFn) -> Case:
         case _:
             pass
     return Case(data, (1 << 8) | draw(st.integers(35, 38)), frozenset(draw(st.sets(st.sampled_from(XP)))))
-
-
-class _Give(huggorm.Source):  # type: ignore[misc]  # the type gate has no huggorm; see default.nix
-    """The bytes of a case, to Nix's reader. A number in `TAKES_MEMORY` ends them and marks the case."""
-
-    def __init__(self, data: bytes) -> None:
-        super().__init__()
-        self.data = data
-        self.too_big = False
-
-    def read(self, n: int) -> bytes:
-        out: bytes = self.data[:n]
-        if n == 8 and len(out) == 8 and struct.unpack("<Q", out)[0] in TAKES_MEMORY:
-            self.too_big = True
-            self.data = b""
-            return b""
-        self.data = self.data[n:]
-        return out
 
 
 @dataclass(frozen=True)
@@ -193,7 +158,7 @@ def _restore_features() -> Iterator[None]:
 
 def nix(case: Case) -> Read | Refusal:
     huggorm.set_setting("experimental-features", " ".join(sorted(case.features)))
-    source = _Give(case.data)
+    source = Give(case.data)
     try:
         info = STORE.read_path_info_wire(source, case.version, [])
     except NixError as error:
@@ -222,21 +187,8 @@ def nix(case: Case) -> Read | Refusal:
     )
 
 
-class _Lengths(BytesReader):
-    """pynixd's reader, noting the longest string length it meets. pynixd reads in Nix's order, so a case whose
-    length is in `TOO_BIG` never reaches Nix: `_Give` cannot tell a length from a number, both 8 bytes."""
-
-    longest = 0
-
-    async def read_bytes(self) -> bytes:
-        head = self.remaining()[:8]
-        if len(head) == 8:
-            self.longest = max(self.longest, struct.unpack("<Q", head)[0])
-        return await super().read_bytes()
-
-
 def pynixd(case: Case) -> Read | Refusal:
-    reader = _Lengths(case.data)
+    reader = Lengths(case.data)
     context = ReadContext(reader=reader, version=case.version, experimental_features=case.features)
     try:
         read = anyio.run(ValidPathInfo.from_reader, context)
@@ -261,16 +213,7 @@ def pynixd(case: Case) -> Read | Refusal:
     )
 
 
-_NO_DASH = "can't name a store path because the hash part is not followed by a '-'"
 _BASE64_CHAR = re.compile(r"(Base64 string: ').", re.DOTALL)
-_BASE_NAME = re.compile(r"store path basename|illegal base-32 character|can't name a store path|too short to be")
-
-
-def _words_compare(theirs: str) -> bool:
-    """Whether Nix's words for this refusal are the ones pynixd must match on this lane."""
-    if theirs == NOT_TEXT:
-        return False
-    return MASTER_WORDS or not _BASE_NAME.search(theirs)
 
 
 def compare(case: Case) -> None:
@@ -280,14 +223,14 @@ def compare(case: Case) -> None:
     if EMPTY_PATH_ABORTS and isinstance(ours, Refusal) and ours.why == "empty path is not a valid store path":
         # pynixd reads in Nix's order, so Nix 2.34 reaches the same empty path, and its `canonPath` asserts.
         reject()
-    if not CHECKS_THE_DASH and isinstance(ours, Refusal) and _NO_DASH in ours.why:
+    if not CHECKS_THE_DASH and isinstance(ours, Refusal) and NO_DASH in ours.why:
         # The NIX-DEFECT of `check_base`: Nix 2.34 reads a hash with no `-` after it, and reads on past where pynixd
         # stopped, so neither guard above holds for what it reads next. Nix is not asked.
         return
     theirs = nix(case)
     assert type(ours) is type(theirs), (ours, theirs)
     if isinstance(ours, Refusal) and isinstance(theirs, Refusal):
-        if _words_compare(theirs.why):
+        if words_compare(theirs.why):
             # The NIX-DEFECT of `decode_base64` (Lillecarl/nix#441): Nix names the colour code's first byte.
             mine = _BASE64_CHAR.sub("\\1\x1b", ours.why) if "Base64 string: '\x1b'" in theirs.why else ours.why
             assert mine == theirs.why
@@ -296,13 +239,13 @@ def compare(case: Case) -> None:
 
 
 def _tokens(*tokens: bytes | int) -> bytes:
-    return b"".join(map(_frame, tokens))
+    return b"".join(map(frame, tokens))
 
 
 def _info(
     nar_hash: str = "0" * 64, time: int = 0, ultimate: int = 0, sigs: tuple[str, ...] = (), ca: str = ""
 ) -> bytes:
-    return _tokens(_enc(GOOD), b"", _enc(nar_hash), 0, time, 0, ultimate, len(sigs), *map(_enc, sigs), _enc(ca))
+    return _tokens(enc(GOOD), b"", enc(nar_hash), 0, time, 0, ultimate, len(sigs), *map(enc, sigs), enc(ca))
 
 
 V38 = (1 << 8) | 38
@@ -322,7 +265,7 @@ V38 = (1 << 8) | 38
         Case(_info(time=1 << 63), V38, frozenset()),
         Case(_info(ultimate=2), V38, frozenset()),
         Case(_info()[:-8], V38, frozenset()),
-        Case(_tokens(_enc("/nix/store/.")), V38, frozenset()),
+        Case(_tokens(enc("/nix/store/.")), V38, frozenset()),
     ],
     ids=lambda case: case.data[:48].hex(),
 )
