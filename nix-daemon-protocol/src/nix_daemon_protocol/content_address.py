@@ -8,8 +8,9 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import TYPE_CHECKING, Self
 
+from .experimental_features import require
 from .hash import nix32_encode, parse_digest, parse_hash_algo
-from .hintfmt import magenta, missing_feature
+from .hintfmt import magenta
 from .wire_scalar import WireScalar
 
 if TYPE_CHECKING:
@@ -42,8 +43,8 @@ def parse_method_prefix(whole: str, features: frozenset[str]) -> tuple[Method, s
         method = Method.TEXT
     elif prefix == "fixed":
         method = next((m for m in (Method.NAR, Method.GIT) if rest.startswith(m)), Method.FLAT)
-        if method is Method.GIT and "git-hashing" not in features:
-            raise ValueError(missing_feature("git-hashing"))
+        if method is Method.GIT:
+            require(features, "git-hashing")
         rest = rest.removeprefix(method)
     else:
         raise ValueError(

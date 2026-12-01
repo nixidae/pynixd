@@ -9,7 +9,8 @@ from __future__ import annotations
 import base64
 import re
 
-from .hintfmt import magenta, missing_feature
+from .experimental_features import require
+from .hintfmt import magenta
 
 NIX32_CHARS = "0123456789abcdfghijklmnpqrsvwxyz"
 HASH_SIZES = {"blake3": 32, "md5": 16, "sha1": 20, "sha256": 32, "sha512": 64}
@@ -60,8 +61,8 @@ def parse_hash_algo(name: str, features: frozenset[str] | None = None) -> str:
     The wire's readers give it, as Nix checks it there. pynixd's own readers, of a narinfo or its database, read
     BLAKE3 without the feature.
     """
-    if name == "blake3" and features is not None and "blake3-hashes" not in features:
-        raise ValueError(missing_feature("blake3-hashes"))
+    if name == "blake3":
+        require(features, "blake3-hashes")
     if name not in HASH_SIZES:
         raise ValueError(
             f"unknown hash algorithm '{magenta(name)}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"

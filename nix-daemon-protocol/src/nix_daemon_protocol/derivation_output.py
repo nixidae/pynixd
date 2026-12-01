@@ -6,8 +6,9 @@ from enum import Enum, auto
 
 from .address import fixed_output_address, output_method
 from .content_address import Method
+from .experimental_features import require
 from .hash import parse_hash_algo
-from .hintfmt import magenta, missing_feature
+from .hintfmt import magenta
 from .store_dir import store_dir
 from .store_dir_config import content_addressed_path, parse_store_path_canonical
 from .wire_message import WireModel
@@ -76,12 +77,6 @@ class DerivationOutput(WireModel):
         return self.is_text_hashed and self.hash_digest == ""
 
 
-def _require(features: frozenset[str] | None, feature: str, reason: str = "") -> None:
-    """`ExperimentalFeatureSettings::require`, when the caller knows the daemon's *features*."""
-    if features is not None and feature not in features:
-        raise ValueError(missing_feature(feature, reason))
-
-
 def check_output(
     drv_name: str | None,
     output_name: str,
@@ -116,17 +111,17 @@ def check_output(
         return
     method, algo = output_method(algo_text)
     if method is Method.GIT:
-        _require(features, "git-hashing")
+        require(features, "git-hashing")
     elif method is Method.TEXT:
-        _require(features, "dynamic-derivations", "text-hashed derivation output")
+        require(features, "dynamic-derivations", "text-hashed derivation output")
     parse_hash_algo(algo, features)
     if hash_text == "impure":
-        _require(features, "impure-derivations")
+        require(features, "impure-derivations")
         if path:
             raise ValueError("impure derivation output should not specify output path")
         return
     if not hash_text:
-        _require(features, "ca-derivations")
+        require(features, "ca-derivations")
         if path:
             raise ValueError("content-addressing derivation output should not specify output path")
         return
