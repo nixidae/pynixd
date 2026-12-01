@@ -15,7 +15,7 @@ import types
 from collections.abc import Awaitable, Callable, Iterable  # noqa: TC003
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, ClassVar, NamedTuple, Self, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, ClassVar, NamedTuple, Self, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, ConfigDict
 from pydantic import Field as PydanticField
@@ -23,7 +23,7 @@ from pydantic_core import PydanticUndefined
 
 from .context import ReadContext, WriteContext
 from .logging import deserialization_scope
-from .wire_integer import WireUInt64
+from .wire_integer import BOOL, WireUInt64, strict_bool
 from .wire_scalar import is_wire_scalar
 
 
@@ -123,7 +123,7 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
     if isinstance(ann, type) and issubclass(ann, WireUInt64):
 
         async def _read_uint64_model(ctx: ReadContext) -> Any:
-            return ann(await ctx.reader.read_uint64())
+            return ann.from_wire_number(await ctx.reader.read_uint64())
 
         return _read_uint64_model
     # IntEnum — read uint64, convert to enum member
@@ -142,6 +142,15 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
 
     origin = get_origin(ann)
     args = get_args(ann)
+
+    if origin is Annotated:
+        if args[0] is bool and BOOL in args[1:]:
+
+            async def _read_strict_bool(ctx: ReadContext) -> bool:
+                return strict_bool(await ctx.reader.read_uint64())
+
+            return _read_strict_bool
+        raise TypeError(f"No wire reader for {ann!r}")
 
     # Optional[T] — strip None, delegate to inner
     if origin is types.UnionType:
@@ -294,6 +303,9 @@ def _find_writer(ann: type, version: int = 0, features: frozenset[str] = frozens
 
     origin = get_origin(ann)
     args = get_args(ann)
+
+    if origin is Annotated and args[0] is bool and BOOL in args[1:]:
+        return _find_writer(bool, version, features)
 
     # Optional[T] — delegate to inner type (val should never be None on the wire)
     if origin is types.UnionType:

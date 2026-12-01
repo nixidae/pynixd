@@ -19,13 +19,13 @@ import types
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, get_args, get_origin
+from typing import Annotated, Any, get_args, get_origin
 
 from pydantic_core import PydanticUndefined
 
 from .context import ReadContext, WriteContext
 from .logging import deserialization_scope
-from .wire_integer import WireUInt64
+from .wire_integer import BOOL, WireUInt64, strict_bool
 from .wire_message import WireModel, _nested_context, _wire_fields
 from .wire_ops import WireRequest, write_request_prelude
 from .wire_scalar import WireScalarLike, is_wire_scalar
@@ -77,7 +77,13 @@ class _Primitive:
 
 @dataclass(frozen=True)
 class _Integer:
-    constructor: type[WireUInt64] | None = None
+    reader: Callable[[int], Any] | None = None
+    """What the read number goes through: a width check and a constructor. `None` is a plain `uint64`."""
+
+
+@dataclass(frozen=True)
+class _StrictBool:
+    """A flag Nix reads as `readNum<bool>`, which refuses a number above 1. Written as any bool."""
 
 
 @dataclass(frozen=True)
@@ -126,7 +132,18 @@ class _WireString:
     direct_field: str | None
 
 
-WireNode = _Primitive | _Integer | _Enum | _Scalar | _OptionalScalar | _Sequence | _Mapping | _Model | _WireString
+WireNode = (
+    _Primitive
+    | _Integer
+    | _StrictBool
+    | _Enum
+    | _Scalar
+    | _OptionalScalar
+    | _Sequence
+    | _Mapping
+    | _Model
+    | _WireString
+)
 
 
 @dataclass(frozen=True)
@@ -167,9 +184,14 @@ def _wire_node(annotation: type, errors: str = "strict") -> WireNode:
     if annotation is int:
         return _Integer()
     if isinstance(annotation, type) and issubclass(annotation, WireUInt64):
-        return _Integer(annotation)
+        return _Integer(annotation.from_wire_number)
     if annotation is bool:
         return _Primitive("bool")
+    if get_origin(annotation) is Annotated:
+        base, *extras = get_args(annotation)
+        if base is bool and BOOL in extras:
+            return _StrictBool()
+        raise TypeError(f"No wire node for {annotation!r}")
     if annotation is bytes:
         return _Primitive("bytes")
     if isinstance(annotation, type) and issubclass(annotation, IntEnum):
@@ -243,7 +265,7 @@ class _AstLowerer:
         self.version = version
         self.direction = direction
         self.features = features
-        self.adapters: list[Writer | Reader | type[WireUInt64] | Callable[[str, ReadContext], WireScalarLike]] = []
+        self.adapters: list[Writer | Reader | Callable[[int], Any] | Callable[[str, ReadContext], WireScalarLike]] = []
         self.codecs: list[CompiledCodec] = []
         self.enums: list[type[IntEnum]] = []
         self._counter = 0
@@ -255,7 +277,7 @@ class _AstLowerer:
         return _name(result, ast.Store())
 
     def _adapter(
-        self, adapter: Writer | Reader | type[WireUInt64] | Callable[[str, ReadContext], WireScalarLike]
+        self, adapter: Writer | Reader | Callable[[int], Any] | Callable[[str, ReadContext], WireScalarLike]
     ) -> ast.Subscript:
         index = len(self.adapters)
         self.adapters.append(adapter)
@@ -269,6 +291,8 @@ class _AstLowerer:
     def write_value(self, node: WireNode, value: ast.expr) -> list[ast.stmt]:
         if isinstance(node, _Integer):
             return [ast.Expr(_call(_ctx_method("uint64"), value))]
+        if isinstance(node, _StrictBool):
+            return [ast.Expr(_call(_ctx_method("bool"), value))]
         if isinstance(node, _Primitive):
             if node.method == "string" and node.errors != "strict":
                 encoded = ast.Call(
@@ -343,8 +367,11 @@ class _AstLowerer:
         target_value = _name(target.id)
         if isinstance(node, _Integer):
             raw = ast.Await(_call(_reader_method("uint64")))
-            value = raw if node.constructor is None else _call(self._adapter(node.constructor), raw)
+            value = raw if node.reader is None else _call(self._adapter(node.reader), raw)
             return [ast.Assign([target], value)]
+        if isinstance(node, _StrictBool):
+            raw = ast.Await(_call(_reader_method("uint64")))
+            return [ast.Assign([target], _call(self._adapter(strict_bool), raw))]
         if isinstance(node, _Primitive):
             if node.method == "string" and node.errors != "strict":
                 raw = ast.Await(_call(_reader_method("bytes")))

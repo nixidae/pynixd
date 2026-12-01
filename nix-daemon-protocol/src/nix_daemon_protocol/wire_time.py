@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import ClassVar
 
-from .wire_integer import WireUInt64
+from .wire_integer import TIME_T, NixNum, WireUInt64
 
 
 class Time(WireUInt64):
     """Unix timestamp in seconds on the wire. Exposes as datetime property."""
+
+    NIX_NUM: ClassVar[NixNum] = TIME_T
 
     def __new__(cls, value: int = 0, *, ts: int | None = None) -> Time:
         if ts is not None:
