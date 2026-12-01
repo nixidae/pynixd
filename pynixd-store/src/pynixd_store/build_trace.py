@@ -142,7 +142,13 @@ def _integer(token: str) -> int | float:
 
 def _parse(text: str) -> object:
     """`nlohmann::json::parse`, as far as Python's parser differs from it: no `NaN` or `Infinity`, an integer past 64
-    bits is a double, and no string is no UTF-8 (a lone surrogate escape, or a byte the caller kept as a surrogate)."""
+    bits is a double, and no string is no UTF-8 (a lone surrogate escape, or a byte the caller kept as a surrogate).
+
+    NIX-DEFECT (#23): nlohmann's lexer ends the input at a NUL byte (`detail/input/lexer.hpp:1595`), so Nix ignores
+    whatever follows a NUL outside a string. It could refuse the NUL. pynixd copies it, so a text one reader accepts
+    the other accepts too. A NUL inside a string leaves the string open, and both refuse. Lillecarl/nix#443.
+    """
+    text = text.partition("\0")[0]
     try:
         value = json.loads(text, parse_constant=_refuse_constant, parse_int=_integer)
     except json.JSONDecodeError as error:

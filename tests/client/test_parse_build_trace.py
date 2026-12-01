@@ -20,7 +20,7 @@ from huggorm.errors import (  # type: ignore[import-not-found]  # the type gate 
     JSONError,
     NixError,
 )
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from pynixd_store import build_trace
 from pynixd_store.content_address import HASH_SIZES
@@ -196,6 +196,8 @@ def compare(text: str) -> None:
 
 @STANDARD
 @given(text=texts)
+@example(text=json.dumps({"outPath": f"{'0' * 32}-x"}) + "\0junk")  # nlohmann ends the input at a NUL
+@example(text='{"outPath": "\0"}')
 def test_a_build_trace_value_reads_the_same_sample(text: str) -> None:
     compare(text)
 
