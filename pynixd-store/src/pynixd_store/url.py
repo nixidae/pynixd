@@ -36,7 +36,10 @@ _REG_NAME_CHARS = frozenset(string.ascii_letters + string.digits + "-._~" + "!$&
 _USERINFO_CHARS = _REG_NAME_CHARS | {":"}
 _PORT = re.compile(r"[0-9]*")
 _ZONE_ID = re.compile(r"(?:[A-Za-z0-9\-._~]|%[0-9A-Fa-f]{2})+")
-_IPVFUTURE = re.compile(r"[vV][0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+")
+# NIX-DEFECT (#23): RFC 3986's `IPvFuture` starts with a `v` of either case, and boost.url, which Nix parses a store
+# URL with, takes a lower-case one alone (`delim_rule('v')`, `boost/url/rfc/detail/impl/ipvfuture_rule.hpp:45`,
+# boost 1.91.0, through `parseURL` at `url.cc`). pynixd refuses `[V1.x]` as Nix does, for parity. Lillecarl/nix#445.
+_IPVFUTURE = re.compile(r"v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+")
 
 
 _SPLIT = re.compile(r"(?:([^:/?#]+):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?", re.DOTALL)

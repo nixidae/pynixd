@@ -35,7 +35,9 @@ _schemes = st.one_of(
 _ports = st.one_of(st.just(""), st.sampled_from([":", ":0", ":22", ":08080", ":65535", ":65536", ":99999"]))
 _hosts = st.tuples(
     st.sampled_from(["", "u@", "u:p@", "%41@", "u@v@"]),
-    st.one_of(st.sampled_from(["", "host", "HoSt", "[::1]", "[fe80::1%25eth0]", "[v1.x]", "10.0.0.1", "::1"]), _text),
+    st.one_of(
+        st.sampled_from(["", "host", "HoSt", "[::1]", "[fe80::1%25eth0]", "[v1.x]", "[V1.x]", "10.0.0.1", "::1"]), _text
+    ),
     _ports,
 ).map("".join)
 _paths = st.lists(st.one_of(_word, _text), max_size=3).map(lambda segments: "".join("/" + s for s in segments))
@@ -149,6 +151,7 @@ def test_a_golden_url_reads_the_same(url: str) -> None:
     "url",
     [
         "local://?root=/foo%bar/baz",  # `%ba` is a byte that is no UTF-8 (nixidae/nixidae#1711)
+        "ssh://[V1.x]",  # the NIX-DEFECT of `_IPVFUTURE` (Lillecarl/nix#445)
     ],
 )
 def test_a_found_url_reads_the_same(url: str) -> None:
