@@ -8,7 +8,9 @@ machine file compares in words. A refusal of a store URL compares by verdict, as
 from __future__ import annotations
 
 import re
-from typing import Any
+import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 import pytest
@@ -18,6 +20,9 @@ from hypothesis import example, given, strategies as st
 from pynixd.machines import parse_config
 from pynixd.store_url import StoreURLError
 from tests.client.parsers import ANSI, EXTENDED, STANDARD, Accepted, Refused, mutated, text_of
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 type Row = tuple[Any, ...]
 """One machine: the store URL rendered by Nix, then each column, then the parameters of the complete reference."""
@@ -58,8 +63,18 @@ _COLUMNS = [
 _SPACES = [" ", "\t", "  ", "\r", "\x0b", "\x0c", "\x1c", "\u00a0", "\u2003"]
 """Nix splits columns at the first four alone (`tokenizeString`); the rest stay inside a column."""
 _SEPARATORS = ["\n", ";", "\r\n", " ; ", "\n\n", "# c\n", "\x85", "\u2028"]
-_FILES = ["@/nonexistent/x", "@", "@ ", "@/", "@/dev/null", "@/dev/null/x"]
+_EMPTY = Path(tempfile.gettempdir()) / "pynixd-builders-empty"
+"""An empty file the test makes. Not `/dev/null`: one edit of a mutation makes it `/dev/full`, which never ends, and
+Nix and pynixd both read it until memory runs out."""
+_FILES = ["@/nonexistent/x", "@", "@ ", "@/", f"@{_EMPTY}", f"@{_EMPTY}/x"]
 """Each way `@` can fail to name a file: none there, no path, a directory, an empty file, a file as a directory."""
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _empty_file() -> Iterator[None]:
+    _EMPTY.touch()
+    yield
+    _EMPTY.unlink()
 
 
 @st.composite
