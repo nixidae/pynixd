@@ -19,6 +19,7 @@ from nix_daemon_protocol import (
 )
 from nix_daemon_protocol.context import WriteContext
 from nix_daemon_protocol.io import BytesWriter
+from nix_daemon_protocol.store_path import StoreBaseName, StorePath
 from nix_daemon_protocol.wire_ops import WireRequest  # noqa: TC001
 
 
@@ -38,9 +39,9 @@ def test_protocol_support_has_explicit_floor_and_ceiling() -> None:
     ("wire_request", "first_supported_minor"),
     [
         (AddMultipleToStoreRequest(repair=False, dont_check_sigs=False), 35),
-        (AddBuildLogRequest(path="example-log"), 35),
+        (AddBuildLogRequest(path=StoreBaseName("example-log")), 35),
         (BuildPathsWithResultsRequest(derived_paths=[], build_mode=BuildMode.NORMAL), 35),
-        (AddPermRootRequest(store_path="/nix/store/example-root", gc_root="/tmp/root"), 36),
+        (AddPermRootRequest(store_path=StorePath(path="/nix/store/example-root"), gc_root="/tmp/root"), 36),
     ],
 )
 async def test_operation_availability_respects_its_protocol_boundary(

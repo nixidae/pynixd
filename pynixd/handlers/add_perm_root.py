@@ -29,5 +29,5 @@ class AddPermRootHandler(Handler):
             )
         req = await read_request(AddPermRootRequest, ctx.proxy.read_context)
         return await write_router(ctx.proxy.local_store).add_perm_root(
-            req.store_path, req.gc_root, hold=ctx.proxy.add_temp_root
+            str(req.store_path), req.gc_root, hold=ctx.proxy.add_temp_root
         )

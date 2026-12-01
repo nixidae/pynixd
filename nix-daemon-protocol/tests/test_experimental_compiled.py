@@ -24,6 +24,7 @@ from nix_daemon_protocol.constants import FEATURE_OPEN_TELEMETRY, FEATURE_REALIS
 from nix_daemon_protocol.context import ReadContext, WriteContext
 from nix_daemon_protocol.experimental_compiled import compile_codec
 from nix_daemon_protocol.io import BytesReader, BytesWriter
+from nix_daemon_protocol.store_path import StoreBaseName
 from nix_daemon_protocol.wire_message import CODEC_FEATURES, WireModel, _compiled_or_none
 from nix_daemon_protocol.wire_ops import WireRequest
 
@@ -31,7 +32,7 @@ from nix_daemon_protocol.wire_ops import WireRequest
 def _values() -> tuple[WireModel, ...]:
     output = StorePath(path="/nix/store/0123456789abcdfghijklmnpqrsvwxyz-output")
     return (
-        AddBuildLogRequest(path=output.name),
+        AddBuildLogRequest(path=StoreBaseName(output.name)),
         BasicDerivation(
             outputs={"out": DerivationOutput(path=str(output))},
             input_srcs=set(),

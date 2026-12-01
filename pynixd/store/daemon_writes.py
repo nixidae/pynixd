@@ -32,6 +32,7 @@ from nix_daemon_protocol.add_signatures import AddSignaturesRequest, AddSignatur
 from nix_daemon_protocol.add_to_store import AddToStoreResponse
 from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest, AddToStoreNarResponse
 from nix_daemon_protocol.optimise_store import OptimiseStoreRequest, OptimiseStoreResponse
+from nix_daemon_protocol.store_path import StoreBaseName
 from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResponse
 
 from ..serde import AddToStoreRequest, StorePath
@@ -128,7 +129,7 @@ class DaemonWrites:
     async def add_perm_root(self, store_path: str, gc_root: str) -> AddPermRootResponse:
         """AddPermRoot (op 47). The answer carries the daemon's log lines."""
         response: AddPermRootResponse = await self.store.call(
-            AddPermRootRequest(store_path=store_path, gc_root=gc_root)
+            AddPermRootRequest(store_path=StorePath(path=store_path), gc_root=gc_root)
         )
         return response
 
@@ -185,7 +186,7 @@ class DaemonWrites:
             return chunk
 
         async with self.store.transfer_conn(None) as conn:
-            await conn.send_request(AddBuildLogRequest(path=path))
+            await conn.send_request(AddBuildLogRequest(path=StoreBaseName(path)))
             await conn.w.drain()
             await send_framed(read, conn.w)
             response: AddBuildLogResponse = await AddBuildLogResponse.from_reader(ReadContext.from_conn(conn))

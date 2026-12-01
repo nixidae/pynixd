@@ -6,7 +6,8 @@
 `BuildPathsRequest.from_reader` reads. `QueryMissing` carries the `DerivedPaths` alone. `AddToStore` starts with a
 name, a method and an algorithm, the references and a repair flag (`daemon.cc:452`). `AddMultipleToStore`,
 `AddToStoreNar`, `VerifyStore` and `QueryValidPaths` carry flags and a `readInt`. `CollectGarbage` starts with a
-`GCAction`, `read_gc_action_wire`. Both sides accept and agree, or both refuse in the same words, except where a
+`GCAction`, `read_gc_action_wire`. `SetOptions` reads twelve numbers and the overrides, `AddBuildLog` a base name and
+`AddPermRoot` a store path and a root. Both sides accept and agree, or both refuse in the same words, except where a
 lane's words differ from master's (`parsers.words_compare`). Each case runs on both of pynixd's codecs, which must
 agree.
 
@@ -26,7 +27,9 @@ from huggorm.errors import NixError  # type: ignore[import-not-found]  # the typ
 from hypothesis import given, reject, settings, strategies as st
 
 from nix_daemon_protocol import wire_message
+from nix_daemon_protocol.add_build_log import AddBuildLogRequest
 from nix_daemon_protocol.add_multiple_to_store import AddMultipleToStoreRequest
+from nix_daemon_protocol.add_perm_root import AddPermRootRequest
 from nix_daemon_protocol.add_to_store import AddToStoreRequest
 from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest
 from nix_daemon_protocol.build_paths import BuildPathsRequest
@@ -48,8 +51,10 @@ from tests.client.parsers import (
     TOO_BIG,
     Give,
     Lengths,
+    base_skips_the_dash,
     enc,
     frame,
+    skips_the_dash,
     text_of,
     words_compare,
 )
@@ -624,3 +629,63 @@ def test_a_set_options_reads_the_same_sample(case: Case) -> None:
     if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
         reject()
     assert ours == nix_set_options(case)
+
+
+def _same_verdict(ours: Read | Refusal, theirs: Read | Refusal) -> None:
+    assert type(ours) is type(theirs), (ours, theirs)
+    if isinstance(ours, Refusal) and isinstance(theirs, Refusal):
+        if words_compare(theirs.why):
+            assert ours.why == theirs.why
+        return
+    assert ours == theirs
+
+
+BASES = [
+    f"{'a' * 32}-x",
+    f"{'b' * 32}-y.drv",
+    "",
+    "x",
+    "e" * 33,
+    f"{'a' * 32}-",
+    f"{'a' * 32}-a b",
+    f"{'a' * 32}-\udcff",
+    f"{'e' * 32}-x",
+    f"/nix/store/{'a' * 32}-x",
+]
+
+
+@pytest.mark.parametrize("base", BASES)
+def test_an_add_build_log_path_reads_the_same(base: str) -> None:
+    """`AddBuildLog` reads a base name, `StorePath{readString(...)}` (`daemon.cc:1065`), before `startWork`."""
+    if base_skips_the_dash(base):
+        pytest.skip("the NIX-DEFECT of `check_base`: this Nix reads a hash with no `-` after it")
+    case = Case(frame(enc(base)) + frame(0), V38, frozenset())
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        return (huggorm.StorePath(huggorm.read_string(source).decode(errors="surrogateescape")).to_string(),)
+
+    theirs = nix(case, read, Numbers)
+    ours = _both_codecs(case, AddBuildLogRequest, lambda r: (str(r.path),))
+    _same_verdict(ours, theirs)
+
+
+@pytest.mark.parametrize("path", [*STORE_PATHS, f"{DRV}/"])
+@pytest.mark.parametrize("root", ["/tmp/r", "\udcff"])
+def test_an_add_perm_root_reads_the_same(path: str, root: str) -> None:
+    """`AddPermRoot` reads a store path, `Serialise<StorePath>`, then the root's path (`daemon.cc:743`)."""
+    if skips_the_dash(path):
+        pytest.skip("the NIX-DEFECT of `check_base`: this Nix reads a hash with no `-` after it")
+    case = Case(frame(enc(path)) + frame(enc(root)), V38, frozenset())
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        store_path = STORE.parse_store_path(huggorm.read_string(source).decode(errors="surrogateescape"))
+        return (STORE.print_store_path(store_path), huggorm.read_string(source))
+
+    ours = _both_codecs(case, AddPermRootRequest, lambda r: (str(r.store_path), enc(r.gc_root)))
+    theirs = nix(case, read, Numbers)
+    if not path:
+        # huggorm's `parse_store_path` refuses "" in its own words before Nix, whose 2.34 asserts on it.
+        assert isinstance(ours, Refusal), ours
+        assert isinstance(theirs, Refusal), theirs
+        return
+    _same_verdict(ours, theirs)

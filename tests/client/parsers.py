@@ -122,7 +122,7 @@ def base_skips_the_dash(base: str) -> bool:
     """Whether this lane's Nix reads the base name *base* only because it skips the `-` after the hash.
 
     *base* is taken whole: `<hash>/-x` is a base name with `/` where the `-` belongs."""
-    raw = base.encode()
+    raw = enc(base)
     return not CHECKS_THE_DASH and len(raw) > HASH_LEN and raw[HASH_LEN : HASH_LEN + 1] != b"-"
 
 

@@ -34,6 +34,7 @@ from pydantic_core import core_schema
 
 from .hintfmt import magenta
 from .store_dir import store_dir, store_prefix
+from .wire_scalar import WireScalar
 
 if TYPE_CHECKING:
     from .context import ReadContext
@@ -318,3 +319,17 @@ class StorePath:
 
     def __json__(self) -> str:
         return str(self)
+
+
+class StoreBaseName(WireScalar):
+    """A store path spelled as its base name, `StorePath::to_string`, where the wire carries no store directory.
+
+    Read as `StorePath{readString(...)}` reads it (`daemon.cc:1065`): `ValueError` in Nix's words for a base name
+    that is no store path.
+    """
+
+    @classmethod
+    def from_wire(cls, value: str, ctx: ReadContext) -> Self:  # noqa: ARG003 -- a base name names no store directory
+        """`StorePath::StorePath(std::string_view)`: `check_base`."""
+        check_base(value)
+        return cls(value)

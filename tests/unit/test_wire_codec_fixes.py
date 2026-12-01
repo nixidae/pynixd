@@ -14,6 +14,7 @@ from nix_daemon_protocol.drv_output import DrvOutput
 from nix_daemon_protocol.keyed_drv_output import KeyedDrvOutput
 from nix_daemon_protocol.query_realisation import QueryRealisationRequest, QueryRealisationResponse
 from nix_daemon_protocol.realisation import Realisation
+from nix_daemon_protocol.store_path import StoreBaseName
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd.goals.ensure import _only_wanted_outputs  # noqa: PLC2701 -- the filter is the unit
 from pynixd.handlers.add_build_log import AddBuildLogHandler
@@ -61,7 +62,7 @@ class Upstream:
 async def test_add_build_log_forwards_the_framed_log_and_a_base_name() -> None:
     """`daemon.cc:1013-1022` reads a base name, then a framed log."""
     client = BytesWriter("client")
-    await AddBuildLogRequest(path=DRV).to_writer(WriteContext(writer=client, version=PROTOCOL_VERSION))
+    await AddBuildLogRequest(path=StoreBaseName(DRV)).to_writer(WriteContext(writer=client, version=PROTOCOL_VERSION))
     client.write_uint64(5)
     client.write(b"hello")
     client.write_uint64(0)

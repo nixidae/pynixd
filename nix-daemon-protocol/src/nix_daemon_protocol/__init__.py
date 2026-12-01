@@ -202,6 +202,7 @@ from .store_dir import (
 from .store_dir import (
     store_prefix as store_prefix,
 )
+from .store_path import StoreBaseName as StoreBaseName
 from .store_path import StorePath as StorePath
 from .submit_output import SubmitOutputRequest as SubmitOutputRequest
 from .submit_output import SubmitOutputResponse as SubmitOutputResponse

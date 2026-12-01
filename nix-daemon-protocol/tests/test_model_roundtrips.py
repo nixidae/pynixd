@@ -30,7 +30,7 @@ from nix_daemon_protocol.io import BytesReader, BytesWriter
 from nix_daemon_protocol.logs import LogStartActivityStringly
 from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.signature import Signature
-from nix_daemon_protocol.store_path import StorePath
+from nix_daemon_protocol.store_path import StoreBaseName, StorePath
 from nix_daemon_protocol.wire_integer import WireUInt64
 from nix_daemon_protocol.wire_message import WireModel
 from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
@@ -47,6 +47,7 @@ EXEMPLAR_CONTEXT = ReadContext(reader=BytesReader(b""), version=PROTOCOL_VERSION
 PARSED_SCALARS: dict[type, str] = {
     DerivedPath: f"/nix/store/{'0' * 32}-example.drv!out",
     StorePath: f"/nix/store/{'0' * 32}-example",
+    StoreBaseName: f"{'0' * 32}-example.drv",
     Signature: "cache:c2lnbmVk",
     NARHash: "0" * 64,
     ContentAddress: f"fixed:r:sha256:{'0' * 52}",
