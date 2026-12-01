@@ -13,6 +13,7 @@ from .hintfmt import magenta, missing_feature
 
 NIX32_CHARS = "0123456789abcdfghijklmnpqrsvwxyz"
 HASH_SIZES = {"blake3": 32, "md5": 16, "sha1": 20, "sha256": 32, "sha512": 64}
+_NIX32_DIGITS = {char: digit for digit, char in enumerate(NIX32_CHARS)}
 
 
 def nix32_encode(data: bytes) -> str:
@@ -23,18 +24,9 @@ def nix32_encode(data: bytes) -> str:
     """
     if not data:
         return ""
-    size = len(data)
-    result_len = (size * 8 - 1) // 5 + 1
-    result: list[str] = []
-    for n in range(result_len - 1, -1, -1):
-        b = n * 5
-        i = b // 8
-        j = b % 8
-        c = (data[i] >> j) & 0x1F
-        if i + 1 < size:
-            c |= (data[i + 1] << (8 - j)) & 0x1F
-        result.append(NIX32_CHARS[c])
-    return "".join(result)
+    # Digit n is bits 5n..5n+4 of the little-endian number, most significant first: one integer, not a byte walk.
+    value = int.from_bytes(data, "little")
+    return "".join(NIX32_CHARS[(value >> (5 * n)) & 0x1F] for n in range((len(data) * 8 - 1) // 5, -1, -1))
 
 
 _NOT_BASE64 = re.compile(r"[^A-Za-z0-9+/]")
@@ -80,18 +72,17 @@ def parse_hash_algo(name: str, features: frozenset[str] | None = None) -> str:
 def _decode_nix32(text: str) -> bytes:
     """`BaseNix32::decode` (`base-nix-32.cc:42`): a carry past the last byte adds a byte, which the length check of
     `parseLowLevel` then refuses."""
-    out = bytearray()
+    value = 0
     for n, char in enumerate(reversed(text)):
-        digit = NIX32_CHARS.find(char)
-        if digit < 0:
+        digit = _NIX32_DIGITS.get(char)
+        if digit is None:
             raise ValueError(f"invalid character in Nix32 (Nix's Base32 variation) string: '{char}'")
-        i, j = divmod(n * 5, 8)
-        out.extend(bytes(i + 1 - len(out)))
-        out[i] |= (digit << j) & 0xFF
-        if digit >> (8 - j):
-            out.extend(bytes(i + 2 - len(out)))
-            out[i + 1] |= digit >> (8 - j)
-    return bytes(out)
+        value |= digit << (5 * n)
+    if not text:
+        return b""
+    # A byte for each character's lowest bit, and one more when the last character's bits carry past them.
+    size = (len(text) - 1) * 5 // 8 + 1
+    return value.to_bytes(size + (value >> (8 * size) > 0), "little")
 
 
 def _decode_base16(text: str) -> bytes:
