@@ -156,6 +156,10 @@ class NixReader:
     async def readexactly(self, n: int) -> bytes:
         raise NotImplementedError
 
+    async def discard_until_eof(self) -> int:
+        """Drop what the peer still sends, read-ahead included, until it closes; how many bytes that was."""
+        raise NotImplementedError
+
     async def read_uint64(self) -> int:
         value: int = _UINT64_STRUCT.unpack(await self.readexactly(8))[0]
         return value
@@ -247,6 +251,17 @@ class SSHNixReader(NixReader):
         self.reader = reader
         self._buf: bytes = b""
         self._pos = 0
+
+    async def discard_until_eof(self) -> int:
+        dropped = len(self._buf) - self._pos
+        self._buf, self._pos = b"", 0
+        try:
+            while chunk := await self.reader.read(self._READAHEAD):
+                self.bytes_read += len(chunk)
+                dropped += len(chunk)
+        except ssh_connection_lost():
+            pass
+        return dropped
 
     async def readexactly(self, n: int) -> bytes:
         if (len(self._buf) - self._pos) >= n:
@@ -359,6 +374,13 @@ class UnixNixReader(NixReader):
         self.bytes_read += len(chunk)
         self.last_read_at = time.monotonic()
         return chunk
+
+    async def discard_until_eof(self) -> int:
+        dropped = len(self._buf) - self._pos
+        self._buf, self._pos = b"", 0
+        while chunk := await self._receive(self._READAHEAD):
+            dropped += len(chunk)
+        return dropped
 
     async def readexactly(self, n: int) -> bytes:
         if (len(self._buf) - self._pos) >= n:
@@ -587,6 +609,11 @@ class BytesReader(NixReader):
         result = self._data[self._pos : self._pos + n]
         self._pos += n
         return result
+
+    async def discard_until_eof(self) -> int:
+        dropped = len(self._data) - self._pos
+        self._pos = len(self._data)
+        return dropped
 
 
 class SSHNixWriter(NixWriter):

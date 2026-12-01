@@ -7,6 +7,7 @@ and dispatches them to request type handle() classmethods.
 
 from __future__ import annotations
 
+import contextlib
 import time
 import uuid
 from functools import cached_property
@@ -109,6 +110,11 @@ where there is one, and this only where there is not.
 pynixd says what it is in `client_handshake_complete` and in the log it
 writes for every build. It does not need this field to do it.
 """
+
+
+CLOSING_LINGER_SECONDS = 5.0
+"""How long a session that closes on an error waits for the client to stop sending. A Nix client closes as soon as it
+has read the error, so the wait is the time it takes to read it."""
 
 
 class DaemonProxy:
@@ -558,6 +564,7 @@ class DaemonProxy:
                 log.info("handle_op_closing", name=op_name, reason=str(ex))
                 await self.client.flush()
                 await self.send_error(str(ex))
+                await self._linger_before_close()
                 break
             except Exception as ex:
                 result = "error"
@@ -826,6 +833,21 @@ class DaemonProxy:
         await self.local_store.execute(AddTempRootRequest(path=StorePath(str(path))))
 
     # ── Helpers ───────────────────────────────────────────────────────
+
+    async def _linger_before_close(self) -> None:
+        """Read what the client still sends, so it reads the error before the session closes.
+
+        NIX-DEVIATION (#27): a request Nix refuses before `startWork` (`daemon.cc:1113`) ends the worker with the
+        rest of the request unread, such as AddToStoreNar's NAR. A client that is still writing the NAR blocks once
+        the socket buffer is full, and when the worker exits its write fails and it never reads the error; it reads
+        it only if the error arrives before its next frame (`FramedSink`, `remote-store.cc:849`). pynixd drops what
+        the client sends until it closes, at most `CLOSING_LINGER_SECONDS`, so the client reads why whatever the
+        timing. `test_add_to_store_import.py::test_a_refused_upload_larger_than_a_socket_buffer_says_why` measures
+        it. Reverse it if a client must see the close at once.
+        """
+        with anyio.move_on_after(CLOSING_LINGER_SECONDS), contextlib.suppress(ConnectionError, EOFError):
+            dropped = await self.r.discard_until_eof()
+            log.debug("closing_dropped_input", bytes=dropped)
 
     async def send_error(self, msg: str, traces: Sequence[str] = ()) -> None:
         """Send a STDERR_ERROR to the client, with Nix's trace lines outermost first."""
