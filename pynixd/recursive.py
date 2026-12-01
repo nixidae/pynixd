@@ -394,8 +394,6 @@ class RestrictedProxy(DaemonProxy):
         if request.build_mode == BuildMode.REPAIR:
             # `daemon.cc:554`, before `startWork`.
             raise ClosingError("repairing is not allowed because you are not in 'trusted-users'")
-        if request.build_mode not in (BuildMode.NORMAL, BuildMode.CHECK):
-            raise ClosingError("Invalid build mode")
         if request.build_mode != BuildMode.NORMAL:
             raise RestrictedError("unsupported build mode")
         for derived in request.derived_paths:

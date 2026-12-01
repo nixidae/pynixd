@@ -14,6 +14,7 @@ from .realisation import Realisation
 from .store_dir import store_prefix
 from .store_path import StorePath
 from .unkeyed_realisation import UnkeyedRealisation
+from .wire_integer import UINT8, WireEnum
 from .wire_message import WireField, WireModel
 
 # The highest status byte a Nix client can decode. `buildResultStatusTable` in
@@ -79,8 +80,8 @@ class BuildResultStatus(IntEnum):
         return not self.is_success
 
 
-class BuildMode(IntEnum):
-    """Build mode flags from nix daemon protocol."""
+class BuildMode(WireEnum, nix_num=UINT8, invalid="Invalid build mode"):
+    """What a build request asks for: `WorkerProto::Serialise<BuildMode>::read` (`worker-protocol.cc:73`)."""
 
     NORMAL = 0
     REPAIR = 1

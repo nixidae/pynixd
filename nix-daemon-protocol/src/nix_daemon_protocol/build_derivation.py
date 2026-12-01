@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar, Self
 
 from .basic_derivation import BasicDerivation
-from .build_result import BuildResult
+from .build_result import BuildMode, BuildResult
 from .hintfmt import magenta
 from .logging import deserialization_scope
 from .store_path import StorePath
@@ -37,7 +37,7 @@ class BuildDerivationRequest(WireRequest):
     Wire fields (in order):
       drv_path:   length-prefixed StorePath string
       derivation: BasicDerivation struct
-      build_mode: uint64 (BuildMode int)
+      build_mode: BuildMode
     """
 
     op: ClassVar[int] = 36
@@ -46,7 +46,7 @@ class BuildDerivationRequest(WireRequest):
 
     drv_path: StorePath
     derivation: BasicDerivation
-    build_mode: int
+    build_mode: BuildMode
 
     @classmethod
     async def from_reader(cls, ctx: ReadContext) -> Self:
@@ -54,5 +54,5 @@ class BuildDerivationRequest(WireRequest):
         with deserialization_scope(ctx, cls):
             drv_path = StorePath.from_wire(await ctx.reader.read_string(), ctx)
             derivation = await BasicDerivation.read(ctx, derivation_name(drv_path))
-            build_mode = await ctx.reader.read_uint64()
+            build_mode = BuildMode.from_wire_number(await ctx.reader.read_uint64())
             return cls(drv_path=drv_path, derivation=derivation, build_mode=build_mode)

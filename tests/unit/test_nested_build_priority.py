@@ -16,14 +16,14 @@ from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.build_result import failure
 from pynixd.connection import ClientConn
 from pynixd.scheduler import nest, waits_on_nested
-from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildDerivationResponse, StorePath
+from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildDerivationResponse, BuildMode, StorePath
 
 
 def _build(build_id: int, name: str) -> QueuedBuild:
     request = BuildDerivationRequest(
         drv_path=StorePath(f"/nix/store/{build_id:032d}-{name}.drv"),
         derivation=BasicDerivation(platform="x86_64-linux", builder="/bin/sh"),
-        build_mode=0,
+        build_mode=BuildMode.NORMAL,
     )
     return QueuedBuild(BuildId(build_id), request, Answer[BuildDerivationResponse]())
 

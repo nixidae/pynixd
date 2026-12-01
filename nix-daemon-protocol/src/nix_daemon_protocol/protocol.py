@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from enum import IntEnum
 
+from .wire_integer import UNSIGNED, WireEnum
+
 
 class FileIngestionMethod(IntEnum):
     """Method for ingesting files into the store."""
@@ -12,8 +14,8 @@ class FileIngestionMethod(IntEnum):
     NIX_ARCHIVE = 1
 
 
-class GCAction(IntEnum):
-    """Actions for collect-garbage operation."""
+class GCAction(WireEnum, nix_num=UNSIGNED, invalid="Invalid GC action"):
+    """What a `CollectGarbage` request asks for: `WorkerProto::Serialise<GCAction>::read` (`worker-protocol.cc:106`)."""
 
     RETURN_LIVE = 0
     RETURN_DEAD = 1

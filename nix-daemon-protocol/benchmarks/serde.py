@@ -18,6 +18,7 @@ from nix_daemon_protocol import (
     PROTOCOL_VERSION,
     BasicDerivation,
     BuildDerivationRequest,
+    BuildMode,
     BuildPathsWithResultsResponse,
     BuildResult,
     ContentAddress,
@@ -91,7 +92,7 @@ def _workload() -> tuple[WireModel, ...]:
                 args=["--arg", "value"],
                 env={"PATH": "/bin", "system": "x86_64-linux"},
             ),
-            build_mode=0,
+            build_mode=BuildMode.NORMAL,
         ),
         QueryPathInfoResponse(valid=True, info=info),
         BuildPathsWithResultsResponse(

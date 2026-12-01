@@ -9,6 +9,7 @@ from nix_daemon_protocol import (
     AddBuildLogRequest,
     AddMultipleToStoreRequest,
     AddPermRootRequest,
+    BuildMode,
     BuildPathsWithResultsRequest,
     BuildResult,
     OptMicroseconds,
@@ -38,7 +39,7 @@ def test_protocol_support_has_explicit_floor_and_ceiling() -> None:
     [
         (AddMultipleToStoreRequest(repair=0, dont_check_sigs=0), 35),
         (AddBuildLogRequest(path="example-log"), 35),
-        (BuildPathsWithResultsRequest(derived_paths=[], build_mode=0), 35),
+        (BuildPathsWithResultsRequest(derived_paths=[], build_mode=BuildMode.NORMAL), 35),
         (AddPermRootRequest(store_path="/nix/store/example-root", gc_root="/tmp/root"), 36),
     ],
 )

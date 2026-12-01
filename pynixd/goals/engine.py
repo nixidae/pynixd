@@ -423,13 +423,13 @@ class GoalEngine:
     async def get_ensure_derived_path_goal(
         self,
         path: DerivedPath,
-        build_mode: int,
+        build_mode: BuildMode,
         substituter_ids: tuple[str, ...],
         *,
         keys: KeyOverrides = (),
     ) -> EnsureDerivedPathGoal:
         """Return a deduplicated EnsureDerivedPathGoal for the given derived path, under the client's *keys*."""
-        key = EnsureDerivedPathKey(str(path), substituter_fingerprint(substituter_ids), int(build_mode), keys)
+        key = EnsureDerivedPathKey(str(path), substituter_fingerprint(substituter_ids), build_mode, keys)
         async with self._lock:
             goal = self._goals.get(key)
             if goal is None:
@@ -441,7 +441,7 @@ class GoalEngine:
 
     async def get_build_derivation_goal(self, request: BuildDerivationRequest) -> BuildDerivationGoal:
         """Return a deduplicated BuildDerivationGoal for the given build request."""
-        key = BuildDerivationKey(str(request.drv_path), _derivation_fingerprint(request), int(request.build_mode))
+        key = BuildDerivationKey(str(request.drv_path), _derivation_fingerprint(request), request.build_mode)
         async with self._lock:
             goal = self._goals.get(key)
             if goal is None:

@@ -17,6 +17,7 @@ from nix_daemon_protocol import wire_message
 from nix_daemon_protocol.address import fixed_output_address
 from nix_daemon_protocol.build_derivation import BuildDerivationRequest
 from nix_daemon_protocol.context import ReadContext
+from nix_daemon_protocol.exceptions import DaemonProtocolError
 from nix_daemon_protocol.io import BytesReader
 from nix_daemon_protocol.store_dir_config import content_addressed_path
 
@@ -31,10 +32,10 @@ def _frame(token: bytes | int) -> bytes:
     return struct.pack("<Q", len(token)) + token + b"\0" * (-len(token) % 8)
 
 
-def _request(drv_path: str, output_path: str) -> bytes:
+def _request(drv_path: str, output_path: str, mode: int = 0) -> bytes:
     output: list[bytes | int] = [b"out", output_path.encode(), b"r:sha256", HEX.encode()]
     derivation: list[bytes | int] = [1, *output, 0, b"x86_64-linux", b"/bin/sh", 0, 0]
-    return b"".join(map(_frame, [drv_path.encode(), *derivation, 0, NEXT_OP]))
+    return b"".join(map(_frame, [drv_path.encode(), *derivation, mode, NEXT_OP]))
 
 
 @pytest.fixture(params=["compiled", "interpreted"])
@@ -71,3 +72,15 @@ async def test_a_path_that_is_no_derivation_is_refused_before_the_derivation_is_
         await BuildDerivationRequest.from_reader(ReadContext(reader=reader, version=(1 << 8) | 38))
     assert ANSI.sub("", str(refused.value)) == f"store path '{'b' * 32}-x' is not a valid derivation path"
     assert reader.tell() == len(_frame(f"/nix/store/{'b' * 32}-x".encode()))
+
+
+@pytest.mark.usefixtures("codec")
+@pytest.mark.parametrize(
+    ("mode", "words"), [(3, "Invalid build mode"), (256, "serialised integer 256 is too large for type 'h'")]
+)
+async def test_a_mode_that_names_none_is_refused_in_nix_words(mode: int, words: str) -> None:
+    """`WorkerProto::Serialise<BuildMode>::read` (`worker-protocol.cc:73`), which `daemon.cc:641` calls."""
+    reader = BytesReader(_request(f"/nix/store/{'b' * 32}-x.drv", _fixed("x"), mode))
+    with pytest.raises(DaemonProtocolError) as refused:
+        await BuildDerivationRequest.from_reader(ReadContext(reader=reader, version=(1 << 8) | 38))
+    assert ANSI.sub("", str(refused.value)) == words

@@ -20,6 +20,7 @@ import nix_daemon_protocol
 from nix_daemon_protocol import PROTOCOL_VERSION
 from nix_daemon_protocol.basic_derivation import BasicDerivation
 from nix_daemon_protocol.build_derivation import BuildDerivationRequest
+from nix_daemon_protocol.build_result import BuildMode
 from nix_daemon_protocol.constants import FEATURE_NAMED_ACTIVITIES
 from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.context import ReadContext, WriteContext
@@ -62,7 +63,7 @@ MODEL_EXEMPLARS: dict[type[WireModel], WireModel] = {
             args=["-c", "true"],
             env={"out": f"/nix/store/{'1' * 32}-example"},
         ),
-        build_mode=1,
+        build_mode=BuildMode.REPAIR,
     ),
 }
 """Models whose read checks one field against another, so no field-by-field exemplar reads: a `.drv` path names

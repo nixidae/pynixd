@@ -137,7 +137,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     engine: GoalEngine
     derived_path: DerivedPath
-    build_mode: int
+    build_mode: BuildMode
     substituter_ids: tuple[str, ...]
     keys: KeyOverrides = ()
     """The client's key settings, which every substitute of this goal must meet."""
@@ -313,7 +313,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     async def _hold_ahead(self, drv_path: StorePath, parsed: Derivation) -> None:
         """Count the build this goal will run once its inputs exist, so a pool can launch for it early."""
-        if await self.engine.expect(str(drv_path), outline(parsed), BuildMode(self.build_mode), list(self._watchers)):
+        if await self.engine.expect(str(drv_path), outline(parsed), self.build_mode, list(self._watchers)):
             self._ahead = str(drv_path)
 
     def _release_ahead(self) -> None:
@@ -986,7 +986,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             await self.engine.ctx.local_store.execute(
                 BuildPathsRequest(
                     derived_paths=[derived],
-                    build_mode=int(self.build_mode),
+                    build_mode=self.build_mode,
                 ),
                 client=client,
                 mark=False,
@@ -1073,7 +1073,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
         request = BuildPathsRequest(
             derived_paths=[self.derived_path],
-            build_mode=int(self.build_mode),
+            build_mode=self.build_mode,
         )
         # One line for each attempt, so a run can say whether the upstream
         # call ran at all and which derived path it named. The query that
@@ -1733,7 +1733,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         )
 
     @property
-    def _input_mode(self) -> int:
+    def _input_mode(self) -> BuildMode:
         """`derivation-resolution-goal.cc:46`: an input builds normally, unless the request repairs."""
         return BuildMode.NORMAL if self.build_mode == BuildMode.CHECK else self.build_mode
 

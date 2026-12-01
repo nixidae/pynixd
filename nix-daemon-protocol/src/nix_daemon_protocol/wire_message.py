@@ -23,7 +23,7 @@ from pydantic_core import PydanticUndefined
 
 from .context import ReadContext, WriteContext
 from .logging import deserialization_scope
-from .wire_integer import BOOL, WireUInt64, strict_bool
+from .wire_integer import BOOL, WireEnum, WireUInt64, strict_bool
 from .wire_scalar import is_wire_scalar
 
 
@@ -127,6 +127,12 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
             return ann.from_wire_number(await ctx.reader.read_uint64())
 
         return _read_uint64_model
+    if isinstance(ann, type) and issubclass(ann, WireEnum):
+
+        async def _read_wire_enum(ctx: ReadContext) -> WireEnum:
+            return ann.from_wire_number(await ctx.reader.read_uint64())
+
+        return _read_wire_enum
     # IntEnum — read uint64, convert to enum member
     if isinstance(ann, type) and issubclass(ann, IntEnum):
 

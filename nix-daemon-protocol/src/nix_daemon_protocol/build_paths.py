@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from .build_result import BuildMode
 from .derived_path import DerivedPath
 from .wire_message import WireField
 from .wire_ops import WireRequest, WireResponse
@@ -29,4 +30,4 @@ class BuildPathsRequest(WireRequest):
     response_type = BuildPathsResponse
     forward: ClassVar[bool] = False
     derived_paths: list[DerivedPath] = WireField(default_factory=list)
-    build_mode: int
+    build_mode: BuildMode

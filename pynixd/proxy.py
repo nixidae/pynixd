@@ -610,14 +610,6 @@ class DaemonProxy:
         ):
             # `daemon.cc:554,572`, before `startWork`, so Nix closes the connection.
             raise ClosingError("repairing is not allowed because you are not in 'trusted-users'")
-        if isinstance(request, BuildPathsRequest | BuildPathsWithResultsRequest) and request.build_mode not in (
-            BuildMode.NORMAL,
-            BuildMode.REPAIR,
-            BuildMode.CHECK,
-        ):
-            # `WorkerProto::Serialise<BuildMode>::read` throws while the
-            # request is read, before `startWork` (`worker-protocol.cc:70`).
-            raise ClosingError("Invalid build mode")
         if isinstance(request, BuildPathsWithResultsRequest | BuildPathsRequest | QueryMissingRequest):
             engine = self.goal_engine
             self.request_id = engine.request_id

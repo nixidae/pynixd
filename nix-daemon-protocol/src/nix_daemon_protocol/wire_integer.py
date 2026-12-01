@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import Any, ClassVar, Self
 
 from pydantic_core import core_schema
 
-from .exceptions import SerialisationError
+from .exceptions import DaemonProtocolError, SerialisationError
 from .hintfmt import magenta
 
 
@@ -35,11 +36,41 @@ UINT64 = NixNum("m", (1 << 64) - 1)
 TIME_T = NixNum("l", (1 << 63) - 1)
 BOOL = NixNum("b", 1)
 """`conn.from >> b` for a `bool b`, which is `readNum<bool>`. Not every flag: `readInt` reads an `unsigned int`."""
+UINT8 = NixNum("h", (1 << 8) - 1)
+UNSIGNED = NixNum("j", (1 << 32) - 1)
+"""`unsigned int`, which `readInt` reads."""
 
 
 def strict_bool(number: int) -> bool:
     """A flag read as `readNum<bool>` reads it."""
     return bool(BOOL.check(number))
+
+
+class WireEnum(IntEnum):
+    """An enum that Nix reads as `readNum<T>` and then a `switch`, which refuses a number no member has.
+
+    A subclass names both: `class BuildMode(WireEnum, nix_num=UINT8, invalid="Invalid build mode")`. Both codecs
+    read it with `from_wire_number`, so a refusal comes from the reader, where Nix's comes from.
+    """
+
+    _nix_num: ClassVar[NixNum]
+    """What `readNum` reads the number into."""
+    _invalid: ClassVar[str]
+    """What the `default:` arm of the `switch` throws."""
+
+    def __init_subclass__(cls, *, nix_num: NixNum, invalid: str, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._nix_num = nix_num
+        cls._invalid = invalid
+
+    @classmethod
+    def from_wire_number(cls, number: int) -> Self:
+        """The member *number* names, refused as Nix's reader refuses it."""
+        checked = cls._nix_num.check(number)
+        try:
+            return cls(checked)
+        except ValueError:
+            raise DaemonProtocolError(cls._invalid) from None
 
 
 class WireUInt64(int):

@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from pynixd_store.signing import KeyOverrides
 
     from ..connection import ClientConn
+    from ..serde import BuildMode
 
 
 def keys_for(client: ClientConn | None) -> KeyOverrides:
@@ -26,7 +27,7 @@ class EnsureDerivedPathKey:
 
     derived_path: str
     substituter_fingerprint: str
-    build_mode: int
+    build_mode: BuildMode
     """A check of a derivation and the normal build of it as an input are two goals."""
     keys: KeyOverrides = ()
     """The client's key settings: they decide which substitute the goal may take."""
@@ -38,7 +39,7 @@ class BuildDerivationKey:
 
     drv_path: str
     derivation_fingerprint: str
-    build_mode: int
+    build_mode: BuildMode
 
 
 @dataclass(frozen=True)

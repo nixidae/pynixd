@@ -25,7 +25,7 @@ from pydantic_core import PydanticUndefined
 
 from .context import ReadContext, WriteContext
 from .logging import deserialization_scope
-from .wire_integer import BOOL, WireUInt64, strict_bool
+from .wire_integer import BOOL, WireEnum, WireUInt64, strict_bool
 from .wire_message import WireModel, _nested_context, _wire_fields
 from .wire_ops import WireRequest, write_request_prelude
 from .wire_scalar import WireScalarLike, is_wire_scalar
@@ -194,6 +194,8 @@ def _wire_node(annotation: type, errors: str = "strict") -> WireNode:
         raise TypeError(f"No wire node for {annotation!r}")
     if annotation is bytes:
         return _Primitive("bytes")
+    if isinstance(annotation, type) and issubclass(annotation, WireEnum):
+        return _Integer(annotation.from_wire_number)
     if isinstance(annotation, type) and issubclass(annotation, IntEnum):
         return _Enum(annotation)
     if is_wire_scalar(annotation):
@@ -617,6 +619,12 @@ def _reader_for(annotation: type, version: int, features: frozenset[str]) -> Rea
             return await ctx.reader.read_bytes()
 
         return read_bytes
+    if isinstance(annotation, type) and issubclass(annotation, WireEnum):
+
+        async def read_wire_enum(ctx: ReadContext) -> WireEnum:
+            return annotation.from_wire_number(await ctx.reader.read_uint64())
+
+        return read_wire_enum
     if isinstance(annotation, type) and issubclass(annotation, IntEnum):
 
         async def read_enum(ctx: ReadContext) -> IntEnum:

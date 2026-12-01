@@ -11,7 +11,7 @@ import pytest
 
 from nix_daemon_protocol.build_derivation import BuildDerivationRequest, BuildDerivationResponse
 from nix_daemon_protocol.build_resources import BuildResources, ResourceSample
-from nix_daemon_protocol.build_result import BuildResult, BuildResultStatus
+from nix_daemon_protocol.build_result import BuildMode, BuildResult, BuildResultStatus
 from nix_daemon_protocol.derivation_output import DerivationOutput
 from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.store_path import StorePath
@@ -87,7 +87,7 @@ async def test_the_job_and_the_result_read_back_as_written() -> None:
     request = BuildDerivationRequest(
         drv_path=StorePath("/nix/store/00000000000000000000000000000003-x.drv"),
         derivation=BasicDerivation(platform="x86_64-linux", builder="/bin/sh", args=["-c", "true"]),
-        build_mode=0,
+        build_mode=BuildMode.NORMAL,
     )
     response = BuildDerivationResponse(result=failure("x" * 10_000))
 
@@ -122,7 +122,7 @@ def _realising(outputs: dict[str, DerivationOutput], realised: dict[str, str]) -
     request = BuildDerivationRequest(
         drv_path=StorePath("/nix/store/00000000000000000000000000000003-x.drv"),
         derivation=BasicDerivation(outputs=outputs, platform="x86_64-linux", builder="/bin/sh"),
-        build_mode=0,
+        build_mode=BuildMode.NORMAL,
     )
     result = BuildResult(
         status=BuildResultStatus.BUILT,
@@ -163,7 +163,7 @@ def test_a_farm_holds_the_inputs_and_what_the_template_runs() -> None:
     request = BuildDerivationRequest(
         drv_path=StorePath("/nix/store/00000000000000000000000000000003-x.drv"),
         derivation=BasicDerivation(input_srcs={StorePath(INPUT)}, platform="x86_64-linux", builder="/bin/sh"),
-        build_mode=0,
+        build_mode=BuildMode.NORMAL,
     )
     template_paths = template_store_paths(FARM_TEMPLATE)
 
@@ -194,7 +194,7 @@ def test_a_runner_s_store_holds_the_inputs_and_the_shell_alone() -> None:
     request = BuildDerivationRequest(
         drv_path=StorePath("/nix/store/00000000000000000000000000000003-x.drv"),
         derivation=BasicDerivation(input_srcs={StorePath(INPUT)}, platform="x86_64-linux", builder="/bin/sh"),
-        build_mode=0,
+        build_mode=BuildMode.NORMAL,
     )
     shell = "/nix/store/00000000000000000000000000000009-busybox"
 

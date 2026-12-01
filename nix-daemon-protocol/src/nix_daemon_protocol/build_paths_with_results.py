@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from .build_result import BuildMode
 from .derived_path import DerivedPath
 from .keyed_build_result import KeyedBuildResult
 from .wire_message import WireField
@@ -19,7 +20,7 @@ class BuildPathsWithResultsResponse(WireResponse):
 class BuildPathsWithResultsRequest(WireRequest):
     """BuildPathsWithResults request — same wire format as BuildPaths.
 
-    Wire fields: list[DerivedPath] then build_mode uint64. `BuildPathsRequest`
+    Wire fields: list[DerivedPath] then a `BuildMode`. `BuildPathsRequest`
     gives the reason the order matters.
     """
 
@@ -27,4 +28,4 @@ class BuildPathsWithResultsRequest(WireRequest):
     forward: ClassVar[bool] = False
     response_type = BuildPathsWithResultsResponse
     derived_paths: list[DerivedPath] = WireField(default_factory=list)
-    build_mode: int
+    build_mode: BuildMode
