@@ -35,6 +35,7 @@ from pynixd_store.drv_parser import Derivation
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput, StorePath
 from pynixd_store.utils import nix32_encode
+from tests import goal_fakes
 from tests.goal_fakes import FakeGoalEngine, FakeSubstituteGoal
 from tests.goal_group import result_of
 
@@ -98,23 +99,8 @@ class FakeLocalStore:
         return IsValidPathResponse(valid=str(request.path) in self.valid)
 
 
-class FakeBuildGoal:
+class FakeBuildGoal(goal_fakes.FakeBuildGoal):
     """A build goal that records its request and answers for every output."""
-
-    may_reach_a_root_goal = False
-    """A build goal reaches no root goal, so a caller keeps its place. Issue nixidae/nixidae#246."""
-
-    def __init__(self, request: BuildDerivationRequest) -> None:
-        self.request = request
-
-    async def subscribe(self, client: Any) -> None:
-        del client
-
-    async def start(self) -> None:
-        """`Goal.start` begins the build and does not wait. Issue nixidae/nixidae#246."""
-
-    async def wait_until_it_reached_the_queue(self) -> None:
-        """This fake needs no queue, so the build is on it at once."""
 
     async def result(self) -> GoalResult:
         result = goal_success()
@@ -149,7 +135,7 @@ class FakeEngine(FakeGoalEngine):
 
     def __init__(self, valid: frozenset[str] = frozenset()) -> None:
         self.ctx = FakeContext(valid)
-        self.build_goals: list[FakeBuildGoal] = []
+        self.build_goals = []
 
     async def hold_what_it_made(self, result: Any) -> None:
         del result
