@@ -25,8 +25,10 @@ import lz4.frame
 import structlog
 import zstandard as zstd
 
+from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
+from pynixd_store.build_trace import parse_build_trace_value
 from pynixd_store.nar_info import COMPRESSIONS as COMPRESSIONS, parse_nar_info
 from pynixd_store.store_path import StorePath
 from pynixd_store.utils import nix32_encode
@@ -158,12 +160,14 @@ class BinaryCacheStore(Store):
         if text is None:
             return None
         try:
-            parsed = Realisation.model_validate_json(text)
+            value = parse_build_trace_value(text)
         except ValueError as ex:
-            raise CacheFault(f"while parsing file '{name}' as a realisation for key '{drv_output}'") from ex
-        if parsed.out_path is None:
-            raise CacheFault(f"realisation '{name}' of '{self.store_id}' names no output path")
-        return parsed.model_copy(update={"id": drv_output, "signatures": sorted(parsed.signatures)})
+            raise CacheFault(f"while parsing file '{name}' as a build trace value for key '{drv_output}'") from ex
+        return Realisation(
+            id=drv_output,
+            out_path=value.out_path,
+            signatures=[Signature(signature) for signature in sorted(value.signatures)],
+        )
 
     @abstractmethod
     def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:

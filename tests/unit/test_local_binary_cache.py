@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import lzma
@@ -257,6 +258,9 @@ async def test_want_mass_query_comes_from_the_url_before_nix_cache_info(tmp_path
 
 DRV = StorePath("/nix/store/00000000000000000000000000000003-thing.drv")
 DRV_OUTPUT = DrvOutput(f"sha256:{'ab' * 32}!out")
+# Signatures Nix reads: `Signature::parse` refuses one whose Base64 decodes to no byte, such as `k:a`.
+SIG_A = f"k:{base64.b64encode(bytes(64)).decode()}"
+SIG_B = f"k:{base64.b64encode(b'\x01' * 64).decode()}"
 
 
 @pytest.mark.parametrize(
@@ -273,11 +277,11 @@ async def test_a_realisation_reads_from_the_layout_of_the_local_nix(
     root = _cache(tmp_path / "cache")
     doi = root / name
     doi.parent.mkdir(parents=True, exist_ok=True)
-    doi.write_text(json.dumps({"outPath": PATH.name, "signatures": ["k:b", "k:a"], **body}))
+    doi.write_text(json.dumps({"outPath": PATH.name, "signatures": [SIG_B, SIG_A], **body}))
     store = await _store(root)
     found = await store.find_realisation(DRV_OUTPUT, DRV, by_path=by_path)
     assert found is not None
-    assert (found.id, str(found.out_path), found.signatures) == (DRV_OUTPUT, str(PATH), ["k:a", "k:b"])
+    assert (found.id, str(found.out_path), found.signatures) == (DRV_OUTPUT, str(PATH), [SIG_A, SIG_B])
     assert await store.find_realisation(DRV_OUTPUT, DRV, by_path=not by_path) is None
 
 
@@ -286,6 +290,25 @@ async def test_a_realisation_the_cache_cannot_parse_is_a_fault(tmp_path: Path) -
     root = _cache(tmp_path / "cache")
     (root / "realisations").mkdir()
     (root / f"realisations/{DRV_OUTPUT}.doi").write_text("{not json")
+    store = await _store(root)
+    with pytest.raises(CacheFault):
+        await store.find_realisation(DRV_OUTPUT, DRV, by_path=False)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"outPath": "../../../etc/passwd"},
+        {"outPath": str(PATH)},
+        {"out_path": PATH.name},
+        {"outPath": PATH.name, "signatures": ["k:a"]},
+    ],
+)
+async def test_a_realisation_nix_refuses_is_a_fault(tmp_path: Path, body: dict[str, Any]) -> None:
+    """Nix's `UnkeyedRealisation` reader refuses each (`realisation.cc`, `path.cc`), and a cache is not trusted."""
+    root = _cache(tmp_path / "cache")
+    (root / "realisations").mkdir()
+    (root / f"realisations/{DRV_OUTPUT}.doi").write_text(json.dumps(body))
     store = await _store(root)
     with pytest.raises(CacheFault):
         await store.find_realisation(DRV_OUTPUT, DRV, by_path=False)
