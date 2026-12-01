@@ -12,6 +12,10 @@ long as it took to boot, within the pool's `idle_seconds` and
 `idle_max_seconds`, and no build waits for its pool; one stuck booting past
 `launch_timeout` is terminated too.
 
+A pool with a `claim_weight` also launches for its backlog: the builds it
+takes, queued or waiting on their inputs (`backlog_machines`). It keeps
+the machines the backlog pays for, idle or not.
+
 A single-use pool's instance takes one build. Once it has, it gives no slot
 but still counts against the pool's maximum, and it is terminated as soon as
 that build ends, whether or not builds wait: a build that waits needs a new
@@ -77,6 +81,8 @@ class Pool:
     """Boots of an instance a build must be expected to run for this pool to claim it; `claiming_pool`."""
     boot_seconds: float = 60.0
     """The boot `claim_weight` prices before one is measured."""
+    unknown_build_seconds: float = 30.0
+    """What the backlog counts for a build with no history; `backlog_machines`."""
 
     def idle_limit(self, boot_seconds: float | None) -> float:
         """How long an instance that took *boot_seconds* to register may idle: its boot, within the pool's bounds."""
@@ -170,6 +176,35 @@ def claiming_pool(
     return pool.name if expected_seconds >= pool.claim_weight * boot else None
 
 
+@dataclass(frozen=True, slots=True)
+class Backlog:
+    """The builds a pool's machines would take, and the stores outside the pool that take them now."""
+
+    known_seconds: float = 0.0
+    """The expected seconds of the builds with history."""
+    unknown: int = 0
+    """Builds with no history."""
+    slots: int = 0
+    """Build slots of the stores outside the pool that take these builds."""
+
+    def seconds(self, pool: Pool) -> float:
+        return self.known_seconds + self.unknown * pool.unknown_build_seconds
+
+
+def backlog_machines(pool: Pool, backlog: Backlog, boot: float) -> int:
+    """How many of *pool*'s machines *backlog* pays for. nixidae/nixidae#1740.
+
+    A machine pays when the backlog, spread over every slot, keeps it busy for `claim_weight` boots: the
+    largest n with `seconds / (slots + n * pool.slots) >= claim_weight * boot`, up to `max_instances`. Builds
+    each too short to claim a machine (`claiming_pool`) pay for one together. A pool without a weight
+    launches for no backlog.
+    """
+    if pool.claim_weight is None:
+        return 0
+    paid = (backlog.seconds(pool) / (pool.claim_weight * boot) - backlog.slots) / pool.slots
+    return min(max(math.floor(paid), 0), pool.max_instances)
+
+
 def free_slots(pool: Pool, one: Held) -> int:
     """The builds *one* can still take: all its slots while it boots, none once a single-use one is used."""
     if one.state is InstanceState.PENDING:
@@ -179,8 +214,16 @@ def free_slots(pool: Pool, one: Held) -> int:
     return max(pool.slots - one.builds, 0)
 
 
-def decide(pools: Sequence[Pool], waiting: Sequence[Want], held: Sequence[Held], now: float) -> Decision:
+def decide(
+    pools: Sequence[Pool],
+    waiting: Sequence[Want],
+    held: Sequence[Held],
+    now: float,
+    paid: Mapping[str, int] | None = None,
+) -> Decision:
+    """*paid*: by pool, the machines its backlog pays for (`backlog_machines`)."""
     demand = attribute(pools, waiting)
+    paid = paid or {}
     launch: dict[str, int] = {}
     terminate: dict[str, EndReason] = {}
     for pool in pools:
@@ -193,7 +236,7 @@ def decide(pools: Sequence[Pool], waiting: Sequence[Want], held: Sequence[Held],
         live = [one for one in mine if one.id not in terminate]
         lasting = [one for one in live if one.notice is None]
         free = sum(free_slots(pool, one) for one in lasting)
-        need = math.ceil(max(demand[pool.name] - free, 0) / pool.slots)
+        need = max(math.ceil(max(demand[pool.name] - free, 0) / pool.slots), paid.get(pool.name, 0) - len(lasting))
         room = pool.max_instances - len(lasting)
         short = max(pool.min_instances - len(lasting), 0)
         count = max(min(need, room), short, 0)
@@ -201,7 +244,7 @@ def decide(pools: Sequence[Pool], waiting: Sequence[Want], held: Sequence[Held],
             launch[pool.name] = count
         if demand[pool.name]:
             continue
-        spare = len(lasting) - pool.min_instances
+        spare = len(lasting) - max(pool.min_instances, paid.get(pool.name, 0))
         idle = sorted(
             (
                 one

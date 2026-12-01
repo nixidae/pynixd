@@ -42,7 +42,7 @@ from .results import goal_failure, goal_success
 from .substitute import SubstituteAttempt, SubstitutePathGoal, substituter_fingerprint
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
 
     from nix_daemon_protocol.ids import BuildId
     from pynixd_store.content_address import ContentAddress
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
     from ..connection import ClientConn
     from ..context import PynixdContext
-    from ..serde import BuildPathsWithResultsResponse
+    from ..serde import BasicDerivation, BuildPathsWithResultsResponse
     from ..store import Store
     from ..substitution_queue import SubstitutionQueue
     from .goal import Goal
@@ -190,6 +190,19 @@ class GoalEngine:
         if scheduler is None:
             return
         await scheduler.queue.release_request(self.request_id)
+
+    async def expect(
+        self, drv_path: str, derivation: BasicDerivation, build_mode: BuildMode, clients: Sequence[ClientConn]
+    ) -> bool:
+        """`Scheduler.expect`: hold a build that waits for its inputs in the scheduler's backlog; whether it did."""
+        scheduler = self.ctx.scheduler
+        return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients)
+
+    def release_expected(self, drv_path: str) -> None:
+        """Release what `expect` held: the build reached the queue, or its goal ended."""
+        scheduler = self.ctx.scheduler
+        if scheduler is not None:
+            scheduler.ahead.release(drv_path)
 
     async def subscribe_build(self, build_id: BuildId, client: ClientConn) -> bool:
         """Subscribe *client* to real-time log output for the given *build_id*."""

@@ -14,7 +14,7 @@ from nix_daemon_protocol.exceptions import DaemonProtocolError
 from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.single_derived_path import SingleDerivedPath
 from pynixd_store.drv_hash import output_hashes
-from pynixd_store.drv_parser import ChildMapNode, to_basic_derivation
+from pynixd_store.drv_parser import ChildMapNode, outline, to_basic_derivation
 from pynixd_store.hintfmt import (
     ANSI_NORMAL as _ANSI_NORMAL,
     ANSI_RED as _ANSI_RED,
@@ -147,6 +147,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     for a goal that waits for that input. Issue nixidae/nixidae#246.
     """
 
+    _ahead: str | None = None
+    """The derivation this goal holds in `Scheduler.ahead` while it waits for its inputs. nixidae/nixidae#1740."""
+
     _wanted_by_a_goal: bool = False
     """True when another goal waits for this one.
 
@@ -278,6 +281,17 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return await self._tell_the_client_it_failed(result)
         finally:
             self._note_that_it_decided()
+            self._release_ahead()
+
+    async def _hold_ahead(self, drv_path: StorePath, parsed: Derivation) -> None:
+        """Count the build this goal will run once its inputs exist, so a pool can launch for it early."""
+        if await self.engine.expect(str(drv_path), outline(parsed), BuildMode(self.build_mode), list(self._watchers)):
+            self._ahead = str(drv_path)
+
+    def _release_ahead(self) -> None:
+        if self._ahead is not None:
+            self.engine.release_expected(self._ahead)
+        self._ahead = None
 
     def _name_what_really_failed(self, result: GoalResult) -> GoalResult:
         """Record the derivation whose own build started this failure.
@@ -547,6 +561,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         if refusal is not None:
             return refusal
 
+        await self._hold_ahead(drv_path, parsed)
         inputs = await self._realise_input_derivations(parsed)
         child_results = [result for _, result in inputs]
         failed_inputs = await self._refuse_a_failed_input(
@@ -639,6 +654,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         await self._wait_for_my_turn()
         await build_goal.start()
         await build_goal.wait_until_it_reached_the_queue()
+        self._release_ahead()
         self._note_that_it_decided()
         result = await self.run_child(build_goal)
         if checking and impure and result_succeeded(result.result):

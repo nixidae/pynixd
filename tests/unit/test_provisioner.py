@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import itertools
 import os
 from typing import TYPE_CHECKING
@@ -11,6 +12,7 @@ import anyio
 import pytest
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
+from pynixd.ahead import Ahead, AheadKind, Tally
 from pynixd.config import (
     GhaSettings,
     GhaTemplateSettings,
@@ -19,6 +21,9 @@ from pynixd.config import (
     PynixdSettings,
 )
 from pynixd.context import PynixdContext
+from pynixd.pressure import BuildLimit
+from pynixd.provisioning.decide import Backlog
+from pynixd.provisioning.demand import backlogs
 from pynixd.provisioning.provider import Machine, MachineState, NoCapacity
 from pynixd.provisioning.provisioner import (
     INSTANCE_TAG,
@@ -619,6 +624,7 @@ async def test_run_attaches_the_pools_to_the_scheduler(tmp_path: Path, monkeypat
     """The tests above attach by hand; `run` must do the same, or the claim works in tests alone."""
     async with _beside_pods(tmp_path, claim_weight=3.0) as (world, placed):
         world.scheduler.claim = lambda *_: None
+        world.scheduler.ahead = Ahead()
         stepped = anyio.Event()
 
         async def step() -> float:
@@ -631,8 +637,98 @@ async def test_run_attaches_the_pools_to_the_scheduler(tmp_path: Path, monkeypat
                 group.start_soon(world.provisioner.run)
                 await stepped.wait()
                 group.cancel_scope.cancel()
+        assert world.scheduler.ahead.enabled
         build = await world.want("1", seconds=600)
         assert placed == {}, f"claimed: {build.build_id} waits"
+
+
+ARM_AHEAD = AheadKind(
+    "aarch64-linux", frozenset(), BuildMode.NORMAL, build_local=False, builders=None, pools=frozenset()
+)
+
+
+def _ahead(world: _World, count: int, kind: AheadKind = ARM_AHEAD) -> None:
+    """Hold *count* builds with no history ahead of the queue, as goals waiting on their inputs do."""
+    for n in range(count):
+        world.scheduler.ahead.hold(f"{kind}-{n}.drv", kind, None)
+
+
+def _pods_take(world: _World, builds: int) -> None:
+    pods = world.scheduler.stores[PODS]
+    pods.build_limit = BuildLimit(str(PODS), builds, pods.pressure_settings)
+
+
+async def test_a_backlog_ahead_of_the_queue_launches_while_the_pods_have_room(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    """nixidae/nixidae#1740: 20 builds of 30 s on 4 pod slots pay for 2 machines of 90 s each."""
+    world, _ = claiming
+    _pods_take(world, 4)
+    _ahead(world, 20)
+    await world.provisioner.step()
+    assert world.provider.launches == 2
+
+
+async def test_a_backlog_the_pods_clear_soon_launches_nothing(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, _ = claiming
+    _pods_take(world, 48)
+    _ahead(world, 20)
+    await world.provisioner.step()
+    assert world.provider.launches == 0
+
+
+async def test_builds_ahead_no_machine_of_the_pool_takes_launch_nothing(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, _ = claiming
+    _pods_take(world, 4)
+    _ahead(world, 20, dataclasses.replace(ARM_AHEAD, platform="x86_64-linux"))
+    _ahead(world, 20, dataclasses.replace(ARM_AHEAD, builders=frozenset()))
+    _ahead(world, 20, dataclasses.replace(ARM_AHEAD, build_local=True))
+    _ahead(world, 20, dataclasses.replace(ARM_AHEAD, build_mode=BuildMode.CHECK))
+    await world.provisioner.step()
+    assert world.provider.launches == 0
+
+
+async def test_a_queued_build_no_store_took_is_backlog(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, placed = claiming
+    _pods_take(world, 1)
+    for n in range(3):
+        await world.want(str(n), seconds=60)
+    assert len(placed) == 1
+    found = backlogs(world.provisioner.pools, world.scheduler.queue.queue, {}, {"arm": 1})
+    assert found == {"arm": Backlog(unknown=2, slots=1)}, "the placed build is not backlog"
+
+
+async def test_a_pool_without_a_weight_counts_nothing_ahead(tmp_path: Path) -> None:
+    async with _beside_pods(tmp_path, claim_weight=None) as (world, _):
+        assert not world.scheduler.ahead.enabled
+        derivation = BasicDerivation(platform="aarch64-linux", builder="")
+        assert not await world.scheduler.expect("a.drv", derivation, BuildMode.NORMAL, [])
+        assert len(world.scheduler.ahead) == 0
+
+
+async def test_the_scheduler_holds_a_build_ahead_as_its_queue_would(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, _ = claiming
+    derivation = BasicDerivation(
+        platform="aarch64-linux", builder="", env={"requiredSystemFeatures": "big-parallel", "preferLocalBuild": "1"}
+    )
+    assert await world.scheduler.expect("a.drv", derivation, BuildMode.NORMAL, [])
+    kind = AheadKind(
+        "aarch64-linux",
+        frozenset({"big-parallel"}),
+        BuildMode.NORMAL,
+        build_local=True,
+        builders=None,
+        pools=frozenset(),
+    )
+    assert world.scheduler.ahead.tallies() == {kind: Tally(builds=1, unknown=1)}
 
 
 def test_a_pool_whose_idle_maximum_is_under_its_minimum_is_refused() -> None:

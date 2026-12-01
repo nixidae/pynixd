@@ -51,7 +51,7 @@ from pynixd_store.drv_hash import output_hashes
 from pynixd_store.drv_parser import parse_drv
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
-from tests.goal_fakes import FakeSubstituteGoal
+from tests.goal_fakes import FakeGoalEngine, FakeSubstituteGoal
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
@@ -209,7 +209,7 @@ class FoundSubstituteGoal:
         return SubstituteAttempt(found=True, result=result)
 
 
-class FakeEngine:
+class FakeEngine(FakeGoalEngine):
     substitution_queue = None
     """No backend: the goal asks the daemon only for a client that names a substituter."""
 

@@ -6,6 +6,10 @@ A build counts when the last scheduling pass left it with no store
 `preferLocalBuild`, or for machines its client named, does not: a new
 machine would not take it. A build whose client named a pool does: that
 pool's new machine takes it.
+
+A pool's backlog (`backlogs`) counts by the same rule, over every queued
+build and every build a goal will run once its inputs exist
+(`Scheduler.ahead`). nixidae/nixidae#1740.
 """
 
 from __future__ import annotations
@@ -14,28 +18,33 @@ from typing import TYPE_CHECKING
 
 from ..serde import BuildMode
 from ..system_features import effective_required_features
-from .decide import Pool, Want
+from .decide import Backlog, Pool, Want
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Set
+    from collections.abc import Iterable, Mapping, Sequence, Set
 
-    from nix_daemon_protocol.ids import BuildId
+    from nix_daemon_protocol.ids import BuildId, StoreId
 
+    from ..ahead import AheadKind, Tally
     from ..build_queue import QueuedBuild
 
 
+def reaching(builders: frozenset[StoreId] | None, pools: frozenset[str]) -> bool:
+    """Whether a build may run on a pool's machine: its client named no builders, or named a pool."""
+    return builders is None or bool(pools)
+
+
 def reaches_pools(build: QueuedBuild) -> bool:
-    """Whether *build* may run on a pool's machine: its client named no builders, or named a pool."""
-    return build.builders is None or bool(build.pools)
+    return reaching(build.builders, build.pools)
+
+
+def counting(builders: frozenset[StoreId] | None, pools: frozenset[str], mode: int, build_local: bool) -> bool:
+    """Whether a build is a reason to launch a machine."""
+    return reaching(builders, pools) and mode == BuildMode.NORMAL and not build_local
 
 
 def counts(build: QueuedBuild) -> bool:
-    """Whether *build* is a reason to launch a machine."""
-    return (
-        reaches_pools(build)
-        and build.request.build_mode == BuildMode.NORMAL
-        and not build.request.derivation.build_local
-    )
+    return counting(build.builders, build.pools, build.request.build_mode, build.request.derivation.build_local)
 
 
 def want_of(build: QueuedBuild, held_for: float | None = None) -> Want:
@@ -54,6 +63,39 @@ def wants(builds: Iterable[QueuedBuild], held: Set[BuildId] = frozenset(), now: 
         for build in builds
         if build.is_pending and counts(build)
     ]
+
+
+def backlogs(
+    pools: Sequence[Pool],
+    queued: Iterable[QueuedBuild],
+    ahead: Mapping[AheadKind, Tally],
+    slots: Mapping[str, int],
+) -> dict[str, Backlog]:
+    """Each pool's backlog: the queued builds no store took yet and the builds ahead, by the first pool that builds
+    each, as `attribute` counts. *slots*: by pool, the build slots of the stores outside it that take its builds."""
+    known: dict[str, float] = {}
+    unknown: dict[str, int] = {}
+
+    def add(want: Want, seconds: float, without: int) -> None:
+        pool = next((pool for pool in pools if pool.builds(want)), None)
+        if pool is not None:
+            known[pool.name] = known.get(pool.name, 0.0) + seconds
+            unknown[pool.name] = unknown.get(pool.name, 0) + without
+
+    for build in queued:
+        if build.is_pending and build.assigned_store_id is None and counts(build):
+            ms = build.expected_duration
+            add(want_of(build), 0.0 if ms is None else ms / 1000, int(ms is None))
+    for kind, tally in ahead.items():
+        if counting(kind.builders, kind.pools, kind.build_mode, kind.build_local):
+            want = Want(kind.platform, kind.features, pools=kind.pools)
+            add(want, tally.known_seconds, tally.unknown)
+    return {
+        pool.name: Backlog(
+            known_seconds=known.get(pool.name, 0.0), unknown=unknown.get(pool.name, 0), slots=slots.get(pool.name, 0)
+        )
+        for pool in pools
+    }
 
 
 def launchable(pools: Iterable[Pool], build: QueuedBuild) -> bool:

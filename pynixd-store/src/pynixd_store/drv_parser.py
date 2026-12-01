@@ -1079,6 +1079,21 @@ class _Parser:
         )
 
 
+def outline(parsed: Derivation) -> BasicDerivation:
+    """*parsed* as a `BasicDerivation` with its sources alone: what it is, before its inputs exist."""
+    return BasicDerivation(
+        outputs={
+            o.name: DerivationOutput(path=o.path, method=o.hash_algo, hash_digest=o.hash_value) for o in parsed.outputs
+        },
+        input_srcs={StorePath(path=str(path)) for path in parsed.input_srcs},
+        platform=parsed.platform,
+        builder=parsed.builder,
+        args=parsed.args,
+        env=parsed.env,
+        is_dynamic=parsed.is_dynamic,
+    )
+
+
 async def to_basic_derivation(
     parsed: Derivation,
     layout: StoreLayout,
@@ -1096,17 +1111,8 @@ async def to_basic_derivation(
         output_cache: Optional {drv_path: {output_name: output_path}} cache
             from the DB to skip reading input .drv files from disk.
     """
-    outputs = {
-        o.name: DerivationOutput(
-            path=o.path,
-            method=o.hash_algo,
-            hash_digest=o.hash_value,
-        )
-        for o in parsed.outputs
-    }
-
-    # Start with the explicit input sources
-    input_srcs = {StorePath(path=str(path)) for path in parsed.input_srcs}
+    basic = outline(parsed)
+    input_srcs = basic.input_srcs
 
     # Resolve inputDrvs: for each input drv, look up its output paths
     # and add them to input_srcs (this is what nix does before sending
@@ -1135,15 +1141,7 @@ async def to_basic_derivation(
             if p:
                 input_srcs.add(StorePath(path=str(p)))
 
-    return BasicDerivation(
-        outputs=outputs,
-        input_srcs=input_srcs,
-        platform=parsed.platform,
-        builder=parsed.builder,
-        args=parsed.args,
-        env=parsed.env,
-        is_dynamic=parsed.is_dynamic,
-    )
+    return basic
 
 
 def from_basic_derivation(basic: BasicDerivation) -> Derivation:

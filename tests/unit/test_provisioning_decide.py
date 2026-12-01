@@ -6,6 +6,7 @@ import pytest
 
 from pynixd.config import ProvisioningPoolSettings
 from pynixd.provisioning.decide import (
+    Backlog,
     Decision,
     EndReason,
     Held,
@@ -13,6 +14,7 @@ from pynixd.provisioning.decide import (
     Pool,
     Want,
     attribute,
+    backlog_machines,
     claiming_pool,
     decide,
 )
@@ -250,6 +252,71 @@ def test_the_first_pool_that_builds_it_decides() -> None:
     """As `attribute` counts it: the claim and the demand name the same pool."""
     assert _claim(600.0, pools=(ARM, GRAVITON)) is None
     assert _claim(600.0, want=Want("x86_64-linux")) is None
+
+
+FLEET = Pool(
+    name="fleet",
+    systems=frozenset({"aarch64-linux"}),
+    max_instances=8,
+    slots=2,
+    idle_seconds=60,
+    claim_weight=3.0,
+    boot_seconds=30.0,
+    unknown_build_seconds=20.0,
+)
+"""A machine pays for 90 s of backlog on each slot."""
+
+
+def test_a_backlog_pays_for_machines_beside_the_slots_already_there() -> None:
+    """nixidae/nixidae#1740: 4500 s on 48 slots and one machine of 2 is 90 s each."""
+    assert backlog_machines(FLEET, Backlog(known_seconds=4500.0, slots=48), boot=30.0) == 1
+    assert backlog_machines(FLEET, Backlog(known_seconds=4499.0, slots=48), boot=30.0) == 0
+
+
+def test_many_short_builds_pay_for_the_whole_pool() -> None:
+    """57000 builds with no history, at 20 s each, on 48 slots: every machine the pool may run."""
+    assert backlog_machines(FLEET, Backlog(unknown=57_000, slots=48), boot=30.0) == 8
+
+
+def test_a_small_backlog_the_stores_clear_soon_pays_for_none() -> None:
+    assert backlog_machines(FLEET, Backlog(known_seconds=40 * 20.0, slots=48), boot=30.0) == 0
+
+
+def test_a_build_with_no_history_counts_its_pools_price() -> None:
+    assert Backlog(known_seconds=100.0, unknown=3).seconds(FLEET) == 160.0
+
+
+def test_a_longer_boot_needs_a_longer_backlog() -> None:
+    assert backlog_machines(FLEET, Backlog(known_seconds=4500.0, slots=48), boot=40.0) == 0
+
+
+def test_a_pool_without_a_weight_launches_for_no_backlog() -> None:
+    assert backlog_machines(ARM, Backlog(known_seconds=1e9), boot=30.0) == 0
+
+
+def _fleet(id_: str, builds: int = 0, idle_since: float | None = 0.0) -> Held:
+    return Held(id=id_, pool="fleet", state=InstanceState.RUNNING, launched_at=0, builds=builds, idle_since=idle_since)
+
+
+def test_a_paid_pool_launches_what_its_backlog_pays_for_with_no_build_waiting() -> None:
+    assert decide([FLEET], [], [_fleet("i-1")], now=10, paid={"fleet": 3}) == Decision(launch={"fleet": 2})
+
+
+def test_the_backlog_launches_no_more_than_the_pools_maximum() -> None:
+    held = [_fleet(f"i-{n}", builds=1, idle_since=None) for n in range(7)]
+    assert decide([FLEET], [], held, now=10, paid={"fleet": 8}) == Decision(launch={"fleet": 1})
+
+
+def test_a_machine_the_backlog_pays_for_stays_while_idle() -> None:
+    idle = [_fleet("i-1"), _fleet("i-2", idle_since=5.0)]
+    assert decide([FLEET], [], idle, now=1000, paid={"fleet": 2}) == Decision()
+    assert decide([FLEET], [], idle, now=1000, paid={"fleet": 1}) == Decision(terminate={"i-1": EndReason.IDLE})
+    assert decide([FLEET], [], idle, now=1000) == Decision(terminate={"i-1": EndReason.IDLE, "i-2": EndReason.IDLE})
+
+
+def test_the_backlog_setting_reaches_the_pool() -> None:
+    settings = {"name": "g", "template": "t", "systems": ["aarch64-linux"], "unknown_build_seconds": 12}
+    assert pool_of(ProvisioningPoolSettings.model_validate(settings)).unknown_build_seconds == 12.0
 
 
 def test_a_pool_weight_comes_from_its_settings() -> None:

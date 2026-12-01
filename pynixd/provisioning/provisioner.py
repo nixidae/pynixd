@@ -44,8 +44,8 @@ from pynixd_store.provisioning_tables import PENDING
 
 from ..reverse_server import Admitted
 from ..state_models import ProvisionedRow
-from .decide import EndReason, Held, InstanceState, Pool, claiming_pool, decide
-from .demand import counts, launchable, want_of, wants
+from .decide import EndReason, Held, InstanceState, Pool, backlog_machines, claiming_pool, decide
+from .demand import backlogs, counts, launchable, want_of, wants
 from .provider import MachineState, NoCapacity, ProviderError
 from .ticket import JoinTicket, Lease
 
@@ -101,6 +101,7 @@ def pool_of(settings: ProvisioningPoolSettings) -> Pool:
         single_use=settings.single_use,
         claim_weight=settings.claim_weight,
         boot_seconds=settings.boot_seconds,
+        unknown_build_seconds=settings.unknown_build_seconds,
     )
 
 
@@ -145,6 +146,8 @@ class Provisioner:
         """Early ends by pool since its last machine ended idle (`EARLY_ENDS`)."""
         self._boots: dict[str, float] = {}
         """The boot of each pool's last machine to register: what `claim` prices."""
+        self._paid_before: dict[str, int] = {}
+        """What the last step's backlog paid for, by pool: a change is logged."""
         self._draining: set[str] = set()
         self._group: TaskGroup | None = None
         self._seen: list[tuple[InstanceRow, Held]] = []
@@ -163,7 +166,9 @@ class Provisioner:
         single_use = frozenset(pool.name for pool in self.pools if pool.single_use)
         self._scheduler.single_use = lambda store: store.pool in single_use
         self._scheduler.claim = self.claim
-        self._scheduler.estimator.needs_build_estimates = any(pool.claim_weight is not None for pool in self.pools)
+        weighted = any(pool.claim_weight is not None for pool in self.pools)
+        self._scheduler.estimator.needs_build_estimates = weighted
+        self._scheduler.ahead.enabled = weighted
 
     def claim(self, build: QueuedBuild, expected_seconds: float | None, taken: Mapping[str, int]) -> str | None:
         """The pool whose machine *build* waits for, or None; `claiming_pool`, with this provisioner's state."""
@@ -259,7 +264,7 @@ class Provisioner:
             busy,
             time.monotonic(),
         )
-        decision = decide(self.pools, waiting, held, now)
+        decision = decide(self.pools, waiting, held, now, self._paid())
         by_id = {row.id: row for row in rows}
         for instance_id, reason in decision.terminate.items():
             await self._end(by_id[instance_id], reason)
@@ -273,6 +278,42 @@ class Provisioner:
                     self._cool(pool_name, now + self._settings.heartbeat)
                     break
         return self._until_next(held, now)
+
+    def _paid(self) -> dict[str, int]:
+        """By pool, the machines its backlog pays for (`backlog_machines`). nixidae/nixidae#1740."""
+        weighted = [pool for pool in self.pools if pool.claim_weight is not None]
+        if not weighted:
+            return {}
+        stores = list(self._scheduler.stores.values())
+        slots = {
+            pool.name: sum(
+                store.build_limit.limit
+                for store in stores
+                if store.pool != pool.name
+                and store.is_healthy
+                and any(store.supports_derivation(system, set()) for system in pool.systems)
+            )
+            for pool in weighted
+        }
+        found = backlogs(self.pools, self._scheduler.queue.queue, self._scheduler.ahead.tallies(), slots)
+        paid = {
+            pool.name: backlog_machines(pool, found[pool.name], self._boots.get(pool.name, pool.boot_seconds))
+            for pool in weighted
+        }
+        for pool in weighted:
+            if paid[pool.name] != self._paid_before.get(pool.name, 0):
+                backlog = found[pool.name]
+                log.info(
+                    "provisioning_backlog_pays",
+                    pool=pool.name,
+                    machines=paid[pool.name],
+                    seconds=round(backlog.seconds(pool)),
+                    unknown=backlog.unknown,
+                    slots=backlog.slots,
+                    ahead=len(self._scheduler.ahead),
+                )
+        self._paid_before = paid
+        return paid
 
     async def live_count(self) -> int:
         """Machines whose row is live: launched and not yet ended."""

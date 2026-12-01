@@ -1187,6 +1187,10 @@ class ProvisioningPoolSettings(BaseModel):
     boot_seconds: float = Field(default=60.0, gt=0)
     """The boot `claim_weight` prices until a machine of the pool registers; then its measured boot. An EC2
     Graviton builder of sg1 took 33 s on 2026-12-01."""
+    unknown_build_seconds: float = Field(default=30.0, gt=0)
+    """What a pool's backlog counts for a build with no history. With a `claim_weight`, the pool also launches
+    the machines its backlog pays for: queued builds and builds waiting on their inputs, summed, kept busy for
+    `claim_weight` boots each beside the slots of the stores outside the pool. nixidae/nixidae#1740."""
     single_use: bool = False
     """Each machine takes one build and is ended when that build ends, so no build sees what another left.
     `slots` must be 1. nixidae/nixidae#1560."""

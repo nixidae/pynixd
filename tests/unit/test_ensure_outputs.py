@@ -35,7 +35,7 @@ from pynixd_store.drv_parser import Derivation
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput, StorePath
 from pynixd_store.utils import nix32_encode
-from tests.goal_fakes import FakeSubstituteGoal
+from tests.goal_fakes import FakeGoalEngine, FakeSubstituteGoal
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
@@ -138,7 +138,7 @@ class FakeContext:
         self.local_store = FakeLocalStore(valid=valid)
 
 
-class FakeEngine:
+class FakeEngine(FakeGoalEngine):
     """Enough of `GoalEngine` for a derivation with no input derivation."""
 
     substitution_queue = None

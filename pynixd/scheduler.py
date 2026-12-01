@@ -27,6 +27,7 @@ from pynixd_store.build_stats import (
 )
 
 from . import metrics, state
+from .ahead import Ahead, AheadKind
 from .allocator import (
     BuildAllocator,
     TelemetryStoreRanker,
@@ -49,6 +50,7 @@ from .store import LocalDBStore, ScheduledStore
 from .store.local_db import write_router
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
+from .system_features import effective_required_features
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
@@ -63,7 +65,9 @@ if TYPE_CHECKING:
     from .context import PynixdContext
     from .psi import SystemHealth
     from .serde import (
+        BasicDerivation,
         BuildDerivationRequest,
+        BuildMode,
         SetOptionsRequest,
     )
     from .store.local_daemon import LocalStore
@@ -125,6 +129,8 @@ class Scheduler:
         self.claim: Callable[[QueuedBuild, float | None, Mapping[str, int]], str | None] = lambda *_: None
         """The pool whose machine a build waits for, from its expected seconds and each pool's builds and claims;
         a provisioner sets it (`Provisioner.claim`)."""
+        self.ahead = Ahead()
+        """The builds goals will run once their inputs exist (`expect`); a provisioner counts them."""
         self.trace = PlacementTrace(None, ctx.settings.placement_trace)
         """Writes nothing until `start` hands it the database, which the local store opens after this."""
         self.estimator = TransferEstimator(
@@ -281,6 +287,58 @@ class Scheduler:
 
         self.trigger()
 
+    async def reach(
+        self, options: SetOptionsRequest | None, askers: Sequence[ClientConn]
+    ) -> tuple[frozenset[StoreId] | None, frozenset[str]]:
+        """The stores and the pools a build of these clients may run on: their `builders`, and the pools they named.
+
+        `None` stores: any store.
+        """
+        builders = None
+        pools: frozenset[str] = frozenset()
+        value = options.overrides.get("builders") if options is not None else None
+        if value is not None and not value.strip():
+            # Nix's word for "no remote builders": the build stays on the local store. An untrusted client may say it
+            # too (`daemon.cc:297`).
+            builders = frozenset()
+        elif value and self.ctx.session_builders is not None:
+            target = await self.ctx.session_builders.stores_for(value)
+            builders, pools = (target.stores, target.pools) if target is not None else (frozenset(), frozenset())
+        named = next((c.pynixd_options[PynixdOption.POOL] for c in askers if PynixdOption.POOL in c.pynixd_options), "")
+        if named and self.ctx.session_builders is not None:
+            pools |= self.ctx.session_builders.named_pools(name for name in named.split(",") if name)
+            if builders is None:
+                # Not `None`: the build runs on its pools and the local store only.
+                builders = frozenset()
+        return builders, pools
+
+    async def expect(
+        self, drv_path: str, derivation: BasicDerivation, build_mode: BuildMode, askers: Sequence[ClientConn]
+    ) -> bool:
+        """Hold a build a goal will run once its inputs exist in `ahead`; whether it did. nixidae/nixidae#1740.
+
+        The goal releases it (`Ahead.release`) when the build reaches the queue or the goal ends.
+        """
+        if not self.ahead.enabled:
+            return False
+        options = next((c.options for c in askers if c.options is not None), None)
+        builders, pools = await self.reach(options, askers)
+        ms = (
+            await self.local_store.db.expected_build_ms(identity_of(derivation))
+            if isinstance(self.local_store, LocalDBStore)
+            else None
+        )
+        kind = AheadKind(
+            platform=derivation.platform,
+            features=frozenset(effective_required_features(derivation)),
+            build_mode=build_mode,
+            build_local=derivation.build_local,
+            builders=builders,
+            pools=pools,
+        )
+        self.ahead.hold(drv_path, kind, None if ms is None else ms / 1000)
+        return True
+
     async def build_derivation(
         self,
         request: BuildDerivationRequest,
@@ -304,23 +362,7 @@ class Scheduler:
             cores_used = await self.local_store.db.cores_used(identity)
         t_hint = time.monotonic()
 
-        builders = None
-        pools: frozenset[str] = frozenset()
-        value = options.overrides.get("builders") if options is not None else None
-        if value is not None and not value.strip():
-            # Nix's word for "no remote builders": the build stays on the local store. An untrusted client may say it
-            # too (`daemon.cc:297`).
-            builders = frozenset()
-        elif value and self.ctx.session_builders is not None:
-            target = await self.ctx.session_builders.stores_for(value)
-            builders, pools = (target.stores, target.pools) if target is not None else (frozenset(), frozenset())
-        named = next((c.pynixd_options[PynixdOption.POOL] for c in askers if PynixdOption.POOL in c.pynixd_options), "")
-        if named and self.ctx.session_builders is not None:
-            pools |= self.ctx.session_builders.named_pools(name for name in named.split(",") if name)
-            if builders is None:
-                # Not `None`: the build runs on its pools and the local store only.
-                builders = frozenset()
-
+        builders, pools = await self.reach(options, askers)
         res = await self.queue.enqueue(
             request,
             expected_duration=hint,
