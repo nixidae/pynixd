@@ -23,7 +23,7 @@ from pydantic_core import PydanticUndefined
 
 from .context import ReadContext, WriteContext
 from .logging import deserialization_scope
-from .wire_integer import BOOL, NixNum, WireEnum, WireUInt64, strict_bool
+from .wire_integer import BOOL, NixNum, WireIntEnum, WireUInt64, strict_bool
 from .wire_scalar import is_wire_scalar
 
 
@@ -113,6 +113,27 @@ def narrow_int(ann: Any) -> NixNum | None:
     return widths[0] if base is int and widths else None
 
 
+@dataclass(frozen=True)
+class EmplacedMap:
+    """A map Nix reads by hand: a count that `readNum` reads into *count*, then each pair `emplace`d, so a repeated
+    key keeps its first value. `Annotated[dict[str, str], EmplacedMap(UNSIGNED)]`.
+
+    A plain `dict` is `Serialise<std::map>`, which reads a `size_t` count and keeps the last value
+    (`length-prefixed-protocol-helper.hh:121`).
+    """
+
+    count: NixNum
+
+
+def emplaced_map(ann: Any) -> EmplacedMap | None:
+    """The `EmplacedMap` of `Annotated[dict[K, V], EmplacedMap(...)]`. None for any other annotation."""
+    if get_origin(ann) is not Annotated:
+        return None
+    base, *extras = get_args(ann)
+    maps = [extra for extra in extras if isinstance(extra, EmplacedMap)]
+    return maps[0] if get_origin(base) is dict and maps else None
+
+
 @functools.cache
 def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozenset()) -> Any:
     """Look up a reader for a wire type.
@@ -137,9 +158,9 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
             return ann.from_wire_number(await ctx.reader.read_uint64())
 
         return _read_uint64_model
-    if isinstance(ann, type) and issubclass(ann, WireEnum):
+    if isinstance(ann, type) and issubclass(ann, WireIntEnum):
 
-        async def _read_wire_enum(ctx: ReadContext) -> WireEnum:
+        async def _read_wire_enum(ctx: ReadContext) -> WireIntEnum:
             return ann.from_wire_number(await ctx.reader.read_uint64())
 
         return _read_wire_enum
@@ -174,6 +195,19 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
                 return width.check(await ctx.reader.read_uint64())
 
             return _read_narrow_int
+        emplaced = emplaced_map(ann)
+        if emplaced is not None:
+            k_reader = _find_reader(get_args(args[0])[0], version, features)
+            v_reader = _find_reader(get_args(args[0])[1], version, features)
+
+            async def _read_emplaced_map(ctx: ReadContext) -> dict[Any, Any]:
+                d: dict[Any, Any] = {}
+                for _ in range(emplaced.count.check(await ctx.reader.read_uint64())):
+                    key = await k_reader(ctx)
+                    d.setdefault(key, await v_reader(ctx))
+                return d
+
+            return _read_emplaced_map
         raise TypeError(f"No wire reader for {ann!r}")
 
     # Optional[T] — strip None, delegate to inner
@@ -332,6 +366,8 @@ def _find_writer(ann: type, version: int = 0, features: frozenset[str] = frozens
         return _find_writer(bool, version, features)
     if narrow_int(ann) is not None:
         return _find_writer(int, version, features)
+    if emplaced_map(ann) is not None:
+        return _find_writer(args[0], version, features)
 
     # Optional[T] — delegate to inner type (val should never be None on the wire)
     if origin is types.UnionType:

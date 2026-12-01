@@ -46,15 +46,41 @@ def strict_bool(number: int) -> bool:
     return bool(BOOL.check(number))
 
 
-class WireEnum(IntEnum):
-    """An enum that Nix reads as `readNum<T>` and then a `switch`, which refuses a number no member has.
-
-    A subclass names both: `class BuildMode(WireEnum, nix_num=UINT8, invalid="Invalid build mode")`. Both codecs
-    read it with `from_wire_number`, so a refusal comes from the reader, where Nix's comes from.
-    """
+class WireIntEnum(IntEnum):
+    """An enum that Nix reads as `readNum<T>`. Both codecs read it with `from_wire_number`, so a refusal comes from
+    the reader, where Nix's comes from. A subclass says what a number no member has becomes."""
 
     _nix_num: ClassVar[NixNum]
     """What `readNum` reads the number into."""
+
+    @classmethod
+    def from_wire_number(cls, number: int) -> Self:
+        """The member *number* reads as."""
+        raise NotImplementedError
+
+
+class ClampedWireEnum(WireIntEnum):
+    """An enum that Nix reads as `readNum<T>` and then clamps to its largest member.
+
+    `class Verbosity(ClampedWireEnum, nix_num=UNSIGNED)` is `verbosityFromIntClamped(readInt(...))`.
+    """
+
+    def __init_subclass__(cls, *, nix_num: NixNum, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._nix_num = nix_num
+
+    @classmethod
+    def from_wire_number(cls, number: int) -> Self:
+        """The member *number* names, or the largest member for a larger number that fits `_nix_num`."""
+        return cls(min(cls._nix_num.check(number), max(cls)))
+
+
+class WireEnum(WireIntEnum):
+    """An enum that Nix reads as `readNum<T>` and then a `switch`, which refuses a number no member has.
+
+    A subclass names both: `class BuildMode(WireEnum, nix_num=UINT8, invalid="Invalid build mode")`.
+    """
+
     _invalid: ClassVar[str]
     """What the `default:` arm of the `switch` throws."""
 

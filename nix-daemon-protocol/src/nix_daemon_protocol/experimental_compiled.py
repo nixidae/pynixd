@@ -25,8 +25,8 @@ from pydantic_core import PydanticUndefined
 
 from .context import ReadContext, WriteContext
 from .logging import deserialization_scope
-from .wire_integer import BOOL, WireEnum, WireUInt64, strict_bool
-from .wire_message import WireModel, _nested_context, _wire_fields, narrow_int
+from .wire_integer import BOOL, WireIntEnum, WireUInt64, strict_bool
+from .wire_message import WireModel, _nested_context, _wire_fields, emplaced_map, narrow_int
 from .wire_ops import WireRequest, write_request_prelude
 from .wire_scalar import WireScalarLike, is_wire_scalar
 
@@ -119,6 +119,10 @@ class _Sequence:
 class _Mapping:
     key: WireNode
     value: WireNode
+    count: Callable[[int], int] | None = None
+    """What the read count goes through. `None` is a plain `uint64`."""
+    first_wins: bool = False
+    """A repeated key keeps its first value, as `emplace` does. Otherwise its last, as `insert_or_assign` does."""
 
 
 @dataclass(frozen=True)
@@ -194,10 +198,14 @@ def _wire_node(annotation: type, errors: str = "strict") -> WireNode:
         width = narrow_int(annotation)
         if width is not None:
             return _Integer(width.check)
+        emplaced = emplaced_map(annotation)
+        if emplaced is not None:
+            key, value = get_args(base)
+            return _Mapping(_wire_node(key, errors), _wire_node(value, errors), emplaced.count.check, first_wins=True)
         raise TypeError(f"No wire node for {annotation!r}")
     if annotation is bytes:
         return _Primitive("bytes")
-    if isinstance(annotation, type) and issubclass(annotation, WireEnum):
+    if isinstance(annotation, type) and issubclass(annotation, WireIntEnum):
         return _Integer(annotation.from_wire_number)
     if isinstance(annotation, type) and issubclass(annotation, IntEnum):
         return _Enum(annotation)
@@ -439,15 +447,23 @@ class _AstLowerer:
         if isinstance(node, _Mapping):
             key = self.local("key")
             item = self.local("item")
+            count: ast.expr = ast.Await(_call(_reader_method("uint64")))
+            if node.count is not None:
+                count = _call(self._adapter(node.count), count)
+            store: ast.stmt = (
+                ast.Expr(_call(_attribute(target_value, "setdefault"), _name(key.id), _name(item.id)))
+                if node.first_wins
+                else ast.Assign([ast.Subscript(target_value, _name(key.id), ast.Store())], _name(item.id))
+            )
             return [
                 ast.Assign([target], ast.Dict([], [])),
                 ast.For(
                     target=_name("_", ast.Store()),
-                    iter=_call(_name("range"), ast.Await(_call(_reader_method("uint64")))),
+                    iter=_call(_name("range"), count),
                     body=[
                         *self.read_value(node.key, _name(key.id, ast.Store())),
                         *self.read_value(node.value, _name(item.id, ast.Store())),
-                        ast.Assign([ast.Subscript(target_value, _name(key.id), ast.Store())], _name(item.id)),
+                        store,
                     ],
                     orelse=[],
                 ),
@@ -622,9 +638,9 @@ def _reader_for(annotation: type, version: int, features: frozenset[str]) -> Rea
             return await ctx.reader.read_bytes()
 
         return read_bytes
-    if isinstance(annotation, type) and issubclass(annotation, WireEnum):
+    if isinstance(annotation, type) and issubclass(annotation, WireIntEnum):
 
-        async def read_wire_enum(ctx: ReadContext) -> WireEnum:
+        async def read_wire_enum(ctx: ReadContext) -> WireIntEnum:
             return annotation.from_wire_number(await ctx.reader.read_uint64())
 
         return read_wire_enum
