@@ -109,7 +109,7 @@ async def _session(tmp_path: Path, *, column: bool) -> tuple[bool, str, str, str
                 path_name="t",
                 cam="text:sha256",
                 references=set(),
-                repair=0,
+                repair=False,
                 provenance=PROVENANCE,
             )
             added = await conn.call_with_payload(request, b"provenance\n")

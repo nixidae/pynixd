@@ -240,7 +240,7 @@ class DaemonWrites:
             path_name=name,
             cam=method_algo,
             references={StorePath(path=ref) for ref in references},
-            repair=int(repair),
+            repair=bool(repair),
             provenance=provenance,
         )
         async with self.store.transfer_conn(options) as conn:

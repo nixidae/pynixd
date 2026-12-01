@@ -268,7 +268,7 @@ class DaemonStore(ScheduledStore):
             path_name=name,
             cam="text:sha256",
             references={StorePath(path=str(ref)) for ref in references},
-            repair=0,
+            repair=False,
         )
         await self.probe()
         async with self.transfer_conn() as conn:

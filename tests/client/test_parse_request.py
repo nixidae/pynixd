@@ -1,10 +1,13 @@
-"""A client's build request and GC action: pynixd's readers against Nix's (nixidae/nixidae#1709).
+"""A client's request, as far as the daemon reads it before work starts: pynixd's readers against Nix's
+(nixidae/nixidae#1709).
 
 `BuildPaths` and `BuildPathsWithResults` carry `DerivedPaths`, then a `BuildMode` (`daemon.cc:585`). huggorm's
 `Store.read_derived_paths_wire` and `read_build_mode_wire` run Nix's readers, in that order, on the bytes that
-`BuildPathsRequest.from_reader` reads. `QueryMissing` carries the `DerivedPaths` alone. `CollectGarbage` starts with a `GCAction`, `read_gc_action_wire`. Both sides
-accept and agree, or both refuse in the same words, except where a lane's words differ from master's
-(`parsers.words_compare`). Each case runs on both of pynixd's codecs, which must agree.
+`BuildPathsRequest.from_reader` reads. `QueryMissing` carries the `DerivedPaths` alone. `AddToStore` starts with a
+name, a method and an algorithm, the references and a repair flag (`daemon.cc:452`). `CollectGarbage` starts with a
+`GCAction`, `read_gc_action_wire`. Both sides accept and agree, or both refuse in the same words, except where a
+lane's words differ from master's (`parsers.words_compare`). Each case runs on both of pynixd's codecs, which must
+agree.
 
 Each case draws the daemon's experimental features: a nested derived path needs `dynamic-derivations`.
 """
@@ -22,6 +25,7 @@ from huggorm.errors import NixError  # type: ignore[import-not-found]  # the typ
 from hypothesis import given, reject, settings, strategies as st
 
 from nix_daemon_protocol import wire_message
+from nix_daemon_protocol.add_to_store import AddToStoreRequest
 from nix_daemon_protocol.build_paths import BuildPathsRequest
 from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
 from nix_daemon_protocol.context import ReadContext
@@ -67,15 +71,12 @@ class Case:
     features: frozenset[str]
 
 
-@st.composite
-def build_requests(draw: st.DrawFn) -> Case:
-    """Derived paths and a mode, with up to two token edits and a cut, a changed byte or bytes after it."""
-    paths = draw(st.lists(st.sampled_from(PATHS), max_size=3))
-    tokens: list[bytes | int] = [len(paths), *map(enc, paths), draw(st.sampled_from(NUMBERS))]
+def _mutated(draw: st.DrawFn, tokens: list[bytes | int], pieces: st.SearchStrategy[bytes | int]) -> bytes:
+    """*tokens* with up to two token edits and a cut, a changed byte or bytes after it."""
     for _ in range(draw(st.integers(0, 2))):
         at = draw(st.integers(0, len(tokens)))
         edit = draw(st.sampled_from(("insert", "delete", "replace")))
-        piece = draw(st.one_of(st.sampled_from(NUMBERS), st.sampled_from(PATHS).map(enc)))
+        piece = draw(pieces)
         tokens[at : at + (edit != "insert")] = [] if edit == "delete" else [piece]
     data = b"".join(map(frame, tokens))
     match draw(st.integers(0, 5)):
@@ -88,6 +89,15 @@ def build_requests(draw: st.DrawFn) -> Case:
             data += draw(st.binary(min_size=1, max_size=9))
         case _:
             pass
+    return data
+
+
+@st.composite
+def build_requests(draw: st.DrawFn) -> Case:
+    """Derived paths and a mode, mutated."""
+    paths = draw(st.lists(st.sampled_from(PATHS), max_size=3))
+    tokens: list[bytes | int] = [len(paths), *map(enc, paths), draw(st.sampled_from(NUMBERS))]
+    data = _mutated(draw, tokens, st.one_of(st.sampled_from(NUMBERS), st.sampled_from(PATHS).map(enc)))
     return Case(data, (1 << 8) | draw(st.integers(35, 38)), frozenset(draw(st.sets(st.sampled_from(XP)))))
 
 
@@ -337,6 +347,83 @@ def test_a_known_query_missing_reads_the_same(case: Case) -> None:
 def test_a_query_missing_reads_the_same_sample(case: Case) -> None:
     """The build mode a drawn case ends with is bytes `QueryMissing` leaves unread."""
     compare(case, QUERY_MISSING_CODECS, nix_query_missing)
+
+
+NAMES = ["x", "x.drv", "", "a b", ".x", "é", "-x"]
+CAMS = ["text:sha256", "fixed:r:sha256", "fixed:git:sha1", "fixed:sha512", "", "nonsense"]
+STORE_PATHS = [GOOD, DRV, "", "/nix/store/", f"/other/{'a' * 32}-x", f"/nix/store/{'a' * 31}-x", f"{GOOD}/y"]
+
+
+@st.composite
+def add_to_store_headers(draw: st.DrawFn) -> Case:
+    """A name, a method and an algorithm, references and a repair flag, mutated. Without `provenance`."""
+    refs = draw(st.lists(st.sampled_from(STORE_PATHS), max_size=3))
+    tokens: list[bytes | int] = [
+        enc(draw(st.sampled_from(NAMES))),
+        enc(draw(st.sampled_from(CAMS))),
+        len(refs),
+        *map(enc, refs),
+        draw(st.sampled_from(NUMBERS)),
+    ]
+    data = _mutated(draw, tokens, st.one_of(st.sampled_from(NUMBERS), st.sampled_from(STORE_PATHS).map(enc)))
+    return Case(data, (1 << 8) | draw(st.integers(35, 38)), frozenset())
+
+
+def nix_add_to_store(case: Case) -> Read | Refusal:
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        name = huggorm.read_string(source)
+        cam = huggorm.read_string(source)
+        refs = STORE.read_store_paths_wire(source, case.version, [])
+        return (name, cam, tuple(sorted(STORE.print_store_path(p) for p in refs)), huggorm.read_bool(source))
+
+    return nix(case, read)
+
+
+def pynixd_add_to_store(case: Case) -> Read | Refusal:
+    return _pynixd_reads(
+        case,
+        AddToStoreRequest,
+        lambda r: (enc(r.path_name), enc(r.cam), tuple(sorted(str(p) for p in r.references)), r.repair),
+    )
+
+
+def pynixd_add_to_store_interpreted(case: Case) -> Read | Refusal:
+    with _interpreted():
+        return pynixd_add_to_store(case)
+
+
+ADD_TO_STORE_CODECS: tuple[Callable[[Case], Read | Refusal], ...] = (
+    pynixd_add_to_store,
+    pynixd_add_to_store_interpreted,
+)
+
+
+def _header(name: str, cam: str, *refs: str, repair: int = 0) -> bytes:
+    return b"".join(map(frame, [enc(name), enc(cam), len(refs), *map(enc, refs), repair]))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(_header("x", "text:sha256", GOOD, DRV) + b"frames", V38, frozenset()),
+        Case(_header("x", "text:sha256", GOOD, GOOD), V38, frozenset()),
+        Case(_header("x", "nonsense", repair=1), V38, frozenset()),
+        Case(_header("x", "text:sha256", repair=2), V38, frozenset()),
+        Case(_header("x", "text:sha256", f"/other/{'a' * 32}-x"), V38, frozenset()),
+        Case(frame(b"\xffx") + frame(enc("text:sha256")) + frame(0) + frame(0), V38, frozenset()),
+        Case(frame(b"x") + frame(b"text:sha256")[:-1] + b"\1" + frame(0) + frame(0), V38, frozenset()),
+        Case(_header("x", "text:sha256")[:-3], V38, frozenset()),
+    ],
+    ids=["two-refs", "repeated-ref", "cam-unread", "repair-2", "bad-ref", "not-utf-8", "padding", "cut"],
+)
+def test_a_known_add_to_store_header_reads_the_same(case: Case) -> None:
+    compare(case, ADD_TO_STORE_CODECS, nix_add_to_store)
+
+
+@STANDARD
+@given(case=add_to_store_headers())
+def test_an_add_to_store_header_reads_the_same_sample(case: Case) -> None:
+    compare(case, ADD_TO_STORE_CODECS, nix_add_to_store)
 
 
 GC_REST = frame(0) + frame(0) + frame(0) + frame(0) + frame(0) + frame(0)

@@ -129,7 +129,7 @@ async def test_nix_store_add_and_eval_add_as_the_daemon_does(tmp_path: Path, add
 
 
 async def _send(
-    conn: Connection, name: str, cam: str, dump: bytes, *, repair: int = 0, references: Iterable[str] = ()
+    conn: Connection, name: str, cam: str, dump: bytes, *, repair: bool = False, references: Iterable[str] = ()
 ) -> AddToStoreResponse:
     """One AddToStore with *dump* in one frame; raises `BackendError`."""
     request = AddToStoreRequest(
@@ -237,7 +237,7 @@ async def test_a_repair_restores_a_corrupted_dump_as_the_daemon_does(tmp_path: P
                 await _send(conn, *send)
             assert {path: files(root, path) for path in paths} == corrupt
             for send in sends:
-                await _send(conn, *send, repair=1)
+                await _send(conn, *send, repair=True)
             assert {path: files(root, path) for path in paths} == good
         if route == "pynixd":
             assert added == paths * 3, "pynixd took each send, none went to the daemon"

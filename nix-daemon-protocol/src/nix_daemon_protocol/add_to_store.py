@@ -7,11 +7,12 @@ handled by the transport layer, not the model.
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 from .constants import FEATURE_PROVENANCE
 from .store_path import StorePath
 from .valid_path_info import ValidPathInfo
+from .wire_integer import BOOL
 from .wire_message import WireField
 from .wire_ops import WireRequest, WireResponse
 
@@ -31,5 +32,5 @@ class AddToStoreRequest(WireRequest):
     cam: str
     """A method and an algorithm (``fixed:r:sha256``), not an address: Nix reads a string and parses it later."""
     references: set[StorePath]
-    repair: int
+    repair: Annotated[bool, BOOL]
     provenance: str = WireField(default="", needs_features=[FEATURE_PROVENANCE])
