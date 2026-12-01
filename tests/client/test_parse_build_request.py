@@ -2,7 +2,7 @@
 
 `BuildPaths` and `BuildPathsWithResults` carry `DerivedPaths`, then a `BuildMode` (`daemon.cc:585`). huggorm's
 `Store.read_derived_paths_wire` and `read_build_mode_wire` run Nix's readers, in that order, on the bytes that
-`BuildPathsRequest.from_reader` reads. `CollectGarbage` starts with a `GCAction`, `read_gc_action_wire`. Both sides
+`BuildPathsRequest.from_reader` reads. `QueryMissing` carries the `DerivedPaths` alone. `CollectGarbage` starts with a `GCAction`, `read_gc_action_wire`. Both sides
 accept and agree, or both refuse in the same words, except where a lane's words differ from master's
 (`parsers.words_compare`). Each case runs on both of pynixd's codecs, which must agree.
 
@@ -11,6 +11,7 @@ Each case draws the daemon's experimental features: a nested derived path needs 
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,7 @@ from nix_daemon_protocol.build_paths import BuildPathsRequest
 from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
 from nix_daemon_protocol.context import ReadContext
 from nix_daemon_protocol.exceptions import DaemonProtocolError
+from nix_daemon_protocol.query_missing import QueryMissingRequest
 from tests.client.parsers import (
     ANSI,
     CHECKS_THE_DASH,
@@ -43,6 +45,8 @@ from tests.client.parsers import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    from nix_daemon_protocol.wire_ops import WireRequest
 
 STORE = huggorm.Store("dummy://")
 GOOD = f"/nix/store/{'a' * 32}-x"
@@ -153,26 +157,67 @@ def nix_build_request(case: Case) -> Read | Refusal:
     return nix(case, read)
 
 
-def pynixd_on_one_codec(case: Case) -> Read | Refusal:
+def nix_query_missing(case: Case) -> Read | Refusal:
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        paths = STORE.read_derived_paths_wire(source, case.version, [])
+        return (frozenset(STORE.print_derived_path(p) for p in paths),)
+
+    return nix(case, read)
+
+
+def _pynixd_reads[R: WireRequest](
+    case: Case, request_type: type[R], fields: Callable[[R], tuple[object, ...]]
+) -> Read | Refusal:
     reader = Lengths(case.data)
     context = ReadContext(reader=reader, version=case.version, experimental_features=case.features)
     try:
-        request = anyio.run(BuildPathsRequest.from_reader, context)
+        request = anyio.run(request_type.from_reader, context)
     except EOFError:
         return Refusal("EOF", reader.longest)
     except (ValueError, DaemonProtocolError) as error:
         return Refusal(ANSI.sub("", str(error)), reader.longest)
-    fields = (tuple(p.to_string() for p in request.derived_paths), request.build_mode.name.lower())
-    return Read(fields, len(reader.remaining()))
+    return Read(fields(request), len(reader.remaining()))
+
+
+def pynixd_on_one_codec(case: Case) -> Read | Refusal:
+    return _pynixd_reads(
+        case,
+        BuildPathsRequest,
+        lambda request: (tuple(p.to_string() for p in request.derived_paths), request.build_mode.name.lower()),
+    )
 
 
 def pynixd_interpreted(case: Case) -> Read | Refusal:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(wire_message, "_compiled_or_none", lambda *_, **__: None)
+    with _interpreted():
         return pynixd_on_one_codec(case)
 
 
+@contextmanager
+def _interpreted() -> Iterator[None]:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(wire_message, "_compiled_or_none", lambda *_, **__: None)
+        yield
+
+
 CODECS: tuple[Callable[[Case], Read | Refusal], ...] = (pynixd_on_one_codec, pynixd_interpreted)
+
+
+def pynixd_query_missing(case: Case) -> Read | Refusal:
+    # A set: pynixd collapses a repeated path, and `queryMissing` answers in sets.
+    return _pynixd_reads(
+        case, QueryMissingRequest, lambda request: (frozenset(p.to_string() for p in request.derived_paths),)
+    )
+
+
+def pynixd_query_missing_interpreted(case: Case) -> Read | Refusal:
+    with _interpreted():
+        return pynixd_query_missing(case)
+
+
+QUERY_MISSING_CODECS: tuple[Callable[[Case], Read | Refusal], ...] = (
+    pynixd_query_missing,
+    pynixd_query_missing_interpreted,
+)
 
 
 def pynixd(case: Case, codecs: tuple[Callable[[Case], Read | Refusal], ...]) -> Read | Refusal:
@@ -182,7 +227,11 @@ def pynixd(case: Case, codecs: tuple[Callable[[Case], Read | Refusal], ...]) -> 
     return first
 
 
-def compare(case: Case, codecs: tuple[Callable[[Case], Read | Refusal], ...] = CODECS) -> None:
+def compare(
+    case: Case,
+    codecs: tuple[Callable[[Case], Read | Refusal], ...] = CODECS,
+    nix_reads: Callable[[Case], Read | Refusal] = nix_build_request,
+) -> None:
     ours = pynixd(case, codecs)
     if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
         reject()
@@ -192,7 +241,7 @@ def compare(case: Case, codecs: tuple[Callable[[Case], Read | Refusal], ...] = C
     if not CHECKS_THE_DASH and isinstance(ours, Refusal) and NO_DASH in ours.why:
         # The NIX-DEFECT of `check_base`: Nix 2.34 reads a hash with no `-` after it. Nix is not asked.
         return
-    theirs = nix_build_request(case)
+    theirs = nix_reads(case)
     assert type(ours) is type(theirs), (ours, theirs)
     if isinstance(ours, Refusal) and isinstance(theirs, Refusal):
         if words_compare(theirs.why):
@@ -259,6 +308,35 @@ def test_a_build_request_reads_the_same_sample(case: Case, codecs: tuple[Callabl
 @given(case=build_requests(), codecs=_one_codec)
 def test_a_build_request_reads_the_same(case: Case, codecs: tuple[Callable[[Case], Read | Refusal]]) -> None:
     compare(case, codecs)
+
+
+def _paths(*paths: str) -> bytes:
+    return b"".join(map(frame, [len(paths), *map(enc, paths)]))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(_paths(GOOD, f"{DRV}!out,dev") + b"after", V38, frozenset()),
+        Case(_paths(GOOD, GOOD, f"{DRV}!*"), V38, frozenset()),
+        Case(_paths(f"{DRV}!out!lib"), V38, frozenset()),
+        Case(_paths(f"{DRV}!out!lib"), V38, NESTED),
+        Case(_paths(f"{DRV}!"), V38, frozenset()),
+        Case(_paths(GOOD)[:-4], V38, frozenset()),
+        Case(frame(1 << 60) + frame(enc(GOOD)), V38, frozenset()),
+    ],
+    ids=["two", "repeated", "nested", "nested-enabled", "no-outputs", "cut", "count"],
+)
+def test_a_known_query_missing_reads_the_same(case: Case) -> None:
+    """`QueryMissing` reads `DerivedPaths` alone (`daemon.cc:1008`)."""
+    compare(case, QUERY_MISSING_CODECS, nix_query_missing)
+
+
+@STANDARD
+@given(case=build_requests())
+def test_a_query_missing_reads_the_same_sample(case: Case) -> None:
+    """The build mode a drawn case ends with is bytes `QueryMissing` leaves unread."""
+    compare(case, QUERY_MISSING_CODECS, nix_query_missing)
 
 
 GC_REST = frame(0) + frame(0) + frame(0) + frame(0) + frame(0) + frame(0)
