@@ -26,7 +26,7 @@ from pydantic_core import PydanticUndefined
 from .context import ReadContext, WriteContext
 from .logging import deserialization_scope
 from .wire_integer import BOOL, WireEnum, WireUInt64, strict_bool
-from .wire_message import WireModel, _nested_context, _wire_fields
+from .wire_message import WireModel, _nested_context, _wire_fields, narrow_int
 from .wire_ops import WireRequest, write_request_prelude
 from .wire_scalar import WireScalarLike, is_wire_scalar
 
@@ -191,6 +191,9 @@ def _wire_node(annotation: type, errors: str = "strict") -> WireNode:
         base, *extras = get_args(annotation)
         if base is bool and BOOL in extras:
             return _StrictBool()
+        width = narrow_int(annotation)
+        if width is not None:
+            return _Integer(width.check)
         raise TypeError(f"No wire node for {annotation!r}")
     if annotation is bytes:
         return _Primitive("bytes")

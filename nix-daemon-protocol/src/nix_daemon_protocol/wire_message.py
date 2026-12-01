@@ -23,7 +23,7 @@ from pydantic_core import PydanticUndefined
 
 from .context import ReadContext, WriteContext
 from .logging import deserialization_scope
-from .wire_integer import BOOL, WireEnum, WireUInt64, strict_bool
+from .wire_integer import BOOL, NixNum, WireEnum, WireUInt64, strict_bool
 from .wire_scalar import is_wire_scalar
 
 
@@ -103,6 +103,16 @@ def _nested_context(ctx: ReadContext) -> ReadContext:
     )
 
 
+def narrow_int(ann: Any) -> NixNum | None:
+    """What `Annotated[int, NixNum(...)]` reads into: a number Nix reads as `readNum<T>` for a *T* narrower than 64
+    bits, such as `readInt`'s `unsigned int`. None for any other annotation."""
+    if get_origin(ann) is not Annotated:
+        return None
+    base, *extras = get_args(ann)
+    widths = [extra for extra in extras if isinstance(extra, NixNum)]
+    return widths[0] if base is int and widths else None
+
+
 @functools.cache
 def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozenset()) -> Any:
     """Look up a reader for a wire type.
@@ -157,6 +167,13 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
                 return strict_bool(await ctx.reader.read_uint64())
 
             return _read_strict_bool
+        width = narrow_int(ann)
+        if width is not None:
+
+            async def _read_narrow_int(ctx: ReadContext) -> int:
+                return width.check(await ctx.reader.read_uint64())
+
+            return _read_narrow_int
         raise TypeError(f"No wire reader for {ann!r}")
 
     # Optional[T] — strip None, delegate to inner
@@ -313,6 +330,8 @@ def _find_writer(ann: type, version: int = 0, features: frozenset[str] = frozens
 
     if origin is Annotated and args[0] is bool and BOOL in args[1:]:
         return _find_writer(bool, version, features)
+    if narrow_int(ann) is not None:
+        return _find_writer(int, version, features)
 
     # Optional[T] — delegate to inner type (val should never be None on the wire)
     if origin is types.UnionType:
