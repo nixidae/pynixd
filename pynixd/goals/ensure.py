@@ -304,7 +304,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # root goals after it enqueue, so none of them waits for a turn that
         # cannot come. Issue nixidae/nixidae#246.
         try:
-            result = self._name_what_really_failed(await self._produce())
+            result = self._name_what_really_failed(await self._timed("the whole goal", self._produce()))
             await self._timed("hold", self.engine.hold_what_it_made(result))
             return await self._tell_the_client_it_failed(result)
         finally:
@@ -567,7 +567,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
                 return substituted
         elif substituted is not None:
             log.debug("ensure_derivation_substituted", drv_path=str(drv_path), outputs=sorted(selected_outputs))
-            substituted = await self._say_what_it_produced(substituted, parsed, selected_outputs)
+            substituted = await self._timed(
+                "say what it produced", self._say_what_it_produced(substituted, parsed, selected_outputs)
+            )
             self.outcome = Outcome.SUBSTITUTED
             return substituted.with_dynamic_outputs(self.derived_path.base_store_path())
 
@@ -655,8 +657,13 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         )
         if substituted is not None:
             log.debug("ensure_derivation_substituted", drv_path=str(drv_path), outputs=sorted(selected_outputs))
-            await self._record_under_the_resolved_one(parsed, basic, drv_path, selected_paths)
-            substituted = await self._say_what_it_produced(substituted, parsed, selected_outputs)
+            await self._timed(
+                "record under the resolved one",
+                self._record_under_the_resolved_one(parsed, basic, drv_path, selected_paths),
+            )
+            substituted = await self._timed(
+                "say what it produced", self._say_what_it_produced(substituted, parsed, selected_outputs)
+            )
             self.outcome = Outcome.SUBSTITUTED
             return substituted.with_dynamic_outputs(self.derived_path.base_store_path())
 
