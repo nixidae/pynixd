@@ -6,13 +6,14 @@ A port of `Machine::parseConfig` and `Machine::completeStoreReference`
 
 from __future__ import annotations
 
-import base64
-import binascii
+import os
 import re
+import struct
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
+
+from pynixd_store.utils import decode_base64
 
 from .store_url import StoreReference
 
@@ -23,6 +24,9 @@ _SPECIAL_WORDS: Final = frozenset({"auto", "daemon", "local"})
 _UNSIGNED: Final = re.compile(r"\+?[0-9]+")
 _FLOAT: Final = re.compile(r"[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?|[-+]?(?:inf|infinity|nan)", re.I)
 _UINT_MAX: Final = 2**32 - 1
+_COLUMN_SEPARATORS: Final = re.compile(r"[ \t\n\r]+")
+_READ_SIZE: Final = 65536
+"""The buffer `readFile` names when a read fails (`drainFD`)."""
 
 
 class MachinesError(ValueError):
@@ -79,9 +83,8 @@ def _with_scheme(uri: str) -> str:
     return f"ssh://{uri}"
 
 
-def _complete_params(uri: str, machine: Machine) -> dict[str, str]:
+def _complete_params(ref: StoreReference, machine: Machine) -> dict[str, str]:
     """`Machine::completeStoreReference`."""
-    ref = StoreReference.parse(uri)
     params = dict(ref.params)
     scheme = ref.scheme
     if scheme == "ssh":
@@ -99,10 +102,32 @@ def _complete_params(uri: str, machine: Machine) -> dict[str, str]:
     return params
 
 
+def _read_file(path: str) -> str:
+    """`readFile` (`file-system.cc`), with its words. A string, not a `Path`: `Path("")` is the current directory,
+    and Nix opens the empty path and finds no file. `open` takes a C string, so the path ends at a NUL byte."""
+    path = path.partition("\0")[0]
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise
+    except OSError as error:
+        raise MachinesError(f'opening file "{path}": {error.strerror}') from error
+    chunks: list[bytes] = []
+    try:
+        # Not `os.fdopen`: it refuses a directory before it reads, and Nix's refusal is the read's.
+        while chunk := os.read(fd, _READ_SIZE):
+            chunks.append(chunk)
+    except OSError as error:
+        raise MachinesError(f"read of {_READ_SIZE} bytes: {error.strerror}") from error
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode(errors="surrogateescape")
+
+
 def expand_lines(builders: str) -> list[str]:
     """`expandBuilderLines`: one entry per machine, `@file` read in place.
 
-    A file that does not exist names no machine, as Nix ignores it.
+    A file that does not exist names no machine, as Nix ignores it. Any other error reading it refuses the value.
     """
     result: list[str] = []
     for raw in builders.split("\n"):
@@ -114,9 +139,8 @@ def expand_lines(builders: str) -> list[str]:
             if not entry:
                 continue
             if entry.startswith("@"):
-                path = Path(entry[1:].strip(" \n\r\t"))
                 try:
-                    text = path.read_text()
+                    text = _read_file(entry[1:].strip(" \n\r\t"))
                 except FileNotFoundError:
                     continue
                 result.extend(expand_lines(text))
@@ -126,8 +150,9 @@ def expand_lines(builders: str) -> list[str]:
 
 
 def parse_line(default_systems: frozenset[str], line: str) -> Machine:
-    """`parseBuilderLine`."""
-    tokens = line.split()
+    """`parseBuilderLine`: the columns in order, then the store URL and the speed's sign in `Machine::Machine`."""
+    # `tokenizeString` splits at these four alone; `str.split()` also splits at a vertical tab or a Unicode space.
+    tokens = [token for token in _COLUMN_SEPARATORS.split(line) if token]
 
     def is_set(index: int) -> bool:
         return len(tokens) > index and tokens[index] not in ("", "-")
@@ -141,21 +166,28 @@ def parse_line(default_systems: frozenset[str], line: str) -> Machine:
         return int(token)
 
     def floating(index: int) -> float:
+        # `boost::lexical_cast<float>`: a C++ `float`, so `1.1` rounds, a value past its range is refused, and one
+        # below it reads as 0. Through a double first, which can round a decimal halfway between two floats the
+        # other way.
         token = tokens[index]
+        refused = MachinesError(
+            f"bad machine specification: failed to convert column #{index} in a row: '{line}' to 'float'"
+        )
         if _FLOAT.fullmatch(token) is None:
-            raise MachinesError(
-                f"bad machine specification: failed to convert column #{index} in a row: '{line}' to 'float'"
-            )
-        return float(token)
+            raise refused
+        try:
+            (value,) = struct.unpack("f", struct.pack("f", float(token)))
+        except OverflowError:
+            raise refused from None
+        return float(value)
 
     def base64_field(index: int) -> str:
         token = tokens[index]
         try:
-            base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
-        except binascii.Error as e:
+            decode_base64(token)
+        except ValueError as e:
             raise MachinesError(
-                f"invalid Base64 string: {e}\n"
-                f"while parsing machine specification at a column #{index} in a row: '{line}'"
+                f"{e}\nwhile parsing machine specification at a column #{index} in a row: '{line}'"
             ) from e
         return token
 
@@ -165,20 +197,23 @@ def parse_line(default_systems: frozenset[str], line: str) -> Machine:
         )
 
     uri = _with_scheme(tokens[0])
+    max_jobs = unsigned(3) if is_set(3) else 1
     speed = floating(4) if is_set(4) else 1.0
+    host_key = base64_field(7) if is_set(7) else ""
+    ref = StoreReference.parse(uri)
     if speed < 0:
         raise MachinesError("speed factor must be >= 0")
     machine = Machine(
         store_uri=uri,
         systems=frozenset(tokens[1].split(",")) - {""} if is_set(1) else default_systems,
         ssh_key=tokens[2] if is_set(2) else None,
-        max_jobs=unsigned(3) if is_set(3) else 1,
+        max_jobs=max_jobs,
         speed_factor=1.0 if speed == 0 else speed,
         supported_features=frozenset(tokens[5].split(",")) - {""} if is_set(5) else frozenset(),
         mandatory_features=frozenset(tokens[6].split(",")) - {""} if is_set(6) else frozenset(),
-        ssh_public_host_key=base64_field(7) if is_set(7) else "",
+        ssh_public_host_key=host_key,
     )
-    return replace(machine, params=MappingProxyType(_complete_params(uri, machine)))
+    return replace(machine, params=MappingProxyType(_complete_params(ref, machine)))
 
 
 def parse_config(default_systems: Iterable[str], builders: str) -> list[Machine]:
