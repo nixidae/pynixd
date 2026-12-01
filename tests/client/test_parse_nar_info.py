@@ -29,6 +29,7 @@ from tests.client.parsers import (
     STORE,
     Accepted,
     Refused,
+    base_skips_the_dash,
     mutated,
     skips_the_dash,
     text_of,
@@ -187,8 +188,8 @@ _BASE64_CHAR = re.compile(r"(Base64 string: ').", re.DOTALL)
 def _lane_reads_more(ours: Refused, theirs: Accepted[Parts]) -> bool:
     """Whether this lane's Nix reads *theirs* only because it checks less than pynixd: the `-` after a hash on
     2.34 (the NIX-DEFECT of `check_base`), or the word of `Compression:` on 2.34."""
-    paths = [theirs.parts.path, *theirs.parts.references, *filter(None, [theirs.parts.deriver])]
-    if any(skips_the_dash(path) for path in paths):
+    bases = [*theirs.parts.references, *filter(None, [theirs.parts.deriver])]
+    if skips_the_dash(theirs.parts.path) or any(base_skips_the_dash(base) for base in bases):
         return True
     return not CHECKS_COMPRESSION and "invalid Compression" in ours.why
 

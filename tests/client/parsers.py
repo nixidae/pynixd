@@ -116,12 +116,17 @@ CHECKS_THE_DASH = _checks_the_dash()
 NIX-DEFECT of `check_base`)."""
 
 
+def base_skips_the_dash(base: str) -> bool:
+    """Whether this lane's Nix reads the base name *base* only because it skips the `-` after the hash.
+
+    *base* is taken whole: `<hash>/-x` is a base name with `/` where the `-` belongs."""
+    raw = base.encode()
+    return not CHECKS_THE_DASH and len(raw) > HASH_LEN and raw[HASH_LEN : HASH_LEN + 1] != b"-"
+
+
 def skips_the_dash(path: str) -> bool:
     """Whether this lane's Nix reads the base name of *path* only because it skips the `-` after the hash."""
-    if CHECKS_THE_DASH:
-        return False
-    base = path.rstrip("/").rpartition("/")[2].encode()
-    return len(base) > HASH_LEN and base[HASH_LEN : HASH_LEN + 1] != b"-"
+    return base_skips_the_dash(path.rstrip("/").rpartition("/")[2])
 
 
 _VERSION = re.match(r"(\d+)\.(\d+)", huggorm.nix_version())

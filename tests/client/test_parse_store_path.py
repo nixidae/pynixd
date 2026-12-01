@@ -25,6 +25,7 @@ from tests.client.parsers import (
     STORE,
     Accepted,
     Refused,
+    base_skips_the_dash,
     base_words_compare,
     mutated,
     skips_the_dash,
@@ -76,7 +77,7 @@ def _base(base: str) -> str:
 
 def compare_base(base: str) -> None:
     mine, nix = ours(lambda: _base(base)), theirs(lambda: huggorm.StorePath(base))
-    if isinstance(mine, Refused) and isinstance(nix, Accepted) and skips_the_dash(base):
+    if isinstance(mine, Refused) and isinstance(nix, Accepted) and base_skips_the_dash(base):
         return
     same(mine, nix, words=MASTER_WORDS)
 
