@@ -1,0 +1,25 @@
+"""Store paths from content and from a derivation's text, in Nix's words (`store-dir-config.cc`)."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from nix_daemon_protocol.store_dir_config import make_store_path, parse_store_path_canonical
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+BASE = "a" * 32 + "-x"
+
+
+def _refusal(path: str) -> str:
+    with pytest.raises(ValueError, match="is not in the Nix store") as refused:
+        parse_store_path_canonical(path)
+    return ANSI.sub("", str(refused.value))
+
+
+
+def test_a_name_of_a_byte_that_is_no_text_is_refused_as_a_name() -> None:
+    """A derivation's output name is bytes off the wire. `checkName` refuses it, after the name is hashed."""
+    with pytest.raises(ValueError, match="is not a valid store path"):
+        make_store_path("output:out", "sha256", bytes(32), "x-\udc80ut", "/nix/store")

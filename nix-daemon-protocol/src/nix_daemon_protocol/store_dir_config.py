@@ -45,9 +45,12 @@ def text_needs_sha256(name: str, algo: str) -> str:
 
 
 def make_store_path(kind: str, algo: str, digest: bytes, name: str, store_dir: str) -> str:
-    """`StoreDirConfig::makeStorePath`. Like the `StorePath` it makes, it refuses a name `checkName` refuses."""
+    """`StoreDirConfig::makeStorePath`. Like the `StorePath` it makes, it refuses a name `checkName` refuses.
+
+    The name is bytes read off the wire (`surrogateescape`), and is hashed as those bytes, before `checkName` reads it.
+    """
     clear = f"{kind}:{algo}:{digest.hex()}:{store_dir}:{name}"
-    base = f"{nix32_encode(compress_hash(hashlib.sha256(clear.encode()).digest(), 20))}-{name}"
+    base = f"{nix32_encode(compress_hash(hashlib.sha256(clear.encode(errors='surrogateescape')).digest(), 20))}-{name}"
     try:
         check_name(name)
     except ValueError as error:
