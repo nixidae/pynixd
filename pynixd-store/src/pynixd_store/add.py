@@ -41,7 +41,7 @@ from .builder.refscan import scan_for_references
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
 from .errors import PynixdError
 from .hintfmt import magenta
-from .nar_fs import BadArchive, copy_path, dump_path, restore_path
+from .nar_fs import ArchiveError, copy_path, dump_path, restore_path
 from .signing import check_signatures, key_settings, public_keys
 from .source import BlockingReader, Prefixed, read_up_to
 from .utils import MTIME_STORE, nix32_encode
@@ -692,7 +692,7 @@ async def _stage_into_place(
         staged = temp.path / "x"
         try:
             got, size = await anyio.to_thread.run_sync(stage, staged)
-        except BadArchive as error:
+        except ArchiveError as error:
             raise AddError(str(error)) from error
         expected = parse_any_sha256(str(info.info.nar_hash))
         if got != expected:
@@ -788,7 +788,7 @@ async def add_dump(
         restore = _restore_flat if method in (Method.FLAT, Method.TEXT) else restore_path
         try:
             await anyio.to_thread.run_sync(restore, staged, reader)
-        except BadArchive as error:
+        except ArchiveError as error:
             raise AddError(str(error)) from error
         if method is Method.GIT:
             digest = (await anyio.to_thread.run_sync(git_hash, staged, algo))[1]

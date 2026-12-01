@@ -23,7 +23,7 @@ from pynixd.config import LocalSocketStoreSpec
 from pynixd.nar import NarDirectory, NarDirectoryEntry, NarRegular, NarSymlink, write_nar
 from pynixd.serde import StorePath
 from pynixd.store.local_db import LocalDBStore
-from pynixd_store.nar_fs import MAX_DEPTH, BadArchive, dump_path, restore_path
+from pynixd_store.nar_fs import MAX_DEPTH, ArchiveError, BadArchive, dump_path, restore_path
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -151,7 +151,7 @@ def _entries(*names: str) -> bytes:
 @pytest.mark.parametrize(
     ("nar", "message"),
     [
-        (b"", "doesn't look like a Nix archive"),
+        (b"", "unexpected end"),  # `parseDump` lets the end of the stream through
         (write_nar(NarRegular(b"x")).replace(b"nix-archive-1", b"nix-archive-2"), "doesn't look like a Nix archive"),
         (_entries("b", "a"), "not sorted"),
         (_entries("a", "a"), "not sorted"),
@@ -165,13 +165,13 @@ def _entries(*names: str) -> bytes:
                 struct.pack("<Q", 10) + b"executable\0\0\0\0\0\0" + struct.pack("<Q", 0),
                 struct.pack("<Q", 10) + b"executable\0\0\0\0\0\0" + struct.pack("<Q", 1) + b"x" + b"\0" * 7,
             ),
-            "string of 1 bytes is longer than 0",
+            "string is too long",
         ),
     ],
     ids=["empty", "magic", "unsorted", "duplicate", "dotdot", "slash", "empty-target", "truncated", "padding", "exec"],
 )
 def test_restore_refuses_what_nix_refuses(tmp_path: Path, nar: bytes, message: str) -> None:
-    with pytest.raises(BadArchive, match=message):
+    with pytest.raises(ArchiveError, match=message):
         _restore(tmp_path / "out", nar)
 
 

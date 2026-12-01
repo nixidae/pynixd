@@ -4,7 +4,7 @@
 sink; pynixd has one parser, which writes each file, so each case runs once. `nar.py`'s in-memory reader reads
 NARs pynixd or a daemon wrote, and has no case here.
 
-Nix raises `EndOfFile` on a truncated NAR; pynixd raises `BadArchive`, "unexpected end of the archive". Both fail
+Nix raises `EndOfFile` on a truncated NAR; pynixd raises `ArchiveEnded`, "unexpected end of the archive". Both fail
 the import.
 """
 
@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_store.nar_fs import BadArchive, restore_path
+from pynixd_store.nar_fs import ArchiveEnded, ArchiveError, BadArchive, restore_path
 from tests._conftest.nix_golden import unaccounted, unit_test_data
 
 if TYPE_CHECKING:
@@ -87,13 +87,14 @@ def test_a_one_byte_file_reads_the_whole_nar(tmp_path: Path) -> None:
 
 
 def test_non_zero_padding_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(BadArchive, match="non-zero padding"):
+    with pytest.raises(ArchiveError) as refused:
         restore(nar("regular-one-byte-non-zero-padding"), tmp_path)
+    assert str(refused.value) == "non-zero padding"
 
 
 @pytest.mark.parametrize("stem", ["regular-truncated-large-contents", "regular-truncated-padding"])
 def test_a_truncated_nar_is_refused(stem: str, tmp_path: Path) -> None:
-    with pytest.raises(BadArchive, match="unexpected end of the archive"):
+    with pytest.raises(ArchiveEnded):
         restore(nar(stem), tmp_path)
 
 

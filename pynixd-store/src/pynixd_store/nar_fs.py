@@ -57,11 +57,27 @@ class ArchiveSettings:
 archive_settings = ArchiveSettings()
 
 
-class BadArchive(ValueError):
+class ArchiveError(ValueError):
+    """`SerialisationError`: a stream Nix does not read as a NAR, in Nix's words.
+
+    A word from the stream keeps its bytes: `_text` decodes it with `surrogateescape`, and the wire encodes it back.
+    """
+
+
+class BadArchive(ArchiveError):
     """`badArchive`, `archive.cc:144`: the stream is not a NAR Nix would accept."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(f"bad archive: {reason}")
+
+
+class ArchiveEnded(ArchiveError):
+    """`EndOfFile`: the stream ended inside the NAR. Nix's words are those of the source it reads, so these are
+    pynixd's."""
+
+
+def _text(data: bytes) -> str:
+    return data.decode(errors="surrogateescape")
 
 
 def _string(data: bytes) -> bytes:
@@ -161,7 +177,7 @@ class _Source:
         while n:
             chunk = self._read(n)
             if not chunk:
-                raise BadArchive("unexpected end of the archive")
+                raise ArchiveEnded("unexpected end of the archive")
             parts.append(chunk)
             n -= len(chunk)
         return b"".join(parts)
@@ -173,12 +189,13 @@ class _Source:
     def padding(self, size: int) -> None:
         pad = -size % 8
         if pad and self.exactly(pad) != b"\0" * pad:
-            raise BadArchive("non-zero padding")
+            # `readPadding` (`serialise.cc`), not `badArchive`: no "bad archive:".
+            raise ArchiveError("non-zero padding")
 
     def string(self, limit: int) -> bytes:
         size = self.number()
         if size > limit:
-            raise BadArchive(f"string of {size} bytes is longer than {limit}")
+            raise ArchiveError("string is too long")
         data = self.exactly(size)
         self.padding(size)
         return data
@@ -186,15 +203,18 @@ class _Source:
     def tag(self, expected: bytes) -> None:
         got = self.string(_MAX_TAG)
         if got != expected:
-            raise BadArchive(f"expected tag '{expected.decode()}', got '{got.decode(errors='replace')}'")
+            raise BadArchive(f"expected tag '{expected.decode()}', got '{_text(got)}'")
 
 
 def restore_path(dest: Path, read: Callable[[int], bytes]) -> None:
     """Unpack the NAR that *read* gives into *dest*, which must not exist."""
     source = _Source(read)
+    # `parseDump` catches a `SerialisationError` of the magic string alone: the end of the stream goes through.
     try:
         magic = source.string(len(NAR_MAGIC))
-    except BadArchive:
+    except ArchiveEnded:
+        raise
+    except ArchiveError:
         magic = b""
     if magic != NAR_MAGIC:
         raise BadArchive("input doesn't look like a Nix archive")
@@ -220,12 +240,12 @@ def _restore(source: _Source, at: bytes, depth: int) -> None:
             if tag == b")":
                 return
             if tag != b"entry":
-                raise BadArchive(f"expected tag 'entry' or ')', got '{tag.decode(errors='replace')}'")
+                raise BadArchive(f"expected tag 'entry' or ')', got '{_text(tag)}'")
             source.tag(b"(")
             source.tag(b"name")
             name = source.string(_MAX_NAME)
             if name in (b"", b".", b"..") or b"/" in name or b"\0" in name:
-                raise BadArchive(f"NAR contains invalid file name '{name.decode(errors='replace')}'")
+                raise BadArchive(f"NAR contains invalid file name '{_text(name)}'")
             if name <= previous:
                 raise BadArchive("NAR directory is not sorted")
             previous = name
@@ -242,7 +262,7 @@ def _restore(source: _Source, at: bytes, depth: int) -> None:
         os.symlink(target, at)
         source.tag(b")")
     else:
-        raise BadArchive(f"unknown file type '{kind.decode(errors='replace')}'")
+        raise BadArchive(f"unknown file type '{_text(kind)}'")
 
 
 FICLONE: Final = 0x40049409
@@ -382,8 +402,7 @@ def _case_hacked(name: bytes, seen: dict[bytes, tuple[bytes, int]]) -> bytes:
     clash = seen.get(hacked.lower())
     if clash is not None:
         raise BadArchive(
-            f"NAR contains file name '{name.decode(errors='replace')}' that collides with "
-            f"case-hacked file name '{clash[0].decode(errors='replace')}'"
+            f"NAR contains file name '{_text(name)}' that collides with case-hacked file name '{_text(clash[0])}'"
         )
     return hacked
 
@@ -400,7 +419,7 @@ def _restore_file(source: _Source, at: bytes) -> None:
             os.fchmod(file.fileno(), mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             tag = source.string(_MAX_TAG)
         if tag != b"contents":
-            raise BadArchive(f"expected tag 'contents', got '{tag.decode(errors='replace')}'")
+            raise BadArchive(f"expected tag 'contents', got '{_text(tag)}'")
         size = source.number()
         left = size
         while left:
