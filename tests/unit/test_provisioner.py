@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import os
 from typing import TYPE_CHECKING
@@ -30,6 +31,7 @@ from pynixd.provisioning.provisioner import (
 from pynixd.provisioning.ticket import JoinTicket, Lease
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
+from pynixd_store.build_stats import StoreEstimate
 from pynixd_store.create_store import open_local_store
 from pynixd_store.database import DatabaseError
 from pynixd_store.local_store_db import LocalStoreDB
@@ -40,6 +42,9 @@ from tests.unit.test_local_build_slots import _options
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
     from pathlib import Path
+
+    from nix_daemon_protocol.ids import BuildId
+    from pynixd.build_queue import QueuedBuild
 
 
 class _Provider:
@@ -76,7 +81,12 @@ class _Provider:
 
 class _World:
     def __init__(
-        self, db: LocalStoreDB, scheduler: Scheduler, provider: _Provider, mandatory_features: list[str] | None = None
+        self,
+        db: LocalStoreDB,
+        scheduler: Scheduler,
+        provider: _Provider,
+        mandatory_features: list[str] | None = None,
+        claim_weight: float | None = None,
     ) -> None:
         self.db = db
         self.scheduler = scheduler
@@ -99,6 +109,8 @@ class _World:
                     max_instances=2,
                     idle_seconds=60.0,
                     launch_timeout=120.0,
+                    claim_weight=claim_weight,
+                    boot_seconds=30.0,
                 )
             ],
         )
@@ -127,6 +139,21 @@ class _World:
             request, from_goal_path=True, goal_request_id=RequestId(request_id), options=_options(4)
         )
         await self.scheduler.schedule()
+
+    async def want(self, name: str, seconds: float, env: Mapping[str, str] | None = None) -> QueuedBuild:
+        """Queue an aarch64 build whose history says it runs *seconds*, and run a pass."""
+        request = BuildDerivationRequest(
+            drv_path=StorePath(path=f"/nix/store/0000000000000000000000000000000{name}-{name}.drv"),
+            derivation=BasicDerivation(platform="aarch64-linux", builder="", env=dict(env or {})),
+            build_mode=BuildMode.NORMAL,
+        )
+        build_id, _ = await self.scheduler.queue.enqueue(
+            request, from_goal_path=True, goal_request_id=RequestId(7), options=_options(4)
+        )
+        build = self.scheduler.queue.by_id[build_id]
+        build.estimates[LOCAL_STORE_ID] = StoreEstimate(build_ms=int(seconds * 1000))
+        await self.scheduler.schedule()
+        return build
 
     async def finish_all(self) -> None:
         for build in list(self.scheduler.queue.queue):
@@ -438,6 +465,174 @@ async def test_a_build_that_needs_the_mandatory_feature_launches_a_builder_that_
     joined = await gated.provisioner.join(gated.ticket(launched.provider_id).token)
     assert joined is not None
     assert joined.mandatory_features == frozenset({"aws"})
+
+
+PODS = StoreId("buildpods-aarch64-linux")
+
+
+@contextlib.asynccontextmanager
+async def _beside_pods(
+    tmp_path: Path, claim_weight: float | None
+) -> AsyncIterator[tuple[_World, dict[BuildId, StoreId]]]:
+    """The world with a store of aarch64 build pods, and where each build was placed last."""
+    layout = StoreLayout.chroot(tmp_path)
+    os.close(open_local_store(layout, {}, "2.35.0"))
+    db = await LocalStoreDB.open(layout)
+    local = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    pods = MockStore(PODS, feature_matrix={"aarch64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: local, PODS: pods})
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    placed: dict[BuildId, StoreId] = {}
+    scheduler.placer.spawn = lambda build, store: placed.__setitem__(build.build_id, store.store_id)
+    async with db:
+        world = _World(db, scheduler, _Provider(), claim_weight=claim_weight)
+        world.provisioner.attach()
+        yield world, placed
+
+
+@pytest.fixture
+async def claiming(tmp_path: Path) -> AsyncIterator[tuple[_World, dict[BuildId, StoreId]]]:
+    """A pool that claims builds expected to run 3 boots of 30 s or more. nixidae/nixidae#1736."""
+    async with _beside_pods(tmp_path, claim_weight=3.0) as world:
+        yield world
+
+
+async def _join(world: _World) -> StoreId:
+    """Register the booting machine, and give the scheduler its store as the acceptor does."""
+    [booting] = [m for m in world.provider.machines_.values() if m.state is not MachineState.ENDED]
+    joined = await world.provisioner.join(world.ticket(booting.provider_id).token)
+    assert joined is not None
+    store = MockStore(joined.store_id, feature_matrix={"aarch64-linux": set()})
+    store.pool = joined.pool
+    world.scheduler.ctx.stores[joined.store_id] = store  # type: ignore[index]  # the acceptor's add, by hand
+    world.scheduler.on_store_added(store)
+    return joined.store_id
+
+
+async def test_a_short_build_goes_to_the_pods_and_launches_nothing(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, placed = claiming
+    build = await world.want("1", seconds=60)
+    await world.provisioner.step()
+    assert placed == {build.build_id: PODS}
+    assert world.provider.launches == 0
+
+
+async def test_a_long_build_waits_for_a_machine_of_the_pool_and_runs_there(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, placed = claiming
+    build = await world.want("1", seconds=600)
+    assert placed == {}, "the pods are idle, but the pool claims a build of 600 s"
+    await world.provisioner.step()
+    assert world.provider.launches == 1
+
+    store_id = await _join(world)
+    await world.scheduler.schedule()
+    assert placed == {build.build_id: store_id}
+
+
+async def test_a_short_build_takes_a_running_machine_of_the_pool_as_one_candidate(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, placed = claiming
+    await world.want("1", seconds=600)
+    await world.provisioner.step()
+    store_id = await _join(world)
+    world.scheduler.stores[PODS].score_penalty = 1000
+    build = await world.want("2", seconds=60)
+    assert placed[build.build_id] == store_id
+
+
+async def test_a_long_build_whose_launch_fails_goes_to_the_pods(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, placed = claiming
+    world.provider.capacity = 0
+    build = await world.want("1", seconds=600)
+    world.scheduler.trigger_event = anyio.Event()
+
+    await world.provisioner.step()
+
+    assert world.provider.launches == 1
+    assert world.scheduler.trigger_event.is_set(), "the step that failed runs the pass that drops the claim"
+    await world.scheduler.schedule()
+    assert placed == {build.build_id: PODS}
+
+
+async def test_a_long_build_whose_machine_never_registers_goes_to_the_pods(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, placed = claiming
+    build = await world.want("1", seconds=600)
+    await world.provisioner.step()
+    assert world.provider.launches == 1
+    world.scheduler.trigger_event = anyio.Event()
+
+    world.now += 121
+    await world.provisioner.step()
+
+    assert world.scheduler.trigger_event.is_set()
+    await world.scheduler.schedule()
+    assert placed == {build.build_id: PODS}
+
+
+async def test_the_pool_claims_no_more_builds_than_its_machines_take(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    """Two machines of one slot each: a third long build goes to the pods."""
+    world, placed = claiming
+    builds = [await world.want(str(n), seconds=600) for n in range(1, 4)]
+    assert placed == {builds[2].build_id: PODS}
+    await world.provisioner.step()
+    assert world.provider.launches == 2
+
+
+async def test_a_prefer_local_build_is_not_claimed(claiming: tuple[_World, dict[BuildId, StoreId]]) -> None:
+    """No `preferLocalBuild` build launches a machine (`demand.counts`), so none may wait for one."""
+    world, placed = claiming
+    build = await world.want("1", seconds=600, env={"preferLocalBuild": "1"})
+    await world.provisioner.step()
+    assert placed == {build.build_id: PODS}
+    assert world.provider.launches == 0
+
+
+async def test_a_pool_without_a_weight_claims_no_build(tmp_path: Path) -> None:
+    async with _beside_pods(tmp_path, claim_weight=None) as (world, placed):
+        build = await world.want("1", seconds=600)
+        await world.provisioner.step()
+        assert placed == {build.build_id: PODS}
+        assert world.provider.launches == 0
+        assert not world.scheduler.estimator.needs_build_estimates
+
+
+async def test_a_claiming_pool_has_the_scheduler_estimate_build_time(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    """Without the estimate every build reads as short, and no build is claimed."""
+    world, _ = claiming
+    assert world.scheduler.estimator.needs_build_estimates
+
+
+async def test_run_attaches_the_pools_to_the_scheduler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests above attach by hand; `run` must do the same, or the claim works in tests alone."""
+    async with _beside_pods(tmp_path, claim_weight=3.0) as (world, placed):
+        world.scheduler.claim = lambda *_: None
+        stepped = anyio.Event()
+
+        async def step() -> float:
+            stepped.set()
+            return 60.0
+
+        monkeypatch.setattr(world.provisioner, "step", step)
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as group:
+                group.start_soon(world.provisioner.run)
+                await stepped.wait()
+                group.cancel_scope.cancel()
+        build = await world.want("1", seconds=600)
+        assert placed == {}, f"claimed: {build.build_id} waits"
 
 
 def test_a_pool_whose_idle_maximum_is_under_its_minimum_is_refused() -> None:

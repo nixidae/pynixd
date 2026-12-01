@@ -5,7 +5,17 @@ from __future__ import annotations
 import pytest
 
 from pynixd.config import ProvisioningPoolSettings
-from pynixd.provisioning.decide import Decision, EndReason, Held, InstanceState, Pool, Want, attribute, decide
+from pynixd.provisioning.decide import (
+    Decision,
+    EndReason,
+    Held,
+    InstanceState,
+    Pool,
+    Want,
+    attribute,
+    claiming_pool,
+    decide,
+)
 from pynixd.provisioning.provisioner import pool_of
 
 ARM = Pool(
@@ -184,3 +194,65 @@ def test_used_means_nothing_without_single_use() -> None:
     # `used` comes from the store's drain mark; a notice drain on another pool must not end it early.
     drained = Held(id="i-1", pool="arm", state=InstanceState.RUNNING, launched_at=0, idle_since=0, used=True)
     assert decide([ARM], [ARM_BUILD], [drained], now=5) == Decision()
+
+
+GRAVITON = Pool(
+    name="graviton",
+    systems=frozenset({"aarch64-linux"}),
+    max_instances=1,
+    slots=2,
+    claim_weight=3.0,
+    boot_seconds=30.0,
+)
+
+
+def _claim(
+    expected: float | None,
+    *,
+    pools: tuple[Pool, ...] = (GRAVITON,),
+    want: Want = ARM_BUILD,
+    boots: dict[str, float] | None = None,
+    taken: dict[str, int] | None = None,
+    cooling: frozenset[str] = frozenset(),
+) -> str | None:
+    return claiming_pool(pools, want, expected, boots or {}, taken or {}, cooling)
+
+
+def test_a_build_longer_than_the_weighted_boot_is_claimed() -> None:
+    """nixidae/nixidae#1736: 3 boots of 30 s are 90 s."""
+    assert _claim(90.0) == "graviton"
+    assert _claim(89.0) is None
+
+
+def test_a_build_of_unknown_length_is_not_claimed() -> None:
+    assert _claim(None) is None
+
+
+def test_a_measured_boot_replaces_the_pools_guess() -> None:
+    assert _claim(90.0, boots={"graviton": 40.0}) is None
+    assert _claim(120.0, boots={"graviton": 40.0}) == "graviton"
+
+
+def test_a_pool_without_a_weight_claims_nothing() -> None:
+    assert _claim(10_000.0, pools=(ARM,)) is None
+
+
+def test_a_cooling_pool_claims_nothing() -> None:
+    assert _claim(600.0, cooling=frozenset({"graviton"})) is None
+
+
+def test_a_pool_whose_every_slot_is_taken_claims_nothing() -> None:
+    assert _claim(600.0, taken={"graviton": 1}) == "graviton"
+    assert _claim(600.0, taken={"graviton": 2}) is None
+
+
+def test_the_first_pool_that_builds_it_decides() -> None:
+    """As `attribute` counts it: the claim and the demand name the same pool."""
+    assert _claim(600.0, pools=(ARM, GRAVITON)) is None
+    assert _claim(600.0, want=Want("x86_64-linux")) is None
+
+
+def test_a_pool_weight_comes_from_its_settings() -> None:
+    settings = {"name": "g", "template": "t", "systems": ["aarch64-linux"], "claim_weight": 3, "boot_seconds": 33}
+    pool = pool_of(ProvisioningPoolSettings.model_validate(settings))
+    assert (pool.claim_weight, pool.boot_seconds) == (3.0, 33.0)

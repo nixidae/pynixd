@@ -27,7 +27,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence, Set
 
 
 class InstanceState(StrEnum):
@@ -73,6 +73,10 @@ class Pool:
     """Seconds an instance may stay pending before it is given up."""
     single_use: bool = False
     """Each instance takes one build, then ends."""
+    claim_weight: float | None = None
+    """Boots of an instance a build must be expected to run for this pool to claim it; `claiming_pool`."""
+    boot_seconds: float = 60.0
+    """The boot `claim_weight` prices before one is measured."""
 
     def idle_limit(self, boot_seconds: float | None) -> float:
         """How long an instance that took *boot_seconds* to register may idle: its boot, within the pool's bounds."""
@@ -140,6 +144,30 @@ def attribute(pools: Sequence[Pool], waiting: Sequence[Want]) -> Counter[str]:
         if pool is not None:
             counts[pool.name] += 1
     return counts
+
+
+def claiming_pool(
+    pools: Sequence[Pool],
+    want: Want,
+    expected_seconds: float | None,
+    boots: Mapping[str, float],
+    taken: Mapping[str, int],
+    cooling: Set[str],
+) -> str | None:
+    """The pool that keeps *want* off every store outside it, or None. nixidae/nixidae#1736.
+
+    The first pool that builds it, as `attribute` counts demand, claims a build expected to run at least
+    `claim_weight` of its boots: the measured one in *boots*, else `boot_seconds`. A build of unknown length
+    is short. A pool in *cooling* may not launch now, and one whose builds and claims in *taken* fill every
+    slot of `max_instances` has no machine to give: neither claims, so the build goes elsewhere at once.
+    """
+    pool = next((pool for pool in pools if pool.builds(want)), None)
+    if pool is None or pool.claim_weight is None or expected_seconds is None or pool.name in cooling:
+        return None
+    if taken.get(pool.name, 0) >= pool.max_instances * pool.slots:
+        return None
+    boot = boots.get(pool.name, pool.boot_seconds)
+    return pool.name if expected_seconds >= pool.claim_weight * boot else None
 
 
 def free_slots(pool: Pool, one: Held) -> int:

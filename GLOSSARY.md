@@ -73,6 +73,9 @@ The user data a provisioner gives a machine it launches (`JoinTicket`, `pynixd/p
 ### Boot time, idle limit, lease
 An instance's boot time is the time from its launch to its registration, as the provisioner measures it. Its idle limit is how long it may run no build before the provisioner ends it: its boot time, but at least the pool's `idle_seconds` and at most its `idle_max_seconds`, because a second launch costs that boot again. The lease (`Lease`, `pynixd/provisioning/ticket.py`) carries both to the builder at registration, as the `pynixd-lease` command over the reverse SSH connection. The builder writes it for its idle guard, which then ends the machine a margin after the provisioner would.
 
+### Claim
+A pool with a `claim_weight` claims each build its history expects to run at least that many boots of the pool's machine (`claiming_pool`, `pynixd/provisioning/decide.py`; nixidae/nixidae#1736). Placement then keeps a claimed build off every store outside the pool: it runs on a running machine of the pool, or it waits and so launches one. A boot is the last measured one, else the pool's `boot_seconds`. A short build, or one of unknown length, is not claimed and goes where the ranking sends it, a running machine of the pool included. A pool in a launch's back-off, or one whose builds and claims fill every slot of `max_instances`, claims nothing; the back-off runs a pass, so a build that waited for a failed launch goes elsewhere at once.
+
 ### Trampolining
 A Nix-native concept for "unknown output" building (common in CA derivations). It is the process where a build is intercepted because it has "deferred" dependencies that must be resolved first. Once resolved (possibly by triggering sub-builds), the original derivation is updated and re-injected into the build process. In `pynixd`:
 - **`DerivationResolver`** handles pre-build resolution (deferred output, dynamic DrvWithVersion)

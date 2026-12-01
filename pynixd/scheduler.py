@@ -51,7 +51,7 @@ from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+    from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 
     from anyio.abc import TaskGroup
 
@@ -122,6 +122,9 @@ class Scheduler:
         """Whether a provisioning pool may launch a machine for a build; a provisioner sets it."""
         self.single_use: Callable[[ScheduledStore], bool] = lambda _store: False
         """Whether a store takes one build and then no more: a single-use pool's builder; a provisioner sets it."""
+        self.claim: Callable[[QueuedBuild, float | None, Mapping[str, int]], str | None] = lambda *_: None
+        """The pool whose machine a build waits for, from its expected seconds and each pool's builds and claims;
+        a provisioner sets it (`Provisioner.claim`)."""
         self.trace = PlacementTrace(None, ctx.settings.placement_trace)
         """Writes nothing until `start` hands it the database, which the local store opens after this."""
         self.estimator = TransferEstimator(
@@ -138,6 +141,7 @@ class Scheduler:
             rng=random.Random(),  # noqa: S311 -- placement, not cryptography
             dynamic=self._dynamic_feature_matrix,
             launchable=lambda build: self.launchable(build),
+            claim=lambda build, expected, taken: self.claim(build, expected, taken),
             spawn=self._spawn_worker,
             start_failures=self._start_failures,
         )

@@ -44,18 +44,19 @@ from pynixd_store.provisioning_tables import PENDING
 
 from ..reverse_server import Admitted
 from ..state_models import ProvisionedRow
-from .decide import EndReason, Held, InstanceState, Pool, decide
-from .demand import launchable, wants
+from .decide import EndReason, Held, InstanceState, Pool, claiming_pool, decide
+from .demand import counts, launchable, want_of, wants
 from .provider import MachineState, NoCapacity, ProviderError
 from .ticket import JoinTicket, Lease
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
     from anyio.abc import TaskGroup
 
     from pynixd_store.provisioning_tables import InstanceRow, ProvisioningTables
 
+    from ..build_queue import QueuedBuild
     from ..config import ProvisioningPoolSettings, ProvisioningSettings
     from ..scheduler import Scheduler
     from .provider import Machine, Provider
@@ -98,6 +99,8 @@ def pool_of(settings: ProvisioningPoolSettings) -> Pool:
         idle_max_seconds=settings.idle_max_seconds,
         launch_timeout=settings.launch_timeout,
         single_use=settings.single_use,
+        claim_weight=settings.claim_weight,
+        boot_seconds=settings.boot_seconds,
     )
 
 
@@ -140,6 +143,8 @@ class Provisioner:
         """Pools that may not launch yet, and when they may: the provider refused, or machines ended early."""
         self._early_ends: dict[str, int] = {}
         """Early ends by pool since its last machine ended idle (`EARLY_ENDS`)."""
+        self._boots: dict[str, float] = {}
+        """The boot of each pool's last machine to register: what `claim` prices."""
         self._draining: set[str] = set()
         self._group: TaskGroup | None = None
         self._seen: list[tuple[InstanceRow, Held]] = []
@@ -150,12 +155,26 @@ class Provisioner:
     def wake(self) -> None:
         self._wake.set()
 
-    async def run(self) -> None:
+    def attach(self) -> None:
+        """Tell the scheduler what the pools take: which builds may wait for a machine, and which must."""
         # Not the feature union in `add_dynamic_features`: that ignores `mandatory_features` and named pools, so a
         # build no pool takes would wait forever and a steered one would fail at once.
         self._scheduler.launchable = functools.partial(launchable, tuple(self.pools))
         single_use = frozenset(pool.name for pool in self.pools if pool.single_use)
         self._scheduler.single_use = lambda store: store.pool in single_use
+        self._scheduler.claim = self.claim
+        self._scheduler.estimator.needs_build_estimates = any(pool.claim_weight is not None for pool in self.pools)
+
+    def claim(self, build: QueuedBuild, expected_seconds: float | None, taken: Mapping[str, int]) -> str | None:
+        """The pool whose machine *build* waits for, or None; `claiming_pool`, with this provisioner's state."""
+        if self.launches_held or not counts(build):
+            return None
+        now = self._clock()
+        cooling = {pool for pool, until in self._cooldown.items() if until > now}
+        return claiming_pool(self.pools, want_of(build), expected_seconds, self._boots, taken, cooling)
+
+    async def run(self) -> None:
+        self.attach()
         self._scheduler.trigger()
         self._scheduler.pass_listeners.append(self.wake)
         await self.reconcile()
@@ -251,7 +270,7 @@ class Provisioner:
                 continue
             for _ in range(count):
                 if not await self._launch(pool_name, now):
-                    self._cooldown[pool_name] = max(self._cooldown.get(pool_name, 0.0), now + self._settings.heartbeat)
+                    self._cool(pool_name, now + self._settings.heartbeat)
                     break
         return self._until_next(held, now)
 
@@ -408,7 +427,12 @@ class Provisioner:
             return
         count = self._early_ends[pool] = self._early_ends.get(pool, 0) + 1
         delay = min(self._settings.heartbeat * 2 ** (count - 1), BACKOFF_CEILING)
-        self._cooldown[pool] = max(self._cooldown.get(pool, 0.0), self._clock() + delay)
+        self._cool(pool, self._clock() + delay)
+
+    def _cool(self, pool: str, until: float) -> None:
+        """Launch nothing for *pool* before *until*, and run a pass: what the pool claimed goes elsewhere now."""
+        self._cooldown[pool] = max(self._cooldown.get(pool, 0.0), until)
+        self._scheduler.trigger()
 
     async def _tagged(self, provider: Provider, instance_id: str) -> list[str]:
         """The machine of a row whose launch never answered, found by its tag."""
@@ -438,6 +462,7 @@ class Provisioner:
         if not await self._tables.registered(row.id, store_id, at_ms=at_ms):
             return None
         boot = (at_ms - row.launched_at_ms) / 1000
+        self._boots[row.pool] = boot
         pool = next((pool for pool in self.pools if pool.name == row.pool), None)
         # A row of a pool the settings no longer name keeps no rule: it builds nothing new for long.
         idle = (pool or Pool(name=row.pool, systems=frozenset())).idle_limit(boot)

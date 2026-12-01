@@ -235,6 +235,8 @@ class TransferEstimator:
         self.trace = trace
         self._links: dict[StoreId, tuple[float, StoreLink]] = {}
         """Each store's measured link, and when it was read."""
+        self.needs_build_estimates = False
+        """Set by a provisioner whose pool claims long builds (`Provisioner.claim`): the claim reads the estimate."""
 
     async def transfer_seconds(self, build: QueuedBuild) -> dict[StoreId, float]:
         """Each remote store's expected delegation seconds for this build, where measured.
@@ -307,6 +309,7 @@ class TransferEstimator:
         ranking = self.settings
         return (
             self.trace.enabled
+            or self.needs_build_estimates
             or ranking.time_penalty_per_second is not None
             or ranking.cpu_reference_seconds is not None
         )
@@ -403,6 +406,8 @@ class _Notes[S: Candidate]:
     kept_local: bool = False
     local_can_build: bool = False
     local_slot_full: bool | None = None
+    claimed_by: str | None = None
+    """The pool whose machine the build waits for; `Placer.claim`."""
 
     def end(self, outcome: Outcome, reason: str | None = None) -> None:
         self.outcome = outcome
@@ -434,6 +439,7 @@ class Placer[S: PlacedStore]:
         dynamic: Mapping[str, set[str]],
         spawn: Callable[[QueuedBuild, S], None],
         launchable: Callable[[QueuedBuild], bool] = lambda _build: False,
+        claim: Callable[[QueuedBuild, float | None, Mapping[str, int]], str | None] = lambda *_: None,
         start_failures: Callable[[], Mapping[StoreId, StartFailure[S]]] = dict,
     ) -> None:
         self.queue = queue
@@ -453,6 +459,11 @@ class Placer[S: PlacedStore]:
         """The platforms a builder may still register for: the scheduler's mapping, which `add_dynamic_feature` writes."""
         self.launchable = launchable
         """Whether a provisioning pool may launch a machine for a build (`demand.launchable`)."""
+        self.claim = claim
+        """The pool whose stores alone may take a build, given its expected seconds and each pool's builds and
+        claims (`Provisioner.claim`). nixidae/nixidae#1736."""
+        self._claimed: dict[str, int] = {}
+        """Builds this pass left waiting for each pool's machine."""
         self.spawn = spawn
         """Starts a placed build on its store."""
         self.held_by_pressure: set[BuildId] = set()
@@ -482,6 +493,7 @@ class Placer[S: PlacedStore]:
         reserved = reserved_memory(self.queue.by_id.values())
         self.held_by_pressure = set()
         self.no_candidate = set()
+        self._claimed = {}
 
         for build in schedulable:
             # One build that raises fails alone. The pass ran on, and the next
@@ -513,6 +525,8 @@ class Placer[S: PlacedStore]:
         finally:
             if notes.outcome is Outcome.WAITING:
                 build.trace.waiting(notes.reason or "waiting")
+                if notes.claimed_by is not None:
+                    self._claimed[notes.claimed_by] = self._claimed.get(notes.claimed_by, 0) + 1
             if notes.outcome is not None:
                 self._trace_decision(build, notes, running_builds, assigned_this_pass)
 
@@ -550,13 +564,14 @@ class Placer[S: PlacedStore]:
             return False
 
         transfer = await self.estimator.transfer_seconds(build)
+        expected = expected_build_seconds(build, self.local.store_id)
         ranked = self.ranking.rank_stores(
             build,
             assigned_this_pass,
             running_builds=running_builds,
             transfer_seconds=transfer,
             estimates=build.estimates,
-            expected_build_seconds=expected_build_seconds(build, self.local.store_id),
+            expected_build_seconds=expected,
         )
         notes.excluded = list(ranked.excluded)
 
@@ -587,6 +602,17 @@ class Placer[S: PlacedStore]:
                 notes.excluded.append(ExcludedStore(local_store.store_id, "the client forbids local builds"))
         if here_only:
             ranked = RankedStores([c for c in ranked if c.store_id == local_store.store_id])
+        # Restricted, not scored: a fresh machine lacks every input and has no history, so no score would rank it
+        # first. With none up, the build waits in `no_candidate`, and that launches one.
+        claimed = self.claim(build, expected, self._pool_load(running_builds, assigned_this_pass))
+        if claimed is not None:
+            notes.claimed_by = claimed
+            notes.excluded.extend(
+                ExcludedStore(c.store_id, f"pool {claimed} claims a build this long")
+                for c in ranked
+                if c.store.pool != claimed
+            )
+            ranked = RankedStores([c for c in ranked if c.store.pool == claimed], ranked.excluded)
         # Short of disk, the local store is no place for any build: a `preferLocalBuild` one goes elsewhere.
         local_short_of_disk = any(
             excluded.store_id == local_store.store_id and excluded.reason == SHORT_OF_DISK
@@ -733,9 +759,23 @@ class Placer[S: PlacedStore]:
             if disk is not None:
                 await build.tell_wait(disk.text)
             self.no_candidate.add(build.build_id)
-            notes.end(Outcome.WAITING, disk.text if disk is not None else "no store is a candidate now")
+            if disk is not None:
+                notes.end(Outcome.WAITING, disk.text)
+            elif notes.claimed_by is not None:
+                notes.end(Outcome.WAITING, f"waits for a machine of pool {notes.claimed_by}")
+            else:
+                notes.end(Outcome.WAITING, "no store is a candidate now")
             return True
         return False
+
+    def _pool_load(self, running_builds: Mapping[StoreId, int], assigned: Mapping[StoreId, int]) -> dict[str, int]:
+        """Each pool's builds: running or placed this pass on its stores, and left waiting for it this pass."""
+        load = dict(self._claimed)
+        for store in self.stores().values():
+            if store.pool is not None:
+                taken = running_builds.get(store.store_id, 0) + assigned.get(store.store_id, 0)
+                load[store.pool] = load.get(store.pool, 0) + taken
+        return load
 
     def _trace_decision(
         self,

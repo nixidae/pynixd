@@ -1179,6 +1179,14 @@ class ProvisioningPoolSettings(BaseModel):
     launch_timeout: float = Field(default=180.0, gt=0)
     """Seconds a machine may take from launch to registration before it is ended. An EC2 builder took
     21-29 s on 2026-11-17."""
+    claim_weight: float | None = Field(default=None, gt=0)
+    """A build its history expects to run at least this many boots of the pool's machine waits for one, and no
+    store outside the pool takes it: a boot is worth paying for a long build only. It waits while the pool can
+    take it: not in a launch's back-off, and not with every slot of `max_instances` taken. `None`: the pool
+    launches only for builds no store takes now. nixidae/nixidae#1736."""
+    boot_seconds: float = Field(default=60.0, gt=0)
+    """The boot `claim_weight` prices until a machine of the pool registers; then its measured boot. An EC2
+    Graviton builder of sg1 took 33 s on 2026-12-01."""
     single_use: bool = False
     """Each machine takes one build and is ended when that build ends, so no build sees what another left.
     `slots` must be 1. nixidae/nixidae#1560."""
