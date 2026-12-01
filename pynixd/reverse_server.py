@@ -269,6 +269,12 @@ async def start_reverse_acceptor(
 
         async def _serve(admitted: Admitted, reg: dict[str, object]) -> None:
             store_id = admitted.store_id
+            if not reg.get("systems"):
+                # A store with no system would take every build: a builder's pynixd names none when its sandbox
+                # proved none (nixidae/nixidae#1541).
+                log.warning("reverse_builder_refused", store_id=store_id, reason="the builder names no system")
+                conn.abort()
+                return
             spec = reverse_spec(reg, store_id, admitted.mandatory_features, admitted.pool)
             systems = spec.systems or set()
             store = ReverseStore(spec, conn)
@@ -282,13 +288,6 @@ async def start_reverse_acceptor(
             )
 
             async def _proves(_: Store) -> bool:
-                if not systems:
-                    log.info(
-                        "reverse_builder_probe_skipped",
-                        store_id=store_id,
-                        detail="no systems reported, nothing to prove",
-                    )
-                    return True
                 reason = await store.prove_serves(sorted(systems)[0], settings.registration_probe_timeout)
                 if reason is not None:
                     log.warning("reverse_builder_probe_failed", store_id=store_id, reason=reason)

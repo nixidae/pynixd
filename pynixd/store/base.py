@@ -124,6 +124,11 @@ class Store(ABC):
         return {}
 
     @property
+    def proven_feature_matrix(self) -> dict[str, set[str]] | None:
+        """What builds proved this store builds, or `None` when nothing proved it."""
+        return None
+
+    @property
     def features(self) -> AbstractSet[str]:
         """The worker-protocol features this store advertises.
 

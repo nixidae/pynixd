@@ -38,7 +38,16 @@ from ..serde import (
 )
 from ..system_features import KNOWN_FEATURES, PROBE_SYSTEMS
 from .pool import ConnectionPool
-from .probe import ACCEPTED, PROBE_CONCURRENCY, probe_features, probe_request, probe_systems, refusal
+from .probe import (
+    ACCEPTED,
+    PROBE_CONCURRENCY,
+    PROVEN_MATRIX,
+    advertised_matrix,
+    probe_features,
+    probe_request,
+    probe_systems,
+    refusal,
+)
 from .scheduled import ProbeState, ScheduledStore
 
 if TYPE_CHECKING:
@@ -170,6 +179,12 @@ class DaemonStore(ScheduledStore):
     """
 
     runs_daemon = True
+    adopts_proof = False
+    """Whether a handshake that names `PROVEN_MATRIX` replaces this store's matrix on each connection."""
+
+    def adopted(self, proof: dict[str, set[str]]) -> dict[str, set[str]]:
+        """The matrix this store takes from the matrix its answerer proved."""
+        return proof
 
     def __init__(self, spec: StoreSpecBase) -> None:
         """Initialize daemon store with pool, probing state, circuit breaker, and reconnect loop."""
@@ -427,22 +442,17 @@ class DaemonStore(ScheduledStore):
         self.nix_version = conn.nix_version
         self._features = conn.features
 
-        if self._feature_matrix is None and any(f.startswith("feature_matrix:") for f in conn.features):
-            fm: dict[str, set[str]] = {}
-            for f in conn.features:
-                if not f.startswith("feature_matrix:"):
-                    continue
-                parts = f.split(":")
-                if len(parts) == 2:
-                    system = parts[1]
-                    if system not in fm:
-                        fm[system] = set()
-                elif len(parts) == 3:
-                    system, feat = parts[1], parts[2]
-                    if system not in fm:
-                        fm[system] = set()
-                    fm[system].add(feat)
-
+        fm = advertised_matrix(conn.features)
+        if self.adopts_proof and PROVEN_MATRIX in conn.features:
+            self._feature_matrix = self.adopted(fm)
+            self.probe_state = ProbeState.PROBED
+            self._probe_event.set()
+            log.info(
+                "store_adopted_proof",
+                store_id=self.store_id,
+                feature_matrix={k: sorted(v) for k, v in self._feature_matrix.items()},
+            )
+        elif self._feature_matrix is None:
             if fm:
                 self._feature_matrix = fm
                 self.probe_state = ProbeState.PROBED

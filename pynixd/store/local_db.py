@@ -458,6 +458,13 @@ class LocalDBStore(Store):
         return self._daemon.feature_matrix
 
     @property
+    def proven_feature_matrix(self) -> dict[str, set[str]] | None:
+        """`probe_own_builder`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved."""
+        if isinstance(self._daemon, NoDaemonStore) and self._daemon.probes_own_builder:
+            return self._daemon.feature_matrix
+        return None
+
+    @property
     def is_healthy(self) -> bool:
         return self._daemon.is_healthy
 

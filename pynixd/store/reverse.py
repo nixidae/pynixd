@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 import anyio
 import structlog
 
+from pynixd_store.builder.capabilities import FeatureKind, kind_of
+
 from .. import wire
 from ..connection import Connection
 from ..monitor import PeerHealthMonitor
@@ -39,10 +41,13 @@ class ReverseStore(SSHStore):
     """
 
     reconnects_on_close = True
+    adopts_proof = True
 
     def __init__(self, spec: ReverseStoreSpec, ssh_conn: asyncssh.SSHClientConnection) -> None:
         """Wrap an existing reverse SSH connection for daemon operations on the builder."""
         super().__init__(spec)
+        #: The registration's labels: a pool's ticket names them, and the builder's nix.conf may not.
+        self.declared_labels = frozenset(f for f in spec.system_features if kind_of(f) is FeatureKind.LABEL)
         self._ssh_conn: asyncssh.SSHClientConnection = ssh_conn
         self.nix_bin = spec.nix_bin
         self.build_cores = spec.build_cores
@@ -72,6 +77,10 @@ class ReverseStore(SSHStore):
         """
         await super().close()
         self._ssh_conn.close()
+
+    def adopted(self, proof: dict[str, set[str]]) -> dict[str, set[str]]:
+        """The builder's proof for its systems, built and software features, with the registration's labels."""
+        return {system: features | self.declared_labels for system, features in proof.items()}
 
     async def create_conn(self) -> Connection:
         """Spawn nix-daemon --stdio on the builder over the reverse SSH connection."""

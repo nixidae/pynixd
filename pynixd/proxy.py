@@ -75,6 +75,7 @@ if TYPE_CHECKING:
     from .wire import NixReader, NixWriter
 
 from .store import DaemonStore as DaemonStore
+from .store.probe import PROVEN_MATRIX
 
 log = structlog.get_logger(__name__)
 
@@ -441,15 +442,17 @@ class DaemonProxy:
         # Substituters are deliberately `no_schedule`; advertising
         # their host features would incorrectly tell clients that this
         # server can build for those platforms.
-        for store in self.stores.values():
-            if store.no_schedule:
-                continue
-            fm = store._feature_matrix
+        schedulable = [store for store in self.stores.values() if not store.no_schedule]
+        proofs = [store.proven_feature_matrix for store in schedulable]
+        for store, proof in zip(schedulable, proofs, strict=True):
+            fm = store._feature_matrix if proof is None else proof
             if fm:
                 for system, features in fm.items():
                     our_features.add(f"feature_matrix:{system}")
                     for feat in features:
                         our_features.add(f"feature_matrix:{system}:{feat}")
+        if schedulable and all(proof is not None for proof in proofs):
+            our_features.add(PROVEN_MATRIX)
         return our_features
 
     async def handshake(self) -> None:

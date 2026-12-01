@@ -25,7 +25,9 @@ __all__ = [
     "BUILT_FEATURES",
     "PROBE_CONCURRENCY",
     "PROBE_SYSTEM_SCRIPT",
+    "PROVEN_MATRIX",
     "ProbeSend",
+    "advertised_matrix",
     "feature_args",
     "probe_features",
     "probe_request",
@@ -68,6 +70,24 @@ ACCEPTED: Final[frozenset[int]] = frozenset(
     }
 )
 """The results that prove the store builds the probe."""
+
+PROVEN_MATRIX: Final[str] = "feature_matrix-proven"
+"""Named in a handshake whose `feature_matrix:` entries builds proved, even when they are none.
+
+Without it, no entry is "advertised nothing", and an empty proof could not be told apart from it.
+"""
+
+
+def advertised_matrix(features: Iterable[str]) -> dict[str, set[str]]:
+    """The matrix a handshake's `feature_matrix:<system>[:<feature>]` entries name."""
+    matrix: dict[str, set[str]] = {}
+    for feature in features:
+        parts = feature.split(":")
+        if parts[0] != "feature_matrix" or len(parts) not in (2, 3):
+            continue
+        matrix.setdefault(parts[1], set()).update(parts[2:])
+    return matrix
+
 
 _BUILDER_OUTPUT_LINES: Final[int] = 6
 """How many lines of a refused probe's build log travel with its reason.
