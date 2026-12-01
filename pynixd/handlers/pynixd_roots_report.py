@@ -12,7 +12,7 @@ from ..daemon_extensions.pynixd_roots_report import (
     RootsReportRow,
 )
 from ..serde.auth import Role
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -25,9 +25,7 @@ class PynixdRootsReportHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode PynixdRootsReport request, verify admin auth, attribute storage."""
-        await PynixdRootsReportRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        await read_request(PynixdRootsReportRequest, ctx.proxy.read_context)
 
         if ctx.role < Role.ADMIN:
             await ctx.proxy.send_error(

@@ -5,7 +5,14 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, ClassVar
 
+from nix_daemon_protocol.exceptions import DaemonProtocolError
+
+from ..exceptions import ClosingError
+
 if TYPE_CHECKING:
+    from nix_daemon_protocol.context import ReadContext
+    from nix_daemon_protocol.wire_message import WireModel
+
     from ..serde.context import RequestContext
 
 HANDLER_REGISTRY: dict[int, type[Handler]] = {}
@@ -33,3 +40,16 @@ class Handler(ABC):
         return a response (or None to signal the connection should close).
         """
         ...
+
+
+async def read_request[T: WireModel](request: type[T], ctx: ReadContext) -> T:
+    """A client's request, read as Nix reads it: before `startWork`.
+
+    Nix parses each value while it reads the request, so a value it refuses closes the session
+    (`daemon.cc:1218`), and the rest of the request, a NAR for AddToStoreNar, stays unread. pynixd closes it too,
+    or it would read the rest as the next operation. nixidae/nixidae#1005.
+    """
+    try:
+        return await request.from_reader(ctx)
+    except (ValueError, DaemonProtocolError) as exc:
+        raise ClosingError(str(exc)) from exc

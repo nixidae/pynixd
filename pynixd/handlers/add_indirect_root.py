@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from ..serde import AddIndirectRootRequest
 from ..store.local_db import write_router
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -19,7 +19,5 @@ class AddIndirectRootHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode the request; the store's write router adds the root."""
-        req = await AddIndirectRootRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(AddIndirectRootRequest, ctx.proxy.read_context)
         return await write_router(ctx.proxy.local_store).add_indirect_root(req.path)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar
 
 from ..serde import AddTempRootsRequest, AddTempRootsResponse
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -26,8 +26,6 @@ class AddTempRootsHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode the path set, hold each for this session, and report success."""
-        req = await AddTempRootsRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(AddTempRootsRequest, ctx.proxy.read_context)
         await ctx.proxy.add_temp_roots(list(req.paths))
         return AddTempRootsResponse.fast(value=1)  # type: ignore[return-value]  # the base returns object | None

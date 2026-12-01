@@ -14,7 +14,7 @@ from ..goals.resolution import _nix_drv_name, canonical_derivation, unparse_basi
 from ..serde import BuildDerivationRequest, BuildDerivationResponse
 from ..serde.auth import Role
 from ..serde.context import ReadContext
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireResponse
@@ -33,7 +33,7 @@ class BuildDerivationHandler(Handler):
         """Decode BuildDerivation request, enqueue via scheduler or fallback to daemon, return result."""
         logger.debug("received_op")
 
-        self_req = await BuildDerivationRequest.from_reader(ReadContext.from_request(ctx))
+        self_req = await read_request(BuildDerivationRequest, ReadContext.from_request(ctx))
         if ctx.role < Role.ADMIN:
             outputs = self_req.derivation.outputs.values()
             if not (outputs and all(output.is_ca for output in outputs)):

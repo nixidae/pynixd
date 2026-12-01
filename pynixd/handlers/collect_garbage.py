@@ -13,7 +13,7 @@ from ..exceptions import ClosingError
 from ..serde import CollectGarbageRequest, CollectGarbageResponse, LogError
 from ..serde.auth import Role
 from ..store.local_db import write_router
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -53,9 +53,7 @@ class CollectGarbageHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode the request, refuse what Nix refuses, then route it."""
-        req = await CollectGarbageRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(CollectGarbageRequest, ctx.proxy.read_context)
         # The client and the daemon negotiate the feature apart, so either
         # side may lack it. Nix 2.35's own refusal, before `startWork`
         # (`daemon.cc:766`). Not a forward to a 2.34 daemon: its `DELETE_DEAD`

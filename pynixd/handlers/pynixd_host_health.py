@@ -21,7 +21,7 @@ from ..monitor import SAMPLED_FILES, DummyResourceMonitor, cores_from, create_mo
 from ..psi import SystemHealth
 from ..serde import LogNext
 from ..serde.auth import Role
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -34,9 +34,7 @@ class PynixdHostHealthHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Read one sample of this host and answer it as JSON."""
-        await PynixdHostHealthRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        await read_request(PynixdHostHealthRequest, ctx.proxy.read_context)
         if ctx.role < Role.ADMIN:
             await ctx.proxy.send_error("Operation 'PynixdHostHealth' requires administrative privileges.")
             return None
@@ -63,9 +61,7 @@ class PynixdHostHealthStreamHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Forward samples until the controller closes the session."""
-        request = await PynixdHostHealthStreamRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        request = await read_request(PynixdHostHealthStreamRequest, ctx.proxy.read_context)
         if ctx.role < Role.ADMIN:
             await ctx.proxy.send_error("Operation 'PynixdHostHealthStream' requires administrative privileges.")
             return None

@@ -9,7 +9,7 @@ from pynixd_store.store_path import StorePath
 from ..serde import VerifyStoreRequest
 from ..serde.auth import Role
 from ..store.local_db import write_router
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -22,9 +22,7 @@ class VerifyStoreHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode the request, refuse an untrusted repair as `daemon.cc:896` does, then route it."""
-        req = await VerifyStoreRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(VerifyStoreRequest, ctx.proxy.read_context)
 
         if req.repair and ctx.role < Role.ADMIN:
             await ctx.proxy.send_error("you are not privileged to repair paths")

@@ -8,7 +8,7 @@ from ..serde import AddBuildLogRequest
 from ..serde.auth import Role
 from ..store.local_db import write_router
 from ..wire import FramedReader
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -26,9 +26,7 @@ class AddBuildLogHandler(Handler):
         drains the `FramedSource` (`daemon.cc:1015`). The body then stays
         unread, and the client drops the connection, as it does against Nix.
         """
-        req = await AddBuildLogRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(AddBuildLogRequest, ctx.proxy.read_context)
         if ctx.role < Role.ADMIN:
             await ctx.proxy.send_error("you are not privileged to add logs")
             return None

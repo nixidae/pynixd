@@ -8,7 +8,7 @@ from ..exceptions import ClosingError
 from ..serde import AddPermRootRequest
 from ..serde.auth import Role
 from ..store.local_db import write_router
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -27,9 +27,7 @@ class AddPermRootHandler(Handler):
                 "hint: you can just do this client-side without special privileges, "
                 "and probably want to do that instead."
             )
-        req = await AddPermRootRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(AddPermRootRequest, ctx.proxy.read_context)
         return await write_router(ctx.proxy.local_store).add_perm_root(
             req.store_path, req.gc_root, hold=ctx.proxy.add_temp_root
         )

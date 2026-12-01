@@ -13,7 +13,7 @@ from ..serde import SetOptionsRequest, SetOptionsResponse
 from ..serde.protocol import Verbosity
 from ..session_options import session_options
 from ..trust import warning_text
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -39,9 +39,7 @@ class SetOptionsHandler(Handler):
         `Connection.apply_options` now sends the set on the connection that is
         about to do the work, so nothing goes upstream here.
         """
-        req = await SetOptionsRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(SetOptionsRequest, ctx.proxy.read_context)
         client = ctx.proxy.client
         pynixd = ctx.proxy.ctx
         kept = session_options(

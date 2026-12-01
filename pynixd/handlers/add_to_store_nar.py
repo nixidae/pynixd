@@ -16,7 +16,7 @@ from ..serde.auth import Role
 from ..store.local_db import write_router
 from ..wire import FramedReader
 from ..write_router import Write
-from ._base import Handler
+from ._base import Handler, read_request
 from ._import import pull_backend_references, sign_admins_paths, write_client
 
 if TYPE_CHECKING:
@@ -33,9 +33,7 @@ class AddToStoreNarHandler(Handler):
     async def handle(self, ctx: RequestContext) -> AddToStoreNarResponse | None:
         """Decode the request, apply the untrusted-client rules, and import or forward the framed NAR."""
         structlog.contextvars.bind_contextvars(operation=type(self).__name__)
-        req = await AddToStoreNarRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(AddToStoreNarRequest, ctx.proxy.read_context)
         # `daemon.cc:936`, before `startWork`: repair is not atomic.
         if req.repair and ctx.role < Role.ADMIN:
             raise ClosingError("you are not privileged to repair store paths")

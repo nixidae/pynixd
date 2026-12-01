@@ -18,7 +18,7 @@ from ..serde import QueryPathInfoRequest
 from ..serde.context import ReadContext, WriteContext
 from ..store.local_db import LocalDBStore
 from ..store.nar_reader import NarShadow, nar_route
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -35,9 +35,7 @@ class NarFromPathHandler(Handler):
     async def handle(self, ctx: RequestContext) -> None:
         """Decode NarFromPath request, query path info, stream unframed NAR bytes from daemon to client."""
         # 1. Read request from client (serde)
-        req = await NarFromPathRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(NarFromPathRequest, ctx.proxy.read_context)
         await self.serve(ctx, req)
 
     async def serve(self, ctx: RequestContext, req: NarFromPathRequest) -> None:

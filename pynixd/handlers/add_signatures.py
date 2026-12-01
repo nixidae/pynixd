@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from ..serde import AddSignaturesRequest
 from ..store.local_db import write_router
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -19,7 +19,5 @@ class AddSignaturesHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode the request; the store's write router merges the signatures."""
-        req = await AddSignaturesRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(AddSignaturesRequest, ctx.proxy.read_context)
         return await write_router(ctx.proxy.local_store).add_signatures(str(req.path), req.sigs)

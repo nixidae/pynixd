@@ -21,7 +21,7 @@ from nix_daemon_protocol.store_path import StorePath
 from pynixd_store.build_trace import JSONError, parse_build_trace_entry, parse_drv_output
 
 from ..exceptions import ClosingError, PynixdError
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -48,7 +48,7 @@ class RegisterDrvOutputHandler(Handler):
         """Read the realisation as Nix 2.34 reads it; the store records it."""
         read_context = ctx.proxy.read_context
         if FEATURE_REALISATION_WITH_PATH in read_context.features:
-            return await _execute(ctx, await RegisterDrvOutputRequest.from_reader(read_context))
+            return await _execute(ctx, await read_request(RegisterDrvOutputRequest, read_context))
         try:
             entry = parse_build_trace_entry(await _read_text(ctx))
         except JSONError as error:
@@ -73,7 +73,7 @@ class QueryRealisationHandler(Handler):
         """Read the key as Nix 2.34 reads it; the store answers."""
         read_context = ctx.proxy.read_context
         if FEATURE_REALISATION_WITH_PATH in read_context.features:
-            return await _execute(ctx, await QueryRealisationRequest.from_reader(read_context))
+            return await _execute(ctx, await read_request(QueryRealisationRequest, read_context))
         try:
             key = parse_drv_output(await _read_text(ctx))
         except ValueError as error:

@@ -36,7 +36,7 @@ from .exceptions import (
 )
 from .goals import GoalEngine
 from .goals.substitute_paths import ensure_path, pynixd_substitutes, substitute_paths
-from .handlers._base import HANDLER_REGISTRY
+from .handlers._base import HANDLER_REGISTRY, read_request
 from .handlers.add_multiple_to_store import AddMultipleToStoreHandler
 from .handlers.add_to_store import AddToStoreHandler
 from .handlers.add_to_store_nar import AddToStoreNarHandler
@@ -755,14 +755,7 @@ class DaemonProxy:
 
         # NEW: try serde wire registry for handler-less ops
         if wire_cls := WIRE_REGISTRY.get(op_num):
-            try:
-                req = await wire_cls.from_reader(self.read_context)
-            except ValueError as exc:
-                # Nix parses a value while it reads the request, before `startWork`, so a value it refuses (a
-                # derived path with a bad output name, `derived-path.cc:117`, `path.cc:12`) closes the session
-                # (`daemon.cc:1218`). The rest of the request is unread, so the stream is out of step anyway.
-                # nixidae/nixidae#1005.
-                raise ClosingError(str(exc)) from exc
+            req = await read_request(wire_cls, self.read_context)
             executed: WireResponse | None = await self.execute(req)
             return executed
 

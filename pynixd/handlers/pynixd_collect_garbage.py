@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ..gc import Collector
 from ..serde import PynixdCollectGarbageRequest
 from ..serde.auth import Role
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -20,9 +20,7 @@ class PynixdCollectGarbageHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode PynixdCollectGarbage request, verify admin auth, run the collector."""
-        req = await PynixdCollectGarbageRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(PynixdCollectGarbageRequest, ctx.proxy.read_context)
 
         if ctx.role < Role.ADMIN:
             await ctx.proxy.send_error(

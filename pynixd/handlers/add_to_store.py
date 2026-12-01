@@ -15,7 +15,7 @@ from ..serde.auth import Role
 from ..store.local_db import write_router
 from ..wire import FramedReader
 from ..write_router import Dump, Write
-from ._base import Handler
+from ._base import Handler, read_request
 from ._import import pull_backend_references, write_client
 
 if TYPE_CHECKING:
@@ -35,9 +35,7 @@ class AddToStoreHandler(Handler):
     async def handle(self, ctx: RequestContext) -> AddToStoreResponse | None:
         """Decode the request, then add the framed dump in pynixd or forward it to the daemon."""
         logger.debug("received_op")
-        req = await AddToStoreRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(AddToStoreRequest, ctx.proxy.read_context)
         # `daemon.cc:414`, before `startWork`: repair is not atomic, and
         # the upstream connection is root's, so the daemon would allow it.
         if req.repair and ctx.role < Role.ADMIN:

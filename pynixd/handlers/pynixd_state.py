@@ -14,7 +14,7 @@ from ..daemon_extensions.pynixd_state import PynixdStateRequest, PynixdStateResp
 from ..exceptions import OpNotImplementedError
 from ..serde.auth import Role
 from ..state_models import FederatedError, StateReport
-from ._base import Handler
+from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
@@ -86,9 +86,7 @@ class PynixdStateHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode PynixdState request, verify admin auth, collect sections."""
-        req = await PynixdStateRequest.from_reader(
-            ctx.proxy.read_context,
-        )
+        req = await read_request(PynixdStateRequest, ctx.proxy.read_context)
 
         if ctx.role < Role.ADMIN:
             await ctx.proxy.send_error(
