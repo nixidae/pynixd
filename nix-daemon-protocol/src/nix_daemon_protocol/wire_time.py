@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 
-from .wire_integer import TIME_T, NixNum, WireUInt64
+from .wire_integer import TIME_T, UNSIGNED, NixNum, WireUInt64
 
 
 class Time(WireUInt64):
@@ -32,6 +32,9 @@ class Time(WireUInt64):
 
 class TimeSpan(WireUInt64):
     """Timespan in seconds on the wire. Exposes as timedelta property."""
+
+    NIX_NUM: ClassVar[NixNum] = UNSIGNED
+    """The one span on the wire is the ``maxSilentTime`` of ``SetOptions``, which is ``readInt`` (``daemon.cc:845``)."""
 
     def __new__(cls, value: int = 0, *, seconds: int | None = None) -> TimeSpan:
         if seconds is not None:

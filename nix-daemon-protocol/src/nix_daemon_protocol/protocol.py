@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import IntEnum
 
-from .wire_integer import UNSIGNED, WireEnum
+from .wire_integer import UNSIGNED, ClampedWireEnum, WireEnum
 
 
 class FileIngestionMethod(IntEnum):
@@ -31,8 +31,9 @@ class OptTrusted(IntEnum):
     NOT_TRUSTED = 2
 
 
-class Verbosity(IntEnum):
-    """Log verbosity levels."""
+class Verbosity(ClampedWireEnum, nix_num=UNSIGNED):
+    """Log verbosity levels. A `SetOptions` request's verbosity reads as `Serialise<Verbosity>::read`
+    (`common-protocol.cc:142`), which clamps to `VOMIT`."""
 
     ERROR = 0
     WARN = 1

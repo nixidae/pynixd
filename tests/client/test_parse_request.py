@@ -35,6 +35,7 @@ from nix_daemon_protocol.context import ReadContext
 from nix_daemon_protocol.exceptions import DaemonProtocolError
 from nix_daemon_protocol.query_missing import QueryMissingRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
+from nix_daemon_protocol.set_options import SetOptionsRequest
 from nix_daemon_protocol.verify_store import VerifyStoreRequest
 from tests.client.parsers import (
     ANSI,
@@ -43,6 +44,7 @@ from tests.client.parsers import (
     EXTENDED,
     NO_DASH,
     STANDARD,
+    TAKES_MEMORY,
     TOO_BIG,
     Give,
     Lengths,
@@ -516,3 +518,109 @@ def test_a_gc_action_reads_the_same(data: bytes) -> None:
     else:
         ours = Read((request.action.name.lower().replace("_", "-"),), len(rest))
     assert ours == theirs
+
+
+READ_VERBOSITY = getattr(STORE, "read_verbosity_wire", None)
+"""Nix's `Serialise<Verbosity>::read`, on a lane that has it: master. Nix 2.34, 2.35 and Determinate 3.24 cast
+`readInt` to a level with no clamp. A level above `lvlVomit` logs what `lvlVomit` logs there, because each log call tests `level <= verbosity`."""
+VOMIT = 7
+SMALL = [n for n in NUMBERS if n not in TAKES_MEMORY]
+"""The numbers `Give` hands Nix. The fixed cases take the rest through `Numbers`."""
+SETTINGS = ["cores", "", "é", "\udcff", "a b"]
+
+
+def _set_options(numbers: list[int], overrides: list[tuple[str, str]]) -> list[bytes | int]:
+    return [*numbers, len(overrides), *(enc(text) for pair in overrides for text in pair)]
+
+
+@st.composite
+def set_options_requests(draw: st.DrawFn) -> Case:
+    """Twelve numbers and the overrides, a name repeated now and then, mutated."""
+    numbers = draw(st.lists(st.sampled_from(SMALL), min_size=12, max_size=12))
+    overrides = draw(st.lists(st.tuples(st.sampled_from(SETTINGS), st.sampled_from(SETTINGS)), max_size=3))
+    pieces = st.one_of(st.sampled_from(SMALL), st.sampled_from(SETTINGS).map(enc))
+    data = _mutated(draw, _set_options(numbers, overrides), pieces)
+    return Case(data, (1 << 8) | draw(st.integers(35, 38)), frozenset())
+
+
+def nix_set_options(case: Case, source_type: type[Give | Numbers] = Give) -> Read | Refusal:
+    """The reads of `daemon.cc:836`: each number is `readInt`, a build is verbose when its verbosity is 0, and the
+    overrides `emplace` into a `StringMap`, so a repeated name keeps its first value."""
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        head = [huggorm.read_int(source) for _ in range(3)]
+        if READ_VERBOSITY is None:
+            verbosity = min(huggorm.read_int(source), VOMIT)
+        else:
+            verbosity = READ_VERBOSITY(source, case.version, [])
+        rest = [huggorm.read_int(source) for _ in range(8)]
+        rest[3] = rest[3] == 0
+        overrides: dict[bytes, bytes] = {}
+        for _ in range(huggorm.read_int(source)):
+            name = huggorm.read_string(source)
+            overrides.setdefault(name, huggorm.read_string(source))
+        return (*head, verbosity, *rest, tuple(sorted(overrides.items())))
+
+    return nix(case, read, source_type)
+
+
+def _set_options_fields(r: SetOptionsRequest) -> tuple[object, ...]:
+    return (
+        r.keep_failed,
+        r.keep_going,
+        r.try_fallback,
+        int(r.verbosity),
+        r.max_build_jobs,
+        int(r.max_silent_time),
+        r.obsolete_use_build_hook,
+        r.build_verbosity == 0,
+        r.obsolete_log_type,
+        r.obsolete_print_build_trace,
+        r.build_cores,
+        r.use_substitutes,
+        tuple(sorted((enc(name), enc(value)) for name, value in r.overrides.items())),
+    )
+
+
+ZEROS = [0] * 12
+
+
+def _with(at: int, number: int) -> list[int]:
+    numbers = list(ZEROS)
+    numbers[at] = number
+    return numbers
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        *(
+            b"".join(map(frame, _set_options(_with(at, n), [])))
+            for at in range(12)
+            for n in (7, 8, (1 << 32) - 1, 1 << 32)
+        ),
+        b"".join(map(frame, _set_options(ZEROS, [("cores", "1"), ("cores", "2")]))),
+        b"".join(map(frame, [*ZEROS, 1 << 32])),
+        b"".join(map(frame, [*ZEROS, 1, b"\xff", b""])),
+        b"".join(map(frame, ZEROS))[:-3],
+    ],
+    ids=[
+        *(f"{at}-{n}" for at in range(12) for n in ("7", "8", "2^32-1", "2^32")),
+        "repeated-name",
+        "count-2^32",
+        "not-utf-8",
+        "cut",
+    ],
+)
+def test_a_known_set_options_reads_the_same(data: bytes) -> None:
+    case = Case(data, V38, frozenset())
+    assert _both_codecs(case, SetOptionsRequest, _set_options_fields) == nix_set_options(case, Numbers)
+
+
+@STANDARD
+@given(case=set_options_requests())
+def test_a_set_options_reads_the_same_sample(case: Case) -> None:
+    ours = _both_codecs(case, SetOptionsRequest, _set_options_fields)
+    if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
+        reject()
+    assert ours == nix_set_options(case)
