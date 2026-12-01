@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .experimental_features import require
 from .single_derived_path import SingleDerivedPath
 from .store_dir import store_dir
 from .store_path import StorePath, check_name
@@ -110,8 +111,9 @@ class DerivedPath:
     # ── the wire ───────────────────────────────────────────────────
 
     @classmethod
-    def from_wire(cls, value: str, ctx: ReadContext) -> DerivedPath:  # noqa: ARG003 -- a scalar that parses reads it
-        return cls(value)
+    def from_wire(cls, value: str, ctx: ReadContext) -> DerivedPath:
+        """`WorkerProto::Serialise<DerivedPath>::read`: `parseLegacy`, with the daemon's experimental features."""
+        return cls._of(*_parse(value, "!", ctx.experimental_features))
 
     @classmethod
     def unchecked(cls, value: str) -> DerivedPath:
@@ -215,7 +217,9 @@ def _store_path(text: str) -> StorePath:
     return StorePath.in_store(text, store_dir())
 
 
-def _parse(text: str, separator: str) -> tuple[SingleDerivedPath, OutputsSpec | None]:
+def _parse(
+    text: str, separator: str, features: frozenset[str] | None = None
+) -> tuple[SingleDerivedPath, OutputsSpec | None]:
     """`DerivedPath::parseWith` (`derived-path.cc`).
 
     **A text with no separator is opaque, and a `.drv` name changes nothing.** Nix answers
@@ -226,10 +230,16 @@ def _parse(text: str, separator: str) -> tuple[SingleDerivedPath, OutputsSpec | 
 
     The derivation is parsed before the outputs: `parseWithSingle` is an argument of `Built::parse`
     (`derived-path.cc:158`), so a text bad in both is refused for its store path.
+
+    A nested path needs `dynamic-derivations` when *features* is given: `drvRequireExperiment`
+    (`derived-path.cc:79`) runs at the first nested level, after the store path and before the outputs.
     """
     head, found, last = text.rpartition(separator)
     if not found:
         return SingleDerivedPath(path=_store_path(text)), None
     root, *chain = head.split(separator)
-    drv = SingleDerivedPath(path=_store_path(root), outputs=tuple(chain))
+    path = _store_path(root)
+    if chain:
+        require(features, "dynamic-derivations", f"building output '{chain[0]}' of '{path.name}'")
+    drv = SingleDerivedPath(path=path, outputs=tuple(chain))
     return drv, parse_outputs_spec(last)

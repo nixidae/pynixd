@@ -18,6 +18,8 @@ import pytest
 
 from nix_daemon_protocol.add_indirect_root import AddIndirectRootRequest
 from nix_daemon_protocol.add_temp_root import AddTempRootRequest
+from nix_daemon_protocol.build_paths import BuildPathsRequest
+from nix_daemon_protocol.build_result import BuildMode
 from nix_daemon_protocol.constants import (
     STDERR_LAST,
     STDERR_NEXT,
@@ -26,6 +28,7 @@ from nix_daemon_protocol.constants import (
     proto,
 )
 from nix_daemon_protocol.context import WriteContext
+from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.io import BytesWriter
 from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
@@ -599,3 +602,14 @@ async def test_add_temp_root_takes_the_same_exemption(workdir: Path) -> None:
     control = await decode(await build_ops(workdir / "a.wire", [(AddTempRootRequest(path=PATH_A), valid(True))]))
     candidate = await decode(await build_ops(workdir / "b.wire", [(AddTempRootRequest(path=PATH_B), valid(True))]))
     assert compare(control, candidate) == []
+
+
+@pytest.mark.anyio
+async def test_a_request_that_needs_an_experimental_feature_decodes(workdir: Path) -> None:
+    """A recording does not name its daemon's features, and that daemon accepted the request: a nested path needs
+    `dynamic-derivations` (`derived-path.cc:79`), and the recording reads with every feature a reader requires."""
+    nested = DerivedPath(f"/nix/store/{'b' * 32}-x.drv!out!lib")
+    request = BuildPathsRequest(derived_paths=[nested], build_mode=BuildMode.NORMAL)
+    session = await decode(await build_ops(workdir / "a.wire", [(request, valid(True))]))
+    assert session.problem is None
+    assert [op.name for op in session.operations] == ["BuildPaths"]
