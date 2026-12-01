@@ -11,6 +11,7 @@ from typing import Any
 import structlog
 
 from ..signing import key_settings
+from .capabilities import granted
 from .cgroup import default_cores
 
 _log = structlog.get_logger(__name__)
@@ -231,9 +232,7 @@ class BuildSettings:
             )
 
         def system_features() -> frozenset[str]:
-            own = set(words(_own(config, "system-features", ())))
-            xp = set(words(_own(config, "experimental-features", ())))
-            return frozenset(own | {feature for feature in ("ca-derivations", "recursive-nix") if feature in xp})
+            return granted(words(_own(config, "system-features", ())), words(_own(config, "experimental-features", ())))
 
         def max_jobs() -> int:
             raw = value("max-jobs", 1)

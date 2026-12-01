@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from nix_daemon_protocol.derivation_output import OutputKind
 
-from ..drv_parser import BUILDER_RPC
+from .capabilities import RUNNER, shape_refusal
 from .env import (
     NETWORK_NSSWITCH,
     SANDBOX_BUILD_DIR,
@@ -119,10 +119,9 @@ def drv_refusal(drv: BasicDerivation) -> str | None:
     """Why the runner container cannot run *drv*, from the derivation alone: central and the controller both ask."""
     if drv.builder.startswith("builtin:"):
         return f"the runner container cannot run the builtin builder '{drv.builder}'"
-    if "recursive-nix" in drv.required_system_features or BUILDER_RPC in drv.required_system_features:
-        return "the runner container has no socket for a recursive build"
-    if "uid-range" in drv.required_system_features:
-        return "the runner container runs the build as the controller's uid, not as a build user"
+    for feature in sorted(drv.required_system_features):
+        if (refused := shape_refusal(feature, RUNNER)) is not None:
+            return refused
     if any(o.kind is OutputKind.IMPURE for o in drv.outputs.values()):
         # `known_paths` gives an impure output a random path, which central cannot write before the controller.
         return "the runner container cannot build an impure derivation"

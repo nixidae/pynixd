@@ -29,7 +29,7 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import active_builds, collect
 from pynixd_store.autogc import AutoGC, free_space
-from pynixd_store.builder import hooks, local as local_builder
+from pynixd_store.builder import capabilities, hooks, local as local_builder
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
 from pynixd_store.builder.runner import RunnerSandbox
 from pynixd_store.builder.settings import BuildSettings, NotBuiltHere
@@ -71,7 +71,7 @@ from .base import Store
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .no_daemon import NoDaemonStore
-from .probe import ACCEPTED, BUILT_FEATURES, probe_features, probe_request, probe_systems, refusal
+from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -679,10 +679,11 @@ class LocalDBStore(Store):
         """
         settings = BuildSettings.from_nix_config(await self.engine.nix_config(), _build_overrides(None))
         systems = {settings.system, *settings.extra_platforms}
-        built = set(settings.system_features) & BUILT_FEATURES
-        labels = set(settings.system_features) - built
+        features = capabilities.offered(settings, self.sandbox)
+        built = {feature for feature in features if capabilities.kind_of(feature) is capabilities.FeatureKind.BUILT}
+        labels = set(features - built)
         store_id = str(self.store_id)
-        log.info("store_probing", store_id=store_id, systems=sorted(systems), features=sorted(settings.system_features))
+        log.info("store_probing", store_id=store_id, systems=sorted(systems), features=sorted(features))
         started = time.monotonic()
         # All at once: `PROBE_CONCURRENCY` is for an SSH server's sessions, and no SSH runs here.
         limiter = anyio.CapacityLimiter(max(1, len(systems) * max(1, len(built))))
@@ -1001,10 +1002,16 @@ class LocalDBStore(Store):
         if count:
             metrics.OP_FALLTHROUGH.labels(store_id=self.store_id, op=request.name).inc()
 
+    @property
+    def sandbox(self) -> capabilities.Sandbox:
+        """The shape of pynixd's sandbox here: a recursive builder needs the server the instance gives the store."""
+        return capabilities.Sandbox("pynixd's sandbox", builder_server=self.recursive_server is not None)
+
     def _recursive_unsupported(self, request: BuildDerivationRequest) -> str | None:
-        features = set(request.derivation.required_system_features)
-        if {"recursive-nix", local_builder.BUILDER_RPC} & features and self.recursive_server is None:
-            return "recursive-nix or builder-rpc-v0 with no server for the builder"
+        """Why the sandbox's shape refuses *request*: a route, as a daemon may still build it."""
+        for feature in sorted(request.derivation.required_system_features):
+            if (refused := capabilities.shape_refusal(feature, self.sandbox)) is not None:
+                return refused
         return None
 
     async def _check_unsupported(self, request: BuildDerivationRequest, settings: BuildSettings) -> str | None:

@@ -1068,6 +1068,9 @@ class Server:
             if self.ctx.scheduler:
                 self.ctx.scheduler.queue.tracing = self._tracing
 
+        if isinstance(local_store, LocalDBStore):
+            # Before the start: its probe advertises a recursive feature only with the server.
+            local_store.recursive_server = restricted_server(self.ctx)
         await self._background.start(self._host_store, local_store, False, None, True)
 
         self.ctx.trust = await local_store.trust_policy()
@@ -1096,7 +1099,6 @@ class Server:
         if isinstance(local_store, LocalDBStore):
             if self.ctx.scheduler:
                 local_store.substitution_queue = self.ctx.scheduler.substitution_queue
-            local_store.recursive_server = restricted_server(self.ctx)
             self.ctx.db = local_store.db
             log.info(
                 "local_store_db_connected",
