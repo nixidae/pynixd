@@ -9,6 +9,8 @@ import ast
 import base64
 import datetime
 import json
+import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -20,6 +22,7 @@ from pynixd.provisioning.provider import MachineState, NoCapacity, ProviderError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from pathlib import Path
 
 NS = 'xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"'
 TICKET = json.dumps({"token": "secret-token", "system_features": ["big-parallel"], "max_jobs": 4})
@@ -204,6 +207,40 @@ def test_the_bootstrap_is_python_that_never_prints_the_ticket() -> None:
     assert printed
     assert not any("TICKET" in call or "ticket" in call for call in printed)
     assert "--idle-poweroff" in script
+
+
+FAKE_SYSTEMD = """#!/bin/sh
+echo "${0##*/} $*" >> "$CALLS"
+case "$*" in *pynixd-bootstrap-deadline*) exit 1 ;; esac
+"""
+"""Records each call. The deadline's arming fails, so the script stops there: it never reaches `/etc` or the
+download, even where the test runs as root."""
+
+
+def test_the_bootstrap_arms_a_lifetime_first_and_powers_off_when_arming_fails(tmp_path: Path) -> None:
+    """A builder outlives `max_lifetime` only with a hung kernel: no controller and no idle guard is needed."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("systemd-run", "systemctl"):
+        (bin_dir / name).write_text(FAKE_SYSTEMD)
+        (bin_dir / name).chmod(0o755)
+    calls = tmp_path / "calls"
+    script = tmp_path / "bootstrap.py"
+    script.write_text(bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7g.xlarge"], max_lifetime=7200)))
+    done = subprocess.run(
+        [sys.executable, str(script)], env={"PATH": str(bin_dir), "CALLS": str(calls)}, capture_output=True, check=False
+    )
+    assert done.returncode != 0
+    assert calls.read_text().splitlines() == [
+        "systemd-run --unit=pynixd-max-lifetime --on-active=7200s systemctl poweroff",
+        "systemd-run --unit=pynixd-bootstrap-deadline --on-active=180s systemctl poweroff",
+        "systemctl poweroff",
+    ]
+
+
+def test_the_bootstrap_never_stops_the_lifetime() -> None:
+    script = bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7g.xlarge"]))
+    assert script.count("pynixd-max-lifetime") == 1, "armed once, and stopped nowhere"
 
 
 def test_provider_ec2_needs_its_settings() -> None:

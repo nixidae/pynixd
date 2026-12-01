@@ -120,17 +120,23 @@ TICKET = {ticket!r}
 URL = {template.installer!r}
 IDLE = {template.idle_poweroff!r}
 DEADLINE = {template.bootstrap_deadline!r}
+LIFETIME = {template.max_lifetime!r}
 
 
 def poweroff():
     subprocess.run(["systemctl", "poweroff"], check=False)
 
 
-subprocess.run(
-    ["systemd-run", "--unit=pynixd-bootstrap-deadline", f"--on-active={{DEADLINE:.0f}}s", "systemctl", "poweroff"],
-    check=True,
-)
 try:
+    # First, and never stopped: a timer that fails to arm powers the machine off below.
+    subprocess.run(
+        ["systemd-run", "--unit=pynixd-max-lifetime", f"--on-active={{LIFETIME:.0f}}s", "systemctl", "poweroff"],
+        check=True,
+    )
+    subprocess.run(
+        ["systemd-run", "--unit=pynixd-bootstrap-deadline", f"--on-active={{DEADLINE:.0f}}s", "systemctl", "poweroff"],
+        check=True,
+    )
     ticket = json.loads(TICKET)
     os.makedirs("/etc/pynixd", exist_ok=True)
     fd = os.open({TICKET_PATH!r}, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

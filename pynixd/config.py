@@ -1239,6 +1239,9 @@ class Ec2TemplateSettings(BaseModel):
     the controller sends its idle limit at registration (`Lease`). Then the guard uses that limit."""
     bootstrap_deadline: float = Field(default=180.0, gt=0)
     """The builder powers off if setting itself up takes longer."""
+    max_lifetime: float = Field(default=86400.0, gt=0)
+    """The builder powers off this long after boot, whatever runs: the backstop when no controller ends it and its
+    idle guard cannot. A build still running then fails on it, and goes to another store."""
 
     @property
     def image_id(self) -> str:
