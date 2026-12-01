@@ -29,8 +29,8 @@ def _frame(token: bytes | int) -> bytes:
     return struct.pack("<Q", len(token)) + token + b"\0" * (-len(token) % 8)
 
 
-def _path_info(*, time: int = 0, ultimate: int = 0, sigs: tuple[str, ...] = ()) -> bytes:
-    tokens: list[bytes | int] = [GOOD.encode(), b"", b"0" * 64, 0, time, 0, ultimate, len(sigs)]
+def _path_info(*, nar_hash: bytes = b"0" * 64, time: int = 0, ultimate: int = 0, sigs: tuple[str, ...] = ()) -> bytes:
+    tokens: list[bytes | int] = [GOOD.encode(), b"", nar_hash, 0, time, 0, ultimate, len(sigs)]
     return b"".join(map(_frame, [*tokens, *(s.encode() for s in sigs), b""]))
 
 
@@ -79,3 +79,11 @@ async def test_a_signature_nix_cannot_parse_is_refused(sig: str) -> None:
 async def test_a_signature_reads_as_nix_renders_it() -> None:
     info = await _read(_path_info(sigs=(SIG, "k:AAA")))
     assert info.info.sigs == {SIG, "k:AAA="}
+
+
+@pytest.mark.usefixtures("codec")
+async def test_a_nar_hash_of_bytes_that_are_no_text_is_refused_in_nix_s_words() -> None:
+    """`baseFromSize` counts bytes: 64 of them are Base16's length, and the decoder then refuses them."""
+    with pytest.raises(ValueError, match=r"invalid base16 hash") as refused:
+        await _read(_path_info(nar_hash=b"\xff" * 64))
+    assert "length 0 != expected length 32" in ANSI.sub("", str(refused.value))

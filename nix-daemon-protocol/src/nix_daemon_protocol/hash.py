@@ -125,7 +125,7 @@ def _parse_low_level(rest: str, algo: str, encoding: str) -> bytes:
 
 def _base_from_size(rest: str, algo: str) -> str:
     """`baseFromSize` (`hash.cc:127`), by the length in bytes, as C++ counts it."""
-    size, length = HASH_SIZES[algo], len(rest.encode())
+    size, length = HASH_SIZES[algo], len(rest.encode(errors="surrogateescape"))
     for encoding, encoded in (
         ("base16", 2 * size),
         ("nix32", (size * 8 - 1) // 5 + 1),
