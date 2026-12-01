@@ -73,7 +73,7 @@ async def test_tracker_matches_nix(tmp_path: Path) -> None:
             CollectGarbageRequest(
                 action=GCAction.RETURN_LIVE,
                 paths_to_delete=set(),
-                ignore_liveness=0,
+                ignore_liveness=False,
                 max_freed=_MAX_FREED,
                 obsolete1=0,
                 obsolete2=0,

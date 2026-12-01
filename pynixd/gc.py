@@ -95,7 +95,7 @@ def _request(action: GCAction, paths: set[StorePath]) -> CollectGarbageRequest:
     return CollectGarbageRequest(
         action=action,
         paths_to_delete=paths,
-        ignore_liveness=0,
+        ignore_liveness=False,
         max_freed=_MAX_FREED,
         obsolete1=0,
         obsolete2=0,
@@ -947,7 +947,7 @@ class Collector:
             action=GCAction.DELETE_DEAD,
             paths_to_delete=set(),
             gc_paths=GCPaths(paths={StorePath(path) for path in batch}),
-            ignore_liveness=0,
+            ignore_liveness=False,
             max_freed=_MAX_FREED,
             obsolete1=0,
             obsolete2=0,

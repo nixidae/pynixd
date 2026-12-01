@@ -160,7 +160,7 @@ async def _body(request: Any) -> bytes:
 def _request() -> CollectGarbageRequest:
     return CollectGarbageRequest(
         action=GCAction.DELETE_DEAD,
-        ignore_liveness=0,
+        ignore_liveness=False,
         max_freed=2**63 - 1,
         obsolete1=0,
         obsolete2=0,

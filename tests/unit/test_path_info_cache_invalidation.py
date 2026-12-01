@@ -179,7 +179,7 @@ async def test_collect_garbage_forgets_only_what_it_deleted(store: RecordingStor
         CollectGarbageRequest(
             action=GCAction.DELETE_DEAD,
             paths_to_delete=set(),
-            ignore_liveness=0,
+            ignore_liveness=False,
             max_freed=0,
             obsolete1=0,
             obsolete2=0,
