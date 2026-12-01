@@ -376,6 +376,28 @@ async def test_a_slow_operation_keeps_its_stages_and_a_fast_one_sends_none() -> 
     assert walk.end_time - walk.start_time >= 50_000_000
 
 
+async def test_a_child_keeps_the_times_and_attributes_its_caller_gave() -> None:
+    tracing, exporter = await _ops(TracingSettings(slow_op_seconds=0.05))
+    always = tracing.op("BuildPathsWithResults", IDENTITY, always=True)
+    always.child("root goal", 1_000, 2_000, {"pynixd.outcome": "substituted"})
+    always.ended()
+    slow = tracing.op("QueryMissing", IDENTITY)
+    slow.child("root goal", 3_000, 4_000, {"pynixd.outcome": "built"})
+    await anyio.sleep(0.06)
+    slow.ended()
+    await anyio.to_thread.run_sync(tracing.close)
+
+    spans = exporter.get_finished_spans()
+    parents = {span.context.span_id: span.name for span in spans if span.context is not None}
+    children = sorted((span for span in spans if span.name == "root goal"), key=lambda span: span.start_time or 0)
+    assert [(c.start_time, c.end_time) for c in children] == [(1_000, 2_000), (3_000, 4_000)]
+    assert [c.attributes and c.attributes["pynixd.outcome"] for c in children] == ["substituted", "built"]
+    assert [parents[c.parent.span_id] for c in children if c.parent is not None] == [
+        "BuildPathsWithResults",
+        "QueryMissing",
+    ]
+
+
 def test_no_tracing_has_stages_that_record_nothing() -> None:
     with NO_OP_TRACE.stage("goals"):
         pass

@@ -88,6 +88,10 @@ class OtelOpTrace(OpTrace):
         finally:
             span.end()
 
+    def child(self, name: str, started_ns: int, ended_ns: int, attributes: Mapping[str, AttributeValue]) -> None:
+        span = self._tracer.start_span(name, self._context, attributes=dict(attributes), start_time=started_ns)
+        span.end(end_time=ended_ns)
+
     def ended(self, error: str | None = None) -> None:
         if error is not None:
             self._span.set_status(Status(StatusCode.ERROR, error))
@@ -100,6 +104,7 @@ class _Stage:
     started_ns: int
     ended_ns: int
     error: str | None
+    attributes: Mapping[str, AttributeValue] | None = None
 
 
 class SlowOpTrace(OpTrace):
@@ -144,6 +149,9 @@ class SlowOpTrace(OpTrace):
         finally:
             self._stages.append(_Stage(name, started, time.time_ns(), error))
 
+    def child(self, name: str, started_ns: int, ended_ns: int, attributes: Mapping[str, AttributeValue]) -> None:
+        self._stages.append(_Stage(name, started_ns, ended_ns, None, attributes))
+
     def ended(self, error: str | None = None) -> None:
         if error is None and time.monotonic() - self._monotonic < self._tracing.slow_op_seconds:
             return
@@ -156,7 +164,12 @@ class SlowOpTrace(OpTrace):
         )
         context = trace.set_span_in_context(span)
         for stage in self._stages:
-            child = tracer.start_span(stage.name, context, start_time=stage.started_ns)
+            child = tracer.start_span(
+                stage.name,
+                context,
+                attributes=dict(stage.attributes) if stage.attributes else None,
+                start_time=stage.started_ns,
+            )
             if stage.error is not None:
                 child.set_status(Status(StatusCode.ERROR, stage.error))
             child.end(end_time=stage.ended_ns)

@@ -94,6 +94,10 @@ class OpTrace:
         del name
         yield
 
+    def child(self, name: str, started_ns: int, ended_ns: int, attributes: Mapping[str, AttributeValue]) -> None:
+        """A finished part of the operation that its caller timed: one of many parts, kept only when slow."""
+        del name, started_ns, ended_ns, attributes
+
     def ended(self, error: str | None = None) -> None:
         """The operation answered, with *error* when it failed."""
 

@@ -13,7 +13,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd.exceptions import BackendError
 from pynixd.goals.engine import GoalEngine
 from pynixd.goals.goal import Goal
-from pynixd.goals.requests import BuildPathsWithResultsGoal
+from pynixd.goals.requests import SLOW_ROOT_GOAL_SECONDS, BuildPathsWithResultsGoal
 from pynixd.goals.results import GoalResult, goal_failure, goal_success
 from pynixd.serde import (
     MAX_WIRE_STATUS,
@@ -28,11 +28,12 @@ from pynixd.tracing import OpTrace
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator, Mapping
 
     from nix_daemon_protocol.derived_path import DerivedPath
     from pynixd.connection import ClientConn
     from pynixd.goals.dispatch_order import DispatchTurn
+    from pynixd.tracing import AttributeValue
 
 
 class FakeEnsureGoal(Goal[GoalResult]):
@@ -52,6 +53,8 @@ class FakeEnsureGoal(Goal[GoalResult]):
         # of the derivation name. Issue nixidae/nixidae#235.
         self.derived_path: DerivedPath | None = None
         self.subscribers: list[ClientConn] = []
+        self.outcome: str | None = "substituted"
+        self.steps: dict[str, float] = {"substitute the known outputs": 0.5}
 
     def take_a_turn(self, turn: DispatchTurn) -> None:
         """Accept the place of this goal in the order, and hold nobody.
@@ -218,10 +221,14 @@ async def test_build_paths_answers_one_when_every_root_succeeds() -> None:
 
 
 class StageRecorder(OpTrace):
-    __slots__ = ("stages",)
+    __slots__ = ("children", "stages")
 
     def __init__(self) -> None:
         self.stages: list[str] = []
+        self.children: list[tuple[str, float, Mapping[str, AttributeValue]]] = []
+
+    def child(self, name: str, started_ns: int, ended_ns: int, attributes: Mapping[str, AttributeValue]) -> None:
+        self.children.append((name, (ended_ns - started_ns) / 1e9, attributes))
 
     @contextlib.contextmanager
     def stage(self, name: str) -> Iterator[None]:
@@ -242,6 +249,40 @@ async def test_the_request_s_goals_are_stages_of_its_operation() -> None:
     await result_of(BuildPathsWithResultsGoal(cast("GoalEngine", engine), _request({path}), cast("ClientConn", client)))
 
     assert recorder.stages == ["take the goals", "run the goals"]
+
+
+@pytest.mark.anyio
+async def test_a_slow_root_goal_is_a_span_with_its_branch_and_steps() -> None:
+    """Only the slow one: a request of thousands of paths must not cost thousands of spans. nixidae/nixidae#1713."""
+    slow_path = "/nix/store/11111111111111111111111111111111-slow.drv!out"
+    fast_path = "/nix/store/22222222222222222222222222222222-fast.drv!out"
+    engine = FakeEngine(
+        {
+            slow_path: FakeEnsureGoal(
+                cast("GoalEngine", None), goal_success(), before_result=lambda: anyio.sleep(SLOW_ROOT_GOAL_SECONDS)
+            ),
+            fast_path: FakeEnsureGoal(cast("GoalEngine", None), goal_success()),
+        }
+    )
+    for goal in engine.goals.values():
+        goal.engine = cast("GoalEngine", engine)
+    recorder = StageRecorder()
+    client = SimpleNamespace(op_trace=recorder, options=None, standard_features=frozenset())
+
+    await result_of(
+        BuildPathsWithResultsGoal(
+            cast("GoalEngine", engine), _request({slow_path, fast_path}), cast("ClientConn", client)
+        )
+    )
+
+    [(name, seconds, attributes)] = recorder.children
+    assert name == "root goal"
+    assert seconds >= SLOW_ROOT_GOAL_SECONDS
+    assert attributes == {
+        "pynixd.derived_path": slow_path,
+        "pynixd.outcome": "substituted",
+        "pynixd.step.substitute the known outputs": 0.5,
+    }
 
 
 @pytest.mark.anyio

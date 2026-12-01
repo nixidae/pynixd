@@ -31,6 +31,7 @@ from pynixd.serde import (
     TimeSpan,
     Verbosity,
 )
+from pynixd.tracing import NO_OP_TRACE
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
@@ -158,7 +159,7 @@ class FakeEngine:
 def _client(options: SetOptionsRequest | None) -> ClientConn:
     # `standard_features` is what the client handshake negotiated. Empty is
     # what Nix 2.34 names, and `for_the_wire` reads it. Issue #14.
-    return cast("ClientConn", SimpleNamespace(options=options, standard_features=frozenset()))
+    return cast("ClientConn", SimpleNamespace(options=options, standard_features=frozenset(), op_trace=NO_OP_TRACE))
 
 
 async def _run(

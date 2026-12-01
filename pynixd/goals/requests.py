@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import structlog
@@ -28,10 +29,14 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from ..connection import ClientConn
+    from ..tracing import AttributeValue
     from .engine import GoalEngine
     from .ensure import EnsureDerivedPathGoal
 
 log = structlog.get_logger(__name__)
+
+SLOW_ROOT_GOAL_SECONDS: Final = 0.25
+"""A root goal at least this slow is a span of its request."""
 
 
 async def _the_result_unless_it_stops(goal: EnsureDerivedPathGoal, stop: anyio.Event) -> GoalResult | None:
@@ -167,6 +172,20 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
             ]
         )
 
+    def _trace_a_slow_goal(self, goal: EnsureDerivedPathGoal, started_ns: int, ended_ns: int) -> None:
+        """A root goal slower than `SLOW_ROOT_GOAL_SECONDS` becomes a span of the request, with its branch and steps.
+
+        Every goal as a span would cost a request of thousands of paths thousands of spans. nixidae/nixidae#1713.
+        """
+        if self.client is None or ended_ns - started_ns < SLOW_ROOT_GOAL_SECONDS * 1e9:
+            return
+        attributes: dict[str, AttributeValue] = {"pynixd.derived_path": str(goal.derived_path)}
+        if goal.outcome is not None:
+            attributes["pynixd.outcome"] = str(goal.outcome)
+        for step, seconds in goal.steps.items():
+            attributes[f"pynixd.step.{step}"] = round(seconds, 6)
+        self.client.op_trace.child("root goal", started_ns, ended_ns, attributes)
+
     async def _run_the_root_goals(self, goals: Sequence[EnsureDerivedPathGoal]) -> list[GoalResult | None]:
         """Run the goals of this request the way `Worker::run` of Nix runs them.
 
@@ -214,7 +233,9 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
                 index = order[next_position]
                 next_position += 1
                 log.debug("root_goal_taken", index=index, derived_path=str(goals[index].derived_path))
+                started_ns = time.time_ns()
                 result = await _the_result_unless_it_stops(goals[index], stop)
+                self._trace_a_slow_goal(goals[index], started_ns, time.time_ns())
                 if result is None:
                     log.debug("root_goal_abandoned", index=index, derived_path=str(goals[index].derived_path))
                     # **A goal the request left behind must go quiet.** It

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import anyio
@@ -49,7 +51,7 @@ from .resolution import _nix_drv_name, resolve_derivation, resolve_dynamic_deriv
 from .results import GoalResult, goal_failure, goal_success
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Awaitable, Iterable, Mapping
 
     from pynixd_store.content_address import ContentAddress
     from pynixd_store.drv_parser import Derivation
@@ -65,6 +67,19 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 U = TypeVar("U")
+
+
+class Outcome(StrEnum):
+    """How an `EnsureDerivedPathGoal` produced its path: the branch a trace reads beside the goal's time."""
+
+    OPAQUE = "opaque"
+    NESTED = "nested"
+    SUBSTITUTED = "substituted"
+    ALREADY_REALISED = "already realised"
+    REALISED_UPSTREAM = "realised upstream"
+    CUT_OFF = "cut off"
+    BUILT = "built"
+    FAILED = "failed"
 
 
 _ERROR_PREFIX = ERROR_PREFIX
@@ -149,6 +164,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     _ahead: str | None = None
     """The derivation this goal holds in `Scheduler.ahead` while it waits for its inputs. nixidae/nixidae#1740."""
+
+    outcome: Outcome | None = None
+    """The branch the goal took, once it ended."""
+
+    steps: dict[str, float] = field(default_factory=dict)
+    """Seconds spent in each step of the goal, for the request's trace. nixidae/nixidae#1713."""
 
     _wanted_by_a_goal: bool = False
     """True when another goal waits for this one.
@@ -270,6 +291,13 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         if build_goal is not None:
             await build_goal.unsubscribe(client)
 
+    async def _timed(self, step: str, work: Awaitable[U]) -> U:
+        started = time.monotonic()
+        try:
+            return await work
+        finally:
+            self.steps[step] = self.steps.get(step, 0.0) + time.monotonic() - started
+
     async def _run(self) -> GoalResult:
         # **A goal that ends without a build still decided.** It substituted,
         # or the output was valid already, or it failed. Each road lets the
@@ -277,7 +305,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # cannot come. Issue nixidae/nixidae#246.
         try:
             result = self._name_what_really_failed(await self._produce())
-            await self.engine.hold_what_it_made(result)
+            await self._timed("hold", self.engine.hold_what_it_made(result))
             return await self._tell_the_client_it_failed(result)
         finally:
             self._note_that_it_decided()
@@ -316,9 +344,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     async def _produce(self) -> GoalResult:
         if self.derived_path.is_opaque:
+            self.outcome = Outcome.OPAQUE
             return await self._ensure_opaque()
         if self.derived_path.is_nested:
+            self.outcome = Outcome.NESTED
             return await self._ensure_nested()
+        self.outcome = Outcome.FAILED
         return await self._ensure_flat_derivation()
 
     async def _tell_the_client_it_failed(self, result: GoalResult) -> GoalResult:
@@ -474,7 +505,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     async def _ensure_flat_derivation(self) -> GoalResult:
         drv_path = StorePath(path=self.derived_path.drv_path)
-        parsed = await self.engine.ctx.local_store.read_derivation(str(drv_path))
+        parsed = await self._timed("read the derivation", self.engine.ctx.local_store.read_derivation(str(drv_path)))
         if parsed is None:
             # `derivation-trampoline-goal.cc:78-112`: substitute the `.drv`
             # first, and fail only when that fails. nixidae/nixidae#1005.
@@ -514,7 +545,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             if repaired is not None:
                 return repaired.with_dynamic_outputs(self.derived_path.base_store_path())
         substituted = (
-            None if repairing else await self._try_substitute_known_outputs(early_outputs, parsed.fixed_out_address())
+            None
+            if repairing
+            else await self._timed(
+                "substitute the known outputs",
+                self._try_substitute_known_outputs(early_outputs, parsed.fixed_out_address()),
+            )
         )
         # `derivation-goal.cc:143`: a check builds again what the store holds, so each wanted output must be valid.
         if checking and not impure:
@@ -532,6 +568,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         elif substituted is not None:
             log.debug("ensure_derivation_substituted", drv_path=str(drv_path), outputs=sorted(selected_outputs))
             substituted = await self._say_what_it_produced(substituted, parsed, selected_outputs)
+            self.outcome = Outcome.SUBSTITUTED
             return substituted.with_dynamic_outputs(self.derived_path.base_store_path())
 
         # A check or a repair builds the realised outputs again.
@@ -545,16 +582,20 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # which builds it again, then takes the resolved one's cut-off. Lillecarl/nix#422, nixidae/nixidae#1245.
         realised = (
             None
-            if checking or repairing or not await self._resolution_finds_every_drv(parsed, set())
-            else await self._already_realised(parsed, selected_outputs)
+            if checking
+            or repairing
+            or not await self._timed("check the resolution", self._resolution_finds_every_drv(parsed, set()))
+            else await self._timed("already realised", self._already_realised(parsed, selected_outputs))
         )
         if realised is not None:
             log.debug("ensure_derivation_already_realised", drv_path=str(drv_path), outputs=sorted(selected_outputs))
+            self.outcome = Outcome.ALREADY_REALISED
             return realised.with_dynamic_outputs(self.derived_path.base_store_path())
 
-        fetched = await self._try_realise_upstream(parsed, selected_outputs, drv_path)
+        fetched = await self._timed("realise upstream", self._try_realise_upstream(parsed, selected_outputs, drv_path))
         if fetched is not None:
             log.debug("ensure_derivation_realised_upstream", drv_path=str(drv_path))
+            self.outcome = Outcome.REALISED_UPSTREAM
             return fetched.with_dynamic_outputs(self.derived_path.base_store_path())
 
         refusal = await self._refuse_an_impure_input(parsed, drv_path)
@@ -562,7 +603,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return refusal
 
         await self._hold_ahead(drv_path, parsed)
-        inputs = await self._realise_input_derivations(parsed)
+        inputs = await self._timed("inputs", self._realise_input_derivations(parsed))
         child_results = [result for _, result in inputs]
         failed_inputs = await self._refuse_a_failed_input(
             child_results, drv_path, parsed, nodes=[node for node, _ in inputs]
@@ -607,12 +648,16 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         substituted = (
             None
             if checking or repairing
-            else await self._try_substitute_known_outputs(selected_paths, parsed.fixed_out_address())
+            else await self._timed(
+                "substitute the resolved outputs",
+                self._try_substitute_known_outputs(selected_paths, parsed.fixed_out_address()),
+            )
         )
         if substituted is not None:
             log.debug("ensure_derivation_substituted", drv_path=str(drv_path), outputs=sorted(selected_outputs))
             await self._record_under_the_resolved_one(parsed, basic, drv_path, selected_paths)
             substituted = await self._say_what_it_produced(substituted, parsed, selected_outputs)
+            self.outcome = Outcome.SUBSTITUTED
             return substituted.with_dynamic_outputs(self.derived_path.base_store_path())
 
         ca_derivations = parsed.is_fixed_output and "ca-derivations" in self.engine.ctx.trust.experimental_features
@@ -625,10 +670,13 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         cut_off = (
             None
             if checking or repairing
-            else await self._try_realise_the_resolved_one(build_drv_path, drv_path, selected_outputs)
+            else await self._timed(
+                "cut off", self._try_realise_the_resolved_one(build_drv_path, drv_path, selected_outputs)
+            )
         )
         if cut_off is not None:
             log.debug("ensure_derivation_cut_off", drv_path=str(drv_path), resolved=str(build_drv_path))
+            self.outcome = Outcome.CUT_OFF
             cut_off = await self._under_the_original_id(cut_off, parsed)
             cut_off.result = _only_wanted_outputs(cut_off.result, selected_outputs)
             return cut_off.with_dynamic_outputs(self.derived_path.base_store_path())
@@ -656,7 +704,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         await build_goal.wait_until_it_reached_the_queue()
         self._release_ahead()
         self._note_that_it_decided()
-        result = await self.run_child(build_goal)
+        result = await self._timed("build", self.run_child(build_goal))
+        self.outcome = Outcome.BUILT if result_succeeded(result.result) else Outcome.FAILED
         if checking and impure and result_succeeded(result.result):
             # `assertPathValidity` (`derivation-goal.cc:417`): an impure output has no realisation to name.
             return goal_failure("some outputs are unexpectedly invalid", BuildResultStatus.MISC_FAILURE)
