@@ -243,7 +243,7 @@ class _AstLowerer:
         self.version = version
         self.direction = direction
         self.features = features
-        self.adapters: list[Writer | Reader | type[WireUInt64] | Callable[[str], WireScalarLike]] = []
+        self.adapters: list[Writer | Reader | type[WireUInt64] | Callable[[str, ReadContext], WireScalarLike]] = []
         self.codecs: list[CompiledCodec] = []
         self.enums: list[type[IntEnum]] = []
         self._counter = 0
@@ -254,7 +254,9 @@ class _AstLowerer:
         self._counter += 1
         return _name(result, ast.Store())
 
-    def _adapter(self, adapter: Writer | Reader | type[WireUInt64] | Callable[[str], WireScalarLike]) -> ast.Subscript:
+    def _adapter(
+        self, adapter: Writer | Reader | type[WireUInt64] | Callable[[str, ReadContext], WireScalarLike]
+    ) -> ast.Subscript:
         index = len(self.adapters)
         self.adapters.append(adapter)
         return _subscript(f"{self.direction}_adapters", index)
@@ -365,7 +367,9 @@ class _AstLowerer:
                 ast.Assign(
                     [target],
                     _call(
-                        self._adapter(node.scalar.from_wire), ast.Await(_call(_reader_method("string"), _name("str")))
+                        self._adapter(node.scalar.from_wire),
+                        ast.Await(_call(_reader_method("string"), _name("str"))),
+                        _name("ctx"),
                     ),
                 )
             ]
@@ -379,7 +383,7 @@ class _AstLowerer:
                     [target],
                     ast.IfExp(
                         test=_name(text.id),
-                        body=_call(self._adapter(node.value.scalar.from_wire), _name(text.id)),
+                        body=_call(self._adapter(node.value.scalar.from_wire), _name(text.id), _name("ctx")),
                         orelse=ast.Constant(None),
                     ),
                 ),

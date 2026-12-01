@@ -24,6 +24,8 @@ from .wire_scalar import wire_scalar_schema
 if TYPE_CHECKING:
     from pydantic_core import CoreSchema
 
+    from .context import ReadContext
+
 
 @dataclass(frozen=True, slots=True)
 class OutputsAll:
@@ -108,7 +110,11 @@ class DerivedPath:
     # ── the wire ───────────────────────────────────────────────────
 
     @classmethod
-    def from_wire(cls, value: str) -> DerivedPath:
+    def from_wire(cls, value: str, ctx: ReadContext) -> DerivedPath:  # noqa: ARG003 -- a scalar that parses reads it
+        return cls(value)
+
+    @classmethod
+    def unchecked(cls, value: str) -> DerivedPath:
         return cls(value)
 
     def to_wire(self) -> str:

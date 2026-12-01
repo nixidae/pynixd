@@ -37,7 +37,11 @@ class Tag:
         self.value = value
 
     @classmethod
-    def from_wire(cls, value: str) -> Self:
+    def from_wire(cls, value: str, ctx: ReadContext) -> Self:  # noqa: ARG003 -- the protocol's signature
+        return cls(value)
+
+    @classmethod
+    def unchecked(cls, value: str) -> Self:
         return cls(value)
 
     def to_wire(self) -> str:
@@ -63,7 +67,7 @@ class Tag:
             [
                 core_schema.is_instance_schema(cls),
                 core_schema.no_info_after_validator_function(
-                    cls.from_wire,
+                    cls.unchecked,
                     core_schema.str_schema(),
                 ),
             ],

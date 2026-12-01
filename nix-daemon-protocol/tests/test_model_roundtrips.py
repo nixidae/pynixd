@@ -35,6 +35,8 @@ OWN_SHAPE_FEATURES: dict[type[WireModel], frozenset[str]] = {
 }
 """Models that write another model's shape to a peer without the feature, and their own under it."""
 
+EXEMPLAR_CONTEXT = ReadContext(reader=BytesReader(b""), version=PROTOCOL_VERSION)
+"""What `from_wire` reads besides the string, for an exemplar no connection read."""
 PARSED_SCALARS: dict[type, str] = {
     DerivedPath: f"/nix/store/{'0' * 32}-example.drv!out",
     StorePath: f"/nix/store/{'0' * 32}-example",
@@ -89,7 +91,7 @@ def _example_value(annotation: Any, field_name: str) -> Any:
     # known by `from_wire`/`to_wire`, and `StorePath` no longer inherits the
     # base class.
     if is_wire_scalar(annotation):
-        return annotation.from_wire(PARSED_SCALARS.get(annotation, f"{field_name}-value"))
+        return annotation.from_wire(PARSED_SCALARS.get(annotation, f"{field_name}-value"), EXEMPLAR_CONTEXT)
     if inspect.isclass(annotation) and issubclass(annotation, Enum):
         return next(iter(annotation))
     if inspect.isclass(annotation) and issubclass(annotation, WireModel):

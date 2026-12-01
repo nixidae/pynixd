@@ -156,7 +156,7 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
                 # and `StorePath.from_wire` refuses the empty string. Issue nixidae/nixidae#233.
                 async def _read_optional_scalar(ctx: Any) -> Any:
                     raw = await ctx.reader.read_string(str)
-                    return scalar.from_wire(raw) if raw else None
+                    return scalar.from_wire(raw, ctx) if raw else None
 
                 return _read_optional_scalar
             return _find_reader(scalar, version, features)
@@ -234,7 +234,7 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
     if is_wire_scalar(ann):
 
         async def _read_scalar(ctx: ReadContext) -> Any:
-            return ann.from_wire(await ctx.reader.read_string(str))
+            return ann.from_wire(await ctx.reader.read_string(str), ctx)
 
         return _read_scalar
 

@@ -37,7 +37,7 @@ class SingleDerivedPath(WireModel):
     async def from_reader(cls, ctx: ReadContext) -> SingleDerivedPath:
         tag = await ctx.reader.read_uint64()
         if tag == OPAQUE:
-            return cls(path=StorePath.from_wire(await ctx.reader.read_string()))
+            return cls(path=StorePath.from_wire(await ctx.reader.read_string(), ctx))
         if tag == BUILT:
             inner = await cls.from_reader(ctx)
             output = await ctx.reader.read_string()

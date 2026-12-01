@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol, Self, TypeIs, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, Self, TypeIs, runtime_checkable
 
 from pydantic_core import core_schema
+
+if TYPE_CHECKING:
+    from .context import ReadContext
 
 
 @runtime_checkable
@@ -16,10 +19,18 @@ class WireScalarLike(Protocol):
     name and the store directory belongs to the store), and it still has to
     travel through the same codec. Only `WireScalar` satisfies this today, so
     nothing moves yet.
+
+    Two readers, as Nix has two: `from_wire` is `Serialise<T>::read`, which
+    parses what a peer sent and takes the read's context (`ReadConn` and the
+    store's config in Nix), and `unchecked` builds a value pynixd made
+    itself, which pydantic reads back.
     """
 
     @classmethod
-    def from_wire(cls, value: str) -> Self: ...
+    def from_wire(cls, value: str, ctx: ReadContext) -> Self: ...
+
+    @classmethod
+    def unchecked(cls, value: str) -> Self: ...
 
     def to_wire(self) -> str: ...
 
@@ -40,8 +51,13 @@ class WireScalar(str):
         return super().__new__(cls, value)
 
     @classmethod
-    def from_wire(cls, value: str) -> Self:
+    def from_wire(cls, value: str, ctx: ReadContext) -> Self:  # noqa: ARG003 -- a scalar that parses reads it
         """Construct the domain value from its canonical wire string."""
+        return cls(value)
+
+    @classmethod
+    def unchecked(cls, value: str) -> Self:
+        """A value pynixd built itself."""
         return cls(value)
 
     def to_wire(self) -> str:
@@ -76,7 +92,7 @@ def wire_scalar_schema(cls: type[WireScalarLike]) -> core_schema.CoreSchema:
         [
             core_schema.is_instance_schema(cls),
             core_schema.no_info_after_validator_function(
-                cls.from_wire,
+                cls.unchecked,
                 core_schema.str_schema(),
             ),
         ],

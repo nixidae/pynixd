@@ -28,12 +28,15 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from pydantic_core import core_schema
 
 from .hintfmt import magenta
 from .store_dir import store_dir, store_prefix
+
+if TYPE_CHECKING:
+    from .context import ReadContext
 
 MAX_NAME_LEN = 211
 """`StorePath::MaxPathLen`."""
@@ -169,7 +172,7 @@ class StorePath:
         return cls(value)
 
     @classmethod
-    def from_wire(cls, value: str) -> Self:
+    def from_wire(cls, value: str, ctx: ReadContext) -> Self:  # noqa: ARG003 -- the store directory is still a global
         """A path off the daemon wire, as `CommonProto::Serialise<StorePath>::read` reads it: `parseStorePath`.
 
         `ValueError` in Nix's words for anything else. A client names paths here, and pynixd names files after
