@@ -38,20 +38,23 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import anyio
-import msgspec
 
-from nix_daemon_protocol.basic_derivation import BasicDerivation, bool_attr, required_features_of
-from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind
+from nix_daemon_protocol.basic_derivation import (
+    BasicDerivation,
+    bool_attr,
+    check_structured_attrs,
+    required_features_of,
+)
+from nix_daemon_protocol.derivation_output import DerivationOutput, OutputKind, check_output
 from nix_daemon_protocol.store_dir import store_dir
-from nix_daemon_protocol.store_path import HASH_LEN, check_base
+from nix_daemon_protocol.store_dir_config import parse_store_path_canonical as parse_store_path_canonical
+from nix_daemon_protocol.store_path import HASH_LEN
 
 from .content_address import (
-    HASH_SIZES,
     ContentAddress,
     Method,
     content_addressed_path,
     fixed_output_address,
-    output_method,
 )
 from .errors import PynixdError
 from .hintfmt import magenta
@@ -728,81 +731,6 @@ def _string_error(text: str, pos: int) -> ValueError:
     return ValueError("invalid character in string")
 
 
-def parse_store_path_canonical(path: str) -> StorePath:
-    """`StoreDirConfig::parseStorePathCanonical` (`store-dir-config.cc:30`) and `StorePath::StorePath` (`path.cc:49`).
-
-    NixOS/nix#16287: a store path in a derivation has one spelling, so `/nix/store/x/../y` is refused.
-    """
-    directory = store_dir()
-    if not path.startswith(directory) or path[len(directory) : len(directory) + 1] != "/":
-        raise ValueError(f"path '{magenta(path)}' is not in the Nix store")
-    base = path[len(directory) + 1 :]
-    check_base(base)
-    return StorePath(base)
-
-
-def _check_output(drv_name: str | None, output: DrvOutput) -> None:
-    """`parseOutput` (`aterm.cc:308`): the combinations of path, method and hash that name an output.
-
-    NIX-DEVIATION (#27): Nix also requires an experimental feature here (`xpSettings.require` at
-    `aterm.cc:322`, `:325`, `:361`, and `DrvWithVersion` at `:469`), from the settings of the process that
-    parses. pynixd parses files a daemon already admitted, and holds no client's settings at this point, so it
-    leaves the feature to the daemon that builds. Reverse it if a derivation that needs a disabled feature
-    builds through pynixd and fails through nix-daemon. nixidae/nixidae#416.
-
-    A fixed output's path is compared with its content address only when *drv_name* is known.
-    """
-    path, algo_text, hash_text = output.path, output.hash_algo, output.hash_value
-    if not algo_text:
-        if hash_text:
-            raise ValueError("hash specified without hash algorithm")
-        if path:
-            parse_store_path_canonical(path)
-        return
-    _, algo = output_method(algo_text)
-    if algo not in HASH_SIZES:
-        raise ValueError(
-            f"unknown hash algorithm '{magenta(algo)}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
-        )
-    if hash_text == "impure":
-        if path:
-            raise ValueError("impure derivation output should not specify output path")
-        return
-    if not hash_text:
-        if path:
-            raise ValueError("content-addressing derivation output should not specify output path")
-        return
-    parse_store_path_canonical(path)
-    address = fixed_output_address(algo_text, hash_text)
-    if drv_name is None:
-        return
-    name = drv_name if output.output_name == "out" else f"{drv_name}-{output.output_name}"
-    if content_addressed_path(address, name, [], store_dir()) != path:
-        raise ValueError(
-            f"derivation output '{magenta(output.output_name)}' has path '{magenta(path)}', "
-            "which does not match its content address"
-        )
-
-
-def _check_structured_attrs(env: dict[str, str]) -> None:
-    """`StructuredAttrs::parse` (`parsed-derivations.cc:12`): `__json`, when present, is JSON.
-
-    Validated into `msgspec.Raw`, which builds no object: `json.loads` of a 23.8 MB `__json` held the GIL long
-    enough to stall the event loop 0.31 s, against 0.015 s for the rest of the parse. msgspec, like nlohmann,
-    refuses `NaN` and a lone surrogate escape; it takes invalid UTF-8, which the strict encode refuses. The text
-    after the colon is msgspec's, not nlohmann's.
-    """
-    encoded = env.get("__json")
-    if encoded is None:
-        return
-    try:
-        msgspec.json.decode(encoded.encode(), type=msgspec.Raw)
-    except UnicodeEncodeError:
-        raise ValueError(f"cannot process {magenta('__json')} attribute: invalid UTF-8") from None
-    except msgspec.DecodeError as error:
-        raise ValueError(f"cannot process {magenta('__json')} attribute: {error}") from None
-
-
 def _check_monotonic(last: str | None, key: str, describe: Callable[[], str]) -> None:
     """`checkMonotonic` of Nix master (`derivation/aterm.cc:253`): a set or map is sorted, with no duplicate.
 
@@ -969,7 +897,7 @@ class _Parser:
         self._expect(",")
         hash_value = self.parse_string()
         output = DrvOutput(hash_algo=hash_algo, hash_value=hash_value, output_name=output_name, path=path)
-        _check_output(self._drv_name, output)
+        check_output(self._drv_name, output_name, path, hash_algo, hash_value)
         return output
 
     def parse_outputs(self) -> list[DrvOutput]:
@@ -1031,7 +959,7 @@ class _Parser:
         env = dict(
             self._map(self.parse_string, lambda _key: self.parse_string(), lambda key: f"environment variable '{key}'")
         )
-        _check_structured_attrs(env)
+        check_structured_attrs(env)
         return env
 
     def parse_derivation(self) -> Derivation:

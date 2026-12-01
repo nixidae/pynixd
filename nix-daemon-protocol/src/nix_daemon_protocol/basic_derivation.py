@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+import msgspec
+
 from .derivation_output import DerivationOutput
+from .hintfmt import magenta
 from .store_path import StorePath
 from .wire_message import WireField, WireModel
 
@@ -61,6 +64,25 @@ def required_features_of(env: Mapping[str, str]) -> set[str]:
     if not isinstance(raw, list):
         return set()
     return {word for word in raw if isinstance(word, str)}
+
+
+def check_structured_attrs(env: dict[str, str]) -> None:
+    """`StructuredAttrs::parse` (`parsed-derivations.cc:12`): `__json`, when present, is JSON.
+
+    Validated into `msgspec.Raw`, which builds no object: `json.loads` of a 23.8 MB `__json` held the GIL long
+    enough to stall the event loop 0.31 s, against 0.015 s for the rest of the parse. msgspec, like nlohmann,
+    refuses `NaN` and a lone surrogate escape; it takes invalid UTF-8, which the strict encode refuses. The text
+    after the colon is msgspec's, not nlohmann's.
+    """
+    encoded = env.get("__json")
+    if encoded is None:
+        return
+    try:
+        msgspec.json.decode(encoded.encode(), type=msgspec.Raw)
+    except UnicodeEncodeError:
+        raise ValueError(f"cannot process {magenta('__json')} attribute: invalid UTF-8") from None
+    except msgspec.DecodeError as error:
+        raise ValueError(f"cannot process {magenta('__json')} attribute: {error}") from None
 
 
 class BasicDerivation(WireModel):

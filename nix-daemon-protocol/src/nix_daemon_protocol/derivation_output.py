@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from enum import Enum, auto
 
+from .address import fixed_output_address, output_method
+from .hash import HASH_SIZES
+from .hintfmt import magenta
+from .store_dir import store_dir
+from .store_dir_config import content_addressed_path, parse_store_path_canonical
 from .wire_message import WireModel
 
 
@@ -68,3 +73,45 @@ class DerivationOutput(WireModel):
     @property
     def is_dynamic_output(self) -> bool:
         return self.is_text_hashed and self.hash_digest == ""
+
+
+def check_output(drv_name: str | None, output_name: str, path: str, algo_text: str, hash_text: str) -> None:
+    """`parseOutput` (`aterm.cc:308`): the combinations of path, method and hash that name an output.
+
+    NIX-DEVIATION (#27): Nix also requires an experimental feature here (`xpSettings.require` at
+    `aterm.cc:322`, `:325`, `:361`, and `DrvWithVersion` at `:469`), from the settings of the process that
+    parses. pynixd parses files a daemon already admitted, and holds no client's settings at this point, so it
+    leaves the feature to the daemon that builds. Reverse it if a derivation that needs a disabled feature
+    builds through pynixd and fails through nix-daemon. nixidae/nixidae#416.
+
+    A fixed output's path is compared with its content address only when *drv_name* is known.
+    """
+    if not algo_text:
+        if hash_text:
+            raise ValueError("hash specified without hash algorithm")
+        if path:
+            parse_store_path_canonical(path)
+        return
+    _, algo = output_method(algo_text)
+    if algo not in HASH_SIZES:
+        raise ValueError(
+            f"unknown hash algorithm '{magenta(algo)}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
+        )
+    if hash_text == "impure":
+        if path:
+            raise ValueError("impure derivation output should not specify output path")
+        return
+    if not hash_text:
+        if path:
+            raise ValueError("content-addressing derivation output should not specify output path")
+        return
+    parse_store_path_canonical(path)
+    address = fixed_output_address(algo_text, hash_text)
+    if drv_name is None:
+        return
+    name = drv_name if output_name == "out" else f"{drv_name}-{output_name}"
+    if content_addressed_path(address, name, [], store_dir()) != path:
+        raise ValueError(
+            f"derivation output '{magenta(output_name)}' has path '{magenta(path)}', "
+            "which does not match its content address"
+        )

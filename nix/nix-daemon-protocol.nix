@@ -2,6 +2,7 @@
   lib,
   pythonBuilder,
   hatchling,
+  msgspec,
   pydantic,
 }:
 pythonBuilder (finalAttrs: {
@@ -22,7 +23,10 @@ pythonBuilder (finalAttrs: {
   };
 
   build-system = [ hatchling ];
-  dependencies = [ pydantic ];
+  dependencies = [
+    msgspec
+    pydantic
+  ];
 
   meta = {
     description = "Declarative Python codecs for the Nix daemon wire protocol";

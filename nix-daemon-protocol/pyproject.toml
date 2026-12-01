@@ -16,6 +16,7 @@ requires-python = ">=3.13"
 license = "Apache-2.0"
 license-files = [ "LICENSE" ]
 dependencies = [
+    "msgspec",
     "pydantic>=2",
 ]
 
