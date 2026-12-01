@@ -107,7 +107,7 @@ def _info() -> ValidPathInfo:
 REPAIRS = [
     (
         AddToStoreHandler(),
-        AddToStoreRequest(path_name="probe", cam=ContentAddress("text:sha256"), references=set(), repair=1),
+        AddToStoreRequest(path_name="probe", cam="text:sha256", references=set(), repair=1),
         "repair paths",
     ),
     (AddMultipleToStoreHandler(), AddMultipleToStoreRequest(repair=1, dont_check_sigs=0), "repair store paths"),

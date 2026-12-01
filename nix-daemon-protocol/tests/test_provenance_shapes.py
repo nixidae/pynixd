@@ -77,9 +77,7 @@ async def test_a_path_info_reads_its_provenance_back() -> None:
 
 @pytest.mark.anyio
 async def test_add_to_store_carries_provenance_after_repair() -> None:
-    request = AddToStoreRequest(
-        path_name="x", cam=ContentAddress(value="fixed:r:sha256"), references=set(), repair=0, provenance=PROVENANCE
-    )
+    request = AddToStoreRequest(path_name="x", cam="fixed:r:sha256", references=set(), repair=0, provenance=PROVENANCE)
     without = await _bytes(request, frozenset())
     assert await _bytes(request, FEATURES) == without + _string(PROVENANCE)
 

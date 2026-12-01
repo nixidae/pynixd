@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import ClassVar
 
 from .constants import FEATURE_EXCHANGE_PROTOCOL
-from .content_address import ContentAddress
 from .valid_path_info import ValidPathInfo
 from .wire_ops import WireRequest, WireResponse
 
@@ -22,4 +21,5 @@ class AddToStoreScanningRequest(WireRequest):
     response_type = AddToStoreScanningResponse
     min_protocol: ClassVar[int] = FEATURE_EXCHANGE_PROTOCOL
     path_name: str
-    cam: ContentAddress
+    cam: str
+    """A method and an algorithm (``fixed:r:sha256``), not an address: Nix reads a string and parses it later."""

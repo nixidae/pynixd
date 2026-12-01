@@ -107,7 +107,7 @@ async def _session(tmp_path: Path, *, column: bool) -> tuple[bool, str, str, str
             named = "provenance" in conn.standard_features
             request = AddToStoreRequest(
                 path_name="t",
-                cam=ContentAddress(value="text:sha256"),
+                cam="text:sha256",
                 references=set(),
                 repair=0,
                 provenance=PROVENANCE,

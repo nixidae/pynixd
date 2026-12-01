@@ -31,7 +31,6 @@ from ..exceptions import BackendError, PynixdError
 from ..nar import NarRegular, parse_nar
 from ..serde import (
     AddToStoreRequest,
-    ContentAddress,
     DrvOutput,
     QueryRealisationResponse,
     Realisation,
@@ -252,7 +251,7 @@ class DaemonStore(ScheduledStore):
         """
         request = AddToStoreRequest(
             path_name=name,
-            cam=ContentAddress("text:sha256"),
+            cam="text:sha256",
             references={StorePath(path=str(ref)) for ref in references},
             repair=0,
         )

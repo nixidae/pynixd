@@ -31,7 +31,6 @@ from nix_daemon_protocol.add_perm_root import AddPermRootRequest, AddPermRootRes
 from nix_daemon_protocol.add_signatures import AddSignaturesRequest, AddSignaturesResponse
 from nix_daemon_protocol.add_to_store import AddToStoreResponse
 from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest, AddToStoreNarResponse
-from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.optimise_store import OptimiseStoreRequest, OptimiseStoreResponse
 from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResponse
 
@@ -239,7 +238,7 @@ class DaemonWrites:
         """
         request = AddToStoreRequest(
             path_name=name,
-            cam=ContentAddress(value=method_algo),
+            cam=method_algo,
             references={StorePath(path=ref) for ref in references},
             repair=int(repair),
             provenance=provenance,

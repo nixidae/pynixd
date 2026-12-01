@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import ClassVar
 
 from .constants import FEATURE_PROVENANCE
-from .content_address import ContentAddress
 from .store_path import StorePath
 from .valid_path_info import ValidPathInfo
 from .wire_message import WireField
@@ -29,7 +28,8 @@ class AddToStoreRequest(WireRequest):
     op: ClassVar[int] = 7
     response_type = AddToStoreResponse
     path_name: str
-    cam: ContentAddress
+    cam: str
+    """A method and an algorithm (``fixed:r:sha256``), not an address: Nix reads a string and parses it later."""
     references: set[StorePath]
     repair: int
     provenance: str = WireField(default="", needs_features=[FEATURE_PROVENANCE])

@@ -18,7 +18,6 @@ import anyio
 import pytest
 
 from nix_daemon_protocol.add_to_store import AddToStoreRequest, AddToStoreResponse
-from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.store_path import StorePath
 from pynixd.exceptions import BackendError
 from pynixd.serde.context import ReadContext, WriteContext
@@ -135,7 +134,7 @@ async def _send(
     """One AddToStore with *dump* in one frame; raises `BackendError`."""
     request = AddToStoreRequest(
         path_name=name,
-        cam=ContentAddress(value=cam),
+        cam=cam,
         references={StorePath(ref) for ref in references},
         repair=repair,
     )
