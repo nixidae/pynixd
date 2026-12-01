@@ -29,6 +29,7 @@ from . import (
     pynixd_host_health,  # noqa: F401
     pynixd_roots_report,  # noqa: F401
     pynixd_state,  # noqa: F401
+    realisation,  # noqa: F401
     set_options,  # noqa: F401
     sign_path_info,  # noqa: F401
     verify_store,  # noqa: F401
