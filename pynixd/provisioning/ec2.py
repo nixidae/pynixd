@@ -50,6 +50,9 @@ _STATES: Final = {
     "stopping": MachineState.ENDED,
     "stopped": MachineState.ENDED,
 }
+_BILLED: Final = frozenset({"stopping", "stopped"})
+"""States that build nothing and still keep the instance's volume: the launch says `terminate` on shutdown and on
+interruption, so only someone's hand stops one."""
 
 NO_CAPACITY: Final = frozenset(
     {
@@ -88,6 +91,7 @@ def machine(instance: Mapping[str, Any], notice: float | None = None) -> Machine
     return Machine(
         provider_id=str(instance["InstanceId"]),
         state=_STATES.get(str(instance["State"]["Name"]), MachineState.ENDED),
+        billed=str(instance["State"]["Name"]) in _BILLED,
         tags={str(tag["Key"]): str(tag["Value"]) for tag in instance.get("Tags") or []},
         notice=notice,
         error=str(reason["Message"]) if reason.get("Message") else None,

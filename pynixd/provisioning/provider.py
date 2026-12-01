@@ -31,6 +31,13 @@ class Machine:
     notice: float | None = None
     """When an interruption ends it, in seconds since the epoch."""
     error: str | None = None
+    billed: bool = False
+    """Ended for builds, and still costing: a stopped EC2 instance keeps its root volume until it is terminated."""
+
+    @property
+    def gone(self) -> bool:
+        """Whether nothing is left to terminate."""
+        return self.state is MachineState.ENDED and not self.billed
 
 
 class ProviderError(RuntimeError):

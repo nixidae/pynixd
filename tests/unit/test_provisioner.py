@@ -23,9 +23,9 @@ from pynixd.config import (
 )
 from pynixd.context import PynixdContext
 from pynixd.pressure import BuildLimit
-from pynixd.provisioning.decide import Backlog
+from pynixd.provisioning.decide import Backlog, EndReason
 from pynixd.provisioning.demand import backlogs
-from pynixd.provisioning.provider import Machine, MachineState, NoCapacity
+from pynixd.provisioning.provider import Machine, MachineState, NoCapacity, ProviderError
 from pynixd.provisioning.provisioner import (
     INSTANCE_TAG,
     OWNER_TAG,
@@ -350,6 +350,45 @@ async def test_a_start_ends_what_the_last_run_left(world: _World) -> None:
 
     assert sorted(world.provider.terminated) == ["worker-1", "worker-2"]
     assert await world.db.provisioned.live() == []
+
+
+async def test_a_step_ends_a_machine_of_this_owner_that_no_row_tracks(world: _World) -> None:
+    """A machine this owner launched and no live row knows: a running pynixd ended it only at its next start."""
+    await world.provider.launch("worker", {OWNER_TAG: "controller", INSTANCE_TAG: "arm-untracked"}, "")
+    await world.provider.launch("worker", {OWNER_TAG: "someone-else", INSTANCE_TAG: "arm-theirs"}, "")
+    with capture_logs() as logs:
+        await world.provisioner.step()
+    assert world.provider.terminated == ["worker-1"]
+    assert any(entry["event"] == "provisioning_untracked_terminated" for entry in logs)
+
+
+async def test_a_terminate_that_failed_is_tried_again_by_the_next_step(world: _World) -> None:
+    await world.wait_for("1")
+    await world.provisioner.step()
+    [machine] = world.provider.machines_.values()
+    [row] = await world.db.provisioned.live()
+    terminate = world.provider.terminate
+
+    async def refuse(provider_id: str) -> None:
+        raise ProviderError(f"refused {provider_id}")
+
+    world.provider.terminate = refuse  # type: ignore[method-assign]  # one failed call, as EC2 throttles
+    await world.provisioner._end(row, EndReason.IDLE)
+    world.provider.terminate = terminate  # type: ignore[method-assign]
+    assert await world.db.provisioned.live() == [], "the row ends, though the machine runs"
+    await world.provisioner.step()
+    assert world.provider.terminated == [machine.provider_id]
+
+
+async def test_a_stopped_machine_is_terminated_as_it_still_costs(world: _World) -> None:
+    """A stopped EC2 instance builds nothing and keeps paying for its root volume."""
+    for name in ("arm-left", "arm-stopped-now"):
+        launched = await world.provider.launch("worker", {OWNER_TAG: "controller", INSTANCE_TAG: name}, "")
+        world.provider.machines_[launched.provider_id] = Machine(
+            launched.provider_id, MachineState.ENDED, launched.tags, billed=True
+        )
+    await world.provisioner.reconcile()
+    assert world.provider.terminated == ["worker-1", "worker-2"]
 
 
 async def test_a_notice_drains_the_builder_and_launches_a_replacement(world: _World) -> None:

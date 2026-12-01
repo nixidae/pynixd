@@ -15,7 +15,7 @@ import pytest
 from aiohttp import web
 
 from pynixd.config import Ec2Settings, Ec2TemplateSettings, ProvisioningSettings
-from pynixd.provisioning.ec2 import Ec2Provider, bootstrap, client_token, notice_of
+from pynixd.provisioning.ec2 import Ec2Provider, bootstrap, client_token, machine, notice_of
 from pynixd.provisioning.provider import MachineState, NoCapacity, ProviderError
 
 if TYPE_CHECKING:
@@ -162,6 +162,13 @@ async def test_machines_filter_by_tag_and_carry_the_spot_notice(ec2: tuple[FakeE
 async def test_terminating_an_unknown_instance_is_no_error(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
     _, provider = ec2
     await provider.terminate("i-gone")
+
+
+def test_a_stopped_instance_is_ended_and_still_billed() -> None:
+    """Stopped keeps its root volume, and costs until it is terminated."""
+    for state, billed in (("stopping", True), ("stopped", True), ("shutting-down", False), ("terminated", False)):
+        found = machine({"InstanceId": "i-1", "State": {"Name": state}})
+        assert (found.state, found.billed, found.gone) == (MachineState.ENDED, billed, not billed), state
 
 
 def test_a_running_request_has_no_notice() -> None:

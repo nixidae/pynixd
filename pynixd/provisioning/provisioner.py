@@ -232,7 +232,7 @@ class Provisioner:
                 log.warning("provisioning_reconcile_list_failed", provider=provider.name, exc_info=True)
                 continue
             for machine in machines:
-                if machine.state is not MachineState.ENDED:
+                if not machine.gone:
                     log.info("provisioning_orphan_terminated", provider=provider.name, provider_id=machine.provider_id)
                     await self._terminate(provider, machine.provider_id)
 
@@ -254,7 +254,9 @@ class Provisioner:
         """Launch and end what `decide` says; answer how long until a timer could change the answer."""
         now = self._clock()
         rows = await self._tables.live()
-        machines = await self._machines()
+        listed = await self._listed()
+        await self._end_untracked(listed, {row.id for row in rows})
+        machines = {machine.tags[INSTANCE_TAG]: machine for _, machine in listed if INSTANCE_TAG in machine.tags}
         for row in list(rows):
             machine = machines.get(row.id)
             if row.provider_id is not None and machine is not None and machine.state is MachineState.ENDED:
@@ -354,17 +356,35 @@ class Provisioner:
             for row, one in self._seen
         ]
 
-    async def _machines(self) -> dict[str, Machine]:
-        """This owner's machines by instance id; none of a provider that does not answer."""
-        found: dict[str, Machine] = {}
+    async def _listed(self) -> list[tuple[Provider, Machine]]:
+        """This owner's machines, with the provider that listed each; none of a provider that does not answer."""
+        found: list[tuple[Provider, Machine]] = []
         for provider in self._providers.values():
             try:
                 listed = await provider.machines({OWNER_TAG: self.owner})
             except ProviderError:
                 log.warning("provisioning_list_failed", provider=provider.name, exc_info=True)
                 continue
-            found.update((machine.tags[INSTANCE_TAG], machine) for machine in listed if INSTANCE_TAG in machine.tags)
+            found.extend((provider, machine) for machine in listed)
         return found
+
+    async def _end_untracked(self, listed: Sequence[tuple[Provider, Machine]], tracked: Set[str]) -> None:
+        """Terminate each machine of this owner that no live row tracks.
+
+        A row is written before its launch, so no machine of a launch in flight is untracked. One is left when
+        a terminate failed after its row ended, or when a launch that never answered was not found by its tag.
+        Without this, only the next start's `reconcile` or the builder's own idle guard ended it.
+        """
+        for provider, machine in listed:
+            if machine.gone or machine.tags.get(INSTANCE_TAG) in tracked:
+                continue
+            log.warning(
+                "provisioning_untracked_terminated",
+                provider=provider.name,
+                instance=machine.tags.get(INSTANCE_TAG),
+                provider_id=machine.provider_id,
+            )
+            await self._terminate(provider, machine.provider_id)
 
     def _drain(self, row: InstanceRow, notice: float) -> None:
         if row.id in self._draining or row.store_id is None or self._group is None:
@@ -495,7 +515,7 @@ class Provisioner:
         except ProviderError:
             log.warning("provisioning_list_failed", instance=instance_id, exc_info=True)
             return []
-        return [machine.provider_id for machine in machines if machine.state is not MachineState.ENDED]
+        return [machine.provider_id for machine in machines if not machine.gone]
 
     async def _terminate(self, provider: Provider, provider_id: str) -> None:
         try:
