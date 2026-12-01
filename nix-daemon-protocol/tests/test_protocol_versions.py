@@ -37,7 +37,7 @@ def test_protocol_support_has_explicit_floor_and_ceiling() -> None:
 @pytest.mark.parametrize(
     ("wire_request", "first_supported_minor"),
     [
-        (AddMultipleToStoreRequest(repair=0, dont_check_sigs=0), 35),
+        (AddMultipleToStoreRequest(repair=False, dont_check_sigs=False), 35),
         (AddBuildLogRequest(path="example-log"), 35),
         (BuildPathsWithResultsRequest(derived_paths=[], build_mode=BuildMode.NORMAL), 35),
         (AddPermRootRequest(store_path="/nix/store/example-root", gc_root="/tmp/root"), 36),

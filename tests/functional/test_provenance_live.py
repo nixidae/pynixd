@@ -67,7 +67,7 @@ async def _add_multiple(conn: Connection, tmp_path: Path) -> str:
             provenance=PROVENANCE,
         ),
     )
-    await conn.send_request(AddMultipleToStoreRequest(repair=0, dont_check_sigs=0))
+    await conn.send_request(AddMultipleToStoreRequest(repair=False, dont_check_sigs=False))
     framed = conn.w.framed()
     framed.write_uint64(1)
     framed.write(await info.bytes_wire(*path_info_version(conn.version, conn.standard_features)))

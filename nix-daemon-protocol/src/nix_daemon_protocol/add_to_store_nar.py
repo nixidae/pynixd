@@ -7,9 +7,10 @@ by the transport layer, not the model.
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 from .valid_path_info import ValidPathInfo
+from .wire_integer import BOOL
 from .wire_ops import WireRequest, WireResponse
 
 
@@ -23,5 +24,5 @@ class AddToStoreNarRequest(WireRequest):
     op: ClassVar[int] = 39
     response_type = AddToStoreNarResponse
     info: ValidPathInfo
-    repair: int
-    dont_check_sigs: int
+    repair: Annotated[bool, BOOL]
+    dont_check_sigs: Annotated[bool, BOOL]

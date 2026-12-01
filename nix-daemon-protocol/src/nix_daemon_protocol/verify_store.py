@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
+from .wire_integer import BOOL
 from .wire_ops import WireRequest, WireResponse
 
 
@@ -18,5 +19,5 @@ class VerifyStoreRequest(WireRequest):
 
     op: ClassVar[int] = 35
     response_type = VerifyStoreResponse
-    check_contents: int
-    repair: int
+    check_contents: Annotated[bool, BOOL]
+    repair: Annotated[bool, BOOL]

@@ -12,7 +12,7 @@ import inspect
 import pkgutil
 import types
 from enum import Enum
-from typing import Any, get_args, get_origin
+from typing import Annotated, Any, get_args, get_origin
 
 import pytest
 
@@ -94,6 +94,9 @@ def _example_value(annotation: Any, field_name: str) -> Any:
 
     if origin is types.UnionType:
         return _example_value(next(member for member in arguments if member is not type(None)), field_name)
+    # pydantic strips `Annotated` from a field's own annotation, not from a member of a union.
+    if origin is Annotated:
+        return _example_value(arguments[0], field_name)
     if origin is list:
         return [_example_value(arguments[0], field_name)]
     if origin is set:

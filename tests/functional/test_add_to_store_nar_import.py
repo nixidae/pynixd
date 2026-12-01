@@ -103,7 +103,7 @@ class _Lines:
 
 async def _send(conn: Connection, info: ValidPathInfo, nar: bytes, logs: _Lines | None = None) -> None:
     """One AddToStoreNar; raises `BackendError` with the server's message. *logs* gets the streamed lines."""
-    await AddToStoreNarRequest(info=info, repair=0, dont_check_sigs=0).to_writer(WriteContext.from_conn(conn))
+    await AddToStoreNarRequest(info=info, repair=False, dont_check_sigs=False).to_writer(WriteContext.from_conn(conn))
     framed = conn.w.framed()
     framed.write(nar)
     await framed.finalize()

@@ -86,7 +86,7 @@ async def test_add_to_store_carries_provenance_after_repair() -> None:
 
 @pytest.mark.anyio
 async def test_add_to_store_nar_carries_provenance_before_repair() -> None:
-    request = AddToStoreNarRequest(info=_info(), repair=1, dont_check_sigs=0)
+    request = AddToStoreNarRequest(info=_info(), repair=True, dont_check_sigs=False)
     flags = (1).to_bytes(8, "little") + (0).to_bytes(8, "little")
     without = await _bytes(request, frozenset())
     assert without.endswith(flags)

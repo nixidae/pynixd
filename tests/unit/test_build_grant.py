@@ -104,7 +104,7 @@ def test_a_grant_refuses_an_op_that_builds_and_admits_an_add() -> None:
 @pytest.mark.anyio
 async def test_a_nar_of_another_path_is_refused_before_the_daemon_sees_it() -> None:
     upstream = Upstream()
-    body = await _framed(AddToStoreNarRequest(info=_info(), repair=0, dont_check_sigs=0), _frame(b""))
+    body = await _framed(AddToStoreNarRequest(info=_info(), repair=False, dont_check_sigs=False), _frame(b""))
 
     with pytest.raises(ClosingError, match="it is not an output"):
         await _handle(AddToStoreNarHandler(), body, upstream)

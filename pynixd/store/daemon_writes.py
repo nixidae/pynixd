@@ -157,7 +157,7 @@ class DaemonWrites:
         A repair substitutes (`Store::repairPath`, `build/entry-points.cc:118`), so the daemon needs the client's
         `substituters`: without them it answered "cannot repair path" for a path the client's substituter held.
         """
-        request = VerifyStoreRequest(check_contents=int(check_contents), repair=int(repair))
+        request = VerifyStoreRequest(check_contents=bool(check_contents), repair=bool(repair))
         response: VerifyStoreResponse = await self.store.call(request, client=client)
         return response
 
@@ -203,7 +203,7 @@ class DaemonWrites:
         on_bytes: Callable[[int], None] | None = None,
     ) -> None:
         """AddToStoreNar (op 39). *logs* gets the daemon's log lines as they come."""
-        request = AddToStoreNarRequest(info=info, repair=int(repair), dont_check_sigs=int(dont_check_sigs))
+        request = AddToStoreNarRequest(info=info, repair=bool(repair), dont_check_sigs=bool(dont_check_sigs))
         async with self.store.transfer_conn(options) as conn:
             await conn.apply_options(options)
             await conn.send_request(request)
@@ -272,7 +272,7 @@ class DaemonWrites:
 
         The daemon may answer before the stream ends, so its response is read beside the send.
         """
-        request = AddMultipleToStoreRequest(repair=int(repair), dont_check_sigs=int(dont_check_sigs))
+        request = AddMultipleToStoreRequest(repair=bool(repair), dont_check_sigs=bool(dont_check_sigs))
         async with self.store.transfer_conn(options) as conn:
             await conn.apply_options(options)
             await conn.send_request(request)

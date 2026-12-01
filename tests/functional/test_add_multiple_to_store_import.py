@@ -124,7 +124,7 @@ async def test_a_repair_restores_a_corrupted_path_as_the_daemon_does(tmp_path: P
             _corrupt(root, flat, tree)
             imported.clear()
             async with client(socket) as conn:
-                await _send(conn, _items(a, [flat, tree]), repair=1)
+                await _send(conn, _items(a, [flat, tree]), repair=True)
         if route == "pynixd":
             assert sorted(imported) == sorted([flat, tree]), "pynixd repaired each path, none went to the daemon"
     assert imported == []
@@ -143,8 +143,8 @@ async def _send(
     items: list[tuple[ValidPathInfo, bytes]],
     *,
     frame: int = 0,
-    dont_check_sigs: int = 0,
-    repair: int = 0,
+    dont_check_sigs: bool = False,
+    repair: bool = False,
 ) -> None:
     """One AddMultipleToStore, in frames of *frame* bytes (0: one frame); raises `BackendError`.
 
@@ -241,7 +241,7 @@ async def test_an_unsigned_path_is_refused_unless_the_client_says_not_to_check(t
         # Content-addressed: no key needed, and it came before the refusal.
         assert await valid(conn, tree)
         assert not await valid(conn, IA)
-        await _send(conn, _items(a, [IA]), dont_check_sigs=1)
+        await _send(conn, _items(a, [IA]), dont_check_sigs=True)
         assert await valid(conn, IA)
 
 

@@ -110,8 +110,12 @@ REPAIRS = [
         AddToStoreRequest(path_name="probe", cam="text:sha256", references=set(), repair=True),
         "repair paths",
     ),
-    (AddMultipleToStoreHandler(), AddMultipleToStoreRequest(repair=1, dont_check_sigs=0), "repair store paths"),
-    (AddToStoreNarHandler(), AddToStoreNarRequest(info=_info(), repair=1, dont_check_sigs=0), "repair store paths"),
+    (AddMultipleToStoreHandler(), AddMultipleToStoreRequest(repair=True, dont_check_sigs=False), "repair store paths"),
+    (
+        AddToStoreNarHandler(),
+        AddToStoreNarRequest(info=_info(), repair=True, dont_check_sigs=False),
+        "repair store paths",
+    ),
 ]
 
 

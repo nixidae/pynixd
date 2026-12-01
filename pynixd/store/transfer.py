@@ -324,8 +324,8 @@ async def _stream_paths_over_conns(
 ) -> None:
     """Stream already-selected path infos from *nars* over an established destination connection."""
     req = AddMultipleToStoreRequest(
-        repair=0,
-        dont_check_sigs=1,
+        repair=False,
+        dont_check_sigs=True,
     )
     await dst_conn.send_request(req)
     await dst_conn.w.drain()

@@ -7,9 +7,10 @@ here — the framed data is handled by the transport layer.
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 from .constants import FEATURE_VERSIONED_ADD_TO_STORE_MULTIPLE, proto
+from .wire_integer import BOOL
 from .wire_ops import WireRequest, WireResponse
 
 UNVERSIONED_PATH_INFO = proto(1, 16)
@@ -35,5 +36,5 @@ class AddMultipleToStoreRequest(WireRequest):
 
     op: ClassVar[int] = 44
     response_type = AddMultipleToStoreResponse
-    repair: int
-    dont_check_sigs: int
+    repair: Annotated[bool, BOOL]
+    dont_check_sigs: Annotated[bool, BOOL]

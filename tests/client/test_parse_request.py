@@ -4,7 +4,8 @@
 `BuildPaths` and `BuildPathsWithResults` carry `DerivedPaths`, then a `BuildMode` (`daemon.cc:585`). huggorm's
 `Store.read_derived_paths_wire` and `read_build_mode_wire` run Nix's readers, in that order, on the bytes that
 `BuildPathsRequest.from_reader` reads. `QueryMissing` carries the `DerivedPaths` alone. `AddToStore` starts with a
-name, a method and an algorithm, the references and a repair flag (`daemon.cc:452`). `CollectGarbage` starts with a
+name, a method and an algorithm, the references and a repair flag (`daemon.cc:452`). `AddMultipleToStore`,
+`AddToStoreNar`, `VerifyStore` and `QueryValidPaths` carry flags and a `readInt`. `CollectGarbage` starts with a
 `GCAction`, `read_gc_action_wire`. Both sides accept and agree, or both refuse in the same words, except where a
 lane's words differ from master's (`parsers.words_compare`). Each case runs on both of pynixd's codecs, which must
 agree.
@@ -25,12 +26,16 @@ from huggorm.errors import NixError  # type: ignore[import-not-found]  # the typ
 from hypothesis import given, reject, settings, strategies as st
 
 from nix_daemon_protocol import wire_message
+from nix_daemon_protocol.add_multiple_to_store import AddMultipleToStoreRequest
 from nix_daemon_protocol.add_to_store import AddToStoreRequest
+from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest
 from nix_daemon_protocol.build_paths import BuildPathsRequest
 from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
 from nix_daemon_protocol.context import ReadContext
 from nix_daemon_protocol.exceptions import DaemonProtocolError
 from nix_daemon_protocol.query_missing import QueryMissingRequest
+from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
+from nix_daemon_protocol.verify_store import VerifyStoreRequest
 from tests.client.parsers import (
     ANSI,
     CHECKS_THE_DASH,
@@ -49,6 +54,7 @@ from tests.client.parsers import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from typing import Any
 
     from nix_daemon_protocol.wire_ops import WireRequest
 
@@ -126,8 +132,8 @@ def _restore_features() -> Iterator[None]:
 
 
 class Numbers(huggorm.Source):  # type: ignore[misc]  # the type gate has no huggorm; see default.nix
-    """The bytes of a case, to a reader of numbers alone: no number is a string length, so `Give` would hold back
-    one in `TAKES_MEMORY` for nothing."""
+    """The bytes of a fixed case whose string lengths are all small: `Give` would hold back a large flag or number in
+    `TAKES_MEMORY` for nothing."""
 
     def __init__(self, data: bytes) -> None:
         super().__init__()
@@ -424,6 +430,69 @@ def test_a_known_add_to_store_header_reads_the_same(case: Case) -> None:
 @given(case=add_to_store_headers())
 def test_an_add_to_store_header_reads_the_same_sample(case: Case) -> None:
     compare(case, ADD_TO_STORE_CODECS, nix_add_to_store)
+
+
+def _both_codecs[R: WireRequest](
+    case: Case, request_type: type[R], fields: Callable[[R], tuple[object, ...]]
+) -> Read | Refusal:
+    def interpreted(case: Case) -> Read | Refusal:
+        with _interpreted():
+            return _pynixd_reads(case, request_type, fields)
+
+    return pynixd(case, (lambda case: _pynixd_reads(case, request_type, fields), interpreted))
+
+
+FLAGS = [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (0, 2), (1 << 32, 1), ((1 << 64) - 1, 0)]
+TWO_FLAGS: dict[str, tuple[type[WireRequest], Callable[[Any], tuple[object, ...]]]] = {
+    "AddMultipleToStore": (AddMultipleToStoreRequest, lambda r: (r.repair, r.dont_check_sigs)),
+    "VerifyStore": (VerifyStoreRequest, lambda r: (r.check_contents, r.repair)),
+}
+
+
+@pytest.mark.parametrize("op", TWO_FLAGS)
+@pytest.mark.parametrize(
+    "data", [*(frame(a) + frame(b) for a, b in FLAGS), frame(1) + frame(0)[:3]], ids=[*map(str, FLAGS), "cut"]
+)
+def test_two_flags_read_the_same(op: str, data: bytes) -> None:
+    """`AddMultipleToStore` and `VerifyStore` start with two flags, `conn.from >> a >> b` (`daemon.cc:538`, `:929`):
+    `readNum<bool>` each."""
+    case = Case(data, V38, frozenset())
+    theirs = nix(case, lambda source: (huggorm.read_bool(source), huggorm.read_bool(source)), Numbers)
+    assert _both_codecs(case, *TWO_FLAGS[op]) == theirs
+
+
+SOME_PATH_INFO = b"".join(map(frame, [enc(GOOD), b"", b"0" * 63 + b"1", 0, 0, 7, 0, 0, b""]))
+"""`GOOD`, no deriver, a hash, no references, a time of 0, a size of 7, not ultimate, no signatures, no address."""
+
+
+@pytest.mark.parametrize("flags", [*FLAGS, None], ids=[*map(str, FLAGS), "cut"])
+def test_add_to_store_nar_reads_the_same(flags: tuple[int, int] | None) -> None:
+    """`AddToStoreNar` reads a path info in `Serialise<ValidPathInfo>`'s order, then two flags (`daemon.cc:958`)."""
+    data = SOME_PATH_INFO + (frame(1) + frame(0)[:3] if flags is None else frame(flags[0]) + frame(flags[1]))
+    case = Case(data, V38, frozenset())
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        info = STORE.read_path_info_wire(source, case.version, [])
+        return (STORE.print_store_path(info.path()), huggorm.read_bool(source), huggorm.read_bool(source))
+
+    ours = _both_codecs(case, AddToStoreNarRequest, lambda r: (str(r.info.path), r.repair, r.dont_check_sigs))
+    assert ours == nix(case, read, Numbers)
+
+
+@pytest.mark.parametrize("substitute", [*NUMBERS, None], ids=[*map(str, NUMBERS), "cut"])
+def test_query_valid_paths_reads_the_same(substitute: int | None) -> None:
+    """`QueryValidPaths` reads a set of store paths, then `readInt`; any number but 0 substitutes (`daemon.cc:375`)."""
+    data = frame(2) + frame(enc(DRV)) + frame(enc(GOOD)) + (frame(0)[:5] if substitute is None else frame(substitute))
+    case = Case(data, V38, frozenset())
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        paths = STORE.read_store_paths_wire(source, case.version, [])
+        return (tuple(sorted(STORE.print_store_path(p) for p in paths)), huggorm.read_int(source) != 0)
+
+    ours = _both_codecs(
+        case, QueryValidPathsRequest, lambda r: (tuple(sorted(str(p) for p in r.paths)), bool(r.substitute))
+    )
+    assert ours == nix(case, read, Numbers)
 
 
 GC_REST = frame(0) + frame(0) + frame(0) + frame(0) + frame(0) + frame(0)

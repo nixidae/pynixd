@@ -195,7 +195,7 @@ async def test_an_admin_s_import_signs_a_valid_path_an_untrusted_client_added(tm
 
 async def _send(conn: Connection, info: ValidPathInfo, nar: bytes) -> None:
     """One AddToStoreNar, raw: Nix's client always sends the info its own store holds."""
-    await AddToStoreNarRequest(info=info, repair=0, dont_check_sigs=1).to_writer(WriteContext.from_conn(conn))
+    await AddToStoreNarRequest(info=info, repair=False, dont_check_sigs=True).to_writer(WriteContext.from_conn(conn))
     framed = conn.w.framed()
     framed.write(nar)
     await framed.finalize()
