@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 import msgspec
 
-from .derivation_output import DerivationOutput
+from .derivation_output import DerivationOutput, check_output
 from .hintfmt import magenta
 from .store_path import StorePath
 from .wire_message import WireField, WireModel
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
+
+    from .context import ReadContext
 
 STRUCTURED_ATTRS = "__json"
 REQUIRED_SYSTEM_FEATURES = "requiredSystemFeatures"
@@ -108,6 +110,35 @@ class BasicDerivation(WireModel):
     args: list[str] = WireField(default_factory=list)
     env: dict[str, str] = WireField(default_factory=dict)
     is_dynamic: bool = WireField(default=False, serialize=False, deserialize=False)
+
+    @classmethod
+    async def read(cls, ctx: ReadContext, name: str) -> Self:
+        """`readDerivation` (`derivations.cc:1009`; `derivation::read`, `aterm.cc:895` of 2.36): a derivation named
+        *name*, as a daemon reads it from a `BuildDerivation` request.
+
+        Each output is checked as it is read, with the daemon's experimental features, so the first bad value
+        refuses the request and nothing after it is read. `from_reader` checks nothing: it has no name.
+        Of two outputs with one name Nix keeps the first (`emplace`), of two variables the last.
+        """
+        reader = ctx.reader
+        outputs: dict[str, DerivationOutput] = {}
+        for _ in range(await reader.read_uint64()):
+            output_name = await reader.read_string()
+            path = await reader.read_string()
+            method = await reader.read_string()
+            digest = await reader.read_string()
+            check_output(name, output_name, path, method, digest, ctx.experimental_features)
+            outputs.setdefault(output_name, DerivationOutput(path=path, method=method, hash_digest=digest))
+        input_srcs = {StorePath.from_wire(await reader.read_string(), ctx) for _ in range(await reader.read_uint64())}
+        platform = await reader.read_string()
+        builder = await reader.read_string()
+        args = [await reader.read_string() for _ in range(await reader.read_uint64())]
+        env: dict[str, str] = {}
+        for _ in range(await reader.read_uint64()):
+            key = await reader.read_string()
+            env[key] = await reader.read_string()
+        check_structured_attrs(env)
+        return cls(outputs=outputs, input_srcs=input_srcs, platform=platform, builder=builder, args=args, env=env)
 
     @property
     def build_local(self) -> bool:

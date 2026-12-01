@@ -18,9 +18,12 @@ import pytest
 
 import nix_daemon_protocol
 from nix_daemon_protocol import PROTOCOL_VERSION
+from nix_daemon_protocol.basic_derivation import BasicDerivation
+from nix_daemon_protocol.build_derivation import BuildDerivationRequest
 from nix_daemon_protocol.constants import FEATURE_NAMED_ACTIVITIES
 from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.context import ReadContext, WriteContext
+from nix_daemon_protocol.derivation_output import DerivationOutput
 from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.io import BytesReader, BytesWriter
 from nix_daemon_protocol.logs import LogStartActivityStringly
@@ -48,6 +51,22 @@ PARSED_SCALARS: dict[type, str] = {
     ContentAddress: f"fixed:r:sha256:{'0' * 52}",
 }
 """Scalars that parse their text where they are read, and a text each accepts. Every other scalar takes any text."""
+MODEL_EXEMPLARS: dict[type[WireModel], WireModel] = {
+    BuildDerivationRequest: BuildDerivationRequest(
+        drv_path=StorePath(f"/nix/store/{'0' * 32}-example.drv"),
+        derivation=BasicDerivation(
+            outputs={"out": DerivationOutput(path=f"/nix/store/{'1' * 32}-example")},
+            input_srcs={StorePath(f"/nix/store/{'2' * 32}-source")},
+            platform="x86_64-linux",
+            builder="/bin/sh",
+            args=["-c", "true"],
+            env={"out": f"/nix/store/{'1' * 32}-example"},
+        ),
+        build_mode=1,
+    ),
+}
+"""Models whose read checks one field against another, so no field-by-field exemplar reads: a `.drv` path names
+the derivation each output is checked against."""
 
 
 def _concrete_wire_models() -> list[type[WireModel]]:
@@ -108,6 +127,8 @@ def _example_value(annotation: Any, field_name: str) -> Any:
 
 def _example_model(model_type: type[WireModel]) -> WireModel:
     """Instantiate a model from all of its declared wire fields."""
+    if model_type in MODEL_EXEMPLARS:
+        return MODEL_EXEMPLARS[model_type]
     values = {}
     for name, field in model_type.model_fields.items():
         # Tagged stderr messages must retain their protocol-defined tag.

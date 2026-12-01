@@ -5,8 +5,9 @@ from __future__ import annotations
 from enum import Enum, auto
 
 from .address import fixed_output_address, output_method
-from .hash import HASH_SIZES
-from .hintfmt import magenta
+from .content_address import Method
+from .hash import parse_hash_algo
+from .hintfmt import magenta, missing_feature
 from .store_dir import store_dir
 from .store_dir_config import content_addressed_path, parse_store_path_canonical
 from .wire_message import WireModel
@@ -75,14 +76,35 @@ class DerivationOutput(WireModel):
         return self.is_text_hashed and self.hash_digest == ""
 
 
-def check_output(drv_name: str | None, output_name: str, path: str, algo_text: str, hash_text: str) -> None:
+def _require(features: frozenset[str] | None, feature: str, reason: str = "") -> None:
+    """`ExperimentalFeatureSettings::require`, when the caller knows the daemon's *features*."""
+    if features is not None and feature not in features:
+        raise ValueError(missing_feature(feature, reason))
+
+
+def check_output(
+    drv_name: str | None,
+    output_name: str,
+    path: str,
+    algo_text: str,
+    hash_text: str,
+    features: frozenset[str] | None = None,
+) -> None:
     """`parseOutput` (`aterm.cc:308`): the combinations of path, method and hash that name an output.
 
-    NIX-DEVIATION (#27): Nix also requires an experimental feature here (`xpSettings.require` at
-    `aterm.cc:322`, `:325`, `:361`, and `DrvWithVersion` at `:469`), from the settings of the process that
-    parses. pynixd parses files a daemon already admitted, and holds no client's settings at this point, so it
-    leaves the feature to the daemon that builds. Reverse it if a derivation that needs a disabled feature
-    builds through pynixd and fails through nix-daemon. nixidae/nixidae#416.
+    A daemon reading a `BuildDerivation` request passes its *features*, and an output needs each feature where Nix
+    requires it: `git:` in `parsePrefix` (`content-address.cc:88`), then `aterm.cc:322`, `:325` and `:361`.
+
+    NIX-DEVIATION (#27): Nix requires them of a file too (and `DrvWithVersion` at `:469`), from the settings of the
+    process that parses. pynixd parses files a daemon already admitted, and holds no client's settings at this
+    point, so *features* is None there and the daemon that builds checks. Reverse it if a derivation that needs a
+    disabled feature builds through pynixd and fails through nix-daemon. nixidae/nixidae#416.
+
+    NIX-DEFECT (#23): `parseDerivationOutput` of 2.34, 2.35 and Determinate (`derivations.cc:312`) checks a path
+    for its leading `/` alone (`validatePath`, `derivations.cc:277`), never compares a fixed output's path with its
+    address, and reads a hash with no algorithm as an output with none. So one output has several encodings, and a
+    client can name a fixed output's path freely. pynixd checks as Nix master does on every version.
+    nixidae/nixidae#412.
 
     A fixed output's path is compared with its content address only when *drv_name* is known.
     """
@@ -92,16 +114,19 @@ def check_output(drv_name: str | None, output_name: str, path: str, algo_text: s
         if path:
             parse_store_path_canonical(path)
         return
-    _, algo = output_method(algo_text)
-    if algo not in HASH_SIZES:
-        raise ValueError(
-            f"unknown hash algorithm '{magenta(algo)}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
-        )
+    method, algo = output_method(algo_text)
+    if method is Method.GIT:
+        _require(features, "git-hashing")
+    elif method is Method.TEXT:
+        _require(features, "dynamic-derivations", "text-hashed derivation output")
+    parse_hash_algo(algo, features)
     if hash_text == "impure":
+        _require(features, "impure-derivations")
         if path:
             raise ValueError("impure derivation output should not specify output path")
         return
     if not hash_text:
+        _require(features, "ca-derivations")
         if path:
             raise ValueError("content-addressing derivation output should not specify output path")
         return
