@@ -20,6 +20,8 @@ import nacl.bindings
 import nacl.exceptions
 import nacl.signing
 
+from nix_daemon_protocol.signature import parse_colon_base64, parse_signature as parse_signature
+
 from .content_address import is_content_addressed
 from .hintfmt import magenta
 from .utils import decode_base64 as decode_base64, nix32_encode
@@ -73,7 +75,7 @@ class SecretKey:
 
     @classmethod
     def _parse(cls, text: str) -> SecretKey:
-        name, raw = _parse_colon_base64(text, "key")
+        name, raw = parse_colon_base64(text, "key")
         if len(raw) != nacl.bindings.crypto_sign_SECRETKEYBYTES:
             raise ValueError("secret key is not valid")
         return cls(raw, name)
@@ -202,23 +204,6 @@ def sign_path_info(
 MAX_SIGS = sys.maxsize
 
 
-def _parse_colon_base64(text: str, kind: str) -> tuple[str, bytes]:
-    """`parseColonBase64` at `local-keys.cc:21`."""
-    name, sep, data = text.partition(":")
-    if not sep or not name:
-        raise ValueError(f"{magenta(kind)} is corrupt")
-    raw = decode_base64(data)
-    if not raw:
-        raise ValueError(f"{magenta(kind)} is corrupt")
-    return name, raw
-
-
-def parse_signature(text: str) -> str:
-    """`Signature::parse` (`local-keys.cc:50`), printed again as `Signature::to_string` does: `<key name>:<base64>`."""
-    name, raw = _parse_colon_base64(text, "signature")
-    return f"{name}:{b64encode(raw).decode()}"
-
-
 def read_secret_keys(files: Iterable[str]) -> list[SecretKey]:
     """Each key file of `secret-key-files`, read again. Blocking: an async caller runs it in a thread."""
     return [SecretKey.from_file(Path(file)) for file in files]
@@ -233,7 +218,7 @@ class PublicKey:
 
     @classmethod
     def parse(cls, text: str) -> PublicKey:
-        name, raw = _parse_colon_base64(text, "key")
+        name, raw = parse_colon_base64(text, "key")
         if len(raw) != nacl.bindings.crypto_sign_PUBLICKEYBYTES:
             raise ValueError("public key is not valid")
         return cls(name, raw)
@@ -263,7 +248,7 @@ def public_keys(trusted_public_keys: Iterable[str], secret_key_files: Iterable[s
             text = Path(file).read_text()
         except OSError:
             continue
-        name, raw = _parse_colon_base64(text, "key")
+        name, raw = parse_colon_base64(text, "key")
         if len(raw) != nacl.bindings.crypto_sign_SECRETKEYBYTES:
             raise ValueError("secret key is not valid")
         # `crypto_sign_ed25519_sk_to_pk` copies the second half; it derives nothing from the seed.
@@ -308,7 +293,7 @@ def key_settings(
 
 def _verify_detached(data: bytes, signature: Signature, keys: Mapping[str, PublicKey]) -> bool:
     """`verifyDetached` at `local-keys.cc:167`."""
-    _, raw = _parse_colon_base64(str(signature), "signature")
+    _, raw = parse_colon_base64(str(signature), "signature")
     key = keys.get(signature.name)
     return key is not None and key.verify(data, raw)
 

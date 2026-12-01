@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from base64 import b64encode
+
+from .hash import decode_base64
+from .hintfmt import magenta
 from .wire_scalar import WireScalar
 
 
@@ -40,3 +44,20 @@ class Signature(WireScalar):
     def to_str(self) -> str:
         """Compatibility spelling for the canonical string value."""
         return self
+
+
+def parse_colon_base64(text: str, kind: str) -> tuple[str, bytes]:
+    """`parseColonBase64` at `local-keys.cc:21`."""
+    name, sep, data = text.partition(":")
+    if not sep or not name:
+        raise ValueError(f"{magenta(kind)} is corrupt")
+    raw = decode_base64(data)
+    if not raw:
+        raise ValueError(f"{magenta(kind)} is corrupt")
+    return name, raw
+
+
+def parse_signature(text: str) -> str:
+    """`Signature::parse` (`local-keys.cc:50`), printed again as `Signature::to_string` does: `<key name>:<base64>`."""
+    name, raw = parse_colon_base64(text, "signature")
+    return f"{name}:{b64encode(raw).decode()}"
