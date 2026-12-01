@@ -26,6 +26,7 @@ from pynixd.op_routes import OpRoute
 from pynixd.serde import StorePath
 from pynixd.serde.context import ReadContext, WriteContext
 from pynixd.store import LocalDBStore
+from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.import_lab import IMPORT_OPS, NIX_STORE, client, info_of, nar_of
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc, ssh_user_uri
@@ -43,7 +44,7 @@ LEAF = (
 KEY_NAME = "sign-added-1"
 
 
-async def _copied(tmp_path: Path, *, sign_added_paths: bool, via: str = "copy") -> list[str]:
+async def _copied(tmp_path: Path, *, sign_added_paths: bool, via: str = "copy", daemon: bool = True) -> list[str]:
     """Build an input-addressed path in a plain store, copy it into pynixd, and answer its signatures there."""
     key = tmp_path / "secret"
     _rc, secret, _err, _both = await run_subproc([NIX_BIN, "key", "generate-secret", "--key-name", KEY_NAME])
@@ -62,13 +63,20 @@ async def _copied(tmp_path: Path, *, sign_added_paths: bool, via: str = "copy") 
         store_path=root,
         no_probe=True,
         nix_config=nix_config,
-        op_routes={op: OpRoute.pynixd for op in ("AddMultipleToStore", "AddToStoreNar")},
+        daemon=daemon,
+        op_routes=dict.fromkeys(("AddMultipleToStore", "AddToStoreNar") if daemon else TEST_OP_ROUTES, OpRoute.pynixd),
     )
     spec.settings = PynixdSettings(sign_added_paths=sign_added_paths)
     socket = tmp_path / "pynixd.sock"
     url = f"unix://{socket}?root={root}"
     async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None):
-        if via == "add":
+        if via == "drv":
+            # Evaluating a derivation writes its `.drv` with AddToStore (op 7).
+            _rc, added, _err, _both = await run_subproc(
+                [NIX_BIN, "eval", "--raw", "--store", url, "--impure", "--expr", f"({LEAF}).drvPath"]
+            )
+            leaf = added.strip()
+        elif via == "add":
             # `nix store add` sends AddToStoreNar of a content-addressed path.
             text = tmp_path / "added.txt"
             text.write_text("added\n")
@@ -111,6 +119,14 @@ async def test_an_admin_s_import_carries_the_store_s_signature(tmp_path: Path) -
 async def test_an_admin_s_add_carries_the_store_s_signature(tmp_path: Path) -> None:
     """AddToStore (op 7) is left alone: a dump is content-addressed, so its path vouches for it."""
     sigs = await _copied(tmp_path, sign_added_paths=True, via="add")
+
+    assert [sig.split(":", 1)[0] for sig in sigs] == [KEY_NAME], sigs
+
+
+@pytest.mark.parametrize("via", ["drv", "add"])
+async def test_a_store_with_no_daemon_signs_an_admin_s_add_itself(tmp_path: Path, via: str) -> None:
+    """nixidae/nixidae#1742: sg1's store runs no daemon, and signing an AddToStore asked that daemon."""
+    sigs = await _copied(tmp_path, sign_added_paths=True, via=via, daemon=False)
 
     assert [sig.split(":", 1)[0] for sig in sigs] == [KEY_NAME], sigs
 

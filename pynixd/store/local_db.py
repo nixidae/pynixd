@@ -55,6 +55,7 @@ from pynixd_store.source import Pieces
 from .. import metrics, store as store_package
 from ..activity import BuildActivity, PostBuildHookActivity
 from ..connection import KEPT_FROM_THE_DAEMON
+from ..daemon_extensions.sign_path_info import SignPathInfoResponse
 from ..op_routes import OpRoute, Owned
 from ..serde import (
     BuildDerivationRequest,
@@ -528,7 +529,19 @@ class LocalDBStore(Store):
     async def sign_path_info(
         self, request: Any, client: Any = None, suppress_last: bool = False, conn: Connection | None = None
     ) -> Any:
-        return await self._daemon.sign_path_info(request, client=client, suppress_last=suppress_last, conn=conn)
+        """SignPathInfo (op 107): the daemon signs when there is one; else this store, with its own keys.
+
+        A store with no daemon has its `secret-key-files` all the same, and signs what it imports with them
+        (`sign_paths`). Relayed to `NoDaemonStore`, an admin's AddToStore fails. nixidae/nixidae#1742.
+        """
+        if self.mode.has_daemon:
+            return await self._daemon.sign_path_info(request, client=client, suppress_last=suppress_last, conn=conn)
+        path = request.info.path
+        await self.sign_paths([path])
+        signed = await self.engine.query_path_info(str(path))
+        if signed is None:
+            raise PynixdError(f"path '{path}' is not valid, so pynixd cannot sign it")
+        return SignPathInfoResponse(info=signed)
 
     # The five operations `Store` declares abstract. `execute` never reaches
     # them: it gives the daemon client every operation the engine does not answer.
