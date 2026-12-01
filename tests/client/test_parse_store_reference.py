@@ -14,7 +14,7 @@ from urllib.parse import unquote
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 import pytest
 from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
-from hypothesis import given, reject, strategies as st
+from hypothesis import given, strategies as st
 
 from pynixd.store_url import StoreReference, StoreURLError
 from pynixd_store.url import split_url
@@ -68,6 +68,11 @@ ARMS = {
 """The variant of a reference pynixd keeps with no scheme, by the word it keeps as its path."""
 
 
+def _unquote(text: str) -> str:
+    """Percent-decoded as Nix holds it: a byte that is no UTF-8 stays, as a lone surrogate."""
+    return unquote(text, errors="surrogateescape")
+
+
 def decoded(scheme: str, authority_and_path: str, params: dict[str, str]) -> Parts:
     # `split_url`, not `urlsplit`: that one refuses a zone id with an escape, which Nix and pynixd accept.
     split = split_url(f"//{authority_and_path}")
@@ -75,10 +80,10 @@ def decoded(scheme: str, authority_and_path: str, params: dict[str, str]) -> Par
         port = split.port
     except ValueError:
         # No port: a URL with no authority keeps only its path (`a::b`). Compare it decoded and whole.
-        return (scheme, None, None, unquote(authority_and_path), None, [], params)
+        return (scheme, None, None, _unquote(authority_and_path), None, [], params)
 
     def part(value: str | None) -> str | None:
-        return None if value is None else unquote(value)
+        return None if value is None else _unquote(value)
 
     # Not `split.hostname`: it lowers the case, and a difference in case is one to see.
     host = split.netloc.rpartition("@")[2]
@@ -87,9 +92,9 @@ def decoded(scheme: str, authority_and_path: str, params: dict[str, str]) -> Par
         scheme,
         part(split.username),
         part(split.password),
-        unquote(host),
+        _unquote(host),
         port,
-        [unquote(segment) for segment in split.path.split("/")],
+        [_unquote(segment) for segment in split.path.split("/")],
         params,
     )
 
@@ -99,11 +104,7 @@ def nix(url: str) -> Accepted[Parts] | Refused:
         ref = huggorm.parse_store_reference(url)
     except NixError as error:
         return Refused(str(error))
-    try:
-        params = dict(ref.params())
-    except UnicodeDecodeError:
-        # Nix holds parameters that are not UTF-8, and huggorm cannot read them yet (nixidae/nixidae#1711).
-        reject()
+    params = dict(ref.params())
     kind = ref.variant()
     if not isinstance(kind, huggorm.StoreReferenceSpecified):
         return Accepted((type(kind).__name__, None, None, None, None, [], params))
@@ -141,6 +142,17 @@ def compare(url: str) -> None:
 
 @pytest.mark.parametrize("url", SEEDS)
 def test_a_golden_url_reads_the_same(url: str) -> None:
+    compare(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "local://?root=/foo%bar/baz",  # `%ba` is a byte that is no UTF-8 (nixidae/nixidae#1711)
+    ],
+)
+def test_a_found_url_reads_the_same(url: str) -> None:
+    """URLs the extended run found, held on every lane."""
     compare(url)
 
 

@@ -196,7 +196,8 @@ def decode_query(query: str) -> dict[str, str]:
     """`decodeQuery` (`url.cc:277`): the first value of each parameter, percent-decoded.
 
     Not `urllib.parse.parse_qs`: that reads `+` as a space, and Nix keeps it, so a base64 parameter such as
-    `base64-ssh-public-host-key` survives. A parameter with no `=` is dropped, with Nix's warning.
+    `base64-ssh-public-host-key` survives. A parameter with no `=` is dropped, with Nix's warning. An escape of a
+    byte that is no UTF-8 (`%ba`) keeps the byte, as a lone surrogate: Nix holds the byte.
     """
     result: dict[str, str] = {}
     for param in query.split("&") if query else ():
@@ -204,5 +205,5 @@ def decode_query(query: str) -> dict[str, str]:
         if not sep:
             log.warning("uri_query_param_without_equal_sign", query=query, param=key)
             continue
-        result.setdefault(unquote(key), unquote(value))
+        result.setdefault(unquote(key, errors="surrogateescape"), unquote(value, errors="surrogateescape"))
     return result
