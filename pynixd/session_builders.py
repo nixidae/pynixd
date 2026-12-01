@@ -205,8 +205,9 @@ class SessionBuilders:
                 for store_id in known.stores:
                     self._last_needed[store_id] = now
                 return known
-            # `Machine::parseConfig({settings.thisSystem}, ...)`, `worker.cc:352`.
-            machines = parse_config({get_current_system()}, builders)
+            # `Machine::parseConfig({settings.thisSystem}, ...)`, `worker.cc:352`. In a thread: an `@<file>` line reads
+            # a file.
+            machines = await anyio.to_thread.run_sync(parse_config, {get_current_system()}, builders)
             if not machines:
                 return None
             ids: set[StoreId] = set()
