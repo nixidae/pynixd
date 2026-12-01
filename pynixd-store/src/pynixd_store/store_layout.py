@@ -26,7 +26,7 @@ directory, which no codec needs.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from nix_daemon_protocol.store_path import StorePath
@@ -184,9 +184,15 @@ class StoreLayout:
             relocated=True,
         )
 
-    def real_path(self, path: StorePath | str | PurePosixPath) -> Path:
-        """`toRealPath` (`local-fs-store.hh:115`): where the files of store path *path* are on this machine."""
-        return self.real_store_dir / (path.name if isinstance(path, StorePath) else PurePosixPath(path).name)
+    def real_path(self, path: StorePath | str) -> Path:
+        """`toRealPath` (`local-fs-store.hh:115`): where the files of store path *path* are on this machine.
+
+        *path* goes through `parseStorePath` first, so `ValueError` for anything that is no store path of this
+        store. Callers delete what this names: a base name of `.`, `..` or nothing names the store directory or
+        its parent.
+        """
+        text = f"{self.store_dir}/{path.base()}" if isinstance(path, StorePath) else path
+        return self.real_store_dir / StorePath.in_store(text, str(self.store_dir)).base()
 
     @property
     def db_path(self) -> Path:

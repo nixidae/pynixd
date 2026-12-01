@@ -500,7 +500,7 @@ class StoreEngine:
         info = await self.query_path_info(path)
         if info is None:
             return False
-        real = self.layout.real_store_dir / path.rsplit("/", 1)[-1]
+        real = self.layout.real_path(path)
         if not await anyio.to_thread.run_sync(os.path.lexists, real):
             return False
         expected = parse_any_sha256(str(info.info.nar_hash))

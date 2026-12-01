@@ -624,7 +624,10 @@ async def add_staged(
 ) -> None:
     """`add_nar` with the files made by *stage*: the NAR hash, size and address checks are the same."""
     path = str(info.path)
-    real = engine.layout.real_store_dir / path.rsplit("/", 1)[-1]
+    try:
+        real = engine.layout.real_path(info.path)
+    except ValueError as error:
+        raise AddError(str(error)) from error
     if not repair and await engine.is_valid_path_uncached(path):
         return
     lock = PathLock(real)
@@ -804,7 +807,7 @@ async def add_dump(
             await root(path)
             if not repair and await engine.is_valid_path_uncached(path):
                 return path
-        real = engine.layout.real_store_dir / path.rsplit("/", 1)[-1]
+        real = engine.layout.real_path(path)
         lock = PathLock(real)
         await lock.acquire_async()
         delete_lock = False
