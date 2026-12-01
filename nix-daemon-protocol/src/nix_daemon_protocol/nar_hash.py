@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Self
+
+from .hash import parse_any
 from .wire_scalar import WireScalar
+
+if TYPE_CHECKING:
+    from .context import ReadContext
 
 # What `Hash::to_string(HashFormat::Base16, true)` of Nix puts in front of the
 # digest. The database of a local store holds that form, at
@@ -36,6 +42,12 @@ class NARHash(WireScalar):
         if separator and head in ALGORITHMS:
             value = digest
         return super().__new__(cls, value)
+
+    @classmethod
+    def from_wire(cls, value: str, ctx: ReadContext) -> Self:
+        """`Hash::parseAny(readString(conn.from), SHA256)` (`worker-protocol.cc:421`): any form Nix reads, held as
+        the Base16 digest that Nix writes back. `ValueError` in Nix's words refuses anything else."""
+        return cls(parse_any(value, "sha256", features=ctx.experimental_features)[1].hex())
 
     @property
     def hash(self) -> str:

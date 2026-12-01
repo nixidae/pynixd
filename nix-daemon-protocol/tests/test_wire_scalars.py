@@ -46,8 +46,8 @@ async def test_wire_scalars_are_native_strings_on_the_generic_wire() -> None:
     value = ScalarEnvelope.model_validate(
         {
             "path": "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-output",
-            "nar_hash": "sha256:abc",
-            "content_address": "fixed:sha256:def",
+            "nar_hash": f"sha256:{'0' * 64}",
+            "content_address": f"fixed:sha256:{'0' * 52}",
             "derived_path": DERIVED,
             "signature": "cache:c2lnbmVk",
             "drv_output": "sha256:drv!out",
@@ -106,8 +106,8 @@ def test_wire_scalar_keyword_constructors_remain_compatible() -> None:
 # store path ends in `.drv` so that `is_derivation` takes its True branch.
 _SAMPLES: dict[type, str | int] = {
     StorePath: "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-output.drv",
-    NARHash: "sha256:abc",
-    ContentAddress: "fixed:sha256:def",
+    NARHash: f"sha256:{'0' * 64}",
+    ContentAddress: f"fixed:sha256:{'0' * 52}",
     DerivedPath: DERIVED,
     Signature: "cache:c2lnbmVk",
     DrvOutput: "sha256:drv!out",

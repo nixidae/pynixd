@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import re
 
-from .hintfmt import magenta
+from .hintfmt import magenta, missing_feature
 
 NIX32_CHARS = "0123456789abcdfghijklmnpqrsvwxyz"
 HASH_SIZES = {"blake3": 32, "md5": 16, "sha1": 20, "sha256": 32, "sha512": 64}
@@ -62,8 +62,14 @@ def decode_base64(text: str) -> bytes:
 _HEX = frozenset("0123456789abcdefABCDEF")
 
 
-def parse_hash_algo(name: str) -> str:
-    """`parseHashAlgo` (`hash.cc:472`). BLAKE3 needs `blake3-hashes` in Nix; pynixd reads it without the feature."""
+def parse_hash_algo(name: str, features: frozenset[str] | None = None) -> str:
+    """`parseHashAlgo` (`hash.cc:472`). BLAKE3 needs `blake3-hashes`, checked when *features* is given.
+
+    The wire's readers give it, as Nix checks it there. pynixd's own readers, of a narinfo or its database, read
+    BLAKE3 without the feature.
+    """
+    if name == "blake3" and features is not None and "blake3-hashes" not in features:
+        raise ValueError(missing_feature("blake3-hashes"))
     if name not in HASH_SIZES:
         raise ValueError(
             f"unknown hash algorithm '{magenta(name)}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
@@ -135,7 +141,7 @@ def parse_digest(text: str, algo: str) -> bytes:
     return _parse_low_level(text, parse_hash_algo(algo), _base_from_size(text, parse_hash_algo(algo)))
 
 
-def parse_any(text: str, algo: str | None = None) -> tuple[str, bytes]:
+def parse_any(text: str, algo: str | None = None, *, features: frozenset[str] | None = None) -> tuple[str, bytes]:
     """`Hash::parseAny` (`hash.cc:244`): the algorithm and the digest.
 
     An `<algo>:` prefix, or an `<algo>-` one for SRI, names the algorithm; *algo* names it otherwise, and must agree
@@ -146,7 +152,7 @@ def parse_any(text: str, algo: str | None = None) -> tuple[str, bytes]:
     if not colon:
         prefix, dash, rest = text.partition("-")
         sri = bool(dash)
-    parsed = parse_hash_algo(prefix) if colon or sri else None
+    parsed = parse_hash_algo(prefix, features) if colon or sri else None
     if not (colon or sri):
         rest = text
     if parsed is None and algo is None:
@@ -155,7 +161,7 @@ def parse_any(text: str, algo: str | None = None) -> tuple[str, bytes]:
         )
     if parsed is not None and algo is not None and parsed != algo:
         raise ValueError(f"hash '{magenta(text)}' should have type '{magenta(algo)}'")
-    resolved = parsed or parse_hash_algo(algo or "")
+    resolved = parsed or parse_hash_algo(algo or "", features)
     encoding = "SRI" if sri else _base_from_size(rest, resolved)
     return resolved, _parse_low_level(rest, resolved, encoding)
 

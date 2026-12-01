@@ -19,10 +19,12 @@ import pytest
 import nix_daemon_protocol
 from nix_daemon_protocol import PROTOCOL_VERSION
 from nix_daemon_protocol.constants import FEATURE_NAMED_ACTIVITIES
+from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.context import ReadContext, WriteContext
 from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.io import BytesReader, BytesWriter
 from nix_daemon_protocol.logs import LogStartActivityStringly
+from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.wire_integer import WireUInt64
@@ -42,6 +44,8 @@ PARSED_SCALARS: dict[type, str] = {
     DerivedPath: f"/nix/store/{'0' * 32}-example.drv!out",
     StorePath: f"/nix/store/{'0' * 32}-example",
     Signature: "cache:c2lnbmVk",
+    NARHash: "0" * 64,
+    ContentAddress: f"fixed:r:sha256:{'0' * 52}",
 }
 """Scalars that parse their text where they are read, and a text each accepts. Every other scalar takes any text."""
 

@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
 import blake3
 
+from nix_daemon_protocol.content_address import Method as Method, parse_method_prefix
 from nix_daemon_protocol.hash import (
     HASH_SIZES as HASH_SIZES,
     parse_any as parse_any,
@@ -23,7 +23,7 @@ from nix_daemon_protocol.hash import (
 )
 from nix_daemon_protocol.store_path import check_name as check_name
 
-from .hintfmt import magenta, missing_feature
+from .hintfmt import magenta
 from .utils import compress_hash, nix32_encode
 
 if TYPE_CHECKING:
@@ -40,19 +40,6 @@ def new_hash(algo: str) -> Hasher:
     if algo == "blake3":
         return blake3.blake3()
     return hashlib.new(algo)
-
-
-class Method(StrEnum):
-    """`ContentAddressMethod::Raw`, by the prefix `makeFileIngestionPrefix` gives it."""
-
-    TEXT = "text:"
-    FLAT = ""
-    NAR = "r:"
-    GIT = "git:"
-
-    def render(self) -> str:
-        """`ContentAddressMethod::render` (`content-address.cc:25`)."""
-        return {Method.TEXT: "text", Method.FLAT: "flat", Method.NAR: "nar", Method.GIT: "git"}[self]
 
 
 @dataclass(frozen=True)
@@ -96,30 +83,7 @@ def parse_method_algo(text: str, features: frozenset[str]) -> tuple[Method, str]
     `ValueError` in Nix's words for any form Nix refuses, and for a feature *features* lacks. Nix appends
     a `:` and parses up to the algorithm, so it ignores what follows it.
     """
-    whole = f"{text}:"
-    prefix, _, rest = whole.partition(":")
-    if prefix == "text":
-        method = Method.TEXT
-    elif prefix == "fixed":
-        method = next((m for m in (Method.NAR, Method.GIT) if rest.startswith(m)), Method.FLAT)
-        if method is Method.GIT and "git-hashing" not in features:
-            raise ValueError(missing_feature("git-hashing"))
-        rest = rest.removeprefix(method)
-    else:
-        raise ValueError(
-            f"content address prefix '{magenta(prefix)}' is unrecognized. Recogonized prefixes are 'text' or 'fixed'"
-        )
-    algo, sep, _ = rest.partition(":")
-    if not sep:
-        raise ValueError(f"content address hash must be in form '<algo>:<hash>', but found: {magenta(whole)}")
-    # `parseHashAlgoOpt` (`hash.cc:472`).
-    if algo == "blake3":
-        if "blake3-hashes" not in features:
-            raise ValueError(missing_feature("blake3-hashes"))
-    elif algo not in HASH_SIZES:
-        raise ValueError(
-            f"unknown hash algorithm '{magenta(algo)}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
-        )
+    method, algo, _ = parse_method_prefix(f"{text}:", features)
     return method, algo
 
 
