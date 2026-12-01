@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 import pytest
+from structlog.testing import capture_logs
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from pynixd.ahead import Ahead, AheadKind, Tally
@@ -35,7 +36,7 @@ from pynixd.provisioning.provisioner import (
 )
 from pynixd.provisioning.ticket import JoinTicket, Lease
 from pynixd.scheduler import Scheduler
-from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
+from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus, StorePath
 from pynixd_store.build_stats import StoreEstimate
 from pynixd_store.create_store import open_local_store
 from pynixd_store.database import DatabaseError
@@ -92,6 +93,7 @@ class _World:
         provider: _Provider,
         mandatory_features: list[str] | None = None,
         claim_weight: float | None = None,
+        features: list[str] | None = None,
     ) -> None:
         self.db = db
         self.scheduler = scheduler
@@ -108,7 +110,7 @@ class _World:
                     name="arm",
                     template="worker",
                     systems=["aarch64-linux"],
-                    features=mandatory_features or [],
+                    features=features or mandatory_features or [],
                     mandatory_features=mandatory_features or [],
                     pressure_wait=60.0,
                     max_instances=2,
@@ -477,7 +479,7 @@ PODS = StoreId("buildpods-aarch64-linux")
 
 @contextlib.asynccontextmanager
 async def _beside_pods(
-    tmp_path: Path, claim_weight: float | None
+    tmp_path: Path, claim_weight: float | None, features: list[str] | None = None
 ) -> AsyncIterator[tuple[_World, dict[BuildId, StoreId]]]:
     """The world with a store of aarch64 build pods, and where each build was placed last."""
     layout = StoreLayout.chroot(tmp_path)
@@ -490,7 +492,7 @@ async def _beside_pods(
     placed: dict[BuildId, StoreId] = {}
     scheduler.placer.spawn = lambda build, store: placed.__setitem__(build.build_id, store.store_id)
     async with db:
-        world = _World(db, scheduler, _Provider(), claim_weight=claim_weight)
+        world = _World(db, scheduler, _Provider(), claim_weight=claim_weight, features=features)
         world.provisioner.attach()
         yield world, placed
 
@@ -737,6 +739,62 @@ async def test_a_queued_build_no_store_took_is_backlog(
     assert len(placed) == 1
     found = backlogs(world.provisioner.pools, world.scheduler.queue.queue, {}, {"arm": 1})
     assert found == {"arm": Backlog(unknown=2, slots=1)}, "the placed build is not backlog"
+
+
+KVM_AHEAD = dataclasses.replace(ARM_AHEAD, features=frozenset({"kvm"}))
+
+
+async def test_a_machine_that_proves_less_narrows_its_pool_and_warns(tmp_path: Path) -> None:
+    """A pool's list is a prediction: a Graviton that proved no `kvm` cannot take a `kvm` build (#1726)."""
+    async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
+        with capture_logs() as logs:
+            world.provisioner.proved("arm", StoreId("provisioned-1"), {"aarch64-linux": set()})
+        [warning] = [entry for entry in logs if entry["event"] == "provisioning_pool_narrowed"]
+        assert warning["log_level"] == "warning"
+        assert warning["features"] == ["kvm"]
+
+        _pods_take(world, 4)
+        _ahead(world, 20, KVM_AHEAD)
+        await world.provisioner.step()
+        assert world.provider.launches == 0, "20 kvm builds pay for 2 machines, and none proves kvm"
+        kvm = await world.want("kvm-now", 600, {"requiredSystemFeatures": "kvm"})
+        assert not world.scheduler.launchable(kvm), "no pool can launch for it, so the build fails at once"
+        plain = await world.want("plain", 600)
+        assert world.scheduler.launchable(plain), "the pool still launches for what it proved"
+
+
+async def test_a_build_whose_machine_proves_less_fails_at_once(tmp_path: Path) -> None:
+    """The long `kvm` build claimed the pool, and the machine that joins for it proved no `kvm`."""
+    async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
+        build = await world.want("kvm-long", 600, {"requiredSystemFeatures": "kvm"})
+        await world.provisioner.step()
+        assert world.provider.launches == 1
+        assert not build.is_done, "it waits for the machine"
+        with capture_logs() as logs:
+            await _join(world)
+            await world.scheduler.schedule()
+        assert any(entry["event"] == "provisioning_pool_narrowed" for entry in logs)
+        assert build.answer.done(), "no store and no pool takes it now"
+        assert build.answer.result().result.status != BuildResultStatus.BUILT
+
+
+async def test_a_ticket_declares_the_prediction_after_a_narrowing(tmp_path: Path) -> None:
+    """A machine whose ticket left `kvm` out could never prove it back."""
+    async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
+        world.provisioner.proved("arm", StoreId("provisioned-1"), {"aarch64-linux": set()})
+        _pods_take(world, 4)
+        _ahead(world, 20)
+        await world.provisioner.step()
+        [launched, *_] = world.provider.machines_.values()
+        assert world.ticket(launched.provider_id).system_features == ["kvm"]
+
+
+async def test_a_machine_that_proves_the_feature_restores_the_prediction(tmp_path: Path) -> None:
+    async with _beside_pods(tmp_path, claim_weight=3.0, features=["kvm"]) as (world, _):
+        world.provisioner.proved("arm", StoreId("first"), {"aarch64-linux": set()})
+        world.provisioner.proved("arm", StoreId("second"), {"aarch64-linux": {"kvm"}})
+        kvm = await world.want("kvm-now", 600, {"requiredSystemFeatures": "kvm"})
+        assert world.scheduler.launchable(kvm)
 
 
 async def test_a_pool_without_a_weight_counts_nothing_ahead(tmp_path: Path) -> None:

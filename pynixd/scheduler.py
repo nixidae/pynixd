@@ -129,6 +129,8 @@ class Scheduler:
         self.claim: Callable[[QueuedBuild, float | None, Mapping[str, int], Set[str]], str | None] = lambda *_: None
         """The pool whose machine a build waits for, from its expected seconds and each pool's builds and claims;
         a provisioner sets it (`Provisioner.claim`)."""
+        self.pool_store_added: Callable[[ScheduledStore], None] = lambda _store: None
+        """Told each store of a provisioning pool as it joins, before the pass that may place on it."""
         self.ahead = Ahead()
         """The builds goals will run once their inputs exist (`expect`); a provisioner counts them."""
         self.trace = PlacementTrace(None, ctx.settings.placement_trace)
@@ -251,6 +253,8 @@ class Scheduler:
             store.sample_listeners.add(self.on_sample)
         if dynamic and store.feature_matrix:
             self.add_dynamic_features(store.feature_matrix)
+        if store.pool is not None:
+            self.pool_store_added(store)
         self.trigger()
 
     async def drain_store(self, store_id: StoreId, drain_timeout: float = 300.0) -> None:

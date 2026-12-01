@@ -28,7 +28,7 @@ died. At shutdown the provisioner ends every machine it holds.
 from __future__ import annotations
 
 import contextlib
-import functools
+import dataclasses
 import hashlib
 import secrets
 import socket
@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from ..build_queue import QueuedBuild
     from ..config import ProvisioningPoolSettings, ProvisioningSettings
     from ..scheduler import Scheduler
+    from ..store.scheduled import ScheduledStore
     from .provider import Machine, Provider
 
 log = structlog.get_logger(__name__)
@@ -134,7 +135,11 @@ class Provisioner:
         self._controller_key = controller_key
         self._clock = clock
         """Wall clock: the rows outlive the process."""
-        self.pools = [pool_of(pool) for pool in settings.pools]
+        self._predicted = {pool.name: pool_of(pool) for pool in settings.pools}
+        """Each pool as its settings predict it."""
+        self._unproven: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+        """By pool, the systems and features a machine of it proved it lacks, and none proved since."""
+        self.pools = list(self._predicted.values())
         self._templates = {pool.name: pool.template for pool in settings.pools}
         self.owner = settings.owner or socket.gethostname()
         self._wake = anyio.Event()
@@ -162,10 +167,11 @@ class Provisioner:
         """Tell the scheduler what the pools take: which builds may wait for a machine, and which must."""
         # Not the feature union in `add_dynamic_features`: that ignores `mandatory_features` and named pools, so a
         # build no pool takes would wait forever and a steered one would fail at once.
-        self._scheduler.launchable = functools.partial(launchable, tuple(self.pools))
+        self._scheduler.launchable = lambda build: launchable(self.pools, build)
         single_use = frozenset(pool.name for pool in self.pools if pool.single_use)
         self._scheduler.single_use = lambda store: store.pool in single_use
         self._scheduler.claim = self.claim
+        self._scheduler.pool_store_added = self._joined_store
         weighted = any(pool.claim_weight is not None for pool in self.pools)
         self._scheduler.estimator.needs_build_estimates = weighted
         self._scheduler.ahead.enabled = weighted
@@ -415,7 +421,8 @@ class Provisioner:
         await self._tables.record_launch(
             instance_id, pool_name, provider.name, token_sha256(token), at_ms=int(now * 1000)
         )
-        pool = next(pool for pool in self.pools if pool.name == pool_name)
+        # The prediction, not the narrowed pool: a machine that never declares a feature can never prove it back.
+        pool = self._predicted[pool_name]
         ticket = JoinTicket(
             token=token,
             acceptor_host=self._settings.acceptor_host,
@@ -521,6 +528,47 @@ class Provisioner:
             Lease(idle_seconds=idle, boot_seconds=boot),
             pool=row.pool,
         )
+
+    def _joined_store(self, store: ScheduledStore) -> None:
+        if store.pool is not None:
+            self.proved(store.pool, store.store_id, store.feature_matrix)
+
+    def proved(self, pool_name: str, store_id: StoreId, matrix: Mapping[str, Set[str]]) -> None:
+        """Narrow *pool_name*'s prediction to what its machine *store_id* proved, or widen it back.
+
+        Kept in memory: a restart predicts the settings' list again. A machine that proves a system or feature
+        puts it back, so a pool that stops predicting one launches for it once another machine proves it.
+        """
+        predicted = self._predicted.get(pool_name)
+        if predicted is None:
+            return
+        systems = predicted.systems & matrix.keys()
+        features = frozenset().union(*(matrix[system] for system in systems))
+        lacked_systems, lacked_features = self._unproven.get(pool_name, (frozenset(), frozenset()))
+        lacks = (
+            (lacked_systems | (predicted.systems - systems)) - systems,
+            (lacked_features | (predicted.features - features)) - features,
+        )
+        if lacks == (lacked_systems, lacked_features):
+            return
+        self._unproven[pool_name] = lacks
+        narrowed = dataclasses.replace(
+            predicted, systems=predicted.systems - lacks[0], features=predicted.features - lacks[1]
+        )
+        self.pools = [narrowed if pool.name == pool_name else pool for pool in self.pools]
+        # The builds that waited for this pool are placed, or fail, by what it predicts now.
+        self._scheduler.trigger()
+        self.wake()
+        if lacks[0] - lacked_systems or lacks[1] - lacked_features:
+            log.warning(
+                "provisioning_pool_narrowed",
+                pool=pool_name,
+                store_id=store_id,
+                systems=sorted(lacks[0]),
+                features=sorted(lacks[1]),
+            )
+        else:
+            log.info("provisioning_pool_restored", pool=pool_name, store_id=store_id)
 
     async def left(self, store_id: StoreId) -> None:
         for row in await self._tables.live():
