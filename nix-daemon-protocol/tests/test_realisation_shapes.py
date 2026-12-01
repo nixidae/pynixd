@@ -74,12 +74,12 @@ async def _round_trip[T: WireModel](value: WireModel, model: type[T]) -> tuple[b
 
 @pytest.mark.anyio
 async def test_an_unkeyed_realisation_is_a_path_and_the_signatures() -> None:
-    value = UnkeyedRealisation(out_path=StorePath(OUT_PATH), signatures={Signature("cache.example.org-1:abc")})
+    value = UnkeyedRealisation(out_path=StorePath(OUT_PATH), signatures={Signature("cache.example.org-1:abc=")})
 
     _, read = await _round_trip(value, UnkeyedRealisation)
 
     assert read.out_path == StorePath(OUT_PATH)
-    assert read.signatures == {"cache.example.org-1:abc"}
+    assert read.signatures == {"cache.example.org-1:abc="}
 
 
 @pytest.mark.anyio

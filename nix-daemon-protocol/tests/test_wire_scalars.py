@@ -49,7 +49,7 @@ async def test_wire_scalars_are_native_strings_on_the_generic_wire() -> None:
             "nar_hash": "sha256:abc",
             "content_address": "fixed:sha256:def",
             "derived_path": DERIVED,
-            "signature": "cache:signature",
+            "signature": "cache:c2lnbmVk",
             "drv_output": "sha256:drv!out",
             "time": 1_700_000_000,
             "span": 30,
@@ -68,7 +68,7 @@ async def test_wire_scalars_are_native_strings_on_the_generic_wire() -> None:
     assert value.path.path == str(value.path)
     assert isinstance(value.nar_hash, str)
     assert value.signature.name == "cache"
-    assert value.signature.signature == "signature"
+    assert value.signature.signature == "c2lnbmVk"
     assert value.drv_output.drv_hash == "sha256:drv"
     assert value.drv_output.output_name == "out"
     assert value.time.ts == 1_700_000_000
@@ -109,7 +109,7 @@ _SAMPLES: dict[type, str | int] = {
     NARHash: "sha256:abc",
     ContentAddress: "fixed:sha256:def",
     DerivedPath: DERIVED,
-    Signature: "cache:signature",
+    Signature: "cache:c2lnbmVk",
     DrvOutput: "sha256:drv!out",
     Time: 1_700_000_000,
     TimeSpan: 30,

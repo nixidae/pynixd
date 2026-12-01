@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from typing import TYPE_CHECKING, Self
 
 from .hash import decode_base64
 from .hintfmt import magenta
 from .wire_scalar import WireScalar
+
+if TYPE_CHECKING:
+    from .context import ReadContext
 
 
 class Signature(WireScalar):
@@ -25,6 +29,14 @@ class Signature(WireScalar):
                 raise ValueError("Signature value and name/signature disagree")
             value = composed
         return super().__new__(cls, value)
+
+    @classmethod
+    def from_wire(cls, value: str, ctx: ReadContext) -> Self:  # noqa: ARG003 -- `Signature::parse` reads no config
+        """`CommonProto::Serialise<Signature>::read` (`common-protocol.cc:103`): `Signature::parse`.
+
+        The value is Nix's own rendering of what it read, and `ValueError` in Nix's words refuses anything else.
+        """
+        return cls(parse_signature(value))
 
     @classmethod
     def from_str(cls, data: str) -> dict[str, str]:
