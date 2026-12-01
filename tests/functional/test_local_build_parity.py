@@ -169,6 +169,9 @@ async def _serve(
         **spec_args,
     )
     if config_file and spec.extra_env is not None:
+        if "cgroups" not in (nix_config.experimental_features or ()) and nix_config.use_cgroups is None:
+            # The file replaces the host's features, and a host's `use-cgroups = true` then fails the daemon (#1746).
+            nix_config.use_cgroups = False
         conf = tmp_path / f"{route.name}.conf"
         conf.write_text(nix_config.to_nix_conf() + "\n")
         del spec.extra_env["NIX_CONFIG"]
