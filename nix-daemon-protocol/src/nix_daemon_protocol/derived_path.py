@@ -181,7 +181,12 @@ class DerivedPath:
         return self._render("^")
 
     def __str__(self) -> str:
-        """`DerivedPath::to_string_legacy`: the `!` form of the wire."""
+        """`DerivedPath::to_string_legacy`: the `!` form of the wire.
+
+        NIX-DEFECT (#23): `SingleDerivedPath::Built::to_string_legacy` (`derived-path.cc:31`) prints the inner
+        derivation with `^`, so Nix writes `<drv>^out!lib!*` for a path nested two deep, and its own `parseLegacy`
+        refuses that. pynixd writes `!` throughout, which `parseLegacy` reads. Lillecarl/nix#442.
+        """
         return self._render("!")
 
     def __format__(self, format_spec: str) -> str:
