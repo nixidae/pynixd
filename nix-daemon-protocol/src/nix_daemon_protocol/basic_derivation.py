@@ -66,23 +66,36 @@ def required_features_of(env: Mapping[str, str]) -> set[str]:
     return {word for word in raw if isinstance(word, str)}
 
 
-def check_structured_attrs(env: dict[str, str]) -> None:
-    """`StructuredAttrs::parse` (`parsed-derivations.cc:12`): `__json`, when present, is JSON.
+_JSON_TYPES = {b"{": "object", b"[": "array", b'"': "string", b"t": "boolean", b"f": "boolean", b"n": "null"}
+"""`nlohmann::json::type_name` by a value's first byte. Any other first byte starts a number."""
 
+
+def _structured_attrs_error(reason: str) -> ValueError:
+    """`StructuredAttrs::parse`'s `Error`: both arguments are coloured, the parser's reason too."""
+    return ValueError(f"cannot process {magenta(STRUCTURED_ATTRS)} attribute: {magenta(reason)}")
+
+
+def check_structured_attrs(env: dict[str, str]) -> None:
+    """`StructuredAttrs::parse` (`parsed-derivations.cc:12`): `__json`, when present, is a JSON object.
+
+    `StructuredAttrs::structuredAttrs` is an `object_t` on every lane, so nlohmann refuses any other value.
     Validated into `msgspec.Raw`, which builds no object: `json.loads` of a 23.8 MB `__json` held the GIL long
     enough to stall the event loop 0.31 s, against 0.015 s for the rest of the parse. msgspec, like nlohmann,
-    refuses `NaN` and a lone surrogate escape; it takes invalid UTF-8, which the strict encode refuses. The text
-    after the colon is msgspec's, not nlohmann's.
+    refuses `NaN` and a lone surrogate escape; it takes invalid UTF-8, which the strict encode refuses. The reason
+    for a value that is no JSON is msgspec's, not nlohmann's.
     """
-    encoded = env.get("__json")
+    encoded = env.get(STRUCTURED_ATTRS)
     if encoded is None:
         return
     try:
-        msgspec.json.decode(encoded.encode(), type=msgspec.Raw)
+        raw = msgspec.json.decode(encoded.encode(), type=msgspec.Raw)
     except UnicodeEncodeError:
-        raise ValueError(f"cannot process {magenta('__json')} attribute: invalid UTF-8") from None
+        raise _structured_attrs_error("invalid UTF-8") from None
     except msgspec.DecodeError as error:
-        raise ValueError(f"cannot process {magenta('__json')} attribute: {error}") from None
+        raise _structured_attrs_error(str(error)) from None
+    kind = _JSON_TYPES.get(bytes(raw).lstrip(b" \t\n\r")[:1], "number")
+    if kind != "object":
+        raise _structured_attrs_error(f"[json.exception.type_error.302] type must be object, but is {kind}")
 
 
 class BasicDerivation(WireModel):

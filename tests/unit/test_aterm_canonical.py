@@ -167,6 +167,11 @@ CASES = [
         "cannot process __json attribute: invalid UTF-8",
         id="structured_attrs_not_utf8",
     ),
+    pytest.param(
+        drv(rest='"x86_64-linux","/bin/sh",[],[("__json"," [1,2]")])'),
+        "cannot process __json attribute: [json.exception.type_error.302] type must be object, but is array",
+        id="structured_attrs_not_an_object",
+    ),
 ]
 
 
