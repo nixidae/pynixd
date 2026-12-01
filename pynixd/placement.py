@@ -53,7 +53,7 @@ from .system_features import BUILTIN_SYSTEM, effective_required_features
 
 if TYPE_CHECKING:
     import random
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Set
 
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
     from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
@@ -439,7 +439,7 @@ class Placer[S: PlacedStore]:
         dynamic: Mapping[str, set[str]],
         spawn: Callable[[QueuedBuild, S], None],
         launchable: Callable[[QueuedBuild], bool] = lambda _build: False,
-        claim: Callable[[QueuedBuild, float | None, Mapping[str, int]], str | None] = lambda *_: None,
+        claim: Callable[[QueuedBuild, float | None, Mapping[str, int], Set[str]], str | None] = lambda *_: None,
         start_failures: Callable[[], Mapping[StoreId, StartFailure[S]]] = dict,
     ) -> None:
         self.queue = queue
@@ -460,8 +460,8 @@ class Placer[S: PlacedStore]:
         self.launchable = launchable
         """Whether a provisioning pool may launch a machine for a build (`demand.launchable`)."""
         self.claim = claim
-        """The pool whose stores alone may take a build, given its expected seconds and each pool's builds and
-        claims (`Provisioner.claim`). nixidae/nixidae#1736."""
+        """The pool whose stores alone may take a build, given its expected seconds, each pool's builds and
+        claims, and the pools with a ranked store that has room (`Provisioner.claim`). nixidae/nixidae#1736."""
         self._claimed: dict[str, int] = {}
         """Builds this pass left waiting for each pool's machine."""
         self.spawn = spawn
@@ -604,11 +604,16 @@ class Placer[S: PlacedStore]:
             ranked = RankedStores([c for c in ranked if c.store_id == local_store.store_id])
         # Restricted, not scored: a fresh machine lacks every input and has no history, so no score would rank it
         # first. With none up, the build waits in `no_candidate`, and that launches one.
-        claimed = self.claim(build, expected, self._pool_load(running_builds, assigned_this_pass))
+        free = {
+            c.store.pool
+            for c in ranked
+            if c.store.pool is not None and has_build_room(c.store, running_builds, assigned_this_pass)
+        }
+        claimed = self.claim(build, expected, self._pool_load(running_builds, assigned_this_pass), free)
         if claimed is not None:
             notes.claimed_by = claimed
             notes.excluded.extend(
-                ExcludedStore(c.store_id, f"pool {claimed} claims a build this long")
+                ExcludedStore(c.store_id, f"pool {claimed} claims this build")
                 for c in ranked
                 if c.store.pool != claimed
             )

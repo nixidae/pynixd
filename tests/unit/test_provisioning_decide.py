@@ -216,8 +216,9 @@ def _claim(
     boots: dict[str, float] | None = None,
     taken: dict[str, int] | None = None,
     cooling: frozenset[str] = frozenset(),
+    free: frozenset[str] = frozenset(),
 ) -> str | None:
-    return claiming_pool(pools, want, expected, boots or {}, taken or {}, cooling)
+    return claiming_pool(pools, want, expected, boots or {}, taken or {}, cooling, free)
 
 
 def test_a_build_longer_than_the_weighted_boot_is_claimed() -> None:
@@ -246,6 +247,14 @@ def test_a_cooling_pool_claims_nothing() -> None:
 def test_a_pool_whose_every_slot_is_taken_claims_nothing() -> None:
     assert _claim(600.0, taken={"graviton": 1}) == "graviton"
     assert _claim(600.0, taken={"graviton": 2}) is None
+
+
+def test_a_free_slot_of_a_registered_machine_claims_any_build() -> None:
+    """nixidae/nixidae#1740: a running machine takes work before the stores outside its pool."""
+    assert _claim(None, free=frozenset({"graviton"})) == "graviton"
+    assert _claim(10.0, free=frozenset({"graviton"}), cooling=frozenset({"graviton"})) == "graviton"
+    assert _claim(10.0) is None, "no free slot: a short build waits for no boot"
+    assert _claim(10.0, pools=(ARM,), free=frozenset({"arm"})) is None, "a pool without a weight claims nothing"
 
 
 def test_the_first_pool_that_builds_it_decides() -> None:

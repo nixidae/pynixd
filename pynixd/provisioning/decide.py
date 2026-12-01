@@ -159,6 +159,7 @@ def claiming_pool(
     boots: Mapping[str, float],
     taken: Mapping[str, int],
     cooling: Set[str],
+    free: Set[str],
 ) -> str | None:
     """The pool that keeps *want* off every store outside it, or None. nixidae/nixidae#1736.
 
@@ -166,9 +167,17 @@ def claiming_pool(
     `claim_weight` of its boots: the measured one in *boots*, else `boot_seconds`. A build of unknown length
     is short. A pool in *cooling* may not launch now, and one whose builds and claims in *taken* fill every
     slot of `max_instances` has no machine to give: neither claims, so the build goes elsewhere at once.
+
+    A pool in *free* claims any build, short or not: one of its registered machines ranks for the build and has
+    a free slot, so a machine the pool pays for takes work before the stores outside it, and the build waits
+    for no boot. nixidae/nixidae#1740.
     """
     pool = next((pool for pool in pools if pool.builds(want)), None)
-    if pool is None or pool.claim_weight is None or expected_seconds is None or pool.name in cooling:
+    if pool is None or pool.claim_weight is None:
+        return None
+    if pool.name in free:
+        return pool.name
+    if expected_seconds is None or pool.name in cooling:
         return None
     if taken.get(pool.name, 0) >= pool.max_instances * pool.slots:
         return None

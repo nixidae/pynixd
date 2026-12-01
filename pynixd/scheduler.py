@@ -53,7 +53,7 @@ from .substitution_queue import SubstitutionQueue
 from .system_features import effective_required_features
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence, Set
 
     from anyio.abc import TaskGroup
 
@@ -126,7 +126,7 @@ class Scheduler:
         """Whether a provisioning pool may launch a machine for a build; a provisioner sets it."""
         self.single_use: Callable[[ScheduledStore], bool] = lambda _store: False
         """Whether a store takes one build and then no more: a single-use pool's builder; a provisioner sets it."""
-        self.claim: Callable[[QueuedBuild, float | None, Mapping[str, int]], str | None] = lambda *_: None
+        self.claim: Callable[[QueuedBuild, float | None, Mapping[str, int], Set[str]], str | None] = lambda *_: None
         """The pool whose machine a build waits for, from its expected seconds and each pool's builds and claims;
         a provisioner sets it (`Provisioner.claim`)."""
         self.ahead = Ahead()
@@ -147,7 +147,7 @@ class Scheduler:
             rng=random.Random(),  # noqa: S311 -- placement, not cryptography
             dynamic=self._dynamic_feature_matrix,
             launchable=lambda build: self.launchable(build),
-            claim=lambda build, expected, taken: self.claim(build, expected, taken),
+            claim=lambda build, expected, taken, free: self.claim(build, expected, taken, free),
             spawn=self._spawn_worker,
             start_failures=self._start_failures,
         )

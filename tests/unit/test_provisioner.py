@@ -550,6 +550,41 @@ async def test_a_short_build_takes_a_running_machine_of_the_pool_as_one_candidat
     assert placed[build.build_id] == store_id
 
 
+async def test_a_short_build_takes_a_free_slot_of_the_pool_before_the_pods(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    """nixidae/nixidae#1740: a registered machine of the pool with a slot free takes a build before the pods."""
+    world, placed = claiming
+    await world.want("1", seconds=600)
+    await world.provisioner.step()
+    world.now += 30
+    store_id = await _join(world)
+    machine = world.scheduler.stores[store_id]
+    machine.build_limit = BuildLimit(str(store_id), 2, machine.pressure_settings)
+    await world.scheduler.schedule()
+    second = await world.want("2", seconds=20)
+    assert placed[second.build_id] == store_id
+    machine.score_penalty = -1000  # it stays ranked first while full
+    third = await world.want("3", seconds=20)
+    assert placed[third.build_id] == PODS, "the machine is full, and a short build waits for no boot"
+
+
+async def test_a_machine_the_ranking_drops_claims_no_short_build(
+    claiming: tuple[_World, dict[BuildId, StoreId]],
+) -> None:
+    world, placed = claiming
+    await world.want("1", seconds=600)
+    await world.provisioner.step()
+    world.now += 30
+    store_id = await _join(world)
+    machine = world.scheduler.stores[store_id]
+    machine.build_limit = BuildLimit(str(store_id), 2, machine.pressure_settings)
+    await world.scheduler.schedule()
+    machine.score_penalty = 1000
+    build = await world.want("2", seconds=20)
+    assert placed[build.build_id] == PODS
+
+
 async def test_a_long_build_whose_launch_fails_goes_to_the_pods(
     claiming: tuple[_World, dict[BuildId, StoreId]],
 ) -> None:

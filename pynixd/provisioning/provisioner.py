@@ -50,7 +50,7 @@ from .provider import MachineState, NoCapacity, ProviderError
 from .ticket import JoinTicket, Lease
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence, Set
 
     from anyio.abc import TaskGroup
 
@@ -170,13 +170,19 @@ class Provisioner:
         self._scheduler.estimator.needs_build_estimates = weighted
         self._scheduler.ahead.enabled = weighted
 
-    def claim(self, build: QueuedBuild, expected_seconds: float | None, taken: Mapping[str, int]) -> str | None:
+    def claim(
+        self,
+        build: QueuedBuild,
+        expected_seconds: float | None,
+        taken: Mapping[str, int],
+        free: Set[str],
+    ) -> str | None:
         """The pool whose machine *build* waits for, or None; `claiming_pool`, with this provisioner's state."""
         if self.launches_held or not counts(build):
             return None
         now = self._clock()
         cooling = {pool for pool, until in self._cooldown.items() if until > now}
-        return claiming_pool(self.pools, want_of(build), expected_seconds, self._boots, taken, cooling)
+        return claiming_pool(self.pools, want_of(build), expected_seconds, self._boots, taken, cooling, free)
 
     async def run(self) -> None:
         self.attach()
