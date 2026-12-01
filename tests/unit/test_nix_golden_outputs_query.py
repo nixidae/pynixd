@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pynixd_store.drv_hash import output_hashes
+from pynixd_store.drv_hash import hashes_memo, output_hashes
 from tests._conftest.nix_golden import unaccounted
 from tests._conftest.nix_golden_derivation import derivation
 
@@ -65,6 +65,6 @@ async def test_a_fibonacci_chain_reads_each_derivation_once() -> None:
         return drvs.get(drv_path) or drvs.get(f"/nix/store/{drv_path}")
 
     top = drvs[f"/nix/store/{paths[-1]}"]
-    assert await output_hashes(top, read, cache={}) is not None
+    assert await output_hashes(top, read, cache=hashes_memo()) is not None
     assert len(reads) == N
     assert len(set(reads)) == N

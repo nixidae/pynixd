@@ -16,9 +16,10 @@ from __future__ import annotations
 import binascii
 from typing import TYPE_CHECKING
 
+import anyio
 import pytest
 
-from pynixd_store.drv_hash import make_output_path, output_hashes
+from pynixd_store.drv_hash import hashes_memo, make_output_path, output_hashes
 from pynixd_store.drv_parser import parse_drv
 
 if TYPE_CHECKING:
@@ -60,7 +61,7 @@ def _rebuild(name: str, digest: str, drv_name: str) -> str:
 @pytest.mark.anyio
 async def test_a_derivation_with_no_input_states_its_own_paths() -> None:
     parsed = parse_drv(BASE_TEXT)
-    hashes = await output_hashes(parsed, _read_nothing, cache={})
+    hashes = await output_hashes(parsed, _read_nothing, cache=hashes_memo())
 
     assert hashes is not None
     assert _rebuild("out", hashes["out"], "drv-hash-base") == str(parsed.output_paths()["out"])
@@ -70,7 +71,7 @@ async def test_a_derivation_with_no_input_states_its_own_paths() -> None:
 async def test_the_walk_reaches_the_input_derivation() -> None:
     """Both outputs of the top derivation, and both come from the same hash."""
     parsed = parse_drv(TOP_TEXT)
-    hashes = await output_hashes(parsed, _read, cache={})
+    hashes = await output_hashes(parsed, _read, cache=hashes_memo())
 
     assert hashes is not None
     paths = parsed.output_paths()
@@ -87,7 +88,7 @@ async def test_the_hash_of_the_input_is_not_the_hash_of_a_leaf() -> None:
     input cannot pass the test above by accident.
     """
     parsed = parse_drv(TOP_TEXT)
-    with_input = await output_hashes(parsed, _read, cache={})
+    with_input = await output_hashes(parsed, _read, cache=hashes_memo())
     without = parsed.hash_derivation_modulo(mask_outputs=True, input_drv_hashes=None)
 
     assert with_input is not None
@@ -99,7 +100,7 @@ async def test_a_missing_input_derivation_gives_no_answer() -> None:
     """No hash is better than a wrong one, and the caller keeps its old answer."""
     parsed = parse_drv(TOP_TEXT)
 
-    assert await output_hashes(parsed, _read_nothing, cache={}) is None
+    assert await output_hashes(parsed, _read_nothing, cache=hashes_memo()) is None
 
 
 @pytest.mark.anyio
@@ -117,12 +118,38 @@ async def test_the_cache_answers_for_an_input_read_once() -> None:
         return await _read(drv_path)
 
     parsed = parse_drv(TOP_TEXT)
-    cache: dict[str, dict[str, str]] = {}
+    cache = hashes_memo()
     first = await output_hashes(parsed, counting, cache=cache)
     second = await output_hashes(parsed, counting, cache=cache)
 
     assert first == second
     assert reads == [BASE_PATH], "the second walk read nothing"
+
+
+@pytest.mark.anyio
+async def test_concurrent_walks_read_each_input_once() -> None:
+    """138 goals walk one closure at once on a deploy. Unjoined, each read each derivation about 4 times. #1761."""
+    reads: list[str] = []
+
+    async def counting(drv_path: str) -> Derivation | None:
+        reads.append(drv_path)
+        await anyio.sleep(0.01)
+        return await _read(drv_path)
+
+    parsed = parse_drv(TOP_TEXT)
+    cache = hashes_memo()
+    answers: list[dict[str, str] | None] = []
+
+    async def walk() -> None:
+        answers.append(await output_hashes(parsed, counting, cache=cache))
+
+    async with anyio.create_task_group() as tg:
+        for _ in range(8):
+            tg.start_soon(walk)
+
+    assert reads == [BASE_PATH]
+    assert len(answers) == 8
+    assert all(answer == answers[0] for answer in answers)
 
 
 TWO_FOD_A = "/nix/store/w3psnzp7b66mjjnc04q976pmmdasqa4m-same-fod.drv"
@@ -159,7 +186,7 @@ async def test_two_inputs_with_one_fixed_output_name_it_once() -> None:
         text = texts.get(drv_path)
         return None if text is None else parse_drv(text)
 
-    hashes = await output_hashes(parse_drv(TWO_FOD_TOP), read, cache={})
+    hashes = await output_hashes(parse_drv(TWO_FOD_TOP), read, cache=hashes_memo())
 
     assert hashes is not None
     assert _rebuild("out", hashes["out"], "two-fod-top") == "/nix/store/4x12x70rdzaandydn28ms5z2m5a7mrgm-two-fod-top"

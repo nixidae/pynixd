@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_store.drv_hash import input_hashes, make_output_path, output_hashes
+from pynixd_store.drv_hash import hashes_memo, input_hashes, make_output_path, output_hashes
 from pynixd_store.drv_parser import Derivation, parse_drv
 from pynixd_store.store_path import DrvOutput, StorePath
 from tests._conftest.nix_golden import gtest_cases, unit_test_data
@@ -91,7 +91,7 @@ def every_golden() -> Written:
 
 async def masked(written: Written, drv: Derivation) -> str:
     """`fullyMaskDerivation` (`masked.cc:186`), unparsed: the text whose hash is the input address."""
-    inputs = await input_hashes(drv, written.read, {})
+    inputs = await input_hashes(drv, written.read, hashes_memo())
     assert inputs is not None, "an input derivation is missing"
     return drv.unparse(maskOutputs=True, actualInputs={digest: (outs, {}) for digest, outs in inputs.items()})
 
@@ -196,8 +196,8 @@ async def test_the_output_names_asked_for_are_part_of_the_hash() -> None:
 @ports("MaskedHashTest.fixedOutputIsProvenanceFree")
 async def test_a_fixed_output_hash_ignores_how_it_is_made() -> None:
     written = every_golden()
-    first = await output_hashes(named("source-first"), written.read, {})
-    second = await output_hashes(named("source-second"), written.read, {})
+    first = await output_hashes(named("source-first"), written.read, hashes_memo())
+    second = await output_hashes(named("source-second"), written.read, hashes_memo())
     assert first is not None
     assert len(first) == 1
     assert first == second

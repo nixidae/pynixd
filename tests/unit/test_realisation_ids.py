@@ -47,7 +47,7 @@ from pynixd.serde import (
     TimeSpan,
     Verbosity,
 )
-from pynixd_store.drv_hash import output_hashes
+from pynixd_store.drv_hash import hashes_memo, output_hashes
 from pynixd_store.drv_parser import parse_drv
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
@@ -266,7 +266,7 @@ async def _run(response: BuildResult, drv_path: str = TOP_PATH) -> tuple[FakeEng
 @pytest.mark.anyio
 async def test_the_flattened_derivation_hashes_to_something_else() -> None:
     """The premise. Without this difference the correction has no subject."""
-    original = await output_hashes(parse_drv(TOP_TEXT), _read_drv, cache={})
+    original = await output_hashes(parse_drv(TOP_TEXT), _read_drv, cache=hashes_memo())
 
     assert original is not None
     assert original["out"] != _flattened_hash()
@@ -274,7 +274,7 @@ async def test_the_flattened_derivation_hashes_to_something_else() -> None:
 
 @pytest.mark.anyio
 async def test_the_answer_carries_the_id_of_the_original_derivation() -> None:
-    original = await output_hashes(parse_drv(TOP_TEXT), _read_drv, cache={})
+    original = await output_hashes(parse_drv(TOP_TEXT), _read_drv, cache=hashes_memo())
     if original is None:
         raise AssertionError("the walk read both derivations, so it has an answer")
     sent = f"sha256:{_flattened_hash()}!out"
@@ -294,7 +294,7 @@ async def test_pynixd_registers_the_id_that_the_client_asks_for() -> None:
     `store-api.cc:406` reads `staticOutputHashes` of the derivation in the
     store of the client, so a realisation under any other id answers nothing.
     """
-    original = await output_hashes(parse_drv(FLOAT_TEXT), _read_drv, cache={})
+    original = await output_hashes(parse_drv(FLOAT_TEXT), _read_drv, cache=hashes_memo())
     if original is None:
         raise AssertionError("the walk read both derivations, so it has an answer")
     wanted = f"sha256:{original['out']}!out"
@@ -321,7 +321,7 @@ async def test_a_signature_does_not_survive_the_new_id() -> None:
 
 @pytest.mark.anyio
 async def test_an_id_that_already_agrees_stays_as_it_is() -> None:
-    original = await output_hashes(parse_drv(FLOAT_TEXT), _read_drv, cache={})
+    original = await output_hashes(parse_drv(FLOAT_TEXT), _read_drv, cache=hashes_memo())
     if original is None:
         raise AssertionError("the walk read both derivations, so it has an answer")
     wanted = f"sha256:{original['out']}!out"
@@ -340,7 +340,7 @@ async def test_a_deferred_output_registers_a_realisation() -> None:
     on the wire names one. A rule that reads the wire derivation therefore
     registers nothing, and `nix-build.cc:730` of the client asserts.
     """
-    original = await output_hashes(parse_drv(DEFER_TEXT), _read_drv, cache={})
+    original = await output_hashes(parse_drv(DEFER_TEXT), _read_drv, cache=hashes_memo())
     if original is None:
         raise AssertionError("the walk read both derivations, so it has an answer")
     wanted = f"sha256:{original['out']}!out"
@@ -374,7 +374,7 @@ async def test_an_input_addressed_output_registers_the_corrected_id() -> None:
     read the corrected id either way, so no comparison of the wire could see
     it; the store comparison of issue #39 found it.
     """
-    original = await output_hashes(parse_drv(TOP_TEXT), _read_drv, cache={})
+    original = await output_hashes(parse_drv(TOP_TEXT), _read_drv, cache=hashes_memo())
     if original is None:
         raise AssertionError("the walk read both derivations, so it has an answer")
     wanted = f"sha256:{original['out']}!out"

@@ -23,7 +23,7 @@ Issue nixidae/nixidae#218 gives the answer that needs it.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 
@@ -31,6 +31,7 @@ from nix_daemon_protocol.derivation_output import OutputKind
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 
 from .content_address import make_store_path
+from .memo import Memo
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -42,30 +43,53 @@ log = structlog.get_logger(__name__)
 type DerivationReader = Callable[[str], Awaitable[Derivation | None]]
 type OutputHashes = dict[str, str]
 
+DEFAULT_MEMO_BYTES: Final = 256 * 1024**2
+"""Holds the output hashes of about half a million derivations: a sg1 deploy's closure is 36,632."""
+DEFAULT_MEMO_IDLE_SECONDS: Final = 24 * 3600.0
+
+_ENTRY_BYTES: Final = 400
+"""Measured: an entry of one output costs about 500 bytes, its key and hash strings included."""
+
+
+def _hashes_size(hashes: OutputHashes) -> int:
+    return _ENTRY_BYTES + sum(len(name) + len(digest) for name, digest in hashes.items())
+
+
+def hashes_memo(
+    max_bytes: int = DEFAULT_MEMO_BYTES, idle_seconds: float = DEFAULT_MEMO_IDLE_SECONDS
+) -> Memo[OutputHashes]:
+    """A memo of output hashes of its own, as a test passes to `output_hashes` to start with none."""
+    return Memo(max_bytes=max_bytes, idle_seconds=idle_seconds, sizeof=_hashes_size)
+
+
 # **The walk reads every derivation of the closure, so it keeps the answers.**
 # `DaemonStore.read_derivation` asks the daemon for the path information and
 # then for a whole NAR, so one walk over a large closure is thousands of
-# requests. Nix keeps the same map, at `drvHashes` of `derivations.cc`.
+# requests. A bound below one request's closure thrashes: at 20,000 entries a
+# repeat walk of a 36,632-derivation closure read 46,631 of them again
+# (nixidae/nixidae#1761).
 #
 # A store path is a content address of the text of the derivation, and the
-# hash reads that text alone, so an entry can never go stale.
-_CACHE: dict[str, OutputHashes] = {}
-# Above this, the oldest entries go. A daemon runs for a long time and meets
-# many derivations, and each entry holds one short string for each output.
-_CACHE_LIMIT = 20000
+# hash reads that text alone, so an entry can never go stale: a path that GC
+# deleted and a client added again holds the same text.
+HASHES: Memo[OutputHashes] = hashes_memo()
+DEFERRED: Memo[bool] = Memo(
+    max_bytes=DEFAULT_MEMO_BYTES // 8, idle_seconds=DEFAULT_MEMO_IDLE_SECONDS, sizeof=lambda _: _ENTRY_BYTES
+)
 
 
-_DEFERRED: dict[str, bool] = {}
+def configure_memos(*, max_bytes: int, idle_seconds: float) -> None:
+    """Bound the process's memos: *max_bytes* for the hashes, an eighth of it for the deferred answers."""
+    HASHES.configure(max_bytes=max_bytes, idle_seconds=idle_seconds)
+    DEFERRED.configure(max_bytes=max_bytes // 8, idle_seconds=idle_seconds)
 
 
-def _remember[T](cache: dict[str, T], drv_path: str, value: T) -> None:
-    if len(cache) >= _CACHE_LIMIT:
-        for old in list(cache)[: _CACHE_LIMIT // 4]:
-            del cache[old]
-    cache[drv_path] = value
+def sweep_memos() -> int:
+    """Free entries of the process's memos idle past their lifetime; the count freed."""
+    return HASHES.sweep() + DEFERRED.sweep()
 
 
-async def has_deferred_input(parsed: Derivation, read: DerivationReader, cache: dict[str, bool] | None = None) -> bool:
+async def has_deferred_input(parsed: Derivation, read: DerivationReader, cache: Memo[bool] | None = None) -> bool:
     """True when Nix master gives *parsed* no masked hash: `maskInputDrvs` (`derivation/masked.cc:93`) answers none.
 
     An input with a dynamic output does that, and so does an input that is neither fixed nor input-addressed, at
@@ -75,27 +99,27 @@ async def has_deferred_input(parsed: Derivation, read: DerivationReader, cache: 
     """
     if any(node.children for node in parsed.dynamic_input_drvs.values()):
         return True
-    memo = _DEFERRED if cache is None else cache
+    memo = DEFERRED if cache is None else cache
     for path in map(str, (*parsed.input_drvs, *parsed.dynamic_input_drvs)):
-        known = memo.get(path)
-        if known is None:
-            drv = await read(path)
-            if drv is None:
-                continue
-            known = not drv.is_fixed_output and (
-                any(kind is not OutputKind.INPUT_ADDRESSED for kind in drv.output_kinds())
-                or await has_deferred_input(drv, read, memo)
-            )
-            _remember(memo, path, known)
-        if known:
+        if await memo.get_or_compute(path, lambda path=path: _is_deferred(path, read, memo)):
             return True
     return False
+
+
+async def _is_deferred(path: str, read: DerivationReader, memo: Memo[bool]) -> bool | None:
+    drv = await read(path)
+    if drv is None:
+        return None
+    return not drv.is_fixed_output and (
+        any(kind is not OutputKind.INPUT_ADDRESSED for kind in drv.output_kinds())
+        or await has_deferred_input(drv, read, memo)
+    )
 
 
 async def output_hashes(
     parsed: Derivation,
     read: DerivationReader,
-    cache: dict[str, OutputHashes] | None = None,
+    cache: Memo[OutputHashes] | None = None,
 ) -> OutputHashes | None:
     """Return the hash of each output of *parsed*, as hexadecimal.
 
@@ -107,17 +131,20 @@ async def output_hashes(
     as the caller keeps it. The default is the one of this module, which lasts
     as long as the process. A test that wants no memory passes its own.
     """
-    inputs = await input_hashes(parsed, read, _CACHE if cache is None else cache)
+    inputs = await input_hashes(parsed, read, HASHES if cache is None else cache)
     if inputs is None:
         return None
     return parsed.hash_derivation_modulo(mask_outputs=True, input_drv_hashes=inputs)
 
 
-async def _closure_hashes(drv_path: str, read: DerivationReader, cache: dict[str, OutputHashes]) -> OutputHashes | None:
-    """The hashes of one input derivation, with the output paths in place."""
-    cached = cache.get(drv_path)
-    if cached is not None:
-        return cached
+async def _closure_hashes(drv_path: str, read: DerivationReader, cache: Memo[OutputHashes]) -> OutputHashes | None:
+    """The hashes of one input derivation, with the output paths in place, computed once for concurrent askers."""
+    return await cache.get_or_compute(drv_path, lambda: _compute_closure_hashes(drv_path, read, cache))
+
+
+async def _compute_closure_hashes(
+    drv_path: str, read: DerivationReader, cache: Memo[OutputHashes]
+) -> OutputHashes | None:
     parsed = await read(drv_path)
     if parsed is None:
         log.debug("drv_hash_input_missing", drv_path=drv_path)
@@ -125,15 +152,13 @@ async def _closure_hashes(drv_path: str, read: DerivationReader, cache: dict[str
     inputs = await input_hashes(parsed, read, cache)
     if inputs is None:
         return None
-    hashes = parsed.hash_derivation_modulo(mask_outputs=False, input_drv_hashes=inputs)
-    _remember(cache, drv_path, hashes)
-    return hashes
+    return parsed.hash_derivation_modulo(mask_outputs=False, input_drv_hashes=inputs)
 
 
 async def input_hashes(
     parsed: Derivation,
     read: DerivationReader,
-    cache: dict[str, OutputHashes],
+    cache: Memo[OutputHashes],
 ) -> dict[str, list[str]] | None:
     """Collect `{hexadecimal hash: [output name, ...]}` for the input derivations.
 

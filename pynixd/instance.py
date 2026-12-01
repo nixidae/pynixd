@@ -24,6 +24,7 @@ from nix_daemon_protocol.store_dir import set_real_store_dir, set_store_dir
 from pynixd_store.background import Background
 from pynixd_store.builder.cgroup import default_cores
 from pynixd_store.db_migrations import TARGET_VERSION
+from pynixd_store.drv_hash import configure_memos, sweep_memos
 from pynixd_store.gc import LivenessWatch, pressure_usage
 from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
@@ -709,6 +710,13 @@ class Server:
             opened.set()
         log.info("stores_opened", stores=len(self.ctx._stores) - 1, seconds=round(time.monotonic() - started, 3))
 
+    async def _sweep_memos(self) -> None:
+        """Free memo entries idle past their lifetime: with no request, nothing else would, and memory would stay held."""
+        interval = min(600.0, self.ctx.settings.drv_hash_memo_idle_seconds)
+        while True:
+            await anyio.sleep(interval)
+            sweep_memos()
+
     async def _gc_tick(self) -> None:
         """Watch the disk on a short cadence, collect on pressure or schedule.
 
@@ -1138,6 +1146,10 @@ class Server:
             self.ctx.scheduler.stores_opened = opened
             self.ctx.scheduler.substitution_queue.stores_opened = opened
         self._spawn(self._open_stores, opened)
+        configure_memos(
+            max_bytes=self.ctx.settings.drv_hash_memo_bytes, idle_seconds=self.ctx.settings.drv_hash_memo_idle_seconds
+        )
+        self._spawn_singleton(self._sweep_memos)
 
         if self.ctx.scheduler:
             await self._background.start(self.ctx.scheduler.substitution_queue.serve)

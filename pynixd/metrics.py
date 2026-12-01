@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 from weakref import WeakSet
 
 import structlog
@@ -35,12 +35,17 @@ from prometheus_client import (
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 
 from nix_daemon_protocol.store_dir import real_store_dir
+from pynixd_store import drv_hash
 from pynixd_store.liveness import TEMP_ROOTS_REAPED
 
 from .state_models import WaitReason
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from prometheus_client.metrics_core import Metric
+
+    from pynixd_store.memo import MemoStats
 
     from .build_queue import BuildQueue
     from .store.pool import ConnectionPool
@@ -628,6 +633,45 @@ class TempRootsReapedCollector:
 
 
 REGISTRY.register(TempRootsReapedCollector())
+
+
+class DrvHashMemoCollector:
+    """The memos of `pynixd_store.drv_hash` count in plain integers; this exports them. nixidae/nixidae#1761."""
+
+    def collect(self) -> Iterable[Metric]:
+        """Yield each count, labelled by memo."""
+        memos = (("hashes", drv_hash.HASHES), ("deferred", drv_hash.DEFERRED))
+        for name, help_text, read in _MEMO_COUNTERS:
+            family = CounterMetricFamily(f"pynixd_drv_hash_memo_{name}", help_text, labels=["memo"])
+            for memo_name, memo in memos:
+                family.add_metric([memo_name], read(memo.stats))
+            yield family
+        for name, help_text, read in _MEMO_GAUGES:
+            gauge = GaugeMetricFamily(f"pynixd_drv_hash_memo_{name}", help_text, labels=["memo"])
+            for memo_name, memo in memos:
+                gauge.add_metric([memo_name], read(memo.stats))
+            yield gauge
+
+
+type _MemoSeries = tuple[str, str, Callable[[MemoStats], int]]
+_MEMO_COUNTERS: Final[tuple[_MemoSeries, ...]] = (
+    ("hits", "Lookups the memo answered", lambda s: s.hits),
+    ("misses", "Lookups the memo did not answer", lambda s: s.misses),
+    ("joined", "Misses that waited for another caller's computation", lambda s: s.joined),
+    ("evictions", "Entries removed for room", lambda s: s.evictions),
+    (
+        "young_evictions",
+        "Entries removed for room younger than 10 minutes: the bound is below the working set",
+        lambda s: s.young_evictions,
+    ),
+    ("expirations", "Entries removed after their idle lifetime", lambda s: s.expirations),
+)
+_MEMO_GAUGES: Final[tuple[_MemoSeries, ...]] = (
+    ("entries", "Entries the memo holds", lambda s: s.entries),
+    ("bytes", "Bytes the memo's entries are estimated to hold", lambda s: s.bytes),
+)
+
+REGISTRY.register(DrvHashMemoCollector())
 
 # --- HTTP binary cache ---
 

@@ -2055,6 +2055,15 @@ class PynixdSettings(BaseSettings):
     the linger keeps its store. nixidae/nixidae#1243.
     """
 
+    drv_hash_memo_bytes: int = Field(default=256 * 1024**2, ge=0)
+    """Bytes the memo of derivation output hashes may hold; an entry costs about 500.
+
+    It must hold a request's whole input closure, or each walk evicts what the next one reads: a sg1 deploy's
+    closure is 36,632 derivations, about 18 MB. nixidae/nixidae#1761.
+    """
+    drv_hash_memo_idle_seconds: float = Field(default=24 * 3600.0, gt=0)
+    """Seconds an output hash stays in the memo without a hit; each hit starts the time again."""
+
     gc_enabled: bool = True
     gc_interval: float = 3600.0
     gc_poll_interval: float = 60.0

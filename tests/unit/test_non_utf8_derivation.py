@@ -17,7 +17,7 @@ from nix_daemon_protocol.constants import PROTOCOL_VERSION
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
 from pynixd.serde.context import ReadContext, WriteContext
 from pynixd.wire import BytesReader, BytesWriter
-from pynixd_store.drv_hash import make_output_path, output_hashes
+from pynixd_store.drv_hash import hashes_memo, make_output_path, output_hashes
 from pynixd_store.drv_parser import drv_bytes, drv_text, parse_drv
 
 DRV_PATH = "/nix/store/6fza8wr7ydvdgcmgnwh4pa6w4dhw809r-non-utf8.drv"
@@ -44,7 +44,7 @@ def test_the_text_round_trips_byte_for_byte() -> None:
 
 @pytest.mark.anyio
 async def test_the_hash_names_the_path_nix_wrote() -> None:
-    hashes = await output_hashes(parse_drv(drv_text(DRV)), _nothing, cache={})
+    hashes = await output_hashes(parse_drv(drv_text(DRV)), _nothing, cache=hashes_memo())
 
     assert hashes is not None
     assert make_output_path("out", binascii.unhexlify(hashes["out"]), "non-utf8") == OUT

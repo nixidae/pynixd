@@ -26,7 +26,7 @@ from __future__ import annotations
 import pytest
 
 from nix_daemon_protocol.store_dir import reset_store_dir, set_store_dir
-from pynixd_store.drv_hash import output_hashes
+from pynixd_store.drv_hash import hashes_memo, output_hashes
 from pynixd_store.drv_parser import Derivation, parse_drv
 
 STORE = "/private/tmp/dynprobe/store-root/store"
@@ -104,17 +104,17 @@ def _parse(text: str) -> Derivation:
 
 @pytest.mark.anyio
 async def test_the_hash_of_a_dynamic_derivation_is_the_one_nix_wrote() -> None:
-    assert await output_hashes(_parse(WRAPPER), _read, cache={}) == {"out": WRAPPER_HASH}
+    assert await output_hashes(_parse(WRAPPER), _read, cache=hashes_memo()) == {"out": WRAPPER_HASH}
 
 
 @pytest.mark.anyio
 async def test_the_hash_of_the_producer_is_the_one_nix_wrote() -> None:
-    assert await output_hashes(_parse(PRODUCER), _read, cache={}) == {"out": PRODUCER_HASH}
+    assert await output_hashes(_parse(PRODUCER), _read, cache=hashes_memo()) == {"out": PRODUCER_HASH}
 
 
 @pytest.mark.anyio
 async def test_the_hash_of_the_produced_derivation_is_the_one_nix_wrote() -> None:
-    assert await output_hashes(_parse(HELLO), _read, cache={}) == {"out": HELLO_HASH}
+    assert await output_hashes(_parse(HELLO), _read, cache=hashes_memo()) == {"out": HELLO_HASH}
 
 
 def test_the_replacement_inputs_do_not_change_the_form() -> None:

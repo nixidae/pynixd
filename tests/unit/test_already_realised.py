@@ -38,7 +38,7 @@ from pynixd.serde import (
     QueryRealisationResponse,
     Realisation,
 )
-from pynixd_store.drv_hash import output_hashes
+from pynixd_store.drv_hash import hashes_memo, output_hashes
 from pynixd_store.drv_parser import parse_drv
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
@@ -68,7 +68,7 @@ async def _read_drv(drv_path: str) -> Derivation | None:
 
 
 async def _wanted_id() -> str:
-    hashes = await output_hashes(parse_drv(FLOAT_TEXT), _read_drv, cache={})
+    hashes = await output_hashes(parse_drv(FLOAT_TEXT), _read_drv, cache=hashes_memo())
     if hashes is None:
         raise AssertionError("the walk read both derivations, so it has an answer")
     return f"sha256:{hashes['out']}!out"
