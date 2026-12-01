@@ -134,6 +134,17 @@ async def test_reverse_store_registration(tmp_path: Path) -> None:
             rmtree_robust(STORE_PREFIX / builder_store_id)
 
 
+async def test_the_acceptor_reads_no_ssh_config_of_the_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `Host` pattern in the service user's `~/.ssh/config` failed the acceptor's start."""
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "config").write_text("Host 192.0.2.1\n  UpdateHostKeys no\n\nHost *\n  TCPKeepAlive yes\n")
+    monkeypatch.setenv("HOME", str(home))
+    _builder_priv, builder_pub = _keypair(tmp_path, "builder")
+    async with Server(settings=_controller_settings(tmp_path, builder_pub)) as controller:
+        assert controller.reverse_acceptor is not None
+
+
 async def test_reverse_wrong_builder_key_registers_nothing(tmp_path: Path) -> None:
     """A builder key the acceptor did not pin never registers. Issue #75."""
     builder_store_id = "test-rogue-builder"

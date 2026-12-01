@@ -335,6 +335,9 @@ async def start_reverse_acceptor(
         port=() if sock else settings.port,
         sock=sock,
         acceptor=handle_builder,
+        # Not the service user's `~/.ssh/config`: a `Host` pattern there matched against no host name, and the
+        # acceptor failed to start (`fnmatch` on None).
+        config=None,
         client_keys=[host_key],
         known_hosts=_known_hosts_matcher(pins) if pins and joiner is None else None,
         encoding=None,
