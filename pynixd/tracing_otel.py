@@ -16,6 +16,7 @@ import contextlib
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import structlog
@@ -65,8 +66,10 @@ class OtelOpTrace(OpTrace):
     """An operation traced from its start."""
 
     def __init__(self, tracer: Tracer, name: str, identity: SessionIdentity, parent: str) -> None:
+        self._tracer = tracer
         self._span = tracer.start_span(name, _context(parent), attributes=identity.attributes())
-        self._traceparent = _traceparent(trace.set_span_in_context(self._span))
+        self._context = trace.set_span_in_context(self._span)
+        self._traceparent = _traceparent(self._context)
 
     def traceparent(self) -> str:
         return self._traceparent
@@ -74,16 +77,47 @@ class OtelOpTrace(OpTrace):
     def annotate(self, key: str, value: int | float | str) -> None:
         self._span.set_attribute(key, value)
 
+    @contextlib.contextmanager
+    def stage(self, name: str) -> Iterator[None]:
+        span = self._tracer.start_span(name, self._context)
+        try:
+            yield
+        except BaseException as e:
+            span.set_status(Status(StatusCode.ERROR, type(e).__name__))
+            raise
+        finally:
+            span.end()
+
     def ended(self, error: str | None = None) -> None:
         if error is not None:
             self._span.set_status(Status(StatusCode.ERROR, error))
         self._span.end()
 
 
-class SlowOpTrace(OpTrace):
-    """An operation that becomes a span only when it ends slow or failed, with the time it started."""
+@dataclass(frozen=True, slots=True)
+class _Stage:
+    name: str
+    started_ns: int
+    ended_ns: int
+    error: str | None
 
-    __slots__ = ("_annotations", "_identity", "_monotonic", "_name", "_parent", "_started_ns", "_tracing")
+
+class SlowOpTrace(OpTrace):
+    """An operation that becomes a span only when it ends slow or failed, with the time it started.
+
+    Its stages are kept as times and become child spans with it: a fast operation costs no span at all.
+    """
+
+    __slots__ = (
+        "_annotations",
+        "_identity",
+        "_monotonic",
+        "_name",
+        "_parent",
+        "_stages",
+        "_started_ns",
+        "_tracing",
+    )
 
     def __init__(self, tracing: OtelTracing, name: str, identity: SessionIdentity, parent: str) -> None:
         self._tracing = tracing
@@ -93,19 +127,39 @@ class SlowOpTrace(OpTrace):
         self._started_ns = time.time_ns()
         self._monotonic = time.monotonic()
         self._annotations: dict[str, int | float | str] = {}
+        self._stages: list[_Stage] = []
 
     def annotate(self, key: str, value: int | float | str) -> None:
         self._annotations[key] = value
 
+    @contextlib.contextmanager
+    def stage(self, name: str) -> Iterator[None]:
+        started = time.time_ns()
+        error: str | None = None
+        try:
+            yield
+        except BaseException as e:
+            error = type(e).__name__
+            raise
+        finally:
+            self._stages.append(_Stage(name, started, time.time_ns(), error))
+
     def ended(self, error: str | None = None) -> None:
         if error is None and time.monotonic() - self._monotonic < self._tracing.slow_op_seconds:
             return
-        span = self._tracing.tracer.start_span(
+        tracer = self._tracing.tracer
+        span = tracer.start_span(
             self._name,
             _context(self._parent),
             attributes={**self._identity.attributes(), **self._annotations},
             start_time=self._started_ns,
         )
+        context = trace.set_span_in_context(span)
+        for stage in self._stages:
+            child = tracer.start_span(stage.name, context, start_time=stage.started_ns)
+            if stage.error is not None:
+                child.set_status(Status(StatusCode.ERROR, stage.error))
+            child.end(end_time=stage.ended_ns)
         if error is not None:
             span.set_status(Status(StatusCode.ERROR, error))
         span.end()

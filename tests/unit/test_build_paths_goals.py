@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -23,10 +24,11 @@ from pynixd.serde import (
     BuildResultStatus,
     DerivedPath,
 )
+from pynixd.tracing import OpTrace
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
 
     from nix_daemon_protocol.derived_path import DerivedPath
     from pynixd.connection import ClientConn
@@ -213,6 +215,33 @@ async def test_build_paths_answers_one_when_every_root_succeeds() -> None:
     )
 
     assert response.value == 1
+
+
+class StageRecorder(OpTrace):
+    __slots__ = ("stages",)
+
+    def __init__(self) -> None:
+        self.stages: list[str] = []
+
+    @contextlib.contextmanager
+    def stage(self, name: str) -> Iterator[None]:
+        self.stages.append(name)
+        yield
+
+
+@pytest.mark.anyio
+async def test_the_request_s_goals_are_stages_of_its_operation() -> None:
+    """Where a no-op `BuildPaths` spends 40 s is invisible without them. nixidae/nixidae#1713."""
+    path = "/nix/store/11111111111111111111111111111111-success.drv!out"
+    engine = FakeEngine({path: FakeEnsureGoal(cast("GoalEngine", None), goal_success())})
+    for goal in engine.goals.values():
+        goal.engine = cast("GoalEngine", engine)
+    recorder = StageRecorder()
+    client = SimpleNamespace(op_trace=recorder, options=None, standard_features=frozenset())
+
+    await result_of(BuildPathsWithResultsGoal(cast("GoalEngine", engine), _request({path}), cast("ClientConn", client)))
+
+    assert recorder.stages == ["take the goals", "run the goals"]
 
 
 @pytest.mark.anyio

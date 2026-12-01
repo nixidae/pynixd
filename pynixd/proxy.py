@@ -544,6 +544,7 @@ class DaemonProxy:
                 op_name, self.identity, self._client_traceparent, always=op_num in _TRACED_OPS
             )
             self.op_trace = op_trace
+            self.client.op_trace = op_trace
             # The builds the operation enqueues and the backend it calls nest under its span.
             self.client.traceparent = op_trace.traceparent() or self._client_traceparent
             result = "ok"
@@ -582,6 +583,7 @@ class DaemonProxy:
             finally:
                 op_trace.ended(error)
                 self.op_trace = NO_OP_TRACE
+                self.client.op_trace = NO_OP_TRACE
                 self.current_op = None
                 elapsed = time.monotonic() - t0
                 count, acc = self._op_timing.get(op_num, (0, 0.0))

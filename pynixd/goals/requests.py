@@ -18,6 +18,7 @@ from ..serde import (
     BuildResultStatus,
     KeyedBuildResult,
 )
+from ..tracing import NO_OP_TRACE
 from .dispatch_order import DispatchOrder
 from .goal import ExecutionGoal
 from .keys import keys_for
@@ -118,19 +119,22 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
 
     async def _run(self) -> BuildPathsWithResultsResponse:
         """Fan out to one EnsureDerivedPathGoal per derived path and collect results."""
-        substituter_ids = await self.engine.substituter_ids_for(self.client)
-        # **In the order the client asked, and not sorted.** `nix build --json`
-        # reads the answers by position, and `build.sh:8` of the functional
-        # suite states which entry is which derivation. `Store::buildPaths` of
-        # Nix keeps the order of the request. Issue nixidae/nixidae#219.
-        for path in self.request.derived_paths:
-            goal = await self.engine.get_ensure_derived_path_goal(
-                path, self.request.build_mode, substituter_ids, keys=keys_for(self.client)
-            )
-            await goal.subscribe(self.client)
-            self._root_goals.append((path, goal))
+        op_trace = self.client.op_trace if self.client is not None else NO_OP_TRACE
+        with op_trace.stage("take the goals"):
+            substituter_ids = await self.engine.substituter_ids_for(self.client)
+            # **In the order the client asked, and not sorted.** `nix build --json`
+            # reads the answers by position, and `build.sh:8` of the functional
+            # suite states which entry is which derivation. `Store::buildPaths` of
+            # Nix keeps the order of the request. Issue nixidae/nixidae#219.
+            for path in self.request.derived_paths:
+                goal = await self.engine.get_ensure_derived_path_goal(
+                    path, self.request.build_mode, substituter_ids, keys=keys_for(self.client)
+                )
+                await goal.subscribe(self.client)
+                self._root_goals.append((path, goal))
 
-        root_results = await self._run_the_root_goals([goal for _, goal in self._root_goals])
+        with op_trace.stage("run the goals"):
+            root_results = await self._run_the_root_goals([goal for _, goal in self._root_goals])
         raised = self._the_error_that_ends_the_request(root_results)
         if raised is not None:
             raise BackendError(raised)

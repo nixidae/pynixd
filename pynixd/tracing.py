@@ -88,6 +88,12 @@ class OpTrace:
     def annotate(self, key: str, value: int | float | str) -> None:
         """Record *key* on the operation's span: what it moved, to read beside its time."""
 
+    @contextlib.contextmanager
+    def stage(self, name: str) -> Iterator[None]:
+        """One part of the operation, a child span: where its time goes. An exception marks it failed."""
+        del name
+        yield
+
     def ended(self, error: str | None = None) -> None:
         """The operation answered, with *error* when it failed."""
 

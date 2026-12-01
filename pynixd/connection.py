@@ -29,6 +29,7 @@ from . import handshake, metrics, wire
 from .exceptions import InfrastructureError
 from .protocol import DELEGATION_FEATURE, get_extension_features
 from .serde.context import ReadContext, WriteContext
+from .tracing import NO_OP_TRACE
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 
     from .command_options import PynixdOption
     from .serde import SetOptionsRequest
+    from .tracing import OpTrace
     from .wire import (
         NixReader,
         NixWriter,
@@ -97,6 +99,8 @@ class ClientConn:
         self.traceparent = ""
         """The trace context the client sent with its current operation under `open-telemetry`, else empty.
         `DaemonProxy` reads it; `Connection.call` sends it on with each request made for this client."""
+        self.op_trace: OpTrace = NO_OP_TRACE
+        """The span of the current operation, for the stages of the work done for it. `DaemonProxy` sets it."""
         self.on_this_machine = False
         """Whether the client runs on this machine: a Unix socket session, or recursive Nix from a local build.
         `DaemonProxy` sets it from its transport."""

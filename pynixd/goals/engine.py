@@ -33,6 +33,7 @@ from ..serde import (
     QueryValidPathsRequest,
 )
 from ..store.local_db import LocalDBStore
+from ..tracing import NO_OP_TRACE
 from .build_derivation import BuildDerivationGoal
 from .ensure import EnsureDerivedPathGoal
 from .keys import BuildDerivationKey, EnsureDerivedPathKey, SubstitutePathKey, keys_for
@@ -297,15 +298,19 @@ class GoalEngine:
         if request.build_mode != BuildMode.NORMAL and await self._the_store_answers(request, client):
             straight: BuildPathsWithResultsResponse = await self._straight_to_the_store(request, client)
             return straight
+        op_trace = client.op_trace if client is not None else NO_OP_TRACE
+        op_trace.annotate("pynixd.derived_paths", len(request.derived_paths))
         async with self.running():
             local = self.ctx.local_store
             if isinstance(local, LocalDBStore):
                 self.goal_group.spawn(local.router.auto_gc_while_building, client)
             self.hold = hold
             try:
-                response = await BuildPathsWithResultsGoal(self, request, client).result()
+                with op_trace.stage("goals"):
+                    response = await BuildPathsWithResultsGoal(self, request, client).result()
                 if hold is not None:
-                    await hold(list(_realised_paths(response)))
+                    with op_trace.stage("hold"):
+                        await hold(list(_realised_paths(response)))
                 return response
             finally:
                 # The answer of this request is the moment it wants nothing more.
@@ -313,7 +318,7 @@ class GoalEngine:
                 # Shielded: a hung-up client cancels this request, and
                 # `anyio.Lock` raises at once inside a cancelled scope, which
                 # leaves the reference held. Issue #91.
-                with anyio.CancelScope(shield=True):
+                with anyio.CancelScope(shield=True), op_trace.stage("let go"):
                     try:
                         await self.let_go_of_every_build()
                     finally:

@@ -329,6 +329,58 @@ async def test_another_operation_is_a_span_only_when_slow_or_failed() -> None:
     assert f"{missing.parent.span_id:016x}" == "b7ad6b7169203331"
 
 
+async def test_a_stage_is_a_child_of_its_operation() -> None:
+    tracing, exporter = await _ops(TracingSettings())
+    op = tracing.op("BuildPathsWithResults", IDENTITY, always=True)
+    with op.stage("goals"):
+        pass
+    with pytest.raises(ValueError, match="x"), op.stage("hold"):
+        raise ValueError("x")
+    op.ended()
+    await anyio.to_thread.run_sync(tracing.close)
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert set(by_name) == {"BuildPathsWithResults", "goals", "hold"}
+    parent = by_name["BuildPathsWithResults"].context
+    assert parent is not None
+    for name in ("goals", "hold"):
+        stage_parent = by_name[name].parent
+        assert stage_parent is not None
+        assert stage_parent.span_id == parent.span_id
+    assert by_name["hold"].status.status_code == StatusCode.ERROR
+    assert by_name["goals"].status.status_code != StatusCode.ERROR
+
+
+async def test_a_slow_operation_keeps_its_stages_and_a_fast_one_sends_none() -> None:
+    tracing, exporter = await _ops(TracingSettings(slow_op_seconds=0.05))
+    fast = tracing.op("IsValidPath", IDENTITY)
+    with fast.stage("lookup"):
+        pass
+    fast.ended()
+    slow = tracing.op("QueryMissing", IDENTITY)
+    started = time.time_ns()
+    with slow.stage("walk"):
+        await anyio.sleep(0.06)
+    slow.ended()
+    await anyio.to_thread.run_sync(tracing.close)
+
+    by_name = {span.name: span for span in exporter.get_finished_spans()}
+    assert set(by_name) == {"QueryMissing", "walk"}
+    walk, missing = by_name["walk"], by_name["QueryMissing"]
+    assert walk.parent is not None
+    assert missing.context is not None
+    assert walk.parent.span_id == missing.context.span_id
+    assert walk.start_time is not None
+    assert walk.end_time is not None
+    assert walk.start_time >= started, "the stage keeps the time it ran, not the time the operation ended"
+    assert walk.end_time - walk.start_time >= 50_000_000
+
+
+def test_no_tracing_has_stages_that_record_nothing() -> None:
+    with NO_OP_TRACE.stage("goals"):
+        pass
+
+
 async def test_a_request_that_joins_a_build_links_to_it(traced: Traced) -> None:
     joiner = cast("ClientConn", Asker())
     build_id, _ = await traced.queue.enqueue(_request("1"))
