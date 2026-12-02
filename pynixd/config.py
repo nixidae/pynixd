@@ -1883,6 +1883,11 @@ class PynixdSettings(BaseSettings):
     ssh_host: str = "127.0.0.1"
     ssh_port: int | None = 2234
     ssh_host_key: Path | None = None
+    ssh_max_startups: int = Field(default=100, ge=1)
+    """Connections that may wait unauthenticated at once, on each listening socket; one more is
+    closed. OpenSSH's `MaxStartups` drops every new one at 100 by default."""
+    ssh_login_timeout: float = Field(default=120.0, gt=0)
+    """Seconds a connection has to authenticate: OpenSSH's `LoginGraceTime`, 120 by default."""
     ssh_user_keys: list[Path] = Field(default_factory=list)
     """`authorized_keys` files whose keys the SSH listener admits as untrusted users.
 

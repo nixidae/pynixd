@@ -1205,6 +1205,8 @@ class Server:
                     admin_users=s.admin_users,
                     sock=sock,
                     host_key=ssh_key,
+                    max_startups=s.ssh_max_startups,
+                    login_timeout=s.ssh_login_timeout,
                 )
                 for sock in self._tcp_sockets(ListenerName.SSH, s.ssh_host, s.ssh_port)
             ]
