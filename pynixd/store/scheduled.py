@@ -127,7 +127,7 @@ class ScheduledStore(Store):
         """Called when the build limit rises; the scheduler sets it to its trigger."""
         self.builds_running: Callable[[], int] | None = None
         """The builds that hold a slot here, as the scheduler counts them for its gate. `None`: no
-        scheduler places builds here, and the build limit stays where it is."""
+        scheduler places builds here, so none run."""
         self.setup_seconds: float | None = None
         """What a build here costs beyond its own run and transfers, as measured; `None` takes
         `ranking.remote_setup_seconds`. A build pod store learns its pods' fixed cost (`BuildPodStore`)."""
@@ -240,11 +240,8 @@ class ScheduledStore(Store):
 
     def on_pressure_sample(self, health: SystemHealth) -> None:
         """Move the build limit for one sample of this store's host, and pass the sample on."""
-        if (
-            self.builds_running is not None
-            and self.build_limit.observe(health, self.builds_running(), time.monotonic())
-            and self.on_capacity is not None
-        ):
+        running = 0 if self.builds_running is None else self.builds_running()
+        if self.build_limit.observe(health, running, time.monotonic()) and self.on_capacity is not None:
             self.on_capacity()
         for listener in tuple(self.sample_listeners):
             listener(health)

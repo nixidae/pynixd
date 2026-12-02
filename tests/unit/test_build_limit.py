@@ -228,8 +228,9 @@ async def test_the_limit_counts_the_builds_the_scheduler_runs_not_connections() 
     assert store.build_limit.limit == 7, "12 builds fill 6 slots, so a quiet sample adds one"
 
 
-async def test_a_store_no_scheduler_watches_keeps_its_limit() -> None:
+async def test_a_store_no_scheduler_watches_still_samples() -> None:
+    """`pynixd state` shows its limit and reason; no scheduler places builds there, so none run."""
     store = MockStore("unscheduled", feature_matrix={"x86_64-linux": set()})
     store.build_limit = BuildLimit("unscheduled", 64, PressureSettings(initial_limit=4, settle=0.0))
-    store.on_pressure_sample(_health(memory_full=50.0, available_gib=0.5))
-    assert store.build_limit.limit == 64
+    store.on_pressure_sample(_health())
+    assert (store.build_limit.limit, store.build_limit.sampled_at is not None) == (4, True)
