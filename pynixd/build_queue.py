@@ -154,6 +154,8 @@ class QueuedBuild:
 
         Kept for the build: a read for each use took 40 % of the GIL in a storm of small builds.
         """
+        self.substitutes_pending: dict[StoreId, int] = {}
+        """The stores whose price counted inputs of unknown substitutability as sent, with `Substitutes.generation` then."""
         self.inputs_measured: set[StoreId] = set()
         """The remote stores this build's identity has sent inputs to before."""
         self.estimates: dict[StoreId, StoreEstimate] = {}

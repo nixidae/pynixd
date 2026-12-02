@@ -157,6 +157,7 @@ class Scheduler:
         self.estimator = TransferEstimator(
             self.local_store, lambda: self.stores, ctx.stores, self.ranker.settings, self.trace
         )
+        self.estimator.substitutes.on_learned = self.trigger
         self.placer: Placer[ScheduledStore] = Placer(
             queue=self.queue,
             local=self.local_builder,
@@ -437,6 +438,7 @@ class Scheduler:
                 yield
             finally:
                 self._workers = None
+                self.estimator.substitutes.task_group = None
                 tg.cancel_scope.cancel()
 
     def _spawn_worker(self, build: QueuedBuild, store: ScheduledStore) -> None:
@@ -477,6 +479,7 @@ class Scheduler:
         if self.stores_opened is not None:
             await self.stores_opened.wait()
         async with self.workers():
+            self.estimator.substitutes.task_group = self._workers
             if self._workers is not None and self.trace.db is not None:
                 self._workers.start_soon(self.trace.run)
             while self.running:

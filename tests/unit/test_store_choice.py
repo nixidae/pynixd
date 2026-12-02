@@ -6,12 +6,16 @@ nixidae/nixidae#1001, and `preferLocalBuild` from nixidae/nixidae#947.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, overload
 
 import anyio
 import pytest
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, BuildId, StoreId
+from nix_daemon_protocol.query_substitutable_paths import (
+    QuerySubstitutablePathsRequest,
+    QuerySubstitutablePathsResponse,
+)
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest, QueryValidPathsResponse
 from pynixd.allocator import (
     SHORT_OF_DISK,
@@ -31,10 +35,11 @@ from pynixd.allocator import (
 from pynixd.build_queue import BuildQueue
 from pynixd.config import StoreRankingSettings
 from pynixd.connection import ClientConn
-from pynixd.placement import missing_input_bytes
+from pynixd.placement import MissingInputs, missing_input_bytes
 from pynixd.psi import MemInfo, SystemHealth
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, StorePath
+from pynixd.substitutes import Substitutes
 from pynixd_store.build_stats import ExpectedBytes, StoreEstimate, StoreLink, slot_wait_seconds, transfer_seconds
 from pynixd_store.memory_model import MemoryModel
 from tests._conftest.placement import (
@@ -824,16 +829,39 @@ async def test_a_prefer_local_build_leaves_a_local_store_that_takes_no_builds() 
 
 
 class ValidityStore:
-    """A remote that holds *held*, or that does not answer."""
+    """A remote that holds *held*, whose substituters hold *substitutable*, or that does not answer."""
 
-    def __init__(self, held: set[str], *, broken: bool = False) -> None:
+    def __init__(
+        self,
+        held: set[str],
+        *,
+        broken: bool = False,
+        substitutable: set[str] | None = None,
+        substitutes_broken: bool = False,
+    ) -> None:
         self.store_id = REMOTE
         self.held = held
         self.broken = broken
+        self.substitutable = substitutable or set()
+        self.substitutes_broken = substitutes_broken
+        self.substitute_asks: list[set[StorePath]] = []
 
-    async def execute(self, request: QueryValidPathsRequest) -> QueryValidPathsResponse:
+    @overload
+    async def execute(self, request: QueryValidPathsRequest) -> QueryValidPathsResponse: ...
+    @overload
+    async def execute(self, request: QuerySubstitutablePathsRequest) -> QuerySubstitutablePathsResponse: ...
+    async def execute(
+        self, request: QueryValidPathsRequest | QuerySubstitutablePathsRequest
+    ) -> QueryValidPathsResponse | QuerySubstitutablePathsResponse:
         if self.broken:
             raise ConnectionResetError("builder went away")
+        if isinstance(request, QuerySubstitutablePathsRequest):
+            self.substitute_asks.append(set(request.paths))
+            if self.substitutes_broken:
+                raise ConnectionResetError("builder went away")
+            return QuerySubstitutablePathsResponse(
+                paths={path for path in request.paths if str(path) in self.substitutable}
+            )
         return QueryValidPathsResponse(paths={path for path in request.paths if str(path) in self.held})
 
 
@@ -851,7 +879,7 @@ class TestTheMissingInputBytes:
 
         missing = await missing_input_bytes(store, {}, SIZES)
 
-        assert missing == 30 * MB
+        assert missing == MissingInputs(30 * MB, settled=True)
 
     @pytest.mark.anyio
     async def test_are_unknown_when_the_store_does_not_answer(self) -> None:
@@ -867,4 +895,78 @@ class TestTheMissingInputBytes:
 
         missing = await missing_input_bytes(client, {REMOTE: store}, SIZES)
 
-        assert missing == 10 * MB
+        assert missing == MissingInputs(10 * MB, settled=True)
+
+
+A_PATH = "/nix/store/00000000000000000000000000000001-a"
+
+
+async def _learn(substitutes: Substitutes, store: ValidityStore, sizes: dict[StorePath, int]) -> MissingInputs | None:
+    """Price once, let the background ask finish, and price again."""
+    learned = anyio.Event()
+    substitutes.on_learned = learned.set
+    first = await missing_input_bytes(store, {}, sizes, substitutes)
+    assert first == MissingInputs(40 * MB, settled=False), "a path not yet asked about counts as sent"
+    with anyio.fail_after(5):
+        await learned.wait()
+    return await missing_input_bytes(store, {}, sizes, substitutes)
+
+
+class TestAPathTheBuilderSubstitutes:
+    """The transfer asks the builder to substitute first, so such a path is not sent.
+
+    sg1's estimates summed 183 GB of inputs over three days; the transfers sent 21 GB. nixidae/nixidae#1808.
+    """
+
+    @pytest.mark.anyio
+    async def test_is_not_sent(self) -> None:
+        store = ValidityStore(set(), substitutable={A_PATH})
+        substitutes = Substitutes()
+        async with anyio.create_task_group() as tg:
+            substitutes.task_group = tg
+            again = await _learn(substitutes, store, SIZES)
+
+        assert again == MissingInputs(30 * MB, settled=True)
+
+    @pytest.mark.anyio
+    async def test_is_asked_about_once_across_builds(self) -> None:
+        store = ValidityStore(set(), substitutable={A_PATH})
+        substitutes = Substitutes()
+        async with anyio.create_task_group() as tg:
+            substitutes.task_group = tg
+            await _learn(substitutes, store, SIZES)
+            other_build = await missing_input_bytes(store, {}, SIZES, substitutes)
+
+        assert other_build == MissingInputs(30 * MB, settled=True)
+        assert len(store.substitute_asks) == 1
+
+    @pytest.mark.anyio
+    async def test_counts_as_sent_when_the_builder_does_not_answer(self) -> None:
+        store = ValidityStore(set(), substitutable={A_PATH}, substitutes_broken=True)
+        substitutes = Substitutes()
+        async with anyio.create_task_group() as tg:
+            substitutes.task_group = tg
+            first = await missing_input_bytes(store, {}, SIZES, substitutes)
+        again = await missing_input_bytes(store, {}, SIZES, substitutes)
+
+        assert (first, again) == (MissingInputs(40 * MB, settled=False), MissingInputs(40 * MB, settled=False))
+        assert len(store.substitute_asks) == 1, "a store that failed an ask is not asked again at once"
+
+    @pytest.mark.anyio
+    async def test_is_not_asked_about_outside_the_scheduler(self) -> None:
+        store = ValidityStore(set(), substitutable={A_PATH})
+
+        missing = await missing_input_bytes(store, {}, SIZES, Substitutes())
+
+        assert missing == MissingInputs(40 * MB, settled=False)
+        assert store.substitute_asks == []
+
+
+def test_an_absent_path_is_asked_about_again_later() -> None:
+    """A cache can receive a path after its builder said no substituter held it."""
+    substitutes = Substitutes()
+    path = StorePath(A_PATH)
+    substitutes.record(REMOTE, {path}, set(), now=0.0)
+
+    assert substitutes.split(REMOTE, {path}, now=1.0) == (set(), set())
+    assert substitutes.split(REMOTE, {path}, now=601.0) == (set(), {path})

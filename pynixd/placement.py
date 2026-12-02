@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, overload
 
 import anyio
 import structlog
 
+from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from pynixd_store.build_stats import (
     ExpectedBytes,
@@ -49,6 +50,7 @@ from .exceptions import BackendError, InfrastructureError, error_text
 from .placement_trace import CandidateTrace, Outcome, PlacementDecision
 from .serde import BuildMode, BuildResultStatus, LogNext
 from .store import LocalDBStore
+from .substitutes import Substitutes
 from .system_features import BUILTIN_SYSTEM, effective_required_features
 
 if TYPE_CHECKING:
@@ -56,6 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Set
 
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
+    from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsResponse
     from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
     from pynixd_store.build_stats import BuildEstimateSource
 
@@ -183,27 +186,45 @@ def store_setup_seconds(store: ScheduledStore, settings: StoreRankingSettings) -
 
 
 class AnswersValidity(Protocol):
-    """A store that says which of some paths it holds."""
+    """A store that says which of some paths it holds, and which its substituters hold."""
 
     @property
     def store_id(self) -> StoreId: ...
+    @overload
     async def execute(self, request: QueryValidPathsRequest, /) -> QueryValidPathsResponse: ...
+    @overload
+    async def execute(self, request: QuerySubstitutablePathsRequest, /) -> QuerySubstitutablePathsResponse: ...
+
+
+@dataclass(frozen=True, slots=True)
+class MissingInputs:
+    """What a delegation sends of the input closure."""
+
+    sent_bytes: int
+    """The NAR bytes the store lacks and its substituters do not hold; a path not yet asked about counts."""
+    settled: bool
+    """Whether the store answered for every lacking path; else `Substitutes` asks, and a later pass prices again."""
 
 
 async def missing_input_bytes(
-    store: AnswersValidity, answers: Mapping[StoreId, AnswersValidity], sizes: Mapping[StorePath, int]
-) -> int | None:
-    """The NAR bytes of the input closure that *store* lacks: what delegating there sends.
+    store: AnswersValidity,
+    answers: Mapping[StoreId, AnswersValidity],
+    sizes: Mapping[StorePath, int],
+    substitutes: Substitutes | None = None,
+) -> MissingInputs | None:
+    """The NAR bytes of the input closure that delegating to *store* sends.
 
     The same `QueryValidPaths` the transfer itself asks
     (`stream_paths_store_to_store`). History was a guess: home-manager's
     `man-paths` had never run on sg1-n3, a round trip alone priced it
     under a second, and it sent 9.3 GB in 648 s for a 0.3 s build.
+    The transfer asks the store to substitute first, so a path its
+    substituters hold is not sent (`Substitutes`).
     `None` when the store does not answer in time; the cost is then unknown.
     The store in *answers* answers, not its daemon client: a store with no daemon reads its own database.
     """
     if not sizes:
-        return 0
+        return MissingInputs(0, settled=True)
     answering = answers.get(store.store_id, store)
     try:
         with anyio.fail_after(_MISSING_BYTES_TIMEOUT):
@@ -211,8 +232,13 @@ async def missing_input_bytes(
     except (TimeoutError, BackendError, InfrastructureError, OSError, EOFError, *ssh_errors()):
         log.debug("missing_input_bytes_unknown", store_id=store.store_id, exc_info=True)
         return None
-    held = set(valid.paths)
-    return sum(size for path, size in sizes.items() if path not in held)
+    lacking = sizes.keys() - set(valid.paths)
+    if substitutes is None or not lacking:
+        return MissingInputs(sum(sizes[path] for path in lacking), settled=True)
+    held, unknown = substitutes.split(store.store_id, lacking, time.monotonic())
+    if unknown:
+        substitutes.want(store.store_id, answering, unknown)
+    return MissingInputs(sum(sizes[path] for path in lacking - held), settled=not unknown)
 
 
 class TransferEstimator:
@@ -237,6 +263,8 @@ class TransferEstimator:
         """Each store's measured link, and when it was read."""
         self.needs_build_estimates = False
         """Set by a provisioner whose pool claims long builds (`Provisioner.claim`): the claim reads the estimate."""
+        self.substitutes = Substitutes()
+        """What each builder's substituters hold; `Scheduler.start` runs its asks and is told when answers land."""
 
     async def transfer_seconds(self, build: QueuedBuild) -> dict[StoreId, float]:
         """Each remote store's expected delegation seconds for this build, where measured.
@@ -257,7 +285,7 @@ class TransferEstimator:
             store
             for store_id, store in self.stores().items()
             if store_id != local_id
-            and store_id not in build.transfer_seconds
+            and (store_id not in build.transfer_seconds or self._substitutes_learned(build, store_id))
             and store.is_healthy
             and store.supports_derivation(platform, steered_features(store, build, features))
         ]
@@ -276,7 +304,13 @@ class TransferEstimator:
         async def measure(store: ScheduledStore) -> None:
             expected = await db.expected_bytes(identity, str(store.store_id), local_id=str(local_id))
             link = await self._link(store.store_id)
-            missing = await missing_input_bytes(store, self.answers, sizes)
+            generation = self.substitutes.generation(store.store_id)
+            inputs = await missing_input_bytes(store, self.answers, sizes, self.substitutes)
+            if inputs is None or inputs.settled:
+                build.substitutes_pending.pop(store.store_id, None)
+            else:
+                build.substitutes_pending[store.store_id] = generation
+            missing = None if inputs is None else inputs.sent_bytes
             setup = store_setup_seconds(store, self.settings)
             build.transfer_seconds[store.store_id] = transfer_seconds(
                 ExpectedBytes(inputs=missing, pull=expected.pull), link, setup
@@ -313,6 +347,11 @@ class TransferEstimator:
             or ranking.time_penalty_per_second is not None
             or ranking.cpu_reference_seconds is not None
         )
+
+    def _substitutes_learned(self, build: QueuedBuild, store_id: StoreId) -> bool:
+        """Whether answers arrived since *build* was priced on *store_id* with unknown paths."""
+        priced_at = build.substitutes_pending.get(store_id)
+        return priced_at is not None and self.substitutes.generation(store_id) > priced_at
 
     @staticmethod
     def _known_transfer_seconds(build: QueuedBuild) -> dict[StoreId, float]:
