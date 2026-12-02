@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import re
+import time
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Final
@@ -33,6 +34,7 @@ import httpcore  # noqa: F401 -- imported for that load, before the loop runs
 import httpx
 import kr8s
 import kr8s.asyncio
+import structlog
 from kr8s.asyncio.objects import Pod, Secret
 
 from pynixd_store.builder.runner import NETWORK_ANNOTATION, SANDBOX_ANNOTATION, SHELL_ANNOTATION, RunnerInvocation
@@ -40,10 +42,12 @@ from pynixd_store.builder.runner import NETWORK_ANNOTATION, SANDBOX_ANNOTATION, 
 from .provider import Machine, MachineState, NoCapacity, ProviderError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Iterator, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
 
     from ..config import KubernetesSettings, KubernetesTemplateSettings
     from ..pod_size import PodSize
+
+log = structlog.get_logger(__name__)
 
 MANAGED_LABEL: Final = "app.kubernetes.io/managed-by"
 MANAGED_VALUE: Final = "pynixd"
@@ -164,14 +168,31 @@ def _quota(error: kr8s.ServerError) -> bool:
     return _status_code(error) == HTTPStatus.FORBIDDEN and "exceeded quota" in str(error)
 
 
-_FAILURES: Final = (kr8s.ServerError, kr8s.NotFoundError, kr8s.ConnectionClosedError, httpx.HTTPError, OSError)
+_FAILURES: Final = (
+    kr8s.ServerError,
+    kr8s.NotFoundError,
+    kr8s.ConnectionClosedError,
+    kr8s.APITimeoutError,
+    httpx.HTTPError,
+    OSError,
+)
 """What a kr8s call raises when the API server fails it, refuses it or is not there. kr8s raises httpx's own
-errors for a transport failure. A 403 on `/version` comes while a new cluster's RBAC is not yet in place."""
+errors for a transport failure, and `APITimeoutError` for each httpx timeout. A 403 on `/version` comes while a
+new cluster's RBAC is not yet in place."""
 
 
 REQUEST_SECONDS: Final = 30.0
 """How long one call waits for the API server. kr8s sets no timeout, so an unanswered request would hold the
 provisioner's loop for ever."""
+
+POOL_SECONDS: Final = 20.0
+"""How long a call waits for a free connection in the client's pool, below `REQUEST_SECONDS`: a full pool then
+names itself. sg1: each build pod held two of the pool's 100 connections, and at about 50 pods every other call
+answered "no answer in 30 s" while the API server answered `kubectl` in 0.11 s (nixidae/nixidae#1827)."""
+
+CALL_TIMEOUT: Final = httpx.Timeout(None, pool=POOL_SECONDS)
+"""Every call's timeout: only the wait for the pool. `failing` bounds the rest. A log follow passes it too, as
+kr8s' default there is 3600 s for each read, and a build that writes nothing for an hour is not a failure."""
 
 
 @contextlib.contextmanager
@@ -190,6 +211,8 @@ def failing(what: str, seconds: float = REQUEST_SECONDS) -> Iterator[None]:
 def _described(error: Exception) -> str:
     """*error*'s text, or its class and HTTP status when it has none: an httpx transport error and an API server
     answer with no `message` both stringify to "" (nixidae/nixidae#1724)."""
+    if isinstance(error.__cause__, httpx.PoolTimeout):
+        return f"no free connection in the client's pool in {POOL_SECONDS:g} s"
     if text := str(error):
         return text
     response = error.response if isinstance(error, kr8s.ServerError) else None
@@ -198,19 +221,114 @@ def _described(error: Exception) -> str:
     return f"{type(error).__name__}, HTTP {response.status_code} {response.reason_phrase}"
 
 
+WATCH_SECONDS: Final = 300
+"""How long the API server keeps one watch open (`timeoutSeconds`). The client lists again after each."""
+_RELIST_SECONDS: Final = 5.0
+"""The wait before a list again after a failed list or watch."""
+
+type Collection = Callable[[], Awaitable[kr8s.asyncio.Api]]
+
+
+async def list_and_watch(
+    client: Collection,
+    *,
+    what: str,
+    url: str,
+    namespace: str | None = None,
+    namespaced: bool = False,
+    selector: str | None = None,
+    replace: Callable[[Sequence[Manifest], float], None],
+    apply: Callable[[str, Manifest], None],
+) -> None:
+    """Keep a copy of a collection up to date, until cancelled: list it and give the items to *replace*, with
+    the `time.monotonic()` of the moment the list was asked; then give each change to *apply*, from the list's
+    resourceVersion. A failed call, an `ERROR` event (410 Gone among them) or a closed watch lists again.
+    *namespaced* reads *namespace*, or the client's own when it is `None`; else the collection is cluster-wide.
+
+    Not kr8s' `watch`: after a 410 in the stream it watches again from the same expired version, and its list
+    drops the list's own resourceVersion.
+    """
+    base = {"labelSelector": selector} if selector else {}
+    while True:
+        try:
+            api = await client()
+            scope = (namespace or api.namespace) if namespaced else None
+            asked = time.monotonic()
+            with failing(f"listing {what}"):
+                async with api.call_api("GET", url=url, namespace=scope, params=dict(base)) as response:
+                    listed: Manifest = response.json()
+            replace(listed.get("items") or [], asked)
+            params = {
+                **base,
+                "watch": "true",
+                "resourceVersion": str((listed.get("metadata") or {}).get("resourceVersion") or ""),
+                "allowWatchBookmarks": "true",
+                "timeoutSeconds": str(WATCH_SECONDS),
+            }
+            # Past the server's own end of the watch: a connection that died with no close says nothing.
+            with failing(f"watching {what}", seconds=WATCH_SECONDS + REQUEST_SECONDS):
+                async with api.call_api(
+                    "GET", url=url, namespace=scope, params=params, stream=True, timeout=CALL_TIMEOUT
+                ) as response:
+                    async for line in response.aiter_lines():
+                        if not line:
+                            continue
+                        event: Manifest = json.loads(line)
+                        kind = event.get("type")
+                        if kind == "ERROR":
+                            log.info("kubernetes_watch_expired", what=what, status=event.get("object"))
+                            break
+                        if kind in {"ADDED", "MODIFIED", "DELETED"}:
+                            apply(str(kind), event.get("object") or {})
+        except (ProviderError, ValueError) as error:
+            # ValueError: a body or an event that is not JSON.
+            log.warning("kubernetes_watch_failed", what=what, error=str(error))
+            await anyio.sleep(_RELIST_SECONDS)
+
+
+def _name(manifest: Manifest) -> str:
+    return str((manifest.get("metadata") or {}).get("name") or "")
+
+
+@dataclass(slots=True)
+class NodeCache:
+    """The cluster's nodes, as `list_and_watch` keeps them."""
+
+    nodes: dict[str, ReadyNode | None] = field(default_factory=dict)
+    """By name; `None` for a node that takes no new pods."""
+    synced: anyio.Event = field(default_factory=anyio.Event)
+    """Set at the first list."""
+
+    def replace(self, nodes: Sequence[Manifest], asked: float) -> None:
+        del asked
+        self.nodes = {_name(node): ready_node(node) for node in nodes}
+        self.synced.set()
+
+    def apply(self, kind: str, node: Manifest) -> None:
+        if kind == "DELETED":
+            self.nodes.pop(_name(node), None)
+        else:
+            self.nodes[_name(node)] = ready_node(node)
+
+    def ready(self) -> list[ReadyNode]:
+        return [node for node in self.nodes.values() if node is not None]
+
+
 class KubernetesProvider:
     name = "kubernetes"
 
     def __init__(self, settings: KubernetesSettings) -> None:
         self._settings = settings
         self._api: kr8s.asyncio.Api | None = None
+        self.node_cache = NodeCache()
+        self.build_pods = BuildPodWatches()
 
     async def _client(self) -> kr8s.asyncio.Api:
         # kr8s reads the kubeconfig's TLS files on the event loop at each session, 0.16 ms: nixidae/nixidae#1562.
         if self._api is None:
             with failing("opening the API"):
                 try:
-                    self._api = await kr8s.asyncio.api(
+                    api = await kr8s.asyncio.api(
                         kubeconfig=None if self._settings.kubeconfig is None else str(self._settings.kubeconfig),
                         context=self._settings.context,
                         namespace=self._settings.namespace,
@@ -218,7 +336,33 @@ class KubernetesProvider:
                 except ValueError as error:
                     # kr8s' word for no kubeconfig and no service account: a node not yet set up.
                     raise ProviderError(f"kubernetes: no API: {error}") from error
+            # The setter, not a session argument: kr8s makes a new session at each re-authentication.
+            api.timeout = CALL_TIMEOUT
+            self._api = api
         return self._api
+
+    async def watch_cluster(self) -> None:
+        """Keep `node_cache` and `build_pods` up to date, until cancelled: one watch of the nodes and one of the build
+        pods, for every store. Needs `list` and `watch` on nodes, cluster-wide, and on pods in the namespace."""
+        async with anyio.create_task_group() as watching:
+            watching.start_soon(self._watch_nodes)
+            watching.start_soon(self._watch_build_pods)
+
+    async def _watch_nodes(self) -> None:
+        cache = self.node_cache
+        await list_and_watch(self._client, what="nodes", url="nodes", replace=cache.replace, apply=cache.apply)
+
+    async def _watch_build_pods(self) -> None:
+        await list_and_watch(
+            self._client,
+            what="build pods",
+            url="pods",
+            namespace=self._settings.namespace,
+            namespaced=True,
+            selector=f"{MANAGED_LABEL}={MANAGED_VALUE},{BUILD_LABEL}=true",
+            replace=self.build_pods.replace,
+            apply=self.build_pods.apply,
+        )
 
     def _template(self, name: str) -> KubernetesTemplateSettings:
         try:
@@ -291,11 +435,11 @@ class KubernetesProvider:
         self._api = None
 
     async def ready_nodes(self) -> list[ReadyNode]:
-        """Each node that takes new pods. Needs `list` on nodes, cluster-wide."""
-        api = await self._client()
+        """Each node that takes new pods, from the node watch (`watch_cluster`). Before its first list, it waits:
+        an empty answer would say no node takes a pod."""
         with failing("listing nodes"):
-            nodes = [node async for node in api.get("nodes", raw=True)]
-        return [ready for node in nodes if isinstance(node, dict) and (ready := ready_node(node)) is not None]
+            await self.node_cache.synced.wait()
+        return self.node_cache.ready()
 
     def build_pod_template(self, template: str) -> KubernetesTemplateSettings:
         """The template build pods of a store start from; `ProviderError` for a name the settings lack."""
@@ -332,6 +476,7 @@ class KubernetesProvider:
                 if _quota(error):
                     raise NoCapacity(f"kubernetes: {error}") from error
                 raise
+        self.build_pods.created(name, pod.raw, time.monotonic())
         try:
             with failing(f"creating secret {name}"):
                 await Secret(job_secret_manifest(name, str(pod.raw["metadata"]["uid"]), job), api=api).create()
@@ -357,38 +502,28 @@ class KubernetesProvider:
             await self.terminate(name)
         return names
 
-    async def watch_build_pod(self, name: str, watch: BuildPodWatch) -> None:
-        """Keep *watch* up to date with build pod *name* from its creation, until the pod ended or is gone.
+    @contextlib.contextmanager
+    def watching(self, name: str, watch: BuildPodWatch) -> Iterator[None]:
+        """Keep *watch* up to date with build pod *name* inside the block, from the build pod watch
+        (`watch_cluster`). Enter it before `start_build_pod`, so no change of the new pod is missed.
 
-        No limit of its own: a pod waits for room and builds for as long as its deadline lets it. A watch the
-        API server closes starts again from a new read.
+        No limit of its own: a pod waits for room and builds for as long as its deadline lets it.
         """
-        api = await self._client()
-        with failing(f"watching build pod {name}", seconds=math.inf):
-            while not watch.ended.is_set():
-                try:
-                    pod = await Pod.get(name, namespace=self._settings.namespace, api=api)
-                except kr8s.NotFoundError:
-                    watch.gone()
-                    return
-                watch.saw(pod.raw)
-                # From the read's resourceVersion: no change between the read and the watch is lost.
-                async with contextlib.aclosing(pod.watch()) as events:
-                    async for event, changed in events:
-                        watch.saw(changed.raw)
-                        if event == "DELETED":
-                            watch.gone()
-                        if watch.ended.is_set():
-                            return
+        self.build_pods.register(name, watch)
+        try:
+            yield
+        finally:
+            self.build_pods.forget(name)
 
     async def follow_build_pod(self, name: str, container: str) -> AsyncGenerator[str]:
         """The container's log lines, until the container ends. Only for a container that started: a pod that
         waits for room, as a low-priority pod does on a full cluster, answers a log request with 400."""
         api = await self._client()
+        # The pod's own object, with no read: a read is one more call per build.
+        pod = Pod({"metadata": {"name": name, "namespace": self._settings.namespace or api.namespace}}, api=api)
         # As long as the build: the pod's `activeDeadlineSeconds` bounds it.
         with failing(f"reading the log of build pod {name}", seconds=math.inf):
-            pod = await Pod.get(name, namespace=self._settings.namespace, api=api)
-            async with contextlib.aclosing(pod.logs(container=container, follow=True)) as lines:
+            async with contextlib.aclosing(pod.logs(container=container, follow=True, timeout=CALL_TIMEOUT)) as lines:
                 async for line in lines:
                     yield line
 
@@ -527,10 +662,6 @@ class BuildPodWatch:
     def gone(self) -> None:
         self._end(BuildPodEnd(exit_code=None, message="", cause=self.cause or "deleted"))
 
-    def lost(self, error: str) -> None:
-        """The watch failed: nothing more will be known of the pod."""
-        self._end(BuildPodEnd(exit_code=None, message="", cause=self.cause or f"watch failed: {error}"))
-
     def unplaced(self, seconds: float) -> None:
         """No node took the pod in *seconds*: end it, unless the scheduler placed it. A pod that no node can take
         waits for one for ever, and its `activeDeadlineSeconds` counts only from its start on a node."""
@@ -547,6 +678,52 @@ class BuildPodWatch:
         self.placed.set()
         self.settled.set()
         self.ended.set()
+
+
+@dataclass(slots=True)
+class _Registered:
+    watch: BuildPodWatch
+    created: float | None = None
+    """The `time.monotonic()` at which the pod's create returned."""
+
+
+@dataclass(slots=True)
+class BuildPodWatches:
+    """Each build pod's watch, by pod name, fed by one list and watch of every build pod (`list_and_watch`).
+
+    One watch per pod held one of the client's pool connections for the pod's life (nixidae/nixidae#1827).
+    """
+
+    watches: dict[str, _Registered] = field(default_factory=dict)
+
+    def register(self, name: str, watch: BuildPodWatch) -> None:
+        self.watches[name] = _Registered(watch)
+
+    def created(self, name: str, pod: Manifest, at: float) -> None:
+        """The create of pod *name* returned *pod* at *at*."""
+        if (registered := self.watches.get(name)) is not None:
+            registered.created = at
+            registered.watch.saw(pod)
+
+    def forget(self, name: str) -> None:
+        self.watches.pop(name, None)
+
+    def replace(self, pods: Sequence[Manifest], asked: float) -> None:
+        """A list asked at *asked*. A pod it lacks is gone only when its create returned before that: a pod made
+        later is in the watch that follows the list."""
+        listed = {_name(pod): pod for pod in pods}
+        for name, registered in list(self.watches.items()):
+            if (pod := listed.get(name)) is not None:
+                registered.watch.saw(pod)
+            elif registered.created is not None and registered.created < asked:
+                registered.watch.gone()
+
+    def apply(self, kind: str, pod: Manifest) -> None:
+        if (registered := self.watches.get(_name(pod))) is None:
+            return
+        registered.watch.saw(pod)
+        if kind == "DELETED":
+            registered.watch.gone()
 
 
 def _container_state(pod: Manifest, container: str) -> Manifest:

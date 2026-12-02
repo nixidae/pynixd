@@ -507,12 +507,17 @@ class Server:
             # Not `local.execute` with `substitute=1`: a store with no daemon refuses that, and central crashed.
             return await valid_substituting(GoalEngine(self.ctx), local, queue, paths)
 
-        for store in self.ctx.stores.values():
-            if isinstance(store, BuildPodStore):
-                await store.arm(self.ctx.grants, host_key, KubernetesProvider(kubernetes), held, owner_pod)
-                # A successor of a hand-over sweeps nothing: the old process still drains its builds.
-                if self._inherited is None:
-                    self._spawn(store.sweep)
+        stores = [store for store in self.ctx.stores.values() if isinstance(store, BuildPodStore)]
+        if not stores:
+            return
+        # One for every store: one watch of the nodes and one of the build pods (nixidae/nixidae#1827).
+        provider = KubernetesProvider(kubernetes)
+        self._spawn(provider.watch_cluster)
+        for store in stores:
+            await store.arm(self.ctx.grants, host_key, provider, held, owner_pod)
+            # A successor of a hand-over sweeps nothing: the old process still drains its builds.
+            if self._inherited is None:
+                self._spawn(store.sweep)
 
     def _provisioner(self, controller_key: str) -> Provisioner | None:
         """The provisioner `provisioning.pools` asks for, or None for no pools."""

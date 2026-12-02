@@ -410,14 +410,6 @@ class BuildPodStore(ScheduledStore):
     def transfer_conn(self, options: SetOptionsRequest | None = None) -> AbstractAsyncContextManager[Connection]:
         raise InfrastructureError(f"{self.store_id}: a build pod store has no connection")
 
-    async def _watch(self, kubernetes: KubernetesProvider, name: str, watch: BuildPodWatch) -> None:
-        try:
-            await kubernetes.watch_build_pod(name, watch)
-        except ProviderError as error:
-            # The build goes back to the queue: with no watch, nothing says how the pod ended.
-            log.warning("build_pod_watch_failed", pod=name, error=str(error))
-            watch.lost(str(error))
-
     async def build(
         self,
         request: BuildDerivationRequest,
@@ -497,36 +489,35 @@ class BuildPodStore(ScheduledStore):
             )
             priority = self.spec.priority_class(depth)
             times = PodTimes(asked=time.monotonic())
-            await self.kubernetes.start_build_pod(
-                template,
-                name,
-                self.owner,
-                secret,
-                farm,
-                priority_class=priority,
-                runner=fill,
-                size=size,
-                traceparent=traceparent,
-            )
-            times.created = time.monotonic()
-            log.info(
-                "build_pod_started",
-                pod=name,
-                drv=str(request.drv_path),
-                depth=depth,
-                priority_class=priority,
-                template=template,
-                cores=size.cores,
-                cpu_millis=size.cpu_millis,
-                memory_bytes=size.memory_bytes,
-                cpu_source=size.cpu_source,
-                memory_source=size.memory_source,
-            )
             watch = BuildPodWatch(self.spec.container)
             message: str | None = None
             used: BuildResources | None = None
-            async with anyio.create_task_group() as watching:
-                watching.start_soon(self._watch, self.kubernetes, name, watch)
+            with self.kubernetes.watching(name, watch):
+                await self.kubernetes.start_build_pod(
+                    template,
+                    name,
+                    self.owner,
+                    secret,
+                    farm,
+                    priority_class=priority,
+                    runner=fill,
+                    size=size,
+                    traceparent=traceparent,
+                )
+                times.created = time.monotonic()
+                log.info(
+                    "build_pod_started",
+                    pod=name,
+                    drv=str(request.drv_path),
+                    depth=depth,
+                    priority_class=priority,
+                    template=template,
+                    cores=size.cores,
+                    cpu_millis=size.cpu_millis,
+                    memory_bytes=size.memory_bytes,
+                    cpu_source=size.cpu_source,
+                    memory_source=size.memory_source,
+                )
                 with anyio.move_on_after(self.spec.schedule_seconds):
                     await watch.placed.wait()
                     times.placed = time.monotonic()
@@ -552,7 +543,6 @@ class BuildPodStore(ScheduledStore):
                 if message is None:
                     with anyio.move_on_after(_ENDED_SECONDS):
                         await watch.ended.wait()
-                watching.cancel_scope.cancel()
             times.ended = time.monotonic()
             if message is None:
                 # No result line: the termination message, which a pod that dies after writing it still has.
