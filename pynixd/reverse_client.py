@@ -9,6 +9,7 @@ server, and serves incoming ``nix-daemon --stdio`` sessions via
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import os
 from typing import TYPE_CHECKING
@@ -26,10 +27,13 @@ from .hangup import ssh_hangup
 from .provisioning.ticket import LEASE_COMMAND, JoinTicket, Lease
 from .proxy import DaemonProxy
 from .serde.auth import Role
+from .ssh_auth import load_pinned_keys
 from .store.local_host import BuildCapacity
 from .wire import SSHNixReader, SSHNixWriter
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from .context import PynixdContext
 
 log = structlog.get_logger(__name__)
@@ -57,21 +61,17 @@ async def write_lease(path: anyio.Path, lease: Lease) -> None:
 
 
 class _ReverseSSHServer(asyncssh.SSHServer):
-    """SSH server that authenticates the controller only when a join ticket names its key.
+    """SSH server that admits the controller keys it is given, or any key when it is given none.
 
-    Trust runs one way on the reverse path: the acceptor verifies the
-    builder's host key before registration, and the builder serves
-    whatever answers its dial. The dial travels an already-authenticated
-    tunnel (WireGuard), and the builder's own host key is ephemeral by
-    default, so a controller pin on this side would be friction with no
-    threat model behind it. Issue #75.
-
-    A provisioned builder holds a join token, a secret the registration
-    gives away: it serves only the controller key its ticket names.
+    On the reverse path the builder dials and then serves SSH, so whoever
+    answers the dial logs in as the controller and gets a trusted
+    `nix-daemon` session. With no pin, a spoofed name or a hostile path
+    can add unsigned paths to this store, and the real controller later
+    builds on them. nixidae/security#59.
     """
 
-    def __init__(self, controller: asyncssh.SSHKey | None = None) -> None:
-        self._controller = controller
+    def __init__(self, controllers: Sequence[asyncssh.SSHKey] | None = None) -> None:
+        self._controllers = controllers
 
     def begin_auth(self, username: str) -> bool:
         return True
@@ -80,7 +80,26 @@ class _ReverseSSHServer(asyncssh.SSHServer):
         return True
 
     def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
-        return self._controller is None or key == self._controller
+        return self._controllers is None or key in self._controllers
+
+
+def controller_pins(settings: ReverseInitiatorSettings, ticket_key: str | None) -> list[asyncssh.SSHKey] | None:
+    """The controller keys a dial admits: the ticket's, else `controller_keys`, else `None` for any key."""
+    if ticket_key is not None:
+        return [asyncssh.import_public_key(ticket_key)]
+    if settings.controller_keys is None:
+        return None
+    return load_pinned_keys(settings.controller_keys)
+
+
+def dials_loopback(host: str) -> bool:
+    """Whether *host* names this machine, where no other party can answer the dial."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class ReverseInitiator:
@@ -114,6 +133,7 @@ class ReverseInitiator:
         }
         self._registration = json.dumps(self._registration_info).encode()
         """What `pynixd-register` answers: the info, with the ticket's token once a dial read one."""
+        self._warned_unpinned = False
 
     async def _declare_capacity(self) -> None:
         if self._settings.max_jobs is not None or self._settings.schedule_mode is not ScheduleMode.proxy:
@@ -156,16 +176,23 @@ class ReverseInitiator:
         # A key file read, or a 2048-bit RSA key made: both stall the loop.
         host_keys = await anyio.to_thread.run_sync(self._load_host_keys)
         host, port = self._settings.acceptor_host, self._settings.acceptor_port
-        controller: asyncssh.SSHKey | None = None
+        ticket_key: str | None = None
         registration = self._registration_info
         if self._settings.join_ticket is not None:
             ticket = JoinTicket.model_validate_json(await anyio.Path(self._settings.join_ticket).read_text())
             host = ticket.acceptor_host or host
             port = ticket.acceptor_port or port
-            if ticket.controller_key is not None:
-                controller = asyncssh.import_public_key(ticket.controller_key)
+            ticket_key = ticket.controller_key
             registration = {**registration, "join_token": ticket.token}
         self._registration = json.dumps(registration).encode()
+        controllers = await anyio.to_thread.run_sync(controller_pins, self._settings, ticket_key)
+        if controllers is None and not dials_loopback(host) and not self._warned_unpinned:
+            self._warned_unpinned = True
+            log.warning(
+                "reverse_initiator_unpinned",
+                host=host,
+                detail="any party that answers this dial gets a trusted session; set controller_keys",
+            )
 
         log.info("reverse_initiator_connecting", host=host, port=port, ticket=self._settings.join_ticket is not None)
 
@@ -173,7 +200,7 @@ class ReverseInitiator:
             host,
             port,
             server_host_keys=host_keys,
-            server_factory=lambda: _ReverseSSHServer(controller),
+            server_factory=lambda: _ReverseSSHServer(controllers),
             authorized_client_keys=None,
             process_factory=self._handle_request,
             encoding=None,
@@ -247,10 +274,9 @@ class ReverseInitiator:
                 SSHNixReader(process.stdin, identifier="reverse-initiator"),
                 SSHNixWriter(process.stdout, identifier="reverse-initiator"),
                 ctx=self._ctx,
-                # The session on this channel is the controller this builder
-                # dialled: no other party answers that address but the tunnel
-                # makes reachable, and the acceptor pinned this builder's key
-                # before it listened. A USER here refuses every
+                # The session on this channel is the party that answered the
+                # dial, admitted by `controller_pins` (a ticket's key or
+                # `controller_keys`, else any key). A USER here refuses every
                 # input-addressed build the controller delegates, so
                 # delegation through a reverse builder never works (the
                 # controller blacklists the builder after the first refusal).

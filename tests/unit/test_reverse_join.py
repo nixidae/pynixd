@@ -105,7 +105,7 @@ async def test_an_empty_pin_list_admits_join_tokens_only() -> None:
 
 def test_a_ticketed_builder_serves_only_the_controller_it_names() -> None:
     controller = _key()
-    named = _ReverseSSHServer(controller)
+    named = _ReverseSSHServer([controller])
 
     assert named.validate_public_key("controller", controller)
     assert not named.validate_public_key("controller", _key())
