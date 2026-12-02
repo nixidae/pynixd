@@ -125,6 +125,9 @@ class ScheduledStore(Store):
         self.build_limit = BuildLimit(str(self.store_id), build_slots, self.pressure_settings)
         self.on_capacity: Callable[[], None] | None = None
         """Called when the build limit rises; the scheduler sets it to its trigger."""
+        self.builds_running: Callable[[], int] | None = None
+        """The builds that hold a slot here, as the scheduler counts them for its gate. `None`: no
+        scheduler places builds here, and the build limit stays where it is."""
         self.setup_seconds: float | None = None
         """What a build here costs beyond its own run and transfers, as measured; `None` takes
         `ranking.remote_setup_seconds`. A build pod store learns its pods' fixed cost (`BuildPodStore`)."""
@@ -237,7 +240,11 @@ class ScheduledStore(Store):
 
     def on_pressure_sample(self, health: SystemHealth) -> None:
         """Move the build limit for one sample of this store's host, and pass the sample on."""
-        if self.build_limit.observe(health, self._building(), time.monotonic()) and self.on_capacity is not None:
+        if (
+            self.builds_running is not None
+            and self.build_limit.observe(health, self.builds_running(), time.monotonic())
+            and self.on_capacity is not None
+        ):
             self.on_capacity()
         for listener in tuple(self.sample_listeners):
             listener(health)
@@ -289,10 +296,6 @@ class ScheduledStore(Store):
                 cooldown=cooldown,
             )
         self._schedule_reconnect()
-
-    def _building(self) -> int:
-        """Builds running on this store, as the build limit counts them."""
-        return 0
 
     def _schedule_reconnect(self) -> None:
         """A failure here asks nothing to reconnect: there is no connection."""

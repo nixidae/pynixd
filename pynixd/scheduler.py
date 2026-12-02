@@ -94,6 +94,25 @@ def waits_on_nested(builds: Iterable[QueuedBuild]) -> set[BuildId]:
     return {outer for build in builds if not build.is_done for outer in build.nested_in}
 
 
+def running_builds(builds: Sequence[QueuedBuild]) -> dict[StoreId, int]:
+    """The builds that hold a slot, per store: the count the gate and the build limit both read.
+
+    **The count is of builds, not connections.** `DaemonStore.in_flight`
+    answers `pool.active_connections`, which a single `QueryPathInfo`
+    raises. Counted as builds, one query fills the single slot of `-j1`
+    (nixidae/nixidae#235), and each client query of the local store costs
+    it a build's worth of score, so builds go remote (nixidae/nixidae#1125).
+    A daemonless local store has no pool at all: a count from the store saw
+    0 builds, so one fall took its limit to 1 and no rise came (nixidae/nixidae#1808).
+    """
+    waiting = waits_on_nested(builds)
+    counts: dict[StoreId, int] = {}
+    for build in builds:
+        if build.is_building and build.assigned_store_id and build.build_id not in waiting:
+            counts[build.assigned_store_id] = counts.get(build.assigned_store_id, 0) + 1
+    return counts
+
+
 class Scheduler:
     """Schedules builds across stores based on locality and DAG deps."""
 
@@ -174,8 +193,7 @@ class Scheduler:
             builder_may_come=self.placer.builder_may_come,
         )
         for client in [*self.stores.values(), self.local_builder]:
-            client.on_capacity = self.trigger
-            client.sample_listeners.add(self.on_sample)
+            self._watch(client)
 
     def _start_failures(self) -> dict[StoreId, StartFailure[ScheduledStore]]:
         return {
@@ -239,6 +257,16 @@ class Scheduler:
         """Signal that a scheduling pass is needed."""
         self.trigger_event.set()
 
+    def _watch(self, store: ScheduledStore) -> None:
+        """Feed *store*'s build limit this scheduler's count, and run a pass when the limit rises."""
+        store.on_capacity = self.trigger
+        store.builds_running = functools.partial(self.running_on, store.store_id)
+        store.sample_listeners.add(self.on_sample)
+
+    def running_on(self, store_id: StoreId) -> int:
+        """The builds that hold a slot of *store_id* now."""
+        return running_builds(self.queue.queue).get(store_id, 0)
+
     def on_store_added(self, store: ScheduledStore, dynamic: bool = False) -> None:
         """Hook called by Server when a new store is added.
 
@@ -249,8 +277,7 @@ class Scheduler:
         log.info("store_added_to_scheduler", store_id=store.store_id, dynamic=dynamic)
         if not store.no_schedule:
             self.allocator.add_store(store)
-            store.on_capacity = self.trigger
-            store.sample_listeners.add(self.on_sample)
+            self._watch(store)
         if dynamic and store.feature_matrix:
             self.add_dynamic_features(store.feature_matrix)
         if store.pool is not None:
@@ -528,21 +555,11 @@ class Scheduler:
         self,
         pending: list[QueuedBuild],
     ) -> tuple[list[QueuedBuild], dict[StoreId, int]]:
-        """Triage pending builds into schedulable, and count the running builds per store.
-
-        **The count is of builds, not connections.** `DaemonStore.in_flight`
-        answers `pool.active_connections`, which a single `QueryPathInfo`
-        raises. Counted as builds, one query fills the single slot of `-j1`
-        (nixidae/nixidae#235), and each client query of the local store costs
-        it a build's worth of score, so builds go remote (nixidae/nixidae#1125).
-        """
+        """Triage pending builds into schedulable, and count the running builds per store (`running_builds`)."""
         schedulable: list[QueuedBuild] = []
 
         assigned_count: dict[StoreId, int] = {s.store_id: 0 for s in self.stores.values()}
-        waiting = waits_on_nested(pending)
-        for build in pending:
-            if build.is_building and build.assigned_store_id and build.build_id not in waiting:
-                assigned_count[build.assigned_store_id] += 1
+        assigned_count.update(running_builds(pending))
 
         for build in pending:
             if build.is_building:

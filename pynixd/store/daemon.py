@@ -287,9 +287,6 @@ class DaemonStore(ScheduledStore):
         self.conn_counter += 1
         return await self.create_conn()
 
-    def _building(self) -> int:
-        return self.build_pool.active_connections
-
     # ── Reconnect loop ──────────────────────────────────────────────
 
     def _schedule_reconnect(self) -> None:

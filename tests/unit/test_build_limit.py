@@ -189,8 +189,47 @@ async def test_a_rising_limit_runs_a_scheduling_pass() -> None:
     assert store.build_limit.limit == 1
     scheduler.trigger_event = anyio.Event()
 
-    store.build_pool.active_connections = 1
+    await _run_builds(scheduler, 1)
     store.on_pressure_sample(_health())
 
     assert store.build_limit.limit == 2
     assert scheduler.trigger_event.is_set()
+
+
+async def _run_builds(scheduler: Scheduler, count: int) -> None:
+    """Put *count* builds on the local store as a worker runs them, with no connection open."""
+    for name in "0123456789abcd"[:count]:
+        build_id, _ = await scheduler.queue.enqueue(
+            _request(name), from_goal_path=True, goal_request_id=RequestId(7), options=_options(64)
+        )
+        build = scheduler.queue.by_id[build_id]
+        build.assigned_store_id = LOCAL_STORE_ID
+        build.worker = anyio.CancelScope()
+
+
+async def test_the_limit_counts_the_builds_the_scheduler_runs_not_connections() -> None:
+    """A daemonless local store has no build pool, so it saw 0 builds.
+
+    Then one fall took the limit from 16 to 1, and no rise ever came: a rise
+    needs every slot in use. dynhetz held 1 slot for an hour. nixidae/nixidae#1808.
+    """
+    store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
+    scheduler = Scheduler(ctx)
+    store.build_limit = BuildLimit("local", 64, PressureSettings(initial_limit=16, settle=0.0))
+    store.on_pressure_sample(_health())
+    await _run_builds(scheduler, 12)
+    assert store.build_pool.active_connections == 0
+
+    store.on_pressure_sample(_health(memory_full=5.0, available_gib=8.0))
+    assert store.build_limit.limit == 6, "a fall halves the 12 builds that run"
+
+    store.on_pressure_sample(_health())
+    assert store.build_limit.limit == 7, "12 builds fill 6 slots, so a quiet sample adds one"
+
+
+async def test_a_store_no_scheduler_watches_keeps_its_limit() -> None:
+    store = MockStore("unscheduled", feature_matrix={"x86_64-linux": set()})
+    store.build_limit = BuildLimit("unscheduled", 64, PressureSettings(initial_limit=4, settle=0.0))
+    store.on_pressure_sample(_health(memory_full=50.0, available_gib=0.5))
+    assert store.build_limit.limit == 64
