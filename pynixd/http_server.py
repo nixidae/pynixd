@@ -106,6 +106,11 @@ hash in Nix32 (`binary-cache-store.cc`), other uploaders by a hash in Base16. An
 under this name, so it holds nothing but a hash, `.nar` and a compression suffix."""
 
 
+_STORE_HASH = re.compile(r"[0-9a-df-np-sv-z]{32}")
+"""A store path's hash part, 160 bits in Nix32 (`StorePath::HashLen`): the only name a `.narinfo` has.
+A request names one, and it reaches the store's lookup and each upstream's URL, so nothing else may."""
+
+
 class UploadNeedsCredentialsError(ValueError):
     """Uploads are on, and nothing authenticates them."""
 
@@ -336,6 +341,8 @@ class PynixdHttpServer:
     async def handle_narinfo(self, request: web.Request) -> web.Response:
         """Serve a ``.narinfo`` file for a given store path hash."""
         hash_part = request.match_info["hash"]
+        if not _STORE_HASH.fullmatch(hash_part):
+            return web.Response(status=HTTPStatus.NOT_FOUND, text="not found\n")
 
         # Resolve hash → full path
         path = await self.resolve_path(hash_part)
@@ -381,10 +388,12 @@ class PynixdHttpServer:
     async def handle_nar(self, request: web.Request) -> web.StreamResponse:
         """Stream raw NAR data for a given store path."""
         filename = request.match_info["filename"]
-        # Standard format is /nar/<hash>.nar[.comp]
-        hash_part = filename.split(".", 1)[0]
+        name = _NAR_FILE.fullmatch(filename)
+        if name is None:
+            return web.Response(status=HTTPStatus.NOT_FOUND, text="not found\n")
+        hash_part = name["hash"]
 
-        if not filename.endswith(".nar"):
+        if name["ext"]:
             # We only serve raw NARs. If Nix asks for .xz or other, we return 404
             # so it might fall back to .nar if it wants.
             return web.Response(
