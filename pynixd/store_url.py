@@ -316,6 +316,12 @@ def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
             "port": port,
             "username": authority.username,
             # A URL names no host key file. The config files' apply, and OpenSSH's defaults where they name none.
+            # NIX-DEVIATION (#27): `SSHMaster::addCommonSSHOpts` (`ssh.cc:95`) sets no `StrictHostKeyChecking`,
+            # so a daemon's `ssh`, with no terminal to ask, refuses a host those files do not name. pynixd trusts
+            # such a host on first use and refuses a changed key, as OpenSSH's `accept-new`
+            # (nixidae/nixidae#1811): a client's builder then works with no step on the daemon's host. The cost
+            # is a first dial a machine in the middle can answer. Measure how many such builders a deployment
+            # has before it pins them, to reverse it.
             "known_hosts": [],
             "ssh_config": list(SSH_NG_CONFIG_FILES),
             "host_public_key": host_public_key,

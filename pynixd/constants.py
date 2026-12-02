@@ -2,6 +2,7 @@
 Nix daemon protocol constants and magic numbers.
 """
 
+from pathlib import Path
 from typing import Final
 
 # The feature names are wire constants, and `nix_daemon_protocol` holds them
@@ -104,6 +105,12 @@ SSH_KEEPALIVE_COUNT_MAX: Final[int] = 4
 OPENSSH_CONFIG_FILES: Final = ("~/.ssh/config", "/etc/ssh/ssh_config")
 OPENSSH_USER_KNOWN_HOSTS: Final = ("~/.ssh/known_hosts", "~/.ssh/known_hosts2")
 OPENSSH_GLOBAL_KNOWN_HOSTS: Final = ("/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2")
+
+SSH_KNOWN_HOSTS_FILE: Final = Path("/var/lib/pynixd/known_hosts")
+"""Where pynixd records the key each SSH peer presents first. nixidae/nixidae#1811."""
+SSH_KNOWN_HOSTS_FILE_ENV: Final = "PYNIXD_SSH_KNOWN_HOSTS_FILE"
+ACCEPT_ANY_HOST_KEY: Final = "accept-any"
+"""The `known_hosts` of an SSH store that accepts any host key: a loopback VM whose key changes at each boot."""
 
 
 # ── Stderr message types ──────────────────────────────────────────

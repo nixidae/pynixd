@@ -29,6 +29,7 @@ from ..config import (
 )
 from ..connection import Connection
 from ..constants import (
+    ACCEPT_ANY_HOST_KEY,
     OPENSSH_GLOBAL_KNOWN_HOSTS,
     OPENSSH_USER_KNOWN_HOSTS,
     SSH_ENCRYPTION_ALGS,
@@ -37,6 +38,7 @@ from ..constants import (
 )
 from ..monitor import DummyResourceMonitor, GenericResourcePoller, ResourceMonitor
 from ..psi import DiskSpace
+from ..ssh_known_hosts import FirstUseClient, read_known_hosts, record_file, settle
 from ..wire import SSHNixReader, SSHNixWriter
 from .daemon import SSHD_DEFAULT_MAX_SESSIONS, DaemonStore
 
@@ -135,7 +137,7 @@ class SSHStore(DaemonStore):
         client_keys: list[str | Path | asyncssh.SSHKey] | None = None,
         settings: PynixdSettings | None = None,
         persistent_connection: bool = True,
-        known_hosts: str | list[str] | None = None,
+        known_hosts: str | list[str] = ACCEPT_ANY_HOST_KEY,
         host_public_key: str | None = None,
         compress: bool = False,
         connect_timeout: float | None = None,
@@ -144,10 +146,8 @@ class SSHStore(DaemonStore):
         """Initialise SSH connection state, backoff, and resource monitor settings."""
         self.persistent_connection = persistent_connection
         self.ssh_config = ssh_config or []
-        # The spec has no default for this, so a configuration answered it.
-        # `None` is `asyncssh`'s "accept any host key", and it is now written
-        # rather than implied. Issue nixidae/nixidae#204.
         self.known_hosts = known_hosts
+        self.known_hosts_file = record_file(settings)
         self.host_public_key = host_public_key
         self.compress = compress
         self.connect_timeout = connect_timeout
@@ -371,9 +371,10 @@ class SSHStore(DaemonStore):
                     port=self.port,
                 )
                 openssh = await self._openssh_config()
+                known_hosts = await self._known_hosts(openssh)
                 connect_kwargs: dict[str, Any] = {
                     "host": self.host,
-                    "known_hosts": await self._known_hosts(openssh),
+                    "known_hosts": known_hosts,
                     "encryption_algs": SSH_ENCRYPTION_ALGS,
                     "keepalive_interval": SSH_KEEPALIVE_INTERVAL,
                     "keepalive_count_max": SSH_KEEPALIVE_COUNT_MAX,
@@ -393,7 +394,12 @@ class SSHStore(DaemonStore):
                     connect_kwargs["compression_algs"] = ["zlib@openssh.com", "zlib"]
                 if self.connect_timeout is not None:
                     connect_kwargs["connect_timeout"] = self.connect_timeout
-                self.conn = await asyncssh.connect(**connect_kwargs)
+                if isinstance(known_hosts, asyncssh.SSHKnownHosts):
+                    path = self.known_hosts_file
+                    connect_kwargs["client_factory"] = lambda: FirstUseClient(known_hosts, path)
+                conn = await asyncssh.connect(**connect_kwargs)
+                await settle(conn)
+                self.conn = conn
                 # Reset backoff on success
                 self.backoff = self.INITIAL_BACKOFF
                 self.last_failure = 0.0
@@ -422,22 +428,19 @@ class SSHStore(DaemonStore):
         return await anyio.to_thread.run_sync(lambda: read_openssh_config(files, host, port, username))
 
     async def _known_hosts(self, openssh: OpenSSHConfig | None = None) -> KnownHostsArg:
-        """What `asyncssh` checks the host key against.
+        """What `asyncssh` checks the host key against: the pin, `None` for any key, else the entries for first use.
 
-        A list keeps the files that exist: `asyncssh` raises on a missing one,
-        and OpenSSH skips it. With none left, an empty set accepts no key;
-        `()` would read only `~/.ssh/known_hosts` (nixidae/nixidae#1172).
-        With *openssh*, its files follow, and `None` is never the answer:
-        `asyncssh` reads that as "accept any key".
+        The entries are every file that exists of `known_hosts`, then *openssh*'s, then the first-use
+        record. A host they do not name is trusted on first use (`FirstUseClient`). An empty list here
+        never reaches `asyncssh`, which reads it as `~/.ssh/known_hosts` alone (nixidae/nixidae#1172).
         """
         if self.host_public_key is not None:
             return ([asyncssh.import_public_key(self.host_public_key)], [], [], [], [], [], [])
-        if openssh is None and not isinstance(self.known_hosts, list):
-            return self.known_hosts
-        named = [self.known_hosts] if isinstance(self.known_hosts, str) else list(self.known_hosts or ())
+        if self.known_hosts == ACCEPT_ANY_HOST_KEY:
+            return None
+        named = [self.known_hosts] if isinstance(self.known_hosts, str) else list(self.known_hosts)
         paths = [Path(path).expanduser() for path in [*named, *(openssh.known_hosts if openssh else ())]]
-        present = [str(path) for path in paths if await anyio.Path(path).exists()]
-        return present or asyncssh.import_known_hosts("")
+        return await anyio.to_thread.run_sync(read_known_hosts, [*paths, self.known_hosts_file])
 
     async def open_channel[T](self, open_on: Callable[[asyncssh.SSHClientConnection], Awaitable[T]]) -> T:
         """*open_on* the SSH connection; once more on a fresh one when a reused connection turns out closed.

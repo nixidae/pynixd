@@ -149,14 +149,19 @@ def test_a_configured_builder_is_not_a_substituters_store() -> None:
 
 
 async def test_the_default_known_hosts_files_are_read_when_present(tmp_path: Path) -> None:
-    present = tmp_path / "known_hosts"
+    present = tmp_path / "builders.known_hosts"
     present.write_text(f"builder {HOST_KEY}\n")
     spec = _ssh("ssh-ng://builder").model_copy(update={"known_hosts": [str(tmp_path / "absent"), str(present)]})
-    assert await SSHSubprocessStore(spec)._known_hosts() == [str(present)]
+    known = await SSHSubprocessStore(spec)._known_hosts()
+    assert isinstance(known, asyncssh.SSHKnownHosts)
+    assert known.match("builder", "", 22)[0] == [asyncssh.import_public_key(HOST_KEY)]
 
 
-async def test_no_known_hosts_file_accepts_no_key(tmp_path: Path) -> None:
-    """`None` would accept any key, and `()` only `~/.ssh/known_hosts` (nixidae/nixidae#1172)."""
+async def test_no_known_hosts_file_names_no_key(tmp_path: Path) -> None:
+    """An empty list, never `None` (any key) nor `()` (only `~/.ssh/known_hosts`, nixidae/nixidae#1172).
+
+    The host is then trusted on first use (`FirstUseClient`).
+    """
     spec = _ssh("ssh-ng://builder").model_copy(update={"known_hosts": [str(tmp_path / "absent")]})
     known = await SSHSubprocessStore(spec)._known_hosts()
     assert isinstance(known, asyncssh.SSHKnownHosts)
@@ -195,13 +200,16 @@ def test_the_config_files_name_the_host_key_files_and_the_keys(tmp_path: Path) -
     assert (other.identity_files, other.known_hosts) == (None, ())
 
 
-async def test_the_config_names_no_host_key_file_and_no_key_is_accepted(tmp_path: Path) -> None:
-    """`known_hosts: null` is `asyncssh`'s "accept any key"; beside a config it adds no file, and a key is still checked."""
-    spec = _ssh("ssh-ng://builder").model_copy(update={"known_hosts": None})
+async def test_accept_any_beside_a_config_accepts_any_key() -> None:
+    """`accept-any` is `asyncssh`'s `None`: no file is read, and no key is recorded."""
+    spec = _ssh("ssh-ng://builder").model_copy(update={"known_hosts": "accept-any"})
     openssh = OpenSSHConfig(files=(), known_hosts=(), identity_files=None)
-    known = await SSHSubprocessStore(spec)._known_hosts(openssh)
-    assert isinstance(known, asyncssh.SSHKnownHosts)
-    assert not any(known.match("builder", "", 22)[:3])
+    assert await SSHSubprocessStore(spec)._known_hosts(openssh) is None
+
+
+def test_null_is_the_older_spelling_of_accept_any() -> None:
+    spec = SSHSubprocessStoreSpec.model_validate({"store_id": "builder", "host": "builder", "known_hosts": None})
+    assert spec.known_hosts == "accept-any"
 
 
 async def test_a_dead_host_leaves_the_client_op_to_the_daemon_where_one_runs() -> None:

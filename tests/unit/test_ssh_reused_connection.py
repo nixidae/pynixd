@@ -20,7 +20,7 @@ class DialingSSHStore(SSHStore):
     """Dials a new stand-in connection only when none is cached, as `SSHStore.ensure_ssh` does."""
 
     def __init__(self) -> None:
-        spec = SSHSubprocessStoreSpec(store_id=StoreId("peer"), host="peer", monitor=False, known_hosts=None)
+        spec = SSHSubprocessStoreSpec(store_id=StoreId("peer"), host="peer", monitor=False, known_hosts="accept-any")
         super().__init__(spec)
         self.init_ssh_state(monitor_enabled=False, persistent_connection=True)
         self.dials: list[asyncssh.SSHClientConnection] = []

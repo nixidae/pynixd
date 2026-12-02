@@ -8,7 +8,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -19,7 +19,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd_store.s3_url import https_url
 from pynixd_store.store_layout import Overlay, StoreLayout
 
-from .constants import STALL_TRACEBACK_MAX_BYTES
+from .constants import ACCEPT_ANY_HOST_KEY, SSH_KNOWN_HOSTS_FILE, STALL_TRACEBACK_MAX_BYTES
 from .experiments import Experiment
 from .nix_config import NixConfig
 from .op_routes import OPERATION_NAMES, OpRoute
@@ -1476,33 +1476,24 @@ class SSHSubprocessStoreSpec(StoreSpecBase):
     port: int | None = 22
     """`null` takes the `Port` of `ssh_config`, else 22."""
     username: str | None = None
-    known_hosts: str | list[str] | None
-    """The file that names the host key of this builder, or `null` for none.
+    known_hosts: str | list[str] = Field(default_factory=list)
+    """Where the host key of this builder is named: a file, or a list of files read when they exist.
 
-    A list names files read when they exist, as OpenSSH reads its defaults.
-    No file existing accepts no key. With `ssh_config`, the files it names
-    are read after these, and `null` adds no file: no key is accepted
-    unchecked.
+    A host these files do not name is trusted on first use, as OpenSSH's
+    `StrictHostKeyChecking=accept-new`: pynixd records the key it first
+    presents in `ssh_known_hosts_file` and refuses any other key later. A
+    host they name with other keys is refused. With `ssh_config`, the files
+    it names are read after these. nixidae/nixidae#1811.
 
-    **This field has no default, so a configuration has to answer it.** A Nix
-    build store sees the whole content of every build that a client pushes,
-    and it returns the store paths that the client then registers as valid.
-    The host key is the check that makes the far side the machine the
-    configuration named, and a machine in the middle of that path substitutes
-    a build output without it.
-
-    `null` is `asyncssh`'s "accept any host key", which is what every SSH
-    store did before this field existed. It stays reachable, because a
-    loopback connection to a local virtual machine has no exposure worth the
-    ceremony, and because pynixd often runs as root where the `known_hosts`
-    of a user holds nothing. Writing it is the point: the choice is in the
-    configuration rather than in a default.
-
-    `nix` asks the same question. A `nix.buildMachines` entry carries
-    `publicHostKey`, and `ssh-ng://` verifies against it, so a person moving
-    a builder from `nix.buildMachines` to `stores` used to lose the check
-    without being told. Issue nixidae/nixidae#204.
+    `"accept-any"` accepts any host key, for a loopback connection to a local
+    virtual machine whose key changes at each boot. `null` is the older
+    spelling of it.
     """
+
+    @field_validator("known_hosts", mode="before")
+    @classmethod
+    def _null_accepts_any(cls, value: object) -> object:
+        return ACCEPT_ANY_HOST_KEY if value is None else value
 
     monitor: bool = True
     client_keys: list[Any] = Field(default_factory=list)
@@ -1591,28 +1582,23 @@ class SSHSocketStoreSpec(StoreSpecBase):
     port: int = 22
     username: str | None = None
     socket_path: Path = Path("/nix/var/nix/daemon-socket/socket")
-    known_hosts: str | None
-    """The file that names the host key of this builder, or `null` for none.
+    known_hosts: str | list[str] = Field(default_factory=list)
+    """Where the host key of this builder is named: a file, or a list of files read when they exist.
 
-    **This field has no default, so a configuration has to answer it.** A Nix
-    build store sees the whole content of every build that a client pushes,
-    and it returns the store paths that the client then registers as valid.
-    The host key is the check that makes the far side the machine the
-    configuration named, and a machine in the middle of that path substitutes
-    a build output without it.
+    A host these files do not name is trusted on first use, as OpenSSH's
+    `StrictHostKeyChecking=accept-new`: pynixd records the key it first
+    presents in `ssh_known_hosts_file` and refuses any other key later. A
+    host they name with other keys is refused. nixidae/nixidae#1811.
 
-    `null` is `asyncssh`'s "accept any host key", which is what every SSH
-    store did before this field existed. It stays reachable, because a
-    loopback connection to a local virtual machine has no exposure worth the
-    ceremony, and because pynixd often runs as root where the `known_hosts`
-    of a user holds nothing. Writing it is the point: the choice is in the
-    configuration rather than in a default.
-
-    `nix` asks the same question. A `nix.buildMachines` entry carries
-    `publicHostKey`, and `ssh-ng://` verifies against it, so a person moving
-    a builder from `nix.buildMachines` to `stores` used to lose the check
-    without being told. Issue nixidae/nixidae#204.
+    `"accept-any"` accepts any host key, for a loopback connection to a local
+    virtual machine whose key changes at each boot. `null` is the older
+    spelling of it.
     """
+
+    @field_validator("known_hosts", mode="before")
+    @classmethod
+    def _null_accepts_any(cls, value: object) -> object:
+        return ACCEPT_ANY_HOST_KEY if value is None else value
 
     monitor: bool = True
     client_keys: list[Any] = Field(default_factory=list)
@@ -1915,6 +1901,13 @@ class PynixdSettings(BaseSettings):
 
     What Nix's `trusted-users` grants, tied to the key and never to the
     username a client sends.
+    """
+    ssh_known_hosts_file: Path = SSH_KNOWN_HOSTS_FILE
+    """Where pynixd records the key each SSH peer presents on first use, in OpenSSH's `known_hosts` format.
+
+    Every SSH connection pynixd dials reads it, unless a pin names the peer's key. A peer recorded here
+    that presents another key is refused, and pynixd never rewrites an entry: delete the line to accept
+    a new key. A file pynixd cannot write fails the connection. nixidae/nixidae#1811.
     """
 
     remote_settings: list[str] = Field(default_factory=lambda: ["timeout", "max-silent-time", "keep-going"])

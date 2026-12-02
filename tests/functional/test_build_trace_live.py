@@ -170,7 +170,7 @@ async def test_a_build_on_a_pynixd_builder_is_part_of_the_controller_s_trace(tmp
                 username=server_b.username,
                 client_keys=[key],
                 # A server this test started on the loopback interface: there is no host key to pin.
-                known_hosts=None,
+                known_hosts="accept-any",
                 nix_bin=str(NIX_BIN),
                 monitor=False,
             )

@@ -120,7 +120,6 @@ async def build_one(job_dir: Path, result_path: Path, clock: PodClock) -> int:
         host=job.central_host,
         port=job.central_port,
         username="pod",
-        known_hosts=None,
         host_public_key=job.central_host_key,
         client_keys=[str(job_dir / KEY_NAME)],
         no_schedule=True,

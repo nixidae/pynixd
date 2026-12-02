@@ -33,7 +33,7 @@ class TestThePoolTakesIt:
             SSHSubprocessStoreSpec(
                 store_id=StoreId("subprocess"),
                 host="nowhere.invalid",
-                known_hosts=None,
+                known_hosts="accept-any",
             ),
         )
 
@@ -49,7 +49,7 @@ class TestThePoolTakesIt:
             SSHSocketStoreSpec(
                 store_id=StoreId("socket"),
                 host="nowhere.invalid",
-                known_hosts=None,
+                known_hosts="accept-any",
                 socket_path=Path("/nowhere"),
             ),
         )

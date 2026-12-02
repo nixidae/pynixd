@@ -147,10 +147,11 @@ in
           stores.builder2 = {
             type = "ssh-subprocess";
             host = "builder2";
-            # `null` accepts any host key, which is what every SSH store did
-            # before this field existed. It is worth writing only for a peer
-            # with no exposure, such as a local virtual machine.
-            known_hosts = null;
+            # Without `known_hosts`, pynixd trusts the host key on first use
+            # and refuses a changed one. `"accept-any"` accepts any key: worth
+            # writing only for a peer with no exposure, such as a local
+            # virtual machine whose key changes at each boot.
+            known_hosts = "accept-any";
             systems = [ "aarch64-linux" ];
             priority = 0.5;
           };

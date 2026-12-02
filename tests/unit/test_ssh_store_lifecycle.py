@@ -24,7 +24,7 @@ See issue nixidae/nixidae#203.
 from __future__ import annotations
 
 import contextlib
-from typing import NoReturn, cast
+from typing import TYPE_CHECKING, NoReturn, cast
 
 import anyio
 import asyncssh
@@ -36,6 +36,9 @@ from pynixd.constants import SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL
 from pynixd.store.pool import ConnectionPool
 from pynixd.store.ssh import SSHStore, SSHSubprocessStore
 from pynixd_store.background import Background
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class RecordingSSHStore(SSHStore):
@@ -76,9 +79,8 @@ def _store(*, persistent: bool = True) -> RecordingSSHStore:
             port=31122,
             monitor=False,
             persistent_connection=persistent,
-            # The peer of this fixture is a local virtual machine, which is
-            # the case the `null` form is for. Issue nixidae/nixidae#204.
-            known_hosts=None,
+            # The peer of this fixture is a local virtual machine, the case `accept-any` is for.
+            known_hosts="accept-any",
         )
     )
 
@@ -199,8 +201,23 @@ class TestPoolEmptyNotification:
             await pool._notify_if_empty()
 
 
+async def _connect_kwargs(monkeypatch: pytest.MonkeyPatch, **fields: object) -> dict[str, object]:
+    """What `ensure_ssh` hands `asyncssh.connect` for a spec with *fields*."""
+    seen: dict[str, object] = {}
+
+    async def _capture(**kwargs: object) -> object:
+        seen.update(kwargs)
+        raise OSError("the probe stops here")
+
+    monkeypatch.setattr(asyncssh, "connect", _capture)
+    spec = SSHSubprocessStoreSpec.model_validate({"store_id": "builder", "host": "builder", "monitor": False, **fields})
+    with contextlib.suppress(OSError):
+        await SSHSubprocessStore(spec).ensure_ssh()
+    return seen
+
+
 @pytest.mark.anyio
-async def test_the_host_key_file_of_the_spec_reaches_asyncssh(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_host_key_file_of_the_spec_reaches_asyncssh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The field is the whole point, so assert where it lands.
 
     A store sees the content of every build pushed to it and returns the
@@ -209,55 +226,35 @@ async def test_the_host_key_file_of_the_spec_reaches_asyncssh(monkeypatch: pytes
     the spec holds and the connection ignores would read as that check being
     on. Issue nixidae/nixidae#204.
     """
-    seen: dict[str, object] = {}
+    key = asyncssh.import_public_key(asyncssh.generate_private_key("ssh-ed25519").export_public_key())
+    named = tmp_path / "builders.known_hosts"
+    named.write_text(f"builder {key.export_public_key().decode()}")
+    seen = await _connect_kwargs(monkeypatch, known_hosts=str(named))
 
-    async def _capture(**kwargs: object) -> object:
-        seen.update(kwargs)
-        raise OSError("the probe stops here")
-
-    monkeypatch.setattr(asyncssh, "connect", _capture)
-    store = SSHSubprocessStore(
-        SSHSubprocessStoreSpec(
-            store_id=StoreId("builder"),
-            host="builder",
-            monitor=False,
-            known_hosts="/etc/ssh/ssh_known_hosts",
-        )
-    )
-    with contextlib.suppress(Exception):
-        await store.ensure_ssh()
-
-    assert seen["known_hosts"] == "/etc/ssh/ssh_known_hosts"
+    known = seen["known_hosts"]
+    assert isinstance(known, asyncssh.SSHKnownHosts)
+    assert known.match("builder", "", 22)[0] == [key]
+    assert "client_factory" in seen, "a host no entry names is trusted on first use"
 
 
 @pytest.mark.anyio
 async def test_accepting_any_host_key_is_written_and_not_implied(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`None` is `asyncssh`'s "accept any host key", and it stays reachable.
+    """`accept-any` is `asyncssh`'s "accept any host key": a loopback VM whose key changes at each boot.
 
-    A loopback peer has no exposure worth the ceremony, and pynixd often runs
-    as root where the `known_hosts` of a user holds nothing. What changed is
-    that a configuration writes it. Issue nixidae/nixidae#204.
+    Left out, `known_hosts` trusts the host on first use. nixidae/nixidae#1811.
     """
-    seen: dict[str, object] = {}
-
-    async def _capture(**kwargs: object) -> object:
-        seen.update(kwargs)
-        raise OSError("the probe stops here")
-
-    monkeypatch.setattr(asyncssh, "connect", _capture)
-    store = SSHSubprocessStore(
-        SSHSubprocessStoreSpec(
-            store_id=StoreId("builder"),
-            host="builder",
-            monitor=False,
-            known_hosts=None,
-        )
-    )
-    with contextlib.suppress(Exception):
-        await store.ensure_ssh()
-
+    seen = await _connect_kwargs(monkeypatch, known_hosts="accept-any")
     assert "known_hosts" in seen
     assert seen["known_hosts"] is None
+    assert "client_factory" not in seen
+
+
+@pytest.mark.anyio
+async def test_a_pinned_host_key_turns_first_use_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = asyncssh.generate_private_key("ssh-ed25519").export_public_key().decode().strip()
+    seen = await _connect_kwargs(monkeypatch, host_public_key=key)
+    assert isinstance(seen["known_hosts"], tuple)
+    assert "client_factory" not in seen
 
 
 @pytest.mark.anyio
@@ -272,7 +269,7 @@ async def test_a_silent_builder_is_probed_with_keepalives(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(asyncssh, "connect", _capture)
     store = SSHSubprocessStore(
-        SSHSubprocessStoreSpec(store_id=StoreId("builder"), host="builder", monitor=False, known_hosts=None)
+        SSHSubprocessStoreSpec(store_id=StoreId("builder"), host="builder", monitor=False, known_hosts="accept-any")
     )
     with contextlib.suppress(Exception):
         await store.ensure_ssh()
@@ -294,7 +291,7 @@ class _Process:
 def test_a_closed_process_is_not_kept() -> None:
     """A store kept every process it opened: 16,586 after a Chromium build, which a full collection walked."""
     store = SSHSubprocessStore(
-        SSHSubprocessStoreSpec(store_id=StoreId("builder"), host="builder", monitor=False, known_hosts=None)
+        SSHSubprocessStoreSpec(store_id=StoreId("builder"), host="builder", monitor=False, known_hosts="accept-any")
     )
     first, second, third = _Process(), _Process(), _Process()
     store.track_process(cast("asyncssh.SSHClientProcess[bytes]", first))

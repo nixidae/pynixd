@@ -35,7 +35,9 @@ from tests._conftest.fixtures import (
     cleanup_extra_stores,
     cleanup_stores,
     clear_instrumentation,
+    known_hosts,
     profiler,
+    session_known_hosts,
     tmp_path,
 )
 from tests._conftest.helpers import (
@@ -84,6 +86,7 @@ __all__ = [
     "cleanup_stores",
     "clear_instrumentation",
     "configure_test_logging",
+    "known_hosts",
     "make_test_spec",
     "nix_env",
     "postgres_cluster",
@@ -106,6 +109,7 @@ __all__ = [
     "serde_path",
     "serde_path_set",
     "server_uri",
+    "session_known_hosts",
     "session_logging",
     "set_log_levels",
     "ssh_admin_uri",

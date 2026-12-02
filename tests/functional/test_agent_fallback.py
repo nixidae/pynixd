@@ -37,7 +37,7 @@ async def test_a_refused_upload_falls_back_to_sftp(pynixd_server: Server) -> Non
             port=pynixd_server.port,
             username="test",
             client_keys=[str(SESSION_SSH_KEYS / "id_user")],
-            known_hosts=None,
+            known_hosts="accept-any",
             nix_bin=str(NIX_BIN),
             systems={system},
             probe=False,

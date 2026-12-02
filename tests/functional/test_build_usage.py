@@ -103,7 +103,7 @@ async def test_a_pynixd_builder_sends_its_record(tmp_path: Path) -> None:
                 port=builder.port,
                 username=builder.username,
                 client_keys=[key],
-                known_hosts=None,
+                known_hosts="accept-any",
                 nix_bin=str(NIX_BIN),
                 monitor=False,
             )

@@ -13,6 +13,7 @@ import anyio.to_thread
 import pytest
 import structlog
 
+from pynixd.constants import SSH_KNOWN_HOSTS_FILE_ENV
 from pynixd.testing import clear_test_stash
 from pynixd.unix_socket import _SUN_PATH_MAX
 from tests._conftest.constants import (
@@ -51,6 +52,22 @@ def _prune_client_processor(frame: Any, options: object) -> Any:
 
 
 # ── Autouse fixtures ──────────────────────────────────────────────
+
+
+@pytest.fixture(scope="session", autouse=True)
+def session_known_hosts(tmp_path_factory: pytest.TempPathFactory) -> Generator[None]:
+    """A first-use record for the session's servers, never `/var/lib/pynixd/known_hosts`."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(SSH_KNOWN_HOSTS_FILE_ENV, str(tmp_path_factory.mktemp("ssh") / "known_hosts"))
+        yield
+
+
+@pytest.fixture(autouse=True)
+def known_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Each test's own first-use record: one test's peer key never refuses another's."""
+    path = tmp_path / "known_hosts"
+    monkeypatch.setenv(SSH_KNOWN_HOSTS_FILE_ENV, str(path))
+    return path
 
 
 @pytest.fixture(autouse=True)

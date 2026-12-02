@@ -215,8 +215,6 @@ vivariumLib.mkTest (
             host = "control";
             username = "root";
             client_keys = [ "/etc/ssh/delegator_key" ];
-            # A guest on a private segment; nothing in the path to pin against.
-            known_hosts = null;
             systems = [ pkgs.stdenv.hostPlatform.system ];
           };
         };
