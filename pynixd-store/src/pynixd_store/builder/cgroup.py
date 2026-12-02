@@ -56,6 +56,19 @@ def own_cgroup(proc_self_cgroup: str) -> str | None:
     return None
 
 
+def delegation(proc_self_cgroup: str) -> Path | None:
+    """The cgroup this process's builds go below: its own, or the parent of the `pynixd` leaf it moved into.
+
+    Under systemd that is the unit's cgroup. In a container with its own cgroup namespace it is `ROOT`.
+    """
+    path = own_cgroup(proc_self_cgroup)
+    if path is None:
+        return None
+    own = ROOT / path.lstrip("/")
+    # A second pynixd process in the same delegation, such as a test's, finds itself in the leaf already.
+    return own.parent if own.name == LEAF else own
+
+
 def quota_cores(cpu_max_texts: list[str]) -> int | None:
     """The cores the tightest of these `cpu.max` quotas allows, rounded up; `None` when none sets one."""
     limits = []
@@ -101,15 +114,11 @@ def cgroup_cores(root: Path, path: str) -> int | None:
 def _base() -> Path | None:
     """The delegated cgroup that build cgroups go below, made ready once per process; `None` when there is none."""
     try:
-        path = own_cgroup(Path("/proc/self/cgroup").read_text())
+        own = delegation(Path("/proc/self/cgroup").read_text())
     except OSError:
         return None
-    if path is None:
+    if own is None:
         return None
-    own = ROOT / path.lstrip("/")
-    # A second pynixd process in the same delegation, such as a test's, finds itself in the leaf already.
-    if own.name == LEAF:
-        own = own.parent
     if not all(os.access(own / name, os.W_OK) for name in ("cgroup.procs", "cgroup.subtree_control")):
         return None
     try:

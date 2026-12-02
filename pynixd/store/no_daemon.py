@@ -11,9 +11,11 @@ pynixd's sandbox builds (nixidae/nixidae#1541).
 from __future__ import annotations
 
 import contextlib
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
+from pynixd_store.builder.cgroup import delegation
 from pynixd_store.nix_config import nix_at_least, nix_environment, read_nix_version
 
 from ..exceptions import NoDaemonError
@@ -52,6 +54,16 @@ class NoDaemonStore(LocalHost):
     @property
     def _features_from_config(self) -> bool:
         return False
+
+    def build_cgroup(self) -> Path | None:
+        """The settings' cgroup, else pynixd's own: its builds run below it, in a systemd unit and in a pod alike."""
+        configured = super().build_cgroup()
+        if configured is not None:
+            return configured
+        try:
+            return delegation(Path("/proc/self/cgroup").read_text())
+        except OSError:
+            return None
 
     @property
     def probes_own_builder(self) -> bool:

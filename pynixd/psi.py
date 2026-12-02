@@ -177,9 +177,10 @@ class CgroupMemory:
     and the host's figures read as plenty of room (nixidae/nixidae#1568).
     """
 
-    limit_bytes: int
-    """The `memory.high` or `memory.max` that leaves the least room, over the cgroup and its ancestors."""
-    available_bytes: int
+    limit_bytes: int | None
+    """The `memory.high` or `memory.max` that leaves the least room, over the cgroup and its ancestors; `None`: no
+    level has one, and the host's memory bounds the builds."""
+    available_bytes: int | None
     """That limit less what its cgroup holds and cannot reclaim. Page cache counts as free, so a cgroup full of
     cache is not full; `shmem` counts as held, because with no swap it stays."""
     pressure: PsiMetric | None = None
@@ -199,7 +200,7 @@ class SystemHealth:
     disk: DiskSpace | None = None
     """The store's filesystem, when the monitor can see it. nixidae/nixidae#1013."""
     build_memory: CgroupMemory | None = None
-    """The cgroup the store's builds run in, when it has a memory limit and the monitor knows it."""
+    """The cgroup the store's builds run in, when the monitor knows it."""
     timestamp: float = field(default_factory=time.monotonic)
 
     @property
@@ -217,7 +218,7 @@ class SystemHealth:
         """The memory the store's builds may use, in kB: the host's, bounded by their cgroup's limit."""
         host = self.meminfo if self.meminfo and self.meminfo.mem_total else None
         cgroup = self.build_memory
-        if cgroup is None:
+        if cgroup is None or cgroup.limit_bytes is None or cgroup.available_bytes is None:
             return host
         total, available = cgroup.limit_bytes // 1024, max(0, cgroup.available_bytes) // 1024
         if host is None:
@@ -231,19 +232,15 @@ class SystemHealth:
 
     @property
     def memory_full(self) -> float | None:
-        """PSI `memory` `full` `avg10`: the larger of the builds' cgroup's and the host's.
+        """PSI `memory` `full` `avg10` of the builds' cgroup, else of the host.
 
-        Builds stall in their cap while the host is calm, and they stall too when other cgroups starve the host.
+        A cgroup's PSI counts its own tasks' stalls whatever the cause: a cap, or other cgroups that starve the host.
+        The host's figure adds only tasks that are not builds. On dynhetz, idle sessions swapping pages back in held
+        host `full avg10` at 1-5 % while the build cgroup stalled 0.29 s in 27 min (nixidae/nixidae#1808).
         """
-        figures = [
-            metric.full_avg10
-            for metric in (
-                self.build_memory.pressure if self.build_memory is not None else None,
-                self.psi.memory if self.psi is not None else None,
-            )
-            if metric is not None
-        ]
-        return max(figures, default=None)
+        if self.build_memory is not None and self.build_memory.pressure is not None:
+            return self.build_memory.pressure.full_avg10
+        return self.psi.memory.full_avg10 if self.psi is not None else None
 
 
 def parse_loadavg(text: str) -> float:

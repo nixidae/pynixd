@@ -146,9 +146,13 @@ class LocalHost(ScheduledStore):
         self.monitor = monitor
 
     def build_memory_sampler(self) -> Callable[[], Awaitable[CgroupMemory | None]] | None:
-        """A sampler of the cgroup this store's builds run in, when the settings name one."""
-        cgroup = self.pressure_settings.build_cgroup
+        """A sampler of the cgroup this store's builds run in, when the store knows it."""
+        cgroup = self.build_cgroup()
         return None if cgroup is None else local_build_memory(cgroup)
+
+    def build_cgroup(self) -> Path | None:
+        """The cgroup this store's builds run in: the settings', since a daemon's builds run in the daemon's unit."""
+        return self.pressure_settings.build_cgroup
 
     def _replace_monitor(self, monitor: ResourceMonitor) -> None:
         monitor.disk_fn = self.disk_sampler()

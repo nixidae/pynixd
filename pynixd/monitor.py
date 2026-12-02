@@ -340,14 +340,17 @@ def local_disk(path: Path, floor: Callable[[], int] = lambda: 0) -> Callable[[],
 async def cgroup_memory(
     cgroup: Path, read_fn: Callable[[str], Coroutine[None, None, str | None]]
 ) -> CgroupMemory | None:
-    """The room under the tightest memory limit over *cgroup* and its ancestors; `None` when none has a limit.
+    """The room under the tightest memory limit over *cgroup* and its ancestors, and *cgroup*'s memory pressure.
 
     A limit can sit on an ancestor (a slice) as well as on the unit, so each level with one counts, and the level
-    with the least room decides. The pressure is *cgroup*'s own, which covers every build beneath it.
+    with the least room decides. The pressure is *cgroup*'s own, which covers every build beneath it; it counts
+    with no limit too. `None` when there is neither a limit nor a pressure file.
     """
-    tightest: CgroupMemory | None = None
+    tightest: tuple[int, int] | None = None
     for level in (cgroup, *cgroup.parents):
-        if level == CGROUP_ROOT or not level.is_relative_to(CGROUP_ROOT):
+        # `CGROUP_ROOT` counts: in a pod's cgroup namespace it is the container's cgroup, with the pod's limit. The
+        # host's real root has no `memory.max`, so it adds no limit.
+        if not level.is_relative_to(CGROUP_ROOT):
             break
         limits = [await read_fn(str(level / name)) for name in ("memory.high", "memory.max")]
         limit = min((b for text in limits if text and (b := parse_memory_limit(text)) is not None), default=None)
@@ -357,12 +360,13 @@ async def cgroup_memory(
         if current is None or stat is None:
             continue
         held = max(0, int(current) - reclaimable_bytes(parse_memory_stat(stat)))
-        if tightest is None or limit - held < tightest.available_bytes:
-            tightest = CgroupMemory(limit_bytes=limit, available_bytes=limit - held)
-    if tightest is not None:
-        text = await read_fn(str(cgroup / "memory.pressure"))
-        tightest.pressure = parse_psi_resource(text) if text else None
-    return tightest
+        if tightest is None or limit - held < tightest[1]:
+            tightest = (limit, limit - held)
+    text = await read_fn(str(cgroup / "memory.pressure"))
+    pressure = parse_psi_resource(text) if text else None
+    if tightest is None:
+        return None if pressure is None else CgroupMemory(limit_bytes=None, available_bytes=None, pressure=pressure)
+    return CgroupMemory(limit_bytes=tightest[0], available_bytes=tightest[1], pressure=pressure)
 
 
 def local_build_memory(cgroup: Path) -> Callable[[], Awaitable[CgroupMemory | None]]:

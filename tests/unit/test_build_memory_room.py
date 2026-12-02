@@ -20,6 +20,7 @@ from pynixd.daemon_extensions.pynixd_host_health import HEALTH_JSON
 from pynixd.monitor import GenericResourcePoller, cgroup_memory
 from pynixd.pressure import BuildLimit, LimitReason
 from pynixd.psi import CgroupMemory, MemInfo, PsiMetric, PsiSnapshot, SystemHealth
+from pynixd_store.builder.cgroup import delegation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -89,10 +90,30 @@ async def test_a_tighter_ancestor_decides() -> None:
     assert (memory.limit_bytes, memory.available_bytes) == (16 * GIB, 4 * GIB)
 
 
-async def test_no_limit_leaves_the_host_s_figures() -> None:
+async def test_no_limit_leaves_the_host_s_room_and_keeps_the_cgroup_s_pressure() -> None:
     files = {**SG1, f"{UNIT}/memory.high": "max\n", f"{UNIT}/memory.max": "max\n"}
 
+    memory = await cgroup_memory(UNIT, _reader(files))
+
+    assert memory == CgroupMemory(limit_bytes=None, available_bytes=None, pressure=PsiMetric(**_PRESSURE_FIELDS))
+    host = MemInfo(mem_total=64 * 1024 * 1024, mem_available=30 * 1024 * 1024)
+    assert SystemHealth(meminfo=host, build_memory=memory).room == host
+
+
+async def test_no_limit_and_no_pressure_file_is_no_cgroup() -> None:
+    files = {f"{UNIT}/memory.high": "max\n", f"{UNIT}/memory.max": "max\n"}
+
     assert await cgroup_memory(UNIT, _reader(files)) is None
+
+
+_PRESSURE_FIELDS = {
+    "some_avg10": 59.87,
+    "some_avg60": 60.55,
+    "some_avg300": 61.09,
+    "full_avg10": 59.85,
+    "full_avg60": 60.52,
+    "full_avg300": 61.04,
+}
 
 
 def _sg1(build_memory: CgroupMemory | None) -> SystemHealth:
@@ -129,21 +150,49 @@ def test_a_cap_full_of_cache_lets_the_limit_rise() -> None:
     assert (limit.limit, limit.reason) == (32, LimitReason.slow_start)
 
 
-def test_a_thrashing_host_lowers_the_limit_of_an_idle_cap() -> None:
-    """Pods outside the build cgroup can starve the host; the builds stall all the same."""
-    limit = _limit()
-    limit.observe(_sg1(None), running=0, now=0.0)
-
-    idle = CgroupMemory(limit_bytes=20 * GIB, available_bytes=18 * GIB, pressure=PsiMetric())
-    starved = SystemHealth(
+def _starved(build_full: float) -> SystemHealth:
+    """Pods outside the build cgroup starve the host: 2 of 125 GB free, host `full avg10` 30 %."""
+    return SystemHealth(
         psi=PsiSnapshot(memory=PsiMetric(full_avg10=30.0)),
         meminfo=MemInfo(mem_total=125 * 1024 * 1024, mem_available=2 * 1024 * 1024),
         cores=48.0,
-        build_memory=idle,
+        build_memory=CgroupMemory(
+            limit_bytes=20 * GIB, available_bytes=18 * GIB, pressure=PsiMetric(full_avg10=build_full)
+        ),
     )
-    limit.observe(starved, running=8, now=10.0)
+
+
+def test_a_starved_host_lowers_the_limit_once_its_builds_stall() -> None:
+    """The cgroup's PSI counts its builds' stalls whatever the cause, so a starved host shows there when it costs them."""
+    limit = _limit()
+    limit.observe(_sg1(None), running=0, now=0.0)
+    limit.observe(_starved(build_full=30.0), running=8, now=10.0)
 
     assert (limit.limit, limit.reason) == (4, LimitReason.memory_pressure)
+
+
+def test_a_starved_host_whose_builds_do_not_stall_does_not_lower_the_limit() -> None:
+    limit = _limit()
+    limit.observe(_sg1(None), running=0, now=0.0)
+    limit.observe(_starved(build_full=0.0), running=8, now=10.0)
+
+    assert limit.limit == 32
+
+
+def test_host_stalls_outside_the_build_cgroup_do_not_lower_the_limit() -> None:
+    """dynhetz, 2026-12-02 14:52 UTC: host `full avg10` 2.39 % at 10 of 61 GB free, from sessions swapping in idle
+    pages; the build cgroup (no memory limit) read 0.01 %. The limit fell 16 to 3 to 1. nixidae/nixidae#1808."""
+    limit = BuildLimit("local", 48, PressureSettings(settle=10.0))
+    dynhetz = SystemHealth(
+        psi=PsiSnapshot(memory=PsiMetric(full_avg10=2.39)),
+        meminfo=MemInfo(mem_total=61 * 1024 * 1024, mem_available=10 * 1024 * 1024),
+        cores=16.0,
+        build_memory=CgroupMemory(limit_bytes=None, available_bytes=None, pressure=PsiMetric(full_avg10=0.01)),
+    )
+    limit.observe(dynhetz, running=0, now=0.0)
+    limit.observe(dynhetz, running=16, now=10.0)
+
+    assert (limit.limit, limit.reason) == (32, LimitReason.slow_start)
 
 
 def test_placement_sizes_builds_to_the_cap() -> None:
@@ -189,3 +238,45 @@ async def test_each_sample_carries_the_build_cgroup() -> None:
 
     assert [h.build_memory.limit_bytes for h in seen if h.build_memory] == [20 * GIB]
     assert seen[0].memory_full == pytest.approx(59.85)
+
+
+@pytest.mark.parametrize(
+    ("proc_self_cgroup", "expected"),
+    [
+        ("0::/system.slice/pynixd.service\n", "/sys/fs/cgroup/system.slice/pynixd.service"),
+        ("0::/system.slice/pynixd.service/pynixd\n", "/sys/fs/cgroup/system.slice/pynixd.service"),
+        ("0::/\n", "/sys/fs/cgroup"),
+        ("0::/pynixd\n", "/sys/fs/cgroup"),
+    ],
+    ids=["systemd", "systemd-leaf", "pod", "pod-leaf"],
+)
+def test_a_daemonless_pynixd_s_builds_run_below_its_delegation(proc_self_cgroup: str, expected: str) -> None:
+    """Under systemd the unit's cgroup; in a pod's cgroup namespace the root, which is the container's cgroup."""
+    assert delegation(proc_self_cgroup) == Path(expected)
+
+
+ROOT = Path("/sys/fs/cgroup")
+
+
+async def test_a_pod_s_limit_sits_on_the_namespace_root() -> None:
+    pod = {
+        f"{ROOT}/memory.high": "max\n",
+        f"{ROOT}/memory.max": str(8 * GIB),
+        f"{ROOT}/memory.current": str(6 * GIB),
+        f"{ROOT}/memory.stat": "anon 6442450944\nfile 0\nshmem 0\nslab_reclaimable 0\n",
+        f"{ROOT}/memory.pressure": QUIET,
+    }
+
+    memory = await cgroup_memory(ROOT, _reader(pod))
+
+    assert memory == CgroupMemory(limit_bytes=8 * GIB, available_bytes=2 * GIB, pressure=PsiMetric())
+
+
+async def test_the_host_s_root_adds_no_limit() -> None:
+    """The real root has `memory.pressure` and `memory.stat`, and no `memory.max`."""
+    files = {**SG1, f"{UNIT}/memory.high": "max\n", f"{UNIT}/memory.max": "max\n", f"{ROOT}/memory.pressure": PRESSURE}
+
+    memory = await cgroup_memory(UNIT, _reader(files))
+
+    assert memory is not None
+    assert (memory.limit_bytes, memory.available_bytes) == (None, None)
