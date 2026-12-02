@@ -34,17 +34,33 @@ from hypothesis import given, reject, settings, strategies as st
 
 from nix_daemon_protocol import wire_message
 from nix_daemon_protocol.add_build_log import AddBuildLogRequest
+from nix_daemon_protocol.add_indirect_root import AddIndirectRootRequest
 from nix_daemon_protocol.add_multiple_to_store import AddMultipleToStoreRequest
 from nix_daemon_protocol.add_perm_root import AddPermRootRequest
+from nix_daemon_protocol.add_signatures import AddSignaturesRequest
+from nix_daemon_protocol.add_temp_root import AddTempRootRequest
+from nix_daemon_protocol.add_temp_roots import AddTempRootsRequest
 from nix_daemon_protocol.add_to_store import AddToStoreRequest
 from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest
 from nix_daemon_protocol.build_paths import BuildPathsRequest
+from nix_daemon_protocol.build_paths_with_results import BuildPathsWithResultsRequest
 from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.context import ReadContext
+from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.exceptions import DaemonProtocolError
+from nix_daemon_protocol.is_valid_path import IsValidPathRequest
+from nix_daemon_protocol.nar_from_path import NarFromPathRequest
+from nix_daemon_protocol.query_derivation_output_map import QueryDerivationOutputMapRequest
 from nix_daemon_protocol.query_missing import QueryMissingRequest
+from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartRequest
+from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
+from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
 from nix_daemon_protocol.query_realisation import QueryRealisationRequest
+from nix_daemon_protocol.query_referrers import QueryReferrersRequest
+from nix_daemon_protocol.query_substitutable_path_info import QuerySubstitutablePathInfoRequest
+from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsRequest
+from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest
 from nix_daemon_protocol.set_options import SetOptionsRequest
@@ -324,8 +340,23 @@ NESTED = frozenset(XP)
         "count",
     ],
 )
-def test_a_known_build_request_reads_the_same(case: Case) -> None:
-    compare(case)
+@pytest.mark.parametrize(
+    "request_type", [BuildPathsRequest, BuildPathsWithResultsRequest], ids=["plain", "with-results"]
+)
+def test_a_known_build_request_reads_the_same(case: Case, request_type: type[BuildPathsRequest]) -> None:
+    """`BuildPathsWithResults` reads what `BuildPaths` reads (`daemon.cc:585`)."""
+
+    def fields(r: BuildPathsRequest) -> tuple[object, ...]:
+        return (tuple(p.to_string() for p in r.derived_paths), r.build_mode.name.lower())
+
+    def plain(case: Case) -> Read | Refusal:
+        return _pynixd_reads(case, request_type, fields)
+
+    def interpreted(case: Case) -> Read | Refusal:
+        with _interpreted():
+            return plain(case)
+
+    compare(case, (plain, interpreted))
 
 
 # One codec per drawn example, and fewer examples than `EXTENDED`: a refusal costs about 55 ms in the test guest, most
@@ -963,3 +994,125 @@ def test_a_known_realisation_by_hash_reads_the_same(text: str, run: str) -> None
     _json_verdict(ours, nix_by_hash(case, read))
     if text == REALISATIONS_AS_TEXT[0]:
         assert isinstance(ours, Read), ours
+
+
+SINGLE_PATH: dict[str, type[WireRequest]] = {
+    "IsValidPath": IsValidPathRequest,
+    "QueryReferrers": QueryReferrersRequest,
+    "EnsurePath": EnsurePathRequest,
+    "AddTempRoot": AddTempRootRequest,
+    "QuerySubstitutablePathInfo": QuerySubstitutablePathInfoRequest,
+    "QueryPathInfo": QueryPathInfoRequest,
+    "QueryValidDerivers": QueryValidDeriversRequest,
+    "NarFromPath": NarFromPathRequest,
+    "QueryDerivationOutputMap": QueryDerivationOutputMapRequest,
+}
+"""The requests that start with one `Serialise<StorePath>` and read nothing more before `startWork`."""
+ONE_PATH = [*STORE_PATHS, f"{DRV}/", f"/nix/store/{'e' * 32}-x", f"/nix/store/{'a' * 32}-\udcff"]
+
+
+def _store_path_case(path: str) -> Case:
+    if EMPTY_PATH_ABORTS and not path:
+        pytest.skip("Nix 2.34's `canonPath` asserts on an empty path")
+    if skips_the_dash(path):
+        pytest.skip("the NIX-DEFECT of `check_base`: this Nix reads a hash with no `-` after it")
+    return Case(frame(enc(path)), V38, frozenset())
+
+
+def nix_store_path(source: Give | Numbers) -> str:
+    return str(STORE.print_store_path(STORE.read_store_path_wire(source, V38, [])))
+
+
+def _the_path(r: Any) -> tuple[object, ...]:  # Any: nine request types, each with its own `path` field
+    return (str(r.path),)
+
+
+def _the_paths(r: Any) -> tuple[object, ...]:  # Any: three request types, each with its own `paths` field
+    return (tuple(sorted(str(p) for p in r.paths)),)
+
+
+def _the_text(r: Any) -> tuple[object, ...]:  # Any: two request types, each with its own `path` string
+    return (enc(r.path),)
+
+
+@every_lane
+@pytest.mark.parametrize("op", SINGLE_PATH)
+@pytest.mark.parametrize("path", ONE_PATH)
+def test_a_single_path_request_reads_the_same(op: str, path: str, run: str) -> None:
+    """Each reads `Serialise<StorePath>`, `parseStorePath` of a string, before `startWork` (`daemon.cc`)."""
+    case = _store_path_case(path)
+    ours = _both_codecs(case, SINGLE_PATH[op], _the_path)
+    _same_verdict(ours, nix(case, lambda source: (nix_store_path(source),), Numbers))
+    if path == GOOD:
+        assert isinstance(ours, Read), ours
+
+
+PATH_SETS: dict[str, type[WireRequest]] = {
+    "QuerySubstitutablePaths": QuerySubstitutablePathsRequest,
+    "AddTempRoots": AddTempRootsRequest,
+    "QueryPathInfos": QueryPathInfosRequest,
+}
+"""The requests that carry one `Serialise<StorePathSet>`. `AddTempRoots` and `QueryPathInfos` are Determinate's."""
+SETS = {
+    "two": [frame(2), frame(enc(DRV)), frame(enc(GOOD))],
+    "repeated": [frame(2), frame(enc(GOOD)), frame(enc(GOOD))],
+    "none": [frame(0)],
+    "bad": [frame(2), frame(enc(GOOD)), frame(enc(f"/other/{'a' * 32}-x"))],
+    "short": [frame(1), frame(enc(f"/nix/store/{'a' * 31}-x"))],
+    "cut": [frame(2), frame(enc(GOOD))],
+    "count-2^32": [frame(1 << 32)],
+}
+
+
+@every_lane
+@pytest.mark.parametrize("op", PATH_SETS)
+@pytest.mark.parametrize("data", SETS.values(), ids=SETS)
+def test_a_path_set_request_reads_the_same(op: str, data: list[bytes], run: str) -> None:
+    case = Case(b"".join(data), V38, frozenset())
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        return (tuple(sorted(STORE.print_store_path(p) for p in STORE.read_store_paths_wire(source, V38, []))),)
+
+    ours = _both_codecs(case, PATH_SETS[op], _the_paths)
+    _same_verdict(ours, nix(case, read, Numbers))
+    if data is SETS["two"]:
+        assert isinstance(ours, Read), ours
+
+
+SIGNATURE_SETS: dict[str, list[str]] = {
+    "one": [SIG],
+    "none": [],
+    "repeated": [SIG, SIG],
+    **{f"bad-{i}": [SIG, s] for i, s in enumerate(SIGNATURES[1:])},
+}
+
+
+@every_lane
+@pytest.mark.parametrize("path", [GOOD, f"/other/{'a' * 32}-x"])
+@pytest.mark.parametrize("sigs", SIGNATURE_SETS.values(), ids=SIGNATURE_SETS)
+def test_an_add_signatures_reads_the_same(path: str, sigs: list[str], run: str) -> None:
+    """`AddSignatures` reads a store path, then `Serialise<std::set<Signature>>` (`daemon.cc:986`)."""
+    case = Case(b"".join(map(frame, [enc(path), len(sigs), *map(enc, sigs)])), V38, frozenset())
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        store_path = nix_store_path(source)
+        return (store_path, tuple(sorted(map(_signature, STORE.read_signatures_wire(source, V38, [])))))
+
+    ours = _both_codecs(case, AddSignaturesRequest, lambda r: (str(r.path), tuple(sorted(r.sigs))))
+    _same_verdict(ours, nix(case, read, Numbers))
+    if path == GOOD and sigs is SIGNATURE_SETS["one"]:
+        assert isinstance(ours, Read), ours
+
+
+TEXTS = ["", "abc", "\udcff", "a\0b", "/tmp/r"]
+
+
+@every_lane
+@pytest.mark.parametrize("op", [QueryPathFromHashPartRequest, AddIndirectRootRequest], ids=["hash-part", "indirect"])
+@pytest.mark.parametrize("text", TEXTS)
+def test_a_string_request_reads_the_same(op: type[WireRequest], text: str, run: str) -> None:
+    """`QueryPathFromHashPart` and `AddIndirectRoot` read one string, `readString`, and check nothing before
+    `startWork`; `AddIndirectRoot` then takes `absPath` of it."""
+    case = Case(frame(enc(text)), V38, frozenset())
+    ours = _both_codecs(case, op, _the_text)
+    assert ours == nix(case, lambda source: (huggorm.read_string(source),), Numbers)
