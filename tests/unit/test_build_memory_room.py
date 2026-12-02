@@ -195,6 +195,66 @@ def test_host_stalls_outside_the_build_cgroup_do_not_lower_the_limit() -> None:
     assert (limit.limit, limit.reason) == (32, LimitReason.slow_start)
 
 
+def _io_bound(build_io_full: float | None) -> SystemHealth:
+    """Host `io` `full avg10` at 25 %, the high mark, from tasks outside the build cgroup."""
+    return SystemHealth(
+        psi=PsiSnapshot(io=PsiMetric(full_avg10=25.0)),
+        meminfo=MemInfo(mem_total=61 * 1024 * 1024, mem_available=40 * 1024 * 1024),
+        cores=16.0,
+        build_memory=CgroupMemory(
+            limit_bytes=None,
+            available_bytes=None,
+            pressure=PsiMetric(),
+            io_pressure=None if build_io_full is None else PsiMetric(full_avg10=build_io_full),
+        ),
+    )
+
+
+def test_host_io_stalls_outside_the_build_cgroup_do_not_lower_the_limit() -> None:
+    """dynhetz, 2026-12-02 16:31 UTC: host IO pressure dropped the limit from 32 to 1. nixidae/nixidae#1808."""
+    limit = BuildLimit("local", 48, PressureSettings(settle=10.0))
+    limit.observe(_io_bound(0.4), running=0, now=0.0)
+    limit.observe(_io_bound(0.4), running=16, now=10.0)
+
+    assert (limit.limit, limit.reason) == (32, LimitReason.slow_start)
+
+
+def test_builds_that_stall_on_io_lower_the_limit() -> None:
+    limit = BuildLimit("local", 48, PressureSettings(settle=10.0))
+    limit.observe(_io_bound(0.4), running=0, now=0.0)
+    limit.observe(_io_bound(25.0), running=16, now=10.0)
+
+    assert (limit.limit, limit.reason) == (8, LimitReason.io_pressure)
+
+
+def test_without_the_cgroup_s_io_pressure_the_host_s_decides() -> None:
+    limit = BuildLimit("local", 48, PressureSettings(settle=10.0))
+    limit.observe(_io_bound(0.4), running=0, now=0.0)
+    limit.observe(_io_bound(None), running=16, now=10.0)
+
+    assert (limit.limit, limit.reason) == (8, LimitReason.io_pressure)
+
+
+async def test_the_cgroup_s_io_pressure_is_read() -> None:
+    io = "some avg10=1.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.40 avg60=0.00 avg300=0.00 total=1\n"
+    files = {f"{UNIT}/memory.high": "max\n", f"{UNIT}/memory.max": "max\n", f"{UNIT}/io.pressure": io}
+
+    memory = await cgroup_memory(UNIT, _reader(files))
+
+    assert memory == CgroupMemory(
+        limit_bytes=None, available_bytes=None, io_pressure=PsiMetric(some_avg10=1.0, full_avg10=0.4)
+    )
+    assert SystemHealth(psi=PsiSnapshot(io=PsiMetric(full_avg10=25.0)), build_memory=memory).io_full == 0.4
+
+
+def test_a_peer_sends_the_build_cgroup_s_io_pressure() -> None:
+    sent = _io_bound(3.5)
+
+    got = HEALTH_JSON.validate_json(HEALTH_JSON.dump_json(sent))
+
+    assert got.io_full == pytest.approx(3.5)
+
+
 def test_placement_sizes_builds_to_the_cap() -> None:
     """`choose_cores` reads this room: the host's 57 GB would give a build far more cores than the cap holds."""
     capped = CgroupMemory(limit_bytes=20 * GIB, available_bytes=3 * GIB)

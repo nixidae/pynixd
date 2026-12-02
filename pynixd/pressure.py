@@ -111,15 +111,16 @@ class BuildLimit:
             if mem is None or mem.mem_available < s.memory_full_below_available * mem.mem_total
             else 0.0
         )
+        io_full = health.io_full or 0.0
         if memory_full >= s.memory_full_high:
             return LimitReason.memory_pressure, True
-        if psi is not None and psi.io.full_avg10 >= s.io_full_high:
+        if io_full >= s.io_full_high:
             return LimitReason.io_pressure, True
         if mem is not None and mem.mem_available < min_kb:
             return LimitReason.low_memory, True
         if memory_full > s.memory_full_low:
             return LimitReason.memory_pressure, False
-        if psi is not None and psi.io.full_avg10 > s.io_full_low:
+        if io_full > s.io_full_low:
             return LimitReason.io_pressure, False
         if mem is not None and mem.mem_available < 2 * min_kb:
             return LimitReason.low_memory, False

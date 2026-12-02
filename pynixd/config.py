@@ -314,7 +314,7 @@ class PressureSettings(BaseModel):
     build_cgroup: Path | None = None
     """The cgroup v2 directory the local store's builds run in, such as
     `/sys/fs/cgroup/system.slice/nix-daemon.service`. Its memory limits, and its ancestors', bound the room, and its
-    `memory.pressure` is the memory signal. `None`: the host's. The NixOS module sets the daemon's unit.
+    `memory.pressure` and `io.pressure` are the memory and IO signals. `None`: the host's. The NixOS module sets the daemon's unit.
     nixidae/nixidae#1568."""
 
     decrease_factor: float = 0.5

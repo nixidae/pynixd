@@ -340,7 +340,7 @@ def local_disk(path: Path, floor: Callable[[], int] = lambda: 0) -> Callable[[],
 async def cgroup_memory(
     cgroup: Path, read_fn: Callable[[str], Coroutine[None, None, str | None]]
 ) -> CgroupMemory | None:
-    """The room under the tightest memory limit over *cgroup* and its ancestors, and *cgroup*'s memory pressure.
+    """The room under the tightest memory limit over *cgroup* and its ancestors, and *cgroup*'s memory and IO pressure.
 
     A limit can sit on an ancestor (a slice) as well as on the unit, so each level with one counts, and the level
     with the least room decides. The pressure is *cgroup*'s own, which covers every build beneath it; it counts
@@ -364,9 +364,15 @@ async def cgroup_memory(
             tightest = (limit, limit - held)
     text = await read_fn(str(cgroup / "memory.pressure"))
     pressure = parse_psi_resource(text) if text else None
+    text = await read_fn(str(cgroup / "io.pressure"))
+    io_pressure = parse_psi_resource(text) if text else None
     if tightest is None:
-        return None if pressure is None else CgroupMemory(limit_bytes=None, available_bytes=None, pressure=pressure)
-    return CgroupMemory(limit_bytes=tightest[0], available_bytes=tightest[1], pressure=pressure)
+        if pressure is None and io_pressure is None:
+            return None
+        return CgroupMemory(limit_bytes=None, available_bytes=None, pressure=pressure, io_pressure=io_pressure)
+    return CgroupMemory(
+        limit_bytes=tightest[0], available_bytes=tightest[1], pressure=pressure, io_pressure=io_pressure
+    )
 
 
 def local_build_memory(cgroup: Path) -> Callable[[], Awaitable[CgroupMemory | None]]:

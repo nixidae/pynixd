@@ -185,6 +185,8 @@ class CgroupMemory:
     cache is not full; `shmem` counts as held, because with no swap it stays."""
     pressure: PsiMetric | None = None
     """The build cgroup's own `memory.pressure`."""
+    io_pressure: PsiMetric | None = None
+    """The build cgroup's own `io.pressure`."""
 
 
 @dataclass
@@ -241,6 +243,17 @@ class SystemHealth:
         if self.build_memory is not None and self.build_memory.pressure is not None:
             return self.build_memory.pressure.full_avg10
         return self.psi.memory.full_avg10 if self.psi is not None else None
+
+    @property
+    def io_full(self) -> float | None:
+        """PSI `io` `full` `avg10` of the builds' cgroup, else of the host.
+
+        The host's figure counts every task's IO stalls, builds or not. On dynhetz it dropped the limit from 32 to 1
+        under a load test that averaged two builds (nixidae/nixidae#1808).
+        """
+        if self.build_memory is not None and self.build_memory.io_pressure is not None:
+            return self.build_memory.io_pressure.full_avg10
+        return self.psi.io.full_avg10 if self.psi is not None else None
 
 
 def parse_loadavg(text: str) -> float:
