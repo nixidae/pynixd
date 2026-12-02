@@ -1,0 +1,33 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+COPTS = [
+    "-O2",
+    "-DZSTD_LEGACY_SUPPORT=0",
+    "-DZSTD_MULTITHREAD",
+]
+
+cc_library(
+    name = "lib",
+    srcs = glob([
+        "lib/common/*.c",
+        "lib/compress/*.c",
+        "lib/decompress/*.c",
+        "lib/decompress/*.S",
+        "lib/dictBuilder/*.c",
+    ]),
+    hdrs = glob(["lib/**/*.h"]),
+    copts = COPTS,
+    linkstatic = True,
+)
+
+cc_binary(
+    name = "zstd",
+    srcs = glob([
+        "programs/*.c",
+        "programs/*.h",
+    ]),
+    copts = COPTS,
+    linkopts = ["-pthread"],
+    deps = [":lib"],
+)

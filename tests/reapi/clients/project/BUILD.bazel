@@ -1,0 +1,48 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# An action reads every header its target declares, so `c` has none and `d` has its own.
+cc_library(
+    name = "ab",
+    srcs = [
+        "src/a.c",
+        "src/b.c",
+        "include/shared.h",
+    ],
+    copts = [
+        "-O2",
+        "-Iinclude",
+    ],
+    linkstatic = True,
+)
+
+cc_library(
+    name = "c",
+    srcs = ["src/c.c"],
+    copts = ["-O2"],
+    linkstatic = True,
+)
+
+cc_library(
+    name = "d",
+    srcs = [
+        "src/d.c",
+        "include/leaf.h",
+    ],
+    copts = [
+        "-O2",
+        "-Iinclude",
+    ],
+    linkstatic = True,
+)
+
+cc_binary(
+    name = "program",
+    srcs = ["src/main.c"],
+    copts = ["-O2"],
+    deps = [
+        ":ab",
+        ":c",
+        ":d",
+    ],
+)

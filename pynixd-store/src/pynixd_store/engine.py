@@ -391,20 +391,25 @@ class StoreEngine:
         # A read-only store goes on: SQLite refuses the insert with Nix's message (`read-only-store.sh:32`).
         if not self.writable and not self.read_only:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
-        infos = list(infos)
-        settings = await self.settings()
-        if settings.sync_before_registering:
-            # `registerValidPaths` (`local-store.cc:964`): the files reach the disk before SQLite says they are valid.
-            await anyio.to_thread.run_sync(os.sync)
-        features = settings.experimental_features
+        features = (await self.settings()).experimental_features
         registrations = [await register.prepare(info, self.layout, features) for info in infos]
         if report is not None:
             for registration in registrations:
                 for warning in registration.warnings:
                     await report(Verbosity.WARN, warning)
+        await self._register(registrations)
+
+    async def add_placed(self, files: Iterable[add.PlacedFile]) -> None:
+        """Make the staged *files* valid, in one registration. The caller roots them."""
+        await add.add_placed(self, files, self._register)
+
+    async def _register(self, registrations: list[register.Registration]) -> None:
+        if (await self.settings()).sync_before_registering:
+            # `registerValidPaths` (`local-store.cc:964`): the files reach the disk before SQLite says they are valid.
+            await anyio.to_thread.run_sync(os.sync)
         await self.db.nix.register_valid_paths(registrations)
-        for info in infos:
-            self._on_change(info.path)
+        for registration in registrations:
+            self._on_change(StorePath(path=registration.path))
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> None:
         """`LocalStore::addSignatures` (`local-store.cc:1583`): merge *sigs* into the path's signature set.

@@ -1,0 +1,5 @@
+--- a/include/leaf.h
++++ b/include/leaf.h
+@@ -1 +1 @@
+-#define LEAF 4
++#define LEAF 6

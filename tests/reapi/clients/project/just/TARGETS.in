@@ -1,0 +1,48 @@
+{ "a.o":
+  { "type": "generic"
+  , "outs": ["a.o"]
+  , "deps": ["src/a.c", "include/shared.h"]
+  , "cmds": ["@cc@ -O2 -Iinclude -c src/a.c -o a.o"]
+  }
+, "b.o":
+  { "type": "generic"
+  , "outs": ["b.o"]
+  , "deps": ["src/b.c", "include/shared.h"]
+  , "cmds": ["@cc@ -O2 -Iinclude -c src/b.c -o b.o"]
+  }
+, "c.o":
+  { "type": "generic"
+  , "outs": ["c.o"]
+  , "deps": ["src/c.c"]
+  , "cmds": ["@cc@ -O2 -Iinclude -c src/c.c -o c.o"]
+  }
+, "d.o":
+  { "type": "generic"
+  , "outs": ["d.o"]
+  , "deps": ["src/d.c", "include/leaf.h"]
+  , "cmds": ["@cc@ -O2 -Iinclude -c src/d.c -o d.o"]
+  }
+, "main.o":
+  { "type": "generic"
+  , "outs": ["main.o"]
+  , "deps": ["src/main.c"]
+  , "cmds": ["@cc@ -O2 -Iinclude -c src/main.c -o main.o"]
+  }
+, "program":
+  { "type": "generic"
+  , "outs": ["program"]
+  , "deps": ["a.o", "b.o", "c.o", "d.o", "main.o"]
+  , "cmds": ["@cc@ -o program a.o b.o c.o d.o main.o"]
+  }
+, "": 
+  { "type": "install"
+  , "files":
+    { "a.o": "a.o"
+    , "b.o": "b.o"
+    , "c.o": "c.o"
+    , "d.o": "d.o"
+    , "main.o": "main.o"
+    , "program": "program"
+    }
+  }
+}

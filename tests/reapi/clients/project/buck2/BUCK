@@ -1,0 +1,14 @@
+load(":rules.bzl", "platforms", "program")
+
+platforms(name = "platforms")
+
+program(
+    name = "program",
+    srcs = {
+        "src/a.c": ["include/shared.h"],
+        "src/b.c": ["include/shared.h"],
+        "src/c.c": [],
+        "src/d.c": ["include/leaf.h"],
+        "src/main.c": [],
+    },
+)

@@ -1004,6 +1004,17 @@ class ReverseStoreSpec(StoreSpecBase):
         raise NotImplementedError("Reverse stores are created dynamically, not from config")
 
 
+class ReapiSettings(BaseModel):
+    """The Remote Execution API server (nixidae/nixidae#1599)."""
+
+    path: Path | None = None
+    """A Unix socket for any client, beside the socket of each `reapi` build. Whoever connects runs builds and reads
+    every blob and every store path, so the directory's mode is the access."""
+    runner: Path
+    """`nix/reapi/runner.nix`'s program, in the store. It must be valid in the local store."""
+    platform: str = "x86_64-linux"
+
+
 class BuildPodFarmSpec(BaseModel):
     """Each build pod's `/nix` is a farm of one store path central makes for the build (spike, nixidae/nixidae#1560).
 
@@ -2043,6 +2054,9 @@ class PynixdSettings(BaseSettings):
     https_port: int | None = None
     https_cert: Path | None = None
     https_key: Path | None = None
+
+    reapi: ReapiSettings | None = None
+    """`None` serves none."""
 
     reverse_acceptor: ReverseAcceptorSettings = Field(
         default_factory=lambda: ReverseAcceptorSettings(authorized_builder_keys=None)

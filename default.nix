@@ -208,11 +208,14 @@ let
     inherit anyio httpx;
     httpx-ws = onAnyio pkgs.python3Packages.httpx-ws { inherit httpcore httpx; };
   };
+  reapiProto = pkgs.callPackage ./nix/reapi/proto.nix { };
+  reapiRunner = pkgs.callPackage ./nix/reapi/runner.nix { };
   # The same fork for a test's phases, on nixpkgs' anyio: vivarium's runner brings that one.
   phaseKr8s = pkgs.python3Packages.callPackage "${sources.nanopynix}/nix/kr8s.nix" {
     src = sources.kr8s;
   };
   library = pkgs.python3Packages.callPackage ./nix/pynixd.nix {
+    reapi-proto = reapiProto;
     pythonBuilder = pkgs.python3Packages.buildPythonPackage;
     nix-daemon-protocol = daemon-protocol;
     pynixd-store = store;
@@ -256,6 +259,7 @@ let
   vivariumLib = vivarium.lib;
   krun = pkgs.callPackage ./nix/krun/package.nix { inherit (vivarium.packages) libkrun; };
   buildbarn = pkgs.callPackages ./nix/buildbarn { };
+  inherit (buildbarn) siso;
   remoteCompile = pkgs.callPackage ./nix/buildbarn/remote-compile.nix { };
   sisoChromium = pkgs.callPackage ./nix/buildbarn/chromium.nix {
     inherit (buildbarn) siso;
@@ -408,12 +412,24 @@ let
         vivariumLib.agentSource
         # For its build system: the overlay builds anyio from this source.
         sources.anyio
+        ./nix/reapi/python
       ];
       overlay = pySelf: _pyPrev: {
         pynixd = pySelf.callPackage (own "pynixd" ./.) { };
         nix-daemon-protocol = pySelf.callPackage (own "nix-daemon-protocol" ./nix-daemon-protocol) { };
         pynixd-store = pySelf.callPackage (own "pynixd-store" ./pynixd-store) { };
         vivarium-runner = pySelf.callPackage (mkProject "vivarium-runner" vivariumLib.runnerSource) { };
+        reapi-proto = pySelf.callPackage (ps.mkProject {
+          projectRoot = ./nix/reapi/python;
+          inherit (nanopynix.lib.pythonSet) python;
+          extra = _rendered: {
+            src = pkgs.runCommand "reapi-proto-source" { } ''
+              mkdir $out
+              cp ${./nix/reapi/python/pyproject.toml} $out/pyproject.toml
+              cp -r ${reapiProto}/${pkgs.python3.sitePackages}/reapi_proto $out/
+            '';
+          };
+        }) { };
         vivarium-agent = pySelf.callPackage (mkProject "vivarium-agent" vivariumLib.agentSource) { };
         # The fork, as for `library`. Every lifted package names anyio, so this one serves them all.
         anyio = pySelf.callPackage (ps.mkProject {
@@ -478,6 +494,7 @@ let
       ];
       huggorm = [ ];
       vivarium-runner = [ ];
+      reapi-proto = [ ];
     };
   shellEnv = devEnvFrom (devPythonSetAt "stable" (toString ./.));
   guestEnv = devEnvFrom (devPythonSetAt "stable" "/work");
@@ -1012,6 +1029,49 @@ let
       }
     );
 
+    # pynixd's REAPI server, on recorded compiles. Needs `REAPI_RECORD` and more: tests/derivations/reapi.
+    reapi = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/reapi {
+        inherit package vivariumLib;
+        src = testSrc;
+        nix = defaultNix;
+        runner = reapiRunner;
+      }
+    );
+
+    # Siso inside derivations, over a REAPI socket per build: tests/derivations/reapi-session.
+    reapi-session = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/reapi-session {
+        inherit package vivariumLib siso;
+        nix = defaultNix;
+        runner = reapiRunner;
+      }
+    );
+
+    # Each REAPI client inside derivations, on one project: tests/derivations/reapi-clients.
+    reapi-clients = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/reapi-clients {
+        inherit
+          package
+          vivariumLib
+          siso
+          reapiProto
+          ;
+        nix = defaultNix;
+        runner = reapiRunner;
+      }
+    );
+
+    # The same compiles on a builder in a second guest: tests/derivations/reapi-remote.
+    reapi-remote = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/reapi-remote {
+        inherit package vivariumLib;
+        src = testSrc;
+        nix = defaultNix;
+        runner = reapiRunner;
+      }
+    );
+
     # A store path's files copied as a NAR stream or by the kernel, on btrfs,
     # XFS and ext4, in a QEMU guest. Not a gate on speed.
     # `nix run --file . internal.tests.copy-offload.driver -- --out <abs>`.
@@ -1212,6 +1272,13 @@ in
     inherit remoteCompile;
     chromium = sisoChromium;
   };
+  lib.reapi = {
+    toolchain = import ./nix/reapi/toolchain.nix { inherit lib; };
+    chromium = import ./nix/reapi/chromium.nix {
+      inherit lib;
+      inherit (buildbarn) siso;
+    };
+  };
   nixosModules = {
     default = ./nix/nixos;
     buildbarn = ./nix/buildbarn/module.nix;
@@ -1229,6 +1296,7 @@ in
     };
     inherit
       pkgs
+      reapiRunner
       krun
       buildbarn
       specifictest

@@ -1,0 +1,19 @@
+cxx_library(
+    name = "lib",
+    srcs = glob(["lib/common/*.c", "lib/compress/*.c", "lib/decompress/*.c", "lib/decompress/*.S", "lib/dictBuilder/*.c"]),
+    exported_headers = glob(["lib/**/*.h"]),
+    header_namespace = "",
+    preprocessor_flags = ["-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD"],
+    link_style = "static",
+)
+
+cxx_binary(
+    name = "zstd",
+    srcs = glob(["programs/*.c"]),
+    headers = glob(["programs/*.h"]),
+    header_namespace = "programs",
+    preprocessor_flags = ["-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD"],
+    linker_flags = ["-pthread"],
+    link_style = "static",
+    deps = [":lib"],
+)

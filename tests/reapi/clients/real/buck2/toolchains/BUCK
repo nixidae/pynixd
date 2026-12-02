@@ -1,0 +1,22 @@
+load("@prelude//toolchains:cxx.bzl", "cxx_tools_info_toolchain")
+load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
+load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain")
+load(":defs.bzl", "PYTHON", "platforms", "tools")
+
+platforms(name = "platforms", cpu = "prelude//cpu:x86_64", os = "prelude//os:linux")
+
+tools(name = "tools")
+
+cxx_tools_info_toolchain(
+    name = "cxx",
+    c_flags = ["-O2"],
+    cxx_tools_info = ":tools",
+    # The prelude asks for lld.
+    link_flags = ["-fuse-ld=bfd"],
+    link_style = "static",
+    visibility = ["PUBLIC"],
+)
+
+system_genrule_toolchain(name = "genrule", visibility = ["PUBLIC"])
+
+system_python_bootstrap_toolchain(name = "python_bootstrap", interpreter = PYTHON, visibility = ["PUBLIC"])

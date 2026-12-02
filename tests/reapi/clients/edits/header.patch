@@ -1,0 +1,5 @@
+--- a/include/shared.h
++++ b/include/shared.h
+@@ -1 +1 @@
+-#define SHARED 1
++#define SHARED 2

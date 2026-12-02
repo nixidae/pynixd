@@ -1,0 +1,5 @@
+--- a/src/d.c
++++ b/src/d.c
+@@ -2 +2 @@
+-int d(void) { return LEAF; }
++int d(void) { return LEAF + 1; }

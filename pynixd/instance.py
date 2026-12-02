@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import importlib
 import os
 import socket
 import sys
@@ -1241,6 +1242,15 @@ class Server:
         if s.reverse_initiator.enabled:
             initiator = _optional.reverse_client.ReverseInitiator(self.ctx, s.reverse_initiator)
             self._spawn(initiator.run)
+
+        if s.reapi is not None:
+            if not isinstance(local_store, LocalDBStore) or self.ctx.scheduler is None:
+                raise RuntimeError("reapi needs a local store with a database, and the scheduler")
+            # A thread: grpclib and the generated protobuf code take long to import.
+            reapi = await anyio.to_thread.run_sync(lambda: importlib.import_module("pynixd.reapi.server"))
+            local_store.action_server = reapi.action_server(s.reapi, local_store, self.ctx.scheduler)
+            if s.reapi.path is not None:
+                self._spawn(reapi.serve, s.reapi, s.reapi.path, local_store, self.ctx.scheduler)
 
         if self.unix_server is not None:
             serve_unix_clients(self.unix_server, self.ctx, self._spawn, s.schedule_mode)

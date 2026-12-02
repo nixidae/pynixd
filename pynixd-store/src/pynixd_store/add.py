@@ -21,6 +21,7 @@ import itertools
 import os
 import random
 import stat
+import time
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any
@@ -42,6 +43,7 @@ from .content_address import ContentAddress, Method, content_addressed_path, new
 from .errors import PynixdError
 from .hintfmt import magenta
 from .nar_fs import ArchiveError, copy_path, dump_path, restore_path
+from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
 from .source import BlockingReader, Prefixed, read_up_to
 from .utils import MTIME_STORE, nix32_encode
@@ -841,6 +843,120 @@ async def add_dump(
     finally:
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(temp.remove)
+
+
+@dataclass(frozen=True, slots=True)
+class FlatFile:
+    """A file staged in a `TempDir` of the store, with the hashes of its bytes."""
+
+    digest: bytes
+    """SHA-256 of the bytes: the content address."""
+    nar_hash: bytes
+    nar_size: int
+    staged: Path
+
+
+class FlatHasher:
+    """The SHA-256 of a file's bytes, and of the NAR that holds them, for a file of *size* bytes."""
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+        self._flat = hashlib.sha256()
+        self._nar = hashlib.sha256(
+            b"".join(map(_nar_text, (b"nix-archive-1", b"(", b"type", b"regular", b"contents")))
+            + size.to_bytes(8, "little")
+        )
+
+    def update(self, data: bytes) -> None:
+        self._flat.update(data)
+        self._nar.update(data)
+
+    def finish(self, staged: Path) -> FlatFile:
+        self._nar.update(b"\0" * (-self._size % 8) + _nar_text(b")"))
+        return FlatFile(self._flat.digest(), self._nar.digest(), _FLAT_NAR_FRAME + self._size + -self._size % 8, staged)
+
+
+def _nar_text(value: bytes) -> bytes:
+    return len(value).to_bytes(8, "little") + value + b"\0" * (-len(value) % 8)
+
+
+_FLAT_NAR_FRAME = (
+    sum(len(_nar_text(text)) for text in (b"nix-archive-1", b"(", b"type", b"regular", b"contents", b")")) + 8
+)
+
+
+def flat_path(name: str, digest: bytes, store_dir: str) -> str:
+    """The store path of the file whose bytes have the SHA-256 *digest*."""
+    return content_addressed_path(ContentAddress(Method.FLAT, "sha256", digest), name, (), store_dir)
+
+
+@dataclass(frozen=True, slots=True)
+class PlacedFile:
+    """A staged file, and the row that makes it valid."""
+
+    registration: Registration
+    staged: Path
+
+
+def flat(name: str, file: FlatFile, store_dir: str) -> PlacedFile:
+    """*file* as the path its bytes name."""
+    registration = Registration(
+        path=flat_path(name, file.digest, store_dir),
+        nar_hash=file.nar_hash,
+        registration_time=int(time.time()),
+        deriver=None,
+        nar_size=file.nar_size,
+        ultimate=False,
+        sigs=(),
+        ca=ContentAddress(Method.FLAT, "sha256", file.digest).render(),
+        references=frozenset(),
+        derivation_outputs={},
+    )
+    return PlacedFile(registration, file.staged)
+
+
+async def add_placed(
+    engine: StoreEngine,
+    files: Iterable[PlacedFile],
+    register: Callable[[list[Registration]], Awaitable[None]],
+) -> None:
+    """Many files whose paths are known before: one thread call and one transaction. A valid path stays as it is."""
+    by_path = {file.registration.path: file for file in files}
+    valid = {str(path) for path in await engine.query_valid_paths(by_path)}
+    # Every caller takes the locks in one order.
+    wanted = sorted(path for path in by_path if path not in valid)
+    if not wanted:
+        return
+    real = {path: engine.layout.real_store_dir / path.rsplit("/", 1)[-1] for path in wanted}
+    locks: list[PathLock] = []
+
+    def lock_all() -> None:
+        for path in wanted:
+            lock = PathLock(real[path])
+            lock.acquire()
+            locks.append(lock)
+
+    delete_locks = False
+    try:
+        # Not cancellable, as in `add_dump`.
+        await anyio.to_thread.run_sync(lock_all)
+        taken = {str(path) for path in await engine.query_valid_paths(wanted)}
+        placement = await _placement(engine, IGNORED_ACLS, False, None, None)
+
+        def place() -> list[Registration]:
+            rows = []
+            for path in wanted:
+                if path not in taken:
+                    _move_into_place(by_path[path].staged, real[path], placement)
+                    rows.append(by_path[path].registration)
+            return rows
+
+        rows = await anyio.to_thread.run_sync(place)
+        if rows:
+            await register(rows)
+        delete_locks = True
+    finally:
+        await release_locks(locks, delete=delete_locks)
 
 
 async def valid_dump(

@@ -1,0 +1,23 @@
+[cells]
+  root = .
+  prelude = prelude
+
+[project]
+  ignore = .git, buck-out
+
+[build]
+  execution_platforms = root//:platforms
+
+[buck2]
+  digest_algorithms = SHA256
+
+[buck2_re_client]
+  engine_address = @address@
+  action_cache_address = @address@
+  cas_address = @address@
+  tls = false
+  instance_name =
+
+[reapi]
+  remote = @remote@
+  cc = @cc@

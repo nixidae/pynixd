@@ -1,0 +1,14 @@
+rule cc
+  command = @cc@ -O2 -I../include -MD -MF $out.d -c $in -o $out
+  depfile = $out.d
+  deps = gcc
+rule link
+  command = @cc@ -o $out $in
+build a.o: cc ../src/a.c
+build b.o: cc ../src/b.c
+build c.o: cc ../src/c.c
+build d.o: cc ../src/d.c
+build main.o: cc ../src/main.c
+build program: link a.o b.o c.o d.o main.o
+build build.ninja: phony
+default program

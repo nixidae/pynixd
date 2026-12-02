@@ -27,6 +27,7 @@
   opentelemetry-sdk,
   opentelemetry-exporter-otlp-proto-http,
   grpclib,
+  reapi-proto,
   structlog,
   pydantic,
   pydantic-settings,
@@ -99,6 +100,7 @@ pythonBuilder (finalAttrs: {
     opentelemetry-sdk
     opentelemetry-exporter-otlp-proto-http
     grpclib
+    reapi-proto
     nix-daemon-protocol
     pynixd-store
   ];
