@@ -17,8 +17,10 @@ import bz2
 import contextlib
 import gzip
 import lzma
+import re
 import socket
 import ssl
+import tempfile
 import time
 from http import HTTPStatus
 from pathlib import Path
@@ -98,6 +100,16 @@ async def _nar_pieces(path: Path) -> AsyncGenerator[bytes]:
 _FILE_FIELDS = ("URL:", "Compression:", "FileHash:", "FileSize:")
 
 
+_NAR_FILE = re.compile(r"(?P<hash>[0-9a-z]+)\.nar(?P<ext>\.(?:xz|bz2|gz|zst|lz4|br))?")
+"""A NAR file's name in a binary cache, `nar/<hash>.nar<compression>`. Nix names it by the file
+hash in Nix32 (`binary-cache-store.cc`), other uploaders by a hash in Base16. An upload is stored
+under this name, so it holds nothing but a hash, `.nar` and a compression suffix."""
+
+
+class UploadNeedsCredentialsError(ValueError):
+    """Uploads are on, and nothing authenticates them."""
+
+
 def _uncompressed_narinfo(raw: str, path_hash: str) -> str:
     """An upstream `.narinfo`, describing the raw NAR this cache streams.
 
@@ -173,6 +185,12 @@ class PynixdHttpServer:
             self.htpasswd = HtpasswdFile(str(htpasswd_path))
         self.priority = priority
         self.upload_dir = Path(upload_dir) if upload_dir else None
+        # An upload adds a store path and writes the disk, so a PUT that anyone who reaches
+        # the port may send is a store anyone may fill.
+        if self.upload_dir and enable_cache and username is None and self.htpasswd is None:
+            raise UploadNeedsCredentialsError(
+                "HTTP uploads (http_upload_dir) need http_user and http_pass, or http_htpasswd"
+            )
         if self.upload_dir:
             self.upload_dir.mkdir(parents=True, exist_ok=True)
 
@@ -467,39 +485,30 @@ class PynixdHttpServer:
             )
 
         filename = request.match_info["filename"]
-        # Standard format is /nar/<hash>.nar[.comp]
-        # Strip all extensions to get the hash part
-        hash_part = filename.split(".", 1)[0]
-
-        # Determine compression from extension
-        ext = ""
-        for known_ext in [".xz", ".bz2", ".gz", ".zst", ".lz4", ".br"]:
-            if filename.endswith(known_ext):
-                ext = known_ext
-                break
-
-        temp_path = self.upload_dir / f"{hash_part}.nar{ext}"
-
-        if ".nar" not in filename:
+        name = _NAR_FILE.fullmatch(filename)
+        if name is None:
             log.warning("invalid_nar_upload_name", filename=filename)
             return web.Response(
                 status=HTTPStatus.BAD_REQUEST,
-                text="Filename must contain .nar\n",
+                text="A NAR upload is named <hash>.nar, with an optional compression suffix\n",
             )
-
-        log.info(
-            "receiving_nar_upload",
-            hash=hash_part,
-            path=str(temp_path),
-            filename=filename,
-        )
-        # Use anyio.open_file for async file writing to keep event loop non-blocking
-        async with await anyio.open_file(temp_path, "wb") as f:
-            async for chunk in request.content.iter_any():
-                await f.write(chunk)
-                metrics.HTTP_NAR_BYTES_RECEIVED.inc(len(chunk))
-
-        nar_size = (await anyio.Path(temp_path).stat()).st_size
+        hash_part = name["hash"]
+        final = self.upload_dir / filename
+        log.info("receiving_nar_upload", hash=hash_part, path=str(final), filename=filename)
+        # Into a file of its own, renamed over the name once it is whole: two uploads of one NAR
+        # each write their own file, and a reader of the name sees one whole upload or none.
+        fd, part = await run_sync(lambda: tempfile.mkstemp(prefix=".upload-", suffix=".part", dir=self.upload_dir))
+        try:
+            async with await anyio.open_file(fd, "wb") as f:
+                async for chunk in request.content.iter_any():
+                    await f.write(chunk)
+                    metrics.HTTP_NAR_BYTES_RECEIVED.inc(len(chunk))
+            nar_size = (await anyio.Path(part).stat()).st_size
+            await anyio.Path(part).replace(final)
+        except BaseException:
+            with anyio.CancelScope(shield=True), contextlib.suppress(OSError):
+                await anyio.Path(part).unlink()
+            raise
         log.info("nar_upload_complete", hash=hash_part, size=nar_size)
         return web.Response(status=HTTPStatus.OK, text="ok\n")
 
@@ -524,8 +533,10 @@ class PynixdHttpServer:
         vinfo = parsed.path_info()
 
         # The URL is usually "nar/<narhash>.nar[.comp]"; `parse_nar_info` refuses a narinfo without one.
-        nar_filename = parsed.url.split("/")[-1]
-        nar_hash_part = nar_filename.split(".", 1)[0]
+        nar_file = _NAR_FILE.fullmatch(parsed.url.rsplit("/", 1)[-1])
+        if nar_file is None:
+            return web.Response(status=HTTPStatus.BAD_REQUEST, text=f"Invalid .narinfo: URL {parsed.url!r}\n")
+        nar_hash_part = nar_file["hash"]
 
         # Check for any compressed variant
         nar_temp_path = None
@@ -561,7 +572,9 @@ class PynixdHttpServer:
             with anyio.CancelScope(shield=True), contextlib.suppress(OSError):
                 await nar_temp_path.unlink()
 
-        self.store.add_path_info(vinfo)
+        # Not `vinfo`: an import of a path the store already holds reads nothing, so what the
+        # uploader claimed (references, signatures, address) is not what the store holds.
+        self.store.forget_path_info(vinfo.path)
         log.info("upload_to_store_complete", path=str(vinfo.path))
         return web.Response(status=HTTPStatus.OK, text="ok\n")
 
