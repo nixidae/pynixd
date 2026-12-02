@@ -417,6 +417,26 @@ def has_build_room(
     return store.build_limit.has_room(running)
 
 
+def with_lent_slots(queue: BuildQueue, build: QueuedBuild, running_builds: dict[StoreId, int]) -> dict[StoreId, int]:
+    """*running_builds*, where a build and the first of those it waits for (`QueuedBuild.slot_of`) count as one.
+
+    *build* counts as running. Without this, builds that fill every slot wait for their own actions, and none starts.
+    """
+    waited_for = {b.slot_of for b in (*queue.building, build) if b.slot_of is not None}
+    if not waited_for:
+        return running_builds
+    counted = dict(running_builds)
+    for lender in queue.building:
+        store_id = lender.assigned_store_id
+        if store_id is None or lender.request.drv_path not in waited_for:
+            continue
+        if lender.request.drv_path == build.slot_of or any(
+            b.slot_of == lender.request.drv_path and b.assigned_store_id == store_id for b in queue.building
+        ):
+            counted[store_id] = counted.get(store_id, 0) - 1
+    return counted
+
+
 def ms_since(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
@@ -578,6 +598,7 @@ class Placer[S: PlacedStore]:
         notes: _Notes[S],
     ) -> bool:
         build_features = effective_required_features(build.request.derivation)
+        running_builds = with_lent_slots(self.queue, build, running_builds)
 
         # **A build that no live request wants does not take a slot.**
         # This pass runs from the completion of the build that just

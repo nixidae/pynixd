@@ -182,6 +182,8 @@ class QueuedBuild:
         """When the upstream daemon last sent this build anything. A holder
         that is not the owner reads it for its own `max-silent-time`."""
         self.finished_at: float | None = None
+        self.slot_of: StorePath | None = None
+        """The derivation of a running build that waits for this one, and whose slot it may use."""
         self.retries = 0
         self.trace: BuildTrace = NO_TRACE
         """What happens to the build, as trace spans; `BuildQueue.tracing` makes it."""

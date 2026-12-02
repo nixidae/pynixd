@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
+    from nix_daemon_protocol.store_path import StorePath
 
     from .answer import Answer
     from .connection import ClientConn
@@ -381,8 +382,12 @@ class Scheduler:
         options: SetOptionsRequest | None = None,
         delegated: bool = False,
         askers: Sequence[ClientConn] = (),
+        slot_of: StorePath | None = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
-        """Add a build to the queue and trigger the scheduler. *askers* go to `BuildQueue.enqueue`."""
+        """Add a build to the queue and trigger the scheduler. *askers* go to `BuildQueue.enqueue`.
+
+        *slot_of* is the derivation of a running build that waits for this one (`QueuedBuild.slot_of`).
+        """
         t0 = time.monotonic()
         hint = None
         memory = None
@@ -409,6 +414,8 @@ class Scheduler:
             pools=pools,
         )
         queued = self.queue.by_id.get(res[0])
+        if queued is not None and slot_of is not None:
+            queued.slot_of = slot_of
         if queued is not None:
             nest(queued, self.queue.by_id.values(), askers)
         if queued is not None and queued.memory_model is None:
