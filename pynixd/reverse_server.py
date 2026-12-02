@@ -26,6 +26,7 @@ from .config import ReverseAcceptorSettings, ReverseStoreSpec
 from .constants import SSH_ENCRYPTION_ALGS, SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL
 from .provisioning.ticket import LEASE_COMMAND
 from .ssh_auth import load_pinned_keys
+from .ssh_startups import Startups, StartupSlot
 from .store.reverse import ReverseStore
 
 if TYPE_CHECKING:
@@ -195,6 +196,28 @@ def _known_hosts_matcher(
     return _match
 
 
+class _Dialler(asyncssh.SSHClient):
+    """A builder's connection, counted from its first byte until `admit` takes it or it closes."""
+
+    def __init__(self, startups: Startups) -> None:
+        self._startups = startups
+        self.slot = StartupSlot(startups)
+
+    def connection_made(self, conn: asyncssh.SSHClientConnection) -> None:
+        if not self.slot.take():
+            log.warning("reverse_startups_full", limit=self._startups.limit)
+            conn.close()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self.slot.release()
+
+
+def _release_slot(conn: asyncssh.SSHClientConnection) -> None:
+    owner = conn.get_owner()
+    if isinstance(owner, _Dialler):
+        owner.slot.release()
+
+
 def client_key(settings: ReverseAcceptorSettings) -> asyncssh.SSHKey:
     """The key the acceptor presents to each builder: read, generated and written, or ephemeral."""
     if settings.host_key_path and settings.host_key_path.exists():
@@ -264,14 +287,16 @@ async def start_reverse_acceptor(
             nonlocal store_id_val
 
             try:
-                result = await conn.run(_REGISTRATION_COMMAND)
+                # A dialler that logs in and never answers holds its place in `startups` until this bound.
+                with anyio.fail_after(settings.login_timeout):
+                    result = await conn.run(_REGISTRATION_COMMAND)
                 if not result.stdout:
                     log.warning("reverse_registration_empty_response")
                     conn.abort()
                     return
                 reg = json.loads(result.stdout)
-            except (json.JSONDecodeError, KeyError, OSError, asyncssh.Error) as exc:
-                log.warning("reverse_registration_read_failed", error=str(exc))
+            except (json.JSONDecodeError, KeyError, OSError, asyncssh.Error, TimeoutError) as exc:
+                log.warning("reverse_registration_read_failed", error=str(exc) or type(exc).__name__)
                 conn.abort()
                 return
 
@@ -281,6 +306,7 @@ async def start_reverse_acceptor(
             if admitted is None:
                 conn.abort()
                 return
+            _release_slot(conn)
             store_id_val = admitted.store_id
             try:
                 if admitted.lease is not None:
@@ -353,11 +379,15 @@ async def start_reverse_acceptor(
 
         spawn(_guarded)
 
+    # One count per listening socket: an IPv4 and an IPv6 socket admit up to twice the limit.
+    startups = Startups(settings.max_startups)
     acceptor = await asyncssh.listen_reverse(
         host=None if sock else settings.host,
         port=() if sock else settings.port,
         sock=sock,
         acceptor=handle_builder,
+        client_factory=lambda: _Dialler(startups),
+        login_timeout=settings.login_timeout,
         # Not the service user's `~/.ssh/config`: a `Host` pattern there matched against no host name, and the
         # acceptor failed to start (`fnmatch` on None).
         config=None,

@@ -1100,6 +1100,10 @@ class ReverseAcceptorSettings(BaseModel):
     refused instead of queueing client builds behind a builder that never
     answers. Issue #80.
     """
+    max_startups: int = 100
+    """Builders that may dial in and wait for admission at once; one more is closed (OpenSSH's `MaxStartups`)."""
+    login_timeout: float = 120.0
+    """Seconds a builder has for the SSH login, and again for its registration answer."""
 
 
 class ReverseInitiatorSettings(BaseModel):
