@@ -77,6 +77,9 @@ KEEP_LOGGERS = frozenset(
         # builder cost, and dynhetz dropped every line (nixidae/nixidae#1198).
         "pynixd.provisioning.provisioner",
         "pynixd.provisioning.ec2",
+        # `build_limit_changed`: at most one line per settle (10 s). Without it a
+        # stall at a build limit of 1 left no trace of when or why (nixidae/nixidae#1808).
+        "pynixd.pressure",
     },
 )
 
