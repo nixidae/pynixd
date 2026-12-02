@@ -9,7 +9,6 @@ subsystem restricted to PSI/cgroup monitoring files.
 from __future__ import annotations
 
 import socket
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import anyio
@@ -25,6 +24,7 @@ from .hangup import ssh_hangup
 from .proxy import DaemonProxy
 from .serde.auth import Role
 from .sftp_server import PSIMonitorSFTPServer
+from .ssh_startups import Startups, StartupSlot
 from .trust import warning_text
 from .wire import SSHNixReader, SSHNixWriter
 
@@ -97,17 +97,6 @@ class SSHKeyring:
         return None
 
 
-@dataclass
-class _Startups:
-    """Connections that have not authenticated yet, as OpenSSH's `MaxStartups` counts them.
-
-    asyncssh accepts every connection and gives it `login_timeout` to authenticate, so without a
-    count a peer that opens connections and never authenticates holds that many sockets for as long."""
-
-    limit: int
-    waiting: int = 0
-
-
 class _NixSSHServer(asyncssh.SSHServer):
     """Admit the keys of the keyring, and nobody else.
 
@@ -115,31 +104,23 @@ class _NixSSHServer(asyncssh.SSHServer):
     gets in without asking this class, and so without a role.
     """
 
-    def __init__(self, keyring: SSHKeyring, startups: _Startups) -> None:
+    def __init__(self, keyring: SSHKeyring, startups: Startups) -> None:
         self._keyring = keyring
         self._conn: asyncssh.SSHServerConnection | None = None
         self._startups = startups
-        self._counted = False
+        self._slot = StartupSlot(startups)
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
-        if self._startups.waiting >= self._startups.limit:
+        if not self._slot.take():
             log.warning("ssh_startups_full", limit=self._startups.limit)
             conn.close()
-            return
-        self._startups.waiting += 1
-        self._counted = True
 
     def auth_completed(self) -> None:
-        self._release()
+        self._slot.release()
 
     def connection_lost(self, exc: Exception | None) -> None:
-        self._release()
-
-    def _release(self) -> None:
-        if self._counted:
-            self._counted = False
-            self._startups.waiting -= 1
+        self._slot.release()
 
     def password_auth_supported(self) -> bool:
         return False
@@ -217,7 +198,7 @@ async def start_ssh_server(
     """
     keyring = SSHKeyring(user_keys or [], admin_keys or [], admin_users, ctx.grants)
     # One count per listening socket: an IPv4 and an IPv6 socket admit up to twice the limit.
-    startups = _Startups(max_startups)
+    startups = Startups(max_startups)
     if admin_users:
         log.warning("ssh_admin_users_deprecated", admin_users=sorted(admin_users), fix="use ssh_admin_keys")
     if not user_keys and not admin_keys:
