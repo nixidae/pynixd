@@ -1078,7 +1078,12 @@ class ReverseAcceptorSettings(BaseModel):
     # Every interface, v4 and v6. See `PynixdSettings.http_host`.
     host: str = ""
     port: int = 2235
-    host_key_path: Path | None = None
+    host_key_path: Path | None = Path("/var/lib/pynixd/reverse_acceptor_key")
+    """The key the acceptor logs in to each builder with, made at the first start; `None` makes one per start.
+
+    A builder with no `controller_keys` records this key on first use and refuses any other
+    (nixidae/nixidae#1811), so a key made per start locks out every such builder at the next restart.
+    """
     authorized_builder_keys: list[Path] | None
     """Builder host public keys the acceptor pins, or `None` for none. An empty list pins no key: only a
     builder with a provisioner's join token registers.

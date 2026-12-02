@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import socket
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, cast
@@ -225,7 +226,10 @@ def client_key(settings: ReverseAcceptorSettings) -> asyncssh.SSHKey:
         return asyncssh.read_private_key(str(settings.host_key_path))
     key = asyncssh.generate_private_key("ssh-rsa", key_size=4096)
     if settings.host_key_path:
-        key.write_private_key(str(settings.host_key_path))
+        settings.host_key_path.parent.mkdir(parents=True, exist_ok=True)
+        # `write_private_key` takes the umask: a world-readable private key.
+        with os.fdopen(os.open(settings.host_key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+            file.write(key.export_private_key())
         log.info("reverse_client_key_generated", host_key_path=settings.host_key_path)
     else:
         log.info("reverse_client_key_ephemeral_generated")
