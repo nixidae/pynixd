@@ -38,7 +38,6 @@ from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResp
 from ..serde import AddToStoreRequest, StorePath
 from ..serde.context import ReadContext
 from ..wire import FramedWriter, send_framed, send_raw
-from .copied import as_copied
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
@@ -299,5 +298,7 @@ class DaemonWrites:
             await _answer_beside_send(
                 send, lambda: AddMultipleToStoreResponse.from_reader(ReadContext.from_conn(conn)), conn
             )
-        self.store.add_path_infos([as_copied(info) for info in infos])
+        # The daemon skips a path it holds (`local-store.cc:1054`): the client's info is not the path's.
+        for info in infos:
+            self.store.forget_path_info(info.path)
         return infos
