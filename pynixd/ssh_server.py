@@ -240,7 +240,13 @@ async def start_ssh_server(
         )
         exit_code = 0
         username = str(process.get_extra_info("username", "unknown"))
-        role: Role = process.get_extra_info(_ROLE_INFO, Role.USER)
+        role: Role | None = process.get_extra_info(_ROLE_INFO)
+        if role is None:
+            # Only `validate_public_key` sets a role. A session that got in another way gets nothing.
+            log.warning("ssh_session_without_role", username=username)
+            process.stderr.write(b"pynixd: no role for this session\n")
+            process.exit(1)
+            return
         settings = parse_command(cmd, role)
         for warning in settings.warnings:
             # Before the handshake, so not a log message: ssh prints the channel's stderr to the client.
@@ -273,6 +279,8 @@ async def start_ssh_server(
         server_host_keys=[host_key],
         server_factory=lambda: _NixSSHServer(keyring, startups),
         login_timeout=login_timeout,
+        # asyncssh turns GSS (Kerberos) login on when `gssapi` imports; such a login skips the keyring.
+        gss_host=None,
         process_factory=handle_client,
         sftp_factory=PSIMonitorSFTPServer,
         encoding=None,
