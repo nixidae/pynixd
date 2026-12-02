@@ -114,6 +114,8 @@ def builder_spec(machine: Machine, settings: PynixdSettings, nix_bin: str) -> St
         "monitor": False,
         "probe": False,
         "gc_enabled": False,
+        # The daemon's settings, as `PynixdSettings.to_stores` gives a configured store.
+        "settings": settings,
         **_slots(machine),
     }
 

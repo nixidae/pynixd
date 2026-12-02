@@ -55,6 +55,14 @@ def test_a_local_path_is_a_daemon_over_that_root(tmp_path: Path) -> None:
     assert spec.transfer_connections == 1
 
 
+def test_a_clients_ssh_builder_records_its_key_where_the_daemon_is_configured(tmp_path: Path) -> None:
+    """`ssh_known_hosts_file` reaches a builder a client names, as it reaches a configured store (nixidae/nixidae#1811)."""
+    [machine] = parse_config({SYSTEM}, "ssh-ng://builder - - 1 1")
+    settings = PynixdSettings(unix_path=tmp_path / "pynixd.sock", ssh_known_hosts_file=tmp_path / "known_hosts")
+    spec = builder_spec(machine, settings, "/bin/nix")
+    assert spec.settings is settings
+
+
 def test_without_a_unix_path_the_socket_is_in_a_private_directory() -> None:
     """A predictable name in the shared temporary directory lets another user bind it first
     (nixidae/security#60)."""

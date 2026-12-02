@@ -412,6 +412,8 @@ def substituter_spec(url: str, settings: PynixdSettings, *, prefix: str = "") ->
     if isinstance(spec, LocalBinaryCacheSpec) and not os.access(spec.path, os.R_OK | os.X_OK):
         log.info("substituter_unreadable", url=display_url(url))
         return None
+    # The daemon's settings, as `PynixdSettings.to_stores` gives a configured store: `ssh_known_hosts_file` among them.
+    update: dict[str, object] = {"settings": settings}
     if prefix:
-        spec = spec.model_copy(update={"store_id": StoreId(f"{prefix}{spec.store_id}")})
-    return spec
+        update["store_id"] = StoreId(f"{prefix}{spec.store_id}")
+    return spec.model_copy(update=update)

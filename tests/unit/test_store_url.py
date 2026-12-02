@@ -19,7 +19,7 @@ from pynixd.config import (
 from pynixd.constants import OPENSSH_CONFIG_FILES
 from pynixd.store.daemon import DaemonStore
 from pynixd.store.ssh import OpenSSHConfig, SSHSubprocessStore, read_openssh_config
-from pynixd.store_url import spec_for
+from pynixd.store_url import spec_for, substituter_spec
 from pynixd.substituters import ClientSubstituters
 
 HOST_KEY = asyncssh.generate_private_key("ssh-ed25519").export_public_key().decode().strip()
@@ -198,6 +198,14 @@ def test_the_config_files_name_the_host_key_files_and_the_keys(tmp_path: Path) -
         files=(str(user), str(system)), known_hosts=(str(known),), identity_files=(str(key),)
     )
     assert (other.identity_files, other.known_hosts) == (None, ())
+
+
+def test_a_clients_ssh_substituter_records_its_key_where_the_daemon_is_configured(tmp_path: Path) -> None:
+    """`ssh_known_hosts_file` reaches a store a client names, as it reaches a configured store (nixidae/nixidae#1811)."""
+    settings = PynixdSettings(ssh_known_hosts_file=tmp_path / "known_hosts")
+    spec = substituter_spec("ssh-ng://builder", settings, prefix="client-")
+    assert spec is not None
+    assert spec.settings is settings
 
 
 async def test_accept_any_beside_a_config_accepts_any_key() -> None:
