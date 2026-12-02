@@ -33,6 +33,11 @@ in
 python3Packages.toPythonModule (
   runCommand "reapi-proto"
     {
+      # nixkube lifts pynixd's propagated inputs into its Python set, and
+      # pyproject.nix's `nixpkgsPrebuilt` reads both: without them sg1's
+      # render failed with "attribute 'version' missing". Its pyproject's.
+      pname = "reapi-proto";
+      version = "2.12.0";
       nativeBuildInputs = [
         protobuf
         generators
