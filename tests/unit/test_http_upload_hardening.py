@@ -5,6 +5,7 @@ nixidae/security#1, #2, #3 and #4.
 
 from __future__ import annotations
 
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -121,3 +122,12 @@ async def test_an_upload_leaves_the_stores_own_info_cached(tmp_path: Path, monke
         response = await client.put(f"/{'a' * 32}.narinfo", data=narinfo, auth=AUTH)
         assert response.status == 200, await response.text()
     assert PATH not in server.store.path_info_cache
+
+
+async def test_a_narinfo_past_its_limit_is_refused_unread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `.narinfo` was read into memory under the application's 1 TiB limit for NARs (nixidae/security#56)."""
+    monkeypatch.setattr(http_server, "NARINFO_MAX_SIZE", 1024)
+    server = _server(tmp_path, username="u", password="p")
+    async with TestClient(TestServer(server.app)) as client:
+        response = await client.put(f"/{'a' * 32}.narinfo", data=b"x" * 2048, auth=AUTH)
+        assert response.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE, await response.text()

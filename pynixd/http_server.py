@@ -111,6 +111,11 @@ _STORE_HASH = re.compile(r"[0-9a-df-np-sv-z]{32}")
 A request names one, and it reaches the store's lookup and each upstream's URL, so nothing else may."""
 
 
+NARINFO_MAX_SIZE = 16 * 1024**2
+"""The largest `.narinfo` an upload may send. A reference takes about 60 bytes, so this holds over
+250,000; the application's own limit, 1 TiB, is for NARs."""
+
+
 class UploadNeedsCredentialsError(ValueError):
     """Uploads are on, and nothing authenticates them."""
 
@@ -529,7 +534,7 @@ class PynixdHttpServer:
                 text="Upload disabled\n",
             )
 
-        content = await request.text()
+        content = await request.clone(client_max_size=NARINFO_MAX_SIZE).text()
 
         try:
             parsed = parse_nar_info(content, store_dir(), request.path)
