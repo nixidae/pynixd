@@ -9,7 +9,9 @@ With a `secret_key` the store also uploads (`upload`): the cold tier of nixidae/
 from __future__ import annotations
 
 import contextlib
-from dataclasses import dataclass
+import math
+import time
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
@@ -54,7 +56,7 @@ from .s3_upload import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncIterator, Mapping
 
     from botocore.credentials import Credentials
 
@@ -70,6 +72,20 @@ _UPLOAD_TIMEOUT: Final = aiohttp.ClientTimeout(total=None, sock_connect=30, sock
 """A stall, not a total. `CompleteMultipartUpload` answers only once the bucket joined the parts."""
 
 _ABORT_TIMEOUT_S: Final = 30
+
+_WRITES: Final = frozenset({"PUT", "POST", "DELETE"})
+"""Methods that write the object they name; `_expect` gates them by key."""
+
+_GATES_KEPT: Final = 1024
+"""Gates past this many are pruned of the idle ones whose interval has run out."""
+
+
+@dataclass
+class _KeyGate:
+    """The writes to one object: one at a time, each starting an interval after the last one started."""
+
+    lock: anyio.Lock = field(default_factory=anyio.Lock)
+    started: float = -math.inf
 
 
 def _canonical(url: str) -> str:
@@ -120,6 +136,8 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
         self.chunk_size = spec.multipart_chunk_size
         self.parts_in_flight = spec.parts_in_flight
         self._part_slots: anyio.CapacityLimiter | None = None
+        self.key_write_interval = spec.key_write_interval
+        self._gates: dict[str, _KeyGate] = {}
         self.gc_cold = spec.gc_cold
         self.gc_cold_verify = spec.gc_cold_verify
         self._secret_key: SecretKey | None = None
@@ -226,11 +244,28 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
         except (TimeoutError, aiohttp.ClientError, OSError) as e:
             raise CacheFault(f"{method} {display_url(url)}: {e!r}") from e
 
+    @contextlib.asynccontextmanager
+    async def _writing(self, name: str) -> AsyncIterator[None]:
+        """Hold object *name* for one write: no other write to it until this one ends, and none starting within
+        `key_write_interval` of this one's start (`S3BinaryCacheSpec.key_write_interval`)."""
+        if len(self._gates) > _GATES_KEPT:
+            now = time.monotonic()
+            for key, idle in list(self._gates.items()):
+                if not idle.lock.locked() and now - idle.started >= self.key_write_interval:
+                    del self._gates[key]
+        gate = self._gates.setdefault(name, _KeyGate())
+        async with gate.lock:
+            # R2's limit is a rate, so there is nothing to wait on but time.
+            await anyio.sleep(max(0.0, gate.started + self.key_write_interval - time.monotonic()))
+            gate.started = time.monotonic()
+            yield
+
     async def _expect(
         self, method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
     ) -> bytes:
         """The body of a request that must answer 2xx with no S3 `<Error>`; `CacheFault` otherwise."""
-        status, answer = await self._send(method, name, body, query=query, content_type=content_type)
+        async with self._writing(name) if method in _WRITES else contextlib.nullcontext():
+            status, answer = await self._send(method, name, body, query=query, content_type=content_type)
         error = error_of(answer)
         if not 200 <= status < 300 or error is not None:
             raise CacheFault(
@@ -321,7 +356,8 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
     async def _put_nar(self, local: DaemonStore | LocalDBStore, info: ValidPathInfo, name: str) -> FileDigest:
         """The NAR of *info*, compressed, into object *name*: one PUT when it fits a part, else a multipart upload.
 
-        Parts go up at once, up to `parts_in_flight` over the whole store; reading waits for a free slot.
+        Parts of different NARs go up at once, up to `parts_in_flight` over the whole store; reading waits for a
+        free slot. The parts of one NAR are writes to one object, so `_writing` sends them one at a time.
         """
         digest = FileDigest()
         squeeze = compressor(self.compression)
@@ -343,7 +379,8 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
                 # `PathGone` by class.
                 async def put(upload: str, number: int, part: bytes, slot: object) -> None:
                     try:
-                        etags[number] = await self._put_part(name, upload, number, part)
+                        async with self._writing(name):
+                            etags[number] = await self._put_part(name, upload, number, part)
                     except Exception as e:
                         failed.append(e)
                         tg.cancel_scope.cancel()
@@ -390,7 +427,8 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             if multipart is not None:
                 with anyio.CancelScope(shield=True), anyio.move_on_after(_ABORT_TIMEOUT_S):
                     try:
-                        status, _ = await self._send("DELETE", name, query=f"uploadId={multipart}")
+                        async with self._writing(name):
+                            status, _ = await self._send("DELETE", name, query=f"uploadId={multipart}")
                     except (CacheFault, RuntimeError):
                         # The bucket keeps the parts until its lifecycle rule ends the upload. RuntimeError: a
                         # shutdown closed the store's session under the cancelled upload.

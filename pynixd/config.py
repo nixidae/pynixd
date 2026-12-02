@@ -1732,6 +1732,13 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     """Nix's `multipart-chunk-size`: the smallest part; a large NAR takes larger parts."""
     parts_in_flight: int = Field(default=8, ge=1)
     """Upload parts in flight at once, over every NAR the store sends. Each holds one part in memory."""
+    key_write_interval: float = Field(default=1.0, ge=0)
+    """Seconds from the start of one write to an object to the start of the next; writes to one object never overlap.
+
+    R2 allows one write a second to a key, an `UploadPart` included, and answers more with 429 "Reduce your
+    concurrent request rate for the same object" (its limits page). Parallel parts of one NAR broke that: on sg1
+    one NAR was refused 106 times on 2026-12-02, and the cold tier's backoff stalled every upload behind it. Writes
+    to different objects still go at once, up to `parts_in_flight`."""
     gc_cold: bool = False
     """The collector's cold tier: a path leaves the local store once its closure is here or in a `gc_stable` store.
 

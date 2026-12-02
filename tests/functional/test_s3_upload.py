@@ -6,11 +6,13 @@ signature, and each narinfo is compared with the one `nix copy --to` writes for 
 
 from __future__ import annotations
 
+import itertools
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import botocore.session
@@ -105,9 +107,12 @@ def _s3(lab: _Lab) -> BaseClient:
 
 @asynccontextmanager
 async def _stores(
-    lab: _Lab, shape: S3Shape | None = None, **extra: Store
+    lab: _Lab, shape: S3Shape | None = None, key_write_interval: float = 0, **extra: Store
 ) -> AsyncIterator[tuple[LocalDBStore, S3BinaryCacheStore]]:
-    """The source store and a cold tier on bucket `cache` in *shape*, started by a server with *extra*."""
+    """The source store and a cold tier on bucket `cache` in *shape*, started by a server with *extra*.
+
+    *key_write_interval* 0 by default: moto has no per-key limit, and the other tests time nothing.
+    """
     shape = shape or S3Shape()
     local = LocalDBStore(
         make_test_spec(
@@ -123,6 +128,7 @@ async def _stores(
         secret_key=lab.key,
         compression=shape.compression,
         multipart_chunk_size=MIN_PART,
+        key_write_interval=key_write_interval,
         gc_cold=True,
     )
     cold = spec.to_store("cold")
@@ -340,22 +346,49 @@ async def test_a_refused_part_aborts_the_upload(lab: _Lab, monkeypatch: pytest.M
     assert _left_behind(lab) == (set(), [])
 
 
-async def test_parts_go_up_at_once(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Part 1 waits until part 2 has started: a store that sent parts one by one would hang here."""
-    async with _stores(lab) as (local, cold):
+_WRITE_INTERVAL_S: Final = 0.3
+"""The test's `key_write_interval`: R2's is a second (its limits page), which would only slow the test."""
+
+
+async def test_writes_to_one_key_are_one_at_a_time_and_spaced(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2 answers a second write to a key within a second with 429, a part included (sg1, 2026-12-02: one
+    NAR refused 106 times). Every write to the big NAR's object, the create, each part and the complete, waits
+    for the one before it and starts at least `key_write_interval` after it started."""
+    spans: dict[str, list[tuple[float, float]]] = {}
+
+    def record(name: str, start: float) -> None:
+        spans.setdefault(name, []).append((start, time.monotonic()))
+
+    async with _stores(lab, key_write_interval=_WRITE_INTERVAL_S) as (local, cold):
         put_part = cold._put_part
-        second = anyio.Event()
+        send = cold._send
 
-        async def hold_first(name: str, multipart: str, number: int, part: bytes) -> str:
-            if number == 1:
-                await second.wait()
-            else:
-                second.set()
-            return await put_part(name, multipart, number, part)
+        async def timed_part(name: str, multipart: str, number: int, part: bytes) -> str:
+            start = time.monotonic()
+            try:
+                return await put_part(name, multipart, number, part)
+            finally:
+                record(name, start)
 
-        monkeypatch.setattr(cold, "_put_part", hold_first)
-        with anyio.fail_after(30):
+        async def timed_send(
+            method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
+        ) -> tuple[int, bytes]:
+            start = time.monotonic()
+            try:
+                return await send(method, name, body, query=query, content_type=content_type)
+            finally:
+                record(name, start)
+
+        monkeypatch.setattr(cold, "_put_part", timed_part)
+        monkeypatch.setattr(cold, "_send", timed_send)
+        with anyio.fail_after(60):
             assert await cold.upload(local, StorePath(lab.big)) is Uploaded.UPLOADED
+    nar = max(spans.values(), key=len)
+    # The control: the big NAR went up in parts, so its object saw several writes.
+    assert len(nar) >= 4, spans
+    for (start, end), (later, _) in itertools.pairwise(sorted(nar)):
+        assert later >= end, f"two writes to one key overlap: {nar}"
+        assert later - start >= _WRITE_INTERVAL_S - 0.01, f"two writes to one key {later - start:.3f} s apart"
     target = lab.tmp / "target"
     await _nix("copy", "--no-check-sigs", "--from", lab.url("cache"), "--to", str(target), lab.big)
 
