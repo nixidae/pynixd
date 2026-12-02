@@ -895,6 +895,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             cores_used=build.cores_used,
             ceilings=(build.options.build_cores if build.options is not None else None, build.cores_ceiling),
             unplaced=build.pod_unplaced,
+            cpu_share=store.spec.cpu_share,
         )
         build.cores_cap, build.expected_peak_bytes = size.cores, size.memory_bytes
         try:

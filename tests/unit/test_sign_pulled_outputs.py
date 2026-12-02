@@ -96,7 +96,7 @@ class _PodStore:
     """A build pod store whose pod builds at once: it has added the outputs to the local store by then."""
 
     store_id = StoreId("pods")
-    spec = SimpleNamespace(pod_cores=1, pod_memory_bytes=None, farm=None)
+    spec = SimpleNamespace(pod_cores=1, cpu_share=1.0, pod_memory_bytes=None, farm=None)
 
     async def pick_template(self) -> str:
         return "template"

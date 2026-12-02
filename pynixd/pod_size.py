@@ -3,7 +3,8 @@
 The cores are a cap: a build that cannot use them leaves them idle, and Kubernetes lends idle CPU to a pod
 past its request. The memory request belongs to those cores (`MemoryModel.peak`), as the memory of a build
 grows with `-j`. The CPU request is what the build used, which is less than the cores it may use: the
-scheduler then packs pods by their real load.
+scheduler then packs pods by their real load. The request is also the container's CPU weight, so a `cpu_share`
+below 1 overbooks the nodes with builds and puts them behind the services on a busy node.
 """
 
 from __future__ import annotations
@@ -47,12 +48,14 @@ def size_pod(
     cores_used: float | None,
     ceilings: tuple[int | None, ...] = (),
     unplaced: bool = False,
+    cpu_share: float = 1.0,
 ) -> PodSize:
     """The size of a pod whose store gives a build at most *cores* and *memory_bytes*.
 
     *model* gives the most cores whose peak fits *memory_bytes*, and the request for them. *cores_used* is the
     median of what the build's history used, in cores. *ceilings*: the client's cores and the cores after an OOM
     kill. *unplaced*: no node took the last pod of the build, so this one keeps the template's requests.
+    *cpu_share*: the part of *cores_used* the pod requests; the cores the build may use do not change.
     """
     top = min((c for c in (cores, *ceilings) if c), default=cores)
     built = top
@@ -65,7 +68,7 @@ def size_pod(
             memory = min(memory, memory_bytes)
     cpu = None
     if cores_used is not None:
-        cpu = max(MIN_CPU_MILLIS, min(built * 1000, math.ceil(cores_used * 10) * 100))
+        cpu = max(MIN_CPU_MILLIS, min(built * 1000, math.ceil(cores_used * cpu_share * 10) * 100))
     if unplaced:
         cpu = memory = None
     return PodSize(

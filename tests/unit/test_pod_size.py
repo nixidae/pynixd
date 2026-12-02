@@ -40,6 +40,20 @@ def test_the_cpu_request_is_what_the_build_kept_busy() -> None:
     assert size_pod(cores=4, memory_bytes=None, model=None, cores_used=30.0).cpu_millis == 4000
 
 
+def test_a_cpu_share_requests_part_of_what_the_build_kept_busy() -> None:
+    """A build pod's request is also its CPU weight: a share below 1 overbooks the nodes with builds and puts
+    them behind the services on a busy node. The cores the build may use stay the same."""
+    full = size_pod(cores=8, memory_bytes=None, model=None, cores_used=1.0)
+    quarter = size_pod(cores=8, memory_bytes=None, model=None, cores_used=1.0, cpu_share=0.25)
+
+    # Rounded up to 100m, as every request.
+    assert (full.cpu_millis, quarter.cpu_millis) == (1000, 300)
+    assert quarter.cores == full.cores == 8
+    assert size_pod(cores=8, memory_bytes=None, model=None, cores_used=0.2, cpu_share=0.25).cpu_millis == (
+        MIN_CPU_MILLIS
+    )
+
+
 def test_the_client_s_cores_and_a_kill_s_bound_the_cores() -> None:
     assert size_pod(cores=8, memory_bytes=None, model=None, cores_used=None, ceilings=(2, None)).cores == 2
     assert size_pod(cores=8, memory_bytes=None, model=None, cores_used=None, ceilings=(0, 3)).cores == 3

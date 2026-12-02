@@ -1061,6 +1061,9 @@ class BuildPodStoreSpec(StoreSpecBase):
     take there. Central writes it into the pod spec, which anyone who reads the pod sees."""
     pod_cores: int = Field(default=8, ge=1)
     """The most cores a pod's build gets (`NIX_BUILD_CORES`), and the cores of a build with no memory history."""
+    cpu_share: float = Field(default=1.0, gt=0, le=1)
+    """The part of a build's measured CPU use its pod requests. The request is also the container's CPU weight:
+    below 1, more build pods fit a node and a busy node runs its services first. The build's cores stay."""
     pod_memory_bytes: int | None = Field(default=None, gt=0)
     """The most memory a pod requests. A build whose history needs more at `pod_cores` gets fewer cores, as many
     as fit. Keep it below a node's free memory, or the pod waits `schedule_seconds` for a node. `None`: no bound."""
