@@ -291,9 +291,21 @@ def _serve(conn: socket.socket, *, fresh_proc: bool) -> None:
         _send(conn, EXIT, str(code).encode())
 
 
+def _stop(signum: int, _frame: object) -> None:
+    # `_exit`, not `SystemExit`: `Popen.__exit__` in `_serve` would wait for the helper first.
+    os._exit(128 + signum)
+
+
 def run(rendezvous: Path) -> None:
     """The sandbox container's end: serve builds one at a time until the pod ends. A pod that registers as a
-    builder runs the probe build before its own."""
+    builder runs the probe build before its own.
+
+    The runner is the container's pid 1, with no tini: it reaps what it kills itself (`kill_leftovers`). The
+    kernel gives a pid 1 no default action for SIGTERM, so the runner sets one. When it exits, the kernel kills
+    every other process of the container's pid namespace, the helper too. Without it each pod stop waits for the
+    kubelet's kill, and the pod holds its CPU request until then (nixidae/nixidae#1830).
+    """
+    signal.signal(signal.SIGTERM, _stop)
     rendezvous.mkdir(parents=True, exist_ok=True)
     path = rendezvous / SOCKET_NAME
     with contextlib.suppress(FileNotFoundError):
