@@ -267,10 +267,13 @@ async def list_and_watch(
             }
             # Past the server's own end of the watch: a connection that died with no close says nothing.
             with failing(f"watching {what}", seconds=WATCH_SECONDS + REQUEST_SECONDS):
-                async with api.call_api(
-                    "GET", url=url, namespace=scope, params=params, stream=True, timeout=CALL_TIMEOUT
-                ) as response:
-                    async for line in response.aiter_lines():
+                async with (
+                    api.call_api(
+                        "GET", url=url, namespace=scope, params=params, stream=True, timeout=CALL_TIMEOUT
+                    ) as response,
+                    contextlib.aclosing(response.aiter_lines()) as lines,
+                ):
+                    async for line in lines:
                         if not line:
                             continue
                         event: Manifest = json.loads(line)
