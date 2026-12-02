@@ -315,6 +315,7 @@ let
     ./docs
     ./nix-daemon-protocol
     ./pynixd-store
+    ./loadtest
   ];
   filesOf =
     extensions:
@@ -517,6 +518,30 @@ let
   # `type: ignore[import-not-found]`. Putting `huggorm` in this
   # environment would tie a gate that must run everywhere to a C++
   # closure built against one version of Nix.
+
+  /*
+    The load test (`loadtest/`, nixidae/nixidae#1813): a scenario of builds
+    against a live daemon, with what it recorded.
+
+      nix run --file . internal.loadtest -- smoke --out ./load
+
+    Its own interpreter with huggorm and no pynixd: it drives a daemon, any
+    daemon, as a client does.
+  */
+  loadtest = pkgs.writeShellApplication {
+    name = "pynixd-loadtest";
+    runtimeInputs = [
+      ((nanopynix.lanes.stable.pythonSetWith { }).mkVirtualEnv "pynixd-loadtest-env" { huggorm = [ ]; })
+    ];
+    text = ''
+      exec python ${
+        lib.fileset.toSource {
+          root = ./loadtest;
+          fileset = ./loadtest;
+        }
+      }/loadtest.py "$@"
+    '';
+  };
 
   /*
     The fixer.  It rewrites files, so it is not named like a gate and nothing
@@ -1206,6 +1231,7 @@ in
       specifictest
       fix
       check
+      loadtest
       ciWorkflows
       ciWorkflowFiles
       ci-workflow-update

@@ -15,6 +15,7 @@
 !/docs/
 !/flake.lock
 !/flake.nix
+!/loadtest/
 !/mypy.ini
 !/nix/
 !/nix-daemon-protocol/
