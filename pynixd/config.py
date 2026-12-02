@@ -1935,6 +1935,10 @@ class PynixdSettings(BaseSettings):
     http_enable_cache: bool = True
     http_enable_metrics: bool = True
     http_metrics_no_auth: bool = True
+    """Serve `/metrics` to any peer, for a Prometheus scraper without credentials.
+
+    The metrics name each store, each upstream host (credentials removed) and the counts of builds and
+    transfers. Set `False` where the HTTP port faces peers that should not learn those."""
     http_user: str | None = None
     http_pass: str | None = None
     http_htpasswd: Path | None = None
