@@ -11,18 +11,15 @@ import argparse
 import json
 import os
 import signal
-import sys
 import tracemalloc
 
 import anyio
 import structlog
-import uvloop
 
 from pynixd_store.create_store import shared_database_refusal
-from pynixd_store.limits import bump_file_limit
-from pynixd_store.mount_namespace import enter_private as enter_private_mount_namespace
 from pynixd_store.nix_config import read_nix_version
 
+from . import startup
 from .cli.base import load_settings, setup_logging
 from .cli.gc import register as register_gc
 from .cli.gha_cache import register as register_gha_cache
@@ -80,10 +77,7 @@ async def async_daemon_main() -> None:
 
 def daemon_main(_args: argparse.Namespace) -> None:
     """CLI entry point for ``pynixd daemon`` — sets up logging and runs the async loop."""
-    if sys.platform == "linux":
-        bump_file_limit()
-    # First, while the process has one thread: a store on a read-only mount is remounted in it.
-    enter_private_mount_namespace()
+    startup.prepare()
     settings = load_settings()
     setup_logging(settings)
 
@@ -92,7 +86,7 @@ def daemon_main(_args: argparse.Namespace) -> None:
         # tracing costs throughput and keeps a traceback per allocation.
         tracemalloc.start(5)
 
-    anyio.run(async_daemon_main, backend="asyncio", backend_options={"loop_factory": uvloop.new_event_loop})
+    startup.loop(async_daemon_main)
 
 
 def handover_main(args: argparse.Namespace) -> None:
