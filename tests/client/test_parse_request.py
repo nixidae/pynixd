@@ -42,6 +42,7 @@ from nix_daemon_protocol.add_temp_root import AddTempRootRequest
 from nix_daemon_protocol.add_temp_roots import AddTempRootsRequest
 from nix_daemon_protocol.add_to_store import AddToStoreRequest
 from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest
+from nix_daemon_protocol.build_derivation import BuildDerivationRequest
 from nix_daemon_protocol.build_paths import BuildPathsRequest
 from nix_daemon_protocol.build_paths_with_results import BuildPathsWithResultsRequest
 from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
@@ -85,6 +86,7 @@ from tests.client.parsers import (
     text_of,
     words_compare,
 )
+from tests.client.test_parse_wire_derivation import FIXED, HEX, MASTER_READER, NAME, _derivation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -1116,3 +1118,47 @@ def test_a_string_request_reads_the_same(op: type[WireRequest], text: str, run: 
     case = Case(frame(enc(text)), V38, frozenset())
     ours = _both_codecs(case, op, _the_text)
     assert ours == nix(case, lambda source: (huggorm.read_string(source),), Numbers)
+
+
+FIXED_DRV = _derivation([("out", FIXED, "r:sha256", HEX)], [], [], [])
+"""A derivation whose one output is fixed: its path holds the derivation's name, `NAME`."""
+NAMED = f"/nix/store/{'b' * 32}-{NAME}.drv"
+BUILD_DERIVATIONS = {
+    "good": [enc(NAMED), *FIXED_DRV, 0],
+    "check": [enc(NAMED), *FIXED_DRV, 2],
+    "other-name": [enc(DRV), *FIXED_DRV, 0],
+    "no-drv": [enc(f"/nix/store/{'b' * 32}-{NAME}"), *FIXED_DRV, 0],
+    "bad-path": [enc(f"/other/{'b' * 32}-{NAME}.drv"), *FIXED_DRV, 0],
+    "mode-3": [enc(NAMED), *FIXED_DRV, 3],
+    "no-mode": [enc(NAMED), *FIXED_DRV],
+}
+
+
+@every_lane
+@pytest.mark.parametrize("tokens", BUILD_DERIVATIONS.values(), ids=BUILD_DERIVATIONS)
+def test_a_build_derivation_reads_the_same(tokens: list[bytes | int], run: str) -> None:
+    """`BuildDerivation` reads a store path, then the derivation under `nameFromPath` of it, then a mode
+    (`daemon.cc:629`). The derivation's own reader is compared in `test_parse_wire_derivation`."""
+    case = Case(b"".join(map(frame, tokens)), V38, frozenset())
+
+    def read(source: Give | Numbers) -> tuple[object, ...]:
+        path = STORE.read_store_path_wire(source, V38, [])
+        drv = STORE.read_derivation_wire(source, huggorm.derivation_name_from_path(path))
+        mode = STORE.read_build_mode_wire(source, V38, [])
+        return (STORE.print_store_path(path), tuple(sorted(drv.outputs())), drv.builder(), str(mode))
+
+    def fields(r: BuildDerivationRequest) -> tuple[object, ...]:
+        return (str(r.drv_path), tuple(sorted(r.derivation.outputs)), r.derivation.builder, r.build_mode.name.lower())
+
+    ours = _both_codecs(case, BuildDerivationRequest, fields)
+    if tokens is BUILD_DERIVATIONS["good"]:
+        assert isinstance(ours, Read), ours
+    if (
+        not MASTER_READER
+        and isinstance(ours, Refusal)
+        and ours.why.endswith("which does not match its content address")
+    ):
+        # The NIX-DEFECT of `check_output`: this lane reads a fixed output under another name, which master refuses.
+        # pynixd refuses as master does; `test_parse_wire_derivation` holds the rest of that rule.
+        return
+    _same_verdict(ours, nix(case, read, Numbers))
