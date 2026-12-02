@@ -261,11 +261,6 @@ def _check_output_types(parsed: Derivation) -> None:
         raise RegistrationError("all floating outputs must use the same hash algorithm")
 
 
-async def _path_id(session: Session, path: str) -> int | None:
-    row = await session.fetchone(session.sql.nix.valid_path_id, (path,))
-    return None if row is None else int(row[0])
-
-
 async def _path_ids(session: Session, paths: Iterable[str]) -> dict[str, int]:
     """The id of each valid path of *paths*."""
     found = await session.fetchall(session.sql.nix.valid_path_ids, (session.sql.codec.path_set(paths),))
@@ -312,11 +307,14 @@ async def register_valid_paths(session: Session, registrations: Iterable[Registr
     rows = {row.path: row for row in registrations}
     order = sorted(rows, key=_base_name)
     codec = session.sql.codec
+    # One statement for the ids and one for the rows with no outputs: a statement each costs a thread hop.
+    known = await _path_ids(session, order)
+    plain: list[tuple[object, ...]] = []
     for path in order:
         row = rows[path]
         ultimate, sigs = codec.ultimate(row.ultimate), codec.path_signatures(row.sigs)
         nar_hash = codec.nar_hash(row.nar_hash)
-        if await _path_id(session, path) is not None:
+        if path in known:
             await session.execute(
                 session.sql.nix.update_path_info, (row.nar_size, nar_hash, ultimate, sigs, row.ca, path)
             )
@@ -334,9 +332,14 @@ async def register_valid_paths(session: Session, registrations: Iterable[Registr
         # A table without the column drops the provenance, as Determinate Nix does without the experimental feature.
         if session.sql.nix.provenance:
             values += (row.provenance,)
+        if not row.derivation_outputs:
+            plain.append(values)
+            continue
         drv_id = await session.insert(session.sql.nix.register_valid_path, values)
         for name, output in sorted(row.derivation_outputs.items()):
             await session.execute(session.sql.nix.add_derivation_output, (drv_id, name, output))
+    if plain:
+        await session.executemany(session.sql.nix.register_valid_path, plain)
     # One statement for every id, and one for every row: a statement per reference costs a thread hop each, and a
     # derivation with 2000 inputs then took 0.33 s to register (nixidae/nixidae#1594).
     named = {path for row in rows.values() for path in (row.path, *row.references)}
