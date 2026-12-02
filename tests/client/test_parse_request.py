@@ -60,6 +60,7 @@ from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
 from nix_daemon_protocol.query_realisation import QueryRealisationRequest
 from nix_daemon_protocol.query_referrers import QueryReferrersRequest
 from nix_daemon_protocol.query_substitutable_path_info import QuerySubstitutablePathInfoRequest
+from nix_daemon_protocol.query_substitutable_path_infos import QuerySubstitutablePathInfosRequest
 from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsRequest
 from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
@@ -1013,11 +1014,16 @@ SINGLE_PATH: dict[str, type[WireRequest]] = {
 ONE_PATH = [*STORE_PATHS, f"{DRV}/", f"/nix/store/{'e' * 32}-x", f"/nix/store/{'a' * 32}-\udcff"]
 
 
-def _store_path_case(path: str) -> Case:
+def _skip_unaskable(path: str) -> None:
+    """Skip a store path this lane's Nix cannot be asked to read."""
     if EMPTY_PATH_ABORTS and not path:
         pytest.skip("Nix 2.34's `canonPath` asserts on an empty path")
     if skips_the_dash(path):
         pytest.skip("the NIX-DEFECT of `check_base`: this Nix reads a hash with no `-` after it")
+
+
+def _store_path_case(path: str) -> Case:
+    _skip_unaskable(path)
     return Case(frame(enc(path)), V38, frozenset())
 
 
@@ -1104,6 +1110,109 @@ def test_an_add_signatures_reads_the_same(path: str, sigs: list[str], run: str) 
     _same_verdict(ours, nix(case, read, Numbers))
     if path == GOOD and sigs is SIGNATURE_SETS["one"]:
         assert isinstance(ours, Read), ours
+
+
+SHA256 = "1" * 52
+"""A SHA-256 hash in Nix32. Its first digit holds the top bit alone, so a `z` there overflows."""
+ADDRESS = f"fixed:r:sha256:{SHA256}"
+ADDRESSES = [
+    "",
+    ADDRESS,
+    f"text:sha256:{SHA256}",
+    "fixed:sha256:" + "ab" * 32,
+    "fixed:r:sha256:" + base64.b64encode(bytes(32)).decode(),
+    "fixed:git:sha1:" + "1" * 32,
+    "fixed:r:md5:" + "1" * 26,
+    "text:sha1:" + "1" * 32,
+    f"fixed:r:sha256:{SHA256[1:]}",
+    f"fixed:r:sha256:z{SHA256[1:]}",
+    "fixed:r:sha256",
+    "fixed:sha256-" + base64.b64encode(bytes(32)).decode(),
+    "nonsense",
+]
+"""Content addresses as `QuerySubstitutablePathInfos` sends them: Nix renders each in Nix32 (`common-protocol.cc`)."""
+GIT = frozenset({"git-hashing"})
+
+
+def _ca_map_tokens(entries: Sequence[tuple[str, str]]) -> list[bytes | int]:
+    return [len(entries), *(enc(text) for entry in entries for text in entry)]
+
+
+def nix_ca_map(source: Give | Numbers) -> tuple[object, ...]:
+    paths = STORE.read_store_path_ca_map_wire(source, V38, [])
+    read = ((str(STORE.print_store_path(p)), None if ca is None else ca.render()) for p, ca in paths.items())
+    return (tuple(sorted(read)),)
+
+
+def _ca_map_fields(r: QuerySubstitutablePathInfosRequest) -> tuple[object, ...]:
+    return (tuple(sorted((str(p), str(ca) or None) for p, ca in r.paths.items())),)
+
+
+def _compare_ca_map(case: Case, source_type: type[Give | Numbers] = Give) -> Read | Refusal:
+    """pynixd's verdict, after Nix's agrees with it. pynixd reads in Nix's order, so its refusal says what Nix meets
+    first."""
+    ours = _both_codecs(case, QuerySubstitutablePathInfosRequest, _ca_map_fields)
+    if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
+        reject()
+    if EMPTY_PATH_ABORTS and isinstance(ours, Refusal) and ours.why == "empty path is not a valid store path":
+        reject()
+    if not CHECKS_THE_DASH and isinstance(ours, Refusal) and NO_DASH in ours.why:
+        return ours
+    _same_verdict(ours, nix(case, nix_ca_map, source_type))
+    return ours
+
+
+KNOWN_CA_MAPS: dict[str, list[tuple[str, str]]] = {
+    "one": [(GOOD, ADDRESS)],
+    "none": [],
+    "two": [(GOOD, ""), (DRV, ADDRESS)],
+    "repeated": [(GOOD, ADDRESS), (GOOD, "")],
+    **{f"address-{i}": [(GOOD, a)] for i, a in enumerate(ADDRESSES)},
+    **{f"path-{i}": [(GOOD, ""), (p, ADDRESS)] for i, p in enumerate(STORE_PATHS[2:])},
+}
+
+
+@every_lane
+@pytest.mark.parametrize("features", [frozenset(), GIT], ids=["no-xp", "git-hashing"])
+@pytest.mark.parametrize("entries", KNOWN_CA_MAPS.values(), ids=KNOWN_CA_MAPS)
+def test_a_path_ca_map_reads_the_same(entries: list[tuple[str, str]], features: frozenset[str], run: str) -> None:
+    """`QuerySubstitutablePathInfos` reads `Serialise<StorePathCAMap>` (`daemon.cc`): a count, then each path and its
+    content address, `ContentAddress::parseOpt`. A path sent twice keeps the address sent last."""
+    for path, _ in entries:
+        _skip_unaskable(path)
+    ours = _compare_ca_map(Case(b"".join(map(frame, _ca_map_tokens(entries))), V38, features), Numbers)
+    if entries is KNOWN_CA_MAPS["one"]:
+        assert isinstance(ours, Read), ours
+
+
+@every_lane
+@pytest.mark.parametrize("cut", [1, 9, 17])
+def test_a_cut_path_ca_map_reads_the_same(cut: int, run: str) -> None:
+    data = b"".join(map(frame, _ca_map_tokens([(GOOD, ADDRESS)])))
+    assert isinstance(_compare_ca_map(Case(data[:-cut], V38, frozenset()), Numbers), Refusal)
+
+
+@st.composite
+def path_ca_maps(draw: st.DrawFn) -> Case:
+    """Paths and content addresses, mutated."""
+    paths = st.sampled_from([*STORE_PATHS, DRV])
+    entries = draw(st.lists(st.tuples(paths, st.sampled_from(ADDRESSES)), max_size=3))
+    pieces = st.one_of(st.sampled_from(SMALL), st.sampled_from([*STORE_PATHS, *ADDRESSES]).map(enc))
+    return Case(_mutated(draw, _ca_map_tokens(entries), pieces), V38, draw(st.sampled_from([frozenset(), GIT])))
+
+
+@STANDARD
+@given(case=path_ca_maps())
+def test_a_path_ca_map_reads_the_same_sample(case: Case) -> None:
+    _compare_ca_map(case)
+
+
+@pytest.mark.extended
+@pytest.mark.no_profile  # The profile of a long hypothesis run takes minutes to render (nixidae/nixidae#1769).
+@settings(EXTENDED, max_examples=2000)
+@given(case=path_ca_maps())
+def test_a_path_ca_map_reads_the_same_extended(case: Case) -> None:
+    _compare_ca_map(case)
 
 
 TEXTS = ["", "abc", "\udcff", "a\0b", "/tmp/r"]
