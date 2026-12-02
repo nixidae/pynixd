@@ -47,7 +47,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from ..hintfmt import magenta, show_error
 from ..limits import bump_file_limit
 from . import buildenv, cgroup as build_cgroup, darwin, fetchurl, unpack_channel
-from .spec import ChildSpec, DarwinSpec
+from .spec import REAPI_PORT, ChildSpec, DarwinSpec
 from .usage import UsageSample, from_rusage, write_usage
 
 if sys.platform == "linux":
@@ -275,6 +275,20 @@ def _loopback_up() -> None:
         fcntl.ioctl(sock.fileno(), SIOCSIFFLAGS, struct.pack("16sh22x", b"lo", IFF_UP | IFF_LOOPBACK | IFF_RUNNING))
 
 
+def _hand_off_listener(handoff: Path) -> None:
+    """Send pynixd a listener in this network namespace. A client that knows no Unix socket connects to it."""
+    directory = os.open(handoff.parent, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        with (
+            socket.create_server(("127.0.0.1", REAPI_PORT), backlog=socket.SOMAXCONN) as listener,
+            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as pynixd,
+        ):
+            pynixd.connect(f"/proc/self/fd/{directory}/{handoff.name}")
+            socket.send_fds(pynixd, [b"l"], [listener.fileno()])
+    finally:
+        os.close(directory)
+
+
 def _open_dirs(root_fd: int, path: str) -> tuple[int | None, bool]:
     """`createDirsAndOpen` (`linux-derivation-builder.cc:301`): *path*'s directories under the root, made as needed.
 
@@ -373,6 +387,8 @@ def _bind(source: str, root: Path, target: str, optional: bool) -> None:
 def _enter_chroot(spec: ChildSpec) -> None:
     if spec["private_network"]:
         _loopback_up()
+        if spec["reapi_handoff"] is not None:
+            _hand_off_listener(Path(spec["reapi_handoff"]))
     socket.sethostname("localhost")
     _check(_libc.setdomainname(b"(none)", 6), "setting the domain name")
 

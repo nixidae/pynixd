@@ -26,6 +26,14 @@ SOCKET_NAME = ".nix-socket"
 """`startDaemon` (`derivation-builder.cc:1170`) puts the socket in the build directory under this name."""
 
 
+REAPI_SOCKET_NAME = ".reapi-socket"
+"""The socket of a `reapi` build, beside the recursive one. `REAPI_SOCKET` in the builder's environment names it."""
+
+
+REAPI_HANDOFF_NAME = ".reapi-handoff"
+"""The socket where the helper gives pynixd the sandbox's TCP listener, outside the builder's directory."""
+
+
 class AddDependencyError(Exception):
     """The helper could not bind a path into the sandbox; the text is Nix's."""
 
@@ -126,6 +134,22 @@ class RestrictionContext:
                 f"(old '{magenta(self.submitted[output])}', new '{magenta(path)}')"
             )
         self.submitted[output] = path.path
+
+
+class ActionServer(Protocol):
+    """Serves the Remote Execution API on *listener* to the builder of *drv_path*, until the exit.
+
+    The builder's actions may read *inputs*, its own input closure, and no other path of the store. The helper
+    connects to *handoff*, where there is one, and sends another listener.
+    """
+
+    def __call__(
+        self,
+        listener: socket.socket,
+        inputs: frozenset[StorePath],
+        drv_path: StorePath,
+        handoff: socket.socket | None,
+    ) -> AbstractAsyncContextManager[None]: ...
 
 
 class RecursiveServer(Protocol):

@@ -27,6 +27,7 @@ from anyio.abc import SocketStream
 from nix_daemon_protocol.build_result import BuildResultStatus
 
 from ..add import delete_path
+from ..drv_parser import REAPI
 from ..hintfmt import magenta
 from . import cgroup as build_cgroup, users as build_users
 from .darwin_vm import DarwinBuildVm
@@ -706,6 +707,8 @@ def choose_site(
         return _choose_darwin(drv, settings, vm, host, darwin_sandbox, real_store_dir, visible, outputs or [])
     if not chroot:
         return host, "the build has no sandbox"
+    if REAPI in drv.required_system_features:
+        return host, "the build VM relays no REAPI socket"
     if not sandboxed and vm.passt is None:
         return host, "a fixed-output or impure build reaches the network, and the build VM has none"
     # On Linux the guest kernel has no binfmt handler and no IA32 emulation: another system builds on the host's

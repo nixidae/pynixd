@@ -70,6 +70,9 @@ if TYPE_CHECKING:
 BUILDER_RPC = "builder-rpc-v0"
 """`drvFeatureBuilderRpcV0`: the builder submits its outputs over its daemon (`derivations.hh:24`)."""
 
+REAPI = "reapi"
+"""The builder gets a Remote Execution API server on a socket in its build directory (nixidae/nixidae#1599)."""
+
 DRV_TEXT_ERRORS = "surrogateescape"
 """A derivation is bytes to Nix (`derivations.cc:224-275`, `:533-561`).
 

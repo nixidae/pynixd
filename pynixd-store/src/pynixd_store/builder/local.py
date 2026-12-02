@@ -38,7 +38,7 @@ from .. import optimise
 from ..active_builds import ActiveBuild
 from ..add import PathLock, acquire_all, delete_path, release_locks, sync_store_path
 from ..content_address import Method, fixed_output_address, output_method
-from ..drv_parser import BUILDER_RPC as BUILDER_RPC
+from ..drv_parser import BUILDER_RPC as BUILDER_RPC, REAPI as REAPI
 from ..hintfmt import ANSI_BOLD, ANSI_NORMAL, ANSI_RED, magenta, missing_feature, show_error
 from ..live_log import LiveLog
 from ..s3_url import S3URLError, parse as parse_s3_url
@@ -71,12 +71,12 @@ from .outputs import (
     output_rewrites,
     scratch_paths,
 )
-from .restriction import SOCKET_NAME, RestrictionContext
+from .restriction import REAPI_HANDOFF_NAME, REAPI_SOCKET_NAME, SOCKET_NAME, RestrictionContext
 from .runner import RunnerSandbox
 from .settings import SandboxPath
 from .sibling import SiblingSandbox
-from .site import KVM_DEVICE, BuilderFailed, BuildPaths, BuildSite, builder_ended, choose_site
-from .spec import AwsCredentials, BuildenvSpec, ChildSpec, DarwinSpec, FetchSpec
+from .site import KVM_DEVICE, BuilderFailed, BuildPaths, BuildSite, HostSite, builder_ended, choose_site, listen
+from .spec import REAPI_PORT, AwsCredentials, BuildenvSpec, ChildSpec, DarwinSpec, FetchSpec
 from .usage import USAGE_NAME
 from .vm import BuildVm
 
@@ -90,7 +90,7 @@ if TYPE_CHECKING:
     from .buildlog import Output
     from .darwin_vm import DarwinBuildVm
     from .outputs import Collected
-    from .restriction import RecursiveServer
+    from .restriction import ActionServer, RecursiveServer
     from .settings import BuildSettings, ExternalBuilder
     from .usage import BuildUsage, UsageSample
 
@@ -709,6 +709,7 @@ async def build(
     check: bool = False,
     repair: bool = False,
     recursive: RecursiveServer | None = None,
+    actions: ActionServer | None = None,
     vm: BuildVm | DarwinBuildVm | SiblingSandbox | RunnerSandbox | None = None,
     on_usage: Callable[[BuildUsage], None] | None = None,
     sample_seconds: float = 0,
@@ -725,6 +726,7 @@ async def build(
     compares what it makes with it and registers nothing new. With *repair*, an output is valid only when
     its contents match its registered hash (`derivation-building-goal.cc:1334`); the build replaces the rest.
     *recursive* serves the builder of a `recursive-nix` or `builder-rpc-v0` derivation; it must be given for one.
+    *actions* serves the builder of a `reapi` derivation; it must be given for one.
     With *vm*, a sandboxed build for the store's own system runs in a microVM, and the helper inside it.
     *aws_credentials* resolves the credentials of an AWS profile for a `builtin:fetchurl` of `s3://`; it may block.
     *helpers* forks the sandbox helper of a build on the host; without it each build starts an interpreter.
@@ -922,6 +924,7 @@ async def build(
                 else []
             ),
             "private_network": sandboxed,
+            "reapi_handoff": None,
             "pid_namespace": True,
             "sandbox_uid": 0 if id_range else SANDBOX_UID,
             "sandbox_gid": 0 if id_range else SANDBOX_GID,
@@ -986,6 +989,11 @@ async def build(
                 )
         elif "recursive-nix" in drv.required_system_features and not settings.recursive_nix:
             return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(missing_feature("recursive-nix")))
+        if REAPI in drv.required_system_features and not (chroot and sandboxed):
+            return LocalBuildResult(
+                BuildResultStatus.MISC_FAILURE,
+                show_error(f"the {magenta(REAPI)} feature needs a sandboxed build, whose inputs bound its actions"),
+            )
         if external is not None:
             # `startChild` (`external-derivation-builder.cc:33`); builder-rpc-v0 starts the same daemon.
             for feature in ("recursive-nix", BUILDER_RPC):
@@ -1041,6 +1049,20 @@ async def build(
                 )
                 restriction, control = endpoint.restriction, endpoint.control
                 await stack.enter_async_context(recursive(endpoint.listener, restriction))
+            if REAPI in drv.required_system_features:
+                if actions is None:
+                    raise ValueError("a reapi build needs a server for its builder")
+                spec["env"]["REAPI_SOCKET"] = f"{build_dir}/{REAPI_SOCKET_NAME}"
+                listener = await anyio.to_thread.run_sync(listen, paths.tmp / REAPI_SOCKET_NAME)
+                await anyio.to_thread.run_sync(build_users.chown_to, user, paths.tmp / REAPI_SOCKET_NAME)
+                handoff: socket.socket | None = None
+                if isinstance(site, HostSite) and spec["chroot"] and spec["private_network"]:
+                    at = paths.top / REAPI_HANDOFF_NAME
+                    handoff = await anyio.to_thread.run_sync(listen, at)
+                    await anyio.to_thread.run_sync(build_users.chown_to, user, at)
+                    spec["reapi_handoff"] = str(at)
+                    spec["env"]["REAPI_ADDRESS"] = f"127.0.0.1:{REAPI_PORT}"
+                await stack.enter_async_context(actions(listener, frozenset(inputs), drv_path, handoff))
             if (refused := site.refusal()) is not None:
                 return LocalBuildResult(BuildResultStatus.MISC_FAILURE, refused)
             if chroot and not sandboxed and paths.root is not None:

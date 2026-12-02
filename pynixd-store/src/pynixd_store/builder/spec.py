@@ -5,7 +5,7 @@ Its own module so the daemon names the type without importing the helper and its
 
 from __future__ import annotations
 
-from typing import TypedDict, final
+from typing import Final, TypedDict, final
 
 
 class AwsCredentials(TypedDict):
@@ -112,6 +112,10 @@ type ForkRequest = RunRequest | RemoveRequest
 """What pynixd asks of the zygote (`zygote.py`), beside the descriptors that come with it."""
 
 
+REAPI_PORT: Final = 8980
+"""On the loopback of the sandbox, which no other process can have taken. `REAPI_ADDRESS` names it."""
+
+
 class ChildSpec(TypedDict):
     builder: str
     args: list[str]
@@ -123,6 +127,8 @@ class ChildSpec(TypedDict):
     binds: list[tuple[str, str, bool]]
     """(path in the sandbox, source on the host, optional)."""
     private_network: bool
+    reapi_handoff: str | None
+    """With *private_network*, the socket where pynixd takes a listener on `REAPI_PORT` of the sandbox's loopback."""
     pid_namespace: bool
     """With *chroot*, a pid namespace and a fresh `/proc` of the helper's own. `False` keeps the helper's pid
     namespace and binds its `/proc`: a container's `/proc` is masked, and the kernel then refuses a fresh one in a

@@ -91,7 +91,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.add import ImportSettings
-    from pynixd_store.builder.restriction import RecursiveServer
+    from pynixd_store.builder.restriction import ActionServer, RecursiveServer
     from pynixd_store.builder.spec import AwsCredentials
     from pynixd_store.builder.usage import BuildUsage
     from pynixd_store.content_address import ContentAddress
@@ -374,6 +374,8 @@ class LocalDBStore(Store):
         #: What a recursive-nix build's builder talks to; the instance sets it at start, and without it the daemon
         #: builds those.
         self.recursive_server: RecursiveServer | None = None
+        #: What a `reapi` build's builder talks to, when the instance serves the Remote Execution API.
+        self.action_server: ActionServer | None = None
         self.usage_sample_seconds = spec.usage_sample_seconds
         self.build_vm = (
             BuildVm.from_environment(
@@ -1012,7 +1014,11 @@ class LocalDBStore(Store):
     @property
     def sandbox(self) -> capabilities.Sandbox:
         """The shape of pynixd's sandbox here: a recursive builder needs the server the instance gives the store."""
-        return capabilities.Sandbox("pynixd's sandbox", builder_server=self.recursive_server is not None)
+        return capabilities.Sandbox(
+            "pynixd's sandbox",
+            builder_server=self.recursive_server is not None,
+            action_server=self.action_server is not None,
+        )
 
     def _recursive_unsupported(self, request: BuildDerivationRequest) -> str | None:
         """Why the sandbox's shape refuses *request*: a route, as a daemon may still build it."""
@@ -1157,6 +1163,7 @@ class LocalDBStore(Store):
                     check=checking,
                     repair=repairing,
                     recursive=self.recursive_server,
+                    actions=self.action_server,
                     vm=self._vm_for(request.derivation, settings),
                     on_usage=used.append,
                     sample_seconds=self.usage_sample_seconds,

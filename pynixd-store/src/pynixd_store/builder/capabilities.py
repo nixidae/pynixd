@@ -16,7 +16,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
-from ..drv_parser import BUILDER_RPC
+from ..drv_parser import BUILDER_RPC, REAPI
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -74,6 +74,8 @@ class Sandbox:
     name: str
     builder_server: bool
     """A store serves a `recursive-nix` or `builder-rpc-v0` builder through a socket."""
+    action_server: bool = False
+    """A store serves a `reapi` builder the Remote Execution API through a socket (nixidae/nixidae#1599)."""
     build_users: bool = True
     """A `uid-range` build gets 65536 ids of its own."""
 
@@ -86,6 +88,8 @@ def shape_refusal(feature: str, sandbox: Sandbox) -> str | None:
     """Why *sandbox*'s shape refuses a build that needs *feature*, or `None`."""
     if feature in RECURSIVE_FEATURES and not sandbox.builder_server:
         return f"{sandbox.name} has no socket for a recursive build"
+    if feature == REAPI and not sandbox.action_server:
+        return f"{sandbox.name} serves no Remote Execution API"
     if feature == "uid-range" and not sandbox.build_users:
         return f"{sandbox.name} runs the build as one uid, not as a build user"
     return None
