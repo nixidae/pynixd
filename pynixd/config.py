@@ -1943,6 +1943,8 @@ class PynixdSettings(BaseSettings):
     http_pass: str | None = None
     http_htpasswd: Path | None = None
     http_priority: int = 30
+    http_idle_timeout: float = 75.0
+    """Seconds an HTTP connection may wait for its next complete request; nginx's `keepalive_timeout`."""
     http_upstream_race: bool = True
     """Answer HTTP cache misses from a race of the HTTP substituters.
 

@@ -1262,6 +1262,7 @@ class Server:
                 health_check=self.health,
                 substitution_queue=scheduler.substitution_queue if scheduler is not None else None,
                 upstream_race=s.http_upstream_race,
+                idle_timeout=s.http_idle_timeout,
             )
             if s.http_port is not None:
                 runner, port = await cache.start(

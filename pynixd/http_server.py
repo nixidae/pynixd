@@ -161,6 +161,7 @@ class PynixdHttpServer:
         health_check: Callable[[], HealthReport] | None = None,
         substitution_queue: SubstitutionQueue | None = None,
         upstream_race: bool = True,
+        idle_timeout: float = 75.0,
     ) -> None:
         """Initialize the HTTP server and register route handlers.
 
@@ -180,8 +181,10 @@ class PynixdHttpServer:
             substitution_queue: Races the HTTP substituters on a local
                 cache miss. ``None`` keeps every miss a 404. Issue #85.
             upstream_race: Whether a local miss may ask the substituters.
+            idle_timeout: Seconds a connection may wait for its next complete request.
         """
         self._health_check = health_check
+        self.idle_timeout = idle_timeout
         self.store = local_store
         self.substitution_queue = substitution_queue
         self.upstream_race = upstream_race
@@ -637,7 +640,9 @@ class PynixdHttpServer:
         else:
             scheme = "http"
 
-        runner = web.AppRunner(self.app)
+        # aiohttp's `keepalive_timeout`, 3630 s by default: a peer that trickles a request's headers held a
+        # connection that long. aiohttp from 3.14.5 also arms it before the first request.
+        runner = web.AppRunner(self.app, keepalive_timeout=self.idle_timeout)
         await runner.setup()
         sites: list[web.BaseSite] = [web.SockSite(runner, sock, ssl_context=ssl_ctx) for sock in sockets] or [
             web.TCPSite(runner, host, port, ssl_context=ssl_ctx)
