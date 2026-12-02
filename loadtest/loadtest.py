@@ -229,7 +229,7 @@ async def request(
         run.outcomes[build.drv_path].submitted = submitted
     try:
         results = await store.build_paths_with_results(targets)
-    except huggorm.NixError as e:
+    except huggorm.errors.NixError as e:
         finished = time.time()
         for build in builds:
             outcome = run.outcomes[build.drv_path]
