@@ -1135,9 +1135,9 @@ class ReverseInitiatorSettings(BaseModel):
     """OpenSSH public key files of the controllers this builder serves, several keys per file.
 
     On the reverse path the controller is the SSH client, and it logs in with the key at its acceptor's
-    `host_key_path`. `None` serves any key: whoever answers the dial gets a trusted session, so a builder
-    that dials anything but loopback warns. A join ticket's controller key replaces this list. A missing
-    file fails the dial, never opens it. nixidae/security#59."""
+    `host_key_path`. `None` serves the key first recorded for the acceptor in `ssh_known_hosts_file`,
+    and records the first key that logs in (nixidae/nixidae#1811). A join ticket's controller key
+    replaces this list. A missing file fails the dial, never opens it. nixidae/security#59."""
     join_ticket: Path | None = None
     """A `JoinTicket` (JSON) a provisioner gave this machine, read at each dial.
 

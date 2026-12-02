@@ -3,6 +3,7 @@
 The builder dials and then serves SSH, so whoever answers its dial logs in
 as the controller and gets a trusted session. `controller_keys` (or a join
 ticket's key) limits that to the controllers named. nixidae/security#59.
+Without either, the first controller key is recorded. nixidae/nixidae#1811.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import asyncssh
 import pytest
 
 from pynixd.config import ReverseInitiatorSettings
-from pynixd.reverse_client import _ReverseSSHServer, controller_pins, dials_loopback
+from pynixd.reverse_client import FirstUse, _ReverseSSHServer, controller_pins
 from pynixd.reverse_server import _known_hosts_matcher
 from pynixd.ssh_auth import load_pinned_keys
 
@@ -31,8 +32,16 @@ def _keypair() -> tuple[asyncssh.SSHKey, asyncssh.SSHKey]:
     return asyncssh.import_public_key(public_bytes), asyncssh.import_public_key(public_bytes)
 
 
-def test_an_unpinned_builder_serves_any_controller_key() -> None:
-    assert _ReverseSSHServer().validate_public_key("controller", _key()) is True
+def test_an_unpinned_builder_admits_a_controller_its_record_does_not_name(tmp_path: Path) -> None:
+    unnamed = FirstUse(tmp_path / "known_hosts", "controller.example", 2235, None)
+    assert _ReverseSSHServer(None, unnamed).validate_public_key("controller", _key()) is True
+
+
+def test_an_unpinned_builder_admits_only_the_recorded_controller(tmp_path: Path) -> None:
+    presented, recorded = _keypair()
+    named = FirstUse(tmp_path / "known_hosts", "controller.example", 2235, [recorded])
+    assert _ReverseSSHServer(None, named).validate_public_key("controller", presented) is True
+    assert _ReverseSSHServer(None, named).validate_public_key("controller", _key()) is False
 
 
 def test_a_pinned_builder_serves_the_pinned_controller() -> None:
@@ -65,14 +74,6 @@ def test_no_controller_keys_pins_nothing() -> None:
 def test_a_missing_controller_key_file_fails_the_dial(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         controller_pins(ReverseInitiatorSettings(controller_keys=[tmp_path / "absent.pub"]), None)
-
-
-@pytest.mark.parametrize(
-    ("host", "loopback"),
-    [("127.0.0.1", True), ("::1", True), ("localhost", True), ("10.0.0.1", False), ("controller.example", False)],
-)
-def test_only_a_loopback_dial_goes_unwarned(host: str, loopback: bool) -> None:
-    assert dials_loopback(host) is loopback
 
 
 def test_acceptor_trusts_the_pinned_builder_key() -> None:

@@ -9,9 +9,10 @@ server, and serves incoming ``nix-daemon --stdio`` sessions via
 from __future__ import annotations
 
 import contextlib
-import ipaddress
 import json
 import os
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
@@ -28,6 +29,7 @@ from .provisioning.ticket import LEASE_COMMAND, JoinTicket, Lease
 from .proxy import DaemonProxy
 from .serde.auth import Role
 from .ssh_auth import load_pinned_keys
+from .ssh_known_hosts import host_pattern, named_keys, read_known_hosts, record_file, record_first_use
 from .store.local_host import BuildCapacity
 from .wire import SSHNixReader, SSHNixWriter
 
@@ -60,18 +62,39 @@ async def write_lease(path: anyio.Path, lease: Lease) -> None:
     await partial.replace(path)
 
 
+@dataclass(slots=True)
+class FirstUse:
+    """The acceptor a builder dials, and the controller keys the first-use record names for it."""
+
+    path: Path
+    host: str
+    port: int
+    named: list[asyncssh.SSHKey] | None
+    """`None` when no entry names the acceptor: the key that logs in is recorded."""
+
+
 class _ReverseSSHServer(asyncssh.SSHServer):
-    """SSH server that admits the controller keys it is given, or any key when it is given none.
+    """SSH server that admits the controller keys it is given, else the key recorded for the acceptor.
 
     On the reverse path the builder dials and then serves SSH, so whoever
     answers the dial logs in as the controller and gets a trusted
     `nix-daemon` session. With no pin, a spoofed name or a hostile path
     can add unsigned paths to this store, and the real controller later
-    builds on them. nixidae/security#59.
+    builds on them. nixidae/security#59. With no pin, the first key that
+    logs in is recorded and no other is admitted later, as OpenSSH's
+    `accept-new`. nixidae/nixidae#1811.
     """
 
-    def __init__(self, controllers: Sequence[asyncssh.SSHKey] | None = None) -> None:
+    def __init__(self, controllers: Sequence[asyncssh.SSHKey] | None = None, first_use: FirstUse | None = None) -> None:
         self._controllers = controllers
+        self._first_use = first_use
+        self._unrecorded: asyncssh.SSHKey | None = None
+        self._conn: asyncssh.SSHServerConnection | None = None
+        self._settled = anyio.Event()
+        self._admitted = False
+
+    def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
+        self._conn = conn
 
     def begin_auth(self, username: str) -> bool:
         return True
@@ -80,7 +103,40 @@ class _ReverseSSHServer(asyncssh.SSHServer):
         return True
 
     def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
-        return self._controllers is None or key in self._controllers
+        if self._controllers is not None:
+            return key in self._controllers
+        if self._first_use is None:
+            return False
+        if self._first_use.named is not None:
+            if key not in self._first_use.named:
+                log.warning(
+                    "reverse_controller_key_changed",
+                    acceptor=host_pattern(self._first_use.host, self._first_use.port),
+                    fingerprint=key.get_fingerprint(),
+                    known_hosts=str(self._first_use.path),
+                )
+            return key in self._first_use.named
+        # asyncssh asks again for the key the client signs with, so the last key asked about logged in.
+        self._unrecorded = key
+        return True
+
+    async def auth_completed(self) -> None:
+        try:
+            if self._first_use is not None and self._unrecorded is not None:
+                use = self._first_use
+                await record_first_use(use.path, use.host, use.port, self._unrecorded)
+            self._admitted = True
+        except (OSError, asyncssh.Error):
+            log.exception("reverse_controller_key_unrecorded")
+            if self._conn is not None:
+                self._conn.close()
+        finally:
+            self._settled.set()
+
+    async def admitted(self) -> bool:
+        """Whether the login's key is recorded: asyncssh opens a session before `auth_completed` returns."""
+        await self._settled.wait()
+        return self._admitted
 
 
 def controller_pins(settings: ReverseInitiatorSettings, ticket_key: str | None) -> list[asyncssh.SSHKey] | None:
@@ -92,14 +148,9 @@ def controller_pins(settings: ReverseInitiatorSettings, ticket_key: str | None) 
     return load_pinned_keys(settings.controller_keys)
 
 
-def dials_loopback(host: str) -> bool:
-    """Whether *host* names this machine, where no other party can answer the dial."""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+def first_use(path: Path, host: str, port: int) -> FirstUse:
+    """What the record at *path* names for the acceptor at *host*:*port*. Blocking: run it in a thread."""
+    return FirstUse(path, host, port, named_keys(read_known_hosts([path]), host, "", port))
 
 
 class ReverseInitiator:
@@ -133,7 +184,6 @@ class ReverseInitiator:
         }
         self._registration = json.dumps(self._registration_info).encode()
         """What `pynixd-register` answers: the info, with the ticket's token once a dial read one."""
-        self._warned_unpinned = False
 
     async def _declare_capacity(self) -> None:
         if self._settings.max_jobs is not None or self._settings.schedule_mode is not ScheduleMode.proxy:
@@ -186,13 +236,9 @@ class ReverseInitiator:
             registration = {**registration, "join_token": ticket.token}
         self._registration = json.dumps(registration).encode()
         controllers = await anyio.to_thread.run_sync(controller_pins, self._settings, ticket_key)
-        if controllers is None and not dials_loopback(host) and not self._warned_unpinned:
-            self._warned_unpinned = True
-            log.warning(
-                "reverse_initiator_unpinned",
-                host=host,
-                detail="any party that answers this dial gets a trusted session; set controller_keys",
-            )
+        unpinned = None
+        if controllers is None:
+            unpinned = await anyio.to_thread.run_sync(first_use, record_file(self._ctx.settings), host, port)
 
         log.info("reverse_initiator_connecting", host=host, port=port, ticket=self._settings.join_ticket is not None)
 
@@ -200,7 +246,7 @@ class ReverseInitiator:
             host,
             port,
             server_host_keys=host_keys,
-            server_factory=lambda: _ReverseSSHServer(controllers),
+            server_factory=lambda: _ReverseSSHServer(controllers, unpinned),
             authorized_client_keys=None,
             process_factory=self._handle_request,
             encoding=None,
@@ -244,6 +290,13 @@ class ReverseInitiator:
         return 0
 
     async def _handle_request(self, process: asyncssh.SSHServerProcess[bytes]) -> None:
+        server = process.channel.get_connection().get_owner()
+        if not isinstance(server, _ReverseSSHServer) or not await server.admitted():
+            process.stderr.write(b"pynixd: controller key not recorded\n")
+            process.exit(1)
+            await process.wait_closed()
+            return
+
         cmd = process.command or ""
 
         if cmd == _REGISTRATION_COMMAND:
@@ -276,7 +329,7 @@ class ReverseInitiator:
                 ctx=self._ctx,
                 # The session on this channel is the party that answered the
                 # dial, admitted by `controller_pins` (a ticket's key or
-                # `controller_keys`, else any key). A USER here refuses every
+                # `controller_keys`, else the key first recorded). A USER here refuses every
                 # input-addressed build the controller delegates, so
                 # delegation through a reverse builder never works (the
                 # controller blacklists the builder after the first refusal).

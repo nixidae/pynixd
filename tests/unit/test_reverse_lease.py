@@ -30,11 +30,12 @@ async def _builder(
     handler: Callable[[asyncssh.SSHServerProcess[bytes]], Awaitable[None]],
 ) -> AsyncIterator[asyncssh.SSHClientConnection]:
     """An SSH server that serves *handler*, and the controller's connection to it."""
+    controller = asyncssh.generate_private_key("ssh-ed25519")
     server = await asyncssh.listen(
         "127.0.0.1",
         0,
         server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
-        server_factory=_ReverseSSHServer,
+        server_factory=lambda: _ReverseSSHServer([controller.convert_to_public()]),
         process_factory=handler,
         encoding=None,
     )
@@ -45,7 +46,7 @@ async def _builder(
             port,
             username="controller",
             known_hosts=None,
-            client_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+            client_keys=[controller],
             encoding=None,
         ) as conn:
             yield conn

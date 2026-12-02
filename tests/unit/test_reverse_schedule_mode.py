@@ -13,9 +13,23 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+class _Connection:
+    def __init__(self) -> None:
+        self.owner = reverse_client._ReverseSSHServer([])
+
+    def get_owner(self) -> reverse_client._ReverseSSHServer:
+        return self.owner
+
+
 class _Channel:
+    def __init__(self) -> None:
+        self.connection = _Connection()
+
     def set_write_buffer_limits(self, *, high: int, low: int) -> None:
         pass
+
+    def get_connection(self) -> _Connection:
+        return self.connection
 
 
 class _Process:
@@ -59,6 +73,7 @@ async def test_session_uses_configured_schedule_mode(monkeypatch: pytest.MonkeyP
 
     initiator = reverse_client.ReverseInitiator(_Ctx(), ReverseInitiatorSettings(schedule_mode=mode))  # type: ignore[arg-type]
     process = _Process()
+    await process.channel.connection.owner.auth_completed()  # a pinned controller logged in
     await initiator._handle_request(process)  # type: ignore[arg-type] # noqa: SLF001
 
     assert seen["schedule_mode"] is mode

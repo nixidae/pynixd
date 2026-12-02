@@ -109,7 +109,6 @@ def test_a_ticketed_builder_serves_only_the_controller_it_names() -> None:
 
     assert named.validate_public_key("controller", controller)
     assert not named.validate_public_key("controller", _key())
-    assert _ReverseSSHServer().validate_public_key("controller", _key())
 
 
 def test_a_provisioned_store_carries_its_pools_mandatory_features() -> None:
