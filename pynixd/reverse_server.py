@@ -10,6 +10,7 @@ dispatching.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import socket
 from dataclasses import dataclass
@@ -103,13 +104,17 @@ async def admit(
     pins: list[asyncssh.SSHKey] | None,
     joiner: Joiner | None,
     fallback_id: str,
+    *,
+    local: bool,
 ) -> Admitted | None:
     """What a registering builder is admitted as, or None to refuse it.
 
     A builder that sends a join token is admitted by the token alone, under
     the id of its instance: a token holder cannot take another store's id.
     A wrong token is refused even from a pinned key. Without a token, the
-    key must be among *pins*; `None` pins nothing and admits any key.
+    key must be among *pins*; `None` pins nothing and admits any key, from a
+    *local* peer only (loopback or a Unix socket, which is where a tunnel
+    that authenticates elsewhere arrives).
     """
     token = reg.get("join_token")
     if token is not None:
@@ -122,6 +127,9 @@ async def admit(
         return admitted
     if pins is not None and (presented is None or presented not in pins):
         log.warning("reverse_builder_key_not_pinned", store_id=reg.get("store_id"))
+        return None
+    if pins is None and not local:
+        log.warning("reverse_builder_unpinned_remote", store_id=reg.get("store_id"))
         return None
     return Admitted(StoreId(str(reg.get("store_id") or fallback_id)))
 
@@ -154,6 +162,20 @@ def reverse_spec(
         mandatory_features=set(mandatory_features),
         pool=pool,
     )
+
+
+def _local_peer(conn: asyncssh.SSHClientConnection) -> bool:
+    """Whether the builder reached the acceptor from this machine: loopback, or a Unix socket."""
+    peer = conn.get_extra_info("peername")
+    if not isinstance(peer, tuple) or not peer:
+        return True
+    try:
+        address = ipaddress.ip_address(str(peer[0]).split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_loopback
 
 
 def _known_hosts_matcher(
@@ -253,7 +275,9 @@ async def start_reverse_acceptor(
                 conn.abort()
                 return
 
-            admitted = await admit(reg, conn.get_server_host_key(), pins, joiner, f"builder-{id(conn):x}")
+            admitted = await admit(
+                reg, conn.get_server_host_key(), pins, joiner, f"builder-{id(conn):x}", local=_local_peer(conn)
+            )
             if admitted is None:
                 conn.abort()
                 return

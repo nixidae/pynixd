@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncssh
+import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.reverse_client import _ReverseSSHServer
-from pynixd.reverse_server import Admitted, admit, reverse_spec
+from pynixd.reverse_server import Admitted, _local_peer, admit, reverse_spec
 
 
 def _key() -> asyncssh.SSHKey:
@@ -31,40 +32,73 @@ async def test_a_live_token_admits_the_builder_under_its_instance_id() -> None:
     joiner = _Joiner({"good": "provisioned-p1"})
     reg: dict[str, object] = {"store_id": "the-local-store", "join_token": "good"}
 
-    assert await admit(reg, _key(), [_key()], joiner, "fallback") == Admitted(
+    assert await admit(reg, _key(), [_key()], joiner, "fallback", local=False) == Admitted(
         StoreId("provisioned-p1"), frozenset({"aws"})
     )
-    assert await admit(reg, _key(), [], joiner, "fallback") is None, "a token admitted twice"
+    assert await admit(reg, _key(), [], joiner, "fallback", local=False) is None, "a token admitted twice"
 
 
 async def test_a_wrong_token_is_refused_even_from_a_pinned_key() -> None:
     pinned = _key()
     joiner = _Joiner({"good": "provisioned-p1"})
 
-    assert await admit({"store_id": "b", "join_token": "bad"}, pinned, [pinned], joiner, "fallback") is None
+    assert (
+        await admit({"store_id": "b", "join_token": "bad"}, pinned, [pinned], joiner, "fallback", local=False) is None
+    )
     assert joiner.asked == ["bad"]
 
 
 async def test_a_token_at_an_acceptor_that_provisions_nothing_is_refused() -> None:
-    assert await admit({"join_token": "good"}, None, [], None, "fallback") is None
+    assert await admit({"join_token": "good"}, None, [], None, "fallback", local=False) is None
 
 
 async def test_without_a_token_the_key_must_be_pinned() -> None:
     pinned = _key()
     joiner = _Joiner({})
 
-    assert await admit({"store_id": "b"}, _key(), [pinned], joiner, "fallback") is None
-    assert await admit({"store_id": "b"}, pinned, [pinned], joiner, "fallback") == Admitted(StoreId("b"))
-    assert await admit({}, _key(), None, None, "fallback") == Admitted(StoreId("fallback"))
+    assert await admit({"store_id": "b"}, _key(), [pinned], joiner, "fallback", local=False) is None
+    assert await admit({"store_id": "b"}, pinned, [pinned], joiner, "fallback", local=False) == Admitted(StoreId("b"))
+    assert await admit({}, _key(), None, None, "fallback", local=True) == Admitted(StoreId("fallback"))
+
+
+async def test_an_unpinned_acceptor_admits_a_local_builder_only() -> None:
+    """`None` pins no key, so the peer's address is what keeps a network out (nixidae/security#6)."""
+    assert await admit({"store_id": "b"}, _key(), None, None, "fallback", local=True) == Admitted(StoreId("b"))
+    assert await admit({"store_id": "b"}, _key(), None, None, "fallback", local=False) is None
+
+
+@pytest.mark.parametrize(
+    ("peer", "local"),
+    [
+        (("127.0.0.1", 40000), True),
+        (("127.8.9.10", 40000), True),
+        (("::1", 40000, 0, 0), True),
+        (("::ffff:127.0.0.1", 40000, 0, 0), True),
+        (("10.0.0.5", 40000), False),
+        (("::ffff:10.0.0.5", 40000, 0, 0), False),
+        (("fe80::1%eth0", 40000, 0, 2), False),
+        ("", True),
+        (None, True),
+    ],
+)
+def test_a_peer_is_local_by_its_address(peer: object, local: bool) -> None:
+    """A Unix socket has no address tuple: it is reached from this machine only."""
+
+    class _Conn:
+        def get_extra_info(self, name: str) -> object:
+            assert name == "peername"
+            return peer
+
+    assert _local_peer(_Conn()) is local  # type: ignore[arg-type]  # the one method `_local_peer` reads
 
 
 async def test_an_empty_pin_list_admits_join_tokens_only() -> None:
     """A provisioning acceptor on a public port, with no builder of its own to pin."""
     joiner = _Joiner({"good": "i-1"})
 
-    assert await admit({"store_id": "b"}, _key(), [], joiner, "fallback") is None
-    assert await admit({}, None, [], None, "fallback") is None
-    assert await admit({"join_token": "good"}, _key(), [], joiner, "fallback") == Admitted(
+    assert await admit({"store_id": "b"}, _key(), [], joiner, "fallback", local=False) is None
+    assert await admit({}, None, [], None, "fallback", local=False) is None
+    assert await admit({"join_token": "good"}, _key(), [], joiner, "fallback", local=False) == Admitted(
         StoreId("i-1"), frozenset({"aws"})
     )
 
