@@ -7,6 +7,7 @@
   pkgs ? import sources.nixpkgs {
     inherit system;
     config.allowUnfree = true;
+    overlays = [ (import ./nix/shared/nix-master.nix sources.nix-master) ];
   },
 }:
 let
