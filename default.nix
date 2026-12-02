@@ -955,12 +955,13 @@ let
     lanes = lanesAt "/work";
     nix = defaultNix;
     nixGit = pkgs.nixVersions.git;
+    nixMasterSrc = sources.nix-master;
     nixFloor = pkgs.nixVersions."nix_${lib.replaceStrings [ "." ] [ "_" ] supportedNixFloor}";
     # The suites whose lines pynixd names: the guests' Nix, master (`build-remote.sh:113`) and Determinate's
     # (`provenance.sh`).
     nixFunctionalTests = [
       "${defaultNix.src}/tests/functional"
-      "${pkgs.nixVersions.git.src}/tests/functional"
+      "${sources.nix-master}/tests/functional"
       "${sources.nix-determinate}/tests/functional"
     ];
   };
@@ -972,6 +973,7 @@ let
     pytest = pkgs.callPackage ./tests/derivations/pytest {
       pynixd-lib = library;
       nix = defaultNix;
+      nixMasterSrc = sources.nix-master;
       inherit nixvenv;
       src = testSrc;
     };
@@ -1183,6 +1185,7 @@ let
       inherit agent devEnv nix;
       inherit (vivarium.packages) vivarium;
       nixGit = pkgs.nixVersions.git;
+      nixMasterSrc = sources.nix-master;
       nixpkgsPath = pkgs.path;
     };
   shell = shellWith {

@@ -11,6 +11,8 @@
   nix,
   # Nix's master branch, as `NIX_GIT_BIN`, for `builder-rpc-v0`.
   nixGit,
+  # Its source tree, for `NIX_UNIT_TESTS`: master's own packaging builds `nixGit`, and it has no `src`.
+  nixMasterSrc,
   # The interpreter, resolved by pyproject.nix. `default.nix` says why it is
   # one environment and not several: the oracle of `tests/differential`
   # reaches the nanopynix bindings, and a closure that deep does not survive
@@ -50,7 +52,7 @@ mkShell {
     export NIX_BIN=${lib.getExe nix}
     export NIX_GIT_BIN=${lib.getExe nixGit}
     # `tests/_conftest/nix_golden.py`: Nix's unit tests, which `tests/unit` ports.
-    export NIX_UNIT_TESTS=${nixGit.src}/src
+    export NIX_UNIT_TESTS=${nixMasterSrc}/src
     export POSTGRES_BIN=${postgresql}/bin
     export VICTORIATRACES_BIN=${lib.getExe victoriatraces}
 

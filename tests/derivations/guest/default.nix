@@ -25,6 +25,8 @@
   nix,
   # Nix's master branch, as `NIX_GIT_BIN`: only `builder-rpc-v0`'s parity test runs it.
   nixGit,
+  # Its source tree, for `NIX_UNIT_TESTS`: master's own packaging builds `nixGit`, and it has no `src`.
+  nixMasterSrc,
   # The oldest Nix pynixd supports, as `NIX_FLOOR_BIN`: its store keys a realisation by the derivation's hash.
   nixFloor,
   # The build VM's launcher and helper, which `tests/functional/test_build_vm.py` runs.
@@ -217,7 +219,7 @@ vivariumLib.mkTest (
         NIX_BIN = if suite ? lane then lib.getExe (laneOf suite).nix else "$(command -v nix)";
         NIX_GIT_BIN = "${nixGit}/bin/nix";
         # `tests/_conftest/nix_golden.py`: Nix's unit tests, which `tests/unit` ports.
-        NIX_UNIT_TESTS = "${nixGit.src}/src";
+        NIX_UNIT_TESTS = "${nixMasterSrc}/src";
         NIX_FLOOR_BIN = "${nixFloor}/bin/nix";
         # The server of the PostgreSQL store tests (`tests/_conftest/postgres.py`). Not on the
         # system PATH: `initdb` finds `share/postgresql` beside its own binary, and the profile links no `share/postgresql`.
