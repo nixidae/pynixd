@@ -22,6 +22,7 @@ reverse this.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import tempfile
 import time
@@ -89,6 +90,16 @@ def _local_root(machine: Machine) -> str | None:
     return None
 
 
+@functools.cache
+def _private_socket_dir() -> Path:
+    """A directory only this process may write, for builder sockets when pynixd has no `unix_path`.
+
+    Not the temporary directory itself: a socket name there is predictable, so a local user who
+    binds it first answers pynixd's connection in place of the builder (nixidae/security#60).
+    """
+    return Path(tempfile.mkdtemp(prefix="pynixd-builders-"))
+
+
 def builder_spec(machine: Machine, settings: PynixdSettings, nix_bin: str) -> StoreSpecBase:
     """The store spec of one machine; `SessionBuilderError` for a machine pynixd cannot open."""
     systems = set(machine.systems)
@@ -110,7 +121,7 @@ def builder_spec(machine: Machine, settings: PynixdSettings, nix_bin: str) -> St
     if root is not None:
         inner = StoreReference.parse(root)
         inner_features = inner.params.get("system-features")
-        socket_dir = settings.unix_path.parent if settings.unix_path is not None else Path(tempfile.gettempdir())
+        socket_dir = settings.unix_path.parent if settings.unix_path is not None else _private_socket_dir()
         return LocalSocketStoreSpec.model_validate(
             {
                 **common,

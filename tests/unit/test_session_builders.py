@@ -7,6 +7,8 @@ machine Nix's suite builds on. nixidae/nixidae#1242.
 
 from __future__ import annotations
 
+import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -51,6 +53,18 @@ def test_a_local_path_is_a_daemon_over_that_root(tmp_path: Path) -> None:
     assert spec.socket_path.parent == tmp_path
     assert spec.max_connections == 2
     assert spec.transfer_connections == 1
+
+
+def test_without_a_unix_path_the_socket_is_in_a_private_directory() -> None:
+    """A predictable name in the shared temporary directory lets another user bind it first
+    (nixidae/security#60)."""
+    [machine] = parse_config({SYSTEM}, "/t/machine2 - - 1 1 bar")
+    spec = builder_spec(machine, PynixdSettings(unix_path=None), "/bin/nix")
+    assert isinstance(spec, LocalSocketStoreSpec)
+    directory = spec.socket_path.parent
+    assert directory != Path(tempfile.gettempdir())
+    assert directory.stat().st_uid == os.getuid()
+    assert directory.stat().st_mode & 0o077 == 0
 
 
 def test_ssh_ng_localhost_is_nix_fake_ssh(tmp_path: Path) -> None:
