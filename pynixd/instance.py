@@ -425,6 +425,15 @@ class Server:
                         started = True
                         task_status.started(None)
                         return
+                    # After `admit`, with no await before `_register_store`: a store added at run time,
+                    # such as a reverse builder's, never takes the id of a store that serves already.
+                    held = self.ctx._stores.get(store.store_id)
+                    taken = store.store_id == LOCAL_STORE_ID or (held is not None and held is not store)
+                    if not local and taken:
+                        log.warning("store_id_taken", store_id=store.store_id)
+                        started = True
+                        task_status.started(None)
+                        return
                     if not local:
                         self._register_store(store, dynamic)
                         self._store_hosts[store.store_id] = host
