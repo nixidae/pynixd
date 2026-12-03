@@ -119,7 +119,10 @@ in
       sparseCheckout = [ "siso" ];
     };
     sourceRoot = "chromium-build/siso";
-    patches = [ ./siso-system-deps.patch ];
+    patches = [
+      ./siso-system-deps.patch
+      ./siso-include-search.patch
+    ];
     vendorHash = "sha256-Usuf6Fy7iegHergmOwIOQx7YrDvWJEzQWsKshJePNaM=";
     subPackages = [ "." ];
     meta = {

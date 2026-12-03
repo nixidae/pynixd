@@ -1,0 +1,25 @@
+gcc and clang look for an -include file in the working directory, then along
+the #include "..." chain. Siso's scan request took only the first: it joined
+the name onto the working directory. Chromium's snappy compiles with
+`-include functional`, so the scan looked for out/Release/functional, found
+nothing, and a remote step lacked libc++'s <functional>: "'functional' file
+not found". The bare name now goes to the scanner as well, which searches
+the chain for it.
+
+--- a/build/deps_gcc.go
++++ b/build/deps_gcc.go
+@@ -308,6 +308,14 @@
+ 	}
+ 	sources := canonicalizeAll(params.Sources)
+ 	includes := canonicalizeAll(params.Includes)
++	// gcc and clang look for an -include file in the working directory, then
++	// along the #include "..." chain. The canonical path is the first; the
++	// bare name lets the scanner search the chain, as for `-include functional`.
++	for _, s := range params.Includes {
++		if !filepath.IsAbs(s) {
++			includes = append(includes, path.New(s))
++		}
++	}
+ 	// Also canonicalize Files for the caller (used outside the Request).
+ 	for i, s := range params.Files {
+ 		params.Files[i] = string(canonicalize(s))
