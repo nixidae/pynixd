@@ -39,7 +39,16 @@ import kr8s.asyncio
 import structlog
 from kr8s.asyncio.objects import Pod, Secret
 
-from pynixd_store.builder.runner import NETWORK_ANNOTATION, SANDBOX_ANNOTATION, SHELL_ANNOTATION, RunnerInvocation
+from pynixd_store.builder.runner import (
+    LAUNCH_DIR,
+    LAUNCHER,
+    LAUNCHER_ANNOTATION,
+    NETWORK_ANNOTATION,
+    SANDBOX_ANNOTATION,
+    SHELL_ANNOTATION,
+    STORE_CLOSURE_PREFIX,
+    RunnerInvocation,
+)
 
 from .provider import Machine, MachineState, NoCapacity, ProviderError
 
@@ -909,21 +918,25 @@ def farm_route(pod: Manifest, volume: str) -> FarmRoute:
 @dataclass(frozen=True, slots=True)
 class FarmVolume:
     """A build's farm: the template's CSI volume *volume* points at *root* for each node system of *systems*.
-    *runner_root*, for a runner pod, is the path whose references make the runner's store."""
+    *runner_root*, for a runner pod, is the path whose references make the runner's store: *runner_paths*, which
+    the NRI route names to nixkube directly, so the runner's store holds no root of central's."""
 
     volume: str
     root: str
     systems: frozenset[str]
     runner_root: str | None = None
+    runner_paths: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
 class RunnerPod:
     """A template's runner container, which its annotation names, and the store path of its build shell, which
-    Nix's sandbox holds as a `sandbox-paths` entry's."""
+    Nix's sandbox holds as a `sandbox-paths` entry's. *launched*: nixkube binds `LAUNCHER` in the runner, and the
+    builder runs through it."""
 
     container: str
     shell: str | None = None
+    launched: bool = False
 
 
 def runner_pod(template: KubernetesTemplateSettings) -> RunnerPod | None:
@@ -941,7 +954,10 @@ def runner_pod(template: KubernetesTemplateSettings) -> RunnerPod | None:
     runner = next((c for c in (pod.get("spec") or {}).get("containers") or [] if c.get("name") == container), None)
     if runner is None:
         raise ValueError(f"kubernetes: the template's {SANDBOX_ANNOTATION} names no container {container!r}")
-    return RunnerPod(container=container, shell=shell)
+    launched = LAUNCHER_ANNOTATION in annotations
+    if launched and STORE_VOLUME_ANNOTATION not in annotations:
+        raise ValueError(f"kubernetes: the template's {LAUNCHER_ANNOTATION} needs nixkube's NRI store route")
+    return RunnerPod(container=container, shell=shell, launched=launched)
 
 
 @dataclass(frozen=True, slots=True)
@@ -952,6 +968,8 @@ class RunnerFill:
     invocation: RunnerInvocation
     network: bool
     """A fixed-output build: the runner keeps the pod's network."""
+    launched: bool = False
+    """`RunnerPod.launched`: the builder runs through `LAUNCHER`."""
 
 
 def build_pod_manifest(
@@ -975,9 +993,13 @@ def build_pod_manifest(
     """
     pod: Manifest = copy.deepcopy(template.pod)
     if farm is not None and farm_route(pod, farm.volume) is FarmRoute.NRI:
+        annotations = pod.setdefault("metadata", {}).setdefault("annotations", {})
+        annotations[NRI_PATHS_ANNOTATION] = farm.root
         if farm.runner_root is not None:
-            raise ValueError("kubernetes: nixkube's NRI store has no runner store; a runner template takes a CSI farm")
-        pod.setdefault("metadata", {}).setdefault("annotations", {})[NRI_PATHS_ANNOTATION] = farm.root
+            if runner is None or not farm.runner_paths:
+                raise ValueError("kubernetes: a runner store on nixkube's NRI route needs the runner and its paths")
+            # Its own store, of these alone, as Nix's sandbox: the pod's closure annotation is the controller's.
+            annotations[STORE_CLOSURE_PREFIX + runner.container] = " ".join(sorted(farm.runner_paths))
     elif farm is not None:
         csi = farm_volume(pod, farm.volume)["csi"]
         csi["volumeAttributes"] = {
@@ -1017,6 +1039,8 @@ def build_pod_manifest(
             raise ValueError(f"kubernetes: the template has no runner container {runner.container!r}")
         # The template's own fields go: the builder gets Nix's environment and nothing besides.
         builder.update(runner.invocation.container_fields())
+        if runner.launched:
+            builder["command"] = [LAUNCHER, LAUNCH_DIR, "--", *builder["command"]]
         builder.pop("envFrom", None)
         annotations = metadata.setdefault("annotations", {})
         annotations[SANDBOX_ANNOTATION] = runner.container

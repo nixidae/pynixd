@@ -69,6 +69,15 @@ class RunnerSandbox:
     route. Set, the controller reads the build's log and exit status there and reads nothing through the API."""
 
 
+LAUNCHER_ANNOTATION: Final = "nixkube.nixidae.org/build-launcher"
+"""The launcher nixkube binds at the runner's `/bin/launcher`, on its NRI store route. Set, central runs the
+builder through it: `LAUNCHER LAUNCH_DIR -- builder args`."""
+LAUNCHER: Final = "/bin/launcher"
+LAUNCH_DIR: Final = "/.launch"
+"""Where the runner mounts the directory it shares with the controller (`RunnerSandbox.launch`): the template's
+mount and central's command name the same path."""
+STORE_CLOSURE_PREFIX: Final = "nixkube.nixidae.org/store."
+"""With the container's name: the store paths whose closure nixkube's NRI plugin gives that container's store."""
 LAUNCH_READY: Final = "ready"
 """The launcher starts the builder once it exists: the controller makes it after it opened `LAUNCH_LOG`."""
 LAUNCH_LOG: Final = "log"

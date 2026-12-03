@@ -9,6 +9,7 @@ scratch path has hashes rewritten.
 from __future__ import annotations
 
 import base64
+import errno
 import os
 import re
 import stat
@@ -426,7 +427,7 @@ def _input_addressed(
         if old != new and (discard or old in s.references)
     }
     if moved:
-        _rewrite(actual, moved, real_store_dir)
+        _rewrite(actual, moved)
     return path, frozenset(moves.get(ref, ref) for ref in s.references)
 
 
@@ -462,7 +463,7 @@ def _content_addressed(
         if old != new and (discard or old in s.references)
     }
     if moved:
-        _rewrite(actual, moved, real_store_dir)
+        _rewrite(actual, moved)
     old_hash_part = s.path.hash_part()
     if method is Method.GIT:
         # `git::dumpHash` takes no modulo: the scratch hash part stays in what it hashes.
@@ -489,7 +490,7 @@ def _content_addressed(
         # `ContentAddressWithReferences::fromParts` and `makeFixedOutputPath` throw a plain `Error`.
         raise PlainError(str(e)) from e
     if path != s.path and (self_reference or discard):
-        _rewrite(actual, {old_hash_part: path.hash_part()}, real_store_dir)
+        _rewrite(actual, {old_hash_part: path.hash_part()})
     return _Addressed(got, path, others | {path} if self_reference else others)
 
 
@@ -821,12 +822,26 @@ def _move(actual: Path, dest: Path) -> None:
     st = os.lstat(actual)
     if stat.S_ISDIR(st.st_mode):
         os.chmod(actual, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
-    os.rename(actual, dest)
+    try:
+        os.rename(actual, dest)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        # `moveFile` (`file-system.cc`): a copy beside *dest*, renamed into place, then the source goes. A build
+        # pod's runner writes its outputs to a store on another mount than the controller's.
+        tmp = TempDir.create(dest.parent)
+        try:
+            copy_path(actual, tmp.path / "x")
+            os.rename(tmp.path / "x", dest)
+        finally:
+            tmp.remove()
+        delete_path(actual)
 
 
-def _rewrite(actual: Path, rewrites: Mapping[str, str], real_store_dir: Path) -> None:
-    """`rewriteOutput`: each key becomes its value throughout the tree, by a NAR round trip through the store."""
-    tmp = TempDir.create(real_store_dir)
+def _rewrite(actual: Path, rewrites: Mapping[str, str]) -> None:
+    """`rewriteOutput`: each key becomes its value throughout the tree, by a NAR round trip staged beside *actual*,
+    which may be on another mount than the store: a build pod's runner store."""
+    tmp = TempDir.create(actual.parent)
     try:
         staged = tmp.path / "x"
         encoded = {old.encode(): new.encode() for old, new in rewrites.items()}

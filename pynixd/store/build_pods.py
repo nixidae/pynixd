@@ -457,6 +457,7 @@ class BuildPodStore(ScheduledStore):
                     impure_env=runner_job.impure_env,
                 ),
                 network=any(o.kind is OutputKind.CA_FIXED for o in drv.outputs.values()),
+                launched=runner.launched,
             )
         # A floating output has no path yet: the grant takes it as a content-addressed path.
         paths = request.derivation.output_paths()
@@ -483,6 +484,7 @@ class BuildPodStore(ScheduledStore):
                     root=farm_root,
                     systems=frozenset(self.spec.systems or ()),
                     runner_root=runner_root,
+                    runner_paths=runner_references(request, runner.shell) if runner is not None else frozenset(),
                 )
                 if self.spec.farm is not None and farm_root is not None
                 else None

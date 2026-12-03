@@ -64,12 +64,14 @@ from pynixd.provisioning.kubernetes import (
     OwnerPod,
     PodPlacement,
     ReadyNode,
+    RunnerFill,
     build_pod_manifest,
     build_store_label,
     farm_route,
     first_placeable,
     pod_end,
     ready_node,
+    runner_pod,
     template_store_paths,
     tolerates,
 )
@@ -83,6 +85,7 @@ from pynixd.store.build_pods import (
     runner_references,
 )
 from pynixd.store.scheduled import ProbeState
+from pynixd_store.builder.runner import LAUNCHER_ANNOTATION, SANDBOX_ANNOTATION, SHELL_ANNOTATION, invocation
 from pynixd_store.memory_model import MemoryModel
 
 
@@ -224,13 +227,77 @@ def test_an_nri_store_pod_names_the_builds_path_to_the_plugin() -> None:
     assert not any("csi" in volume for volume in pod["spec"]["volumes"])
     assert "nixkube/pod" not in NRI_TEMPLATE.pod["metadata"]["annotations"]
     runner = "/nix/store/0000000000000000000000000000000a-pynixd-runner-inputs"
-    with pytest.raises(ValueError, match="no runner store"):
+    with pytest.raises(ValueError, match="needs the runner and its paths"):
         build_pod_manifest(
             NRI_TEMPLATE,
             "pynixd-build-x",
             OWNER,
             FarmVolume(volume="nix", root=root, systems=farm.systems, runner_root=runner),
         )
+
+
+NRI_RUNNER_TEMPLATE = KubernetesTemplateSettings(
+    pod={
+        "metadata": {
+            "annotations": {
+                STORE_VOLUME_ANNOTATION: "store",
+                SANDBOX_ANNOTATION: "runner",
+                SHELL_ANNOTATION: f"{INPUT}/bin/busybox",
+                LAUNCHER_ANNOTATION: "/nix/store/0000000000000000000000000000000b-pynixd-launcher/bin/pynixd-launcher",
+            }
+        },
+        "spec": {
+            "containers": [
+                {"name": "pynixd", "command": [f"{RUNS}/bin/pynixd", "build-one"]},
+                {"name": "runner"},
+            ],
+            "volumes": [{"name": "store", "emptyDir": {}}],
+        },
+    }
+)
+
+
+def test_an_nri_runner_pod_gets_a_store_of_its_inputs_and_runs_through_the_launcher() -> None:
+    """The runner's own store holds the closure of its inputs and shell alone, named to nixkube directly: no root
+    of central's. Its command is the launcher's, which runs the builder with the log on the controller's FIFO."""
+    root = "/nix/store/00000000000000000000000000000008-pynixd-build-inputs"
+    runner_root = "/nix/store/0000000000000000000000000000000a-pynixd-runner-inputs"
+    shell = "/nix/store/00000000000000000000000000000009-busybox"
+    pod_runner = runner_pod(NRI_RUNNER_TEMPLATE)
+    assert pod_runner is not None
+    assert pod_runner.launched
+    fill = RunnerFill(
+        container="runner",
+        invocation=invocation(f"{INPUT}/bin/sh", ["-c", "echo $out"], {"out": "/nix/store/x"}),
+        network=False,
+        launched=pod_runner.launched,
+    )
+    farm = FarmVolume(
+        volume="nix",
+        root=root,
+        systems=frozenset({"x86_64-linux"}),
+        runner_root=runner_root,
+        runner_paths=frozenset({INPUT, shell}),
+    )
+
+    pod = build_pod_manifest(NRI_RUNNER_TEMPLATE, "pynixd-build-x", OWNER, farm, runner=fill)
+
+    annotations = pod["metadata"]["annotations"]
+    assert annotations["nixkube/pod"] == root
+    assert annotations["nixkube.nixidae.org/store.runner"] == f"{INPUT} {shell}"
+    assert all(ANNOTATION_KEY.fullmatch(key) for key in annotations), sorted(annotations)
+    (built,) = (c for c in pod["spec"]["containers"] if c["name"] == "runner")
+    assert built["command"] == ["/bin/launcher", "/.launch", "--", f"{INPUT}/bin/sh"]
+    assert built["args"] == ["-c", "echo $$out"]
+
+
+def test_a_launcher_needs_the_nri_store_route() -> None:
+    annotations = dict(NRI_RUNNER_TEMPLATE.pod["metadata"]["annotations"])
+    del annotations[STORE_VOLUME_ANNOTATION]
+    template = KubernetesTemplateSettings(pod={**NRI_RUNNER_TEMPLATE.pod, "metadata": {"annotations": annotations}})
+
+    with pytest.raises(ValueError, match="needs nixkube's NRI store route"):
+        runner_pod(template)
 
 
 def test_a_template_gives_its_farm_by_csi_or_by_nri_or_is_refused() -> None:
