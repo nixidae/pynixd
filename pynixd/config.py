@@ -1959,6 +1959,14 @@ class PynixdSettings(BaseSettings):
     # in nixkube, for the same reason.
     http_host: str = ""
     http_port: int | None = None
+    warm_start: bool = True
+    """Load every module a configuration may use, and compile every wire codec of each protocol pair, in worker
+    threads ahead of use (`instance.preload`, `wire.warm_codecs`).
+
+    A long-lived server gains: none of that work lands on its event loop later. A process that serves one
+    request loses: a build pod paid 0.27 s for `preload` and 140-240 ms for each pair its connections named,
+    for the few codecs it uses. Off, each module and codec loads at its first use (`pynixd build-one`).
+    """
     http_enable_cache: bool = True
     http_enable_metrics: bool = True
     http_metrics_no_auth: bool = True

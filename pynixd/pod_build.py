@@ -117,6 +117,7 @@ async def build_one(job_dir: Path, result_path: Path, clock: PodClock) -> int:
     job = Job.model_validate_json(await anyio.Path(job_dir / JOB_NAME).read_text())
     settings = load_settings()
     without_probe(settings)
+    settings.warm_start = False
     settings.stores[str(CENTRAL)] = SSHSubprocessStoreSpec(
         host=job.central_host,
         port=job.central_port,

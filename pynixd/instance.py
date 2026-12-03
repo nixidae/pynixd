@@ -1084,7 +1084,10 @@ class Server:
                 s.handover_path, inherited.take(ListenerName.HANDOVER) if inherited else []
             )
 
-        await anyio.to_thread.run_sync(preload)
+        if s.warm_start:
+            await anyio.to_thread.run_sync(preload)
+        else:
+            wire.compile_on_use()
         if s.tracing.endpoint is not None:
             self._tracing = await anyio.to_thread.run_sync(lambda: _optional.tracing_otel.OtelTracing.start(s.tracing))
             self.ctx.tracing = self._tracing

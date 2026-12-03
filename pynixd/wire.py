@@ -61,6 +61,15 @@ if TYPE_CHECKING:
 _WARM: set[tuple[int, frozenset[str]]] = set()
 """The (version, features) pairs whose codecs `warm_codecs` compiled."""
 
+_COLD = False
+"""Set by `compile_on_use`: `warm_codecs` compiles nothing, and each codec compiles at its first message."""
+
+
+def compile_on_use() -> None:
+    """For this process, a codec compiles at its first message and not with its pair (`warm_start` off)."""
+    global _COLD  # noqa: PLW0603 -- one switch for the process, set before its first connection
+    _COLD = True
+
 
 def compile_codecs(version: int, features: frozenset[str]) -> None:
     """Compile every wire codec of one (version, features) pair. It blocks: call it in a worker thread."""
@@ -75,7 +84,7 @@ async def warm_codecs(version: int, features: frozenset[str]) -> None:
     connections that name a new pair at once each compile it in a thread;
     the caches make the second one cheap, and neither waits on the loop.
     """
-    if (version, features) not in _WARM:
+    if not _COLD and (version, features) not in _WARM:
         await anyio.to_thread.run_sync(compile_codecs, version, features)
 
 
