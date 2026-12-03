@@ -193,6 +193,25 @@ let
     doCheck = false;
   });
   /*
+    asyncssh with its libraries named, not searched for. `ctypes.util.find_library` runs
+    `ldconfig` and then the compiler, and finds nothing in a Nix store: at import, the
+    lookups of nettle (UMAC) and liboqs (post-quantum key exchange) cost 520 ms of
+    pynixd's 1.48 s, once for each build pod, and both answered "absent". Named, nettle
+    gives UMAC and liboqs gives sntrup761x25519-sha512, which OpenSSH offers first.
+  */
+  asyncssh = pkgs.python3Packages.asyncssh.overridePythonAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace asyncssh/crypto/umac.py \
+        --replace-fail "_nettle_lib = ctypes.util.find_library(lib)" \
+                       "_nettle_lib = '${lib.getLib pkgs.nettle}/lib/libnettle.so'"
+      substituteInPlace asyncssh/crypto/pq.py \
+        --replace-fail "_oqs_lib = ctypes.util.find_library(lib)" \
+                       "_oqs_lib = '${lib.getLib pkgs.liboqs}/lib/liboqs.so'"
+    '';
+    # The suite is nixpkgs' to run; it takes minutes and checks nothing this patch moves.
+    doCheck = false;
+  });
+  /*
     The kr8s fork nanopynix builds, on this anyio. httpcore, httpx and
     httpx-ws depend on anyio too; each takes this one, or the venv holds two
     and `pythonCatchConflictsPhase` fails. Their suites are not this build's
@@ -221,6 +240,7 @@ let
     pynixd-store = store;
     inherit
       anyio
+      asyncssh
       kr8s
       httpx
       httpcore
