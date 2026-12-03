@@ -22,6 +22,7 @@ import json
 import math
 import re
 import time
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Final
@@ -42,12 +43,21 @@ from pynixd_store.builder.runner import NETWORK_ANNOTATION, SANDBOX_ANNOTATION, 
 from .provider import Machine, MachineState, NoCapacity, ProviderError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
     from ..config import KubernetesSettings, KubernetesTemplateSettings
     from ..pod_size import PodSize
 
 log = structlog.get_logger(__name__)
+
+
+def _lines(response: httpx.Response) -> AsyncGenerator[str]:
+    """`response.aiter_lines()`, which httpx types as an iterator with no `aclose`, though it is a generator."""
+    lines = response.aiter_lines()
+    if not isinstance(lines, AsyncGenerator):
+        raise TypeError(f"httpx's aiter_lines gave {type(lines).__name__}, not a generator")
+    return lines
+
 
 MANAGED_LABEL: Final = "app.kubernetes.io/managed-by"
 MANAGED_VALUE: Final = "pynixd"
@@ -271,7 +281,7 @@ async def list_and_watch(
                     api.call_api(
                         "GET", url=url, namespace=scope, params=params, stream=True, timeout=CALL_TIMEOUT
                     ) as response,
-                    contextlib.aclosing(response.aiter_lines()) as lines,
+                    contextlib.aclosing(_lines(response)) as lines,
                 ):
                     async for line in lines:
                         if not line:
