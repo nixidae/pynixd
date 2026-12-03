@@ -1027,7 +1027,8 @@ class BuildPodFarmSpec(BaseModel):
     """
 
     volume: str
-    """The template's CSI volume that central points at the build's path."""
+    """The template's CSI volume that central points at the build's path. A template whose pod names a store volume
+    for nixkube's NRI plugin (`STORE_VOLUME_ANNOTATION`) takes the path by annotation instead."""
 
 
 class BuildPodStoreSpec(StoreSpecBase):

@@ -57,7 +57,7 @@ from ..provisioning.kubernetes import (
     PodPlacement,
     RunnerFill,
     RunnerPod,
-    farm_volume,
+    farm_route,
     first_placeable,
     node_selector,
     pod_tolerations,
@@ -300,7 +300,7 @@ class BuildPodStore(ScheduledStore):
         if self.spec.farm is None:
             return
         for template in templates.values():
-            farm_volume(template.pod, self.spec.farm.volume)
+            farm_route(template.pod, self.spec.farm.volume)
         paths = {name: template_store_paths(template) for name, template in templates.items()}
         wanted = frozenset().union(*paths.values())
         # Central fetches what its caches hold, as a node asks central for it next.

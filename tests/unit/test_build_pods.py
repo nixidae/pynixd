@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Final
@@ -51,11 +52,13 @@ from pynixd.pod_size import size_pod
 from pynixd.provisioning.kubernetes import (
     BUILD_STORE_LABEL,
     RUNNER_STORE_ATTRIBUTE,
+    STORE_VOLUME_ANNOTATION,
     TRACEPARENT_ANNOTATION,
     TRACEPARENT_ATTRIBUTE,
     BuildPodEnd,
     BuildPodOwner,
     BuildPodWatch,
+    FarmRoute,
     FarmVolume,
     KubernetesProvider,
     OwnerPod,
@@ -63,6 +66,7 @@ from pynixd.provisioning.kubernetes import (
     ReadyNode,
     build_pod_manifest,
     build_store_label,
+    farm_route,
     first_placeable,
     pod_end,
     ready_node,
@@ -187,6 +191,57 @@ def test_a_farm_pod_asks_nixkube_for_the_builds_path_on_each_system() -> None:
         build_pod_manifest(
             FARM_TEMPLATE, "pynixd-build-x", OWNER, FarmVolume(volume="store", root=root, systems=farm.systems)
         )
+
+
+NRI_TEMPLATE = KubernetesTemplateSettings(
+    pod={
+        "metadata": {"annotations": {STORE_VOLUME_ANNOTATION: "store"}},
+        "spec": {
+            "containers": [{"name": "pynixd", "command": [f"{RUNS}/bin/pynixd", "build-one"]}],
+            "volumes": [{"name": "store", "emptyDir": {}}],
+        },
+    }
+)
+
+
+# The API server's rule for an annotation key: an optional DNS prefix, a slash, then the name part. It refused
+# `nixkube/pod@x86_64-linux` on a live cluster: `@` is in no name part.
+ANNOTATION_KEY: Final = re.compile(r"([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?")
+
+
+def test_an_nri_store_pod_names_the_builds_path_to_the_plugin() -> None:
+    """nixkube's NRI plugin reads `nixkube/pod`. Not per system as the CSI attributes: the API server refuses
+    `@` in a key, and the template's `kubernetes.io/arch` selector already fixes the node's system."""
+    root = "/nix/store/00000000000000000000000000000008-pynixd-build-inputs"
+    farm = FarmVolume(volume="nix", root=root, systems=frozenset({"x86_64-linux", "i686-linux"}))
+
+    pod = build_pod_manifest(NRI_TEMPLATE, "pynixd-build-x", OWNER, farm)
+
+    annotations = pod["metadata"]["annotations"]
+    assert annotations["nixkube/pod"] == root
+    assert all(ANNOTATION_KEY.fullmatch(key) for key in annotations), sorted(annotations)
+    assert annotations[STORE_VOLUME_ANNOTATION] == "store"
+    assert not any("csi" in volume for volume in pod["spec"]["volumes"])
+    assert "nixkube/pod" not in NRI_TEMPLATE.pod["metadata"]["annotations"]
+    runner = "/nix/store/0000000000000000000000000000000a-pynixd-runner-inputs"
+    with pytest.raises(ValueError, match="no runner store"):
+        build_pod_manifest(
+            NRI_TEMPLATE,
+            "pynixd-build-x",
+            OWNER,
+            FarmVolume(volume="nix", root=root, systems=farm.systems, runner_root=runner),
+        )
+
+
+def test_a_template_gives_its_farm_by_csi_or_by_nri_or_is_refused() -> None:
+    assert farm_route(FARM_TEMPLATE.pod, "nix") is FarmRoute.CSI
+    assert farm_route(NRI_TEMPLATE.pod, "nix") is FarmRoute.NRI
+    with pytest.raises(ValueError, match="no CSI volume 'store'"):
+        farm_route(FARM_TEMPLATE.pod, "store")
+    # The annotation names an emptyDir of the pod, or the plugin has nowhere to put the store.
+    broken = {"metadata": NRI_TEMPLATE.pod["metadata"], "spec": {"volumes": []}}
+    with pytest.raises(ValueError, match="no emptyDir 'store'"):
+        farm_route(broken, "nix")
 
 
 def test_a_runner_s_store_holds_the_inputs_and_the_shell_alone() -> None:

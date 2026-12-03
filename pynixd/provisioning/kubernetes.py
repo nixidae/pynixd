@@ -24,6 +24,7 @@ import re
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
+from enum import StrEnum
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Final
 
@@ -781,6 +782,22 @@ TRACEPARENT_ATTRIBUTE: Final = "traceparent"
 and opens its span under (nixkube `tracing.TRACEPARENT_ATTRIBUTE`). nixidae/nixidae#1654."""
 """nixkube's CSI attribute for the runner's own store in the farm: the closure of this path's references, at the
 runner's chroot (`RunnerSandboxSpec.root`)."""
+STORE_VOLUME_ANNOTATION: Final = "nixkube.nixidae.org/store-volume"
+"""On a template's pod: nixkube's NRI plugin gives each container a writable `/nix` on this emptyDir, a farm of the
+paths in `NRI_PATHS_ANNOTATION` (nixkube `nri/pod_store.py`). The farm's binds stay out of the node's mount table,
+which a CSI farm's reach: nixidae/nixidae#1832."""
+NRI_PATHS_ANNOTATION: Final = "nixkube/pod"
+"""Not nixkube's `nixkube/pod@<system>`: the API server refuses `@` in an annotation key (measured). The template's
+`kubernetes.io/arch` selector fixes the node's system instead."""
+
+
+class FarmRoute(StrEnum):
+    """How a template's pod gets its farm `/nix`."""
+
+    CSI = "csi"
+    """The template's CSI volume, with the farm root in its attributes."""
+    NRI = "nri"
+    """nixkube's NRI plugin, on the emptyDir `STORE_VOLUME_ANNOTATION` names, with the root in an annotation."""
 
 
 def template_store_paths(template: KubernetesTemplateSettings) -> frozenset[str]:
@@ -876,6 +893,19 @@ def farm_volume(pod: Manifest, volume: str) -> Manifest:
     raise ValueError(f"kubernetes: the template has no CSI volume {volume!r} for a build's farm")
 
 
+def farm_route(pod: Manifest, volume: str) -> FarmRoute:
+    """How *pod* gets its farm: by NRI when it names a store volume, else by its CSI volume *volume*. `ValueError`
+    for a store volume that is no emptyDir of the pod, or no CSI volume *volume*."""
+    store = ((pod.get("metadata") or {}).get("annotations") or {}).get(STORE_VOLUME_ANNOTATION)
+    if store is None:
+        farm_volume(pod, volume)
+        return FarmRoute.CSI
+    volumes: list[Manifest] = (pod.get("spec") or {}).get("volumes") or []
+    if not any(entry.get("name") == store and "emptyDir" in entry for entry in volumes):
+        raise ValueError(f"kubernetes: the template's {STORE_VOLUME_ANNOTATION} names no emptyDir {store!r}")
+    return FarmRoute.NRI
+
+
 @dataclass(frozen=True, slots=True)
 class FarmVolume:
     """A build's farm: the template's CSI volume *volume* points at *root* for each node system of *systems*.
@@ -939,11 +969,16 @@ def build_pod_manifest(
     in its container. *size*'s requests replace the template's on the container the build runs in.
     *traceparent*, when not empty, goes on the pod and on its farm volume, so nixkube's spans join the build's.
 
-    With *farm*, its CSI volume asks nixkube for a farm of the build's root path. nixkube keys the path by the
-    node's system, not the derivation's: an i686 build on an x86_64 node reads the x86_64 key.
+    With *farm*, the pod asks nixkube for a farm of the build's root path: in its CSI volume, or by annotation
+    for nixkube's NRI plugin (`farm_route`). nixkube keys the path by the node's system, not the derivation's: an
+    i686 build on an x86_64 node reads the x86_64 key.
     """
     pod: Manifest = copy.deepcopy(template.pod)
-    if farm is not None:
+    if farm is not None and farm_route(pod, farm.volume) is FarmRoute.NRI:
+        if farm.runner_root is not None:
+            raise ValueError("kubernetes: nixkube's NRI store has no runner store; a runner template takes a CSI farm")
+        pod.setdefault("metadata", {}).setdefault("annotations", {})[NRI_PATHS_ANNOTATION] = farm.root
+    elif farm is not None:
         csi = farm_volume(pod, farm.volume)["csi"]
         csi["volumeAttributes"] = {
             **(csi.get("volumeAttributes") or {}),
