@@ -114,6 +114,8 @@ class ConnectionPool:
         self._background = background
         """The owning store's loops. The idle sweep runs there, so it ends when the store closes."""
         self._sweep: anyio.CancelScope | None = None
+        self._renewed_at = float("-inf")
+        """A connection opened before this, on `time.monotonic`'s clock, closes when given back (`renew`)."""
         # The collector holds this weakly and reads the three counts above on
         # each scrape, so nothing here updates a gauge per acquire.
         metrics.STORE_POOLS.register(self)
@@ -408,7 +410,7 @@ class ConnectionPool:
     async def _give_back(self, conn: Connection) -> None:
         """Keep *conn* idle for the next caller, or close it when it may not serve again."""
         now = time.monotonic()
-        retired = self._too_old(conn, now)
+        retired = self._too_old(conn, now) or conn.opened_at <= self._renewed_at
         # A closed store runs no sweep, so an idle connection would never expire.
         if (
             conn.dirty
@@ -497,6 +499,16 @@ class ConnectionPool:
             with suppress(Exception):
                 await conn.close_after_peer(_RETIRE_WAIT)
         return len(idle)
+
+    async def renew(self) -> int:
+        """Retire every connection open now: an idle one at once, a busy one when its holder gives it back.
+
+        A reconnect calls this, not `close`. A busy connection may run on a transport that already came back,
+        and closing it cuts its operation: on sg1 a NAR from a restarted central broke off mid-stream. One on
+        the dead transport fails by itself.
+        """
+        self._renewed_at = time.monotonic()
+        return await self.retire_idle()
 
     async def close(self) -> None:
         """Close all connections and cancel the idle sweep."""

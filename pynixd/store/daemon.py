@@ -306,7 +306,7 @@ class DaemonStore(ScheduledStore):
 
     async def _do_reconnect(self) -> None:
         for pool in self.pools:
-            await pool.close()
+            await pool.renew()
         self.probe_state = ProbeState.NOT_PROBED
         self._probe_event = anyio.Event()
         await self.probe()
