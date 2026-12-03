@@ -67,6 +67,10 @@ class NixTables:
     async def all_valid_paths(self) -> set[StorePath]:
         return await self._paths(self._db.sql.nix.all_valid_paths)
 
+    async def paths_registered_since(self, since: int) -> list[str]:
+        """The paths registered at or after *since* (Unix seconds), the newest first."""
+        return [row[0] for row in await self._db.fetchall(self._db.sql.nix.paths_registered_since, (since,))]
+
     async def valid_paths(self, paths: Iterable[str]) -> set[StorePath]:
         row = await self._db.fetchone(self._db.sql.nix.valid_paths, (self._db.sql.codec.path_set(paths),))
         return set() if row is None else {StorePath(path=path) for path in self._db.sql.codec.strings(row[0])}

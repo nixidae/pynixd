@@ -514,6 +514,27 @@ class StoreEngine:
         current, _ = await anyio.to_thread.run_sync(verify.nar_hash_and_size, real)
         return bytes.fromhex(current) == expected
 
+    async def check_after_unclean_stop(self, since: int) -> tuple[list[str], list[str]]:
+        """Hash again each path registered at or after *since*; a damaged one loses its row and its files.
+
+        Before the store serves: nothing else holds a path. The newest go first, so a damaged referrer is gone
+        before the path it refers to is judged. A damaged path that a valid path still refers to stays, as in
+        `verify_store`: removing it would break that path's closure. It answers the removed and the kept.
+        """
+        removed: list[str] = []
+        kept: list[str] = []
+        for path in await self.db.nix.paths_registered_since(since):
+            if await self.contents_good(path):
+                continue
+            referrers = {referrer.path for referrer in await self.query_referrers(path)} - {path}
+            if referrers:
+                kept.append(path)
+                continue
+            await self._invalidate_path(path)
+            await anyio.to_thread.run_sync(add.delete_path, self.layout.real_path(path))
+            removed.append(path)
+        return removed, kept
+
     async def verify_store(self, *, check_contents: bool, report: Report, repair: Repair | None = None) -> bool:
         """`LocalStore::verifyStore` (`local-store.cc:1380`): cross-check the database and the store directory.
 

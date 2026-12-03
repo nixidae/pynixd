@@ -27,7 +27,7 @@ from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
-from pynixd_store import active_builds, collect
+from pynixd_store import active_builds, collect, unclean
 from pynixd_store.autogc import AutoGC, free_space
 from pynixd_store.builder import capabilities, hooks, local as local_builder
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
@@ -418,6 +418,8 @@ class LocalDBStore(Store):
         }
         #: Each layer's big lock (`open_local_store`), held shared while a store with no daemon is open.
         self._big_locks: list[int] = []
+        #: Held for each write of `unclean.MARKER`; `None` while this store keeps no marker.
+        self._marker_lock: anyio.Lock | None = None
         #: Who writes: the engine or the daemon (`write_router.py`).
         self.router = WriteRouter(
             self.routes,
@@ -671,6 +673,10 @@ class LocalDBStore(Store):
                 log.info("lower_store_loaded", store_id=str(self.store_id), paths=len(self.engine.lower_names))
         self._refuse_routes_without_a_database()
         self.engine.hashes_self_reference_positions = hashes_self_reference_positions(self._daemon.nix_version)
+        if self.engine.writes and self.engine.writable and self.engine.db.active and not self.mode.read_only:
+            await self._check_unclean_stop()
+            self._marker_lock = anyio.Lock()
+            self._background.spawn(self._heartbeat)
         self.db.start(self._background)
         if isinstance(self._daemon, NoDaemonStore) and self._daemon.probes_own_builder:
             self._daemon.feature_matrix = await self.probe_own_builder()
@@ -744,8 +750,47 @@ class LocalDBStore(Store):
             return name, True, ""
         return name, False, refusal(resp.result.error_msg, resp.result.status, messages)
 
+    async def _check_unclean_stop(self) -> None:
+        """After a run with no clean stop, the paths it registered last are hashed again (`pynixd_store.unclean`)."""
+        state_dir = self.layout.state_dir
+        last = await anyio.to_thread.run_sync(unclean.last_heartbeat, state_dir)
+        if last is not None:
+            since = max(0, last - unclean.WRITEBACK_MARGIN)
+            started = time.monotonic()
+            removed, kept = await self.engine.check_after_unclean_stop(since)
+            log.warning(
+                "unclean_stop_checked",
+                store_id=str(self.store_id),
+                since=since,
+                removed=removed,
+                kept=kept,
+                seconds=round(time.monotonic() - started, 2),
+            )
+            for path in kept:
+                log.error("unclean_stop_damaged_path_kept", store_id=str(self.store_id), path=path)
+        await anyio.to_thread.run_sync(unclean.beat, state_dir, int(time.time()))
+
+    async def _heartbeat(self) -> None:
+        while True:
+            await anyio.sleep(unclean.HEARTBEAT_SECONDS)
+            lock = self._marker_lock
+            if lock is None:
+                return
+            async with lock:
+                if self._marker_lock is None:
+                    return
+                try:
+                    await anyio.to_thread.run_sync(unclean.beat, self.layout.state_dir, int(time.time()))
+                except OSError:
+                    log.exception("unclean_marker_not_written", store_id=str(self.store_id))
+
     async def close(self) -> None:
-        """Close the SQLite databases, and let go of the big lock."""
+        """Close the SQLite databases, and let go of the big lock. A clean stop: the marker goes."""
+        lock, self._marker_lock = self._marker_lock, None
+        if lock is not None:
+            with anyio.CancelScope(shield=True):
+                async with lock:
+                    await anyio.to_thread.run_sync(unclean.clear, self.layout.state_dir)
         await self.db.close()
         if isinstance(self.engine, OverlayEngine | LowerStoreEngine):
             await self.engine.lower.db.close()
