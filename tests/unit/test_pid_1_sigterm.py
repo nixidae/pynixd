@@ -68,10 +68,11 @@ def _terminated(args: list[str], *, ready: str | None = None, ready_file: Path |
             launcher.kill()
 
 
-def test_the_sibling_runner_ends_on_sigterm(tmp_path: Path) -> None:
+def test_the_sibling_runner_ends_on_sigterm_with_0(tmp_path: Path) -> None:
+    """Central deletes each build pod after its result: 143 here made every successful build pod `Failed`."""
     # The socket file is the runner's only sign that it is serving.
     args = ["-m", "pynixd_store.builder.sibling", "run", str(tmp_path)]
-    assert _terminated(args, ready_file=tmp_path / SOCKET_NAME) == 128 + signal.SIGTERM
+    assert _terminated(args, ready_file=tmp_path / SOCKET_NAME) == 0
 
 
 def test_build_one_ends_on_sigterm(tmp_path: Path) -> None:

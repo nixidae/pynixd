@@ -291,9 +291,11 @@ def _serve(conn: socket.socket, *, fresh_proc: bool) -> None:
         _send(conn, EXIT, str(code).encode())
 
 
-def _stop(signum: int, _frame: object) -> None:
-    # `_exit`, not `SystemExit`: `Popen.__exit__` in `_serve` would wait for the helper first.
-    os._exit(128 + signum)
+def _stop(_signum: int, _frame: object) -> None:
+    # `_exit`, not `SystemExit`: `Popen.__exit__` in `_serve` would wait for the helper first. 0: a stop asked
+    # for is no failure, and central deletes each build pod after its result, so 143 made every one `Failed`.
+    # A build cut off still fails the pod, by the controller's own exit.
+    os._exit(0)
 
 
 def run(rendezvous: Path) -> None:
