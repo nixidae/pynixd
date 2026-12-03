@@ -11,6 +11,7 @@
 !/agent/
 !/architecture.md
 !/ci/
+!/launcher/
 !/default.nix
 !/docs/
 !/flake.lock

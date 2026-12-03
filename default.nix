@@ -47,6 +47,7 @@ let
   # Not pkgsCross.musl64: that is x86_64 on every host, and the agent is
   # filed under the host's own system below (#1056).
   agent = pkgs.pkgsStatic.callPackage ./nix/agent.nix { };
+  launcher = pkgs.pkgsStatic.callPackage ./nix/launcher.nix { };
 
   /*
     A venv, not `buildPythonApplication`: pynixd starts its sandbox helper as
@@ -1282,6 +1283,7 @@ in
     pynixd = package;
     pynixd-lib = library;
     pynixd-agent = agent;
+    pynixd-launcher = launcher;
     nix-daemon-protocol = daemon-protocol;
     pynixd-store = store;
     # The seccomp profile of a build pod's sandbox container; nixkube's node DaemonSet installs it.
