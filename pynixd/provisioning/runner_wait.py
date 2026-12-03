@@ -6,6 +6,10 @@ builder, arguments and environment, touches READY so the runner starts, copies t
 through the API, and writes the builder's exit status to TOP once the runner ended. A set-up error goes to TOP
 as well, as the other sites' do.
 
+With a fifth argument, LAUNCH, the runner runs `/bin/launcher` (pynixd/launcher) on nixkube's NRI store route:
+the log comes through a FIFO in LAUNCH and the status through a file there, and this reads nothing through the
+API (`wait_launched`, pynixd/docs/design/build-pod-isolation.md).
+
 Killing this process does not stop the runner: central deletes the pod once the controller reports.
 """
 
@@ -25,6 +29,9 @@ from kr8s.asyncio.objects import Pod
 from pynixd_store.builder.runner import (
     ETC_NAME,
     EXIT_NAME,
+    LAUNCH_EXIT,
+    LAUNCH_LOG,
+    LAUNCH_READY,
     POD_NAME_VARIABLE,
     POD_NAMESPACE_VARIABLE,
     STATUS_NAME,
@@ -86,16 +93,7 @@ async def _follow(pod: Pod, container: str) -> None:
             await anyio.to_thread.run_sync(os.write, 1, piece)
 
 
-async def wait(top: Path, spec_file: Path, container: str, ready: Path) -> None:
-    spec: dict[str, Any] = json.loads(await anyio.Path(spec_file).read_text())  # Any: the job's ChildSpec JSON
-    expected = invocation(spec["builder"], spec["args"], spec["env"])
-    api = await kr8s.asyncio.api()
-    pod = await Pod.get(os.environ[POD_NAME_VARIABLE], namespace=os.environ[POD_NAMESPACE_VARIABLE], api=api)
-    runner = next((c for c in pod.raw["spec"]["containers"] if c["name"] == container), None)
-    if runner is None:
-        raise SetupError(f"the pod has no container named {container!r}")
-    if (differs := mismatch(expected, from_container(runner))) is not None:
-        raise SetupError(f"the runner container does not run this build: {differs}")
+async def _write_etc(top: Path, spec: dict[str, Any]) -> None:  # Any: the job's ChildSpec JSON
     files = etc_files(
         uid=spec["sandbox_uid"],
         gid=spec["sandbox_gid"],
@@ -107,6 +105,61 @@ async def wait(top: Path, spec_file: Path, container: str, ready: Path) -> None:
     for name, text in files.items():
         await (etc / name).write_text(text)
         await (etc / name).chmod(0o644)
+
+
+async def copy_log(log: int, out: int) -> None:
+    """Copy the FIFO *log* to *out* until every writer closed it.
+
+    Opened non-blocking before any writer: Linux reports a hang-up on a FIFO only once a writer has come
+    (`pipe_poll`), so this waits for the launcher instead of reading an end at once."""
+    while True:
+        await anyio.wait_readable(log)
+        try:
+            piece = os.read(log, 1 << 16)
+        except BlockingIOError:
+            continue
+        if not piece:
+            return
+        await anyio.to_thread.run_sync(os.write, out, piece)
+
+
+async def wait_launched(top: Path, spec_file: Path, ready: Path, launch: Path, out: int = 1) -> None:
+    """The NRI store route: the runner's `/bin/launcher` runs the builder, and the log and exit status come
+    through *launch*. No API: central wrote the runner's command from the same job this spec is."""
+    spec: dict[str, Any] = json.loads(await anyio.Path(spec_file).read_text())  # Any: the job's ChildSpec JSON
+    await _write_etc(top, spec)
+    # Before `ready`: the kubelet mounts it in the runner by subPath when it creates the runner.
+    await anyio.Path(launch).mkdir(parents=True, exist_ok=True)
+    log_path = launch / LAUNCH_LOG
+    await anyio.to_thread.run_sync(os.mkfifo, log_path, 0o600)
+    log = os.open(log_path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        # The launcher's open for writing returns once a reader is there, so the reader comes first. `ready`
+        # also ends the controller's postStart hook, which runs beside this process, not before it.
+        await anyio.Path(launch / LAUNCH_READY).touch()
+        await anyio.Path(ready).touch()
+        await copy_log(log, out)
+    finally:
+        os.close(log)
+    # The launcher writes its status before it closes the log: an end without one is a launcher that died.
+    try:
+        status = (await anyio.Path(launch / LAUNCH_EXIT).read_text()).strip()
+    except FileNotFoundError:
+        raise SetupError("the runner's launcher ended without the builder's exit status") from None
+    await anyio.Path(top / EXIT_NAME).write_text(status)
+
+
+async def wait(top: Path, spec_file: Path, container: str, ready: Path) -> None:
+    spec: dict[str, Any] = json.loads(await anyio.Path(spec_file).read_text())  # Any: the job's ChildSpec JSON
+    expected = invocation(spec["builder"], spec["args"], spec["env"])
+    api = await kr8s.asyncio.api()
+    pod = await Pod.get(os.environ[POD_NAME_VARIABLE], namespace=os.environ[POD_NAMESPACE_VARIABLE], api=api)
+    runner = next((c for c in pod.raw["spec"]["containers"] if c["name"] == container), None)
+    if runner is None:
+        raise SetupError(f"the pod has no container named {container!r}")
+    if (differs := mismatch(expected, from_container(runner))) is not None:
+        raise SetupError(f"the runner container does not run this build: {differs}")
+    await _write_etc(top, spec)
     # The kubelet mounts each of them in the runner when it creates it, after the controller's postStart hook.
     await anyio.Path(ready).touch()
     await _until(pod, container, lambda state: state.started)
@@ -118,9 +171,12 @@ async def wait(top: Path, spec_file: Path, container: str, ready: Path) -> None:
 
 
 def main() -> None:
-    top, spec_file, container, ready = sys.argv[1:]
+    top, spec_file, container, ready, *launch = sys.argv[1:]
     try:
-        anyio.run(wait, Path(top), Path(spec_file), container, Path(ready))
+        if launch:
+            anyio.run(wait_launched, Path(top), Path(spec_file), Path(ready), Path(launch[0]), 1)
+        else:
+            anyio.run(wait, Path(top), Path(spec_file), container, Path(ready))
     except SetupError as error:
         (Path(top) / STATUS_NAME).write_text(str(error))
         sys.exit(1)

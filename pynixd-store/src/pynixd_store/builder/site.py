@@ -637,7 +637,8 @@ class RunnerSite(BuildSite):
 
     async def launch(self, paths: BuildPaths, spec_file: Path, cgroup: Path | None, *, recursive: bool) -> Launch:
         argv = [sys.executable, "-I", "-m", "pynixd.provisioning.runner_wait", str(paths.top), str(spec_file)]
-        return Launch([*argv, self.sandbox.container, str(self.sandbox.ready)])
+        launched = () if self.sandbox.launch is None else (str(self.sandbox.launch),)
+        return Launch([*argv, self.sandbox.container, str(self.sandbox.ready), *launched])
 
     def setup_error(self, paths: BuildPaths, launch: Launch) -> str:
         try:

@@ -561,6 +561,9 @@ class RunnerSandboxSpec(BaseModel):
     container: str = "runner"
     root: Path = Path("/nix/runner")
     """The runner's chroot in the controller's farm: nixkube binds the runner's store at `root/nix/store`."""
+    launch: Path | None = None
+    """The directory shared with the runner's `/bin/launcher` (`pynixd_store.builder.runner.LAUNCH_LOG`). Set, the
+    build's log and exit status come through it, and the controller needs no access to the Kubernetes API."""
 
 
 class OverlaySpec(BaseModel):

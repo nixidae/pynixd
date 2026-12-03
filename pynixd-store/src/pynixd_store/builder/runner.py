@@ -64,7 +64,17 @@ class RunnerSandbox:
     ready: Path
     container: str
     root: Path
+    launch: Path | None = None
+    """The directory the runner's `/bin/launcher` shares with the controller (`LAUNCH_*`), on nixkube's NRI store
+    route. Set, the controller reads the build's log and exit status there and reads nothing through the API."""
 
+
+LAUNCH_READY: Final = "ready"
+"""The launcher starts the builder once it exists: the controller makes it after it opened `LAUNCH_LOG`."""
+LAUNCH_LOG: Final = "log"
+"""A FIFO the controller makes and reads: the builder's stdout and stderr, as one stream."""
+LAUNCH_EXIT: Final = "exit"
+"""The builder's exit status, which the launcher writes by rename before it closes `LAUNCH_LOG`."""
 
 ETC_NAME: Final = "etc"
 """The runner's `/etc` files, in the top directory: the template mounts each of `etc_files` by subPath."""
