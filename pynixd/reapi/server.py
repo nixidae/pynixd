@@ -23,6 +23,7 @@ from grpclib.const import Status
 from grpclib.exceptions import GRPCError
 from grpclib.protocol import H2Protocol
 from grpclib.server import Server as GrpcServer
+from h2.settings import SettingCodes
 from reapi_proto import bytestream_grpc, bytestream_pb2, remote_execution_grpc, remote_execution_pb2 as re_pb2
 
 from ..answer import Answer
@@ -61,6 +62,11 @@ CHUNK: Final = 1024 * 1024
 HEARTBEAT_SECONDS: Final = 20.0
 SLOW_READ_SECONDS: Final = 5.0
 """A `ByteStream.Read` that takes longer is logged with the time of each step. Siso gives up on one after 30 s."""
+STREAMS: Final = 100_000
+"""The calls one connection may have open at once. Siso sends every call on one connection, and an `Execute` holds
+its stream until its action is built. At h2's default of 100, 100 queued actions took every stream, and Siso's reads
+of finished outputs failed after 30 s with no stream: "no ops in 30s".
+"""
 DONE_KEPT_SECONDS: Final = 300.0
 """How long a finished operation answers `WaitExecution`: Siso asks by name after a stream it gave up on."""
 _READ_NAME: Final = re.compile(r"(?:.*/)?blobs/([0-9a-f]{64})/(\d+)")
@@ -483,6 +489,9 @@ class _Protocol(H2Protocol):
     def connection_made(self, transport: BaseTransport) -> None:
         self._hold.connected()
         super().connection_made(transport)
+        # grpclib sends h2's settings as they are, and offers no way to set this one.
+        self.connection._connection.update_settings({SettingCodes.MAX_CONCURRENT_STREAMS: STREAMS})
+        self.connection.flush()
 
     def connection_lost(self, exc: BaseException | None) -> None:
         super().connection_lost(exc)
