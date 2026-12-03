@@ -136,6 +136,10 @@ def dump_path(path: Path) -> Generator[bytes]:
     yield from flush()
 
 
+_UNHACKED_INVALID: Final = {b"": "cannot be empty", b".": "cannot be '.'", b"..": "cannot be '..'"}
+"""What removing the suffix alone can leave, with `BadFilename::describe`'s words (`filename.cc`)."""
+
+
 def _unhacked(at: bytes) -> dict[bytes, bytes]:
     """Each entry of the directory *at* by its NAR name, to its name on disk (`archive.cc:86-101`)."""
     names = os.listdir(at)
@@ -144,6 +148,8 @@ def _unhacked(at: bytes) -> dict[bytes, bytes]:
     unhacked: dict[bytes, bytes] = {}
     for on_disk in names:
         name = on_disk.split(CASE_HACK_SUFFIX, 1)[0]
+        if (why := _UNHACKED_INVALID.get(name)) is not None:
+            raise ValueError(f"invalid file name '{_text(name)}': {why}")
         if name in unhacked:
             raise ValueError(
                 f"file name collision between '{os.fsdecode(os.path.join(at, unhacked[name]))}' "

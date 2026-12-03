@@ -30,6 +30,10 @@ PORTED = {
     "NarTest.truncatedLargeContentsFailsWithBothContentModes",
     "NarTest.truncatedContentPaddingFailsWithBothContentModes",
     "NarTest.trailingBytesRemainUnreadWithBothContentModes",
+    # In `test_nar_case_hack.py`, each beside `nix-store` with the same setting.
+    "NarCaseHack.roundTrips",
+    "NarCaseHack.rejectsInvalidUnhackedNames",
+    "NarCaseHack.rejectsCollidingUnhackedNames",
 }
 
 NOT_PORTED: dict[str, str] = {}

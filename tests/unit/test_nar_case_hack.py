@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -114,4 +115,22 @@ def test_a_dump_refuses_two_names_the_hack_makes_one(tmp_path: Path, case_hack: 
     assert nix.returncode != 0
     assert "file name collision between" in nix.stderr.decode()
     with pytest.raises(ValueError, match="file name collision between"):
+        b"".join(dump_path(tmp_path / "t"))
+
+
+@pytest.mark.parametrize("prefix", ["", ".", ".."], ids=["empty", "dot", "dotdot"])
+def test_a_dump_refuses_a_name_the_hack_makes_invalid(tmp_path: Path, case_hack: bool, prefix: str) -> None:
+    """`NarCaseHack.rejectsInvalidUnhackedNames`: removing the suffix would leave '', '.' or '..'.
+
+    Against the pinned Nix source's message only: Nix 2.35's `nix-store --dump` writes the empty name and aborts
+    on '.' and '..'.
+    """
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t" / f"{prefix}{HACK}1").write_bytes(b"1")
+    if not case_hack:
+        nix = _nix_store(False, "--dump", str(tmp_path / "t"))
+        assert nix.returncode == 0, nix.stderr
+        assert b"".join(dump_path(tmp_path / "t")) == nix.stdout
+        return
+    with pytest.raises(ValueError, match=re.escape(f"invalid file name '{prefix}'")):
         b"".join(dump_path(tmp_path / "t"))
