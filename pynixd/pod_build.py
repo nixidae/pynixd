@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import signal
 import sys
 import time
 from dataclasses import replace
@@ -225,6 +226,27 @@ def _own_home(settings: PynixdSettings) -> None:
     os.environ["HOME"] = str(own)
 
 
+async def until_terminated(job_dir: Path, result_path: Path, clock: PodClock) -> int:
+    """`build_one`, cancelled by SIGTERM. The container's pid 1 gets no default action for it (nixidae/nixidae#1830)."""
+    code = 128 + signal.SIGTERM
+    async with anyio.create_task_group() as tg:
+
+        async def stop() -> None:
+            with anyio.open_signal_receiver(signal.SIGTERM) as signals:
+                async for _ in signals:
+                    log.info("build_one_terminated")
+                    tg.cancel_scope.cancel()
+
+        async def build() -> None:
+            nonlocal code
+            code = await build_one(job_dir, result_path, clock)
+            tg.cancel_scope.cancel()
+
+        tg.start_soon(stop)
+        tg.start_soon(build)
+    return code
+
+
 def build_one_main(args: argparse.Namespace) -> None:
     clock = PodClock(process_started())
     clock.mark(PodPart.PYTHON)
@@ -233,7 +255,7 @@ def build_one_main(args: argparse.Namespace) -> None:
     _own_home(settings)
     setup_logging(settings)
     code = anyio.run(
-        build_one,
+        until_terminated,
         Path(args.job),
         Path(args.result),
         clock,
