@@ -46,7 +46,23 @@ rustPlatform.buildRustPackage (finalAttrs: {
     wait
     expect "$status" 7 "launcher's exit"
     expect "$(cat $D/exit)" 7 "exit file"
-    expect "$(sort got | tr '\n' ' ')" "err out " "log"
+    # One terminal for both, in raw mode: the order kept, and no `\r`.
+    expect "$(od -An -c got | tr -s ' \n' ' ')" " o u t \n e r r \n " "log"
+
+    # As Nix's builder: stdout and stderr a terminal, stdin not, and no controlling terminal.
+    rm $D/exit; cat $D/log > got &
+    $L $D -- /bin/sh -c '[ -t 1 ] && [ -t 2 ] && [ ! -t 0 ] && echo tty=yes; (: < /dev/tty) 2>/dev/null || echo ctty=no' \
+      && status=0 || status=$?
+    wait
+    expect "$status" 0 "the terminal builder's exit"
+    expect "$(tr '\n' ' ' < got)" "tty=yes ctty=no " "the builder's terminal"
+
+    # A process the builder leaves behind holds the terminal, not the launcher.
+    rm $D/exit; cat $D/log > got &
+    timeout 10 $L $D -- /bin/sh -c 'sleep 60 & echo left' && status=0 || status=$?
+    expect "$status" 0 "a builder that left a process behind"
+    expect "$(head -1 got)" "left" "the output before the builder ended"
+    kill %% 2>/dev/null || true
 
     rm $D/exit; cat $D/log > /dev/null &
     $L $D -- /bin/sh -c 'kill -TERM $$' && status=0 || status=$?
