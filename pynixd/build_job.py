@@ -105,6 +105,15 @@ class PodPart(StrEnum):
     SHUTDOWN = "shutdown"
 
 
+class PythonSplit(StrEnum):
+    """What `PodPart.PYTHON` holds, from the scheduler (`/proc/self/schedstat`). The rest of the part the process was
+    blocked: on the container runtime's start, which follows the fork the part starts at, or on a read."""
+
+    CPU = "python-cpu"
+    RUNQUEUE = "python-runqueue"
+    """Ready to run, and waiting for a CPU."""
+
+
 class CentralPart(StrEnum):
     """A part of a build pod's fixed cost, as central sees it."""
 

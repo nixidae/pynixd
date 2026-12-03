@@ -37,6 +37,7 @@ from .build_job import (
     POD_SECONDS,
     Job,
     PodPart,
+    PythonSplit,
     decode_request,
     result_line,
     result_message,
@@ -93,12 +94,27 @@ class PodClock:
     def __init__(self, started: float) -> None:
         self._last = started
         self.parts: dict[PodPart, float] = {}
+        self.python: dict[PythonSplit, float] = {}
 
     def mark(self, part: PodPart) -> None:
         """*part* ends now."""
         now = time.monotonic()
         self.parts[part] = now - self._last
         self._last = now
+        if part is PodPart.PYTHON:
+            self.python = schedstat()
+
+    def line(self) -> str:
+        return seconds_line(POD_SECONDS, {**self.parts, **self.python})
+
+
+def schedstat() -> dict[PythonSplit, float]:
+    """This process's seconds on a CPU and in a run queue so far; empty where the kernel has no schedstats."""
+    try:
+        on_cpu, waiting, _ = Path("/proc/self/schedstat").read_text().split()
+    except (OSError, ValueError):
+        return {}
+    return {PythonSplit.CPU: int(on_cpu) / 1e9, PythonSplit.RUNQUEUE: int(waiting) / 1e9}
 
 
 def process_started() -> float:
@@ -174,7 +190,7 @@ async def build_one(job_dir: Path, result_path: Path, clock: PodClock) -> int:
         clock.mark(PodPart.OUTPUTS)
     clock.mark(PodPart.SHUTDOWN)
     # Central reads it from the log and tells the client; the result has no room for it.
-    await _show(LogNext(text=seconds_line(POD_SECONDS, clock.parts)))
+    await _show(LogNext(text=clock.line()))
     if resp.result.resources.measured:
         await _show(LogNext(text=usage_line(job.result_token, resp.result.resources)))
     message = await result_message(resp)
