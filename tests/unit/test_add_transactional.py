@@ -1,0 +1,153 @@
+"""An added path's files and its row are one unit: durable before the row commits, gone when the row does not.
+
+sg1's central lost power with rows committed over files that never reached the disk: zero-length files under
+valid paths (nixidae/nixidae#1699). A store that keeps its database durable (`fsync-metadata`, on by default)
+keeps the files under each row durable as well.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import TYPE_CHECKING, Any
+
+import anyio
+import pytest
+
+from pynixd_store.add import add_dump, add_nar
+from pynixd_store.content_address import Method
+from pynixd_store.source import Pieces
+from tests.unit.test_import_off_loop import CONFIG, PATH, _engine, _info, _pieces, _tree
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+    from pathlib import Path
+
+    from pynixd_store.engine import StoreEngine
+
+pytestmark = pytest.mark.anyio
+
+
+def _with(**settings: object) -> dict[str, Any]:
+    return CONFIG | {name: {"value": value} for name, value in settings.items()}
+
+
+def _record_fsyncs(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> None:
+    real_fsync = os.fsync
+
+    def fsync(fd: int) -> None:
+        events.append(f"fsync {os.readlink(f'/proc/self/fd/{fd}')}")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+
+
+def _wrap_commit(engine: StoreEngine, before: Callable[[], Awaitable[None]]) -> None:
+    commit = engine.db.nix.register_valid_paths
+
+    async def wrapped(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 -- passes the real call through
+        await before()
+        await commit(*args, **kwargs)
+
+    engine.db.nix.register_valid_paths = wrapped  # type: ignore[method-assign]
+
+
+async def test_a_durable_store_syncs_every_file_and_the_store_dir_before_the_row_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nar = _tree(tmp_path / "src")
+    events: list[str] = []
+    async with _engine(tmp_path / "root") as engine:
+        engine._read_config = lambda: _async(_with(**{"fsync-store-paths": False, "fsync-metadata": True}))
+
+        async def mark() -> None:
+            events.append("commit")
+
+        _wrap_commit(engine, mark)
+        _record_fsyncs(monkeypatch, events)
+        await add_nar(engine, _info(nar), Pieces(_pieces(nar)), repair=False)
+        real = engine.layout.real_path(PATH)
+
+    assert "commit" in events
+    synced = {event.removeprefix("fsync ") for event in events[: events.index("commit")]}
+    for wanted in (real / "data", real / "bin" / "tool", real / "bin", real, real.parent):
+        assert str(wanted) in synced, f"{wanted} was not synced before the commit"
+
+
+async def test_a_store_without_fsync_metadata_syncs_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A throwaway store (tests, a build pod's) asks for no durability, and pays for none."""
+    nar = _tree(tmp_path / "src")
+    events: list[str] = []
+    async with _engine(tmp_path / "root") as engine:
+        engine._read_config = lambda: _async(_with(**{"fsync-store-paths": False, "fsync-metadata": False}))
+        _record_fsyncs(monkeypatch, events)
+        await add_nar(engine, _info(nar), Pieces(_pieces(nar)), repair=False)
+    assert events == []
+
+
+async def _failing() -> None:
+    raise RuntimeError("the database refused the row")
+
+
+async def test_a_failed_registration_leaves_no_files(tmp_path: Path) -> None:
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        _wrap_commit(engine, _failing)
+        with pytest.raises(RuntimeError, match="refused the row"):
+            await add_nar(engine, _info(nar), Pieces(_pieces(nar)), repair=False)
+        assert not await engine.is_valid_path_uncached(str(PATH))
+        assert not os.path.lexists(engine.layout.real_path(PATH))
+
+
+async def test_a_nar_that_breaks_off_leaves_no_files_and_no_row(tmp_path: Path) -> None:
+    """sg1, 2026-12-03: "257016 bytes read on a total of 1048576 expected bytes"."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        with pytest.raises(Exception):  # noqa: B017, PT011 -- the reader's own error, whichever it is
+            await add_nar(engine, _info(nar), Pieces(_pieces(nar[: len(nar) // 2])), repair=False)
+        assert not await engine.is_valid_path_uncached(str(PATH))
+        assert not os.path.lexists(engine.layout.real_path(PATH))
+        left = [entry.name for entry in engine.layout.real_store_dir.iterdir() if not entry.name.endswith(".lock")]
+        assert [name for name in left if not name.startswith(".")] == []
+
+
+async def test_a_failed_registration_of_a_dump_leaves_no_files(tmp_path: Path) -> None:
+    async with _engine(tmp_path / "root") as engine:
+        _wrap_commit(engine, _failing)
+        made: list[str] = []
+
+        async def root(path: str) -> None:
+            made.append(path)
+
+        with pytest.raises(RuntimeError, match="refused the row"):
+            await add_dump(
+                engine, "file", Method.FLAT, "sha256", frozenset(), Pieces(_pieces(b"x" * 64 * 1024 * 1024)), root=root
+            )
+        assert made
+        assert not os.path.lexists(engine.layout.real_store_dir / made[-1].rsplit("/", 1)[-1])
+
+
+async def test_a_cancel_during_registration_keeps_the_row_and_the_files(tmp_path: Path) -> None:
+    """A cancel may not split the unit: the commit under way finishes, and its files stay."""
+    nar = _tree(tmp_path / "src")
+    async with _engine(tmp_path / "root") as engine:
+        committing = anyio.Event()
+
+        async def slow() -> None:
+            committing.set()
+            await anyio.sleep(0.2)
+
+        _wrap_commit(engine, slow)
+        async with anyio.create_task_group() as tg:
+
+            async def add() -> None:
+                await add_nar(engine, _info(nar), Pieces(_pieces(nar)), repair=False)
+
+            tg.start_soon(add)
+            await committing.wait()
+            tg.cancel_scope.cancel()
+        assert await engine.is_valid_path_uncached(str(PATH))
+        assert (engine.layout.real_path(PATH) / "data").stat().st_size == 100_000
+
+
+async def _async(value: dict[str, Any]) -> dict[str, Any]:
+    return value

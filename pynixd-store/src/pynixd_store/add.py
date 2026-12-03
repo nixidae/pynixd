@@ -22,6 +22,7 @@ import os
 import random
 import stat
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any
@@ -49,7 +50,7 @@ from .source import BlockingReader, Prefixed, read_up_to
 from .utils import MTIME_STORE, nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
     from pathlib import Path
 
     from nix_daemon_protocol.protocol import Verbosity
@@ -90,6 +91,8 @@ class ImportSettings:
     secret_key_files: tuple[str, ...] = ()
     auto_optimise_store: bool = False
     fsync_store_paths: bool = False
+    fsync_metadata: bool = True
+    """A store that keeps its rows durable keeps the files under them durable too (`_placement`)."""
     sync_before_registering: bool = False
     nar_buffer_size: int = 32 * 1024 * 1024
     ignored_acls: frozenset[str] = IGNORED_ACLS
@@ -107,6 +110,7 @@ class ImportSettings:
             secret_key_files=tuple(value("secret-key-files")),
             auto_optimise_store=bool(value("auto-optimise-store")),
             fsync_store_paths=bool(value("fsync-store-paths")),
+            fsync_metadata=bool(config.get("fsync-metadata", {}).get("value", True)),
             # Not on Windows (`local-settings.hh:252`).
             sync_before_registering=bool(config.get("sync-before-registering", {}).get("value", False)),
             nar_buffer_size=int(config.get("nar-buffer-size", {}).get("value", 32 * 1024 * 1024)),
@@ -639,10 +643,12 @@ async def add_staged(
         if not repair and await engine.is_valid_path_uncached(path):
             delete_lock = True
             return
-        await _stage_into_place(
-            engine, info, real, stage, await _placement(engine, ignored_acls, repair, auto_optimise, fsync)
-        )
-        await engine.register_valid_paths([info], report)
+        async with one_unit(engine, {path: real}):
+            await _stage_into_place(
+                engine, info, real, stage, await _placement(engine, ignored_acls, repair, auto_optimise, fsync)
+            )
+            with anyio.CancelScope(shield=True):
+                await engine.register_valid_paths([info], report)
         delete_lock = True
     finally:
         await release_locks([lock], delete=delete_lock)
@@ -816,26 +822,28 @@ async def add_dump(
         try:
             if repair or not await engine.is_valid_path_uncached(path):
                 placement = await _placement(engine, ignored_acls, repair, auto_optimise, fsync)
-                await anyio.to_thread.run_sync(_move_into_place, staged, real, placement)
-                # A NAR dump hashed with SHA-256 is the NAR hash already (`local-store.cc:1304`).
-                if method is Method.NAR and algo == "sha256":
-                    nar_hash, nar_size = ca.digest, reader.size
-                else:
-                    nar_hash, nar_size = await anyio.to_thread.run_sync(_nar_hash, real)
-                info = ValidPathInfo(
-                    path=StorePath(path=path),
-                    info=UnkeyedValidPathInfo(
-                        nar_hash=NARHash(hash=nar_hash.hex()),
-                        references={StorePath(path=ref) for ref in references},
-                        registration_time=Time(ts=0),
-                        nar_size=nar_size,
-                        ultimate=False,
-                        sigs=set(),
-                        ca=WireContentAddress(value=ca.render()),
-                        provenance=provenance,
-                    ),
-                )
-                await engine.register_valid_paths([info], report)
+                async with one_unit(engine, {path: real}):
+                    await anyio.to_thread.run_sync(_move_into_place, staged, real, placement)
+                    # A NAR dump hashed with SHA-256 is the NAR hash already (`local-store.cc:1304`).
+                    if method is Method.NAR and algo == "sha256":
+                        nar_hash, nar_size = ca.digest, reader.size
+                    else:
+                        nar_hash, nar_size = await anyio.to_thread.run_sync(_nar_hash, real)
+                    info = ValidPathInfo(
+                        path=StorePath(path=path),
+                        info=UnkeyedValidPathInfo(
+                            nar_hash=NARHash(hash=nar_hash.hex()),
+                            references={StorePath(path=ref) for ref in references},
+                            registration_time=Time(ts=0),
+                            nar_size=nar_size,
+                            ultimate=False,
+                            sigs=set(),
+                            ca=WireContentAddress(value=ca.render()),
+                            provenance=provenance,
+                        ),
+                    )
+                    with anyio.CancelScope(shield=True):
+                        await engine.register_valid_paths([info], report)
             delete_lock = True
         finally:
             await release_locks([lock], delete=delete_lock)
@@ -943,17 +951,17 @@ async def add_placed(
         taken = {str(path) for path in await engine.query_valid_paths(wanted)}
         placement = await _placement(engine, IGNORED_ACLS, False, None, None)
 
-        def place() -> list[Registration]:
-            rows = []
-            for path in wanted:
-                if path not in taken:
-                    _move_into_place(by_path[path].staged, real[path], placement)
-                    rows.append(by_path[path].registration)
-            return rows
+        placing = [path for path in wanted if path not in taken]
 
-        rows = await anyio.to_thread.run_sync(place)
-        if rows:
-            await register(rows)
+        def place() -> None:
+            for path in placing:
+                _move_into_place(by_path[path].staged, real[path], placement)
+
+        async with one_unit(engine, {path: real[path] for path in placing}):
+            await anyio.to_thread.run_sync(place)
+            if placing:
+                with anyio.CancelScope(shield=True):
+                    await register([by_path[path].registration for path in placing])
         delete_locks = True
     finally:
         await release_locks(locks, delete=delete_locks)
@@ -1002,17 +1010,48 @@ def _dump_path(ca: ContentAddress, name: str, references: frozenset[str], engine
         raise AddError(str(error)) from error
 
 
+@asynccontextmanager
+async def one_unit(engine: StoreEngine, real: Mapping[str, Path]) -> AsyncIterator[None]:
+    """Files moved into place and their rows: on any failure, a path with no row loses its files.
+
+    The caller holds each path's lock and shields the commit, so a row either committed or did not. A path whose
+    row committed keeps its files whatever failed after: deleting them would make the damage of nixidae/nixidae#1699.
+    """
+    try:
+        yield
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            valid = {str(path) for path in await engine.query_valid_paths(real)}
+            orphans = [files for path, files in real.items() if path not in valid]
+            if orphans:
+                await anyio.to_thread.run_sync(_remove_orphans, orphans)
+        raise
+
+
+def _remove_orphans(orphans: list[Path]) -> None:
+    for files in orphans:
+        try:
+            delete_path(files)
+        except OSError as error:
+            # The next add of the path deletes what is left (`_move_into_place`).
+            log.warning("orphan_not_removed", path=str(files), error=str(error))
+
+
 async def _placement(
     engine: StoreEngine, ignored_acls: frozenset[str], repair: bool, auto_optimise: bool | None, fsync: bool | None
 ) -> Placement:
-    """`auto-optimise-store` and `fsync-store-paths`: each the session's override, else the store's setting."""
+    """`auto-optimise-store` and `fsync-store-paths`: each the session's override, else the store's setting.
+
+    A store with `fsync-metadata` on syncs every path, whatever a session asks: a durable row over files a crash
+    can lose is a valid path with wrong contents (nixidae/nixidae#1699).
+    """
     settings = await engine.settings()
     optimising = settings.auto_optimise_store if auto_optimise is None else auto_optimise
     return Placement(
         ignored_acls,
         engine.layout.links_dir if optimising else None,
         repair,
-        settings.fsync_store_paths if fsync is None else fsync,
+        settings.fsync_metadata or (settings.fsync_store_paths if fsync is None else fsync),
     )
 
 

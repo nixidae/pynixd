@@ -36,7 +36,7 @@ from nix_daemon_protocol.store_path import StorePath
 
 from .. import optimise
 from ..active_builds import ActiveBuild
-from ..add import PathLock, acquire_all, delete_path, release_locks, sync_store_path
+from ..add import PathLock, acquire_all, delete_path, one_unit, release_locks, sync_store_path
 from ..content_address import Method, fixed_output_address, output_method
 from ..drv_parser import BUILDER_RPC as BUILDER_RPC, REAPI as REAPI
 from ..hintfmt import ANSI_BOLD, ANSI_NORMAL, ANSI_RED, magenta, missing_feature, show_error
@@ -1194,29 +1194,31 @@ async def build(
                 for info in collected.infos.values()
                 if not await engine.is_valid_path_uncached(str(info.path))
             ]
-            if settings.auto_optimise_store:
-                await anyio.to_thread.run_sync(_optimise, layout.real_store_dir, layout.links_dir, fresh)
-            if settings.fsync_store_paths:
-                # NIX-DEFECT (#23): `registerOutputs` (`derivation-builder.cc:1600`) registers an output with no
-                # `recursiveSync`, so a crash after the build can leave a valid output with lost contents; only a
-                # fixed output's copy starts its writeback (`:1417`). `fsync-store-paths` promises the sync before
-                # registration, as `addToStore` does it (`local-store.cc:1136`). pynixd syncs each new output;
-                # Lillecarl/nix#402.
-                await anyio.to_thread.run_sync(_sync, layout.real_store_dir, fresh)
-            await anyio.to_thread.run_sync(_sign, collected.infos.values(), settings.secret_key_files)
-            failure = collected.failure or await anyio.to_thread.run_sync(
-                lambda: check_outputs(
-                    drv_path,
-                    output_checks(drv.env),
-                    collected.infos,
-                    store_dir=store_dir,
-                    path_info=lambda path: anyio.from_thread.run(engine.query_path_info, str(path)),
+            async with one_unit(engine, {f"{store_dir}/{name}": layout.real_store_dir / name for name in fresh}):
+                if settings.auto_optimise_store:
+                    await anyio.to_thread.run_sync(_optimise, layout.real_store_dir, layout.links_dir, fresh)
+                if settings.fsync_store_paths or (await engine.settings()).fsync_metadata:
+                    # NIX-DEFECT (#23): `registerOutputs` (`derivation-builder.cc:1600`) registers an output with no
+                    # `recursiveSync`, so a crash after the build can leave a valid output with lost contents; only a
+                    # fixed output's copy starts its writeback (`:1417`). pynixd syncs each new output, as `add`
+                    # syncs any path, before its row commits (nixidae/nixidae#1699); Lillecarl/nix#402.
+                    await anyio.to_thread.run_sync(_sync, layout.real_store_dir, fresh)
+                await anyio.to_thread.run_sync(_sign, collected.infos.values(), settings.secret_key_files)
+                failure = collected.failure or await anyio.to_thread.run_sync(
+                    lambda: check_outputs(
+                        drv_path,
+                        output_checks(drv.env),
+                        collected.infos,
+                        store_dir=store_dir,
+                        path_info=lambda path: anyio.from_thread.run(engine.query_path_info, str(path)),
+                    )
                 )
-            )
-            if failure is not None:
-                await engine.register_valid_paths(collected.early)
-                return LocalBuildResult(failure.status, failure.message, start, stop)
-            await engine.register_valid_paths(collected.infos.values())
+                if failure is not None:
+                    with anyio.CancelScope(shield=True):
+                        await engine.register_valid_paths(collected.early)
+                    return LocalBuildResult(failure.status, failure.message, start, stop)
+                with anyio.CancelScope(shield=True):
+                    await engine.register_valid_paths(collected.infos.values())
         finally:
             await release_locks(collected.locks, delete=True)
         built = True
