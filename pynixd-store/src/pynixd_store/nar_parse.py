@@ -159,9 +159,13 @@ def _string(limit: int) -> Generator[int | NarEvent, bytes, bytes]:
     size = yield from _number()
     if size > limit:
         raise ArchiveError("string is too long")
-    data = yield from _exactly(size)
-    yield from _padding(size)
-    return data
+    # The bytes and their padding in one request: a NAR is mostly short strings, and each request costs a resume.
+    pad = -size % 8
+    padded = yield from _exactly(size + pad)
+    if pad and padded[size:] != b"\0" * pad:
+        # `readPadding` (`serialise.cc`), not `badArchive`: no "bad archive:".
+        raise ArchiveError("non-zero padding")
+    return padded[:size]
 
 
 def _tag(expected: bytes) -> _Step:
