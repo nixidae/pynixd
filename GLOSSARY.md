@@ -27,7 +27,7 @@ Nix primarily uses SHA-256 hashes to identify store paths and ensure the integri
 A polymorphic representation of a Nix store. `pynixd` can interact with local stores, remote SSH stores, S3 buckets, etc., using a unified interface.
 
 ### Wire Store, Native Store, Wire Adapter
-Two kinds of `Store`, by the direction of their answers (`docs/design/store-interface.md`). A wire store (`DaemonStore`, `LocalDBStore`) answers a request in `execute`, and `Store`'s plain methods (`is_valid_path`, `query_path_info`, ...) build the request and ask `execute`. A native store (`BinaryCacheStore`) overrides the plain methods, and its `execute` is the wire adapter (`pynixd/store/wire_adapter.py`): it maps each request to the plain method that the store overrides, and refuses every other request.
+Two kinds of `Store`, by the direction of their answers (`docs/design/store-interface.md`). A wire store (`DaemonStore`, `LocalDBStore`) answers a request in `execute`, and `Store`'s plain methods (`is_valid_path`, `query_path_info`, ...) build the request and ask `execute`. A native store (`BinaryCacheStore`, `LocalStoreSubstituter`) overrides the plain methods, and its `execute` is the wire adapter (`pynixd/store/wire_adapter.py`): it maps each request to the plain method that the store overrides, and refuses every other request.
 
 ### DAG (Directed Acyclic Graph)
 The dependency graph of derivations. `pynixd`'s scheduler is "DAG-aware," meaning it understands the order in which builds must execute based on their dependencies.

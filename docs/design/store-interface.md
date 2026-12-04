@@ -31,8 +31,9 @@ the same shape.
    - A *wire store* (`DaemonStore`, `LocalDBStore`) keeps `execute`. The base
      class implements each plain method over `self.execute`, so a wire store
      gets them with no code of its own.
-   - A *native store* (`BinaryCacheStore`, the bucket store) overrides the
-     plain methods. Its `execute` is the one wire adapter,
+   - A *native store* (`BinaryCacheStore`, `LocalStoreSubstituter`, the
+     bucket store) overrides the plain methods. Its `execute` is the one wire
+     adapter,
      `pynixd/store/wire_adapter.py`. The adapter maps a request to a plain
      method that the class overrides, and raises `OpNotImplementedError`
      ("`<class>` does not support `<request>`") for every other op. It
@@ -191,8 +192,9 @@ parity and the differential suite prove that no answer moved.
 5. The capability sites, one row of the capability table per commit: the
    database and the NAR stream. The routes move to step 7, and pynixd's own
    store waits for the bucket store's seam.
-6. The wire adapter. `BinaryCacheStore` becomes a native store, and its own
-   `execute` goes.
+6. The wire adapter. `BinaryCacheStore` and `LocalStoreSubstituter` become
+   native stores, and their own `execute` goes. `BuildPodStore` keeps its
+   own: it refuses each op with its own error, "holds no paths".
 7. `add_to_store` and `add_multiple_to_store` on `Store`, and transfers
    over two `Store`s.
 8. The annotations that name `LocalDBStore` (33, in 20 files) name `Store`

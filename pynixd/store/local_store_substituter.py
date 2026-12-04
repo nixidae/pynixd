@@ -17,24 +17,15 @@ from pynixd_store.local_store_db import DatabaseError, LocalStoreDB
 from pynixd_store.nar_fs import dump_path
 
 from ..exceptions import BackendError, CacheFault, OpNotImplementedError
-from ..serde import (
-    IsValidPathRequest,
-    IsValidPathResponse,
-    QueryPathFromHashPartRequest,
-    QueryPathFromHashPartResponse,
-    QueryPathInfoRequest,
-    QueryPathInfoResponse,
-    QueryValidPathsRequest,
-    QueryValidPathsResponse,
-    Realisation,
-    StorePath,
-)
+from ..serde import Realisation, StorePath
+from . import wire_adapter
 from .base import Store
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Mapping
+    from collections.abc import AsyncGenerator, Iterable, Mapping
     from pathlib import Path
 
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.drv_parser import Derivation
 
@@ -99,45 +90,27 @@ class LocalStoreSubstituter(Store):
         suppress_last: bool = False,
         skip_probe: bool = False,
     ) -> Any:
-        if isinstance(request, IsValidPathRequest):
-            return await self.op_is_valid_path(request)
-        if isinstance(request, QueryPathInfoRequest):
-            return await self.op_query_path_info(request)
-        if isinstance(request, QueryPathFromHashPartRequest):
-            return await self.op_query_path_from_hash_part(request)
-        if isinstance(request, QueryValidPathsRequest):
-            return await self.op_query_valid_paths(request)
-        raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
+        return await wire_adapter.execute(self, request, client)
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         return await self.engine.read_derivation(str(drv_store_path))
 
-    async def op_is_valid_path(
-        self, request: IsValidPathRequest, client: Any = None, suppress_last: bool = False
-    ) -> IsValidPathResponse:
-        return IsValidPathResponse.fast(valid=await self.engine.is_valid_path(str(request.path)))
+    async def is_valid_path(self, path: StorePath) -> bool:
+        return await self.engine.is_valid_path(str(path))
 
-    async def op_query_path_info(
-        self, request: QueryPathInfoRequest, client: Any = None, suppress_last: bool = False
-    ) -> QueryPathInfoResponse:
-        found = await self.engine.query_path_info(str(request.path))
-        if found is None:
-            return QueryPathInfoResponse.fast(valid=False)
-        return QueryPathInfoResponse.fast(valid=True, info=found.info)
+    async def query_path_info(self, path: StorePath) -> ValidPathInfo | None:
+        return await self.engine.query_path_info(str(path))
 
-    async def op_query_path_from_hash_part(
-        self, request: QueryPathFromHashPartRequest, client: Any = None, suppress_last: bool = False
-    ) -> QueryPathFromHashPartResponse | None:
-        found = await self.engine.query_path_from_hash_part(str(request.path))
-        return None if found is None else QueryPathFromHashPartResponse(value=StorePath(path=str(found)))
+    async def query_path_from_hash_part(self, hash_part: str) -> StorePath | None:
+        found = await self.engine.query_path_from_hash_part(hash_part)
+        return None if found is None else StorePath(path=str(found))
 
-    async def op_query_valid_paths(
-        self, request: QueryValidPathsRequest, client: Any = None, suppress_last: bool = False
-    ) -> QueryValidPathsResponse:
-        return QueryValidPathsResponse(paths=await self.engine.query_valid_paths(str(path) for path in request.paths))
-
-    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        raise OpNotImplementedError(f"{type(self).__name__} streams NARs through read_nar()")
+    async def query_valid_paths(
+        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
+    ) -> set[StorePath]:
+        """The valid ones of *paths*. The store substitutes nothing, so *substitute* and *logs* change nothing."""
+        del substitute, logs
+        return await self.engine.query_valid_paths(str(path) for path in paths)
 
     def local_tree(self, path: StorePath) -> Path:
         """The store never changes under pynixd, so a path its database holds is its files."""
