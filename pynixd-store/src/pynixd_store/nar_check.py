@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
     from .content_address import Hasher
+    from .source import Source
 
 
 class AddError(PynixdError):
@@ -220,6 +221,11 @@ class NarCheck:
         """Whether the NAR's last byte is taken."""
         return self._parser.wanted == 0
 
+    @property
+    def wanted(self) -> int:
+        """The most bytes that belong to the NAR at this point: a read of this many stays inside it."""
+        return self._parser.wanted
+
     def feed(self, data: bytes) -> int:
         """Take *data* up to the NAR's end; how many bytes it took. `b""` is the end of the stream."""
         if self.complete:
@@ -275,3 +281,15 @@ class NarCheck:
         if ca.method is not Method.NAR and not isinstance(self._root, Regular):
             raise AddError(f"file '{magenta(self._path)}' is not a regular file")
         return self._modulo.finish()
+
+
+async def check_source(info: ValidPathInfo, source: Source, *, positions: bool) -> NarChecked:
+    """*info*'s NAR read from *source* and checked, with nothing written; no byte past the NAR's end is read.
+
+    A store that holds the NAR object already still reads the stream a client sends, and refuses it as `add_nar`
+    would (nixidae/nixidae#1843).
+    """
+    check = NarCheck(info, positions=positions)
+    while not check.complete:
+        check.feed(await source.read(check.wanted))
+    return check.finish()

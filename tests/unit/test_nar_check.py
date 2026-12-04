@@ -30,7 +30,7 @@ from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
-from pynixd_store.nar_check import NarCheck
+from pynixd_store.nar_check import NarCheck, check_source
 from pynixd_store.nar_fs import dump_path, restore_path
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
@@ -272,6 +272,21 @@ async def test_a_flat_address_refuses_a_directory(tmp_path: Path) -> None:
     assert on_disk is not None
     assert on_disk.endswith("is not a regular file")
     assert _streamed(info, tree, positions=True) == f"file '{flat.path}' is not a regular file"
+
+
+async def test_a_drained_source_keeps_what_follows_the_nar() -> None:
+    nar = write_nar(TREE)
+    source = Pieces(_pieces(nar + b"the next record"))
+    info = await _info(hashlib.sha256(nar).digest(), len(nar))
+    assert (await check_source(info, source, positions=True)).drv is None
+    assert await source.read(100) == b"the next record"
+
+
+async def test_a_drained_source_is_refused_as_the_files_are() -> None:
+    nar = write_nar(TREE)
+    info = await _info(bytes(32), len(nar))
+    with pytest.raises(AddError, match="hash mismatch importing path"):
+        await check_source(info, Pieces(_pieces(nar)), positions=True)
 
 
 async def test_a_drv_keeps_its_bytes() -> None:
