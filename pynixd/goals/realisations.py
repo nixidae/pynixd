@@ -31,7 +31,6 @@ from pynixd_store.drv_hash import output_hashes
 
 from ..exceptions import BackendError, CacheFault
 from ..serde import DrvOutput, Realisation, StorePath
-from ..store.realisation_query import query_realisation_over_wire
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -78,7 +77,7 @@ async def realisations_of(
         if digest is None:
             return None
         key = f"sha256:{digest}!{output_name}"
-        realisation = await query_realisation_over_wire(store, DrvOutput(key), drv_path)
+        realisation = await store.find_realisation(DrvOutput(key), drv_path, by_path=False)
         if realisation is None:
             return None
         answer[key] = realisation

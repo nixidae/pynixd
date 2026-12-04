@@ -42,7 +42,7 @@ from pynixd_store.drv_hash import hashes_memo, output_hashes
 from pynixd_store.drv_parser import parse_drv
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
-from tests._conftest.wire_answers import valid_path_over_execute
+from tests._conftest.wire_answers import realisation_over_execute, valid_path_over_execute
 from tests.goal_fakes import FakeGoalEngine
 from tests.goal_group import result_of
 
@@ -79,6 +79,7 @@ class FakeLocalStore:
     """A store that answers one realisation, and holds the path it names."""
 
     is_valid_path = valid_path_over_execute
+    find_realisation = realisation_over_execute
 
     def __init__(self, *, realisation_id: str | None, valid: bool) -> None:
         self.layout = StoreLayout.chroot(None)

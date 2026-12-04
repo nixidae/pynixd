@@ -24,7 +24,7 @@ from pynixd.substitution_queue import SubstitutionAvailability
 from pynixd_store.content_address import ContentAddress, Method
 from pynixd_store.drv_parser import ChildMapNode, Derivation
 from pynixd_store.store_path import DrvOutput
-from tests._conftest.wire_answers import valid_path_over_execute
+from tests._conftest.wire_answers import realisation_over_execute, valid_path_over_execute
 from tests.substitution_fakes import ServesAsBackends
 
 if TYPE_CHECKING:
@@ -36,6 +36,7 @@ class FakeLocalStore:
     features: frozenset[str] = frozenset()
 
     is_valid_path = valid_path_over_execute
+    find_realisation = realisation_over_execute
 
     def __init__(
         self,

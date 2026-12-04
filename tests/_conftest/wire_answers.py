@@ -11,10 +11,12 @@ from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.daemon_extensions import QueryClosureRequest, QueryClosureWithInfoRequest
 from pynixd.store.base import Store
+from pynixd.store.realisation_query import query_realisation_over_wire
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from nix_daemon_protocol.drv_output import DrvOutput
     from nix_daemon_protocol.realisation import Realisation
     from pynixd_store.store_path import StorePath
 
@@ -103,3 +105,15 @@ async def ensure_over_execute(
 ) -> None:
     """`Store.ensure_path` for such a fake: `ensure_path = ensure_over_execute`."""
     await Store.ensure_path(cast("Store", store), path, logs=cast("Any", logs))
+
+
+async def realisation_over_execute(
+    store: Any,  # noqa: ANN401 -- any fake with an `execute` that answers QueryRealisation
+    key: DrvOutput,
+    drv_path: StorePath,
+    *,
+    by_path: bool,
+) -> Realisation | None:
+    """`Store.find_realisation` for such a fake: `find_realisation = realisation_over_execute`."""
+    del by_path
+    return await query_realisation_over_wire(store, key, drv_path)

@@ -33,6 +33,7 @@ from tests._conftest.client_options import set_options
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
+    from nix_daemon_protocol.drv_output import DrvOutput
     from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -158,6 +159,9 @@ class FakeStore:
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
         await Store.register_drv_output(cast("Store", self), realisation, drv_path)
+
+    async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
+        return await Store.find_realisation(cast("Store", self), key, drv_path, by_path=by_path)
 
     @contextlib.asynccontextmanager
     async def _held(self, name: str) -> AsyncIterator[FakeConn]:

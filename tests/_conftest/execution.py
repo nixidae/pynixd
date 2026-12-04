@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     import anyio
     from anyio.abc import TaskGroup
 
+    from nix_daemon_protocol.drv_output import DrvOutput
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.realisation import Realisation
@@ -69,6 +70,9 @@ class FakeLocal:
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
         await Store.register_drv_output(cast("Store", self), realisation, drv_path)
+
+    async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
+        return await Store.find_realisation(cast("Store", self), key, drv_path, by_path=by_path)
 
 
 class FakeRoots:
@@ -140,6 +144,9 @@ class FakeSandbox:
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
         await Store.register_drv_output(cast("Store", self), realisation, drv_path)
+
+    async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
+        return await Store.find_realisation(cast("Store", self), key, drv_path, by_path=by_path)
 
     async def local_build_settings(
         self, request: BuildDerivationRequest, options: SetOptionsRequest | None

@@ -38,7 +38,7 @@ from pynixd.serde import BuildMode, IsValidPathResponse, QueryRealisationRequest
 from pynixd_store.drv_parser import Derivation, parse_drv
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput, StorePath
-from tests._conftest.wire_answers import valid_path_over_execute
+from tests._conftest.wire_answers import realisation_over_execute, valid_path_over_execute
 from tests.goal_fakes import FakeGoalEngine
 from tests.goal_group import result_of
 
@@ -112,6 +112,7 @@ def _leaf() -> Derivation:
 
 class FakeLocalStore:
     is_valid_path = valid_path_over_execute
+    find_realisation = realisation_over_execute
 
     def __init__(self, *, takes_text: bool = True) -> None:
         self.layout = StoreLayout.chroot(None)

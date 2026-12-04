@@ -62,7 +62,6 @@ from .store.build_pods import (
     runner_references,
 )
 from .store.local_db import LocalDBStore
-from .store.realisation_query import query_realisation_over_wire
 from .system_features import effective_required_features
 from .tracing import Phase
 from .trust import warning_text
@@ -150,6 +149,7 @@ class Answers(Protocol):
     ) -> set[StorePath]: ...
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]: ...
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None: ...
+    async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None: ...
 
 
 class BuildConn(Protocol):
@@ -1164,7 +1164,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         drv_path = build.request.drv_path
         for name, path in paths.items():
             key = DrvOutput(drv_hash=f"sha256:{hashes[name]}", output_name=name)
-            if path not in valid or await query_realisation_over_wire(self.local, key, drv_path) is not None:
+            if path not in valid or await self.local.find_realisation(key, drv_path, by_path=False) is not None:
                 continue
             try:
                 await self.local.register_drv_output(Realisation(id=key, out_path=path), StorePath(str(drv_path)))

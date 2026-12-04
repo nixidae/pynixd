@@ -27,7 +27,7 @@ from pynixd.substitution_queue import SubstitutionAvailability
 from pynixd_store.drv_parser import Derivation
 from pynixd_store.store_path import DrvOutput
 from tests._conftest.client_options import set_options
-from tests._conftest.wire_answers import valid_path_over_execute
+from tests._conftest.wire_answers import realisation_over_execute, valid_path_over_execute
 from tests.substitution_fakes import ServesAsBackends
 
 if TYPE_CHECKING:
@@ -44,6 +44,7 @@ DEV = "/nix/store/00000000000000000000000000000006-multi-dev"
 
 class Store:
     is_valid_path = valid_path_over_execute
+    find_realisation = realisation_over_execute
 
     def __init__(self, derivations: dict[str, Derivation] | None = None) -> None:
         self.derivations = derivations or {}
