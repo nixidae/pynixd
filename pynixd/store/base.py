@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from ..connection import ClientConn, Connection
     from ..daemon_extensions.query_closure import QueryClosureResponse
     from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoResponse
-    from ..serde import DrvOutput, Realisation
+    from ..serde import DrvOutput, Realisation, SetOptionsRequest
     from ..state_models import ExperimentRow
     from .daemon import DaemonStore
     from .local_db import LocalDBStore
@@ -264,6 +264,11 @@ class Store(ABC):
         from it. An HTTP binary cache speaks no worker protocol and has none.
         """
         return None
+
+    async def external_builder_systems(self, options: SetOptionsRequest | None) -> frozenset[str]:
+        """The systems that the external builders of this store take under the session's settings; none here."""
+        del options
+        return frozenset()
 
     @property
     def local_builder(self) -> ScheduledStore | None:
