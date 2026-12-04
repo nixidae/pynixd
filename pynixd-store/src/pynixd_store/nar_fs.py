@@ -26,19 +26,29 @@ import os
 import stat
 import struct
 import sys
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, BinaryIO, Final
+
+from .nar_parse import (
+    MAX_DEPTH as MAX_DEPTH,
+    NAR_MAGIC as NAR_MAGIC,
+    ArchiveEnded as ArchiveEnded,
+    ArchiveError as ArchiveError,
+    BadArchive as BadArchive,
+    Contents,
+    Directory,
+    End,
+    Entry,
+    Regular,
+    Symlink,
+    parse_nar,
+    text as _text,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
     from pathlib import Path
 
-NAR_MAGIC = b"nix-archive-1"
-MAX_DEPTH = 64
-"""`narMaxDepth`, `archive.cc:40`: a deeper tree is an error on both sides."""
-_MAX_TAG = 32
-_MAX_NAME = 255
-_MAX_TARGET = 4095
 _CHUNK = 64 * 1024
 """Bytes per read of a file and per piece of the stream."""
 
@@ -55,29 +65,6 @@ class ArchiveSettings:
 
 
 archive_settings = ArchiveSettings()
-
-
-class ArchiveError(ValueError):
-    """`SerialisationError`: a stream Nix does not read as a NAR, in Nix's words.
-
-    A word from the stream keeps its bytes: `_text` decodes it with `surrogateescape`, and the wire encodes it back.
-    """
-
-
-class BadArchive(ArchiveError):
-    """`badArchive`, `archive.cc:144`: the stream is not a NAR Nix would accept."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(f"bad archive: {reason}")
-
-
-class ArchiveEnded(ArchiveError):
-    """`EndOfFile`: the stream ended inside the NAR. Nix's words are those of the source it reads, so these are
-    pynixd's."""
-
-
-def _text(data: bytes) -> str:
-    return data.decode(errors="surrogateescape")
 
 
 def _string(data: bytes) -> bytes:
@@ -172,103 +159,65 @@ def nar_sha256(path: Path) -> hashlib._Hash:
     return digest
 
 
-class _Source:
-    """Reads a NAR through *read*, which answers at most n bytes and `b""` at the end."""
-
-    def __init__(self, read: Callable[[int], bytes]) -> None:
-        self._read = read
-
-    def exactly(self, n: int) -> bytes:
-        parts = []
-        while n:
-            chunk = self._read(n)
-            if not chunk:
-                raise ArchiveEnded("unexpected end of the archive")
-            parts.append(chunk)
-            n -= len(chunk)
-        return b"".join(parts)
-
-    def number(self) -> int:
-        value: int = struct.unpack("<Q", self.exactly(8))[0]
-        return value
-
-    def padding(self, size: int) -> None:
-        pad = -size % 8
-        if pad and self.exactly(pad) != b"\0" * pad:
-            # `readPadding` (`serialise.cc`), not `badArchive`: no "bad archive:".
-            raise ArchiveError("non-zero padding")
-
-    def string(self, limit: int) -> bytes:
-        size = self.number()
-        if size > limit:
-            raise ArchiveError("string is too long")
-        data = self.exactly(size)
-        self.padding(size)
-        return data
-
-    def tag(self, expected: bytes) -> None:
-        got = self.string(_MAX_TAG)
-        if got != expected:
-            raise BadArchive(f"expected tag '{expected.decode()}', got '{_text(got)}'")
-
-
 def restore_path(dest: Path, read: Callable[[int], bytes]) -> None:
-    """Unpack the NAR that *read* gives into *dest*, which must not exist."""
-    source = _Source(read)
-    # `parseDump` catches a `SerialisationError` of the magic string alone: the end of the stream goes through.
+    """Unpack the NAR that *read* gives into *dest*, which must not exist.
+
+    `RestoreSink` (`fs-sink.cc:146-328`) over `nar_parse`'s entries. It reads no byte past the NAR's end.
+    """
+    at = os.fsencode(dest)
+    # Each node still open: a directory, a file being written, or a symbolic link (`None`).
+    open_nodes: list[_OpenDirectory | BinaryIO | None] = []
     try:
-        magic = source.string(len(NAR_MAGIC))
-    except ArchiveEnded:
-        raise
-    except ArchiveError:
-        magic = b""
-    if magic != NAR_MAGIC:
-        raise BadArchive("input doesn't look like a Nix archive")
-    _restore(source, os.fsencode(dest), 0)
+        for event in parse_nar(read):
+            match event:
+                case Directory():
+                    os.mkdir(at, 0o777)
+                    open_nodes.append(_OpenDirectory(at))
+                case Entry(name=name):
+                    directory = open_nodes[-1]
+                    if not isinstance(directory, _OpenDirectory):
+                        raise TypeError(f"an entry outside a directory: {event!r}")
+                    if archive_settings.use_case_hack:
+                        name = _case_hacked(name, directory.seen)
+                    at = os.path.join(directory.path, name)
+                case Regular(executable=executable):
+                    open_nodes.append(_create(at, executable=executable))
+                case Contents(data=data):
+                    file = open_nodes[-1]
+                    if file is None or isinstance(file, _OpenDirectory):
+                        raise TypeError(f"contents outside a file: {event!r}")
+                    file.write(data)
+                case Symlink(target=target):
+                    os.symlink(target, at)
+                    open_nodes.append(None)
+                case End():
+                    node = open_nodes.pop()
+                    if node is not None and not isinstance(node, _OpenDirectory):
+                        node.close()
+    finally:
+        for node in open_nodes:
+            if node is not None and not isinstance(node, _OpenDirectory):
+                node.close()
 
 
-def _restore(source: _Source, at: bytes, depth: int) -> None:
-    if depth >= MAX_DEPTH:
-        raise BadArchive(f"NAR directory nesting exceeds maximum depth of {MAX_DEPTH}")
-    source.tag(b"(")
-    source.tag(b"type")
-    kind = source.string(_MAX_TAG)
-    if kind == b"regular":
-        _restore_file(source, at)
-    elif kind == b"directory":
-        os.mkdir(at, 0o777)
-        previous = b""
-        # `CaseInsensitiveCompare` (`archive.cc:170`): `strcasecmp`, which folds ASCII alone, as `bytes.lower`.
-        # The key is the folded name, the value the first spelling and its collision count.
-        seen: dict[bytes, tuple[bytes, int]] = {}
-        while True:
-            tag = source.string(_MAX_TAG)
-            if tag == b")":
-                return
-            if tag != b"entry":
-                raise BadArchive(f"expected tag 'entry' or ')', got '{_text(tag)}'")
-            source.tag(b"(")
-            source.tag(b"name")
-            name = source.string(_MAX_NAME)
-            if name in (b"", b".", b"..") or b"/" in name or b"\0" in name:
-                raise BadArchive(f"NAR contains invalid file name '{_text(name)}'")
-            if name <= previous:
-                raise BadArchive("NAR directory is not sorted")
-            previous = name
-            if archive_settings.use_case_hack:
-                name = _case_hacked(name, seen)
-            source.tag(b"node")
-            _restore(source, os.path.join(at, name), depth + 1)
-            source.tag(b")")
-    elif kind == b"symlink":
-        source.tag(b"target")
-        target = source.string(_MAX_TARGET)
-        if not target or b"\0" in target:
-            raise BadArchive("NAR contains invalid symlink target")
-        os.symlink(target, at)
-        source.tag(b")")
-    else:
-        raise BadArchive(f"unknown file type '{_text(kind)}'")
+@dataclass(slots=True)
+class _OpenDirectory:
+    path: bytes
+    seen: dict[bytes, tuple[bytes, int]] = field(default_factory=dict)
+    """`CaseInsensitiveCompare` (`archive.cc:170`): `strcasecmp`, which folds ASCII alone, as `bytes.lower`.
+    The key is the folded name, the value the first spelling and its collision count."""
+
+
+def _create(at: bytes, *, executable: bool) -> BinaryIO:
+    # O_EXCL with O_CREAT follows no symlink in the last component (`fs-sink.cc:268`).
+    fd = os.open(at, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o666)
+    if executable:
+        try:
+            os.fchmod(fd, os.fstat(fd).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        except BaseException:
+            os.close(fd)
+            raise
+    return open(fd, "wb", closefd=True)  # noqa: SIM115 -- `End` closes it
 
 
 FICLONE: Final = 0x40049409
@@ -411,26 +360,3 @@ def _case_hacked(name: bytes, seen: dict[bytes, tuple[bytes, int]]) -> bytes:
             f"NAR contains file name '{_text(name)}' that collides with case-hacked file name '{_text(clash[0])}'"
         )
     return hacked
-
-
-def _restore_file(source: _Source, at: bytes) -> None:
-    # O_EXCL with O_CREAT follows no symlink in the last component (`fs-sink.cc:268`).
-    fd = os.open(at, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o666)
-    with open(fd, "wb", closefd=True) as file:
-        tag = source.string(_MAX_TAG)
-        if tag == b"executable":
-            if source.string(0) != b"":
-                raise BadArchive("executable marker has non-empty value")
-            mode = os.fstat(file.fileno()).st_mode
-            os.fchmod(file.fileno(), mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-            tag = source.string(_MAX_TAG)
-        if tag != b"contents":
-            raise BadArchive(f"expected tag 'contents', got '{_text(tag)}'")
-        size = source.number()
-        left = size
-        while left:
-            chunk = source.exactly(min(_CHUNK, left))
-            file.write(chunk)
-            left -= len(chunk)
-        source.padding(size)
-    source.tag(b")")
