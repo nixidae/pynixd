@@ -32,5 +32,8 @@ rustPlatform.buildRustPackage {
   # The default strips debug sections only; symbols are a third of the file.
   stripAllList = [ "bin" ];
   allowedReferences = [ ];
-  meta.mainProgram = "pynixd-agent";
+  meta = {
+    mainProgram = "pynixd-agent";
+    license = lib.licenses.asl20;
+  };
 }

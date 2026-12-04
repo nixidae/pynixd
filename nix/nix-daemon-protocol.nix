@@ -30,5 +30,6 @@ pythonBuilder (finalAttrs: {
 
   meta = {
     description = "Declarative Python codecs for the Nix daemon wire protocol";
+    license = lib.licenses.asl20;
   };
 })

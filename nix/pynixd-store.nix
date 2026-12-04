@@ -50,5 +50,6 @@ pythonBuilder (finalAttrs: {
 
   meta = {
     description = "A local Nix store in Python: the file system, the database, the roots";
+    license = lib.licenses.asl20;
   };
 })

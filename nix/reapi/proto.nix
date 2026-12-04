@@ -6,6 +6,7 @@
   the gRPC method names and the type URLs are the protocol's own.
 */
 {
+  lib,
   runCommand,
   fetchurl,
   fetchFromGitHub,
@@ -48,6 +49,8 @@ python3Packages.toPythonModule (
         python3Packages.googleapis-common-protos
       ];
       passthru.source = remoteApis;
+      # bazelbuild/remote-apis and googleapis' bytestream.proto are Apache-2.0.
+      meta.license = lib.licenses.asl20;
     }
     ''
       mkdir -p proto/reapi_proto "$out/${python3Packages.python.sitePackages}/reapi_proto"

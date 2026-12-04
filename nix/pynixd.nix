@@ -121,5 +121,6 @@ pythonBuilder (finalAttrs: {
   meta = {
     description = "Python Nix daemon protocol proxy over SSH";
     mainProgram = "pynixd";
+    license = lib.licenses.asl20;
   };
 })
