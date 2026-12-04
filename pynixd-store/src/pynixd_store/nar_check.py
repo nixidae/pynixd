@@ -222,6 +222,10 @@ class NarCheck:
         return self._parser.wanted == 0
 
     @property
+    def path(self) -> str:
+        return self._path
+
+    @property
     def wanted(self) -> int:
         """The most bytes that belong to the NAR at this point: a read of this many stays inside it."""
         return self._parser.wanted
@@ -281,6 +285,50 @@ class NarCheck:
         if ca.method is not Method.NAR and not isinstance(self._root, Regular):
             raise AddError(f"file '{magenta(self._path)}' is not a regular file")
         return self._modulo.finish()
+
+
+class CheckedSource:
+    """*source* fed through *check*: the read that would give the NAR's last byte raises first, when it refuses.
+
+    A bucket keys the NAR object by the claimed NAR hash and commits it (one PUT, `CompleteMultipartUpload`) once
+    its source ends. A refusal after that commit would leave a bad stream in place of a good object that other
+    paths share. So the refusal comes before the last byte. Past the claimed size the source gives `b""`.
+    """
+
+    def __init__(self, source: Source, check: NarCheck, nar_size: int) -> None:
+        self._source = source
+        self._check = check
+        self._left = nar_size
+        self._nar_size = nar_size
+        self.checked: NarChecked | None = None
+        """The verdict, once the whole NAR passed."""
+
+    async def read(self, n: int) -> bytes:
+        if not self._left:
+            if self.checked is None:
+                raise AddError(
+                    f"the NAR of '{magenta(self._check.path)}' goes on past its size {magenta(self._nar_size)}"
+                )
+            return b""
+        data = await self._source.read(min(n, self._left))
+        if not data:
+            self._check.feed(b"")
+        taken = self._check.feed(data)
+        self._left -= len(data)
+        if not self._left and not self._check.complete:
+            raise AddError(f"the NAR of '{magenta(self._check.path)}' goes on past its size {magenta(self._nar_size)}")
+        if self._check.complete:
+            self.checked = self._check.finish()
+            if taken < len(data):
+                raise TypeError(f"a NAR of {taken} bytes passed the claimed size {self._nar_size}")
+        return data
+
+    async def skip(self, n: int) -> None:
+        while n:
+            data = await self.read(n)
+            if not data:
+                raise EOFError(f"the source ended, {n} more bytes to skip")
+            n -= len(data)
 
 
 async def check_source(info: ValidPathInfo, source: Source, *, positions: bool) -> NarChecked:

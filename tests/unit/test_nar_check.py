@@ -30,7 +30,7 @@ from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
-from pynixd_store.nar_check import NarCheck, check_source
+from pynixd_store.nar_check import CheckedSource, NarCheck, check_source
 from pynixd_store.nar_fs import dump_path, restore_path
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
@@ -287,6 +287,44 @@ async def test_a_drained_source_is_refused_as_the_files_are() -> None:
     info = await _info(bytes(32), len(nar))
     with pytest.raises(AddError, match="hash mismatch importing path"):
         await check_source(info, Pieces(_pieces(nar)), positions=True)
+
+
+async def _consume(source: CheckedSource, got: list[bytes]) -> None:
+    """A transport: it reads in pieces of 1000 bytes until the source ends, then commits."""
+    while data := await source.read(1000):
+        got.append(data)
+
+
+def _bad_tail(nar: bytes) -> bytes:
+    """*nar* with its last tag, `)`, spelt `]`."""
+    return nar[:-8] + b"]" + nar[-7:]
+
+
+@pytest.mark.parametrize("fault", ["none", "hash", "ca", "grammar", "longer", "shorter"])
+async def test_a_checked_source_withholds_the_last_byte_of_a_refused_nar(fault: str, tmp_path: Path) -> None:
+    case = _addressed(tmp_path, Method.NAR, _tree, positions=True, refers_to_itself=True)
+    nar, ca, claimed = case.nar, case.ca, len(case.nar)
+    if fault == "ca":
+        ca = _wrong(ca)
+    if fault == "grammar":
+        nar = _bad_tail(nar)
+    nar_hash = bytes(32) if fault == "hash" else hashlib.sha256(nar).digest()
+    if fault == "longer":
+        claimed -= 8
+    if fault == "shorter":
+        claimed += 8
+        nar += bytes(8)
+    info = await _info(nar_hash, claimed, ca, case.path, refers_to_itself=True)
+    source = CheckedSource(Pieces(_pieces(nar)), NarCheck(info, positions=True), claimed)
+    got: list[bytes] = []
+    if fault == "none":
+        await _consume(source, got)
+        assert b"".join(got) == nar
+        assert source.checked is not None
+        return
+    with pytest.raises(AddError):
+        await _consume(source, got)
+    assert len(b"".join(got)) < min(len(nar), claimed)
 
 
 async def test_a_drv_keeps_its_bytes() -> None:
