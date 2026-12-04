@@ -26,7 +26,6 @@ from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.content_address import is_content_addressed
 
-from .daemon_extensions.pynixd_build_job import PynixdBuildJobRequest
 from .daemon_extensions.query_closure import QueryClosureRequest
 from .daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
 from .exceptions import ClosingError
@@ -46,7 +45,6 @@ GRANTED_OPS: Final = ADDS | {
         QueryClosureRequest,
         QueryClosureWithInfoRequest,
         BuildPathsWithResultsRequest,
-        PynixdBuildJobRequest,
     )
 }
 """What a pod's copy in and copy out send, and a recursive build's nested builds, which central runs as for any
@@ -58,8 +56,6 @@ class BuildGrant:
     drv_path: str
     outputs: frozenset[str]
     """The store paths the pod may add: the derivation's outputs, known before it builds."""
-    request: bytes = b""
-    """The `BuildDerivation` request, which the pod reads with `PynixdBuildJob`: no Secret holds it."""
 
     def check_op(self, op_num: int) -> None:
         if op_num not in GRANTED_OPS:

@@ -15,7 +15,7 @@ from nix_daemon_protocol.derivation_output import DerivationOutput
 from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
-from pynixd.build_job import CENTRAL_SECONDS, CentralPart, decode_request, read_seconds, seconds_line, wire_form
+from pynixd.build_job import CENTRAL_SECONDS, CentralPart, read_seconds, seconds_line
 from pynixd.config import (
     BuildPodFarmSpec,
     BuildPodStoreSpec,
@@ -68,17 +68,6 @@ from pynixd.store.build_pods import (
 from pynixd.store.scheduled import ProbeState
 from pynixd_store.builder.runner import LAUNCHER_ANNOTATION, SANDBOX_ANNOTATION, SHELL_ANNOTATION, invocation
 from pynixd_store.memory_model import MemoryModel
-
-
-@pytest.mark.anyio
-async def test_a_request_reads_back_as_written() -> None:
-    request = BuildDerivationRequest(
-        drv_path=StorePath("/nix/store/00000000000000000000000000000003-x.drv"),
-        derivation=BasicDerivation(platform="x86_64-linux", builder="/bin/sh", args=["-c", "true"]),
-        build_mode=BuildMode.NORMAL,
-    )
-    assert await decode_request(await wire_form(request)) == request
-
 
 OUT = "/nix/store/00000000000000000000000000000004-x"
 REALISED = "/nix/store/00000000000000000000000000000005-x"

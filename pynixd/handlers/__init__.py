@@ -4,8 +4,8 @@ Private op allocation (Nix owns 1-50 and 1000+; keep out of both):
 101 collect_garbage, 104 query_closure,
 105 query_closure_with_info, 106 query_derivation_output_map_batch,
 107 sign_path_info, 108 probe_systems, 109 probe_features, 110 roots_report,
-111 state, 112 host_health, 113 host_health stream, 114 gha_cache_wait, 115 build_job.
-Next free: 100, 102, 103, 116+.
+111 state, 112 host_health, 113 host_health stream, 114 gha_cache_wait, 115 reserved: a build pod's job, an
+op no handler serves. Next free: 100, 102, 103, 116+.
 """
 
 from . import (
@@ -23,7 +23,6 @@ from . import (
     find_roots,  # noqa: F401
     nar_from_path,  # noqa: F401
     optimise_store,  # noqa: F401
-    pynixd_build_job,  # noqa: F401
     pynixd_collect_garbage,  # noqa: F401
     pynixd_gha_cache_wait,  # noqa: F401
     pynixd_host_health,  # noqa: F401

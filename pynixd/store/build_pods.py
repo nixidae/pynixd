@@ -39,7 +39,6 @@ from ..build_job import (
     Job,
     NestedJob,
     RunnerJob,
-    wire_form,
 )
 from ..build_result import failure, result_succeeded
 from ..exceptions import InfrastructureError, StoreRefuses
@@ -458,9 +457,7 @@ class BuildPodStore(ScheduledStore):
             # A floating output has no path yet: the grant takes it as a content-addressed path.
             paths = request.derivation.output_paths()
             outputs = frozenset(str(path) for path in paths.values() if path != StorePath(""))
-            self.grants.grant(
-                public, BuildGrant(drv_path=str(request.drv_path), outputs=outputs, request=await wire_form(request))
-            )
+            self.grants.grant(public, BuildGrant(drv_path=str(request.drv_path), outputs=outputs))
             nested = NestedJob(
                 central_host=self.spec.central_host,
                 central_port=self.spec.central_port,

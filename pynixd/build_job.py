@@ -9,29 +9,18 @@ any reverse builder (pynixd/docs/design/build-pod-isolation.md).
 
 from __future__ import annotations
 
-import base64
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
 from pydantic import BaseModel, ConfigDict
 
-from nix_daemon_protocol.build_derivation import BuildDerivationRequest
-from nix_daemon_protocol.constants import PROTOCOL_VERSION
-
 from .provisioning.ticket import JoinTicket
-from .serde.context import ReadContext, WriteContext
-from .wire import BytesReader, BytesWriter
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from nix_daemon_protocol.wire_message import WireModel
-
 JOB_NAME: Final = "job.json"
 KEY_NAME: Final = "key"
-JOB_FEATURES: Final = frozenset[str]()
-"""The protocol features the job and its result use: none. Central writes them and the pod reads them, or the other
-way, with no handshake between the two to agree on one."""
 
 
 class RunnerJob(BaseModel):
@@ -66,27 +55,6 @@ class Job(BaseModel):
     """The build's `NIX_BUILD_CORES`, which central sized the pod's requests for; `None`: the pod's own."""
     nested: NestedJob | None = None
     """Set for a `recursive-nix` build alone."""
-
-
-async def wire_form(model: WireModel) -> bytes:
-    """*model* in the job's wire form: the derivation need not be valid in central's store, so it travels whole."""
-    writer = BytesWriter("job")
-    await model.to_writer(WriteContext(writer=writer, version=PROTOCOL_VERSION, features=JOB_FEATURES))
-    return writer.get_bytes()
-
-
-async def encode(model: WireModel) -> str:
-    return base64.b64encode(await wire_form(model)).decode()
-
-
-async def decode_request(data: bytes) -> BuildDerivationRequest:
-    reader = BytesReader(data, "job")
-    # A request's wire form starts with its op code, which `from_reader` does not read.
-    if (op := await reader.read_uint64()) != BuildDerivationRequest.op:
-        raise ValueError(f"the job holds operation {op}, not BuildDerivation")
-    return await BuildDerivationRequest.from_reader(
-        ReadContext(reader=reader, version=PROTOCOL_VERSION, features=JOB_FEATURES)
-    )
 
 
 class CentralPart(StrEnum):
