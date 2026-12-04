@@ -772,7 +772,7 @@ class Collector:
         that nobody configured to leave the cache alone, and `gc_defer` is an
         operator naming this store. `nix copy --to file://` writes `0` into
         every cache it makes, so honouring it here would make the flag useless
-        for a lab cache. `BinaryCacheStore.op_query_valid_paths` asks for one
+        for a lab cache. `BinaryCacheStore.query_valid_paths` asks for one
         narinfo at a time, so the sweep cannot flood a cache either way.
         """
         if not store.want_mass_query:

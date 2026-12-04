@@ -34,8 +34,10 @@ the same shape.
    - A *native store* (`BinaryCacheStore`, the bucket store) overrides the
      plain methods. Its `execute` is the one wire adapter,
      `pynixd/store/wire_adapter.py`. The adapter maps a request to a plain
-     method that the class overrides, and raises Nix's "unsupported operation"
-     for every other op.
+     method that the class overrides, and raises `OpNotImplementedError`
+     ("`<class>` does not support `<request>`") for every other op. It
+     checks the override: `Store`'s own method asks `execute` and would loop.
+     The `op_*` executors are not abstract, so a native store has none.
 3. **Internal callers call the plain methods.** `execute` stays for the
    handlers, which forward a client's op as it is.
 4. **Capabilities are accessors.** Each one returns an object or `None`, as

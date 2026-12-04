@@ -35,24 +35,13 @@ from pynixd_store.utils import nix32_encode
 
 from .. import metrics
 from ..exceptions import CacheFault, NarGone, OpNotImplementedError, StoreDirMismatch
-from ..serde import (
-    DrvOutput,
-    IsValidPathRequest,
-    IsValidPathResponse,
-    NarFromPathResponse,
-    QueryPathFromHashPartRequest,
-    QueryPathFromHashPartResponse,
-    QueryPathInfoRequest,
-    QueryPathInfoResponse,
-    QueryValidPathsRequest,
-    QueryValidPathsResponse,
-    Realisation,
-)
+from ..serde import DrvOutput, Realisation
+from . import wire_adapter
 from .base import Store
 
 if TYPE_CHECKING:
     import io
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Iterable
 
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.drv_parser import Derivation
@@ -193,15 +182,7 @@ class BinaryCacheStore(Store):
         suppress_last: bool = False,
         skip_probe: bool = False,
     ) -> Any:
-        if isinstance(request, IsValidPathRequest):
-            return await self.op_is_valid_path(request, client=client, suppress_last=suppress_last)
-        if isinstance(request, QueryPathInfoRequest):
-            return await self.op_query_path_info(request, client=client, suppress_last=suppress_last)
-        if isinstance(request, QueryPathFromHashPartRequest):
-            return await self.op_query_path_from_hash_part(request, client=client, suppress_last=suppress_last)
-        if isinstance(request, QueryValidPathsRequest):
-            return await self.op_query_valid_paths(request, client=client, suppress_last=suppress_last)
-        raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
+        return await wire_adapter.execute(self, request, client)
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         return None
@@ -214,42 +195,33 @@ class BinaryCacheStore(Store):
         failures = sum(1 for result in self._recent_results if not result)
         return failures / len(self._recent_results) <= self.max_fail_ratio
 
-    async def op_is_valid_path(
-        self, request: IsValidPathRequest, client: Any = None, suppress_last: bool = False
-    ) -> IsValidPathResponse:
-        narinfo = await self.get_narinfo(StorePath(str(request.path)))
-        return IsValidPathResponse.fast(valid=narinfo is not None)
+    async def is_valid_path(self, path: StorePath) -> bool:
+        return await self.get_narinfo(StorePath(str(path))) is not None
 
-    async def op_query_path_info(
-        self, request: QueryPathInfoRequest, client: Any = None, suppress_last: bool = False
-    ) -> QueryPathInfoResponse:
-        cached = self.get_path_info(request.path)
+    async def query_path_info(self, path: StorePath) -> ValidPathInfo | None:
+        cached = self.get_path_info(path)
         if cached is not None:
-            return QueryPathInfoResponse.fast(valid=True, info=cached.info)
-
-        narinfo = await self.get_narinfo(StorePath(str(request.path)))
-        if narinfo is None:
-            return QueryPathInfoResponse.fast(valid=False)
-        self.add_path_info(narinfo.valid_path_info)
-        return QueryPathInfoResponse.fast(valid=True, info=narinfo.valid_path_info.info)
-
-    async def op_query_path_from_hash_part(
-        self, request: QueryPathFromHashPartRequest, client: Any = None, suppress_last: bool = False
-    ) -> QueryPathFromHashPartResponse | None:
-        narinfo = await self.get_narinfo_by_hash_part(request.path)
+            return cached
+        narinfo = await self.get_narinfo(StorePath(str(path)))
         if narinfo is None:
             return None
-        return QueryPathFromHashPartResponse(value=StorePath(path=str(narinfo.path)))
+        self.add_path_info(narinfo.valid_path_info)
+        return narinfo.valid_path_info
 
-    async def op_query_valid_paths(
-        self, request: QueryValidPathsRequest, client: Any = None, suppress_last: bool = False
-    ) -> QueryValidPathsResponse:
-        """Each path's `.narinfo`, all at once.
+    async def query_path_from_hash_part(self, hash_part: str) -> StorePath | None:
+        narinfo = await self.get_narinfo_by_hash_part(hash_part)
+        return None if narinfo is None else StorePath(path=str(narinfo.path))
+
+    async def query_valid_paths(
+        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
+    ) -> set[StorePath]:
+        """Each path's `.narinfo`, all at once. A cache substitutes nothing, so *substitute* and *logs* change nothing.
 
         Over HTTPS a serial loop pays the full latency of every miss: a
         thousand-path closure at 50 ms a lookup is nearly a minute. The
         transport bounds the flight (`HTTPBinaryCacheStore`'s semaphore).
         """
+        del substitute, logs
         valid: set[StorePath] = set()
 
         async def check(path: StorePath) -> None:
@@ -257,14 +229,9 @@ class BinaryCacheStore(Store):
                 valid.add(path)
 
         async with anyio.create_task_group() as tg:
-            for path in request.paths:
+            for path in paths:
                 tg.start_soon(check, path)
-        return QueryValidPathsResponse(paths=valid)
-
-    async def op_nar_from_path(
-        self, request: Any, client: Any = None, suppress_last: bool = False
-    ) -> NarFromPathResponse:
-        raise OpNotImplementedError(f"{type(self).__name__} streams NARs through stream_nar()")
+        return valid
 
     async def download_size(self, path: StorePath) -> int:
         """The narinfo's `FileSize`."""

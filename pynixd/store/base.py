@@ -38,7 +38,7 @@ from pynixd_store.store_path import StorePath
 
 from ..daemon_extensions.query_closure import QueryClosureRequest
 from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
-from ..exceptions import BackendError
+from ..exceptions import BackendError, OpNotImplementedError
 from ..experiments import active
 from ..session_options import DaemonHeader
 from ..trust import TrustPolicy
@@ -579,37 +579,32 @@ class Store(ABC):
 
         return decorator
 
-    # ── Common read operations ──────────────────────────────────────
+    # ── Wire executors ──────────────────────────────────────────────
 
     @executor(op=1)
-    @abstractmethod
     async def op_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        """IsValidPath (op 1)."""
-        raise NotImplementedError
+        """IsValidPath (op 1). A wire store answers it; a native store answers through its plain methods."""
+        raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     @executor(op=26)
-    @abstractmethod
     async def op_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        """QueryPathInfo (op 26)."""
-        raise NotImplementedError
+        """QueryPathInfo (op 26). A wire store answers it; a native store answers through its plain methods."""
+        raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     @executor(op=29)
-    @abstractmethod
     async def op_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        """QueryPathFromHashPart (op 29)."""
-        raise NotImplementedError
+        """QueryPathFromHashPart (op 29). A wire store answers it; a native store answers through its plain methods."""
+        raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     @executor(op=31)
-    @abstractmethod
     async def op_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        """QueryValidPaths (op 31)."""
-        raise NotImplementedError
+        """QueryValidPaths (op 31). A wire store answers it; a native store answers through its plain methods."""
+        raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     @executor(op=38)
-    @abstractmethod
     async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        """NarFromPath (op 38)."""
-        raise NotImplementedError
+        """NarFromPath (op 38). A wire store answers it; a native store answers through its plain methods."""
+        raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
 
 def get_current_system() -> str:
