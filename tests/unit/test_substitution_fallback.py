@@ -21,6 +21,7 @@ from pynixd.goals.results import goal_failure
 from pynixd.goals.substitute import UNSIGNED_REFUSAL
 from pynixd.serde import BuildMode, BuildResultStatus, IsValidPathRequest, IsValidPathResponse
 from pynixd_store.store_path import StorePath
+from tests._conftest.wire_answers import valid_path_over_execute
 
 if TYPE_CHECKING:
     from pynixd.goals.engine import GoalEngine
@@ -31,6 +32,8 @@ _PATH = StorePath("/nix/store/11111111111111111111111111111111-probe")
 
 
 class InvalidStore:
+    is_valid_path = valid_path_over_execute
+
     async def execute(self, request: Any, **_kwargs: Any) -> Any:
         if isinstance(request, IsValidPathRequest):
             return IsValidPathResponse(valid=False)

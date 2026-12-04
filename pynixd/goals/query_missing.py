@@ -21,12 +21,12 @@ from pynixd_store.store_path import StorePath
 from ..exceptions import BackendError
 from ..serde import (
     ContentAddress as WireAddress,
-    IsValidPathRequest,
     LogNext,
     QueryMissingRequest,
     QueryMissingResponse,
     QuerySubstitutablePathInfosRequest,
 )
+from ..store.base import unmarked
 from ..substitution_queue import SubstitutionAvailability
 from .goal import ExecutionGoal
 from .realisations import realisations_of, substitutable_realisations
@@ -478,10 +478,8 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
                 self._enqueue(walk, DerivedPath.opaque(StorePath(reference)))
 
     async def _is_valid(self, path: StorePath) -> bool:
-        response = await self.engine.ctx.local_store.execute(
-            IsValidPathRequest(path=StorePath(path=str(path))), mark=False
-        )
-        return bool(response.valid)
+        with unmarked():
+            return await self.engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
 
     async def _can_substitute(self, path: StorePath, ca: ContentAddress | None = None) -> SubstitutionAvailability:
         """*ca* is the derivation's fixed address, which `checkOutput` passes (`misc.cc:157`) and the opaque step does not."""

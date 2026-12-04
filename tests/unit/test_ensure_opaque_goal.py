@@ -28,6 +28,7 @@ from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.serde import BuildMode, IsValidPathResponse, QueryValidPathsRequest, QueryValidPathsResponse
 from pynixd.store.daemon import DaemonStore
 from pynixd_store.store_path import StorePath
+from tests._conftest.wire_answers import valid_path_over_execute
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
@@ -41,6 +42,8 @@ _OUTPUT = "/nix/store/00000000000000000000000000000000-diff-single"
 
 class FakeLocalStore:
     """A local store that holds nothing, which is the state under test."""
+
+    is_valid_path = valid_path_over_execute
 
     def __init__(self) -> None:
         self.store_id = StoreId("local")

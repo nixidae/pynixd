@@ -18,6 +18,7 @@ import pytest
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.store import DaemonStore
 from pynixd_store.store_path import StorePath
+from tests._conftest.wire_answers import valid_path_over_execute
 
 MISSING = StorePath("/nix/store/00000000000000000000000000000001-probe")
 
@@ -37,6 +38,8 @@ class TestTheBuiltinSystem:
 
 
 class LocalStore:
+    is_valid_path = valid_path_over_execute
+
     async def read_derivation(self, _path: str) -> Any:
         return SimpleNamespace(builder="builtin:fetchurl", output_paths=lambda: {"out": MISSING})
 

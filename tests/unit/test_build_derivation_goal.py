@@ -25,6 +25,7 @@ from pynixd.serde import (
     StorePath,
 )
 from pynixd.wire import BytesWriter
+from tests._conftest.wire_answers import valid_path_over_execute
 from tests.goal_group import goals_running
 
 if TYPE_CHECKING:
@@ -126,6 +127,8 @@ async def test_build_derivation_goal_unsubscribes_late_subscriber() -> None:
 
 class CountingStore:
     """A local store that answers `IsValidPath` and counts every question."""
+
+    is_valid_path = valid_path_over_execute
 
     def __init__(self, *, valid: bool) -> None:
         self.valid = valid

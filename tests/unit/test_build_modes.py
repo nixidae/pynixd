@@ -28,6 +28,7 @@ from pynixd.serde import (
     IsValidPathRequest,
     IsValidPathResponse,
 )
+from tests._conftest.wire_answers import valid_path_over_execute
 
 if TYPE_CHECKING:
     from pynixd.context import PynixdContext
@@ -38,6 +39,8 @@ NOT_NORMAL = [BuildMode.CHECK, BuildMode.REPAIR]
 
 class RecordingStore:
     """A local store that records each request and answers a fixed value."""
+
+    is_valid_path = valid_path_over_execute
 
     def __init__(self, answer: Any) -> None:
         self.answer = answer

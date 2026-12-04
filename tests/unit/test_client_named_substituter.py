@@ -35,6 +35,7 @@ from pynixd.serde import (
     Verbosity,
 )
 from pynixd.substitution_queue import SubstitutionAvailability, SubstitutionQueue
+from tests._conftest.wire_answers import valid_path_over_execute
 from tests.substitution_fakes import ServesAsBackends
 
 if TYPE_CHECKING:
@@ -69,6 +70,8 @@ def _client(options: SetOptionsRequest | None) -> ClientConn:
 
 class FakeUpstream:
     """A local store that answers the two operations of this road."""
+
+    is_valid_path = valid_path_over_execute
 
     def __init__(self, *, infos: list[SubstitutablePathInfo], ensure_error: str | None = None) -> None:
         self.infos = infos

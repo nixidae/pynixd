@@ -36,13 +36,13 @@ from ..serde import (
     BuildResultStatus,
     DrvOutput,
     EnsurePathRequest,
-    IsValidPathRequest,
     KeyedDrvOutput,
     LogNext,
     Realisation,
     RegisterDrvOutputRequest,
     UnkeyedRealisation,
 )
+from ..store.base import unmarked
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
 from .query_missing import daemon_substitutes, substitutes_allowed
@@ -127,8 +127,8 @@ async def _held_and_valid(engine: GoalEngine, path: StorePath) -> bool:
     """
     if engine.hold is not None:
         await engine.hold([path])
-    response = await engine.ctx.local_store.execute(IsValidPathRequest(path=StorePath(path=str(path))), mark=False)
-    return bool(response.valid)
+    with unmarked():
+        return await engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
 
 
 @dataclass
@@ -392,8 +392,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         if self.build_mode == BuildMode.REPAIR:
             return await self._repair_opaque(store_path)
         path = StorePath(path=self.derived_path.drv_path)
-        response = await self.engine.ctx.local_store.execute(IsValidPathRequest(path=path), mark=False)
-        if response.valid:
+        with unmarked():
+            valid = await self.engine.ctx.local_store.is_valid_path(path)
+        if valid:
             return self._opaque_success(store_path)
 
         # A path a backend built is available through pynixd, and it is not in
@@ -860,8 +861,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
                 return False
             for key, realisation in built.items():
                 produced = StorePath(str(realisation.out_path))
-                valid = await store.execute(IsValidPathRequest(path=StorePath(path=str(produced))), mark=False)
-                if not valid.valid:
+                with unmarked():
+                    valid = await store.is_valid_path(produced)
+                if not valid:
                     return False
                 child = node.children[key.rpartition("!")[2]]
                 if not await self._produced_drvs_are_valid(produced, child, seen):
@@ -1294,10 +1296,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             # store directory in front of it again, and `IsValidPath` needs
             # the whole path.
             out_path = StorePath(str(realisation.out_path))
-            valid = await self.engine.ctx.local_store.execute(
-                IsValidPathRequest(path=StorePath(path=str(out_path))), mark=False
-            )
-            if not valid.valid:
+            with unmarked():
+                valid = await self.engine.ctx.local_store.is_valid_path(out_path)
+            if not valid:
                 continue
             try:
                 # **Both shapes go in, and the codec writes the one the peers
@@ -1393,10 +1394,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         return await self.engine.contents_good(path, self._say_at)
 
     async def _is_valid(self, path: StorePath) -> bool:
-        response = await self.engine.ctx.local_store.execute(
-            IsValidPathRequest(path=StorePath(path=str(path))), mark=False
-        )
-        return bool(response.valid)
+        with unmarked():
+            return await self.engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
 
     async def _repair_if_valid(
         self, parsed: Derivation, drv_path: StorePath, outputs: Mapping[str, StorePath | None]
@@ -1914,8 +1913,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         except (BackendError, DaemonProtocolError) as ex:
             log.debug("upstream_substitute_miss", path=str(path), reason=str(ex))
             return None
-        response = await self.engine.ctx.local_store.execute(IsValidPathRequest(path=wire_path), mark=False)
-        if not response.valid:
+        with unmarked():
+            valid = await self.engine.ctx.local_store.is_valid_path(wire_path)
+        if not valid:
             return None
         log.debug("substituted_through_the_local_daemon", path=str(path))
         return GoalResult(

@@ -20,6 +20,7 @@ from pynixd.goals import ensure
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.results import goal_success
 from pynixd.serde import BuildMode, DrvOutput, IsValidPathResponse, Realisation, StorePath
+from tests._conftest.wire_answers import valid_path_over_execute
 
 if TYPE_CHECKING:
     from pynixd.goals.engine import GoalEngine
@@ -30,6 +31,8 @@ OUT = "/nix/store/00000000000000000000000000000003-ca-top"
 
 
 class Store:
+    is_valid_path = valid_path_over_execute
+
     def __init__(self, *, valid: bool) -> None:
         self.valid = valid
 

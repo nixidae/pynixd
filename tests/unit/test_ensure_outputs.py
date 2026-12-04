@@ -36,6 +36,7 @@ from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput, StorePath
 from pynixd_store.utils import nix32_encode
 from tests import goal_fakes
+from tests._conftest.wire_answers import valid_path_over_execute
 from tests.goal_fakes import FakeGoalEngine, FakeSubstituteGoal
 from tests.goal_group import result_of
 
@@ -86,6 +87,8 @@ def _derivation() -> Derivation:
 
 class FakeLocalStore:
     """A store that holds the derivation, and the outputs it is told to hold."""
+
+    is_valid_path = valid_path_over_execute
 
     def __init__(self, valid: frozenset[str] = frozenset()) -> None:
         self.layout = StoreLayout.chroot(None)

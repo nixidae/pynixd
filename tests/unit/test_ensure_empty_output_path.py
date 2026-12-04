@@ -26,6 +26,7 @@ from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.serde import BuildMode, IsValidPathRequest, IsValidPathResponse
 from pynixd_store.store_path import StorePath
+from tests._conftest.wire_answers import valid_path_over_execute
 
 if TYPE_CHECKING:
     from pynixd.goals.engine import GoalEngine
@@ -36,6 +37,8 @@ _PATH = StorePath("/nix/store/11111111111111111111111111111111-known")
 
 class RecordingStore:
     """A store that answers `IsValidPath` and records every path it is asked."""
+
+    is_valid_path = valid_path_over_execute
 
     def __init__(self) -> None:
         self.paths: list[str] = []

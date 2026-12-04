@@ -29,6 +29,7 @@ from pynixd.serde import IsValidPathRequest, IsValidPathResponse, QueryValidPath
 from pynixd.store.local_db import LocalDBStore
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
+from tests._conftest.wire_answers import valid_path_over_execute
 from tests.substitution_fakes import ServesAsBackends
 
 if TYPE_CHECKING:
@@ -272,6 +273,8 @@ class TestHeldPaths:
 
 class _Journal:
     """The store's validity checks and the session's roots, in the order they came."""
+
+    is_valid_path = valid_path_over_execute
 
     def __init__(self) -> None:
         self.events: list[tuple[str, str]] = []

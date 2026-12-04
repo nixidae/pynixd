@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -36,3 +37,12 @@ async def path_info_over_execute(
     if not response.valid or response.info is None:
         return None
     return ValidPathInfo(path=path, info=response.info)
+
+
+async def valid_path_over_execute(
+    store: Any,  # noqa: ANN401 -- any fake with an `execute` that answers IsValidPath
+    path: StorePath,
+) -> bool:
+    """`Store.is_valid_path` for a fake whose `execute` takes no client: `is_valid_path = valid_path_over_execute`."""
+    response = await store.execute(IsValidPathRequest(path=path))
+    return bool(response.valid)
