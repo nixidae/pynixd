@@ -34,10 +34,7 @@ from pynixd_store.url import display_url
 from ..exceptions import CacheFault, CacheUnopened, PathGone
 from .base import unmarked
 from .binary_cache import parse_cache_info
-from .daemon import DaemonStore
 from .http_binary_cache import HTTPBinaryCacheStore
-from .local_db import LocalDBStore
-from .nar_reader import NarReader
 from .s3_upload import (
     CACHE_INFO_TYPE,
     NAR_TYPE,
@@ -314,8 +311,6 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
         key = self._secret_key
         if key is None:
             raise CacheFault(f"{self.store_id} has no secret_key, so it does not upload", status=403)
-        if not isinstance(local, (DaemonStore, LocalDBStore)):
-            raise TypeError(f"{local.store_id} serves no NARs to upload")
         # An upload reads a GC candidate: marking it would make it fresh again.
         with unmarked():
             info = await local.query_path_info(path)
@@ -352,7 +347,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             self._part_slots = anyio.CapacityLimiter(self.parts_in_flight)
         return self._part_slots
 
-    async def _put_nar(self, local: DaemonStore | LocalDBStore, info: ValidPathInfo, name: str) -> FileDigest:
+    async def _put_nar(self, local: Store, info: ValidPathInfo, name: str) -> FileDigest:
         """The NAR of *info*, compressed, into object *name*: one PUT when it fits a part, else a multipart upload.
 
         Parts of different NARs go up at once, up to `parts_in_flight` over the whole store; reading waits for a
@@ -399,10 +394,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
 
                 sent = 0
                 try:
-                    async with (
-                        NarReader(local) as nars,
-                        contextlib.aclosing(nars.read(info.path, info.info.nar_size)) as chunks,
-                    ):
+                    async with contextlib.aclosing(local.read_nar(info.path, info.info.nar_size)) as chunks:
                         async for chunk in chunks:
                             for part in await anyio.to_thread.run_sync(take, chunk):
                                 await send(part)

@@ -33,11 +33,8 @@ from pynixd_store.utils import nix32_encode
 from .. import metrics
 from ..exceptions import CacheFault, NarGone
 from .binary_cache import BinaryCacheStore, NarInfo, default_cache_info, open_codec, pull
-from .daemon import DaemonStore
 from .gha_cache_api import GhaCacheApi, GhaCredentials, RateLimited, SignedUrl
 from .http_binary_cache import _SocketReader
-from .local_db import LocalDBStore
-from .nar_reader import NarReader
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Iterable
@@ -366,8 +363,6 @@ class GhaCacheStore(BinaryCacheStore):
 
         Compressed to a file first: the narinfo, which precedes the NAR in the entry, names its size.
         """
-        if not isinstance(local, (DaemonStore, LocalDBStore)):
-            raise TypeError(f"{local.store_id} serves no NARs to upload")
         digest = hashlib.sha256()
         compressor = zstd.ZstdCompressor(level=3).compressobj()
 
@@ -378,10 +373,7 @@ class GhaCacheStore(BinaryCacheStore):
         def feed(chunk: bytes) -> None:
             write(compressor.compress(chunk))
 
-        async with (
-            NarReader(local) as nars,
-            contextlib.aclosing(nars.read(info.path, info.info.nar_size)) as chunks,
-        ):
+        async with contextlib.aclosing(local.read_nar(info.path, info.info.nar_size)) as chunks:
             async for chunk in chunks:
                 await anyio.to_thread.run_sync(feed, chunk)
 
