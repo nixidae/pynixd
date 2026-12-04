@@ -24,10 +24,11 @@ from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.cold_tier import ColdTier
 from pynixd.config import LocalBinaryCacheSpec, NarCompression, S3BinaryCacheSpec
-from pynixd.exceptions import CacheFault
+from pynixd.exceptions import BackendError, CacheFault
 from pynixd.store import LocalDBStore, S3BinaryCacheStore, Store
 from pynixd.store.s3_upload import MIN_PART, Uploaded
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
+from pynixd_store.source import Pieces
 from tests._conftest.invariants import CUT_SHORT_READ
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.s3_bucket import S3Server, s3_bucket
@@ -489,3 +490,30 @@ async def test_the_bucket_lists_and_deletes_its_objects(lab: _Lab) -> None:
         # S3 answers a delete of a missing object as it answers one of a present object.
         await cold.bucket.delete(_narinfo(lab.child))
         assert {name async for name in cold.bucket.names()} == {"nix-cache-info", *nars}
+
+
+async def _bytes(data: bytes) -> AsyncIterator[bytes]:
+    yield data
+
+
+@pytest.mark.parametrize("which", ["child", "big"], ids=["one-put", "multipart"])
+async def test_a_bad_stream_leaves_the_good_object_alone(lab: _Lab, which: str) -> None:
+    """The object's key names the claimed NAR hash, so a stream that fails it would overwrite every path's object.
+
+    The check refuses before the PUT or the `CompleteMultipartUpload` (nixidae/nixidae#1843).
+    """
+    path = StorePath(getattr(lab, which))
+    async with _stores(lab) as (local, cold):
+        assert await cold.upload(local, path) is Uploaded.UPLOADED
+        info = await local.query_path_info(path)
+        assert info is not None
+        nar = b"".join([piece async for piece in local.read_nar(path, info.info.nar_size)])
+        s3 = _s3(lab)
+        url = _fields(s3.get_object(Bucket="cache", Key=_narinfo(str(path)))["Body"].read().decode())["URL"][0]
+        good = s3.get_object(Bucket="cache", Key=url)["Body"].read()
+        bad = bytearray(nar)
+        bad[len(nar) // 2] ^= 0xFF
+        with pytest.raises(BackendError, match="NAR hash"):
+            await cold.stage_nar(info, Pieces(_bytes(bytes(bad))))
+        assert s3.get_object(Bucket="cache", Key=url)["Body"].read() == good
+    assert _left_behind(lab)[1] == []

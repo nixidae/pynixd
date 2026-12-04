@@ -182,11 +182,34 @@ async def test_a_nar_that_fails_its_hash_publishes_nothing(lab: _Lab) -> None:
         assert parent is not None
         assert child is not None
         async with contextlib.aclosing(Pieces(local.read_nar(child.path, child.info.nar_size))) as wrong:
-            with pytest.raises(BackendError, match="NAR hash"):
+            # The child's NAR is the shorter one: it ends before the parent's size.
+            with pytest.raises(BackendError, match="the NAR ended"):
                 await cache.add_to_store(parent, wrong)
         assert not await cache.holds(StorePath(lab.parent))
     assert not (lab.cache / f"{StorePath(lab.parent).hash_part()}.narinfo").exists()
-    assert [p.name for p in (lab.cache / "nar").iterdir() if p.name.startswith(".")] == []
+    assert list((lab.cache / "nar").iterdir()) == []
+
+
+async def _bytes(data: bytes) -> AsyncIterator[bytes]:
+    yield data
+
+
+async def test_a_bad_stream_leaves_the_good_object_alone(lab: _Lab) -> None:
+    """The object's name holds the claimed NAR hash; the check refuses before the rename (nixidae/nixidae#1843)."""
+    path = StorePath(lab.child)
+    async with _stores(lab) as (local, cache):
+        assert await cache.upload(local, path) is Uploaded.UPLOADED
+        info = await local.query_path_info(path)
+        assert info is not None
+        nar = b"".join([piece async for piece in local.read_nar(path, info.info.nar_size)])
+        (good,) = (lab.cache / "nar").iterdir()
+        before = good.read_bytes()  # noqa: ASYNC240 -- test check
+        bad = bytearray(nar)
+        bad[len(nar) // 2] ^= 0xFF
+        with pytest.raises(BackendError, match="NAR hash"):
+            await cache.stage_nar(info, Pieces(_bytes(bytes(bad))))
+        assert good.read_bytes() == before  # noqa: ASYNC240 -- test check
+    assert [p.name for p in (lab.cache / "nar").iterdir()] == [good.name]
 
 
 async def test_a_cache_with_no_key_takes_no_writes_and_stays_untouched(lab: _Lab) -> None:

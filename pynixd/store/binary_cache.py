@@ -23,7 +23,7 @@ import lzma
 from abc import abstractmethod
 from collections import deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NoReturn, Protocol
 
 import anyio
 import anyio.to_thread
@@ -96,17 +96,34 @@ class StagedNar:
 
 
 class _NarCheck:
-    """*source*, with the SHA-256 and the size of what it gave."""
+    """The NAR of *info* from *source*: the read that would give its last byte raises when its hash does not match.
 
-    def __init__(self, source: Source) -> None:
+    The NAR object's key names the claimed NAR hash, and a transport commits the object once the source ends. A
+    refusal after that commit leaves a bad stream in place of a good object that other paths share. So the
+    refusal comes before the last byte. Past the NAR's size the source gives `b""`.
+    """
+
+    def __init__(self, source: Source, info: ValidPathInfo, store_id: str) -> None:
         self._source = source
+        self._info = info
+        self._store_id = store_id
         self._sha256 = hashlib.sha256()
-        self.size = 0
+        self._left = info.info.nar_size
+        self.checked = info.info.nar_size == 0
+        if self.checked:
+            self._refuse_if_wrong()
 
     async def read(self, n: int) -> bytes:
-        data = await self._source.read(n)
+        if not self._left or n <= 0:
+            return b""
+        data = await self._source.read(min(n, self._left))
+        if not data:
+            self._refuse(f"the NAR ended {self._left} bytes before its size {self._info.info.nar_size}")
         self._sha256.update(data)
-        self.size += len(data)
+        self._left -= len(data)
+        if not self._left:
+            self._refuse_if_wrong()
+            self.checked = True
         return data
 
     async def skip(self, n: int) -> None:
@@ -116,13 +133,14 @@ class _NarCheck:
                 raise EOFError(f"the source ended, {n} more bytes to skip")
             n -= len(data)
 
-    def refusal(self, info: ValidPathInfo) -> str | None:
-        """Why the NAR read is not the one *info* names, or `None` when it is."""
+    def _refuse_if_wrong(self) -> None:
         got = f"sha256:{nix32_encode(self._sha256.digest())}"
-        want = nar_hash_for_a_fingerprint(info.info.nar_hash)
-        if (got, self.size) == (want, info.info.nar_size):
-            return None
-        return f"NAR hash {got} and size {self.size}, but the path info names {want} and {info.info.nar_size}"
+        want = nar_hash_for_a_fingerprint(self._info.info.nar_hash)
+        if got != want:
+            self._refuse(f"NAR hash {got}, but the path info names {want}")
+
+    def _refuse(self, why: str) -> NoReturn:
+        raise BackendError(f"{self._store_id} refuses {self._info.path}: {why}")
 
 
 class BinaryCacheStore(Store):
@@ -415,7 +433,7 @@ class BinaryCacheStore(Store):
         NIX-DEFECT (#23): `BinaryCacheStore::addToStore` (`binary-cache-store.cc:320`) does not compare the NAR it
         read with the NAR hash and size of the path info: the check is commented out, with a FIXME. Nix then
         publishes a narinfo whose hash its own NAR fails. pynixd hashes what it reads and raises `BackendError`
-        before the narinfo goes up. Lillecarl/nix#447.
+        before the NAR object commits (`_NarCheck`). Lillecarl/nix#447.
         """
         self._refuse_writes()
         key = self._secret_key
@@ -424,11 +442,11 @@ class BinaryCacheStore(Store):
             info = ValidPathInfo(
                 path=info.path, info=info.info.model_copy(update={"sigs": {*info.info.sigs, signature}})
             )
-        checked = _NarCheck(nar)
+        checked = _NarCheck(nar, info, self.store_id)
         staged = await self._stage(info, checked)
-        if (refusal := checked.refusal(info)) is not None:
+        if not checked.checked:
             await self.discard(staged)
-            raise BackendError(f"{self.store_id} refuses {info.path}: {refusal}")
+            raise RuntimeError(f"{self.store_id} staged {info.path} without reading its whole NAR")
         return staged
 
     async def _stage(self, info: ValidPathInfo, nar: Source) -> StagedNar:
