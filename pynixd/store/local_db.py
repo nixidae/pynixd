@@ -593,6 +593,10 @@ class LocalDBStore(Store):
         """The engine's database. `start` replaces it; a start that fails before then still reaches `close`."""
         return self.engine.db
 
+    async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
+        """From SQLite alone: a placement asks once per build, and needs no info but the size."""
+        return await self.engine.query_closure_sizes([str(path) for path in paths])
+
     def _refuse_routes_without_a_database(self) -> None:
         """A route set by hand to an answer that reads SQLite needs SQLite.
 

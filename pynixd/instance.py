@@ -1123,16 +1123,12 @@ class Server:
             if queue.uncovered:
                 log.info("substituters_only_the_daemon_reaches", substituters=queue.uncovered)
 
-        if isinstance(local_store, LocalDBStore):
-            if self.ctx.scheduler:
-                local_store.substitution_queue = self.ctx.scheduler.substitution_queue
-            self.ctx.db = local_store.db
-            log.info(
-                "local_store_db_connected",
-                db_path=str(self.ctx.db.db_path),
-            )
+        if isinstance(local_store, LocalDBStore) and self.ctx.scheduler:
+            local_store.substitution_queue = self.ctx.scheduler.substitution_queue
+        self.ctx.db = local_store.db
+        if self.ctx.db is not None:
+            log.info("local_store_db_connected", db_path=str(self.ctx.db.db_path))
         else:
-            self.ctx.db = None
             # Say which store it is and why. The line carried no field at all,
             # so a reader could see that the SQLite fast path was off and not
             # what had turned it off. Issue nixidae/nixidae#202 holds the
@@ -1154,7 +1150,7 @@ class Server:
                 "local_store_db_disabled",
                 store_id=str(local_store.store_id),
                 store_type=type(local_store).__name__,
-                reason="the local store is not a LocalDBStore, so no SQLite fast path is available",
+                reason="the local store has no database, so no SQLite fast path is available",
             )
 
         # The listeners do not wait for the other stores. A substituter that

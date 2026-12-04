@@ -358,11 +358,8 @@ class Scheduler:
             return False
         options = next((c.options for c in askers if c.options is not None), None)
         builders, pools = await self.reach(options, askers)
-        ms = (
-            await self.local_store.db.expected_build_ms(identity_of(derivation))
-            if isinstance(self.local_store, LocalDBStore)
-            else None
-        )
+        db = self.local_store.db
+        ms = None if db is None else await db.expected_build_ms(identity_of(derivation))
         kind = AheadKind(
             platform=derivation.platform,
             features=frozenset(effective_required_features(derivation)),
@@ -394,11 +391,11 @@ class Scheduler:
         hint = None
         memory = None
         cores_used = None
-        if isinstance(self.local_store, LocalDBStore):
+        if (db := self.local_store.db) is not None:
             identity = identity_of(request.derivation)
-            hint = await self.local_store.db.expected_build_ms(identity)
-            memory = await self.local_store.db.memory_model(identity)
-            cores_used = await self.local_store.db.cores_used(identity)
+            hint = await db.expected_build_ms(identity)
+            memory = await db.memory_model(identity)
+            cores_used = await db.cores_used(identity)
         t_hint = time.monotonic()
 
         builders, pools = await self.reach(options, askers)

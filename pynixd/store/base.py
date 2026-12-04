@@ -412,6 +412,10 @@ class Store(ABC):
         response: QueryClosureWithInfoResponse = await self.execute(QueryClosureWithInfoRequest(paths=set(paths)))
         return _answered(response).infos
 
+    async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
+        """The closure of *paths*, each with its NAR size."""
+        return {info.path: info.info.nar_size for info in await self.query_closure_with_info(paths)}
+
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
         """Nix's `registerDrvOutput`: *realisation* of an output of *drv_path*.
 

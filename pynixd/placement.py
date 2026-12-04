@@ -48,7 +48,6 @@ from .config import NoLocalJobs
 from .exceptions import BackendError, InfrastructureError, error_text
 from .placement_trace import CandidateTrace, Outcome, PlacementDecision
 from .serde import BuildMode, BuildResultStatus, LogNext
-from .store import LocalDBStore
 from .substitutes import Substitutes
 from .system_features import BUILTIN_SYSTEM, effective_required_features
 
@@ -270,9 +269,9 @@ class TransferEstimator:
         now (`missing_input_bytes`); the pull bytes are the identity's
         history, since no output exists before the build.
         """
-        if not isinstance(self.local_store, LocalDBStore):
-            return {}
         db = self.local_store.db
+        if db is None:
+            return {}
         identity = identity_of(build.request.derivation)
         platform = build.request.derivation.platform
         features = effective_required_features(build.request.derivation)
@@ -354,20 +353,21 @@ class TransferEstimator:
         return {store_id: seconds for store_id, seconds in build.transfer_seconds.items() if seconds is not None}
 
     @staticmethod
-    async def _input_closure(build: QueuedBuild, local: LocalDBStore) -> dict[StorePath, int]:
+    async def _input_closure(build: QueuedBuild, local: Store) -> dict[StorePath, int]:
         """The NAR size of each path in the closure of the build's inputs."""
         if build.input_closure is None:
-            inputs = [str(path) for path in build.request.derivation.input_srcs]
-            build.input_closure = await local.engine.query_closure_sizes(inputs) if inputs else {}
+            inputs = build.request.derivation.input_srcs
+            build.input_closure = await local.query_closure_sizes(inputs) if inputs else {}
         return build.input_closure
 
     async def _link(self, store_id: StoreId) -> StoreLink:
-        if not isinstance(self.local_store, LocalDBStore):
+        db = self.local_store.db
+        if db is None:
             return StoreLink()
         cached = self._links.get(store_id)
         if cached is not None and time.monotonic() - cached[0] < _LINK_REREAD_SECONDS:
             return cached[1]
-        link = await self.local_store.db.store_link(str(store_id))
+        link = await db.store_link(str(store_id))
         self._links[store_id] = (time.monotonic(), link)
         return link
 
