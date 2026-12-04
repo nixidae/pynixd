@@ -135,7 +135,7 @@ async def test_a_daemon_without_the_feature_never_gets_op_48() -> None:
     daemon, calls = _daemon([], answers=False)
 
     with pytest.raises(PynixdError, match="Querying active builds not supported by store"):
-        await DaemonStore.query_active_builds(cast("DaemonStore", daemon), QueryActiveBuildsRequest())
+        await DaemonStore.op_query_active_builds(cast("DaemonStore", daemon), QueryActiveBuildsRequest())
     assert calls == []
 
 
@@ -148,7 +148,9 @@ async def test_the_local_store_answers_its_own_builds_and_those_of_a_daemon_that
             answers_active_builds=True, engine=SimpleNamespace(active_builds=registry), _daemon=daemon, store_id="l"
         )
         with registry.running(ActiveBuild(GONE_PID, os.getuid(), None, 1700000000, DRV)):
-            response = await LocalDBStore.query_active_builds(cast("LocalDBStore", store), QueryActiveBuildsRequest())
+            response = await LocalDBStore.op_query_active_builds(
+                cast("LocalDBStore", store), QueryActiveBuildsRequest()
+            )
 
         assert [build["derivation"] for build in json.loads(response.builds)] == expected
         assert len(calls) == int(answers)

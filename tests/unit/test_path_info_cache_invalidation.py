@@ -1,7 +1,7 @@
 """An operation that changes a path's info must not leave the old info cached.
 
 `Store.path_info_cache` holds a `ValidPathInfo` for 300 s and
-`LocalDBStore.query_path_info` answers from it before it reads SQLite.
+`LocalDBStore.op_query_path_info` answers from it before it reads SQLite.
 Nothing invalidated it, so an operation that changed what `QueryPathInfo`
 returns left the store answering with the value from before its own write.
 
@@ -126,7 +126,7 @@ async def test_add_signatures_forgets_the_cached_info(store: RecordingStore) -> 
     """`nix store sign` reached the daemon and pynixd kept answering with the past."""
     store.add_path_info(_info("old"))
 
-    await store.add_signatures(AddSignaturesRequest(path=StorePath(path=PATH), sigs=set()))
+    await store.op_add_signatures(AddSignaturesRequest(path=StorePath(path=PATH), sigs=set()))
 
     assert store.sent == ["AddSignaturesRequest"], "it must still reach the daemon"
     assert store.get_path_info(PATH) is None
@@ -137,7 +137,7 @@ async def test_sign_path_info_forgets_it_when_pynixd_signs(store: RecordingStore
     """The decompose path calls `self.call` directly and skips `add_signatures`."""
     store.add_path_info(_info("old"))
 
-    await store.sign_path_info(SignPathInfoRequest(info=_info()))
+    await store.op_sign_path_info(SignPathInfoRequest(info=_info()))
 
     assert store.sent == ["AddSignaturesRequest"]
     assert store.get_path_info(PATH) is None
@@ -149,7 +149,7 @@ async def test_sign_path_info_forgets_it_when_the_daemon_signs(store: RecordingS
     store._features = {"SignPathInfo"}  # noqa: SLF001 -- see RecordingStore.__init__
     store.add_path_info(_info("old"))
 
-    await store.sign_path_info(SignPathInfoRequest(info=_info()))
+    await store.op_sign_path_info(SignPathInfoRequest(info=_info()))
 
     assert store.sent == ["SignPathInfoRequest"]
     assert store.get_path_info(PATH) is None
@@ -175,7 +175,7 @@ async def test_collect_garbage_forgets_only_what_it_deleted(store: RecordingStor
     store.add_path_info(_info("old", path=other))
     store.deleted = {StorePath(path=PATH)}
 
-    await store.collect_garbage(
+    await store.op_collect_garbage(
         CollectGarbageRequest(
             action=GCAction.DELETE_DEAD,
             paths_to_delete=set(),

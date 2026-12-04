@@ -87,7 +87,7 @@ async def test_new_shape_query_to_old_store_gains_the_old_id(monkeypatch: pytest
     store = _store(monkeypatch, set())
     request = ndp.QueryRealisationRequest(drv_output=None, keyed_drv_output=_keyed())
 
-    await DaemonStore.query_realisation(store, request)
+    await DaemonStore.op_query_realisation(store, request)
 
     (forwarded,) = store.forwarded
     assert forwarded.drv_output == _old_id()
@@ -101,7 +101,7 @@ async def test_new_shape_register_to_old_store_gains_the_whole_realisation(
     store = _store(monkeypatch, set())
     request = ndp.RegisterDrvOutputRequest(realisation=None, keyed_drv_output=_keyed(), unkeyed_realisation=_unkeyed())
 
-    await DaemonStore.register_drv_output(store, request)
+    await DaemonStore.op_register_drv_output(store, request)
 
     (forwarded,) = store.forwarded
     assert forwarded.realisation.id == _old_id()
@@ -119,7 +119,7 @@ async def test_old_shape_query_to_new_store_gets_no_realisation(monkeypatch: pyt
     store = _store(monkeypatch, {FEATURE})
     request = ndp.QueryRealisationRequest(drv_output=_old_id(), keyed_drv_output=None)
 
-    answer = await DaemonStore.query_realisation(store, request)
+    answer = await DaemonStore.op_query_realisation(store, request)
 
     assert answer.realisations == []
     assert answer.present == 0
@@ -134,7 +134,7 @@ async def test_old_shape_register_to_new_store_refuses(monkeypatch: pytest.Monke
     request = ndp.RegisterDrvOutputRequest(realisation=realisation, keyed_drv_output=None, unkeyed_realisation=None)
 
     with pytest.raises(BackendError, match="cannot be recovered"):
-        await DaemonStore.register_drv_output(store, request)
+        await DaemonStore.op_register_drv_output(store, request)
     assert store.forwarded == []
 
 
@@ -148,7 +148,7 @@ async def test_uncomputable_hash_refuses(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr("pynixd.store.scheduled.output_hashes", _no_hashes)
     with pytest.raises(BackendError, match="not computable"):
-        await DaemonStore.query_realisation(store, request)
+        await DaemonStore.op_query_realisation(store, request)
     assert store.forwarded == []
 
 
@@ -158,7 +158,7 @@ async def test_half_new_shape_register_refuses(monkeypatch: pytest.MonkeyPatch) 
     request = ndp.RegisterDrvOutputRequest(realisation=None, keyed_drv_output=_keyed(), unkeyed_realisation=None)
 
     with pytest.raises(BackendError, match="half of the new shape"):
-        await DaemonStore.register_drv_output(store, request)
+        await DaemonStore.op_register_drv_output(store, request)
     assert store.forwarded == []
 
 
@@ -168,7 +168,7 @@ async def test_both_shapes_pass_through_untouched(monkeypatch: pytest.MonkeyPatc
         store = _store(monkeypatch, features)
         request = ndp.QueryRealisationRequest(drv_output=_old_id(), keyed_drv_output=_keyed())
 
-        await DaemonStore.query_realisation(store, request)
+        await DaemonStore.op_query_realisation(store, request)
 
         (forwarded,) = store.forwarded
         assert forwarded is request
@@ -179,7 +179,7 @@ async def test_matching_shapes_pass_through_untouched(monkeypatch: pytest.Monkey
     store = _store(monkeypatch, set())
     request = ndp.QueryRealisationRequest(drv_output=_old_id(), keyed_drv_output=None)
 
-    await DaemonStore.query_realisation(store, request)
+    await DaemonStore.op_query_realisation(store, request)
 
     (forwarded,) = store.forwarded
     assert forwarded is request

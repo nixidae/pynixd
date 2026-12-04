@@ -142,7 +142,7 @@ class DaemonWrites:
     ) -> CollectGarbageResponse:
         """CollectGarbage (op 20). The client's connection carries its options and takes the daemon's lines as they come.
 
-        `execute`, not `call`: `DaemonStore.collect_garbage` forgets the
+        `execute`, not `call`: `DaemonStore.op_collect_garbage` forgets the
         cached info of each deleted path, as `invalidatePath` does
         (`local-store.cc:1016`). nixidae/nixidae#1007.
         """

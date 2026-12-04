@@ -273,7 +273,7 @@ class TestTheStoreUsesTheReaderForPathInfo:
             store.path_info_cache[GONE] = ValidPathInfo(path=StorePath(path=GONE), info=held.info)
 
             single = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)))
-            batch = await store.query_path_infos(QueryPathInfosRequest(paths={StorePath(path=GONE)}))
+            batch = await store.op_query_path_infos(QueryPathInfosRequest(paths={StorePath(path=GONE)}))
 
             assert single.valid is False
             assert batch.infos == []

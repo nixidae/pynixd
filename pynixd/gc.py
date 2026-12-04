@@ -693,7 +693,7 @@ class Collector:
         execute = getattr(local, "execute")  # noqa: B009 -- `mark` is LocalDBStore's, not Store's
         keep: set[StorePath] = (await execute(QueryClosureRequest(paths=unheld), mark=False)).paths
         if not unheld <= keep:
-            # `DaemonStore.query_closure` answers an empty set for a store that
+            # `DaemonStore.op_query_closure` answers an empty set for a store that
             # does not carry the feature, and the difference below would then
             # be the whole store.
             log.error("gc_closure_incomplete", asked=len(unheld), answered=len(keep))
@@ -778,7 +778,7 @@ class Collector:
         that nobody configured to leave the cache alone, and `gc_defer` is an
         operator naming this store. `nix copy --to file://` writes `0` into
         every cache it makes, so honouring it here would make the flag useless
-        for a lab cache. `BinaryCacheStore.query_valid_paths` asks for one
+        for a lab cache. `BinaryCacheStore.op_query_valid_paths` asks for one
         narinfo at a time, so the sweep cannot flood a cache either way.
         """
         if not store.want_mass_query:

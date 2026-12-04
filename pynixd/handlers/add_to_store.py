@@ -48,7 +48,7 @@ class AddToStoreHandler(Handler):
             # attestation of pynixd's key (nixidae/nixidae#1009).
             if not (ctx.proxy.local_store.settings.sign_added_paths and ctx.role >= Role.ADMIN):
                 return info
-            signed = await ctx.proxy.local_store.sign_path_info(
+            signed = await ctx.proxy.local_store.op_sign_path_info(
                 SignPathInfoRequest(info=info), client=ctx.proxy.client, conn=conn
             )
             signed_info: ValidPathInfo = signed.info

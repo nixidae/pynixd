@@ -159,7 +159,7 @@ def test_a_client_of_the_master_branch_negotiates_every_feature() -> None:
 def test_pynixd_always_names_query_path_infos() -> None:
     """The local store answers op 50 whatever the backends name, as for op 49.
 
-    The engine answers it in one query. `DaemonStore.query_path_infos` forwards it to a daemon that names
+    The engine answers it in one query. `DaemonStore.op_query_path_infos` forwards it to a daemon that names
     `queryPathInfos` (`daemon.cc:935` of Determinate v3.24.0), and asks one path at a time of any other.
     """
     proxy = SimpleNamespace(

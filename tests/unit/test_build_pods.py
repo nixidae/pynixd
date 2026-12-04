@@ -477,7 +477,9 @@ async def test_the_spec_makes_a_store_that_holds_nothing() -> None:
     await store.start()
     assert store.probe_state == ProbeState.PROBED
     with pytest.raises(InfrastructureError, match="holds no paths"):
-        await store.is_valid_path(IsValidPathRequest(path=StorePath("/nix/store/00000000000000000000000000000001-x")))
+        await store.op_is_valid_path(
+            IsValidPathRequest(path=StorePath("/nix/store/00000000000000000000000000000001-x"))
+        )
 
 
 @pytest.mark.anyio

@@ -194,13 +194,13 @@ class BinaryCacheStore(Store):
         skip_probe: bool = False,
     ) -> Any:
         if isinstance(request, IsValidPathRequest):
-            return await self.is_valid_path(request, client=client, suppress_last=suppress_last)
+            return await self.op_is_valid_path(request, client=client, suppress_last=suppress_last)
         if isinstance(request, QueryPathInfoRequest):
-            return await self.query_path_info(request, client=client, suppress_last=suppress_last)
+            return await self.op_query_path_info(request, client=client, suppress_last=suppress_last)
         if isinstance(request, QueryPathFromHashPartRequest):
-            return await self.query_path_from_hash_part(request, client=client, suppress_last=suppress_last)
+            return await self.op_query_path_from_hash_part(request, client=client, suppress_last=suppress_last)
         if isinstance(request, QueryValidPathsRequest):
-            return await self.query_valid_paths(request, client=client, suppress_last=suppress_last)
+            return await self.op_query_valid_paths(request, client=client, suppress_last=suppress_last)
         raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
@@ -214,13 +214,13 @@ class BinaryCacheStore(Store):
         failures = sum(1 for result in self._recent_results if not result)
         return failures / len(self._recent_results) <= self.max_fail_ratio
 
-    async def is_valid_path(
+    async def op_is_valid_path(
         self, request: IsValidPathRequest, client: Any = None, suppress_last: bool = False
     ) -> IsValidPathResponse:
         narinfo = await self.get_narinfo(StorePath(str(request.path)))
         return IsValidPathResponse.fast(valid=narinfo is not None)
 
-    async def query_path_info(
+    async def op_query_path_info(
         self, request: QueryPathInfoRequest, client: Any = None, suppress_last: bool = False
     ) -> QueryPathInfoResponse:
         cached = self.get_path_info(request.path)
@@ -233,7 +233,7 @@ class BinaryCacheStore(Store):
         self.add_path_info(narinfo.valid_path_info)
         return QueryPathInfoResponse.fast(valid=True, info=narinfo.valid_path_info.info)
 
-    async def query_path_from_hash_part(
+    async def op_query_path_from_hash_part(
         self, request: QueryPathFromHashPartRequest, client: Any = None, suppress_last: bool = False
     ) -> QueryPathFromHashPartResponse | None:
         narinfo = await self.get_narinfo_by_hash_part(request.path)
@@ -241,7 +241,7 @@ class BinaryCacheStore(Store):
             return None
         return QueryPathFromHashPartResponse(value=StorePath(path=str(narinfo.path)))
 
-    async def query_valid_paths(
+    async def op_query_valid_paths(
         self, request: QueryValidPathsRequest, client: Any = None, suppress_last: bool = False
     ) -> QueryValidPathsResponse:
         """Each path's `.narinfo`, all at once.
@@ -261,7 +261,9 @@ class BinaryCacheStore(Store):
                 tg.start_soon(check, path)
         return QueryValidPathsResponse(paths=valid)
 
-    async def nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> NarFromPathResponse:
+    async def op_nar_from_path(
+        self, request: Any, client: Any = None, suppress_last: bool = False
+    ) -> NarFromPathResponse:
         raise OpNotImplementedError(f"{type(self).__name__} streams NARs through stream_nar()")
 
     async def download_size(self, path: StorePath) -> int:

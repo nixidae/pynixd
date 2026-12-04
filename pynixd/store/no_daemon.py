@@ -120,22 +120,22 @@ class NoDaemonStore(LocalHost):
     async def answer_handshake(self) -> None:
         raise self._refuse("a connection to the daemon")
 
-    async def sign_path_info(
+    async def op_sign_path_info(
         self, request: Any, client: Any = None, suppress_last: bool = False, conn: Connection | None = None
     ) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)

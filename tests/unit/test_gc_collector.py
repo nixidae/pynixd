@@ -123,7 +123,7 @@ class FakeLocal:
         if isinstance(request, QueryAllValidPathsRequest):
             return QueryAllValidPathsResponse(paths=_paths(REFERENCES))
         if isinstance(request, QueryClosureRequest):
-            # `DaemonStore.query_closure` answers an empty set for a store that
+            # `DaemonStore.op_query_closure` answers an empty set for a store that
             # does not carry the feature.
             if not self.answers_closure:
                 return QueryClosureResponse(paths=set())

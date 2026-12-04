@@ -423,31 +423,31 @@ class Store(ABC):
 
     @executor(op=1)
     @abstractmethod
-    async def is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """IsValidPath (op 1)."""
         raise NotImplementedError
 
     @executor(op=26)
     @abstractmethod
-    async def query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryPathInfo (op 26)."""
         raise NotImplementedError
 
     @executor(op=29)
     @abstractmethod
-    async def query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryPathFromHashPart (op 29)."""
         raise NotImplementedError
 
     @executor(op=31)
     @abstractmethod
-    async def query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryValidPaths (op 31)."""
         raise NotImplementedError
 
     @executor(op=38)
     @abstractmethod
-    async def nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """NarFromPath (op 38)."""
         raise NotImplementedError
 

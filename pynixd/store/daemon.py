@@ -570,35 +570,35 @@ class DaemonStore(ScheduledStore):
 
     # ── Standard operations ──────────────────────────────────────────
 
-    async def is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """IsValidPath (op 1) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def query_referrers(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_referrers(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryReferrers (op 6) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def add_to_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_add_to_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """AddToStore (op 7) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def build_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_build_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """BuildPaths (op 9) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def ensure_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_ensure_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """EnsurePath (op 10) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def add_temp_root(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_add_temp_root(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """AddTempRoot (op 11) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def add_indirect_root(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_add_indirect_root(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """AddIndirectRoot (op 12) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def find_roots(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_find_roots(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """FindRoots (op 14) — delegate to daemon.
 
         The idle connections go first, for the reason that
@@ -611,11 +611,11 @@ class DaemonStore(ScheduledStore):
         await self.retire_idle_connections()
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def set_options(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_set_options(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """SetOptions (op 19) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def collect_garbage(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_collect_garbage(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """CollectGarbage (op 20) — delegate to daemon, and forget what it deleted.
 
         A collected path stays in `path_info_cache` for 300 s, and
@@ -631,43 +631,43 @@ class DaemonStore(ScheduledStore):
             self.forget_path_info(path)
         return response
 
-    async def query_all_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_all_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryAllValidPaths (op 23) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryPathInfo (op 26) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryPathFromHashPart (op 29) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryValidPaths (op 31) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def query_substitutable_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_substitutable_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QuerySubstitutablePaths (op 32) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def query_valid_derivers(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_valid_derivers(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryValidDerivers (op 33) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def optimise_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_optimise_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """OptimiseStore (op 34) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def verify_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_verify_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """VerifyStore (op 35) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def build_derivation(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_build_derivation(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """BuildDerivation (op 36) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def add_signatures(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_add_signatures(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """AddSignatures (op 37) — delegate to daemon, and forget what it changed.
 
         The cached `ValidPathInfo` of this path holds the signatures from
@@ -678,23 +678,25 @@ class DaemonStore(ScheduledStore):
         self.forget_path_info(request.path)
         return response
 
-    async def nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """NarFromPath (op 38) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def add_to_store_nar(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_add_to_store_nar(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """AddToStoreNar (op 39) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def query_missing(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_missing(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryMissing (op 40) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def query_derivation_output_map(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_derivation_output_map(
+        self, request: Any, client: Any = None, suppress_last: bool = False
+    ) -> Any:
         """QueryDerivationOutputMap (op 41) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def register_drv_output(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_register_drv_output(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """RegisterDrvOutput (op 42) — carry the shape this store reads, then delegate."""
         return await self.call(
             await self.request_in_the_shape_this_store_reads(request),
@@ -702,7 +704,7 @@ class DaemonStore(ScheduledStore):
             suppress_last=suppress_last,
         )
 
-    async def query_realisation(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_realisation(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryRealisation (op 43) — carry the shape this store reads, then answer in both.
 
         The answer goes to a client that may have agreed on the other shape,
@@ -721,25 +723,25 @@ class DaemonStore(ScheduledStore):
             return response
         return answer_in_both_shapes(response, request)
 
-    async def add_multiple_to_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_add_multiple_to_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """AddMultipleToStore (op 44) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def add_build_log(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_add_build_log(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """AddBuildLog (op 45) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def build_paths_with_results(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_build_paths_with_results(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """BuildPathsWithResults (op 46) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def add_perm_root(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_add_perm_root(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """AddPermRoot (op 47) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
     # ── Extension operations ─────────────────────────────────────────
 
-    async def pynixd_collect_garbage(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_pynixd_collect_garbage(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """PynixdCollectGarbage (op 101) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
@@ -752,7 +754,7 @@ class DaemonStore(ScheduledStore):
         # Determinate Nix names it only with the `provenance` experimental feature (`daemon.cc:1165` of v3.24.0).
         return wire.FEATURE_PROVENANCE in self.features
 
-    async def query_active_builds(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_active_builds(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryActiveBuilds (op 48), to a daemon that names `queryActiveBuilds` alone.
 
         Upstream Nix throws "invalid operation" before `startWork` on an op it does not know, and closes the session.
@@ -761,7 +763,7 @@ class DaemonStore(ScheduledStore):
             raise PynixdError(f"Querying active builds not supported by store '{magenta(self.store_id)}'")
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def query_path_infos(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_infos(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryPathInfos (op 50): one call to a daemon that names `queryPathInfos`, else one call per path."""
 
         from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -776,14 +778,14 @@ class DaemonStore(ScheduledStore):
 
         infos: list[ValidPathInfo] = []
         for path in request.paths:
-            resp = await self.query_path_info(
+            resp = await self.op_query_path_info(
                 QueryPathInfoRequest(path=path), client=client, suppress_last=suppress_last
             )
             if resp.valid and resp.info is not None:
                 infos.append(ValidPathInfo(path=path, info=resp.info))
         return QueryPathInfosResponse(infos=infos)
 
-    async def query_closure(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_closure(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryClosure (op 104) — closure of store paths, falls back to empty if unsupported."""
 
         if "QueryClosure" in self.features:
@@ -792,7 +794,7 @@ class DaemonStore(ScheduledStore):
 
         return QueryClosureResponse(paths=set())
 
-    async def query_closure_with_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_closure_with_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryClosureWithInfo (op 105) — closure with full path info, falls back to iterative query."""
 
         from ..serde import QueryClosureWithInfoResponse, QueryPathInfosRequest
@@ -809,7 +811,7 @@ class DaemonStore(ScheduledStore):
             to_fetch = {p for p in pending if p not in all_infos}
             if not to_fetch:
                 break
-            infos_resp = await self.query_path_infos(
+            infos_resp = await self.op_query_path_infos(
                 QueryPathInfosRequest(paths=to_fetch),
                 client=client,
                 suppress_last=suppress_last,
@@ -846,7 +848,7 @@ class DaemonStore(ScheduledStore):
             visit(p)
         return QueryClosureWithInfoResponse(infos=sorted_infos)
 
-    async def query_derivation_output_map_batch(
+    async def op_query_derivation_output_map_batch(
         self, request: Any, client: Any = None, suppress_last: bool = False
     ) -> Any:
         """QueryDerivationOutputMapBatch (op 106) — batch output map query, falls back per-drv."""
@@ -874,7 +876,7 @@ class DaemonStore(ScheduledStore):
                 pass
         return DerivationOutputMapBatchResponse(outputs=outputs)
 
-    async def sign_path_info(
+    async def op_sign_path_info(
         self,
         request: Any,
         client: Any = None,
@@ -930,11 +932,11 @@ class DaemonStore(ScheduledStore):
         self.forget_path_info(info.path)
         return SignPathInfoResponse(info=info)
 
-    async def probe_systems(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_probe_systems(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """ProbeSystems (op 108) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
-    async def probe_features(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_probe_features(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """ProbeFeatures (op 109) — delegate to daemon."""
         return await self.call(request, client=client, suppress_last=suppress_last)
 
@@ -979,39 +981,39 @@ class DaemonStore(ScheduledStore):
 
 
 for _op, _method_name in {
-    6: "query_referrers",
-    7: "add_to_store",
-    9: "build_paths",
-    10: "ensure_path",
-    11: "add_temp_root",
-    12: "add_indirect_root",
-    14: "find_roots",
-    19: "set_options",
-    20: "collect_garbage",
-    23: "query_all_valid_paths",
-    32: "query_substitutable_paths",
-    33: "query_valid_derivers",
-    34: "optimise_store",
-    35: "verify_store",
-    36: "build_derivation",
-    37: "add_signatures",
-    39: "add_to_store_nar",
-    40: "query_missing",
-    41: "query_derivation_output_map",
-    42: "register_drv_output",
-    43: "query_realisation",
-    44: "add_multiple_to_store",
-    45: "add_build_log",
-    46: "build_paths_with_results",
-    47: "add_perm_root",
-    48: "query_active_builds",
-    50: "query_path_infos",
-    101: "pynixd_collect_garbage",
-    104: "query_closure",
-    105: "query_closure_with_info",
-    106: "query_derivation_output_map_batch",
-    107: "sign_path_info",
-    108: "probe_systems",
-    109: "probe_features",
+    6: "op_query_referrers",
+    7: "op_add_to_store",
+    9: "op_build_paths",
+    10: "op_ensure_path",
+    11: "op_add_temp_root",
+    12: "op_add_indirect_root",
+    14: "op_find_roots",
+    19: "op_set_options",
+    20: "op_collect_garbage",
+    23: "op_query_all_valid_paths",
+    32: "op_query_substitutable_paths",
+    33: "op_query_valid_derivers",
+    34: "op_optimise_store",
+    35: "op_verify_store",
+    36: "op_build_derivation",
+    37: "op_add_signatures",
+    39: "op_add_to_store_nar",
+    40: "op_query_missing",
+    41: "op_query_derivation_output_map",
+    42: "op_register_drv_output",
+    43: "op_query_realisation",
+    44: "op_add_multiple_to_store",
+    45: "op_add_build_log",
+    46: "op_build_paths_with_results",
+    47: "op_add_perm_root",
+    48: "op_query_active_builds",
+    50: "op_query_path_infos",
+    101: "op_pynixd_collect_garbage",
+    104: "op_query_closure",
+    105: "op_query_closure_with_info",
+    106: "op_query_derivation_output_map_batch",
+    107: "op_sign_path_info",
+    108: "op_probe_systems",
+    109: "op_probe_features",
 }.items():
     DaemonStore._register_executor(_op, _method_name)

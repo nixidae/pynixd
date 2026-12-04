@@ -100,24 +100,24 @@ class LocalStoreSubstituter(Store):
         skip_probe: bool = False,
     ) -> Any:
         if isinstance(request, IsValidPathRequest):
-            return await self.is_valid_path(request)
+            return await self.op_is_valid_path(request)
         if isinstance(request, QueryPathInfoRequest):
-            return await self.query_path_info(request)
+            return await self.op_query_path_info(request)
         if isinstance(request, QueryPathFromHashPartRequest):
-            return await self.query_path_from_hash_part(request)
+            return await self.op_query_path_from_hash_part(request)
         if isinstance(request, QueryValidPathsRequest):
-            return await self.query_valid_paths(request)
+            return await self.op_query_valid_paths(request)
         raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         return await self.engine.read_derivation(str(drv_store_path))
 
-    async def is_valid_path(
+    async def op_is_valid_path(
         self, request: IsValidPathRequest, client: Any = None, suppress_last: bool = False
     ) -> IsValidPathResponse:
         return IsValidPathResponse.fast(valid=await self.engine.is_valid_path(str(request.path)))
 
-    async def query_path_info(
+    async def op_query_path_info(
         self, request: QueryPathInfoRequest, client: Any = None, suppress_last: bool = False
     ) -> QueryPathInfoResponse:
         found = await self.engine.query_path_info(str(request.path))
@@ -125,18 +125,18 @@ class LocalStoreSubstituter(Store):
             return QueryPathInfoResponse.fast(valid=False)
         return QueryPathInfoResponse.fast(valid=True, info=found.info)
 
-    async def query_path_from_hash_part(
+    async def op_query_path_from_hash_part(
         self, request: QueryPathFromHashPartRequest, client: Any = None, suppress_last: bool = False
     ) -> QueryPathFromHashPartResponse | None:
         found = await self.engine.query_path_from_hash_part(str(request.path))
         return None if found is None else QueryPathFromHashPartResponse(value=StorePath(path=str(found)))
 
-    async def query_valid_paths(
+    async def op_query_valid_paths(
         self, request: QueryValidPathsRequest, client: Any = None, suppress_last: bool = False
     ) -> QueryValidPathsResponse:
         return QueryValidPathsResponse(paths=await self.engine.query_valid_paths(str(path) for path in request.paths))
 
-    async def nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         raise OpNotImplementedError(f"{type(self).__name__} streams NARs through read_nar()")
 
     def local_tree(self, path: StorePath) -> Path:

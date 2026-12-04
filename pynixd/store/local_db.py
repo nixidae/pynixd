@@ -327,11 +327,11 @@ class LocalDBStore(Store):
     #: Nix has no such operation, and the daemon's fallback for each asks one
     #: path at a time. Ops 48 and 50 are Determinate Nix's; the rest are pynixd's own.
     EXTENDED: ClassVar[dict[int, str]] = {
-        48: "query_active_builds",
-        50: "query_path_infos",
-        104: "query_closure",
-        105: "query_closure_with_info",
-        106: "query_derivation_output_map_batch",
+        48: "op_query_active_builds",
+        50: "op_query_path_infos",
+        104: "op_query_closure",
+        105: "op_query_closure_with_info",
+        106: "op_query_derivation_output_map_batch",
     }
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
@@ -541,7 +541,7 @@ class LocalDBStore(Store):
     async def retire_idle_connections(self) -> int:
         return await self._daemon.retire_idle_connections()
 
-    async def sign_path_info(
+    async def op_sign_path_info(
         self, request: Any, client: Any = None, suppress_last: bool = False, conn: Connection | None = None
     ) -> Any:
         """SignPathInfo (op 107): the daemon signs when there is one; else this store, with its own keys.
@@ -550,7 +550,7 @@ class LocalDBStore(Store):
         (`sign_paths`). Relayed to `NoDaemonStore`, an admin's AddToStore fails. nixidae/nixidae#1742.
         """
         if self.mode.has_daemon:
-            return await self._daemon.sign_path_info(request, client=client, suppress_last=suppress_last, conn=conn)
+            return await self._daemon.op_sign_path_info(request, client=client, suppress_last=suppress_last, conn=conn)
         path = request.info.path
         await self.sign_paths([path])
         signed = await self.engine.query_path_info(str(path))
@@ -561,20 +561,20 @@ class LocalDBStore(Store):
     # The five operations `Store` declares abstract. `execute` never reaches
     # them: it gives the daemon client every operation the engine does not answer.
 
-    async def is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.is_valid_path(request, client=client, suppress_last=suppress_last)
+    async def op_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_is_valid_path(request, client=client, suppress_last=suppress_last)
 
-    async def query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.query_path_info(request, client=client, suppress_last=suppress_last)
+    async def op_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_query_path_info(request, client=client, suppress_last=suppress_last)
 
-    async def query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.query_path_from_hash_part(request, client=client, suppress_last=suppress_last)
+    async def op_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_query_path_from_hash_part(request, client=client, suppress_last=suppress_last)
 
-    async def query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.query_valid_paths(request, client=client, suppress_last=suppress_last)
+    async def op_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_query_valid_paths(request, client=client, suppress_last=suppress_last)
 
-    async def nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.nar_from_path(request, client=client, suppress_last=suppress_last)
+    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_nar_from_path(request, client=client, suppress_last=suppress_last)
 
     # ── The engine ──────────────────────────────────────────────────
 
@@ -1787,13 +1787,13 @@ class LocalDBStore(Store):
         found = await self.engine.query_path_from_hash_part(str(request.path))
         return QueryPathFromHashPartResponse.fast(value=found)
 
-    async def query_closure(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_closure(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryClosure, from the engine."""
         from pynixd.serde import QueryClosureResponse
 
         return QueryClosureResponse(paths=await self.engine.query_closure(str(p) for p in request.paths))
 
-    async def query_closure_with_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_closure_with_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryClosureWithInfo, from the engine."""
         from pynixd.serde import QueryClosureWithInfoResponse
 
@@ -1820,7 +1820,7 @@ class LocalDBStore(Store):
             return False
         return self._daemon.keeps_provenance if self.mode.has_daemon else db.active
 
-    async def query_active_builds(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_active_builds(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryActiveBuilds (op 48): the builds of pynixd's builder, and those of a daemon that names the feature.
 
         A daemon without it never gets the request: upstream Nix closes the connection on an op it does not know.
@@ -1836,14 +1836,14 @@ class LocalDBStore(Store):
         # `nlohmann::json::dump` writes no spaces (`daemon.cc:1118`).
         return QueryActiveBuildsResponse(builds=json.dumps(builds, separators=(",", ":")))
 
-    async def query_path_infos(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_infos(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
         """QueryPathInfos: the engine's database, never the path-info cache (`own_query_path_info` says why)."""
         from pynixd.serde import QueryPathInfosResponse
 
         paths = [str(path) for path in request.paths]
         return QueryPathInfosResponse(infos=await self.engine.query_path_infos(paths) if paths else [])
 
-    async def query_derivation_output_map_batch(
+    async def op_query_derivation_output_map_batch(
         self, request: Any, client: Any = None, suppress_last: bool = False
     ) -> Any:
         """QueryDerivationOutputMapBatch: the engine's static outputs, else the outputs of the parsed derivation."""

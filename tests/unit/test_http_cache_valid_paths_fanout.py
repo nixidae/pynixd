@@ -1,4 +1,4 @@
-"""`HTTPBinaryCacheStore.query_valid_paths` fans its .narinfo lookups out.
+"""`HTTPBinaryCacheStore.op_query_valid_paths` fans its .narinfo lookups out.
 
 One HTTPS round trip per path, so a serial loop pays the full latency of
 every miss. The semaphore in `_get_narinfo_raw` bounds the flight; the
@@ -52,7 +52,7 @@ async def test_cache_valid_paths_checks_overlap() -> None:
 
     store.get_narinfo = stub  # type: ignore[method-assign]
     paths = {_store_path(i) for i in range(8)}
-    response = await store.query_valid_paths(QueryValidPathsRequest(paths=paths))
+    response = await store.op_query_valid_paths(QueryValidPathsRequest(paths=paths))
     assert response.paths == set()
     assert deepest == len(paths)
 
@@ -68,5 +68,5 @@ async def test_cache_valid_paths_keeps_the_hits() -> None:
 
     store.get_narinfo = stub  # type: ignore[method-assign]
     paths = {_store_path(i) for i in range(4)}
-    response = await store.query_valid_paths(QueryValidPathsRequest(paths=paths))
+    response = await store.op_query_valid_paths(QueryValidPathsRequest(paths=paths))
     assert response.paths == held

@@ -115,7 +115,7 @@ class FakeStore:
         return "answered"
 
     async def execute(self, request: Any, client: Any = None) -> CollectGarbageResponse:
-        """The road through `DaemonStore.collect_garbage`, which forgets what it deleted."""
+        """The road through `DaemonStore.op_collect_garbage`, which forgets what it deleted."""
         self.calls.append(f"execute:{type(request).__name__}")
         return self.answer
 
@@ -212,7 +212,7 @@ async def test_a_query_of_the_roots_retires_them_as_well() -> None:
     """
 
     class FakeDaemonStore:
-        find_roots = DaemonStore.find_roots
+        op_find_roots = DaemonStore.op_find_roots
 
         def __init__(self) -> None:
             self.calls: list[str] = []
@@ -228,7 +228,7 @@ async def test_a_query_of_the_roots_retires_them_as_well() -> None:
 
     store = FakeDaemonStore()
 
-    assert await store.find_roots(object()) == "answered"  # type: ignore[misc]  # the fake borrows the real method on a class that is not a DaemonStore
+    assert await store.op_find_roots(object()) == "answered"  # type: ignore[misc]  # the fake borrows the real method on a class that is not a DaemonStore
     assert store.calls == ["retire", "call"]
 
 
