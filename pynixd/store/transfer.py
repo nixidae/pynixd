@@ -152,6 +152,7 @@ async def stream_paths_store_to_store(
     direction: Literal["in", "out"] | None = None,
     substitute: bool = False,
     flights: Flights | None = None,
+    only: frozenset[StorePath] | None = None,
 ) -> int:
     """Copy paths from src store to dst via streaming, querying closure first.
 
@@ -170,6 +171,9 @@ async def stream_paths_store_to_store(
 
     With `flights`, a path another copy sends to dst now is not sent
     again: this copy waits for it, and sends it only if that copy failed.
+
+    With `only`, a path of the closure that dst lacks and `only` does not name fails the copy before any byte
+    moves: a build pod's outputs may refer only to paths central holds (nixidae/nixidae#1560).
 
     Answers the NAR bytes it moved.
     """
@@ -224,6 +228,10 @@ async def stream_paths_store_to_store(
             already_valid=len(check_paths_set),
             to_transfer=len(to_transfer),
         )
+        if only is not None:
+            allowed = {path.with_store_prefix() for path in only}
+            if foreign := sorted(str(i.path) for i in to_transfer if i.path.with_store_prefix() not in allowed):
+                raise BackendError(f"{src.store_id} may not add {', '.join(foreign[:_UNSIZED_PATHS_NAMED])}")
         try:
             with flights.carrying(dst.store_id, to_transfer) if flights is not None else contextlib.nullcontext():
                 moved = await _stream_checked(src, dst, to_transfer, cancel_event, peer_store_id, direction)

@@ -184,8 +184,9 @@ class Streamed:
         peer_store_id: str | None = None,
         direction: Literal["in", "out"] | None = None,
         substitute: bool = False,
+        only: frozenset[StorePath] | None = None,
     ) -> int:
-        del cancel_event, peer_store_id, direction
+        del cancel_event, peer_store_id, direction, only
         self.calls.append(Transfer(src, dst, frozenset(paths), substitute))
         if self.before is not None:
             self.before()
