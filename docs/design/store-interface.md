@@ -116,9 +116,11 @@ The step for each site reads its context again. A site can move to another
 row when its code says so.
 
 **`local_builder`** is the builder that builds into this store, or `None`.
-Today the scheduler takes `local_store.daemon_client` (`scheduler.py:130`).
-With `None`, the scheduler builds on remote builders only. That is the
-ssh-ng-only node of nixidae/nixidae#1845.
+The scheduler reads it for every store, so a store that speaks the worker
+protocol and builds nothing is no candidate. With `None` on the local store,
+the scheduler builds on remote builders only, and a check or a repair, which
+builds on the local store alone, fails. That is the ssh-ng-only node of
+nixidae/nixidae#1845.
 
 ## Transfers
 

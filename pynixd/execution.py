@@ -574,7 +574,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         *,
         queue: BuildQueue,
         local: L,
-        local_builder: S,
+        local_builder: S | None,
         here: H | None,
         sandbox_at: Callable[[StoreId], H | None],
         current: Callable[[StoreId], S | None],
@@ -597,7 +597,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         self.local = local
         self.local_id = local.store_id
         self.local_builder = local_builder
-        """The daemon client that builds for the local store; `local` answers its reads."""
+        """The builder that builds into the local store, or `None`; `local` answers its reads."""
         self.here = here
         self._sandbox_at = sandbox_at
         self._current = current

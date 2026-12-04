@@ -127,8 +127,9 @@ class Scheduler:
         metrics.watch_waiting(lambda: state.pending_reasons(self))
         self.substitution_queue = SubstitutionQueue(ctx)
         self.local_store = ctx.local_store
-        self.local_builder = self.local_store.local_builder
-        """The builder that builds into the local store; `local_store` answers its reads."""
+        self.local_builder: ScheduledStore | None = self.local_store.local_builder
+        """The builder that builds into the local store, or `None`: builds go to other stores; `local_store`
+        answers its reads."""
         self._dynamic_feature_matrix: dict[str, set[str]] = {}
 
         self.ranker = TelemetryStoreRanker(ctx.settings.ranking)
@@ -162,6 +163,7 @@ class Scheduler:
         self.placer: Placer[ScheduledStore] = Placer(
             queue=self.queue,
             local=self.local_builder,
+            local_id=self.local_store.store_id,
             stores=lambda: self.stores,
             ranking=self.allocator,
             settings=self.ranker.settings,
@@ -194,14 +196,14 @@ class Scheduler:
             ca_derivations=lambda: "ca-derivations" in ctx.trust.experimental_features,
             builder_may_come=self.placer.builder_may_come,
         )
-        for client in [*self.stores.values(), self.local_builder]:
+        for client in [*self.stores.values(), *([] if self.local_builder is None else [self.local_builder])]:
             self._watch(client)
 
     def _start_failures(self) -> dict[StoreId, StartFailure[ScheduledStore]]:
         return {
             store_id: StartFailure(client, failure.error)
             for store_id, failure in self.ctx.failed_starts.items()
-            if (client := failure.store.daemon_client) is not None and not client.no_schedule
+            if (client := failure.store.local_builder) is not None and not client.no_schedule
         }
 
     def _sandbox_at(self, store_id: StoreId) -> LocalDBStore | None:
@@ -212,7 +214,7 @@ class Scheduler:
     def _current(self, store_id: StoreId) -> ScheduledStore | None:
         """The store under *store_id* now: a reverse builder that reconnects is a new object under the same id."""
         store = self.ctx.stores.get(store_id)
-        return None if store is None else store.daemon_client
+        return None if store is None else store.local_builder
 
     @property
     def held_by_pressure(self) -> set[BuildId]:
@@ -229,7 +231,7 @@ class Scheduler:
         return {
             store_id: client
             for store_id, store in self.ctx.stores.items()
-            if (client := store.daemon_client) is not None and not client.no_schedule
+            if (client := store.local_builder) is not None and not client.no_schedule
         }
 
     @property
@@ -289,7 +291,7 @@ class Scheduler:
     async def drain_store(self, store_id: StoreId, drain_timeout: float = 300.0) -> None:
         """Gracefully drain and stop using a store for new builds."""
         held = self.ctx.stores.get(store_id)
-        store = None if held is None else held.daemon_client
+        store = None if held is None else held.local_builder
         if store is None:
             return
 

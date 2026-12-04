@@ -418,7 +418,7 @@ class Provisioner:
     def _used(self, store_id: StoreId) -> bool:
         """Whether the scheduler stopped a single-use builder taking builds (`Scheduler.single_use`)."""
         held = self._scheduler.ctx.stores.get(store_id)
-        store = None if held is None else held.daemon_client
+        store = None if held is None else held.local_builder
         return store is not None and self._scheduler.single_use(store) and store.draining
 
     def _until_next(self, held: list[Held], now: float) -> float:

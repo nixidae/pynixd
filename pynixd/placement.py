@@ -484,7 +484,8 @@ class Placer[S: PlacedStore]:
         self,
         *,
         queue: BuildQueue,
-        local: S,
+        local: S | None,
+        local_id: StoreId,
         stores: Callable[[], Mapping[StoreId, S]],
         ranking: Ranks[S],
         settings: StoreRankingSettings,
@@ -501,7 +502,9 @@ class Placer[S: PlacedStore]:
         self.start_failures = start_failures
         """The configured stores whose start failed, read when a build fails for want of a store."""
         self.local = local
-        """The local store's builder."""
+        """The local store's builder, or `None`: the local store builds nothing, and builds go to other stores."""
+        self.local_id = local_id
+        """The local store's id, also with no builder: a build on it counts against a client's `max-jobs`."""
         self.stores = stores
         """Read on each call: a builder can join or leave between passes."""
         self.ranking = ranking
@@ -620,7 +623,7 @@ class Placer[S: PlacedStore]:
             return False
 
         transfer = await self.estimator.transfer_seconds(build)
-        expected = expected_build_seconds(build, self.local.store_id)
+        expected = expected_build_seconds(build, self.local_id)
         ranked = self.ranking.rank_stores(
             build,
             assigned_this_pass,
@@ -632,7 +635,7 @@ class Placer[S: PlacedStore]:
         notes.excluded = list(ranked.excluded)
 
         local_store = self.local
-        local_can_build = (
+        local_can_build = local_store is not None and (
             local_store.is_healthy
             and not local_store.draining
             and not local_store.no_schedule
@@ -654,10 +657,10 @@ class Placer[S: PlacedStore]:
                 return False
             if has_remote:
                 local_can_build = False
-                ranked = RankedStores([c for c in ranked if c.store_id != local_store.store_id])
-                notes.excluded.append(ExcludedStore(local_store.store_id, "the client forbids local builds"))
+                ranked = RankedStores([c for c in ranked if c.store_id != self.local_id])
+                notes.excluded.append(ExcludedStore(self.local_id, "the client forbids local builds"))
         if here_only:
-            ranked = RankedStores([c for c in ranked if c.store_id == local_store.store_id])
+            ranked = RankedStores([c for c in ranked if c.store_id == self.local_id])
         # Restricted, not scored: a fresh machine lacks every input and has no history, so no score would rank it
         # first. With none up, the build waits in `no_candidate`, and that launches one.
         free = {
@@ -676,8 +679,7 @@ class Placer[S: PlacedStore]:
             ranked = RankedStores([c for c in ranked if c.store.pool == claimed], ranked.excluded)
         # Short of disk, the local store is no place for any build: a `preferLocalBuild` one goes elsewhere.
         local_short_of_disk = any(
-            excluded.store_id == local_store.store_id and excluded.reason == SHORT_OF_DISK
-            for excluded in ranked.excluded
+            excluded.store_id == self.local_id and excluded.reason == SHORT_OF_DISK for excluded in ranked.excluded
         )
         prefer_local = (
             (build.request.derivation.build_local or here_only) and local_can_build and not local_short_of_disk
@@ -688,8 +690,8 @@ class Placer[S: PlacedStore]:
         # local store stays a candidate under `min_schedule_score`.
         # Dropped, the build waits for a slot no running build frees:
         # PSI at 71 % on dynhetz hangs every `writeText` that way.
-        if prefer_local and not any(c.store_id == local_store.store_id for c in ranked):
-            ranked = RankedStores([*ranked, RankedStore(local_store.store_id, 0.0, local_store)])
+        if prefer_local and local_store is not None and not any(c.store_id == self.local_id for c in ranked):
+            ranked = RankedStores([*ranked, RankedStore(self.local_id, 0.0, local_store)])
             notes.kept_local = True
         # A store this build failed on goes after every store it has not
         # tried, so a retry does not land on the same broken machine.
@@ -726,14 +728,14 @@ class Placer[S: PlacedStore]:
             roomy = fit.stores
             notes.short_of_memory = fit.short
             notes.local_slot_full = local_slot_is_full(
-                self.queue, self.local.store_id, build, running_builds, assigned_this_pass
+                self.queue, self.local_id, build, running_builds, assigned_this_pass
             )
             rs = pick_store(
                 roomy,
-                local_store.store_id,
+                self.local_id,
                 local_slot_full=notes.local_slot_full,
                 prefer_local=PreferLocal(
-                    wait_seconds=slot_wait(self.queue, self.local.store_id),
+                    wait_seconds=slot_wait(self.queue, self.local_id),
                     # Only a store whose input cost is known: a round trip
                     # alone is no price for a delegation (`missing_input_bytes`).
                     transfer_seconds={
@@ -758,7 +760,7 @@ class Placer[S: PlacedStore]:
                 explore_store(
                     [c for c in roomy if c.store_id not in build.store_failures],
                     rs,
-                    local_store.store_id,
+                    self.local_id,
                     local_slot_full=notes.local_slot_full,
                     share=share,
                     draw=self.rng.random(),
@@ -849,7 +851,7 @@ class Placer[S: PlacedStore]:
         if not self.trace.enabled or notes.outcome is None:
             return
         identity = identity_of(build.request.derivation)
-        local_id = self.local.store_id
+        local_id = self.local_id
         decision = PlacementDecision(
             pass_id=self.pass_id,
             build_id=str(build.build_id),
@@ -920,7 +922,7 @@ class Placer[S: PlacedStore]:
 
     def _stores_of(self, build: QueuedBuild) -> list[S]:
         """The stores *build* may use: the local store, and the remote ones `outside_the_session` keeps."""
-        local_id = self.local.store_id
+        local_id = self.local_id
         return [s for s in self.stores().values() if s.store_id == local_id or outside_the_session(s, build) is None]
 
     def _dynamic_supports(self, system: str, features: set[str] | None = None) -> bool:
@@ -961,7 +963,7 @@ class Placer[S: PlacedStore]:
     ) -> bool:
         """Check if any live or dynamic store could ever support this build."""
         return any(
-            s.store_id != self.local.store_id
+            s.store_id != self.local_id
             and s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
             for s in self._stores_of(build)
         ) or self.builder_may_come(build, build_features)
@@ -988,7 +990,8 @@ class Placer[S: PlacedStore]:
         """
         platform = build.request.derivation.platform
         offered: dict[str, set[str]] = {}
-        for store in [self.local] if here_only else self._stores_of(build):
+        here = [] if self.local is None else [self.local]
+        for store in here if here_only else self._stores_of(build):
             for system, features in store.feature_matrix.items():
                 offered.setdefault(system, set()).update(features)
         required = build_features or set()

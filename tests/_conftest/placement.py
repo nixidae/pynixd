@@ -120,8 +120,8 @@ class FakeStore:
         self.disk_full_until = 0.0
         self.build_limit = BuildLimit(str(store_id), 1_000, PressureSettings())
         self.feature_matrix: dict[str, set[str]] = {}
-        # The scheduler builds the local store's builds on its `daemon_client`.
         self.daemon_client = self
+        self.local_builder: FakeStore | None = self
         self.answer: Callable[[WireRequest], Awaitable[Any]] | None = None
         """What the store answers an operation with; a store asked with none fails the test."""
         self.runs_daemon = True
@@ -276,12 +276,17 @@ def fake_placer(
     estimator: Estimates | None = None,
     rng: random.Random | None = None,
     start_failures: Mapping[StoreId, StartFailure[FakeStore]] | None = None,
+    local_builder: bool = True,
 ) -> Placer[FakeStore]:
-    """A placer over fake stores: a trace with no database, and no platform a builder may still register for."""
+    """A placer over fake stores: a trace with no database, and no platform a builder may still register for.
+
+    With *local_builder* false the local store builds nothing, as a store whose `local_builder` is `None`.
+    """
     return Placer(
         start_failures=lambda: start_failures or {},
         queue=queue,
-        local=local or FakeStore(LOCAL_STORE_ID),
+        local=(local or FakeStore(LOCAL_STORE_ID)) if local_builder else None,
+        local_id=LOCAL_STORE_ID,
         stores=lambda: stores or {},
         ranking=ranking,
         settings=settings or StoreRankingSettings(),

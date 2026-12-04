@@ -607,7 +607,7 @@ class BuildAllocator[S: Candidate]:
     def __init__(
         self,
         stores: dict[StoreId, S],
-        local_store: S,
+        local_store: S | None,
         ranker: StoreRanker,
     ) -> None:
         self.stores = stores
@@ -645,11 +645,13 @@ class BuildAllocator[S: Candidate]:
         # so its place in this list decides a tie: last by default, as when it
         # was only a fallback (nixidae/nixidae#1001), first with
         # `local_wins_ties`.
-        remotes = [store for store_id, store in self.stores.items() if store_id != self.local_store.store_id]
+        here = [] if self.local_store is None else [self.local_store]
+        local_id = None if self.local_store is None else self.local_store.store_id
+        remotes = [store for store_id, store in self.stores.items() if store_id != local_id]
         excluded: list[ExcludedStore] = []
         capable: list[S] = []
         settings = self.ranker.settings
-        order = [self.local_store, *remotes] if settings.local_wins_ties else [*remotes, self.local_store]
+        order = [*here, *remotes] if settings.local_wins_ties else [*remotes, *here]
         for store in order:
             local = store is self.local_store
             reason = (None if local else outside_the_session(store, build)) or incapable_reason(
