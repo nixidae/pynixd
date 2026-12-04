@@ -1707,10 +1707,28 @@ class LocalBinaryCacheSpec(BinaryCacheSpecBase):
 
     type: Literal["local-binary-cache"] = "local-binary-cache"
     path: Path
+    secret_key: Path | None = None
+    """Nix's `secret-key`: the key file that signs each path pynixd writes. Set, the store writes.
+
+    Configuration only: a client's `file://` substituter never makes pynixd write."""
+    compression: NarCompression = "xz"
+    """Nix's `compression`, with Nix's default (`binary-cache-store.hh:28`)."""
+
+    @property
+    def writable(self) -> bool:
+        return self.secret_key is not None
 
     def reference_key(self) -> object | None:
-        """The directory, the store directory, the trust and `want-mass-query`."""
-        return ("file", self.path, self.store_dir, self.trusted, self.want_mass_query)
+        """The directory, the store directory, the trust, `want-mass-query`, and what a write needs."""
+        return (
+            "file",
+            self.path,
+            self.store_dir,
+            self.trusted,
+            self.want_mass_query,
+            self.secret_key,
+            self.compression,
+        )
 
     def to_store(self, store_id: str) -> LocalBinaryCacheStore:
         """Build a ``LocalBinaryCacheStore`` from this spec."""

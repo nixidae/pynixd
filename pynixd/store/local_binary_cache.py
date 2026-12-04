@@ -1,39 +1,55 @@
 """A binary cache in a directory: Nix's `LocalBinaryCacheStore`, `file://`.
 
 `getFile` reads `<dir>/<name>`, and a missing file is a miss
-(`local-binary-cache-store.cc`). pynixd only reads: Nix writes a
-`nix-cache-info` into a cache that lacks one, and pynixd answers with the
-same defaults instead.
+(`local-binary-cache-store.cc`). With a `secret_key` the store also takes
+writes: each file goes to a temporary file in its directory, then a rename
+puts it in place, as `upsertFile` does (`local-binary-cache-store.cc:76`).
 """
 
 from __future__ import annotations
 
 import contextlib
 import io
+import os
+import tempfile
 from typing import TYPE_CHECKING
 
 import anyio
+import anyio.to_thread
 import structlog
+
+from pynixd_store.source import CHUNK
 
 from ..exceptions import CacheFault, NarGone
 from .binary_cache import BinaryCacheStore, default_cache_info, open_codec, parse_cache_info, pull
+from .s3_upload import FileDigest, cache_info_text, compressor
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable
     from pathlib import Path
 
-    from ..config import LocalBinaryCacheSpec
+    from pynixd_store.source import Source
+
+    from ..config import LocalBinaryCacheSpec, NarCompression
     from .binary_cache import NarInfo
+    from .s3_upload import _Compressor
 
 log = structlog.get_logger(__name__)
 
 
 class LocalBinaryCacheStore(BinaryCacheStore):
-    """Read-only Store over a directory in Nix's binary cache layout."""
+    """Store over a directory in Nix's binary cache layout; it writes when its spec names a `secret_key`."""
 
     def __init__(self, spec: LocalBinaryCacheSpec) -> None:
         super().__init__(spec)
         self.path: Path = spec.path
+        self.secret_key_file = spec.secret_key
+        self.compression = spec.compression
+        self._cache_info_written = False
+
+    @property
+    def writable(self) -> bool:
+        return self.secret_key_file is not None
 
     async def start(self, sync_paths: bool = True) -> None:
         if self._started:
@@ -43,7 +59,9 @@ class LocalBinaryCacheStore(BinaryCacheStore):
         except FileNotFoundError:
             self._take_cache_info(default_cache_info(self.priority, self.store_dir))
         else:
+            self._cache_info_written = True
             self._take_cache_info(parse_cache_info(text, self.priority, self.store_dir))
+        await self._load_secret_key()
         self._started = True
 
     async def close(self) -> None:
@@ -73,6 +91,96 @@ class LocalBinaryCacheStore(BinaryCacheStore):
             return None
         except OSError as ex:
             raise CacheFault(f"binary cache '{self.path}': {ex}") from ex
+
+    async def _has_file(self, name: str) -> bool:
+        try:
+            await anyio.Path(self.file(name)).stat()
+        except FileNotFoundError:
+            return False
+        except OSError as ex:
+            raise CacheFault(f"binary cache '{self.path}': {ex}") from ex
+        return True
+
+    async def _write_cache_info(self) -> None:
+        """NIX-DEVIATION (#27): `BinaryCacheStore::init` (`binary-cache-store.cc:56`) writes `nix-cache-info` when it
+        opens a cache that has none, and `LocalBinaryCacheStore::init` (`local-binary-cache-store.cc:123`) creates
+        its directories. pynixd writes the file before the first write instead: a cache that pynixd only reads
+        stays untouched, a read-only one too. Reverse it if a client needs `nix-cache-info` before any path is in.
+        """
+        if self._cache_info_written:
+            return
+        target = self.file("nix-cache-info")
+        if not await self._has_file("nix-cache-info"):
+            await self._io(_write_whole, target, cache_info_text(self.store_dir).encode())
+            log.info("binary_cache_info_written", store_id=self.store_id, path=str(target))
+        self._cache_info_written = True
+
+    async def _put_file(self, name: str, data: bytes, *, content_type: str) -> None:
+        del content_type
+        await self._write_cache_info()
+        await self._io(_write_whole, self.file(name), data)
+
+    async def _put_nar(self, name: str, source: Source, *, size: int, compression: NarCompression) -> FileDigest:
+        del size
+        await self._write_cache_info()
+        out = await self._io(_Pending, self.file(name), compressor(compression))
+        try:
+            while data := await source.read(CHUNK):
+                await self._io(out.write, data)
+            await self._io(out.commit)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(out.drop)
+        return out.digest
+
+    async def _io[*Args, T](self, fn: Callable[[*Args], T], *args: *Args) -> T:
+        """*fn* on a worker thread; an `OSError` becomes the `CacheFault` a write raises."""
+        try:
+            return await anyio.to_thread.run_sync(fn, *args)
+        except OSError as ex:
+            raise CacheFault(f"binary cache '{self.path}': {ex}") from ex
+
+
+class _Pending:
+    """A file in the making next to *target*: compressed, counted, and renamed into place by `commit`."""
+
+    def __init__(self, target: Path, compress: _Compressor) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.tmp.")
+        self._handle = os.fdopen(fd, "wb")
+        self._temp = name
+        self._target = target
+        self._compress = compress
+        self.digest = FileDigest()
+
+    def _out(self, data: bytes) -> None:
+        if data:
+            self._handle.write(data)
+            self.digest.update(data)
+
+    def write(self, data: bytes) -> None:
+        self._out(self._compress.compress(data))
+
+    def commit(self) -> None:
+        self._out(self._compress.flush())
+        self._handle.close()
+        os.chmod(self._temp, 0o644)  # noqa: PTH101 -- the temporary file has a path name only
+        os.replace(self._temp, self._target)  # noqa: PTH105 -- as above
+
+    def drop(self) -> None:
+        """Remove the temporary file, unless `commit` renamed it."""
+        self._handle.close()
+        with contextlib.suppress(FileNotFoundError):  # renamed by `commit`
+            os.unlink(self._temp)  # noqa: PTH108 -- as above
+
+
+def _write_whole(target: Path, data: bytes) -> None:
+    out = _Pending(target, compressor("none"))
+    try:
+        out.write(data)
+        out.commit()
+    finally:
+        out.drop()
 
 
 def _open(path: Path) -> io.BufferedReader:
