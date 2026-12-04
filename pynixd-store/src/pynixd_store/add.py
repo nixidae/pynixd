@@ -12,7 +12,6 @@ holds a path, which the GC skips (`gc.cc:551`).
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import errno
 import fcntl
@@ -24,7 +23,6 @@ import stat
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from enum import IntEnum
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -41,13 +39,21 @@ from nix_daemon_protocol.wire_time import Time
 from . import optimise
 from .builder.refscan import scan_for_references
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
-from .errors import PynixdError
 from .hintfmt import magenta
+from .nar_check import (
+    AddError as AddError,
+    GitMode as GitMode,
+    HashModulo as HashModulo,
+    git_blob_prefix as git_blob_prefix,
+    git_tree as git_tree,
+    refuse_ca,
+    refuse_nar,
+)
 from .nar_fs import ArchiveError, copy_path, dump_path, restore_path
 from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
 from .source import BlockingReader, Prefixed, read_up_to
-from .utils import MTIME_STORE, nix32_encode
+from .utils import MTIME_STORE
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
@@ -71,10 +77,6 @@ SUPPORTS_ACL = hasattr(os, "listxattr")
 """Python has `listxattr` on Linux alone, where Nix sets `NIX_SUPPORT_ACL`."""
 
 _COUNTER = itertools.count(random.getrandbits(32))
-
-
-class AddError(PynixdError):
-    """Nix refuses this import, and the message is Nix's."""
 
 
 @dataclass(frozen=True)
@@ -358,50 +360,6 @@ class HashingReader:
         return data
 
 
-class HashModulo:
-    """`HashModuloSink` (`references.cc:104`): a hash with each self-reference zeroed, then `|<offset>` per match.
-
-    `RewritingSink` keeps the last `len - 1` bytes back, so a match across two
-    pieces is found; matches never overlap, since zeros are not Nix32.
-
-    NIX-DEFECT (#23): Nix 2.34's `RewritingSink::operator()` calls `rewriteStrings(s, rewrites)` without its
-    `matches` (`references.cc:77` of 2.34), so `HashModuloSink::finish` hashes no offset. A tree with its
-    self-references zeroed and one where they are already zeros then share a hash, which the offsets exist to
-    prevent. Nix 2.35 records them. Without *positions* pynixd copies 2.34, so a 2.34 store's outputs land
-    where its own Nix puts them and its imports pass its own check. Fixed upstream since 2.35.
-    """
-
-    def __init__(self, algo: str, modulus: bytes, *, positions: bool = True) -> None:
-        self._positions = positions
-        self._hash = new_hash(algo)
-        self._modulus = modulus
-        self._zero = b"\0" * len(modulus)
-        self._prev = b""
-        self._pos = 0
-        self._matches: list[int] = []
-
-    def update(self, data: bytes) -> None:
-        s = bytearray(self._prev + data)
-        j = s.find(self._modulus)
-        while j >= 0:
-            self._matches.append(self._pos + j)
-            s[j : j + len(self._modulus)] = self._zero
-            j = s.find(self._modulus, j)
-        keep = len(self._modulus) - 1
-        self._prev = bytes(s[len(s) - keep :]) if len(s) > keep else bytes(s)
-        consumed = len(s) - len(self._prev)
-        self._pos += consumed
-        self._hash.update(s[:consumed])
-
-    def finish(self) -> bytes:
-        self._pos += len(self._prev)
-        self._hash.update(self._prev)
-        self._prev = b""
-        for pos in sorted(set(self._matches)) if self._positions else ():
-            self._hash.update(f"|{pos}".encode())
-        return self._hash.digest()
-
-
 def content_hash(
     ca: ContentAddress, path: Path, hash_part: str, dump: Callable[[Path], Iterable[bytes]], *, positions: bool = True
 ) -> bytes:
@@ -425,32 +383,6 @@ def content_hash(
     else:
         raise AddError(f"pynixd does not hash the content address method '{ca.method}'")
     return sink.finish()
-
-
-class GitMode(IntEnum):
-    """`git::Mode` (`git.hh`): the raw mode of a tree entry."""
-
-    DIRECTORY = 0o40000
-    REGULAR = 0o100644
-    EXECUTABLE = 0o100755
-    SYMLINK = 0o120000
-
-
-def git_blob_prefix(size: int) -> bytes:
-    """`git::dumpBlobPrefix`: the header of a blob of *size* bytes."""
-    return b"blob %d\0" % size
-
-
-def git_tree(entries: Iterable[tuple[bytes, int, bytes]]) -> bytes:
-    """`git::dumpTree`: the tree object of (name, mode, digest) entries.
-
-    Entries sort by name as bytes, a directory's name with a trailing `/`.
-    """
-    keyed = sorted(
-        (name + b"/" if mode == GitMode.DIRECTORY else name, name, mode, digest) for name, mode, digest in entries
-    )
-    body = b"".join(b"%o %s\0" % (mode, name) + digest for _, name, mode, digest in keyed)
-    return b"tree %d\0" % len(body) + body
 
 
 def git_hash(path: Path, algo: str) -> tuple[GitMode, bytes]:
@@ -556,10 +488,6 @@ def check_import_signatures(
         raise AddError(str(error)) from error
     if not good:
         raise AddError(f"cannot add path '{magenta(info.path)}' because it lacks a signature by a trusted key")
-
-
-def _sri(digest: bytes) -> str:
-    return "sha256-" + base64.b64encode(digest).decode()
 
 
 def nar_stage(source: Source) -> Stage:
@@ -705,18 +633,7 @@ async def _stage_into_place(
             got, size = await anyio.to_thread.run_sync(stage, staged)
         except ArchiveError as error:
             raise AddError(str(error)) from error
-        expected = parse_any_sha256(str(info.info.nar_hash))
-        if got != expected:
-            specified = _sri(expected)
-            raise AddError(
-                f"hash mismatch importing path '{magenta(path)}';\n"
-                f"  specified: {magenta(specified)}\n  got:       {magenta(_sri(got))}"
-            )
-        if size != info.info.nar_size:
-            raise AddError(
-                f"size mismatch importing path '{magenta(path)}';\n"
-                f"  specified: {magenta(info.info.nar_size)}\n  got:       {magenta(size)}"
-            )
+        refuse_nar(path, parse_any_sha256(str(info.info.nar_hash)), got, size, info.info.nar_size)
         if info.info.ca:
             specified_ca = ContentAddress.parse(str(info.info.ca))
             hash_part = path.rsplit("/", 1)[-1][:32]
@@ -724,12 +641,7 @@ async def _stage_into_place(
             actual = await anyio.to_thread.run_sync(
                 lambda: content_hash(specified_ca, staged, hash_part, dump_path, positions=positions)
             )
-            if actual != specified_ca.digest:
-                raise AddError(
-                    f"ca hash mismatch importing path '{magenta(path)}';\n"
-                    f"  specified: {magenta(f'{specified_ca.algo}:{nix32_encode(specified_ca.digest)}')}\n"
-                    f"  got:       {magenta(f'{specified_ca.algo}:{nix32_encode(actual)}')}"
-                )
+            refuse_ca(path, specified_ca, actual)
         await anyio.to_thread.run_sync(_move_into_place, staged, real, placement)
     finally:
         with anyio.CancelScope(shield=True):
