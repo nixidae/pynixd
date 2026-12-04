@@ -19,7 +19,7 @@ from tests.unit.test_transfer_refuses_an_unsized_path import _info, _Source
 
 
 class _Holding:
-    """Holds *held*, and opens no connection."""
+    """Holds *held*, and adds nothing."""
 
     store_id = "central"
 
@@ -31,8 +31,8 @@ class _Holding:
     async def execute(self, _request: object) -> QueryValidPathsResponse:
         return QueryValidPathsResponse(paths=self._held)
 
-    def transfer_conn(self) -> None:
-        raise AssertionError("a refused transfer must not open a connection")
+    async def add_multiple_to_store(self, *_args: object, **_kwargs: object) -> None:
+        raise AssertionError("a refused transfer must not add a path")
 
 
 OUT, INPUT, FORGED = _info("o", nar_size=96), _info("i", nar_size=96), _info("f", nar_size=96)
@@ -44,11 +44,11 @@ async def _pull(held: set[StorePath], *, only: frozenset[StorePath]) -> None:
     )
 
 
-async def test_a_reference_central_lacks_and_no_output_is_refused_before_a_connection_opens() -> None:
+async def test_a_reference_central_lacks_and_no_output_is_refused_before_a_write() -> None:
     with pytest.raises(BackendError, match=f"source may not add {FORGED.path}"):
         await _pull({INPUT.path}, only=frozenset({OUT.path}))
 
 
 async def test_an_output_and_what_central_holds_reach_the_copy() -> None:
-    with pytest.raises(AssertionError, match="must not open a connection"):
+    with pytest.raises(AssertionError, match="must not add a path"):
         await _pull({INPUT.path, FORGED.path}, only=frozenset({OUT.path}))

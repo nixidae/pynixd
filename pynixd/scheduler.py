@@ -188,7 +188,7 @@ class Scheduler:
             settings=self.ranker.settings,
             trigger=self.trigger,
             strip_handled_features=self.allocator.strip_handled_features,
-            stream=functools.partial(stream_paths_store_to_store, flights=Flights()),  # type: ignore[arg-type]  # zuban-bug: a union type argument fails a callable Protocol; mypy accepts the call
+            stream=functools.partial(stream_paths_store_to_store, flights=Flights()),
             marks=lambda: local.db,
             add_build_log=lambda name, text: write_router(local).add_build_log(name, text),
             output_locations=ctx.output_locations,

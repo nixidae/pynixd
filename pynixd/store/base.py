@@ -42,6 +42,7 @@ from ..exceptions import BackendError, OpNotImplementedError
 from ..experiments import active
 from ..session_options import DaemonHeader
 from ..trust import TrustPolicy
+from .daemon_writes import DaemonWrites
 from .realisation_query import query_realisation_over_wire
 
 if TYPE_CHECKING:
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.signing import SecretKey
+    from pynixd_store.source import Source
 
     from ..config import StoreSpecBase
     from ..connection import ClientConn, Connection
@@ -483,6 +485,35 @@ class Store(ABC):
         ):
             async for chunk in chunks:
                 yield chunk
+
+    async def add_to_store(
+        self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
+    ) -> None:
+        """Nix's `addToStore(info, source)`: the path *info* names, its NAR read from *source*. The daemon takes op 39."""
+        client = self.daemon_client
+        if client is None:
+            raise OpNotImplementedError(f"{type(self).__name__} does not support AddToStoreNarRequest")
+        await DaemonWrites(client).add_to_store(info, source, repair=repair, dont_check_sigs=dont_check_sigs)
+
+    async def add_multiple_to_store(
+        self,
+        count: int,
+        paths: AsyncIterator[tuple[ValidPathInfo, Source]],
+        *,
+        repair: bool = False,
+        dont_check_sigs: bool = False,
+    ) -> None:
+        """Nix's `addMultipleToStore`: *count* paths, each NAR read to its end before the next path.
+
+        The daemon takes them as one op 44. A store with no daemon adds each path with `add_to_store`, in
+        the order *paths* gives, as `Store::addMultipleToStore` does (`store-api.cc:220`).
+        """
+        client = self.daemon_client
+        if client is None:
+            async for info, nar in paths:
+                await self.add_to_store(info, nar, repair=repair, dont_check_sigs=dont_check_sigs)
+            return
+        await DaemonWrites(client).add_multiple_to_store(count, paths, repair=repair, dont_check_sigs=dont_check_sigs)
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
         """The realisation of *key* this store holds: Nix's `queryRealisation`. *by_path* names a binary cache's file layout."""

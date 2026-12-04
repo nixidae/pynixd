@@ -21,12 +21,13 @@ from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest, Re
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.daemon_extensions import QueryClosureWithInfoRequest, QueryClosureWithInfoResponse
-from pynixd.exceptions import BackendError
+from pynixd.exceptions import BackendError, OpNotImplementedError
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time, UnkeyedValidPathInfo
 from pynixd.store.base import Store, marking, unmarked
+from pynixd_store.source import Pieces
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import AsyncIterator, Iterable
 
     from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
 
@@ -184,3 +185,43 @@ async def test_a_store_has_no_external_builders() -> None:
     assert await Store.external_builder_systems(_store(WireStore(QueryPathInfoResponse.fast(valid=False))), None) == (
         frozenset()
     )
+
+
+class NativeStore:
+    """A store with no daemon that adds one path at a time, as a bucket store does."""
+
+    daemon_client = None
+
+    def __init__(self) -> None:
+        self.added: list[tuple[StorePath, bytes, bool]] = []
+
+    async def add_to_store(
+        self, info: ValidPathInfo, source: Pieces, *, repair: bool = False, dont_check_sigs: bool = False
+    ) -> None:
+        del repair
+        self.added.append((info.path, await source.read(64), dont_check_sigs))
+
+
+async def _two_paths() -> AsyncIterator[tuple[ValidPathInfo, Pieces]]:
+    for path, nar in ((HELLO, b"hello"), (GONE, b"gone")):
+        yield ValidPathInfo(path=path, info=INFO), Pieces(_pieces(nar))
+
+
+async def _pieces(nar: bytes) -> AsyncIterator[bytes]:
+    yield nar
+
+
+async def test_a_store_with_no_daemon_adds_many_paths_one_at_a_time() -> None:
+    """`Store::addMultipleToStore` (`store-api.cc:220`): `addToStore` per path, in the order of the stream."""
+    fake = NativeStore()
+
+    await Store.add_multiple_to_store(cast("Store", fake), 2, _two_paths(), dont_check_sigs=True)
+
+    assert fake.added == [(HELLO, b"hello", True), (GONE, b"gone", True)]
+
+
+async def test_a_store_with_no_daemon_and_no_add_refuses_it() -> None:
+    fake = NativeStore()
+
+    with pytest.raises(OpNotImplementedError, match="does not support AddToStoreNarRequest"):
+        await Store.add_to_store(cast("Store", fake), ValidPathInfo(path=HELLO, info=INFO), Pieces(_pieces(b"")))

@@ -70,8 +70,8 @@ class _Source:
     async def execute(self, _request: object, client: object = None) -> QueryClosureWithInfoResponse:  # noqa: ARG002
         return QueryClosureWithInfoResponse(infos=self._infos)
 
-    def transfer_conn(self) -> None:
-        raise AssertionError("a refused transfer must not open a connection")
+    def read_nar(self, _path: object, _nar_size: int) -> None:
+        raise AssertionError("a refused transfer must not read a NAR")
 
 
 class _Destination:
@@ -84,8 +84,8 @@ class _Destination:
     async def execute(self, _request: object) -> QueryValidPathsResponse:
         return QueryValidPathsResponse(paths=set())
 
-    def transfer_conn(self) -> None:
-        raise AssertionError("a refused transfer must not open a connection")
+    async def add_multiple_to_store(self, *_args: object, **_kwargs: object) -> None:
+        raise AssertionError("a refused transfer must not add a path")
 
     def add_path_infos(self, _infos: object) -> None:
         raise AssertionError("a refused transfer registers nothing")
@@ -126,6 +126,6 @@ async def test_one_unsized_path_refuses_the_whole_closure() -> None:
 
 
 async def test_a_sized_closure_is_not_refused_here() -> None:
-    """It gets as far as the connection, which this double refuses to give."""
-    with pytest.raises(AssertionError, match="must not open a connection"):
+    """It gets as far as the write, which this double refuses to take."""
+    with pytest.raises(AssertionError, match="must not add a path"):
         await _transfer([_info("a", nar_size=96)])

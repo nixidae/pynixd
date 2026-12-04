@@ -98,6 +98,7 @@ if TYPE_CHECKING:
     from pynixd_store.content_address import ContentAddress
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import SyncReader
+    from pynixd_store.source import Source
     from pynixd_store.temp_roots import RootWriter
 
     from ..config import LocalSocketStoreSpec
@@ -1410,6 +1411,27 @@ class LocalDBStore(Store):
     async def import_settings(self) -> ImportSettings:
         """What `addToStore` reads of this store's Nix settings. Read once, as the daemon reads them."""
         return await self.engine.settings()
+
+    async def add_to_store(
+        self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
+    ) -> None:
+        """Op 39 on the route the router picks: the engine or the daemon."""
+        write = Write(op="AddToStoreNar", repair=repair, info=info)
+        await self.router.add_to_store(write, source, dont_check_sigs=dont_check_sigs, client=WriteClient())
+
+    async def add_multiple_to_store(
+        self,
+        count: int,
+        paths: AsyncIterator[tuple[ValidPathInfo, Source]],
+        *,
+        repair: bool = False,
+        dont_check_sigs: bool = False,
+    ) -> None:
+        """Op 44 on the route the router picks: the engine, the daemon, or the engine with the daemon per path."""
+        write = Write(op="AddMultipleToStore", repair=repair)
+        await self.router.add_multiple_to_store(
+            write, count, paths, dont_check_sigs=dont_check_sigs, client=WriteClient()
+        )
 
     @property
     def nar_route(self) -> OpRoute:

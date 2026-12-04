@@ -91,7 +91,7 @@ class NarReader:
     pool closes it.
     The pynixd route opens no connection.
 
-    The shadow route dumps a path after the daemon's NAR of it ends, not
+    The shadow route dumps a path once the daemon's last NAR byte is read, not
     beside it as `NarFromPathHandler` does: the substitution queue reads
     inside an async generator, which cannot hold a task group across `yield`.
 
@@ -172,10 +172,11 @@ class NarReader:
                 finished = remaining == 0
                 if shadow is not None:
                     shadow.theirs.update(chunk)
+                    if finished:
+                        # Before the last yield too: a consumer that reads by size closes this generator there.
+                        await shadow.dump()
+                        shadow.compare(nar_size)
                 yield chunk
         finally:
             if not finished:
                 conn.dirty = True
-        if shadow is not None:
-            await shadow.dump()
-            shadow.compare(nar_size)

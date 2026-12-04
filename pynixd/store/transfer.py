@@ -9,22 +9,13 @@ from typing import TYPE_CHECKING, Final, Literal
 
 import anyio
 import structlog
-from anyio.lowlevel import checkpoint
 
-from nix_daemon_protocol.add_multiple_to_store import (
-    AddMultipleToStoreRequest,
-    AddMultipleToStoreResponse,
-    path_info_version,
-)
 from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
 
 from .. import metrics
 from ..exceptions import BackendError, leaves
-from ..serde.context import ReadContext
-from ..write_router import Write, WriteClient
 from .copied import as_copied
-from .local_db import LocalDBStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Iterator
@@ -32,10 +23,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.source import Source
 
-    from ..connection import Connection
-    from .daemon import DaemonStore
-
-    type TransferEnd = DaemonStore | LocalDBStore
+    from .base import Store
 
 
 log = structlog.get_logger(__name__)
@@ -48,8 +36,6 @@ Enough to see a pattern, and not the whole closure in one log line."""
 _SELF_HEAL_ROUNDS: Final[int] = 4
 """Sends of one copy: the first, and one per path the destination refused
 after it reported the path valid. Issue #887."""
-
-_ADD_MULTIPLE: Final = Write(op="AddMultipleToStore")
 
 _INVALID_PATH = re.compile(r"path '(?:\x1b\[[0-9;]*m)?([^'\x1b]+)(?:\x1b\[[0-9;]*m)?' is not valid")
 """`InvalidPath` of Nix (`src/libstore/store-api.cc`), coloured or not."""
@@ -141,8 +127,8 @@ def _referenced_first(infos: list[ValidPathInfo]) -> list[ValidPathInfo]:
 
 
 async def stream_paths_store_to_store(
-    src: TransferEnd,
-    dst: TransferEnd,
+    src: Store,
+    dst: Store,
     paths: Iterable[StorePath],
     cancel_event: anyio.Event | None = None,
     *,
@@ -249,8 +235,8 @@ async def stream_paths_store_to_store(
 
 
 async def _stream_checked(
-    src: TransferEnd,
-    dst: TransferEnd,
+    src: Store,
+    dst: Store,
     to_transfer: list[ValidPathInfo],
     cancel_event: anyio.Event | None,
     peer_store_id: str | None,
@@ -276,22 +262,10 @@ async def _stream_checked(
             f"so {dst.store_id} cannot be told how much to read. A size of zero means unknown.",
         )
 
-    # 3. Stream the missing paths. Each NAR is the source's `read_nar`, on the route the source picks; its
-    # pool gives each read the connection the read before it gave back.
-    if isinstance(dst, LocalDBStore) and await dst.router.engine_takes(_ADD_MULTIPLE):
-        # The copy is an AddMultipleToStore into *dst*, so it takes that op's route.
-        await dst.router.add_multiple_to_store(
-            _ADD_MULTIPLE,
-            len(to_transfer),
-            _nars_of(src, to_transfer, cancel_event),
-            dont_check_sigs=True,
-            client=WriteClient(),
-        )
-    else:
-        log.debug("stream_paths_acquire_dst", src=src.store_id, dst=dst.store_id)
-        async with dst.transfer_conn() as dst_conn:
-            log.debug("stream_paths_acquired_dst", src=src.store_id, dst=dst.store_id, conn_id=dst_conn.id)
-            await _stream_paths_over_conns(src, dst_conn, to_transfer, cancel_event)
+    # 3. Stream the missing paths: each NAR is the source's `read_nar`, on the route the source picks, and *dst*
+    # adds them all as one AddMultipleToStore, on the route it picks. The source's pool gives each read the
+    # connection that the read before it gave back.
+    await dst.add_multiple_to_store(len(to_transfer), _nars_of(src, to_transfer, cancel_event), dont_check_sigs=True)
 
     moved = sum(info.info.nar_size for info in to_transfer)
     if peer_store_id is not None and direction is not None:
@@ -304,7 +278,7 @@ async def _stream_checked(
 
 
 async def _nars_of(
-    src: TransferEnd, to_transfer: list[ValidPathInfo], cancel_event: anyio.Event | None
+    src: Store, to_transfer: list[ValidPathInfo], cancel_event: anyio.Event | None
 ) -> AsyncIterator[tuple[ValidPathInfo, Source]]:
     for info in to_transfer:
         if cancel_event and cancel_event.is_set():
@@ -312,60 +286,3 @@ async def _nars_of(
             return
         async with Pieces(src.read_nar(info.path, info.info.nar_size)) as nar:
             yield info, nar
-
-
-async def _stream_paths_over_conns(
-    src: TransferEnd,
-    dst_conn: Connection,
-    to_transfer: list[ValidPathInfo],
-    cancel_event: anyio.Event | None,
-) -> None:
-    """Stream already-selected path infos from *src* over an established destination connection."""
-    req = AddMultipleToStoreRequest(
-        repair=False,
-        dont_check_sigs=True,
-    )
-    await dst_conn.send_request(req)
-    await dst_conn.w.drain()
-
-    async def read_response() -> AddMultipleToStoreResponse:
-        log.debug("stream_paths_wait_response", dst_conn=dst_conn.id, count=len(to_transfer))
-        response = await AddMultipleToStoreResponse.from_reader(ReadContext.from_conn(dst_conn))
-        log.debug("stream_paths_response_read", dst_conn=dst_conn.id, count=len(to_transfer))
-        return response
-
-    async with anyio.create_task_group() as tg:
-        # The group waits for the reader on exit, which is what the
-        # `await response_task` at the end of this block used to do.
-        tg.start_soon(read_response)
-        fw = dst_conn.w.framed()
-        fw.write_uint64(len(to_transfer))
-        info_version = path_info_version(dst_conn.version, dst_conn.standard_features)
-
-        for info in to_transfer:
-            if cancel_event and cancel_event.is_set():
-                log.info("stream_paths_transfer_cancelled")
-                break
-
-            path = info.path
-            log.debug(
-                "stream_paths_path_start",
-                dst_conn=dst_conn.id,
-                path=str(path),
-                nar_size=info.info.nar_size,
-            )
-            dst_conn.op_log.append("AddToStoreNar (stream_paths_to)")
-
-            fw.write(await info.bytes_wire(*info_version))
-
-            async with contextlib.aclosing(src.read_nar(path, info.info.nar_size)) as chunks:
-                async for chunk in chunks:
-                    fw.write(chunk)
-                    await fw.drain()
-                    # See `wire.forward_raw`: neither end reaches the event loop on its own.
-                    await checkpoint()
-            await dst_conn.w.drain()
-            log.debug("stream_paths_path_sent", dst_conn=dst_conn.id, path=str(path))
-
-        await fw.finalize()
-        await dst_conn.w.drain()

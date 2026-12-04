@@ -28,12 +28,13 @@ from pynixd.serde import (
 )
 from pynixd.sessions import ClientSessions
 from pynixd.state_models import StoreTransfer
-from pynixd.store import transfer as transfer_module
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd.substitution_queue import SubstitutionCandidate, SubstitutionQueue
 from tests._conftest.wire_answers import closure_with_info_over_execute, valid_over_execute
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from pynixd.store import Store
 
 _ZERO_HASH = "0" * 64
@@ -97,8 +98,10 @@ class _Src:
     async def execute(self, _request: object, client: object = None) -> QueryClosureWithInfoResponse:  # noqa: ARG002
         return QueryClosureWithInfoResponse(infos=self._infos)
 
-    def transfer_conn(self) -> Any:
-        return _Conn("src")
+    async def read_nar(self, _path: StorePath, _nar_size: int) -> AsyncIterator[bytes]:
+        """No NAR: the destination adds the infos and reads no byte."""
+        return
+        yield b""
 
 
 class _Dst:
@@ -108,64 +111,45 @@ class _Dst:
 
     def __init__(self, held: set[StorePath]) -> None:
         self._held = held
+        self.added: list[ValidPathInfo] = []
 
     query_valid_paths = valid_over_execute
 
     async def execute(self, _request: object) -> QueryValidPathsResponse:
         return QueryValidPathsResponse(paths=self._held)
 
-    def transfer_conn(self) -> Any:
-        return _Conn("dst")
+    async def add_multiple_to_store(
+        self, _count: int, paths: AsyncIterator[tuple[ValidPathInfo, object]], *, dont_check_sigs: bool
+    ) -> None:
+        del dont_check_sigs
+        self.added.extend([info async for info, _nar in paths])
 
     def add_path_infos(self, _infos: object) -> None:
         return None
 
 
-class _Conn:
-    """A connection the monkeypatched stream never touches."""
-
-    def __init__(self, conn_id: str) -> None:
-        self.id = conn_id
-
-    async def __aenter__(self) -> _Conn:
-        return self
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-
-async def test_stream_counts_only_moved_bytes_under_peer_and_direction(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_stream_counts_only_moved_bytes_under_peer_and_direction() -> None:
     """The already-valid filter runs first, so held paths count nothing."""
     infos = [_info("a", 100), _info("b", 50), _info("c", 25)]
-    streamed: list[ValidPathInfo] = []
-
-    async def _no_stream(src_conn: object, dst_conn: object, to_transfer: list[ValidPathInfo], cancel: object) -> None:
-        streamed.extend(to_transfer)
-
-    monkeypatch.setattr(transfer_module, "_stream_paths_over_conns", _no_stream)
+    dst = _Dst({infos[2].path})
     before = _delta("vol-peer")
     await stream_paths_store_to_store(
         cast("Any", _Src(infos)),
-        cast("Any", _Dst({infos[2].path})),
+        cast("Any", dst),
         [info.path for info in infos],
         peer_store_id="vol-peer",
         direction="out",
     )
-    assert [info.path for info in streamed] == [infos[0].path, infos[1].path]
+    assert [info.path for info in dst.added] == [infos[0].path, infos[1].path]
     after = _delta("vol-peer")
     assert after["bytes_out"] - before["bytes_out"] == 150
     assert after["paths_out"] - before["paths_out"] == 2
     assert after["bytes_in"] - before["bytes_in"] == 0
 
 
-async def test_stream_without_a_peer_records_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_stream_without_a_peer_records_nothing() -> None:
     """Callers that name no peer get the old behaviour: bytes move, count none."""
     infos = [_info("a", 96)]
-
-    async def _no_stream(src_conn: object, dst_conn: object, to_transfer: list[ValidPathInfo], cancel: object) -> None:
-        return None
-
-    monkeypatch.setattr(transfer_module, "_stream_paths_over_conns", _no_stream)
     await stream_paths_store_to_store(
         cast("Any", _Src(infos)),
         cast("Any", _Dst(set())),
