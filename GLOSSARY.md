@@ -35,6 +35,15 @@ The transport to one S3 bucket, with no store rules (`pynixd/store/s3_bucket.py`
 ### Stage and Publish
 The two steps of a write to a binary cache (`BinaryCacheStore`, `pynixd/store/binary_cache.py`). `stage` puts the NAR object; `publish` puts the narinfo, which is the commit: a client sees the path only after it. NARs stage in parallel, and narinfos publish references first. `add_to_store` does both, so a transfer can end in a cache. The S3 bucket, a `file://` directory and the GitHub Actions cache are the transports.
 
+### Stream Check
+The checks of an added path made from its NAR's bytes, with no file on disk (`NarCheck`, `pynixd-store/src/pynixd_store/nar_check.py`): the NAR grammar, the NAR hash and size, and the content address. It refuses in the same words as the on-disk add. `CheckedSource` puts it in front of an upload, so a refused NAR never reaches the commit. `check_source` reads and checks a stream with nothing written. `NarParser` (`nar_parse.py`) is the grammar under it and under `restore_path`.
+
+### Drv Reader
+Where registration finds a `.drv` and its input drvs (`register.DrvReader`): `on_disk` reads the store's files, and `with_added` takes the bytes of drvs that the same add carries, such as a stream check's `NarChecked.drv`.
+
+### Path Locks
+Locks per store path held in the process (`PathLocks`, `pynixd-store/src/pynixd_store/path_locks.py`), for a store with no `<path>.lock` file to `flock`. They are enough only while one process writes the store.
+
 ### DAG (Directed Acyclic Graph)
 The dependency graph of derivations. `pynixd`'s scheduler is "DAG-aware," meaning it understands the order in which builds must execute based on their dependencies.
 
