@@ -34,6 +34,7 @@ Designs: options weighed against measurements, and the one recommended.
 
 design/builder
 design/build-pods
+design/build-pod-isolation
 design/daemonless
 design/store-engine
 design/store-model
