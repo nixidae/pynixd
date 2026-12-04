@@ -32,7 +32,6 @@ from pynixd_store.utils import nix32_encode
 
 from .. import metrics
 from ..exceptions import CacheFault, NarGone
-from ..serde import QueryPathInfoRequest
 from .binary_cache import BinaryCacheStore, NarInfo, default_cache_info, open_codec, pull
 from .daemon import DaemonStore
 from .gha_cache_api import GhaCacheApi, GhaCredentials, RateLimited, SignedUrl
@@ -324,10 +323,9 @@ class GhaCacheStore(BinaryCacheStore):
             log.debug("gha_cache_entry_present", store_id=self.store_id, path=str(path))
             return
         key, upload_url = await self._new_entry(api, hash_part)
-        resp = await local.execute(QueryPathInfoRequest(path=path))
-        if not resp.valid or resp.info is None:
+        info = await local.query_path_info(path)
+        if info is None:
             raise RuntimeError(f"built output {path} is not valid in {local.store_id}")
-        info = ValidPathInfo(path=path, info=resp.info)
         spool = await anyio.to_thread.run_sync(
             lambda: tempfile.TemporaryFile(prefix="pynixd-gha-")  # noqa: SIM115 -- closed in a thread below
         )

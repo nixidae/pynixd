@@ -32,7 +32,7 @@ from pynixd_store.signing import PublicKey, SecretKey, check_signatures, sign_pa
 from pynixd_store.url import display_url
 
 from ..exceptions import CacheFault, CacheUnopened, PathGone
-from ..serde import QueryPathInfoRequest
+from .base import unmarked
 from .binary_cache import parse_cache_info
 from .daemon import DaemonStore
 from .http_binary_cache import HTTPBinaryCacheStore
@@ -316,12 +316,11 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             raise CacheFault(f"{self.store_id} has no secret_key, so it does not upload", status=403)
         if not isinstance(local, (DaemonStore, LocalDBStore)):
             raise TypeError(f"{local.store_id} serves no NARs to upload")
-        request = QueryPathInfoRequest(path=path)
         # An upload reads a GC candidate: marking it would make it fresh again.
-        resp = await (local.execute(request, mark=False) if isinstance(local, LocalDBStore) else local.execute(request))
-        if not resp.valid or resp.info is None:
+        with unmarked():
+            info = await local.query_path_info(path)
+        if info is None:
             raise PathGone(f"{path} is not valid in {local.store_id}")
-        info = ValidPathInfo(path=path, info=resp.info)
         signature = Signature(sign_path_info(key, info))
         info = ValidPathInfo(path=path, info=info.info.model_copy(update={"sigs": {*info.info.sigs, signature}}))
         url = nar_object(info, self.compression)

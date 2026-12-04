@@ -945,17 +945,15 @@ class DaemonStore(ScheduledStore):
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         """Fetch and parse a .drv file from the daemon via NAR stream."""
 
-        from ..serde import IsValidPathRequest, NarFromPathRequest, QueryPathInfoRequest, StorePath
+        from ..serde import NarFromPathRequest, StorePath
 
         sp = StorePath(path=str(drv_store_path))
 
-        valid_resp = await self.execute(IsValidPathRequest(path=sp))
-        if not valid_resp.valid:
+        found = await self.query_path_info(sp)
+        if found is None:
             log.warning("drv_not_found", drv_path=str(drv_store_path), reason="not_valid")
             return None
-
-        info_resp = await self.execute(QueryPathInfoRequest(path=sp))
-        nar_size = info_resp.info.nar_size if info_resp.valid and info_resp.info is not None else 0
+        nar_size = found.info.nar_size
 
         async with self.transfer_conn() as conn:
             await conn.send_request(NarFromPathRequest(path=sp))

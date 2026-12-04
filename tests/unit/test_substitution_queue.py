@@ -27,6 +27,7 @@ from pynixd.substitution_queue import (
 )
 from pynixd_store.store_path import StorePath
 from tests._conftest.all_of import all_of
+from tests._conftest.wire_answers import path_info_over_execute
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -60,6 +61,8 @@ class FakeSubstituter:
         self.nar_size = nar_size
         self.priority = priority
         self.queries = 0
+
+    query_path_info = path_info_over_execute
 
     async def execute(self, request: WireRequest, **kwargs: Any) -> QueryPathInfoResponse:
         del request, kwargs

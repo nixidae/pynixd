@@ -23,7 +23,7 @@ from pynixd_store.url import display_url
 from . import metrics
 from .answer import Answer
 from .exceptions import NarGone, OpNotImplementedError, leaves
-from .serde import QueryPathInfoRequest, StorePath
+from .serde import StorePath
 from .store import is_binary_cache
 from .store.local_db import write_router
 from .store_url import is_own_cache, reference_key
@@ -663,7 +663,7 @@ class SubstitutionQueue:
         started = time.monotonic()
         try:
             with anyio.fail_after(self.ctx.settings.substitution_query_timeout):
-                response = await store.execute(QueryPathInfoRequest(path=there))
+                found = await store.query_path_info(there)
         except OpNotImplementedError:
             counted("unsupported")
             return SubstitutionQueryResult(store_id=store.store_id, path_info=None, query_succeeded=False)
@@ -686,7 +686,7 @@ class SubstitutionQueue:
         finally:
             metrics.SUBSTITUTER_QUERY_DURATION.labels(store_id=store.store_id).observe(time.monotonic() - started)
 
-        info = response.info if response.valid else None
+        info = found.info if found is not None else None
         if info is not None and there != path:
             # `store-api.cc:481`: from another store directory, only a path its address gives, with no references.
             whole = f"{store.store_dir}/{there.base()}"
