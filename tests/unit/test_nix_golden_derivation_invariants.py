@@ -18,7 +18,7 @@ import pytest
 
 from pynixd_store.content_address import ContentAddress, Method, content_addressed_path
 from pynixd_store.drv_parser import Derivation
-from pynixd_store.register import RegistrationError, derivation_outputs
+from pynixd_store.register import DrvReader, RegistrationError, derivation_outputs, on_disk, with_added
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput
 from tests._conftest.nix_golden import gtest_cases, unit_test_data
@@ -88,8 +88,28 @@ class Store:
         return str(path)
 
     async def check(self, drv: Derivation, name: str) -> tuple[dict[str, str], list[str]]:
+        """The outputs and warnings of *drv*, checked from its bytes before its file exists, then from the file.
+
+        Both must agree: a store with no files on disk registers from the NAR's bytes (nixidae/nixidae#1843).
+        """
+        path = str(drv.compute_store_path(name))
+        read = on_disk(self.layout)
+        from_bytes = await self._outputs(path, with_added({path: drv.serialize().encode()}, "/nix/store", read))
+        await self.write(drv, name)
+        from_file = await self._outputs(path, read)
+        assert from_bytes == from_file
+        if isinstance(from_file, str):
+            raise RegistrationError(from_file)
+        return from_file
+
+    @staticmethod
+    async def _outputs(path: str, read: DrvReader) -> tuple[dict[str, str], list[str]] | str:
+        """The outputs and warnings, or the refusal's words."""
         warnings: list[str] = []
-        outputs = await derivation_outputs(await self.write(drv, name), self.layout, FEATURES, warnings)
+        try:
+            outputs = await derivation_outputs(path, "/nix/store", FEATURES, warnings, read)
+        except RegistrationError as error:
+            return str(error)
         return outputs, [ANSI.sub("", w) for w in warnings]
 
     async def refusal(self, drv: Derivation, name: str) -> str:

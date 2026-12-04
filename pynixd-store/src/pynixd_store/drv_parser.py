@@ -1161,9 +1161,18 @@ async def read_drv_file(drv_store_path: StorePath | str, layout: StoreLayout) ->
     path = anyio.Path(layout.real_store_dir / name[len(prefix) :])
     if not await path.exists():
         return None
-    raw = await path.read_bytes()
-    # `readDerivationCommon` (`store-api.cc:1191`): an empty file has its own message, the name must be a
-    # derivation's (`nameFromPath`), and each format error names the derivation.
+    return await parse_store_drv(name, await path.read_bytes(), str(layout.store_dir))
+
+
+async def parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
+    """The derivation in *raw*, the bytes of the store path *name*: `readDerivationCommon` (`store-api.cc:1191`).
+
+    An empty file has its own message, the name must be a derivation's (`nameFromPath`), and each format error
+    names the derivation.
+    """
+    prefix = f"{store_dir}/"
+    if not name.startswith(prefix):
+        raise ValueError(f"{name!r} is not a path of the store at {store_dir}")
     base = name[len(prefix) :]
     try:
         if not raw:

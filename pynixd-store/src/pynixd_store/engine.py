@@ -379,10 +379,12 @@ class StoreEngine:
             report=report,
         )
 
-    async def register_valid_paths(self, infos: Iterable[ValidPathInfo], report: Report | None = None) -> None:
+    async def register_valid_paths(
+        self, infos: Iterable[ValidPathInfo], report: Report | None = None, read: register.DrvReader | None = None
+    ) -> None:
         """Make *infos* valid in Nix's own tables, as `LocalStore::registerValidPaths` does.
 
-        The files must already be in the store. `RegistrationError` carries
+        The files must already be in the store, unless *read* gives each `.drv` and its inputs. `RegistrationError` carries
         Nix's reason for a path Nix would refuse. *report* gets each warning of
         `checkInvariants`, before the write, where Nix prints it.
         """
@@ -392,7 +394,9 @@ class StoreEngine:
         if not self.writable and not self.read_only:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
         features = (await self.settings()).experimental_features
-        registrations = [await register.prepare(info, self.layout, features) for info in infos]
+        reader = read or register.on_disk(self.layout)
+        store_dir = str(self.layout.store_dir)
+        registrations = [await register.prepare(info, store_dir, features, reader) for info in infos]
         if report is not None:
             for registration in registrations:
                 for warning in registration.warnings:

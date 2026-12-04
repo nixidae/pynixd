@@ -27,12 +27,12 @@ from .content_address import (
     store_path_name,
 )
 from .drv_hash import has_deferred_input, make_output_path, output_hashes, output_path_name
-from .drv_parser import BUILDER_RPC, read_drv_file
+from .drv_parser import BUILDER_RPC, parse_store_drv, read_drv_file
 from .errors import PynixdError
 from .hintfmt import WARNING_PREFIX, magenta, missing_feature
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
@@ -73,10 +73,40 @@ def _signatures(sigs: Iterable[Signature]) -> tuple[str, ...]:
     return tuple(sig.to_str() for sig in ordered)
 
 
-async def prepare(info: ValidPathInfo, layout: StoreLayout, features: Collection[str]) -> Registration:
-    """What `addValidPath` would write for *info*, or `RegistrationError` where Nix refuses."""
+type DrvReader = Callable[[str], Awaitable[Derivation | None]]
+"""The derivation at a store path, or `None` when the store has no such path."""
+
+
+def on_disk(layout: StoreLayout) -> DrvReader:
+    """Each `.drv` from its file in *layout*."""
+
+    async def read(path: str) -> Derivation | None:
+        return await read_drv_file(path, layout)
+
+    return read
+
+
+def with_added(added: Mapping[str, bytes], store_dir: str, read: DrvReader) -> DrvReader:
+    """The `.drv` files of *added*, by path, from their bytes; every other path from *read*.
+
+    A store with no files on disk registers a path from the bytes its NAR held (`nar_check.NarChecked.drv`).
+    """
+
+    async def read_added(path: str) -> Derivation | None:
+        raw = added.get(path)
+        if raw is None:
+            return await read(path)
+        return await parse_store_drv(path, raw, store_dir)
+
+    return read_added
+
+
+async def prepare(info: ValidPathInfo, store_dir: str, features: Collection[str], read: DrvReader) -> Registration:
+    """What `addValidPath` would write for *info*, or `RegistrationError` where Nix refuses.
+
+    *read* gives a `.drv` path's derivation and those of its inputs.
+    """
     path = str(info.path)
-    store_dir = str(layout.store_dir)
     unkeyed = info.info
     # `registerValidPaths` asserts SHA-256 (`local-store.cc:910`) and writes Base16. A daemon's
     # wire carries Base16 and a narinfo Nix32; `Hash::parseAny` reads both (`worker-protocol.cc:372`).
@@ -99,7 +129,7 @@ async def prepare(info: ValidPathInfo, layout: StoreLayout, features: Collection
     outputs: dict[str, str] = {}
     warnings: list[str] = []
     if path.endswith(_DRV_EXTENSION):
-        outputs = await derivation_outputs(path, layout, features, warnings)
+        outputs = await derivation_outputs(path, store_dir, features, warnings, read)
 
     deriver = str(unkeyed.deriver) if unkeyed.deriver else None
     return Registration(
@@ -119,14 +149,14 @@ async def prepare(info: ValidPathInfo, layout: StoreLayout, features: Collection
 
 
 async def derivation_outputs(
-    drv_path: str, layout: StoreLayout, features: Collection[str], warnings: list[str]
+    drv_path: str, store_dir: str, features: Collection[str], warnings: list[str], read: DrvReader
 ) -> dict[str, str]:
     """`readInvalidDerivation`, `checkInvariants` and `outputsAndOptPaths` (`local-store.cc:731`).
 
     Only an output with a path gets a row: a floating, deferred or impure one has none. The parse requires
     the store's own *features*.
     """
-    parsed = await read_drv_file(drv_path, layout)
+    parsed = await read(drv_path)
     if parsed is None:
         raise RegistrationError(f"getting status of '{magenta(drv_path)}': No such file or directory")
     # The name is the path's, never `env["name"]`: `parseDerivation` takes it from the path (`derivations.cc:444`),
@@ -135,17 +165,16 @@ async def derivation_outputs(
     if (missing := _missing_feature(parsed, drv_name, features)) is not None:
         raise RegistrationError(missing)
     try:
-        return await _check_invariants(parsed, drv_path, drv_name, layout, warnings)
+        return await _check_invariants(parsed, drv_path, drv_name, store_dir, warnings, read)
     except RegistrationError as error:
         # `Derivation::checkInvariants(store, drvPath)` (`derivations.cc:1398`) traces every check below the name.
         raise error.with_trace(f"while checking derivation '{magenta(drv_path)}'") from None
 
 
 async def _check_invariants(
-    parsed: Derivation, drv_path: str, drv_name: str, layout: StoreLayout, warnings: list[str]
+    parsed: Derivation, drv_path: str, drv_name: str, store_dir: str, warnings: list[str], read: DrvReader
 ) -> dict[str, str]:
     """`Derivation::checkInvariants(store)`: the output types and paths, and the variable that names each."""
-    store_dir = str(layout.store_dir)
     _check_output_types(parsed)
     # `checkInvariants` of Nix master (`derivations.cc:381`, `:397`): a builder-rpc-v0 builder sees no output path,
     # so no variable names one, and only a content-addressed derivation may use it.
@@ -157,9 +186,6 @@ async def _check_invariants(
             f"derivation uses the '{magenta(BUILDER_RPC)}' feature, which may only be used with content-addressing "
             "derivations"
         )
-
-    async def read(path: str) -> Derivation | None:
-        return await read_drv_file(path, layout)
 
     hashes: dict[str, str] | None = None
     deferred: bool | None = None
