@@ -18,7 +18,6 @@ import nacl.signing
 import pytest
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
-from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest, QueryValidPathsResponse
 from nix_daemon_protocol.signature import Signature
 from pynixd.build_job import CENTRAL_SECONDS
 from pynixd.build_queue import BuildQueue
@@ -119,11 +118,11 @@ class _PodStore:
 class _Holding(FakeLocal):
     """The local store, which holds every path a pod added."""
 
-    async def execute(self, request: WireRequest, client: ClientConn | None = None) -> Any:  # noqa: ANN401 -- the base's
-        del client
-        if isinstance(request, QueryValidPathsRequest):
-            return QueryValidPathsResponse(paths=set(request.paths))
-        return await super().execute(request)
+    async def query_valid_paths(
+        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
+    ) -> set[StorePath]:
+        del substitute, logs
+        return set(paths)
 
 
 @pytest.mark.anyio

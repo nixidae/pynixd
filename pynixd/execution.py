@@ -139,11 +139,10 @@ def machine_fault(result: BuildResult) -> str | None:
 
 
 class Answers(Protocol):
-    """A store that answers an operation."""
+    """A store, as execution reads and writes it: through the plain methods of `Store`."""
 
     @property
     def store_id(self) -> StoreId: ...
-    async def execute(self, request: WireRequest, client: ClientConn | None = None) -> Any: ...
     async def query_valid_paths(
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
     ) -> set[StorePath]: ...

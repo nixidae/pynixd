@@ -7,11 +7,10 @@ a member execution reads. nixidae/nixidae#1246.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from pynixd.config import PlacementTraceSettings, StoreRankingSettings
-from pynixd.daemon_extensions.query_closure_with_info import QueryClosureWithInfoResponse
 from pynixd.execution import Executor
 from pynixd.placement_trace import PlacementTrace
 from pynixd.serde import (
@@ -25,7 +24,6 @@ from pynixd.serde import (
     DrvOutput,
     Realisation,
 )
-from pynixd.store.base import Store
 from pynixd_store.builder.settings import BuildSettings, NotBuiltHere
 from pynixd_store.store_path import StorePath
 from tests._conftest.placement import FakeConn as FakeConn, FakeStore
@@ -50,29 +48,31 @@ if TYPE_CHECKING:
 
 
 class FakeLocal:
-    """The local store: it answers a closure query with *infos*."""
+    """The local store: it holds *infos*, and answers every closure query with all of them."""
 
     def __init__(self, infos: Iterable[ValidPathInfo] = ()) -> None:
         self.store_id = LOCAL_STORE_ID
         self.infos = list(infos)
-
-    async def execute(self, request: WireRequest, client: ClientConn | None = None) -> Any:
-        del request, client
-        return QueryClosureWithInfoResponse(infos=self.infos)
+        self.realisations: dict[DrvOutput, Realisation] = {}
 
     async def query_valid_paths(
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
     ) -> set[StorePath]:
-        return await Store.query_valid_paths(cast("Store", self), paths, substitute=substitute, logs=logs)
+        del substitute, logs
+        held = {info.path for info in self.infos}
+        return {path for path in paths if path in held}
 
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
-        return await Store.query_closure_with_info(cast("Store", self), paths)
+        del paths
+        return list(self.infos)
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        await Store.register_drv_output(cast("Store", self), realisation, drv_path)
+        del drv_path
+        self.realisations[realisation.id] = realisation
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
-        return await Store.find_realisation(cast("Store", self), key, drv_path, by_path=by_path)
+        del drv_path, by_path
+        return self.realisations.get(key)
 
 
 class FakeRoots:
@@ -130,23 +130,22 @@ class FakeSandbox:
     def engine(self) -> FakeEngine:
         return FakeEngine(self.roots)
 
-    async def execute(self, request: WireRequest, client: ClientConn | None = None) -> Any:
-        del request, client
-        return QueryClosureWithInfoResponse(infos=[])
-
     async def query_valid_paths(
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
     ) -> set[StorePath]:
-        return await Store.query_valid_paths(cast("Store", self), paths, substitute=substitute, logs=logs)
+        del paths, substitute, logs
+        return set()
 
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
-        return await Store.query_closure_with_info(cast("Store", self), paths)
+        del paths
+        return []
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        await Store.register_drv_output(cast("Store", self), realisation, drv_path)
+        del realisation, drv_path
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
-        return await Store.find_realisation(cast("Store", self), key, drv_path, by_path=by_path)
+        del key, drv_path, by_path
+        return None
 
     async def local_build_settings(
         self, request: BuildDerivationRequest, options: SetOptionsRequest | None
