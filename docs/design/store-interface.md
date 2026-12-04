@@ -115,6 +115,30 @@ capability: the store answers it inside a method.
 The step for each site reads its context again. A site can move to another
 row when its code says so.
 
+Step 5 found a fifth question: **is this pynixd's own store**, with its
+engine, its write router and its op routes? The sites use those members
+directly: `engine`, `router`, `routes`, `recursive_server`, `action_server`,
+`sign_added`, `add_text_to_store`. A method on `Store` for each would only
+copy `LocalDBStore`'s surface onto the base class, so these sites keep
+`isinstance`.
+
+| site | without `LocalDBStore` |
+| --- | --- |
+| `instance.py` (recursive server), `goals/engine.py` (GC while building, repairs here), `handlers/_import.py` (admin signing) | the feature is off, with no error |
+| `instance.py` (REAPI), `goals/engine.py` (`_local_db`), `recursive.py`, `execution.py` (farm), `pod_build.py` | raises |
+| `gc.py`, `goals/substitute_paths.py` | the daemon answers |
+
+The bucket store (nixidae/nixidae#1845) decides this row. An engine under
+`LocalDBStore` (seam B) needs no change here. A new store class (seam A)
+needs a home for each site first.
+
+The route sites of the NAR and of writes (`nar_reader.py`,
+`handlers/nar_from_path.py`, `transfer.py`, `write_router`) move to step 7.
+`transfer.py` holds one `NarReader` connection for many paths, so the
+`LocalDBStore` override of `read_nar` and the transfer change together.
+`scheduler.py`'s `here` and `_sandbox_at` feed a `Sandbox` parameter and
+move to step 8.
+
 **`local_builder`** is the builder that builds into this store, or `None`.
 The scheduler reads it for every store, so a store that speaks the worker
 protocol and builds nothing is no candidate. With `None` on the local store,
@@ -162,7 +186,9 @@ parity and the differential suite prove that no answer moved.
    `add_multiple_to_store` wait for step 7: the transfers are their only
    internal caller, and the transfer decides their shape.
 4. `local_builder`; the scheduler, placement and execution take it.
-5. The capability sites, one row of the capability table per commit.
+5. The capability sites, one row of the capability table per commit: the
+   database and the NAR stream. The routes move to step 7, and pynixd's own
+   store waits for the bucket store's seam.
 6. The wire adapter. `BinaryCacheStore` becomes a native store, and its own
    `execute` goes.
 7. `add_to_store` and `add_multiple_to_store` on `Store`, and transfers
