@@ -1448,26 +1448,10 @@ class LocalDBStore(Store):
                 yield chunk
 
     async def nar_pieces(self, path: StorePath) -> AsyncGenerator[bytes]:
-        """The NAR of *path*, dumped from the store's files (`Store::narFromPath`, `store-api.cc:385`).
-
-        Each piece is read on a worker thread, one hop per piece of about 64
-        KiB. A thread that fed a queue would need a task group across the
-        `yield`, which an async generator cannot hold.
-
-        The files are where `StoreEngine.files_of` says: this store's `real_store_dir`, or a lower store's. `on_disk` reads the
-        process's one store setting, which in a process with several chroot
-        stores names whichever was set last.
-        """
-        from anyio.to_thread import run_sync
-
-        from pynixd_store.nar_fs import dump_path
-
-        pieces = dump_path(self.engine.files_of(path))
-        try:
-            while (piece := await run_sync(next, pieces, None)) is not None:
+        """The NAR of *path*, as the engine holds it (`StoreEngine.nar_pieces`)."""
+        async with contextlib.aclosing(self.engine.nar_pieces(path)) as pieces:
+            async for piece in pieces:
                 yield piece
-        finally:
-            pieces.close()
 
     async def register_valid_paths(self, infos: Iterable[ValidPathInfo]) -> None:
         """Make *infos* valid in Nix's own tables, as `LocalStore::registerValidPaths` does.

@@ -34,7 +34,7 @@ from .temp_roots import GC_SOCKET_PATH, RootWriter, TempRoots
 from .utils import nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
     from pathlib import Path
     from typing import Any
 
@@ -147,6 +147,19 @@ class StoreEngine:
         A write goes to `layout.real_path`, always this store's own directory.
         """
         return self.layout.real_path(path)
+
+    async def nar_pieces(self, path: StorePath | str) -> AsyncGenerator[bytes]:
+        """The NAR of valid *path*, dumped from `files_of` (`Store::narFromPath`, `store-api.cc:385`).
+
+        Each piece is read on a worker thread, one hop per piece of about 64 KiB. A thread that fed a queue would
+        need a task group across the `yield`, which an async generator cannot hold.
+        """
+        pieces = nar_fs.dump_path(self.files_of(path))
+        try:
+            while (piece := await anyio.to_thread.run_sync(next, pieces, None)) is not None:
+                yield piece
+        finally:
+            pieces.close()
 
     async def is_valid_path_uncached(self, path: str) -> bool:
         """`isValidPathUncached`: the table itself, never the path-info cache."""
@@ -388,6 +401,15 @@ class StoreEngine:
         Nix's reason for a path Nix would refuse. *report* gets each warning of
         `checkInvariants`, before the write, where Nix prints it.
         """
+        await self._register(await self.prepare_registrations(infos, report, read))
+
+    async def prepare_registrations(
+        self, infos: Iterable[ValidPathInfo], report: Report | None = None, read: register.DrvReader | None = None
+    ) -> list[register.Registration]:
+        """The checks of `register_valid_paths`, with nothing written: each refusal comes before the write.
+
+        A store that commits other objects first (a bucket's narinfo) runs these before that commit.
+        """
         if not self.writes:
             raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd registers no path")
         # A read-only store goes on: SQLite refuses the insert with Nix's message (`read-only-store.sh:32`).
@@ -401,7 +423,7 @@ class StoreEngine:
             for registration in registrations:
                 for warning in registration.warnings:
                     await report(Verbosity.WARN, warning)
-        await self._register(registrations)
+        return registrations
 
     async def add_placed(self, files: Iterable[add.PlacedFile]) -> None:
         """Make the staged *files* valid, in one registration. The caller roots them."""
