@@ -127,8 +127,8 @@ class Scheduler:
         metrics.watch_waiting(lambda: state.pending_reasons(self))
         self.substitution_queue = SubstitutionQueue(ctx)
         self.local_store = ctx.local_store
-        self.local_builder = self.local_store.daemon_client
-        """The daemon client that builds for the local store; `local_store` answers its reads."""
+        self.local_builder = self.local_store.local_builder
+        """The builder that builds into the local store; `local_store` answers its reads."""
         self._dynamic_feature_matrix: dict[str, set[str]] = {}
 
         self.ranker = TelemetryStoreRanker(ctx.settings.ranking)

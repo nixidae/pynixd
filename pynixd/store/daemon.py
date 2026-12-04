@@ -222,6 +222,10 @@ class DaemonStore(ScheduledStore):
         return self
 
     @property
+    def local_builder(self) -> DaemonStore:
+        return self
+
+    @property
     def output_source(self) -> DaemonStore:
         return self
 

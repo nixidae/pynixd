@@ -452,6 +452,11 @@ class LocalDBStore(Store):
         return self._daemon
 
     @property
+    def local_builder(self) -> LocalStore | NoDaemonStore:
+        """The daemon, or pynixd's own builder when the mode runs none."""
+        return self._daemon
+
+    @property
     def output_source(self) -> LocalDBStore:
         """This store: it answers from its database and its disk, and its daemon client may be a `NoDaemonStore`,
         which answers nothing of its own (nixidae/nixidae#1356)."""

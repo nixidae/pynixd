@@ -266,6 +266,11 @@ class Store(ABC):
         return None
 
     @property
+    def local_builder(self) -> ScheduledStore | None:
+        """The builder that builds into this store, or `None`: the scheduler then builds on other stores only."""
+        return self.daemon_client
+
+    @property
     def output_source(self) -> DaemonStore | LocalDBStore | None:
         """The store that answers for and streams what this store built, or `None`: an HTTP binary cache builds
         nothing."""
