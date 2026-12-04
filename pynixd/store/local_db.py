@@ -21,6 +21,7 @@ from nix_daemon_protocol.build_resources import BuildResources, ResourceSample
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.derivation_output import OutputKind
 from nix_daemon_protocol.drv_output import DrvOutput
+from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 from nix_daemon_protocol.operations import STANDARD_OPERATIONS
 from nix_daemon_protocol.opt_microseconds import OptMicroseconds
 from nix_daemon_protocol.protocol import GCAction, Verbosity
@@ -1409,6 +1410,20 @@ class LocalDBStore(Store):
     async def import_settings(self) -> ImportSettings:
         """What `addToStore` reads of this store's Nix settings. Read once, as the daemon reads them."""
         return await self.engine.settings()
+
+    @property
+    def nar_route(self) -> OpRoute:
+        """The route of NarFromPath (op 38): the store's files, its daemon, or both compared."""
+        return self.routes.get(NarFromPathRequest.op, OpRoute.daemon)
+
+    async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
+        """The NAR of *path* on the route of op 38 (`NarReader`)."""
+        # Imported here: `nar_reader` imports this module.
+        from .nar_reader import NarReader  # noqa: PLC0415 -- the import cycle above
+
+        async with NarReader(self, self.nar_route) as nars, contextlib.aclosing(nars.read(path, nar_size)) as chunks:
+            async for chunk in chunks:
+                yield chunk
 
     async def nar_pieces(self, path: StorePath) -> AsyncGenerator[bytes]:
         """The NAR of *path*, dumped from the store's files (`Store::narFromPath`, `store-api.cc:385`).

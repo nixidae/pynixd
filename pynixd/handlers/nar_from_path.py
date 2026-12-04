@@ -17,7 +17,7 @@ from ..op_routes import OpRoute
 from ..serde import QueryPathInfoRequest
 from ..serde.context import ReadContext, WriteContext
 from ..store.local_db import LocalDBStore
-from ..store.nar_reader import NarShadow, nar_route
+from ..store.nar_reader import NarShadow
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:
@@ -67,7 +67,7 @@ class NarFromPathHandler(Handler):
             path_counter=metrics.NAR_SERVE_PATHS,
             duration=metrics.NAR_SERVE_DURATION,
         )
-        route = nar_route(store)
+        route = store.nar_route if isinstance(store, LocalDBStore) else OpRoute.daemon
         if isinstance(store, LocalDBStore) and route is OpRoute.pynixd:
             await self._dump(ctx, store, req, meter)
             return

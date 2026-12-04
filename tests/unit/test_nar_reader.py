@@ -46,8 +46,9 @@ def _store(root: Path) -> LocalDBStore:
 
 
 async def _read(store: LocalDBStore, size: int) -> bytes:
-    async with NarReader(store) as nars:
-        return b"".join([piece async for piece in nars.read(PATH, size)])
+    """The store's own read: it picks the route of op 38."""
+    async with contextlib.aclosing(store.read_nar(PATH, size)) as pieces:
+        return b"".join([piece async for piece in pieces])
 
 
 @pytest.mark.anyio

@@ -3,8 +3,8 @@
 `pynixd` dumps the store's files (`LocalDBStore.nar_pieces`). `daemon` reads
 the daemon's NAR over one transfer connection. `shadow` reads the daemon's,
 dumps the files beside it, and compares the two (`NarShadow`); the reader
-gets the daemon's bytes whatever the comparison says. A store that is not a
-`LocalDBStore` has the daemon route.
+gets the daemon's bytes whatever the comparison says. The store picks the
+route (`LocalDBStore.read_nar`); every other store reads on the daemon route.
 """
 
 from __future__ import annotations
@@ -32,16 +32,11 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.store_path import StorePath
 
     from ..connection import Connection
-    from .base import Store
-    from .daemon import DaemonStore
+    from .scheduled import ScheduledStore
 
 log = structlog.get_logger(__name__)
 
 NAR_FROM_PATH_OP = NarFromPathRequest.op
-
-
-def nar_route(store: Store) -> OpRoute:
-    return store.routes.get(NAR_FROM_PATH_OP, OpRoute.daemon) if isinstance(store, LocalDBStore) else OpRoute.daemon
 
 
 class NarShadow:
@@ -89,11 +84,11 @@ class NarShadow:
 
 
 class NarReader:
-    """`async with NarReader(store) as nars:`, then `nars.read(path, nar_size)` for each path.
+    """`async with NarReader(store, route) as nars:`, then `nars.read(path, nar_size)` for each path.
 
-    The daemon route holds one transfer connection for every read, so a
-    copy of many paths takes one worker, as one `nix copy` does. A read
-    left unfinished marks that connection dirty, and the pool closes it.
+    The daemon route holds one transfer connection for every read of one
+    reader. A read left unfinished marks that connection dirty, and the
+    pool closes it.
     The pynixd route opens no connection.
 
     The shadow route dumps a path after the daemon's NAR of it ends, not
@@ -104,9 +99,11 @@ class NarReader:
     `Content-Length`, a frame of path info). A dump of another size raises.
     """
 
-    def __init__(self, store: DaemonStore | LocalDBStore) -> None:
+    def __init__(self, store: ScheduledStore | LocalDBStore, route: OpRoute = OpRoute.daemon) -> None:
+        if route is not OpRoute.daemon and not isinstance(store, LocalDBStore):
+            raise TypeError(f"store {store.store_id} has no files to read on the {route} route")
         self.store = store
-        self.route = nar_route(store)
+        self.route = route
         self._conn_cm: AbstractAsyncContextManager[Connection] | None = None
         self._conn: Connection | None = None
 

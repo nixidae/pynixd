@@ -25,7 +25,6 @@ from ..serde.context import ReadContext
 from ..write_router import Write, WriteClient
 from .copied import as_copied
 from .local_db import LocalDBStore
-from .nar_reader import NarReader
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Iterator
@@ -277,24 +276,22 @@ async def _stream_checked(
             f"so {dst.store_id} cannot be told how much to read. A size of zero means unknown.",
         )
 
-    # 3. Stream the missing paths
-    log.debug("stream_paths_acquire_src", src=src.store_id, dst=dst.store_id)
-    async with NarReader(src) as nars:
-        log.debug("stream_paths_acquired_src", src=src.store_id, dst=dst.store_id, route=nars.route)
-        if isinstance(dst, LocalDBStore) and await dst.router.engine_takes(_ADD_MULTIPLE):
-            # The copy is an AddMultipleToStore into *dst*, so it takes that op's route.
-            await dst.router.add_multiple_to_store(
-                _ADD_MULTIPLE,
-                len(to_transfer),
-                _nars_of(nars, to_transfer, cancel_event),
-                dont_check_sigs=True,
-                client=WriteClient(),
-            )
-        else:
-            log.debug("stream_paths_acquire_dst", src=src.store_id, dst=dst.store_id)
-            async with dst.transfer_conn() as dst_conn:
-                log.debug("stream_paths_acquired_dst", src=src.store_id, dst=dst.store_id, conn_id=dst_conn.id)
-                await _stream_paths_over_conns(nars, dst_conn, to_transfer, cancel_event)
+    # 3. Stream the missing paths. Each NAR is the source's `read_nar`, on the route the source picks; its
+    # pool gives each read the connection the read before it gave back.
+    if isinstance(dst, LocalDBStore) and await dst.router.engine_takes(_ADD_MULTIPLE):
+        # The copy is an AddMultipleToStore into *dst*, so it takes that op's route.
+        await dst.router.add_multiple_to_store(
+            _ADD_MULTIPLE,
+            len(to_transfer),
+            _nars_of(src, to_transfer, cancel_event),
+            dont_check_sigs=True,
+            client=WriteClient(),
+        )
+    else:
+        log.debug("stream_paths_acquire_dst", src=src.store_id, dst=dst.store_id)
+        async with dst.transfer_conn() as dst_conn:
+            log.debug("stream_paths_acquired_dst", src=src.store_id, dst=dst.store_id, conn_id=dst_conn.id)
+            await _stream_paths_over_conns(src, dst_conn, to_transfer, cancel_event)
 
     moved = sum(info.info.nar_size for info in to_transfer)
     if peer_store_id is not None and direction is not None:
@@ -307,23 +304,23 @@ async def _stream_checked(
 
 
 async def _nars_of(
-    nars: NarReader, to_transfer: list[ValidPathInfo], cancel_event: anyio.Event | None
+    src: TransferEnd, to_transfer: list[ValidPathInfo], cancel_event: anyio.Event | None
 ) -> AsyncIterator[tuple[ValidPathInfo, Source]]:
     for info in to_transfer:
         if cancel_event and cancel_event.is_set():
             log.info("stream_paths_transfer_cancelled")
             return
-        async with Pieces(nars.read(info.path, info.info.nar_size)) as nar:
+        async with Pieces(src.read_nar(info.path, info.info.nar_size)) as nar:
             yield info, nar
 
 
 async def _stream_paths_over_conns(
-    nars: NarReader,
+    src: TransferEnd,
     dst_conn: Connection,
     to_transfer: list[ValidPathInfo],
     cancel_event: anyio.Event | None,
 ) -> None:
-    """Stream already-selected path infos from *nars* over an established destination connection."""
+    """Stream already-selected path infos from *src* over an established destination connection."""
     req = AddMultipleToStoreRequest(
         repair=False,
         dont_check_sigs=True,
@@ -361,7 +358,7 @@ async def _stream_paths_over_conns(
 
             fw.write(await info.bytes_wire(*info_version))
 
-            async with contextlib.aclosing(nars.read(path, info.info.nar_size)) as chunks:
+            async with contextlib.aclosing(src.read_nar(path, info.info.nar_size)) as chunks:
                 async for chunk in chunks:
                     fw.write(chunk)
                     await fw.drain()

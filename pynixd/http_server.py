@@ -44,7 +44,6 @@ from pynixd_store.store_path import StorePath
 
 from . import metrics
 from .store.local_db import LocalDBStore, write_router
-from .store.nar_reader import NarReader
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
@@ -424,10 +423,9 @@ class PynixdHttpServer:
         await response.prepare(request)
 
         try:
-            async with (
-                NarReader(self.store) as nars,
-                contextlib.aclosing(nars.read(StorePath(path=str(path)), vinfo.info.nar_size)) as chunks,
-            ):
+            async with contextlib.aclosing(
+                self.store.read_nar(StorePath(path=str(path)), vinfo.info.nar_size)
+            ) as chunks:
                 async for chunk in chunks:
                     await response.write(chunk)
                     # aiohttp's `write` awaits its payload writer, so this loop
