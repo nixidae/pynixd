@@ -185,6 +185,18 @@ def upload_id(body: bytes) -> str:
     return found
 
 
+def list_page(body: bytes) -> tuple[list[str], str | None]:
+    """The keys of one `ListObjectsV2` answer, and the token of the next page; `None` on the last page."""
+    root = ElementTree.fromstring(body)
+    keys = [key for child in root if _local(child.tag) == "Contents" and (key := _child_text(child, "Key"))]
+    if _child_text(root, "IsTruncated") != "true":
+        return keys, None
+    token = _child_text(root, "NextContinuationToken")
+    if not token:
+        raise ValueError(f"ListObjectsV2 is truncated and names no next page: {body[:200]!r}")
+    return keys, token
+
+
 def error_of(body: bytes) -> str | None:
     """`Code: Message` when *body* is an S3 `<Error>` document, else `None`.
 

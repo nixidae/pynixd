@@ -1,4 +1,4 @@
-"""One S3 bucket over HTTP: AWS SigV4 signatures, per-object write gates, multipart uploads.
+"""One S3 bucket over HTTP: AWS SigV4 signatures, per-object write gates, multipart uploads, deletes and listings.
 
 The transport alone, with no binary-cache rules: `S3BinaryCacheStore` holds one, and so can any store whose objects
 live in a bucket. botocore resolves the credentials and signs; aiohttp carries the request. nixidae/nixidae#1840.
@@ -27,7 +27,7 @@ from pynixd_store.source import CHUNK
 from pynixd_store.url import display_url
 
 from ..exceptions import CacheFault
-from .s3_upload import NAR_TYPE, FileDigest, Parts, complete_body, compressor, error_of, part_size, upload_id
+from .s3_upload import NAR_TYPE, FileDigest, Parts, complete_body, compressor, error_of, list_page, part_size, upload_id
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping
@@ -95,7 +95,9 @@ class S3Bucket:
         self.url = url
         prefix = key.strip("/")
         self.prefix = f"{prefix}/" if prefix else ""
-        """The key of every object starts with this."""
+        """The key of every object starts with this; `names` strips it."""
+        self.root = url.removesuffix(self.prefix)
+        """The bucket's own URL, where `ListObjectsV2` is asked."""
         self.region = region
         self.profile = profile
         self.label = label
@@ -217,6 +219,29 @@ class S3Bucket:
         if status in (200, 404):
             return status == 200
         raise CacheFault(f"HEAD {name} in '{self.label}': HTTP {status}", status=status)
+
+    async def delete(self, name: str) -> None:
+        """Remove object *name*. S3 answers 204 whether or not it was there; `CacheFault` when it refuses."""
+        await self.expect("DELETE", name)
+
+    async def names(self, prefix: str = "", *, page_size: int | None = None) -> AsyncIterator[str]:
+        """The name of every object whose name starts with *prefix*, a `ListObjectsV2` page at a time, in key order.
+
+        *page_size* is `max-keys`; `None` is the bucket's own, 1000 on S3 and R2.
+        """
+        token: str | None = None
+        while True:
+            query = f"list-type=2&prefix={quote(self.prefix + prefix, safe='')}"
+            if page_size is not None:
+                query = f"max-keys={page_size}&{query}"
+            if token is not None:
+                query = f"continuation-token={quote(token, safe='')}&{query}"
+            status, answer = await self._request("GET", self.root, query=query)
+            keys, token = list_page(self._checked("GET", f"?{query}", status, answer))
+            for key in keys:
+                yield key.removeprefix(self.prefix)
+            if token is None:
+                return
 
     def _slots(self) -> anyio.CapacityLimiter:
         if self._part_slots is None:

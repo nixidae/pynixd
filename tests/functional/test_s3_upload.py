@@ -465,3 +465,27 @@ async def test_nix_reads_every_shape_back(lab: _Lab, shape: S3Shape) -> None:
     target = lab.tmp / "target"
     await _nix("copy", *trusted, "--from", source, "--to", str(target), lab.parent, lab.big)
     assert set((await _nix("path-info", "--store", str(target), "--all")).split()) == {lab.parent, lab.child, lab.big}
+
+
+async def test_the_bucket_lists_and_deletes_its_objects(lab: _Lab) -> None:
+    """`ListObjectsV2` and `DeleteObject`, which the managed store needs (nixidae/nixidae#1840).
+
+    No prefix with a `/`: moto signs the query it decoded, `prefix=nar/`, while SigV4 and botocore's own client
+    sign `prefix=nar%2F`, so moto refuses botocore's `list_objects_v2` with that prefix too.
+    `test_s3_bucket.py` holds the prefix arithmetic.
+    """
+    async with _stores(lab) as (local, cold):
+        assert await cold.upload(local, StorePath(lab.child)) is Uploaded.UPLOADED
+        names = [name async for name in cold.bucket.names()]
+        nars = [name for name in names if name.startswith("nar/")]
+        assert sorted(names) == names
+        assert set(names) == {"nix-cache-info", _narinfo(lab.child), *nars}
+        assert len(nars) == 1
+        assert [name async for name in cold.bucket.names("nar")] == nars
+        # One object a page: the continuation token carries the listing over three pages.
+        assert [name async for name in cold.bucket.names(page_size=1)] == names
+        await cold.bucket.delete(_narinfo(lab.child))
+        assert not await cold.holds(StorePath(lab.child))
+        # S3 answers a delete of a missing object as it answers one of a present object.
+        await cold.bucket.delete(_narinfo(lab.child))
+        assert {name async for name in cold.bucket.names()} == {"nix-cache-info", *nars}

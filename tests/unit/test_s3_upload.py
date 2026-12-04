@@ -18,6 +18,7 @@ from pynixd.store.s3_upload import (
     Parts,
     complete_body,
     error_of,
+    list_page,
     nar_object,
     narinfo_text,
     part_size,
@@ -128,3 +129,18 @@ def test_a_200_with_an_error_body_is_an_error() -> None:
     assert error_of(b"<CompleteMultipartUploadResult/>") is None
     assert error_of(b"") is None
     assert error_of(b"not xml") is None
+
+
+def test_a_list_page_names_its_keys_and_the_next_page() -> None:
+    """`ListObjectsV2` pages: a truncated answer names its continuation token, the last one names none."""
+    ns = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
+    truncated = (
+        f"<ListBucketResult {ns}><IsTruncated>true</IsTruncated><Contents><Key>a.narinfo</Key></Contents>"
+        "<Contents><Key>nar/b.nar.zst</Key></Contents><NextContinuationToken>t+/=</NextContinuationToken>"
+        "</ListBucketResult>"
+    ).encode()
+    assert list_page(truncated) == (["a.narinfo", "nar/b.nar.zst"], "t+/=")
+    last = f"<ListBucketResult {ns}><IsTruncated>false</IsTruncated></ListBucketResult>".encode()
+    assert list_page(last) == ([], None)
+    with pytest.raises(ValueError, match="no next page"):
+        list_page(f"<ListBucketResult {ns}><IsTruncated>true</IsTruncated></ListBucketResult>".encode())
