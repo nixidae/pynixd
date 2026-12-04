@@ -30,7 +30,7 @@ from pynixd.serde import (
 )
 from pynixd_store.store_path import StorePath
 from tests._conftest.client_options import set_options
-from tests._conftest.wire_answers import valid_path_over_execute
+from tests._conftest.wire_answers import ensure_over_execute, valid_path_over_execute
 
 if TYPE_CHECKING:
     from pynixd.connection import ClientConn
@@ -49,6 +49,7 @@ class FakeLocalStore:
     """A local store that either holds the path upstream, or does not."""
 
     is_valid_path = valid_path_over_execute
+    ensure_path = ensure_over_execute
 
     def __init__(self, *, ensure_error: str | None = None) -> None:
         self.ensure_error = ensure_error

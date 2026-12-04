@@ -11,9 +11,13 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from nix_daemon_protocol.drv_output import DrvOutput
+from nix_daemon_protocol.ensure_path import EnsurePathRequest, EnsurePathResponse
 from nix_daemon_protocol.logs import LogError
 from nix_daemon_protocol.query_path_info import QueryPathInfoRequest, QueryPathInfoResponse
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest, QueryValidPathsResponse
+from nix_daemon_protocol.realisation import Realisation
+from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest, RegisterDrvOutputResponse
 from nix_daemon_protocol.signature import Signature
 from pynixd.exceptions import BackendError
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time, UnkeyedValidPathInfo
@@ -24,6 +28,7 @@ if TYPE_CHECKING:
 
 HELLO = StorePath(path="/nix/store/00000000000000000000000000000001-hello")
 GONE = StorePath(path="/nix/store/00000000000000000000000000000002-gone")
+HELLO_DRV = StorePath(path="/nix/store/00000000000000000000000000000003-hello.drv")
 
 INFO = UnkeyedValidPathInfo(
     deriver=StorePath(path=""),
@@ -107,3 +112,47 @@ async def test_unmarked_turns_the_marks_off_inside_its_block_only() -> None:
     await Store.query_path_info(_store(fake), HELLO)
 
     assert fake.marked == [True, False, True]
+
+
+async def test_register_drv_output_sends_both_shapes_of_the_realisation() -> None:
+    """The codec writes the shape the peers agreed on (`realisation-with-path-not-hash`), so the request holds both."""
+    fake = WireStore(RegisterDrvOutputResponse())
+    signature = Signature(name="k", signature="x")
+    realisation = Realisation(
+        id=DrvOutput(drv_hash="sha256:" + "0" * 64, output_name="out"), out_path=HELLO, signatures=[signature]
+    )
+
+    await Store.register_drv_output(_store(fake), realisation, HELLO_DRV)
+
+    [(request, _)] = fake.asked
+    assert isinstance(request, RegisterDrvOutputRequest)
+    assert request.realisation == realisation
+    assert request.keyed_drv_output is not None
+    assert request.keyed_drv_output.drv_path == HELLO_DRV
+    assert request.keyed_drv_output.output_name == "out"
+    assert request.unkeyed_realisation is not None
+    assert str(request.unkeyed_realisation.out_path) == str(HELLO)
+    assert request.unkeyed_realisation.signatures == {signature}
+
+
+async def test_register_drv_output_refuses_a_realisation_with_no_output_path() -> None:
+    fake = WireStore(RegisterDrvOutputResponse())
+
+    with pytest.raises(ValueError, match="no output path"):
+        await Store.register_drv_output(_store(fake), Realisation(), HELLO_DRV)
+    assert fake.asked == []
+
+
+async def test_ensure_path_streams_to_the_client_and_raises_a_daemon_error() -> None:
+    """The substitute goal reads the raised error as a miss."""
+    answer = EnsurePathResponse(value=1)
+    answer.logs.add(LogError(msg="error: path is not valid"))
+    fake = WireStore(answer)
+    client = object()
+
+    with pytest.raises(BackendError, match="path is not valid"):
+        await Store.ensure_path(_store(fake), HELLO, logs=cast("Any", client))
+    [(request, asked_with)] = fake.asked
+    assert isinstance(request, EnsurePathRequest)
+    assert request.path == HELLO
+    assert asked_with is client

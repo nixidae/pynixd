@@ -156,12 +156,15 @@ parity and the differential suite prove that no answer moved.
    `_executors`, `OWNED`, `EXTENDED` and the tests.
 2. The read methods on `Store` over `execute`, the `unmarked()` context, and
    the error rule. Move the read callers, one op per commit.
-3. The other methods of the table, and their callers.
+3. The other methods of the table, and their callers. `add_to_store` and
+   `add_multiple_to_store` wait for step 7: the transfers are their only
+   internal caller, and the transfer decides their shape.
 4. `local_builder`; the scheduler, placement and execution take it.
 5. The capability sites, one row of the capability table per commit.
 6. The wire adapter. `BinaryCacheStore` becomes a native store, and its own
    `execute` goes.
-7. Transfers over two `Store`s.
+7. `add_to_store` and `add_multiple_to_store` on `Store`, and transfers
+   over two `Store`s.
 8. The annotations that name `LocalDBStore` (33, in 20 files) name `Store`
    or a Protocol. `Answers` in `execution.py` lists the plain methods it
    calls, and the test fakes implement them.

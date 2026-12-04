@@ -402,9 +402,8 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         if not await daemon_substitutes(self.client, self.engine.substitution_queue):
             return False
         try:
-            response = await self.engine.ctx.local_store.execute(
-                QueryMissingRequest(derived_paths={derived_path}), client=self.client, mark=False
-            )
+            with unmarked():
+                response = await self.engine.ctx.local_store.query_missing([derived_path], logs=self.client)
         except (BackendError, DaemonProtocolError, OSError, EOFError) as ex:
             # The plan is a question, and a question that fails is not a
             # failure of the request. The build road stays open.

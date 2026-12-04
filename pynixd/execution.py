@@ -44,12 +44,9 @@ from .serde import (
     BuildDerivationResponse,
     BuildResultStatus,
     DrvOutput,
-    KeyedDrvOutput,
     LogNext,
     Realisation,
-    RegisterDrvOutputRequest,
     SetOptionsRequest,
-    UnkeyedRealisation,
 )
 from .store.base import get_current_system
 from .store.build_pods import (
@@ -152,6 +149,7 @@ class Answers(Protocol):
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
     ) -> set[StorePath]: ...
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]: ...
+    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None: ...
 
 
 class BuildConn(Protocol):
@@ -1168,13 +1166,10 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             key = DrvOutput(drv_hash=f"sha256:{hashes[name]}", output_name=name)
             if path not in valid or await query_realisation_over_wire(self.local, key, drv_path) is not None:
                 continue
-            await self.local.execute(
-                RegisterDrvOutputRequest(
-                    realisation=Realisation(id=key, out_path=path),
-                    keyed_drv_output=KeyedDrvOutput(drv_path=StorePath(str(drv_path)), output_name=name),
-                    unkeyed_realisation=UnkeyedRealisation(out_path=path, signatures=set()),
-                )
-            )
+            try:
+                await self.local.register_drv_output(Realisation(id=key, out_path=path), StorePath(str(drv_path)))
+            except BackendError as e:
+                log.warning("build_trace_not_recorded", build_id=build.build_id, error=error_text(e))
 
     async def collect_outputs(
         self, build: QueuedBuild, store: S, resp: BuildDerivationResponse, *, confined: bool = False

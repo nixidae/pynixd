@@ -35,12 +35,8 @@ from ..serde import (
     BuildResult,
     BuildResultStatus,
     DrvOutput,
-    EnsurePathRequest,
-    KeyedDrvOutput,
     LogNext,
     Realisation,
-    RegisterDrvOutputRequest,
-    UnkeyedRealisation,
 )
 from ..store.base import unmarked
 from .dependencies import DependencyGroupGoal
@@ -1301,37 +1297,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             if not valid:
                 continue
             try:
-                # **Both shapes go in, and the codec writes the one the peers
-                # agreed on.** `realisation-with-path-not-hash` decides
-                # whether the wire carries one JSON string or a derivation
-                # path, an output name, an output path and the signatures.
-                # `needs_features` and `unless_features` on the fields pick
-                # one and drop the other, so this code needs no branch of its
-                # own. Issue #14.
-                await self.engine.ctx.local_store.execute(
-                    RegisterDrvOutputRequest(
-                        realisation=realisation,
-                        keyed_drv_output=KeyedDrvOutput(
-                            drv_path=StorePath(path=str(keyed_drv)),
-                            output_name=realisation.id.output_name,
-                        ),
-                        unkeyed_realisation=UnkeyedRealisation(
-                            # **The whole path, and not the bare name.**
-                            # `Realisation` carries `<hash>-<name>`, which is
-                            # `StorePath::to_string` of Nix, because the JSON
-                            # shape writes it that way. The feature shape
-                            # writes a `StorePath` on the wire, and that is
-                            # the whole path. Sending the bare name made the
-                            # daemon answer "not an absolute path:
-                            # 'bb36hywi...-dependent-fixed-output'", and
-                            # `ca:build-cache` read it. `out_path` above is
-                            # the same value with the store directory on it.
-                            out_path=StorePath(path=str(out_path)),
-                            signatures=set(realisation.signatures),
-                        ),
-                    ),
-                    mark=False,
-                )
+                with unmarked():
+                    await self.engine.ctx.local_store.register_drv_output(realisation, StorePath(path=str(keyed_drv)))
             except Exception:
                 log.warning("register_drv_output_failed", drv_output=str(realisation.id), exc_info=True)
 
@@ -1900,8 +1867,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return None
         wire_path = StorePath(path=str(path))
         try:
-            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout):
-                await self.engine.ctx.local_store.execute(EnsurePathRequest(path=wire_path), client=client, mark=False)
+            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout), unmarked():
+                await self.engine.ctx.local_store.ensure_path(wire_path, logs=client)
         except TimeoutError as ex:
             # A fetch that makes no progress for the whole import budget is
             # dead, and the goal must not wait out a client with it: the build

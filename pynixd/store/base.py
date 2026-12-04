@@ -18,16 +18,23 @@ import anyio
 import structlog
 from cachetools import TTLCache
 
+from nix_daemon_protocol.add_temp_root import AddTempRootRequest
+from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.is_valid_path import IsValidPathRequest
+from nix_daemon_protocol.keyed_drv_output import KeyedDrvOutput
 from nix_daemon_protocol.logging import reply_error
 from nix_daemon_protocol.logs import LogError
 from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsRequest
+from nix_daemon_protocol.query_missing import QueryMissingRequest
 from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartRequest
 from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
+from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest
 from nix_daemon_protocol.store_dir import store_dir
+from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.background import Background
+from pynixd_store.store_path import StorePath
 
 from ..daemon_extensions.query_closure import QueryClosureRequest
 from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
@@ -42,9 +49,11 @@ if TYPE_CHECKING:
     from pathlib import Path
     from types import TracebackType
 
+    from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.is_valid_path import IsValidPathResponse
     from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsResponse
+    from nix_daemon_protocol.query_missing import QueryMissingResponse
     from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartResponse
     from nix_daemon_protocol.query_path_info import QueryPathInfoResponse
     from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
@@ -52,7 +61,6 @@ if TYPE_CHECKING:
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.signing import SecretKey
-    from pynixd_store.store_path import StorePath
 
     from ..config import StoreSpecBase
     from ..connection import ClientConn, Connection
@@ -398,6 +406,43 @@ class Store(ABC):
         """The closure of *paths* with each path's info, references first: op 105, pynixd's own."""
         response: QueryClosureWithInfoResponse = await self.execute(QueryClosureWithInfoRequest(paths=set(paths)))
         return _answered(response).infos
+
+    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
+        """Nix's `registerDrvOutput`: *realisation* of an output of *drv_path*.
+
+        The request carries both wire shapes, and the codec writes the one the
+        peers agreed on (`realisation-with-path-not-hash`).
+        """
+        if realisation.out_path is None:
+            raise ValueError(f"realisation {realisation.id} has no output path")
+        request = RegisterDrvOutputRequest(
+            realisation=realisation,
+            keyed_drv_output=KeyedDrvOutput(drv_path=drv_path, output_name=realisation.id.output_name),
+            # The whole path: `Realisation` carries the bare `<hash>-<name>`,
+            # and the feature shape writes a `StorePath`. The bare name made the
+            # daemon answer "not an absolute path", and `ca:build-cache` read it.
+            unkeyed_realisation=UnkeyedRealisation(
+                out_path=StorePath(str(realisation.out_path)), signatures=set(realisation.signatures)
+            ),
+        )
+        _answered(await self.execute(request))
+
+    async def add_temp_root(self, path: StorePath) -> None:
+        """Nix's `addTempRoot`."""
+        _answered(await self.execute(AddTempRootRequest(path=path)))
+
+    async def ensure_path(self, path: StorePath, *, logs: ClientConn | None = None) -> None:
+        """Nix's `ensurePath`: substitute *path* when the store lacks it. The substitution streams its log lines to *logs*."""
+        _answered(await self.execute(EnsurePathRequest(path=path), client=logs))
+
+    async def query_missing(
+        self, targets: Iterable[DerivedPath], *, logs: ClientConn | None = None
+    ) -> QueryMissingResponse:
+        """Nix's `queryMissing`: what *targets* need built, substituted, or cannot be known."""
+        response: QueryMissingResponse = await self.execute(
+            QueryMissingRequest(derived_paths=set(targets)), client=logs
+        )
+        return _answered(response)
 
     async def download_size(self, path: StorePath) -> int:
         """The bytes a substitute of *path* downloads, 0 when unknown (`misc.cc:139`)."""

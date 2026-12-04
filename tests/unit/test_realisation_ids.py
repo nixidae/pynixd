@@ -52,7 +52,7 @@ from pynixd_store.drv_parser import parse_drv
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
 from tests import goal_fakes
-from tests._conftest.wire_answers import valid_path_over_execute
+from tests._conftest.wire_answers import register_over_execute, valid_path_over_execute
 from tests.goal_fakes import FakeGoalEngine, FakeSubstituteGoal
 from tests.goal_group import result_of
 
@@ -136,6 +136,7 @@ class FakeLocalStore:
     features: frozenset[str] = frozenset()
 
     is_valid_path = valid_path_over_execute
+    register_drv_output = register_over_execute
 
     def __init__(self) -> None:
         self.layout = StoreLayout.chroot(None)

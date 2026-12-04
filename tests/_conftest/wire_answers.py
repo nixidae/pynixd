@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsRequest
@@ -10,10 +10,12 @@ from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.daemon_extensions import QueryClosureRequest, QueryClosureWithInfoRequest
+from pynixd.store.base import Store
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from nix_daemon_protocol.realisation import Realisation
     from pynixd_store.store_path import StorePath
 
 
@@ -74,3 +76,30 @@ async def all_valid_over_execute(
     """`Store.query_all_valid_paths` for such a fake: `query_all_valid_paths = all_valid_over_execute`."""
     response = await store.execute(QueryAllValidPathsRequest())
     return set(response.paths)
+
+
+async def register_over_execute(
+    store: Any,  # noqa: ANN401 -- any fake with an `execute` that answers RegisterDrvOutput
+    realisation: Realisation,
+    drv_path: StorePath,
+) -> None:
+    """`Store.register_drv_output` for such a fake: `register_drv_output = register_over_execute`."""
+    await Store.register_drv_output(cast("Store", store), realisation, drv_path)
+
+
+async def temp_root_over_execute(
+    store: Any,  # noqa: ANN401 -- any fake with an `execute` that answers AddTempRoot
+    path: StorePath,
+) -> None:
+    """`Store.add_temp_root` for such a fake: `add_temp_root = temp_root_over_execute`."""
+    await Store.add_temp_root(cast("Store", store), path)
+
+
+async def ensure_over_execute(
+    store: Any,  # noqa: ANN401 -- any fake with an `execute(request, client=...)` that answers EnsurePath
+    path: StorePath,
+    *,
+    logs: object = None,
+) -> None:
+    """`Store.ensure_path` for such a fake: `ensure_path = ensure_over_execute`."""
+    await Store.ensure_path(cast("Store", store), path, logs=cast("Any", logs))

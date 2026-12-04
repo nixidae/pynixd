@@ -45,7 +45,6 @@ from .handlers.build_derivation import BuildDerivationHandler
 from .handlers.nar_from_path import NarFromPathHandler
 from .protocol import DELEGATION_FEATURE, get_extension_features
 from .serde import (
-    AddTempRootRequest,
     BuildMode,
     BuildPathsRequest,
     BuildPathsWithResultsRequest,
@@ -827,7 +826,7 @@ class DaemonProxy:
         # long as the pooled connection, not the session. Reverse it if
         # pynixd ever runs only where it can write the state directory.
         # nixidae/nixidae#1007.
-        await self.local_store.execute(AddTempRootRequest(path=StorePath(str(path))))
+        await self.local_store.add_temp_root(StorePath(str(path)))
 
     # ── Helpers ───────────────────────────────────────────────────────
 

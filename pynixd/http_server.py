@@ -43,9 +43,6 @@ from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
 
 from . import metrics
-from .serde import (
-    QueryPathFromHashPartRequest,
-)
 from .store.local_db import LocalDBStore, write_router
 from .store.nar_reader import NarReader
 
@@ -606,13 +603,8 @@ class PynixdHttpServer:
         ):
             return found
 
-        resp = await self.store.execute(
-            QueryPathFromHashPartRequest(path=hash_part),
-        )
-        if resp.value:
-            return StorePath(str(resp.value))
-
-        return None
+        found = await self.store.query_path_from_hash_part(hash_part)
+        return None if found is None else StorePath(str(found))
 
     async def get_path_info(self, path: StorePath) -> ValidPathInfo | None:
         return await self.store.query_path_info(path)

@@ -20,6 +20,7 @@ from pynixd.goals.engine import _realised_paths  # noqa: PLC2701 -- the selectio
 from pynixd.proxy import DaemonProxy
 from pynixd.serde import (
     AddTempRootRequest,
+    AddTempRootResponse,
     BuildPathsWithResultsResponse,
     BuildResult,
     BuildResultStatus,
@@ -27,6 +28,7 @@ from pynixd.serde import (
     KeyedBuildResult,
 )
 from pynixd_store.store_path import StorePath
+from tests._conftest.wire_answers import temp_root_over_execute
 
 OUT = "/nix/store/00000000000000000000000000000001-out"
 OPAQUE = "/nix/store/00000000000000000000000000000002-opaque"
@@ -66,12 +68,14 @@ class UnwritableRoots:
 
 
 class Daemon:
+    add_temp_root = temp_root_over_execute
+
     def __init__(self) -> None:
         self.asked: list[Any] = []
 
     async def execute(self, request: Any, **_kwargs: Any) -> Any:
         self.asked.append(request)
-        return SimpleNamespace(value=1)
+        return AddTempRootResponse(value=1)
 
 
 @pytest.mark.anyio

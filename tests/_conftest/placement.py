@@ -33,6 +33,7 @@ from tests._conftest.client_options import set_options
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
+    from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.build_queue import BuildQueue, QueuedBuild
@@ -154,6 +155,9 @@ class FakeStore:
 
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
         return await Store.query_closure_with_info(cast("Store", self), paths)
+
+    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
+        await Store.register_drv_output(cast("Store", self), realisation, drv_path)
 
     @contextlib.asynccontextmanager
     async def _held(self, name: str) -> AsyncIterator[FakeConn]:
