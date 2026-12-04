@@ -135,10 +135,19 @@ The bucket store (nixidae/nixidae#1845) decides this row. An engine under
 `LocalDBStore` (seam B) needs no change here. A new store class (seam A)
 needs a home for each site first.
 
-The route sites of the NAR and of writes (`nar_reader.py`,
-`handlers/nar_from_path.py`, `transfer.py`, `write_router`) move to step 7.
-`transfer.py` holds one `NarReader` connection for many paths, so the
-`LocalDBStore` override of `read_nar` and the transfer change together.
+Step 7 moved the route sites of the NAR and of writes.
+`LocalDBStore.read_nar` picks the route of op 38, and `NarReader` takes the
+route from its caller. `LocalDBStore.add_to_store` and
+`add_multiple_to_store` hand the write to the router. A transfer and the
+HTTP cache call those methods. Two sites keep `isinstance`, because each
+serves a client's op and not an internal call:
+
+- `handlers/nar_from_path.py` forwards the daemon's log lines and NAR bytes
+  to the client as they are, or dumps the files on the `pynixd` route.
+- `write_router(store)` gives the handlers the router, with the client's
+  options, roots and log stream (`WriteClient`). The plain methods carry
+  none of those.
+
 `scheduler.py`'s `here` and `_sandbox_at` feed a `Sandbox` parameter and
 move to step 8.
 
@@ -154,9 +163,13 @@ nixidae/nixidae#1845.
 `stream_paths_store_to_store(src, dst)` takes two `Store`s. It reads the
 closure with `src.query_closure_with_info`, filters with
 `dst.query_valid_paths`, reads each NAR with `src.read_nar` and writes with
-`dst.add_multiple_to_store`. `TransferEnd` goes. A wire store keeps its fast
-paths inside its own methods: the kernel copy through `local_tree`, and the
-engine route.
+`dst.add_multiple_to_store`. A wire store keeps its fast paths inside its
+own methods: the kernel copy through `local_tree`, and the engine route.
+
+Each `read_nar` takes a connection from the source's pool and gives it back
+at the end of the NAR, so the next path gets the same connection. A store
+with no daemon gets `add_multiple_to_store` as `add_to_store` per path, as
+Nix's `Store::addMultipleToStore` does.
 
 ## What each consumer needs
 
