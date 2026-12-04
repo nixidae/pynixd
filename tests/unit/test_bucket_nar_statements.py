@@ -38,7 +38,7 @@ async def test_a_row_has_no_file_until_the_object_is_stored(store_db: LocalStore
     assert await tables.find(HELLO) == BucketNar(URL, "xz", None, None)
     assert await tables.stored_at(URL) is None
 
-    await tables.stored(HELLO, FILE_HASH, 1 << 34)
+    await tables.stored(HELLO, BucketNar(URL, "xz", FILE_HASH, 1 << 34))
     assert await tables.find(HELLO) == BucketNar(URL, "xz", FILE_HASH, 1 << 34)
     assert await tables.stored_at(URL) == BucketNar(URL, "xz", FILE_HASH, 1 << 34)
 
@@ -46,7 +46,7 @@ async def test_a_row_has_no_file_until_the_object_is_stored(store_db: LocalStore
 async def test_a_second_intent_starts_again(store_db: LocalStoreDB) -> None:
     tables = store_db.bucket_nar
     await tables.intend(HELLO, URL, "xz")
-    await tables.stored(HELLO, FILE_HASH, 7)
+    await tables.stored(HELLO, BucketNar(URL, "xz", FILE_HASH, 7))
     await tables.intend(HELLO, "nar/2222.nar", "none")
     assert await tables.find(HELLO) == BucketNar("nar/2222.nar", "none", None, None)
 

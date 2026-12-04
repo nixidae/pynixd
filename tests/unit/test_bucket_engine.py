@@ -30,6 +30,7 @@ from pynixd_store.engine import StoreEngine
 from pynixd_store.errors import BucketFault
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
+from pynixd_store.register import RegistrationError
 from pynixd_store.signing import SecretKey
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
@@ -410,3 +411,56 @@ async def test_a_dump_adds_the_path_and_nar_the_disk_store_adds(
         )
         # A second add of the same dump finds the path valid and reads the dump only.
         assert await _dump(engine, method, algo, dump, scan=scan) == got
+
+
+async def _info_with_reference(path: str, nar: bytes, reference: str) -> ValidPathInfo:
+    info = await _info(path, nar)
+    return ValidPathInfo(path=info.path, info=info.info.model_copy(update={"references": {StorePath(path=reference)}}))
+
+
+async def test_an_absent_reference_refuses_before_the_bucket_sees_a_byte(tmp_path: Path) -> None:
+    nar = _nar(b"refers to nothing valid\n")
+    async with _lab(tmp_path) as (engine, cache):
+        with pytest.raises(RegistrationError, match="is not valid"):
+            await _add(engine, await _info_with_reference(HELLO, nar, TWIN), nar)
+        assert _objects(cache) == []
+        assert await engine.db.bucket_nar.find(HELLO) is None
+
+
+async def test_a_repair_puts_the_object_again_and_a_refused_one_keeps_the_path(tmp_path: Path) -> None:
+    nar = _nar(b"repaired\n")
+    async with _lab(tmp_path) as (engine, cache):
+        info = await _info(HELLO, nar)
+        await _add(engine, info, nar)
+        stored = await engine.db.bucket_nar.find(HELLO)
+        assert stored is not None
+        (cache.path / stored.url).write_bytes(lzma.compress(_nar(b"damaged!\n"), format=lzma.FORMAT_XZ))  # noqa: ASYNC240 -- test setup
+        assert not await engine.contents_good(HELLO)
+        # A refused repair: the path stays valid, its row and its reads as they were.
+        with pytest.raises(AddError):
+            await engine.add_to_store(info, Pieces(_pieces(_nar(b"wrong!!!\n"))), repair=True)
+        assert await engine.is_valid_path(HELLO)
+        assert await engine.db.bucket_nar.find(HELLO) == stored
+        await engine.add_to_store(info, Pieces(_pieces(nar)), repair=True)
+        assert await engine.contents_good(HELLO)
+        assert await _read(engine, HELLO) == nar
+
+
+async def test_a_delete_that_waited_on_an_add_leaves_the_path_it_made_valid(tmp_path: Path) -> None:
+    nar = _nar(b"made valid while the delete waited\n")
+    async with _lab(tmp_path) as (engine, cache):
+        freed: list[int] = []
+
+        async def delete() -> None:
+            freed.append(await engine.delete_store_path(StorePath(path=HELLO).name))
+
+        async with anyio.create_task_group() as tg, engine.locks.hold(HELLO):
+            # The collector named the row of an add in flight; its delete waits on the path lock the add holds.
+            await engine.db.bucket_nar.intend(HELLO, "nar/unused.nar.xz", "xz")
+            tg.start_soon(delete)
+            await anyio.wait_all_tasks_blocked()
+            await engine.db.bucket_nar.forget(HELLO)
+            await engine._add(engine.bucket.sign(await _info(HELLO, nar)), Pieces(_pieces(nar)), None, repairs=False)  # noqa: SLF001 -- the add under the lock this test holds
+        assert freed == [0]
+        assert await _read(engine, HELLO) == nar
+        assert await cache.get_narinfo(StorePath(path=HELLO)) is not None

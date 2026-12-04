@@ -27,11 +27,17 @@ class BucketNarTables:
         async with self._db.transaction() as session:
             await session.execute(session.sql.bucket_nar.intend, {"path": path, "url": url, "compression": compression})
 
-    async def stored(self, path: str, file_hash: str, file_size: int) -> None:
+    async def stored(self, path: str, nar: BucketNar) -> None:
+        """*path*'s row names *nar*, whose file is in the bucket now."""
+        params = {
+            "path": path,
+            "url": nar.url,
+            "compression": nar.compression,
+            "file_hash": nar.file_hash,
+            "file_size": nar.file_size,
+        }
         async with self._db.transaction() as session:
-            await session.execute(
-                session.sql.bucket_nar.stored, {"path": path, "file_hash": file_hash, "file_size": file_size}
-            )
+            await session.execute(session.sql.bucket_nar.stored, params)
 
     async def find(self, path: str) -> BucketNar | None:
         async with self._db.transaction() as session:

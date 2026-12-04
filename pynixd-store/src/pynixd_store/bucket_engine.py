@@ -182,17 +182,38 @@ class BucketEngine(StoreEngine):
         if not repair and await self.is_valid_path_uncached(path):
             return
         async with self.locks.hold(path):
-            if not repair and await self.is_valid_path_uncached(path):
+            valid = await self.is_valid_path_uncached(path)
+            if valid and not repair:
                 return
-            await self._add(self.bucket.sign(info), source, report)
+            await self._check_references(info)
+            if not valid and await self.db.bucket_nar.find(path) is not None:
+                # An add or a delete of this path stopped part way: it is finished first.
+                await self._delete_locked(path)
+            await self._add(self.bucket.sign(info), source, report, repairs=valid)
 
-    async def _add(self, info: ValidPathInfo, source: Source, report: Report | None) -> None:
+    async def _check_references(self, info: ValidPathInfo) -> None:
+        """Each reference but the path itself is valid, before any byte goes to the bucket.
+
+        Registration would refuse it in the same words, but only after the narinfo is out.
+        """
+        path = str(info.path)
+        references = sorted({str(ref) for ref in info.info.references} - {path}, key=lambda p: p.rsplit("/", 1)[-1])
+        valid = {str(ref) for ref in await self.query_valid_paths(references)}
+        for reference in references:
+            if reference not in valid:
+                raise register.RegistrationError(f"path '{magenta(reference)}' is not valid")
+
+    async def _add(self, info: ValidPathInfo, source: Source, report: Report | None, *, repairs: bool) -> None:
+        """Store *info*'s NAR and register it. With *repairs* the path is valid: its row keeps naming the object it
+        has until the new one is stored, so reads go on, and a refused repair leaves the path as it was."""
         path = str(info.path)
         url = self.bucket.nar_object(info)
         positions = self.hashes_self_reference_positions
+        old = await self.db.bucket_nar.find(path) if repairs else None
         async with self.locks.hold(url):
-            await self.db.bucket_nar.intend(path, url, self.bucket.compression)
-            present = await self.db.bucket_nar.stored_at(url)
+            if not repairs:
+                await self.db.bucket_nar.intend(path, url, self.bucket.compression)
+            present = None if repairs else await self.db.bucket_nar.stored_at(url)
             reader: CheckedSource | None = None
             try:
                 if present is not None and present.file_hash is not None and present.file_size is not None:
@@ -200,6 +221,7 @@ class BucketEngine(StoreEngine):
                     checked = await check_source(info, source, positions=positions)
                     nar = present
                 else:
+                    # A repair puts the object again even when it is there: the object may be what is damaged.
                     reader = CheckedSource(source, NarCheck(info, positions=positions), info.info.nar_size)
                     stored = await self.bucket.put_nar(url, reader, size=info.info.nar_size)
                     if reader.checked is None:
@@ -209,19 +231,21 @@ class BucketEngine(StoreEngine):
             except BaseException:
                 # A stream refused before its last byte committed no object, so the row goes. Past that byte the
                 # object may be in the bucket: the row stays for the sweep, which counts the object's sharers.
-                if reader is None or reader.checked is None:
+                if not repairs and (reader is None or reader.checked is None):
                     with anyio.CancelScope(shield=True):
                         await self.db.bucket_nar.forget(path)
                 raise
-            if nar.file_hash is None or nar.file_size is None:
-                raise RuntimeError(f"store {self._name}: the object of {path} has no file")
-            await self.db.bucket_nar.stored(path, nar.file_hash, nar.file_size)
+            await self.db.bucket_nar.stored(path, nar)
             added = {path: checked.drv} if checked.drv is not None else {}
             read = register.with_added(added, str(self.layout.store_dir), self.read_derivation)
             registrations = await self.prepare_registrations([info], report, read)
             await self.bucket.publish_narinfo(info, nar)
             with anyio.CancelScope(shield=True):
                 await self._register(registrations)
+        if old is not None and old.url != url:
+            async with self.locks.hold(old.url):
+                if not await self.db.bucket_nar.sharers(old.url, path):
+                    await self.bucket.delete_file(old.url)
 
     async def import_nar(
         self,
@@ -286,16 +310,23 @@ class BucketEngine(StoreEngine):
         """
         path = f"{self.layout.store_dir}/{base_name}"
         async with self.locks.hold(path):
-            nar = await self.db.bucket_nar.find(path)
-            if nar is None:
+            # The collector may name the row of an add that held the lock, and that made the path valid since.
+            if await self.is_valid_path_uncached(path):
                 return 0
-            await self.bucket.delete_file(f"{base_name[:32]}.narinfo")
-            async with self.locks.hold(nar.url):
-                freed = 0
-                if not await self.db.bucket_nar.sharers(nar.url, path):
-                    await self.bucket.delete_file(nar.url)
-                    freed = nar.file_size or 0
-                await self.db.bucket_nar.forget(path)
+            return await self._delete_locked(path)
+
+    async def _delete_locked(self, path: str) -> int:
+        """`delete_store_path` of *path*, whose lock the caller holds and which is not valid."""
+        nar = await self.db.bucket_nar.find(path)
+        if nar is None:
+            return 0
+        await self.bucket.delete_file(f"{path.rsplit('/', 1)[-1][:32]}.narinfo")
+        async with self.locks.hold(nar.url):
+            freed = 0
+            if not await self.db.bucket_nar.sharers(nar.url, path):
+                await self.bucket.delete_file(nar.url)
+                freed = nar.file_size or 0
+            await self.db.bucket_nar.forget(path)
         return freed
 
     async def check_after_unclean_stop(self, since: int) -> tuple[list[str], list[str]]:
