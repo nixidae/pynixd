@@ -329,7 +329,7 @@ async def test_a_refused_part_aborts_the_upload(lab: _Lab, monkeypatch: pytest.M
     Parts go up at once, so part 3 may be in flight when part 2 fails; the abort removes it too.
     """
     async with _stores(lab) as (local, cold):
-        put_part = cold._put_part
+        put_part = cold.bucket.put_part
         sent: list[int] = []
 
         async def refuse_second(name: str, multipart: str, number: int, part: bytes) -> str:
@@ -338,7 +338,7 @@ async def test_a_refused_part_aborts_the_upload(lab: _Lab, monkeypatch: pytest.M
                 raise CacheFault(f"part {number} of {name}: refused by the test", status=403)
             return await put_part(name, multipart, number, part)
 
-        monkeypatch.setattr(cold, "_put_part", refuse_second)
+        monkeypatch.setattr(cold.bucket, "put_part", refuse_second)
         with pytest.raises(CacheFault, match="refused by the test"):
             await ColdTier(cold, [], local).upload_closure({StorePath(lab.big)})
         assert 2 in sent
@@ -360,8 +360,8 @@ async def test_writes_to_one_key_are_one_at_a_time_and_spaced(lab: _Lab, monkeyp
         spans.setdefault(name, []).append((start, time.monotonic()))
 
     async with _stores(lab, key_write_interval=_WRITE_INTERVAL_S) as (local, cold):
-        put_part = cold._put_part
-        send = cold._send
+        put_part = cold.bucket.put_part
+        send = cold.bucket.send
 
         async def timed_part(name: str, multipart: str, number: int, part: bytes) -> str:
             start = time.monotonic()
@@ -379,8 +379,8 @@ async def test_writes_to_one_key_are_one_at_a_time_and_spaced(lab: _Lab, monkeyp
             finally:
                 record(name, start)
 
-        monkeypatch.setattr(cold, "_put_part", timed_part)
-        monkeypatch.setattr(cold, "_send", timed_send)
+        monkeypatch.setattr(cold.bucket, "put_part", timed_part)
+        monkeypatch.setattr(cold.bucket, "send", timed_send)
         with anyio.fail_after(60):
             assert await cold.upload(local, StorePath(lab.big)) is Uploaded.UPLOADED
     nar = max(spans.values(), key=len)
@@ -397,7 +397,7 @@ async def test_writes_to_one_key_are_one_at_a_time_and_spaced(lab: _Lab, monkeyp
 async def test_a_cancelled_upload_aborts_too(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     """A shutdown cancels the upload after part 1: the abort still runs, shielded."""
     async with _stores(lab) as (local, cold):
-        put_part = cold._put_part
+        put_part = cold.bucket.put_part
         first = anyio.Event()
 
         async def stall_second(name: str, multipart: str, number: int, part: bytes) -> str:
@@ -406,7 +406,7 @@ async def test_a_cancelled_upload_aborts_too(lab: _Lab, monkeypatch: pytest.Monk
                 await anyio.sleep_forever()
             return await put_part(name, multipart, number, part)
 
-        monkeypatch.setattr(cold, "_put_part", stall_second)
+        monkeypatch.setattr(cold.bucket, "put_part", stall_second)
         async with anyio.create_task_group() as tg:
             tg.start_soon(cold.upload, local, StorePath(lab.big))
             await first.wait()
@@ -424,7 +424,7 @@ async def test_a_refused_narinfo_leaves_the_path_unseen_and_a_retry_completes_it
     The NAR object stays, named by its NAR hash, and the next upload writes it again and commits.
     """
     async with _stores(lab) as (local, cold):
-        expect = cold._expect
+        expect = cold.bucket.expect
 
         async def refuse_narinfo(method: str, name: str, body: bytes = b"", **kwargs: str) -> bytes:
             if method == "PUT" and name.endswith(".narinfo"):
@@ -433,7 +433,7 @@ async def test_a_refused_narinfo_leaves_the_path_unseen_and_a_retry_completes_it
 
         tier = ColdTier(cold, [], local)
         with monkeypatch.context() as patch:
-            patch.setattr(cold, "_expect", refuse_narinfo)
+            patch.setattr(cold.bucket, "expect", refuse_narinfo)
             with pytest.raises(CacheFault, match="refused by the test"):
                 await tier.upload_closure({StorePath(lab.child)})
         assert _narinfos(lab) == set()

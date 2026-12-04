@@ -1,0 +1,324 @@
+"""One S3 bucket over HTTP: AWS SigV4 signatures, per-object write gates, multipart uploads.
+
+The transport alone, with no binary-cache rules: `S3BinaryCacheStore` holds one, and so can any store whose objects
+live in a bucket. botocore resolves the credentials and signs; aiohttp carries the request. nixidae/nixidae#1840.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import math
+import time
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+
+import aiohttp
+import anyio
+import anyio.to_thread
+import structlog
+from botocore.auth import S3SigV4Auth
+from botocore.awsrequest import AWSRequest
+from botocore.exceptions import BotoCoreError
+from botocore.session import Session
+from yarl import URL
+
+from pynixd_store.source import CHUNK
+from pynixd_store.url import display_url
+
+from ..exceptions import CacheFault
+from .s3_upload import NAR_TYPE, FileDigest, Parts, complete_body, compressor, error_of, part_size, upload_id
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Mapping
+
+    from botocore.credentials import Credentials
+
+    from pynixd_store.source import Source
+
+    from ..config import S3Compression
+
+log = structlog.get_logger(__name__)
+
+_UPLOAD_TIMEOUT: Final = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=300)
+"""A stall, not a total. `CompleteMultipartUpload` answers only once the bucket joined the parts."""
+
+_ABORT_TIMEOUT_S: Final = 30
+
+_WRITES: Final = frozenset({"PUT", "POST", "DELETE"})
+"""Methods that write the object they name; `expect` gates them by key."""
+
+_GATES_KEPT: Final = 1024
+"""Gates past this many are pruned of the idle ones whose interval has run out."""
+
+
+@dataclass
+class _KeyGate:
+    """The writes to one object: one at a time, each starting an interval after the last one started."""
+
+    lock: anyio.Lock = field(default_factory=anyio.Lock)
+    started: float = -math.inf
+
+
+def _canonical(url: str) -> str:
+    """*url* with its path encoded as SigV4 canonicalises it: every byte but `A-Za-z0-9-._~/`, an escape kept.
+
+    botocore signs the path as it is given, and a server signs its own encoding of it. R2 answered 403 for the build
+    trace of a derivation with `+` in its name (nixidae/nixidae#1589).
+    """
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(path=quote(parts.path, safe="/~%")))
+
+
+def sent_url(url: str) -> URL:
+    """*url* as aiohttp must send it for its signature to hold."""
+    # `encoded`: yarl decodes what it need not escape, and the signature covers the encoded path.
+    return URL(_canonical(url), encoded=True)
+
+
+class S3Bucket:
+    """The objects under *url*, the HTTP base of a prefix *key* in one bucket; names are relative to it."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        key: str,
+        region: str,
+        profile: str | None,
+        label: str,
+        session: Callable[[], aiohttp.ClientSession],
+        chunk_size: int,
+        parts_in_flight: int,
+        key_write_interval: float,
+    ) -> None:
+        self.url = url
+        prefix = key.strip("/")
+        self.prefix = f"{prefix}/" if prefix else ""
+        """The key of every object starts with this."""
+        self.region = region
+        self.profile = profile
+        self.label = label
+        """Names the bucket's owner in logs and errors."""
+        self._session = session
+        self.chunk_size = chunk_size
+        self.parts_in_flight = parts_in_flight
+        self._part_slots: anyio.CapacityLimiter | None = None
+        self.key_write_interval = key_write_interval
+        self._gates: dict[str, _KeyGate] = {}
+        self.credentials: Credentials | None = None
+
+    async def start(self) -> None:
+        # The chain may ask the instance metadata service, which blocks.
+        self.credentials = await anyio.to_thread.run_sync(self.resolve_credentials)
+
+    def resolve_credentials(self) -> Credentials | None:
+        """botocore's chain for *profile*: environment, profile files, SSO, web identity, ECS, IMDS.
+
+        Without credentials Nix warns and sends the request unsigned (`filetransfer.cc:1309`), so a public bucket
+        still answers.
+        """
+        try:
+            credentials = Session(profile=self.profile).get_credentials()
+        except BotoCoreError as e:
+            log.warning("s3_credentials_failed", store_id=self.label, profile=self.profile, error=str(e))
+            return None
+        if credentials is None:
+            log.warning("s3_no_credentials", store_id=self.label, profile=self.profile)
+        return credentials
+
+    async def signed(
+        self, method: str, url: str, body: bytes, headers: Mapping[str, str] | None = None
+    ) -> dict[str, str]:
+        """*headers* and the SigV4 headers for *method* on *url* with *body*.
+
+        The payload is always hashed into the signature. botocore leaves an `https` request's payload
+        unsigned unless told (`S3SigV4Auth._should_sha256_sign_payload`), so moto over `http` and R2 over
+        `https` would take different branches; this way both take one.
+        """
+        credentials = self.credentials
+        if credentials is None:
+            raise CacheFault(f"{self.label} has no AWS credentials")
+
+        def sign() -> dict[str, str]:
+            # In a thread: a refreshable credential refreshes over the network, and the signature hashes
+            # the whole body, a part of up to `multipart_chunk_size` bytes or more.
+            request = AWSRequest(method=method, url=_canonical(url), data=body, headers=dict(headers or {}))
+            request.context["payload_signing_enabled"] = True
+            S3SigV4Auth(credentials.get_frozen_credentials(), "s3", self.region).add_auth(request)
+            return dict(request.headers.items())
+
+        return await anyio.to_thread.run_sync(sign)
+
+    async def send(
+        self, method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
+    ) -> tuple[int, bytes]:
+        """One signed request on object *name*: the status and the body."""
+        return await self._request(method, urljoin(self.url, name), body, query=query, content_type=content_type)
+
+    async def _request(
+        self, method: str, url: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
+    ) -> tuple[int, bytes]:
+        """*query* is already encoded; yarl keeps a valid `%XX` as it is, so the signature covers the sent string."""
+        url += f"?{query}" if query else ""
+        headers = {"Content-Type": content_type} if content_type is not None else {}
+        signed = await self.signed(method, url, body, headers)
+        try:
+            async with self._session().request(
+                method,
+                sent_url(url),
+                data=body,
+                headers=signed,
+                raise_for_status=False,
+                timeout=_UPLOAD_TIMEOUT,
+            ) as response:
+                return response.status, await response.read()
+        except (TimeoutError, aiohttp.ClientError, OSError) as e:
+            raise CacheFault(f"{method} {display_url(url)}: {e!r}") from e
+
+    @contextlib.asynccontextmanager
+    async def writing(self, name: str) -> AsyncIterator[None]:
+        """Hold object *name* for one write: no other write to it until this one ends, and none starting within
+        `key_write_interval` of this one's start (`S3BinaryCacheSpec.key_write_interval`)."""
+        if len(self._gates) > _GATES_KEPT:
+            now = time.monotonic()
+            for key, idle in list(self._gates.items()):
+                if not idle.lock.locked() and now - idle.started >= self.key_write_interval:
+                    del self._gates[key]
+        gate = self._gates.setdefault(name, _KeyGate())
+        async with gate.lock:
+            # R2's limit is a rate, so there is nothing to wait on but time.
+            await anyio.sleep(max(0.0, gate.started + self.key_write_interval - time.monotonic()))
+            gate.started = time.monotonic()
+            yield
+
+    async def expect(
+        self, method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
+    ) -> bytes:
+        """The body of a request that must answer 2xx with no S3 `<Error>`; `CacheFault` otherwise."""
+        async with self.writing(name) if method in _WRITES else contextlib.nullcontext():
+            status, answer = await self.send(method, name, body, query=query, content_type=content_type)
+        return self._checked(method, name, status, answer)
+
+    def _checked(self, method: str, name: str, status: int, answer: bytes) -> bytes:
+        error = error_of(answer)
+        if not 200 <= status < 300 or error is not None:
+            raise CacheFault(
+                f"{method} {name} in '{self.label}': HTTP {status} {error or answer[:200]!r}",
+                # A 200 with an `<Error>` body is how `CompleteMultipartUpload` reports an internal error,
+                # which S3 documents as one to retry.
+                status=status if not 200 <= status < 300 else 500,
+            )
+        return answer
+
+    async def exists(self, name: str) -> bool:
+        """Whether the bucket has object *name* now, asked with a HEAD; `CacheFault` when it cannot say."""
+        status, _ = await self.send("HEAD", name)
+        if status in (200, 404):
+            return status == 200
+        raise CacheFault(f"HEAD {name} in '{self.label}': HTTP {status}", status=status)
+
+    def _slots(self) -> anyio.CapacityLimiter:
+        if self._part_slots is None:
+            self._part_slots = anyio.CapacityLimiter(self.parts_in_flight)
+        return self._part_slots
+
+    async def upload(self, name: str, source: Source, *, size: int, compression: S3Compression) -> FileDigest:
+        """*source*, *size* bytes, compressed into object *name*: one PUT when it fits a part, else a multipart upload.
+
+        Parts of different objects go up at once, up to `parts_in_flight` over the whole bucket; reading waits for a
+        free slot. The parts of one object are writes to one object, so `writing` sends them one at a time.
+        """
+        digest = FileDigest()
+        squeeze = compressor(compression)
+        parts = Parts(part_size(size, self.chunk_size))
+        etags: dict[int, str] = {}
+        multipart: str | None = None
+        failed: list[Exception] = []
+        slots = self._slots()
+        rest = b""
+
+        def take(chunk: bytes | None) -> list[bytes]:
+            data = squeeze.flush() if chunk is None else squeeze.compress(chunk)
+            digest.update(data)
+            return parts.feed(data)
+
+        try:
+            async with anyio.create_task_group() as tg:
+                # A failure is kept, not raised: the group would wrap it, and callers match `CacheFault` and
+                # `PathGone` by class.
+                async def put(upload: str, number: int, part: bytes, slot: object) -> None:
+                    try:
+                        async with self.writing(name):
+                            etags[number] = await self.put_part(name, upload, number, part)
+                    except Exception as e:
+                        failed.append(e)
+                        tg.cancel_scope.cancel()
+                    finally:
+                        slots.release_on_behalf_of(slot)
+
+                async def send(part: bytes) -> None:
+                    nonlocal multipart, sent
+                    upload = multipart
+                    if upload is None:
+                        created = await self.expect("POST", name, query="uploads", content_type=NAR_TYPE)
+                        upload = multipart = quote(upload_id(created), safe="")
+                    sent += 1
+                    slot = object()
+                    await slots.acquire_on_behalf_of(slot)
+                    tg.start_soon(put, upload, sent, part, slot)
+
+                sent = 0
+                try:
+                    while chunk := await source.read(CHUNK):
+                        for part in await anyio.to_thread.run_sync(take, chunk):
+                            await send(part)
+                    for part in await anyio.to_thread.run_sync(take, None):
+                        await send(part)
+                    rest = parts.rest()
+                    if multipart is not None and rest:
+                        await send(rest)
+                except Exception as e:
+                    failed.append(e)
+                    tg.cancel_scope.cancel()
+            if failed:
+                raise failed[0]
+            if multipart is None:
+                await self.expect("PUT", name, rest, content_type=NAR_TYPE)
+                return digest
+            await self.expect(
+                "POST", name, complete_body([etags[n] for n in sorted(etags)]), query=f"uploadId={multipart}"
+            )
+        except BaseException:
+            if multipart is not None:
+                with anyio.CancelScope(shield=True), anyio.move_on_after(_ABORT_TIMEOUT_S):
+                    try:
+                        async with self.writing(name):
+                            status, _ = await self.send("DELETE", name, query=f"uploadId={multipart}")
+                    except (CacheFault, RuntimeError):
+                        # The bucket keeps the parts until its lifecycle rule ends the upload. RuntimeError: a
+                        # shutdown closed the owner's session under the cancelled upload.
+                        log.warning("s3_multipart_abort_failed", store_id=self.label, object=name, exc_info=True)
+                    else:
+                        log.warning("s3_multipart_aborted", store_id=self.label, object=name, status=status)
+            raise
+        return digest
+
+    async def put_part(self, name: str, multipart: str, number: int, part: bytes) -> str:
+        """One `UploadPart`; its ETag, which `CompleteMultipartUpload` names it by."""
+        url = urljoin(self.url, name) + f"?partNumber={number}&uploadId={multipart}"
+        signed = await self.signed("PUT", url, part)
+        try:
+            async with self._session().put(
+                sent_url(url), data=part, headers=signed, raise_for_status=False, timeout=_UPLOAD_TIMEOUT
+            ) as response:
+                body = await response.read()
+                etag = response.headers.get("ETag")
+                if response.status != 200 or etag is None:
+                    raise CacheFault(
+                        f"part {number} of {name} in '{self.label}': HTTP {response.status} {body[:200]!r}",
+                        status=response.status if response.status != 200 else 500,
+                    )
+                return etag
+        except (TimeoutError, aiohttp.ClientError, OSError) as e:
+            raise CacheFault(f"part {number} of {name}: {e!r}") from e

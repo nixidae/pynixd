@@ -29,6 +29,9 @@ A polymorphic representation of a Nix store. `pynixd` can interact with local st
 ### Wire Store, Native Store, Wire Adapter
 Two kinds of `Store`, by the direction of their answers (`docs/design/store-interface.md`). A wire store (`DaemonStore`, `LocalDBStore`) answers a request in `execute`, and `Store`'s plain methods (`is_valid_path`, `query_path_info`, ...) build the request and ask `execute`. A native store (`BinaryCacheStore`, `LocalStoreSubstituter`) overrides the plain methods, and its `execute` is the wire adapter (`pynixd/store/wire_adapter.py`): it maps each request to the plain method that the store overrides, and refuses every other request.
 
+### S3 Bucket
+The transport to one S3 bucket, with no store rules (`pynixd/store/s3_bucket.py`): SigV4 signatures, one write at a time to each object, multipart uploads from a byte `Source`, HEAD. A store holds one; `S3BinaryCacheStore` is the first.
+
 ### DAG (Directed Acyclic Graph)
 The dependency graph of derivations. `pynixd`'s scheduler is "DAG-aware," meaning it understands the order in which builds must execute based on their dependencies.
 

@@ -112,9 +112,9 @@ async def test_a_request_is_signed_with_the_credentials_of_the_environment(
     spec = spec_for("s3://bucket?region=eu-north-1&endpoint=http://127.0.0.1:1")
     assert isinstance(spec, S3BinaryCacheSpec)
     store = spec.to_store("s3-test")
-    credentials = store._resolve_credentials()
+    credentials = store.bucket.resolve_credentials()
     assert credentials is not None
-    store._credentials = credentials
+    store.bucket.credentials = credentials
     headers = await store._headers("http://127.0.0.1:1/bucket/nix-cache-info")
     assert headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/")
     assert "/eu-north-1/s3/aws4_request" in headers["Authorization"]
@@ -131,7 +131,7 @@ async def test_no_credentials_send_the_request_unsigned(tmp_path: Path, monkeypa
     spec = spec_for("s3://bucket?endpoint=http://127.0.0.1:1")
     assert isinstance(spec, S3BinaryCacheSpec)
     store = spec.to_store("s3-test")
-    assert store._resolve_credentials() is None
+    assert store.bucket.resolve_credentials() is None
     assert await store._headers("http://127.0.0.1:1/bucket/nix-cache-info") == {}
 
 
