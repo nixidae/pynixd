@@ -123,6 +123,7 @@ class PodTimes:
     created: float | None = None
     placed: float | None = None
     registered: float | None = None
+    #: When the outputs were in, else when the attempt closed.
     ended: float | None = None
 
     def parts(self) -> dict[CentralPart, float]:
@@ -533,7 +534,8 @@ class BuildPodStore(ScheduledStore):
                             raise PodDisrupted(f"build pod {name}: {end.cause}") from error
                         raise
                     finally:
-                        times.ended = time.monotonic()
+                        if times.ended is None:
+                            times.ended = time.monotonic()
             self._learn_fixed(times)
         except ProviderError as error:
             raise InfrastructureError(str(error)) from error

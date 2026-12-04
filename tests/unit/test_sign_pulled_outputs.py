@@ -20,6 +20,7 @@ import pytest
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest, QueryValidPathsResponse
 from nix_daemon_protocol.signature import Signature
+from pynixd.build_job import CENTRAL_SECONDS
 from pynixd.build_queue import BuildQueue
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.handlers._import import sign_admins_paths
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable
     from pathlib import Path
 
+    from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.connection import ClientConn
     from pynixd.serde.context import RequestContext
@@ -135,6 +137,27 @@ async def test_the_executor_signs_the_outputs_of_a_build_pod() -> None:
     await executor.build_in_pod(build, cast("BuildPodStore", _PodStore()))
 
     assert sandbox.signed == [{StorePath(OUTPUT)}]
+
+
+@pytest.mark.anyio
+async def test_the_client_reads_the_pods_seconds_before_the_build_completes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sg1, 2026-12-04: central posted the line after completing the build, so no client log held it."""
+    queue = BuildQueue()
+    build = await queued(queue, outputs={"out": OUTPUT})
+    executor = fake_executor(queue, {}, local=_Holding(), here=FakeSandbox(), stream=Streamed())
+    posted: list[tuple[str, bool]] = []
+    post = build.post_log_and_fanout
+
+    async def recording(msg: LogMessage) -> None:
+        posted.append((getattr(msg, "text", ""), build.answer.done()))
+        await post(msg)
+
+    monkeypatch.setattr(build, "post_log_and_fanout", recording)
+
+    await executor.build_in_pod(build, cast("BuildPodStore", _PodStore()))
+
+    seconds = [done for text, done in posted if text.startswith(CENTRAL_SECONDS)]
+    assert seconds == [False], posted
 
 
 def _key(tmp_path: Path, name: str) -> tuple[Path, PublicKey]:

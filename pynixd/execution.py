@@ -723,13 +723,15 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         check: Callable[[BuildDerivationResponse], BuildDerivationResponse] | None = None,
         *,
         confined: bool = False,
+        before_complete: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[BuildDerivationResponse | None, bool]:
         """Build *build* on *target* over the daemon protocol: its inputs there, the build, its outputs back.
 
         *charged* is the store a failure counts against and the build is said to run on: *target* itself, or the
         `BuildPodStore` whose pod *target* is. *check* reads the response before anything is held or pulled.
         *confined*: *target* adds its outputs alone, and a path they refer to that the local store lacks fails
-        the pull. Answers the response that is still to complete, and whether it completed here.
+        the pull. *before_complete* runs once the outputs are in, while the client's log still takes lines.
+        Answers the response that is still to complete, and whether it completed here.
         """
         build_resp: BuildDerivationResponse | None = None
         completed = False
@@ -796,6 +798,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
 
                 build_resp = await self.post_build_hook_here(build, target, build_resp)
                 await self.record_the_build_trace(build, build_resp)
+                if before_complete is not None:
+                    await before_complete()
                 await self.queue.complete(build.build_id, build_resp)
                 completed = True
                 self.trigger()
@@ -936,12 +940,21 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                     size=size,
                     traceparent=build.trace.traceparent(),
                 ) as attempt:
+                    times = attempt.times
+
+                    async def report_times() -> None:
+                        times.ended = time.monotonic()
+                        await build.post_log_and_fanout(
+                            LogNext(text=seconds_line(CENTRAL_SECONDS, times.parts()) + "\n")
+                        )
+
                     result = await self._build_remote(
                         build,
                         cast("S", attempt.store),
                         cast("S", store),
                         check=functools.partial(checked_result, build.request),
                         confined=True,
+                        before_complete=report_times,
                     )
         except PodUnplaced:
             build.pod_unplaced = True
@@ -956,7 +969,6 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             self.trigger()
             return None, False
         build.trace.annotate(attempt.times.attributes())
-        await build.post_log_and_fanout(LogNext(text=seconds_line(CENTRAL_SECONDS, attempt.times.parts()) + "\n"))
         observation = build.observation
         log.info(
             "build_pod_done",
