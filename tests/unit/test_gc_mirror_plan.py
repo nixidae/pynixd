@@ -32,6 +32,7 @@ from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, apply_migrations
 from pynixd_store.gc import over_target
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
+from tests.unit.temp_root_owner import live_temp_root
 
 HASH_A = "00000000000000000000000000000000"
 HASH_B = "11111111111111111111111111111111"
@@ -192,6 +193,44 @@ def test_pressure_is_usage_over_the_target() -> None:
     assert not over_target((80, 100), None)
     assert not over_target(None, 0.5)
     assert not over_target((0, 0), 0.5)
+
+
+@pytest.mark.anyio
+async def test_a_temp_root_keeps_its_deriver_under_keep_derivations(tmp_path: Path) -> None:
+    """A session holds an output; with `keep-derivations` its `.drv` stays, as a whole-store collection keeps it.
+
+    A Nix client reads that `.drv` from disk without asking the daemon
+    (`readInvalidDerivation`, `queryPartialDerivationOutputMap`). The pass
+    deletes named paths, which Nix 2.35 closes over references only, so the
+    veto must close the living roots over the keep edges itself. Measured
+    on dynhetz: an `ekn kubeapply` session held `dynatron-serve`, and a
+    pass deleted the dynamic derivation's `.drv` that only its deriver
+    chain reached (nixidae/nixidae#1837).
+    """
+    state, store, out, _dead = _lab(tmp_path)
+    (state / "gcroots" / "auto" / "root").unlink()
+    drv = f"{store}/{HASH_B}-b.drv"
+    db_path = state / "db" / "db.sqlite"
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("CREATE TABLE ValidPaths (id INTEGER PRIMARY KEY, path TEXT UNIQUE, deriver TEXT)")
+        conn.execute("CREATE TABLE Refs (referrer INTEGER, reference INTEGER)")
+        conn.execute("INSERT INTO ValidPaths VALUES (1, ?, ?)", (out, drv))
+        conn.execute("INSERT INTO ValidPaths VALUES (2, ?, NULL)", (drv,))
+    assert (await apply_migrations(db_path, read_only=False)).usable
+    (state / "temproots").mkdir()
+    db = LabDB(db_path, FakeDB(stale={drv}))
+    # As `LocalStoreDB.open` does: a schema never checked is not usable, and the veto then asks the daemon.
+    db.schema = await db.backend.migrate()
+    collector, _local = _collector(state, store, db)
+
+    try:
+        with live_temp_root(state, "99", f"{out}\x00".encode()):
+            vetoed = await collector._veto_closure(collector.planner().volatile_roots())  # noqa: SLF001
+    finally:
+        await db.close()
+
+    # The walk also reads `/proc`: this test's own process holds the dev shell's paths.
+    assert {out, drv} <= vetoed
 
 
 @pytest.mark.anyio

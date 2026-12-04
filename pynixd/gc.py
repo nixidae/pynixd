@@ -530,15 +530,17 @@ class Collector:
 
         A whole-store collection keeps those edges (`gc.cc:598`), and the
         `DELETE_SPECIFIC` or named `DELETE_DEAD` a pass sends does not: the
-        mirror is the only place they hold. A config that cannot be read
-        keeps both, the safe side.
+        mirror and the veto are the only places they hold.
         """
+        return await self.planner().live(await self._gc_settings())
+
+    async def _gc_settings(self) -> GCSettings:
+        """The store's `keep-outputs` and `keep-derivations`; a config that cannot be read keeps both, the safe side."""
         try:
-            settings = GCSettings.from_nix_config(await self.ctx.local_store.read_nix_config(), {})
+            return GCSettings.from_nix_config(await self.ctx.local_store.read_nix_config(), {})
         except Exception:
             log.warning("gc_settings_unreadable", exc_info=True)
-            settings = GCSettings(keep_outputs=True, keep_derivations=True)
-        return await self.planner().live(settings)
+            return GCSettings(keep_outputs=True, keep_derivations=True)
 
     async def _live_paths(self, local: Store) -> set[str]:
         """The mirror's live set, refreshed just now, or Nix's when there is no mirror."""
@@ -555,17 +557,35 @@ class Collector:
         return response
 
     async def _veto_closure(self, volatile: set[str]) -> set[str]:
-        """*volatile* plus what it references: the paths no pass may name.
+        """*volatile* and what it keeps alive: the paths no pass may name.
 
-        The daemon answers the closure without taking the collector lock,
-        and a path the veto spares keeps whatever still names it, which is
-        what keeps the delete set closed under referrers (`gc.cc:653`). A
-        closure the daemon cannot answer falls back to the seeds alone:
-        sparing less than the full closure, but never nothing.
+        With the store's database, the closure follows the edges
+        `keep-derivations` and `keep-outputs` add, as a whole-store
+        collection does (`gc.cc:598`). The named `DELETE_DEAD` a pass sends
+        follows references only, so without them a session that holds an
+        output loses its `.drv`, which a Nix client reads from disk
+        (`readInvalidDerivation`). nixidae/nixidae#1837.
+
+        Without the database the daemon answers, over references only. A
+        path the veto spares keeps whatever still names it, which is what
+        keeps the delete set closed under referrers (`gc.cc:653`). A
+        closure nothing can answer falls back to the seeds alone: sparing
+        less than the full closure, but never nothing.
         """
         local = self.ctx.local_store
         if not volatile:
             return set()
+        db = self.planner().plan_database()
+        if db is not None:
+            settings = await self._gc_settings()
+            try:
+                kept = await db.query_closure(
+                    volatile, keep_derivations=settings.keep_derivations, keep_outputs=settings.keep_outputs
+                )
+            except Exception:
+                log.warning("gc_veto_closure_failed", exc_info=True)
+            else:
+                return kept | volatile
         try:
             closed = {
                 str(path)
