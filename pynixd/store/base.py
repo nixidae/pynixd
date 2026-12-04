@@ -42,6 +42,7 @@ from ..exceptions import BackendError, OpNotImplementedError
 from ..experiments import active
 from ..session_options import DaemonHeader
 from ..trust import TrustPolicy
+from .copied import as_copied
 from .daemon_writes import DaemonWrites
 from .realisation_query import query_realisation_over_wire
 
@@ -574,6 +575,11 @@ class Store(ABC):
         """Cache multiple ValidPathInfo entries."""
         for info in infos:
             self.path_info_cache[str(info.path)] = info
+
+    def remember_copied(self, infos: Iterable[ValidPathInfo]) -> None:
+        """Cache the path info of each path a copy just added, as the store registered it: a copy is never
+        `ultimate` (`daemon.cc:516`). nixidae/nixidae#1008."""
+        self.add_path_infos(as_copied(info) for info in infos)
 
     def get_path_info(self, path: object) -> ValidPathInfo | None:
         """Retrieve a cached ValidPathInfo entry, or None."""

@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
     from pynixd_store.source import Source
 
-    from ..config import S3Compression
+    from ..config import NarCompression
 
 log = structlog.get_logger(__name__)
 
@@ -248,7 +248,7 @@ class S3Bucket:
             self._part_slots = anyio.CapacityLimiter(self.parts_in_flight)
         return self._part_slots
 
-    async def upload(self, name: str, source: Source, *, size: int, compression: S3Compression) -> FileDigest:
+    async def upload(self, name: str, source: Source, *, size: int, compression: NarCompression) -> FileDigest:
         """*source*, *size* bytes, compressed into object *name*: one PUT when it fits a part, else a multipart upload.
 
         Parts of different objects go up at once, up to `parts_in_flight` over the whole bucket; reading waits for a

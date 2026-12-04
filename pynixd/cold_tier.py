@@ -40,8 +40,8 @@ if TYPE_CHECKING:
     from .cold_queue import Work
     from .context import PynixdContext
     from .store.base import Store
+    from .store.binary_cache import StagedNar
     from .store.local_daemon import LocalStore
-    from .store.s3_binary_cache import StagedNar
 
 log = structlog.get_logger(__name__)
 

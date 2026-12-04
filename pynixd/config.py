@@ -1658,8 +1658,8 @@ class SSHSocketStoreSpec(StoreSpecBase):
         )
 
 
-S3Compression = Literal["zstd", "xz", "none"]
-"""How an S3 store compresses the NARs it uploads; Nix's `compression` names."""
+NarCompression = Literal["zstd", "xz", "none"]
+"""How a binary cache compresses the NARs it writes; Nix's `compression` names."""
 
 
 class BinaryCacheSpecBase(StoreSpecBase):
@@ -1742,7 +1742,7 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     """Nix's `secret-key`: the key file that signs each path pynixd uploads. Set, the store writes.
 
     Configuration only: a client's `s3://` substituter never makes pynixd write."""
-    compression: S3Compression = "zstd"
+    compression: NarCompression = "zstd"
     multipart_chunk_size: int = 5 * 1024 * 1024
     """Nix's `multipart-chunk-size`: the smallest part; a large NAR takes larger parts."""
     parts_in_flight: int = Field(default=8, ge=1)

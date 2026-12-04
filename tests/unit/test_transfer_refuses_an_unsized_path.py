@@ -87,7 +87,7 @@ class _Destination:
     async def add_multiple_to_store(self, *_args: object, **_kwargs: object) -> None:
         raise AssertionError("a refused transfer must not add a path")
 
-    def add_path_infos(self, _infos: object) -> None:
+    def remember_copied(self, _infos: object) -> None:
         raise AssertionError("a refused transfer registers nothing")
 
 

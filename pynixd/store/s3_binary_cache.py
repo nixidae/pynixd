@@ -3,58 +3,42 @@
 Nix 2.35 reads S3 as plain HTTP through curl (`CURLOPT_AWS_SIGV4`, `filetransfer.cc:728`) and resolves the
 credentials through aws-crt (`aws-creds.cc`). Here an `S3Bucket` resolves them, signs and sends.
 
-With a `secret_key` the store also uploads (`upload`): the cold tier of nixidae/nixidae#1417.
+With a `secret_key` the store also takes writes (`BinaryCacheStore.stage`, `publish`): the cold tier of
+nixidae/nixidae#1417.
 """
 
 from __future__ import annotations
 
-import contextlib
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
-import anyio
-import anyio.to_thread
 import structlog
 from botocore.exceptions import BotoCoreError
 from botocore.session import Session
 
-from nix_daemon_protocol.signature import Signature
-from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.s3_url import DEFAULT_REGION
-from pynixd_store.signing import PublicKey, SecretKey, check_signatures, sign_path_info
-from pynixd_store.source import Pieces
+from pynixd_store.signing import PublicKey, check_signatures
 from pynixd_store.url import display_url
 
-from ..exceptions import CacheFault, CacheUnopened, PathGone
-from .base import unmarked
+from ..exceptions import CacheFault, CacheUnopened
 from .binary_cache import parse_cache_info
 from .http_binary_cache import HTTPBinaryCacheStore
 from .s3_bucket import S3Bucket, sent_url
-from .s3_upload import CACHE_INFO_TYPE, NARINFO_TYPE, FileDigest, Uploaded, cache_info_text, nar_object, narinfo_text
+from .s3_upload import CACHE_INFO_TYPE, cache_info_text
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from yarl import URL
 
-    from nix_daemon_protocol.store_path import StorePath
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.builder.spec import AwsCredentials
+    from pynixd_store.source import Source
 
-    from ..config import S3BinaryCacheSpec
-    from .base import Store
+    from ..config import NarCompression, S3BinaryCacheSpec
+    from .s3_upload import FileDigest
 
 log = structlog.get_logger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class StagedNar:
-    """A path whose NAR is in the bucket and whose narinfo is not: `stage` made it, `publish` commits it."""
-
-    info: ValidPathInfo
-    """Signed by the store's key."""
-    url: str
-    digest: FileDigest
 
 
 def resolve_aws_credentials(profile: str | None) -> AwsCredentials | None:
@@ -93,7 +77,6 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
         self.compression = spec.compression
         self.gc_cold = spec.gc_cold
         self.gc_cold_verify = spec.gc_cold_verify
-        self._secret_key: SecretKey | None = None
         if "." in spec.bucket and spec.addressing_style == "auto" and not spec.has_endpoint:
             log.warning("s3_dotted_bucket_takes_path_style", store_id=self.store_id, bucket=spec.bucket)
 
@@ -128,8 +111,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
     async def start(self, sync_paths: bool = True) -> None:
         if not self._started:
             await self.bucket.start()
-            if self.secret_key_file is not None:
-                self._secret_key = await anyio.to_thread.run_sync(SecretKey.from_file, self.secret_key_file)
+            await self._load_secret_key()
         await super().start(sync_paths)
 
     def _sent(self, url: str) -> URL:
@@ -157,51 +139,12 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
             raise CacheUnopened(f"{urljoin(self.url, 'nix-cache-info')}: HTTP {status}")
         return parse_cache_info(body.decode(), self.priority, self.store_dir)
 
-    async def upload(self, local: Store, path: StorePath) -> Uploaded:
-        """Put *path* of *local* into the bucket, signed: the NAR first, the narinfo last, unless it is there.
+    async def _put_nar(self, name: str, source: Source, *, size: int, compression: NarCompression) -> FileDigest:
+        return await self.bucket.upload(name, source, size=size, compression=compression)
 
-        The narinfo is the commit: a client sees the path only once its NAR is whole. `UPLOADED` comes from the
-        narinfo PUT's own answer, `PRESENT` from a HEAD of the bucket, never from the narinfo cache. Its
-        references are the caller's to upload first. Raises `CacheFault` when the bucket refuses.
-        """
-        if await self.holds(path):
-            log.debug("s3_upload_present", store_id=self.store_id, path=str(path))
-            return Uploaded.PRESENT
-        await self.publish(await self.stage(local, path))
-        return Uploaded.UPLOADED
+    async def _put_file(self, name: str, data: bytes, *, content_type: str) -> None:
+        await self.bucket.expect("PUT", name, data, content_type=content_type)
 
-    async def stage(self, local: Store, path: StorePath) -> StagedNar:
-        """Sign *path* of *local* and put its NAR in the bucket; no client sees it until `publish`.
-
-        Raises `PathGone` when *local* no longer holds it, `CacheFault` when the bucket refuses.
-        """
-        key = self._secret_key
-        if key is None:
-            raise CacheFault(f"{self.store_id} has no secret_key, so it does not upload", status=403)
-        # An upload reads a GC candidate: marking it would make it fresh again.
-        with unmarked():
-            info = await local.query_path_info(path)
-        if info is None:
-            raise PathGone(f"{path} is not valid in {local.store_id}")
-        signature = Signature(sign_path_info(key, info))
-        info = ValidPathInfo(path=path, info=info.info.model_copy(update={"sigs": {*info.info.sigs, signature}}))
-        url = nar_object(info, self.compression)
-        async with contextlib.aclosing(Pieces(local.read_nar(info.path, info.info.nar_size))) as nar:
-            digest = await self.bucket.upload(url, nar, size=info.info.nar_size, compression=self.compression)
-        return StagedNar(info=info, url=url, digest=digest)
-
-    async def publish(self, staged: StagedNar) -> None:
-        """Put the narinfo of *staged*: the commit. Its references are the caller's to publish first."""
-        info, digest = staged.info, staged.digest
-        text = narinfo_text(
-            info, url=staged.url, compression=self.compression, file_hash=digest.nix32, file_size=digest.size
-        )
-        await self.bucket.expect("PUT", f"{info.path.hash_part()}.narinfo", text.encode(), content_type=NARINFO_TYPE)
-        self.add_path_info(info)
-        log.info(
-            "s3_uploaded", store_id=self.store_id, path=str(info.path), nar_size=info.info.nar_size, size=digest.size
-        )
-
-    async def holds(self, path: StorePath) -> bool:
-        """Whether the bucket has *path*'s narinfo now, asked with a HEAD; `CacheFault` when it cannot say."""
-        return await self.bucket.exists(f"{path.hash_part()}.narinfo")
+    async def _has_file(self, name: str) -> bool:
+        """A HEAD of the object, never the narinfo cache."""
+        return await self.bucket.exists(name)

@@ -24,7 +24,7 @@ from pynixd_store.utils import nix32_encode
 if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
-    from ..config import S3Compression as Compression
+    from ..config import NarCompression as Compression
 
 EXTENSION: Final[dict[Compression, str]] = {"zstd": ".zst", "xz": ".xz", "none": ""}
 """`nar/<hash>.nar` and this, as `addToStoreCommon` names the file (`binary-cache-store.cc:197`)."""

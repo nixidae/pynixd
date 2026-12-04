@@ -124,7 +124,7 @@ class _Dst:
         del dont_check_sigs
         self.added.extend([info async for info, _nar in paths])
 
-    def add_path_infos(self, _infos: object) -> None:
+    def remember_copied(self, _infos: object) -> None:
         return None
 
 

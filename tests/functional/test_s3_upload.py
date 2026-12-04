@@ -23,7 +23,7 @@ from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
 from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.cold_tier import ColdTier
-from pynixd.config import LocalBinaryCacheSpec, S3BinaryCacheSpec, S3Compression
+from pynixd.config import LocalBinaryCacheSpec, NarCompression, S3BinaryCacheSpec
 from pynixd.exceptions import CacheFault
 from pynixd.store import LocalDBStore, S3BinaryCacheStore, Store
 from pynixd.store.s3_upload import MIN_PART, Uploaded
@@ -48,7 +48,7 @@ _PARENT = (
 class S3Shape:
     """How the cold tier addresses and writes the bucket."""
 
-    compression: S3Compression = "zstd"
+    compression: NarCompression = "zstd"
     prefix: str = ""
     region: str = "us-east-1"
 

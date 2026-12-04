@@ -1,7 +1,7 @@
 """NAR compression against `src/libutil-tests/compression.cc` (nixidae/nixidae#1693).
 
 `makeDecompressionSink` is `binary_cache.open_codec`, which reads a cache's NAR, and `makeCompressionSink` is
-`s3_upload.compressor`, which writes one. pynixd compresses with none, xz and zstd (`S3Compression`); it reads every
+`s3_upload.compressor`, which writes one. pynixd compresses with none, xz and zstd (`NarCompression`); it reads every
 name Nix reads except the five only libarchive decodes.
 """
 
@@ -74,7 +74,7 @@ def decompress(compression: str, data: bytes) -> bytes:
 
 
 def compress_with_pynixd(compression: str, data: bytes) -> bytes:
-    sink = compressor(compression)  # type: ignore[arg-type]  # the test passes each name of `S3Compression`
+    sink = compressor(compression)  # type: ignore[arg-type]  # the test passes each name of `NarCompression`
     return sink.compress(data) + sink.flush()
 
 

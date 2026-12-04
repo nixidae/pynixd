@@ -6,6 +6,11 @@ the transport: `HTTPBinaryCacheStore` (`http_binary_cache.py`) over
 directory, as `HttpBinaryCacheStore` and `LocalBinaryCacheStore` sit on
 `BinaryCacheStore` in Nix. This module imports no transport, so a daemon
 whose only cache is a directory loads no `aiohttp` (issue #30).
+
+A cache that takes writes adds a path in two steps: `stage` puts the NAR
+object, `publish` puts the narinfo. The narinfo is the commit: a client sees
+the path only once its NAR is whole. A transport supplies three writes:
+`_put_nar`, `_put_file` and `_has_file`.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from __future__ import annotations
 import bz2
 import contextlib
 import gzip
+import hashlib
 import lzma
 from abc import abstractmethod
 from collections import deque
@@ -20,6 +26,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 import anyio
+import anyio.to_thread
 import brotli
 import lz4.frame
 import structlog
@@ -30,24 +37,30 @@ from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.build_trace import parse_build_trace_value
 from pynixd_store.nar_info import COMPRESSIONS as COMPRESSIONS, parse_nar_info
+from pynixd_store.signing import SecretKey, nar_hash_for_a_fingerprint, sign_path_info
+from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
 from pynixd_store.utils import nix32_encode
 
 from .. import metrics
-from ..exceptions import CacheFault, NarGone, OpNotImplementedError, StoreDirMismatch
+from ..exceptions import BackendError, CacheFault, NarGone, OpNotImplementedError, PathGone, StoreDirMismatch
 from ..serde import DrvOutput, Realisation
 from . import wire_adapter
-from .base import Store
+from .base import Store, unmarked
+from .s3_upload import NARINFO_TYPE, Uploaded, nar_object, narinfo_text
 
 if TYPE_CHECKING:
     import io
     from collections.abc import AsyncGenerator, Iterable
+    from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.drv_parser import Derivation
+    from pynixd_store.source import Source
 
-    from ..config import GhaCacheSpec, HTTPBinaryCacheSpec, LocalBinaryCacheSpec, S3BinaryCacheSpec
+    from ..config import GhaCacheSpec, HTTPBinaryCacheSpec, LocalBinaryCacheSpec, NarCompression, S3BinaryCacheSpec
     from ..connection import ClientConn, Connection
+    from .s3_upload import FileDigest
 
 log = structlog.get_logger(__name__)
 
@@ -71,8 +84,49 @@ class NarInfo:
         return {StorePath(str(path)) for path in self.valid_path_info.info.references}
 
 
+@dataclass(frozen=True)
+class StagedNar:
+    """A path whose NAR is in the cache and whose narinfo is not: `stage` made it, `publish` commits it."""
+
+    info: ValidPathInfo
+    """Signed by the store's key, when it has one."""
+    url: str
+    compression: NarCompression
+    digest: FileDigest
+
+
+class _NarCheck:
+    """*source*, with the SHA-256 and the size of what it gave."""
+
+    def __init__(self, source: Source) -> None:
+        self._source = source
+        self._sha256 = hashlib.sha256()
+        self.size = 0
+
+    async def read(self, n: int) -> bytes:
+        data = await self._source.read(n)
+        self._sha256.update(data)
+        self.size += len(data)
+        return data
+
+    async def skip(self, n: int) -> None:
+        while n:
+            data = await self.read(n)
+            if not data:
+                raise EOFError(f"the source ended, {n} more bytes to skip")
+            n -= len(data)
+
+    def refusal(self, info: ValidPathInfo) -> str | None:
+        """Why the NAR read is not the one *info* names, or `None` when it is."""
+        got = f"sha256:{nix32_encode(self._sha256.digest())}"
+        want = nar_hash_for_a_fingerprint(info.info.nar_hash)
+        if (got, self.size) == (want, info.info.nar_size):
+            return None
+        return f"NAR hash {got} and size {self.size}, but the path info names {want} and {info.info.nar_size}"
+
+
 class BinaryCacheStore(Store):
-    """A read-only store that answers from `.narinfo` files and streams NARs."""
+    """A store that answers from `.narinfo` files and streams NARs; it takes writes when `writable`."""
 
     def __init__(self, spec: HTTPBinaryCacheSpec | LocalBinaryCacheSpec | S3BinaryCacheSpec | GhaCacheSpec) -> None:
         super().__init__(spec)
@@ -82,6 +136,11 @@ class BinaryCacheStore(Store):
         self._want_mass_query_given = spec.want_mass_query is not None
         self._recent_results: deque[bool] = deque(maxlen=spec.health_window)
         self._store_dir = spec.store_dir or store_dir()
+        self.compression: NarCompression = "none"
+        """How `stage` compresses a NAR."""
+        self.secret_key_file: Path | None = None
+        """Nix's `secret-key`: the key that signs each path the store writes; `None` signs nothing."""
+        self._secret_key: SecretKey | None = None
 
     @property
     def store_dir(self) -> str:
@@ -285,6 +344,137 @@ class BinaryCacheStore(Store):
 
     def _record_result(self, success: bool) -> None:
         self._recent_results.append(success)
+
+    # ── Writes ──────────────────────────────────────────────────────
+
+    @property
+    def writable(self) -> bool:
+        """Whether the store takes writes. Configuration decides it: a client's substituter never writes."""
+        return False
+
+    async def _load_secret_key(self) -> None:
+        if self.secret_key_file is not None and self._secret_key is None:
+            self._secret_key = await anyio.to_thread.run_sync(SecretKey.from_file, self.secret_key_file)
+
+    def _refuse_writes(self) -> None:
+        if not self.writable:
+            raise CacheFault(f"{self.store_id} takes no writes", status=403)
+
+    async def _put_nar(self, name: str, source: Source, *, size: int, compression: NarCompression) -> FileDigest:
+        """Put the NAR that *source* gives, of *size* bytes, compressed with *compression*, as file *name*."""
+        del source, size, compression
+        raise CacheFault(f"{self.store_id} cannot write {name}", status=403)
+
+    async def _put_file(self, name: str, data: bytes, *, content_type: str) -> None:
+        """Put *data* as file *name*, whole or not at all."""
+        del data, content_type
+        raise CacheFault(f"{self.store_id} cannot write {name}", status=403)
+
+    async def _has_file(self, name: str) -> bool:
+        """Whether the cache has file *name* now; `CacheFault` when it cannot say."""
+        return await self._get_file(name) is not None
+
+    async def holds(self, path: StorePath) -> bool:
+        """Whether the cache has *path*'s narinfo now, asked of the cache and not of the narinfo cache."""
+        return await self._has_file(f"{path.hash_part()}.narinfo")
+
+    async def upload(self, local: Store, path: StorePath) -> Uploaded:
+        """Put *path* of *local* into the cache, NAR first and narinfo last, unless the cache holds it.
+
+        `UPLOADED` comes from the narinfo write's own answer, `PRESENT` from `holds`. Its references are the
+        caller's to upload first. Raises `CacheFault` when the cache refuses.
+        """
+        if await self.holds(path):
+            log.debug("binary_cache_upload_present", store_id=self.store_id, path=str(path))
+            return Uploaded.PRESENT
+        staged = await self.stage(local, path)
+        try:
+            await self.publish(staged)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.discard(staged)
+        return Uploaded.UPLOADED
+
+    async def stage(self, local: Store, path: StorePath) -> StagedNar:
+        """Sign *path* of *local* and put its NAR in the cache; no client sees it until `publish`.
+
+        Raises `PathGone` when *local* no longer holds it, `CacheFault` when the cache refuses.
+        """
+        self._refuse_writes()
+        # An upload reads a GC candidate: marking it would make it fresh again.
+        with unmarked():
+            info = await local.query_path_info(path)
+        if info is None:
+            raise PathGone(f"{path} is not valid in {local.store_id}")
+        async with contextlib.aclosing(Pieces(local.read_nar(info.path, info.info.nar_size))) as nar:
+            return await self.stage_nar(info, nar)
+
+    async def stage_nar(self, info: ValidPathInfo, nar: Source) -> StagedNar:
+        """Sign *info* and put the NAR that *nar* gives in the cache; no client sees it until `publish`.
+
+        NIX-DEFECT (#23): `BinaryCacheStore::addToStore` (`binary-cache-store.cc:320`) does not compare the NAR it
+        read with the NAR hash and size of the path info: the check is commented out, with a FIXME. Nix then
+        publishes a narinfo whose hash its own NAR fails. pynixd hashes what it reads and raises `BackendError`
+        before the narinfo goes up. Lillecarl/nix#447.
+        """
+        self._refuse_writes()
+        key = self._secret_key
+        if key is not None:
+            signature = Signature(sign_path_info(key, info))
+            info = ValidPathInfo(
+                path=info.path, info=info.info.model_copy(update={"sigs": {*info.info.sigs, signature}})
+            )
+        checked = _NarCheck(nar)
+        staged = await self._stage(info, checked)
+        if (refusal := checked.refusal(info)) is not None:
+            await self.discard(staged)
+            raise BackendError(f"{self.store_id} refuses {info.path}: {refusal}")
+        return staged
+
+    async def _stage(self, info: ValidPathInfo, nar: Source) -> StagedNar:
+        """Put the NAR of *info* that *nar* gives, as `nar/<NAR hash>.nar` and the extension."""
+        url = nar_object(info, self.compression)
+        digest = await self._put_nar(url, nar, size=info.info.nar_size, compression=self.compression)
+        return StagedNar(info=info, url=url, compression=self.compression, digest=digest)
+
+    async def publish(self, staged: StagedNar) -> None:
+        """Put the narinfo of *staged*: the commit. Its references are the caller's to publish first."""
+        info, digest = staged.info, staged.digest
+        text = narinfo_text(
+            info, url=staged.url, compression=staged.compression, file_hash=digest.nix32, file_size=digest.size
+        )
+        await self._put_file(f"{info.path.hash_part()}.narinfo", text.encode(), content_type=NARINFO_TYPE)
+        self.add_path_info(info)
+        log.info(
+            "binary_cache_uploaded",
+            store_id=self.store_id,
+            path=str(info.path),
+            nar_size=info.info.nar_size,
+            size=digest.size,
+        )
+
+    async def discard(self, staged: StagedNar) -> None:
+        """Let go of what *staged* holds on this side, published or not. A NAR object in the cache stays."""
+        del staged
+
+    async def add_to_store(
+        self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
+    ) -> None:
+        """Nix's `BinaryCacheStore::addToStore` (`binary-cache-store.cc:311`): a path the cache holds stays, unless
+        *repair*. A cache checks no signature, so *dont_check_sigs* changes nothing."""
+        del dont_check_sigs
+        if not repair and await self.holds(info.path):
+            return
+        staged = await self.stage_nar(info, source)
+        try:
+            await self.publish(staged)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.discard(staged)
+
+    def remember_copied(self, infos: Iterable[ValidPathInfo]) -> None:
+        """`publish` keeps the path info it wrote, with the cache's signature: a copy's info has none."""
+        del infos
 
 
 def parse_cache_info(text: str, priority: float, store_dir: str) -> dict[str, str]:
