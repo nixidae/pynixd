@@ -20,7 +20,6 @@ from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
 
 from .. import metrics
-from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
 from ..exceptions import BackendError, leaves
 from ..serde.context import ReadContext
 from ..write_router import Write, WriteClient
@@ -195,21 +194,18 @@ async def stream_paths_store_to_store(
         return 0
 
     # 1. Get closure from source
-    closure_resp = await src.execute(
-        QueryClosureWithInfoRequest(paths=paths_set),
-        client=None,
-    )
+    infos = await src.query_closure_with_info(paths_set)
     log.debug(
         "stream_paths_closure_loaded",
         src=src.store_id,
         dst=dst.store_id,
-        infos=len(closure_resp.infos),
+        infos=len(infos),
     )
-    if not closure_resp.infos:
+    if not infos:
         return 0
 
     # 2. Filter out paths already in destination
-    closure = _referenced_first(closure_resp.infos)
+    closure = _referenced_first(infos)
     closure_paths = {info.path for info in closure}
     check_paths_set = await dst.query_valid_paths(closure_paths, substitute=substitute)
     to_transfer: list[ValidPathInfo] = [info for info in closure if info.path not in check_paths_set]

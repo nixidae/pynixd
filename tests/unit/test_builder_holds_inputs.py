@@ -32,6 +32,7 @@ from pynixd.store import transfer
 from pynixd.wire import FEATURE_ADD_TEMP_ROOTS
 from tests._conftest.execution import FakeConn, FakeLocal, FakeSandbox, Streamed, fake_executor, queued
 from tests._conftest.placement import FakeStore
+from tests._conftest.wire_answers import closure_with_info_over_execute
 
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -59,6 +60,8 @@ def _info(path: str) -> ValidPathInfo:
 
 
 class _Source:
+    query_closure_with_info = closure_with_info_over_execute
+
     store_id = "local"
 
     def __init__(self, paths: list[str]) -> None:

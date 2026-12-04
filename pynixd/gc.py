@@ -33,7 +33,6 @@ from nix_daemon_protocol import (
     CollectGarbageRequest,
     GCAction,
     LogNext,
-    QueryAllValidPathsRequest,
     QueryValidPathsRequest,
     StorePath,
 )
@@ -58,10 +57,10 @@ from .cold_tier import ColdTier
 from .daemon_extensions import (
     PynixdCollectGarbageResponse,
     PynixdGCAction,
-    QueryClosureRequest,
 )
 from .exceptions import BackendError, CacheFault, GCNotPermittedError, PynixdError
 from .psi import ReclaimSample
+from .store.base import unmarked
 from .store.local_db import LocalDBStore
 
 if TYPE_CHECKING:
@@ -587,12 +586,7 @@ class Collector:
             else:
                 return kept | volatile
         try:
-            closed = {
-                str(path)
-                for path in (
-                    await local.execute(QueryClosureRequest(paths={StorePath(path) for path in volatile}))
-                ).paths
-            }
+            closed = {str(path) for path in (await local.query_closure(StorePath(path) for path in volatile))}
         except Exception:
             log.warning("gc_veto_closure_failed", exc_info=True)
             return volatile
@@ -652,8 +646,8 @@ class Collector:
         uncovered = {path for path in planned if str(path) not in covered}
         if not uncovered:
             return planned
-        execute = getattr(local, "execute")  # noqa: B009 -- `mark` is LocalDBStore's, not Store's
-        keep: set[StorePath] = (await execute(QueryClosureRequest(paths=uncovered), mark=False)).paths
+        with unmarked():
+            keep = await local.query_closure(uncovered)
         if not uncovered <= keep:
             log.error("gc_closure_incomplete", asked=len(uncovered), answered=len(keep))
             return set()
@@ -677,7 +671,7 @@ class Collector:
         if not stores and tier is None:
             return set()
 
-        all_paths: set[StorePath] = (await local.execute(QueryAllValidPathsRequest())).paths
+        all_paths = await local.query_all_valid_paths()
         if not all_paths:
             return set()
 
@@ -690,8 +684,8 @@ class Collector:
         unheld = all_paths - held
         # Unmarked, like the weighing: these are candidates under judgment,
         # and naming them must not freshen them.
-        execute = getattr(local, "execute")  # noqa: B009 -- `mark` is LocalDBStore's, not Store's
-        keep: set[StorePath] = (await execute(QueryClosureRequest(paths=unheld), mark=False)).paths
+        with unmarked():
+            keep = await local.query_closure(unheld)
         if not unheld <= keep:
             # `DaemonStore.op_query_closure` answers an empty set for a store that
             # does not carry the feature, and the difference below would then
@@ -718,7 +712,7 @@ class Collector:
         what still names it. A failure anywhere plans nothing: an LRU pass
         that cannot see the whole state deletes nothing.
         """
-        all_paths: set[StorePath] = (await local.execute(QueryAllValidPathsRequest())).paths
+        all_paths = await local.query_all_valid_paths()
         if not all_paths:
             return set()
 
@@ -757,8 +751,8 @@ class Collector:
         if not batch:
             return []
         try:
-            execute = getattr(local, "execute")  # noqa: B009 -- `mark` is LocalDBStore's, not Store's
-            response = await execute(QueryPathInfosRequest(paths={StorePath(path) for path in batch}), mark=False)
+            with unmarked():
+                response = await local.execute(QueryPathInfosRequest(paths={StorePath(path) for path in batch}))
         except Exception:
             log.warning("gc_delete_order_failed", exc_info=True)
             return []

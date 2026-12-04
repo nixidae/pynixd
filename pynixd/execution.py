@@ -35,7 +35,6 @@ from ._lazy import ssh_errors
 from .allocator import outside_the_session
 from .build_job import CENTRAL_SECONDS, seconds_line
 from .build_result import failure, result_succeeded
-from .daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
 from .exceptions import BackendError, BuilderGone, InfrastructureError, StoreRefuses, error_text, leaves
 from .placement import client_forbids_local, ms_since
 from .pod_size import size_pod
@@ -79,6 +78,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.aliases import StorePathSet
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.build_stats import DerivationIdentity
     from pynixd_store.builder.settings import BuildSettings
@@ -151,6 +151,7 @@ class Answers(Protocol):
     async def query_valid_paths(
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
     ) -> set[StorePath]: ...
+    async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]: ...
 
 
 class BuildConn(Protocol):
@@ -991,8 +992,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         stores share this machine's disk.
         """
         inputs = {StorePath(path=str(p)) for p in build.request.derivation.input_srcs}
-        closure = await self.local.execute(QueryClosureWithInfoRequest(paths=inputs), client=None)
-        await _hold(roots, inputs | {info.path for info in closure.infos}, to.store_id)
+        closure = await self.local.query_closure_with_info(inputs)
+        await _hold(roots, inputs | {info.path for info in closure}, to.store_id)
         sent = await self.stream(self.local, to, inputs, peer_store_id=to.store_id, direction="out")
         log.debug("build_inputs_sent", build_id=build.build_id, store_id=to.store_id, bytes=sent)
 
@@ -1443,8 +1444,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         builder lacks protects none of its references there. Issue #887.
         """
         if known is None:
-            closure = await self.local.execute(QueryClosureWithInfoRequest(paths=inputs), client=None)
-            known = {info.path: info.info.nar_size for info in closure.infos}
+            closure = await self.local.query_closure_with_info(inputs)
+            known = {info.path: info.info.nar_size for info in closure}
         await add_temp_roots(conn, inputs | known.keys())
 
     async def _pull_outputs(self, store: S, paths: StorePathSet, only: frozenset[StorePath] | None = None) -> int:

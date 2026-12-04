@@ -24,7 +24,7 @@ from pynixd.serde import (
     UnkeyedValidPathInfo,
 )
 from pynixd.store import transfer
-from tests._conftest.wire_answers import valid_over_execute
+from tests._conftest.wire_answers import closure_with_info_over_execute, valid_over_execute
 
 
 def _path(name: str) -> StorePath:
@@ -51,6 +51,8 @@ _CLOSURE = {"shared": _info("shared"), "a": _info("a", "shared"), "b": _info("b"
 
 
 class _Source:
+    query_closure_with_info = closure_with_info_over_execute
+
     store_id = "source"
 
     async def execute(self, request: Any, client: object = None) -> QueryClosureWithInfoResponse:  # noqa: ANN401, ARG002 -- the request types of two ops

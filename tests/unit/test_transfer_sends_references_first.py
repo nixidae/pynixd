@@ -25,7 +25,7 @@ from pynixd.serde import (
     UnkeyedValidPathInfo,
 )
 from pynixd.store import transfer
-from tests._conftest.wire_answers import valid_over_execute
+from tests._conftest.wire_answers import closure_with_info_over_execute, valid_over_execute
 
 
 def _path(name: str) -> StorePath:
@@ -49,6 +49,8 @@ def _info(name: str, *references: str) -> ValidPathInfo:
 
 
 class _Source:
+    query_closure_with_info = closure_with_info_over_execute
+
     store_id = "source"
 
     def __init__(self, infos: list[ValidPathInfo]) -> None:

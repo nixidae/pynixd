@@ -42,8 +42,9 @@ from pynixd.daemon_extensions import (
 )
 from pynixd.gc import Collector
 from pynixd.serde import ValidPathInfo
+from pynixd.store.base import marking
 from pynixd_store.gc import GarbagePlanner
-from tests._conftest.wire_answers import valid_over_execute
+from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
 from tests.unit.temp_root_owner import live_temp_root
 
 A = "/nix/store/00000000000000000000000000000000-a"
@@ -103,6 +104,9 @@ class FakeDeleteConn:
 class FakeLocal:
     """A local store with two droppable paths and an open permit."""
 
+    query_closure = closure_over_execute
+    query_all_valid_paths = all_valid_over_execute
+
     layout: FakeLayout | None = None
     gc_max_age: int | None = None
     gc_allow_execute: bool = True
@@ -122,7 +126,7 @@ class FakeLocal:
 
     async def execute(self, request: Any, **_kwargs: Any) -> Any:
         self.calls.append(type(request).__name__)
-        self.marks.append((type(request).__name__, bool(_kwargs.get("mark", True))))
+        self.marks.append((type(request).__name__, marking()))
         if isinstance(request, QueryAllValidPathsRequest):
             return QueryAllValidPathsResponse(paths={StorePath(path) for path in (A, B) if path not in self.deleted})
         if isinstance(request, QueryClosureRequest):

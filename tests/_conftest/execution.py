@@ -63,6 +63,9 @@ class FakeLocal:
     ) -> set[StorePath]:
         return await Store.query_valid_paths(cast("Store", self), paths, substitute=substitute, logs=logs)
 
+    async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
+        return await Store.query_closure_with_info(cast("Store", self), paths)
+
 
 class FakeRoots:
     """Temporary roots that hold every path, or none when *holds* is false."""
@@ -127,6 +130,9 @@ class FakeSandbox:
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
     ) -> set[StorePath]:
         return await Store.query_valid_paths(cast("Store", self), paths, substitute=substitute, logs=logs)
+
+    async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
+        return await Store.query_closure_with_info(cast("Store", self), paths)
 
     async def local_build_settings(
         self, request: BuildDerivationRequest, options: SetOptionsRequest | None

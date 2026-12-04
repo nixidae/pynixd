@@ -36,7 +36,7 @@ from pynixd.serde import (
     UnkeyedValidPathInfo,
 )
 from pynixd.store.transfer import stream_paths_store_to_store
-from tests._conftest.wire_answers import valid_over_execute
+from tests._conftest.wire_answers import closure_with_info_over_execute, valid_over_execute
 
 _ZERO_HASH = "0" * 64
 
@@ -59,6 +59,8 @@ def _info(name: str, nar_size: int) -> ValidPathInfo:
 
 class _Source:
     """Answers the closure query, and nothing else."""
+
+    query_closure_with_info = closure_with_info_over_execute
 
     store_id = "source"
 

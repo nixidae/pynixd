@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import structlog
@@ -25,8 +25,8 @@ from pynixd_store.local_store_db import DatabaseError
 
 from . import metrics
 from .cold_queue import Lane, Stage, UploadQueue
-from .daemon_extensions import QueryClosureRequest
 from .exceptions import BackendError, CacheFault, PathGone
+from .store.base import unmarked
 from .store.local_db import LocalDBStore
 from .store.s3_binary_cache import S3BinaryCacheStore
 from .store.s3_upload import Uploaded
@@ -35,12 +35,10 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
     from nix_daemon_protocol.query_path_infos import QueryPathInfosResponse
-    from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.local_store_db import LocalStoreDB
 
     from .cold_queue import Work
     from .context import PynixdContext
-    from .daemon_extensions.query_closure import QueryClosureResponse
     from .store.base import Store
     from .store.local_daemon import LocalStore
     from .store.s3_binary_cache import StagedNar
@@ -123,12 +121,6 @@ class ColdTier:
         log.info("cold_verified", store_id=self.cold.store_id, asked=len(ask), gone=len(gone))
         return gone
 
-    async def _unmarked(self, request: WireRequest) -> Any:  # noqa: ANN401 -- `Store.execute` answers the request's own response type
-        # Reading a candidate must not freshen it: the access date is what ages it out.
-        if isinstance(self.local, LocalDBStore):
-            return await self.local.execute(request, mark=False)
-        return await self.local.execute(request)
-
     async def upload_closure(self, paths: Collection[StorePath]) -> ClosureUpload:
         """Put the closure of *paths* in the bucket, minus what a stable store holds, references first.
 
@@ -136,8 +128,9 @@ class ColdTier:
         uploaded before it stays recorded.
         """
         db = self._db()
-        answer: QueryClosureResponse = await self._unmarked(QueryClosureRequest(paths=set(paths)))
-        closure = {str(path) for path in answer.paths}
+        # Reading a candidate must not freshen it: the access date is what ages it out.
+        with unmarked():
+            closure = {str(path) for path in await self.local.query_closure(paths)}
         if not {str(path) for path in paths} <= closure:
             raise PathGone(f"{self.local.store_id} answered a closure without its seeds")
         recorded = await db.held_by.held(self.keys, closure)
@@ -151,7 +144,10 @@ class ColdTier:
             await db.held_by.record(store.held_key, held, now)
             stable += len(held)
             todo -= held
-        infos: QueryPathInfosResponse = await self._unmarked(QueryPathInfosRequest(paths={StorePath(p) for p in todo}))
+        with unmarked():
+            infos: QueryPathInfosResponse = await self.local.execute(
+                QueryPathInfosRequest(paths={StorePath(p) for p in todo})
+            )
         references = {str(info.path): {str(ref) for ref in info.info.references} for info in infos.infos}
         if references.keys() != todo:
             raise PathGone(f"{self.local.store_id} answered no path info for {sorted(todo - references.keys())[:3]}")
@@ -228,10 +224,8 @@ class ColdUploader:
         """
         if not paths:
             return set()
-        answer: QueryClosureResponse = await self.tier._unmarked(
-            QueryClosureRequest(paths={StorePath(path) for path in paths})
-        )
-        closure = {str(path) for path in answer.paths}
+        with unmarked():
+            closure = {str(path) for path in await self.tier.local.query_closure(StorePath(path) for path in paths)}
         self.queue.add(await self.tier._db().held_by.uncovered_of(self.tier.keys, closure), Lane.URGENT)
         self._changed()
         return self.queue.pending(paths)

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from pynixd.gc import Collector
+from pynixd.store.base import marking
 from pynixd_store.gc_sql import referrer_first
 from tests.unit.test_gc_collector import FakeContext, FakeLocal
 
@@ -32,7 +33,8 @@ async def test_205_child_first_paths_delete_in_three_requests() -> None:
 
     class GraphLocal(FakeLocal):
         async def execute(self, request: Any, **kwargs: Any) -> Any:
-            assert kwargs == {"mark": False}
+            assert not kwargs
+            assert not marking()
             return SimpleNamespace(
                 infos=[
                     SimpleNamespace(path=path, info=SimpleNamespace(references=references.get(str(path), set())))

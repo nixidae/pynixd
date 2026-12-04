@@ -17,7 +17,7 @@ from pynixd.serde import QueryValidPathsRequest, QueryValidPathsResponse, StoreP
 from pynixd.store import transfer
 from tests._conftest.execution import FakeConn, Streamed, fake_executor, queued
 from tests._conftest.placement import FakeStore
-from tests._conftest.wire_answers import valid_over_execute
+from tests._conftest.wire_answers import closure_with_info_over_execute, valid_over_execute
 from tests.unit.test_builder_holds_inputs import BOEHM, INPUT, _info
 
 if TYPE_CHECKING:
@@ -53,6 +53,8 @@ async def test_the_builder_substitutes_the_inputs_before_pynixd_sends_them() -> 
 
 
 class _Source:
+    query_closure_with_info = closure_with_info_over_execute
+
     store_id = "local"
 
     async def execute(self, _request: object, client: object = None) -> QueryClosureWithInfoResponse:  # noqa: ARG002

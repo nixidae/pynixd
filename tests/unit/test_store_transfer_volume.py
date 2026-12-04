@@ -31,7 +31,7 @@ from pynixd.state_models import StoreTransfer
 from pynixd.store import transfer as transfer_module
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd.substitution_queue import SubstitutionCandidate, SubstitutionQueue
-from tests._conftest.wire_answers import valid_over_execute
+from tests._conftest.wire_answers import closure_with_info_over_execute, valid_over_execute
 
 if TYPE_CHECKING:
     from pynixd.store import Store
@@ -86,6 +86,8 @@ def test_reader_reports_zeros_for_a_quiet_store() -> None:
 
 class _Src:
     """Answers the closure query, and nothing else."""
+
+    query_closure_with_info = closure_with_info_over_execute
 
     store_id = "vol-src"
 

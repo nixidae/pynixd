@@ -32,6 +32,7 @@ from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, apply_migrations
 from pynixd_store.gc import over_target
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
+from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute
 from tests.unit.temp_root_owner import live_temp_root
 
 HASH_A = "00000000000000000000000000000000"
@@ -78,6 +79,9 @@ class LabDB(LocalStoreDB):
 @dataclass
 class FakeLocal:
     """A local store over a lab database, with a layout and an open permit."""
+
+    query_closure = closure_over_execute
+    query_all_valid_paths = all_valid_over_execute
 
     layout: Any = None
     db: Any = None
