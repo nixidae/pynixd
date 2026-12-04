@@ -13,7 +13,9 @@ import base64
 import hashlib
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
+
+import anyio.to_thread
 
 from .content_address import ContentAddress, Method, new_hash, parse_any_sha256
 from .errors import PynixdError
@@ -28,6 +30,9 @@ if TYPE_CHECKING:
 
     from .content_address import Hasher
     from .source import Source
+
+CHECK_READ: Final = 64 * 1024
+"""What `check_source` reads at once: each read is one hop to a worker thread."""
 
 
 class AddError(PynixdError):
@@ -311,9 +316,8 @@ class CheckedSource:
                 )
             return b""
         data = await self._source.read(min(n, self._left))
-        if not data:
-            self._check.feed(b"")
-        taken = self._check.feed(data)
+        # The hash and the parse of a read run on a worker thread: a NAR of gigabytes would hold the loop.
+        taken = await anyio.to_thread.run_sync(self._check.feed, data)
         self._left -= len(data)
         if not self._left and not self._check.complete:
             raise AddError(f"the NAR of '{magenta(self._check.path)}' goes on past its size {magenta(self._nar_size)}")
@@ -337,7 +341,7 @@ async def check_source(info: ValidPathInfo, source: Source, *, positions: bool) 
     A store that holds the NAR object already still reads the stream a client sends, and refuses it as `add_nar`
     would (nixidae/nixidae#1843).
     """
-    check = NarCheck(info, positions=positions)
-    while not check.complete:
-        check.feed(await source.read(check.wanted))
-    return check.finish()
+    reader = CheckedSource(source, NarCheck(info, positions=positions), info.info.nar_size)
+    while reader.checked is None:
+        await reader.read(CHECK_READ)
+    return reader.checked

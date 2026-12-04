@@ -12,6 +12,7 @@ import io
 import os
 import re
 import struct
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -25,6 +26,7 @@ from nix_daemon_protocol.io import BytesReader
 from nix_daemon_protocol.store_dir_config import content_addressed_path
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.nar import NarDirectory, NarDirectoryEntry, NarNode, NarRegular, NarSymlink, write_nar
+from pynixd_store import nar_check
 from pynixd_store.add import AddError, add_nar, content_hash
 from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
@@ -334,3 +336,30 @@ async def test_a_drv_keeps_its_bytes() -> None:
     check = NarCheck(info, positions=True)
     assert check.feed(nar + b"next") == len(nar)
     assert check.finish().drv == b"Derive([])"
+
+
+_FED_ON: set[int] = set()
+
+
+class _Threads(NarCheck):
+    """A check that records the thread of each `feed`."""
+
+    def feed(self, data: bytes) -> int:
+        _FED_ON.add(threading.get_ident())
+        return super().feed(data)
+
+
+@pytest.mark.parametrize("way", ["upload", "drain"])
+async def test_the_hash_and_the_parse_run_off_the_loop(way: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    nar = write_nar(NarRegular(b"x" * 300_000))
+    info = await _info(hashlib.sha256(nar).digest(), len(nar))
+    _FED_ON.clear()
+    if way == "upload":
+        source = CheckedSource(Pieces(_pieces(nar)), _Threads(info, positions=True), len(nar))
+        await _consume(source, [])
+        assert source.checked is not None
+    else:
+        monkeypatch.setattr(nar_check, "NarCheck", _Threads)
+        await check_source(info, Pieces(_pieces(nar)), positions=True)
+    assert _FED_ON
+    assert threading.get_ident() not in _FED_ON
