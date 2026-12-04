@@ -11,28 +11,44 @@ from __future__ import annotations
 import contextlib
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, TypeVar, cast
 
 import anyio
 import structlog
 from cachetools import TTLCache
 
+from nix_daemon_protocol.is_valid_path import IsValidPathRequest
+from nix_daemon_protocol.logging import reply_error
+from nix_daemon_protocol.logs import LogError
+from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsRequest
+from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartRequest
+from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
+from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.store_dir import store_dir
+from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.background import Background
 
+from ..daemon_extensions.query_closure import QueryClosureRequest
+from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
+from ..exceptions import BackendError
 from ..experiments import active
 from ..session_options import DaemonHeader
 from ..trust import TrustPolicy
 from .realisation_query import query_realisation_over_wire
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping, Set as AbstractSet
+    from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Iterator, Mapping, Set as AbstractSet
     from pathlib import Path
     from types import TracebackType
 
     from nix_daemon_protocol.ids import StoreId
-    from nix_daemon_protocol.valid_path_info import ValidPathInfo
-    from nix_daemon_protocol.wire_ops import WireRequest
+    from nix_daemon_protocol.is_valid_path import IsValidPathResponse
+    from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsResponse
+    from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartResponse
+    from nix_daemon_protocol.query_path_info import QueryPathInfoResponse
+    from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
+    from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.signing import SecretKey
@@ -40,6 +56,8 @@ if TYPE_CHECKING:
 
     from ..config import StoreSpecBase
     from ..connection import ClientConn, Connection
+    from ..daemon_extensions.query_closure import QueryClosureResponse
+    from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoResponse
     from ..serde import DrvOutput, Realisation
     from ..state_models import ExperimentRow
     from .daemon import DaemonStore
@@ -50,6 +68,41 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 _F = TypeVar("_F", bound=Callable[..., Any])
+
+_UNMARKED: ContextVar[bool] = ContextVar("pynixd_store_unmarked", default=False)
+
+
+@contextlib.contextmanager
+def unmarked() -> Iterator[None]:
+    """The store calls in this block record no access marks.
+
+    The collector weighs dead candidates with ordinary queries, and a mark
+    would freshen exactly the paths the pass judges. Only `LocalDBStore`
+    marks, so this is a context and not a parameter of every method.
+    """
+    token = _UNMARKED.set(True)
+    try:
+        yield
+    finally:
+        _UNMARKED.reset(token)
+
+
+def marking() -> bool:
+    """Whether a store call now records the paths it names as used."""
+    return not _UNMARKED.get()
+
+
+def _answered[R: WireResponse](response: R) -> R:
+    """*response*, or the daemon's error as `BackendError`.
+
+    `call` reads with `raise_on_error=False`, so an error arrives as a
+    `LogError` in the logs and the body keeps its defaults: an empty set
+    reads as "nothing valid". A plain method raises instead.
+    """
+    for message in response.logs.messages:
+        if isinstance(message, LogError):
+            raise reply_error(BackendError(message.msg))
+    return response
 
 
 class _TaggedExecutor(Protocol):
@@ -297,6 +350,54 @@ class Store(ABC):
     ) -> Any:
         """Execute an operation on this store."""
         ...
+
+    # ── Nix's store methods (`docs/design/store-interface.md`) ───────
+    #
+    # Each one asks `execute` here, so a store that speaks the wire has them
+    # with no code of its own. A store that answers without the wire
+    # overrides them.
+
+    async def is_valid_path(self, path: StorePath) -> bool:
+        """Nix's `isValidPath`."""
+        response: IsValidPathResponse = await self.execute(IsValidPathRequest(path=path))
+        return _answered(response).valid
+
+    async def query_path_info(self, path: StorePath) -> ValidPathInfo | None:
+        """Nix's `queryPathInfo`: the info of *path*, or `None` when the store does not hold it."""
+        response: QueryPathInfoResponse = _answered(await self.execute(QueryPathInfoRequest(path=path)))
+        if not response.valid or response.info is None:
+            return None
+        return ValidPathInfo(path=path, info=response.info)
+
+    async def query_path_from_hash_part(self, hash_part: str) -> StorePath | None:
+        """Nix's `queryPathFromHashPart`."""
+        response: QueryPathFromHashPartResponse | None = await self.execute(
+            QueryPathFromHashPartRequest(path=hash_part)
+        )
+        return None if response is None else _answered(response).value
+
+    async def query_valid_paths(
+        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
+    ) -> set[StorePath]:
+        """Nix's `queryValidPaths`. A substitution streams its log lines to *logs* as they come."""
+        request = QueryValidPathsRequest(paths=set(paths), substitute=int(substitute))
+        response: QueryValidPathsResponse = await self.execute(request, client=logs)
+        return _answered(response).paths
+
+    async def query_all_valid_paths(self) -> set[StorePath]:
+        """Nix's `queryAllValidPaths`."""
+        response: QueryAllValidPathsResponse = await self.execute(QueryAllValidPathsRequest())
+        return _answered(response).paths
+
+    async def query_closure(self, paths: Iterable[StorePath]) -> set[StorePath]:
+        """Nix's `computeFSClosure` over the references of *paths*."""
+        response: QueryClosureResponse = await self.execute(QueryClosureRequest(paths=set(paths)))
+        return _answered(response).paths
+
+    async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
+        """The closure of *paths* with each path's info, references first: op 105, pynixd's own."""
+        response: QueryClosureWithInfoResponse = await self.execute(QueryClosureWithInfoRequest(paths=set(paths)))
+        return _answered(response).infos
 
     async def download_size(self, path: StorePath) -> int:
         """The bytes a substitute of *path* downloads, 0 when unknown (`misc.cc:139`)."""

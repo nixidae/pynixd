@@ -67,7 +67,7 @@ from ..serde import (
     StorePath,
 )
 from ..write_router import Dump, Write, WriteClient, WriteRouter
-from .base import Store
+from .base import Store, marking
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .no_daemon import NoDaemonStore
@@ -821,7 +821,7 @@ class LocalDBStore(Store):
         names dead candidates to read their sizes, and recording those
         names as referenced would freshen exactly the paths the pass is
         judging. A dry-run must not move what it measures, so those calls
-        pass `mark=False`. The veto keeps its marks: its seeds are live
+        pass `mark=False`, or run inside `unmarked()`. The veto keeps its marks: its seeds are live
         roots, and recording last-seen-live is what the access table is for.
 
         `mark_path` and `mark_paths` had no caller anywhere, in any project of
@@ -833,7 +833,7 @@ class LocalDBStore(Store):
 
         Then the route of the operation picks who answers (`op_routes.py`).
         """
-        if mark:
+        if mark and marking():
             self.db.mark_paths(referenced_paths(request))
         daemon = self._daemon
         if (extended := self.EXTENDED.get(request.op)) is not None:

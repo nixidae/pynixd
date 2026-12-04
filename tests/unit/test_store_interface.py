@@ -1,0 +1,109 @@
+"""Nix's store methods on `Store`, over a store that answers wire requests (`docs/design/store-interface.md`).
+
+The base class builds each request and reads the response. Two rules are its
+own: a daemon error raises instead of reading as an empty answer, and
+`unmarked()` turns `LocalDBStore`'s access marks off for the calls inside it.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, cast
+
+import pytest
+
+from nix_daemon_protocol.logs import LogError
+from nix_daemon_protocol.query_path_info import QueryPathInfoRequest, QueryPathInfoResponse
+from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest, QueryValidPathsResponse
+from nix_daemon_protocol.signature import Signature
+from pynixd.exceptions import BackendError
+from pynixd.serde import ContentAddress, NARHash, StorePath, Time, UnkeyedValidPathInfo
+from pynixd.store.base import Store, marking, unmarked
+
+if TYPE_CHECKING:
+    from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
+
+HELLO = StorePath(path="/nix/store/00000000000000000000000000000001-hello")
+GONE = StorePath(path="/nix/store/00000000000000000000000000000002-gone")
+
+INFO = UnkeyedValidPathInfo(
+    deriver=StorePath(path=""),
+    nar_hash=NARHash("0" * 64),
+    references=set(),
+    registration_time=Time(0),
+    nar_size=1,
+    ultimate=False,
+    sigs={Signature(name="k", signature="x")},
+    ca=ContentAddress(""),
+)
+
+
+class WireStore:
+    """Answers each request with the response the test gave, and keeps what it was asked."""
+
+    def __init__(self, answer: WireResponse) -> None:
+        self.answer = answer
+        self.asked: list[tuple[WireRequest, Any]] = []
+        self.marked: list[bool] = []
+
+    async def execute(self, request: WireRequest, client: Any = None) -> WireResponse:  # noqa: ANN401 -- a ClientConn or None, as `Store.execute`
+        self.asked.append((request, client))
+        self.marked.append(marking())
+        return self.answer
+
+
+def _store(fake: WireStore) -> Store:
+    return cast("Store", fake)
+
+
+async def test_query_path_info_gives_the_info_with_its_path() -> None:
+    fake = WireStore(QueryPathInfoResponse.fast(valid=True, info=INFO))
+
+    info = await Store.query_path_info(_store(fake), HELLO)
+
+    assert info is not None
+    assert info.path == HELLO
+    assert info.info == INFO
+    [(request, _)] = fake.asked
+    assert isinstance(request, QueryPathInfoRequest)
+    assert request.path == HELLO
+
+
+async def test_query_path_info_gives_none_for_a_path_the_store_lacks() -> None:
+    fake = WireStore(QueryPathInfoResponse.fast(valid=False))
+
+    assert await Store.query_path_info(_store(fake), GONE) is None
+
+
+async def test_a_daemon_error_raises_and_is_not_an_empty_answer() -> None:
+    """`call` keeps the error in the logs and the body empty: "nothing valid" was the answer before."""
+    answer = QueryValidPathsResponse()
+    answer.logs.add(LogError(msg="error: cannot open the database"))
+    fake = WireStore(answer)
+
+    with pytest.raises(BackendError, match="cannot open the database"):
+        await Store.query_valid_paths(_store(fake), {HELLO})
+
+
+async def test_query_valid_paths_streams_a_substitution_to_the_client() -> None:
+    fake = WireStore(QueryValidPathsResponse(paths={HELLO}))
+    client = object()
+
+    valid = await Store.query_valid_paths(_store(fake), {HELLO, GONE}, substitute=True, logs=cast("Any", client))
+
+    assert valid == {HELLO}
+    [(request, asked_with)] = fake.asked
+    assert isinstance(request, QueryValidPathsRequest)
+    assert request.substitute == 1
+    assert request.paths == {HELLO, GONE}
+    assert asked_with is client
+
+
+async def test_unmarked_turns_the_marks_off_inside_its_block_only() -> None:
+    fake = WireStore(QueryPathInfoResponse.fast(valid=False))
+
+    await Store.query_path_info(_store(fake), HELLO)
+    with unmarked():
+        await Store.query_path_info(_store(fake), HELLO)
+    await Store.query_path_info(_store(fake), HELLO)
+
+    assert fake.marked == [True, False, True]
