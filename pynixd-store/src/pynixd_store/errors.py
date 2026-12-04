@@ -18,3 +18,7 @@ class PynixdError(Exception):
         """`addTrace`: *hint* goes in front of the traces already there."""
         self.traces = (hint, *self.traces)
         return self
+
+
+class BucketFault(PynixdError):
+    """A bucket refused a request, did not answer, or lost an object (`bucket_engine.NarBucket`)."""
