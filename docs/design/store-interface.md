@@ -148,8 +148,22 @@ serves a client's op and not an internal call:
   options, roots and log stream (`WriteClient`). The plain methods carry
   none of those.
 
-`scheduler.py`'s `here` and `_sandbox_at` feed a `Sandbox` parameter and
-move to step 8.
+Step 8 checked each annotation that names `LocalDBStore`. Three kinds stay:
+
+- The local store (`local_store`, `LocalStore | LocalDBStore`). Its callers
+  read the store's layout, its GC targets and the host monitors, which only
+  those two classes have. A bucket store under `LocalDBStore` (seam B)
+  stays in the union.
+- `output_source` and `store_for_output_path`
+  (`DaemonStore | LocalDBStore`). The `NarFromPath` handler forwards the NAR
+  of a mapped path over the store's `transfer_conn`, so the store must speak
+  the wire.
+- pynixd's own store: `scheduler.py`'s `here` and `_sandbox_at` (the
+  `Sandbox` that `build_here` builds into), the REAPI server, `NarShadow`
+  and the goal engine. Each uses the engine, the database or the builder.
+
+`Answers` in `execution.py` lists only the plain methods: execution calls
+no `execute`. The execution fakes answer those methods directly.
 
 **`local_builder`** is the builder that builds into this store, or `None`.
 The scheduler reads it for every store, so a store that speaks the worker
@@ -210,8 +224,9 @@ parity and the differential suite prove that no answer moved.
    own: it refuses each op with its own error, "holds no paths".
 7. `add_to_store` and `add_multiple_to_store` on `Store`, and transfers
    over two `Store`s.
-8. The annotations that name `LocalDBStore` (33, in 20 files) name `Store`
-   or a Protocol. `Answers` in `execution.py` lists the plain methods it
-   calls, and the test fakes implement them.
+8. Check the annotations that name `LocalDBStore` (33, in 20 files). None
+   becomes `Store`: see the capabilities section. `Answers` in
+   `execution.py` lists the plain methods it calls, and the test fakes
+   implement them.
 
 The bucket store work (nixidae/nixidae#1840 to #1845) starts after step 7.
