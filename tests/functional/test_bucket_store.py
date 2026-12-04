@@ -25,6 +25,10 @@ from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 EXPR = 'let r = builtins.toFile "r" "x"; in [ r (builtins.toFile "t" "refers to ${r}") ]'
 DRV = '(derivation { name = "bucket-drv"; system = "x86_64-linux"; builder = "/bin/sh"; }).drvPath'
+EVALUATED = (
+    '(derivation { name = "bucket-eval"; system = "x86_64-linux"; builder = "/bin/sh"; '
+    'args = [ (builtins.toFile "bucket-script" "echo hi") ]; }).drvPath'
+)
 
 
 def _dump(path: Path) -> bytes:
@@ -74,6 +78,17 @@ async def test_nix_writes_into_the_bucket_and_reads_it_back_as_a_cache(tmp_path:
             parsed = await store.read_derivation(drv)
             assert parsed is not None
             assert parsed.env["name"] == "bucket-drv"
+            # AddToStore (op 7): a flat file, a tree as a NAR, and what an evaluation writes as text.
+            plain, tree = tmp_path / "plain.txt", tmp_path / "tree"
+            plain.write_text("a flat file\n")  # noqa: ASYNC240 -- test setup
+            (tree / "bin").mkdir(parents=True)  # noqa: ASYNC240 -- test setup
+            (tree / "bin" / "run").write_text("#!/bin/sh\n")  # noqa: ASYNC240 -- test setup
+            (tree / "bin" / "run").chmod(0o755)  # noqa: ASYNC240 -- test setup
+            flat = await _nix("store", "add-file", "--store", socket, str(plain))
+            nar = await _nix("store", "add-path", "--store", socket, str(tree))
+            evaluated = await _nix("eval", "--store", socket, "--raw", "--expr", EVALUATED)
+            dumped = set((await _nix("path-info", "--store", socket, "--recursive", flat, nar, evaluated)).split())
+            assert len(dumped) == 4
     # Every path is in the bucket; nothing is in the store directory.
     assert not any((central / "nix" / "store").glob("*-*"))
     await _nix(
@@ -90,6 +105,7 @@ async def test_nix_writes_into_the_bucket_and_reads_it_back_as_a_cache(tmp_path:
         str(target),
         text,
         drv,
+        *dumped,
     )
     copied = set((await _nix("path-info", "--store", str(target), "--all")).split())
-    assert copied == {reference, text, drv}
+    assert copied == {reference, text, drv} | dumped

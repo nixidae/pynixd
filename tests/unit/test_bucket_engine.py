@@ -24,9 +24,12 @@ from pynixd.nar import NarRegular, write_nar
 from pynixd_store.add import AddError
 from pynixd_store.bucket_engine import BucketEngine, NoFiles, StoredFile
 from pynixd_store.collect import GCOptions, GCSettings
+from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
+from pynixd_store.engine import StoreEngine
 from pynixd_store.errors import BucketFault
 from pynixd_store.local_store_db import LocalStoreDB
+from pynixd_store.nar_fs import dump_path
 from pynixd_store.signing import SecretKey
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
@@ -336,3 +339,74 @@ async def test_a_delete_that_stops_is_finished_by_the_sweep(tmp_path: Path) -> N
         assert _objects(cache) == [stored.url]
         assert await engine.check_after_unclean_stop(0) == ([HELLO], [])
         assert _objects(cache) == []
+
+
+@asynccontextmanager
+async def _disk(root: Path) -> AsyncIterator[StoreEngine]:
+    """A store with files, the oracle of a dump add."""
+    layout = StoreLayout.chroot(root)
+    big_lock = await anyio.to_thread.run_sync(open_local_store, layout, {}, "2.35.0")
+    try:
+        engine = StoreEngine(layout, writes=True, read_config=_config, on_change=lambda _: None, name="disk")
+        async with await LocalStoreDB.open(layout) as engine.db:
+            yield engine
+    finally:
+        os.close(big_lock)
+
+
+async def _no_root(_path: str) -> None:
+    pass
+
+
+async def _dump(engine: StoreEngine, method: Method, algo: str, dump: bytes, *, scan: bool = False) -> str:
+    """*dump* added, with `hello` as its one reference, or as its candidate with *scan*.
+
+    A fixed-output path, flat or not SHA-256, may have no reference (`content_addressed_path`).
+    """
+    refers = method is Method.TEXT or (method is Method.NAR and algo == "sha256")
+    return await engine.add_to_store_from_dump(
+        "dumped",
+        method,
+        algo,
+        frozenset(({HELLO, TWIN} if scan else {HELLO}) if refers else ()),
+        Pieces(_pieces(dump)),
+        root=_no_root,
+        scan=scan,
+    )
+
+
+DUMPS = [
+    (Method.FLAT, "sha256", b"a flat file\n"),
+    (Method.FLAT, "sha1", b"a flat file, sha1\n"),
+    (Method.TEXT, "sha256", f"text that names {HELLO}\n".encode()),
+    (Method.NAR, "sha256", _nar(f"a NAR dump that names {HELLO}\n".encode())),
+    (Method.NAR, "sha512", _nar(b"a NAR dump, sha512\n")),
+]
+
+
+@pytest.mark.parametrize(("method", "algo", "dump"), DUMPS, ids=[f"{m.name}-{a}" for m, a, _d in DUMPS])
+@pytest.mark.parametrize("scan", [False, True])
+async def test_a_dump_adds_the_path_and_nar_the_disk_store_adds(
+    tmp_path: Path, method: Method, algo: str, dump: bytes, scan: bool
+) -> None:
+    hello = _nar(b"hello\n")
+    async with _disk(tmp_path / "disk") as disk:
+        await disk.add_to_store(await _info(HELLO, hello), Pieces(_pieces(hello)), repair=False)
+        want = await _dump(disk, method, algo, dump, scan=scan)
+        want_nar = await anyio.to_thread.run_sync(lambda: b"".join(dump_path(disk.files_of(want))))
+        want_info = await disk.query_path_info(want)
+    async with _lab(tmp_path) as (engine, _cache):
+        await _add(engine, await _info(HELLO, hello), hello)
+        got = await _dump(engine, method, algo, dump, scan=scan)
+        assert got == want
+        assert await _read(engine, got) == want_nar
+        got_info = await engine.query_path_info(got)
+        assert got_info is not None
+        assert want_info is not None
+        assert (got_info.info.nar_hash, got_info.info.references, got_info.info.ca) == (
+            want_info.info.nar_hash,
+            want_info.info.references,
+            want_info.info.ca,
+        )
+        # A second add of the same dump finds the path valid and reads the dump only.
+        assert await _dump(engine, method, algo, dump, scan=scan) == got
