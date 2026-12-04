@@ -110,6 +110,12 @@ HELD_BY_TABLE = f"{TABLE_PREFIX}HeldBy"
 
 The collector reads it in place of a network question per planned path. A row is never wrong for a
 store that removes nothing, and the key names the bucket, so a move to another bucket starts empty."""
+BUCKET_NAR_TABLE = f"{TABLE_PREFIX}BucketNar"
+"""Where the NAR of each path of a bucket store is (`bucket_engine`), and the file the narinfo names. nixidae/nixidae#1845.
+
+A row is written before the NAR's first byte goes to the bucket, with no file hash. A row whose path is not valid
+is an add that did not finish, or a delete that did not finish: the sweep removes its narinfo, and its NAR when
+no other row names the same object. Two paths with one NAR hash share one object, so a delete counts by `url`."""
 BUILD_ACCESS_TABLE = f"{TABLE_PREFIX}BuildAccess"
 """When each store path was last named as a build input.
 
@@ -447,6 +453,21 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="build-observation-oom-kills",
         # The processes the OOM killer ended in an attempt, nixidae/nixidae#1558. A row from before has none.
         statements=(f"ALTER TABLE {BUILD_OBSERVATION_TABLE} ADD COLUMN oomKills INTEGER",),
+    ),
+    Migration(
+        version=17,
+        name="bucket-nar",
+        statements=(
+            f"CREATE TABLE IF NOT EXISTS {BUCKET_NAR_TABLE} ("
+            "path TEXT PRIMARY KEY, "
+            "url TEXT NOT NULL, "
+            "compression TEXT NOT NULL, "
+            "fileHash TEXT, "
+            "fileSize INTEGER"
+            ")",
+            f"CREATE INDEX IF NOT EXISTS idx_pynixd_bucket_nar_url ON {BUCKET_NAR_TABLE}(url)",
+        ),
+        creates=(BUCKET_NAR_TABLE,),
     ),
 )
 

@@ -39,6 +39,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from .bucket_nar_tables import BucketNarTables
 from .build_stats import BuildEstimateSource, ExpectedBytes, StoreLink
 from .builder.usage import UsageSource
 from .database import Backend, DatabaseError, Params, Row, Session
@@ -202,6 +203,9 @@ class LocalStoreDB:
 
         self.held_by = HeldByTables(self)
         """The paths a cold tier or a stable substituter holds."""
+
+        self.bucket_nar = BucketNarTables(self)
+        """Where a bucket store keeps the NAR of each path."""
 
     async def __aenter__(self) -> Self:
         return self

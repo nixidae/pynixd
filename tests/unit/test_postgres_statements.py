@@ -19,6 +19,7 @@ from pynixd_store.postgres_schema import migrate
 from pynixd_store.sql import (
     POSTGRES,
     SQLITE,
+    bucket_nar,
     gc,
     held_by,
     liveness,
@@ -43,6 +44,7 @@ GROUPS: dict[str, tuple[object, object]] = {
     "provisioning": (provisioning.POSTGRES, provisioning.SQLITE),
     "gc": (gc.POSTGRES, gc.SQLITE),
     "held_by": (held_by.POSTGRES, held_by.SQLITE),
+    "bucket_nar": (bucket_nar.POSTGRES, bucket_nar.SQLITE),
     "liveness": (liveness.POSTGRES, liveness.SQLITE),
 }
 """Each group's PostgreSQL twins and the SQLite statements they mirror."""

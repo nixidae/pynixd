@@ -1,0 +1,70 @@
+"""Where a bucket store keeps the NAR of each path, in the store database: `PynixdBucketNar`. nixidae/nixidae#1845."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .local_store_db import LocalStoreDB
+
+
+@dataclass(frozen=True, slots=True)
+class BucketNar:
+    """The object that holds a path's NAR, and the file the narinfo names: `None` until the object is stored."""
+
+    url: str
+    compression: str
+    file_hash: str | None
+    file_size: int | None
+
+
+class BucketNarTables:
+    def __init__(self, db: LocalStoreDB) -> None:
+        self._db = db
+
+    async def intend(self, path: str, url: str, compression: str) -> None:
+        async with self._db.transaction() as session:
+            await session.execute(session.sql.bucket_nar.intend, {"path": path, "url": url, "compression": compression})
+
+    async def stored(self, path: str, file_hash: str, file_size: int) -> None:
+        async with self._db.transaction() as session:
+            await session.execute(
+                session.sql.bucket_nar.stored, {"path": path, "file_hash": file_hash, "file_size": file_size}
+            )
+
+    async def find(self, path: str) -> BucketNar | None:
+        async with self._db.transaction() as session:
+            row = await session.fetchone(session.sql.bucket_nar.find, {"path": path})
+        if row is None:
+            return None
+        return BucketNar(
+            url=str(row[0]),
+            compression=str(row[1]),
+            file_hash=None if row[2] is None else str(row[2]),
+            file_size=None if row[3] is None else int(row[3]),
+        )
+
+    async def stored_at(self, url: str) -> BucketNar | None:
+        """A row whose object *url* is in the bucket, or `None`."""
+        async with self._db.transaction() as session:
+            row = await session.fetchone(session.sql.bucket_nar.stored_at, {"url": url})
+        if row is None:
+            return None
+        return BucketNar(url=url, compression=str(row[0]), file_hash=str(row[1]), file_size=int(row[2]))
+
+    async def sharers(self, url: str, path: str) -> int:
+        """How many rows of paths other than *path* name object *url*."""
+        async with self._db.transaction() as session:
+            row = await session.fetchone(session.sql.bucket_nar.sharers, {"url": url, "path": path})
+        return 0 if row is None else int(row[0])
+
+    async def forget(self, path: str) -> None:
+        async with self._db.transaction() as session:
+            await session.execute(session.sql.bucket_nar.forget, {"path": path})
+
+    async def unfinished(self) -> list[tuple[str, str]]:
+        """`(path, url)` of each row whose path is not valid."""
+        async with self._db.transaction() as session:
+            rows = await session.fetchall(session.sql.bucket_nar.unfinished)
+        return [(str(row[0]), str(row[1])) for row in rows]

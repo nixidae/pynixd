@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from .db_migrations import (
+    BUCKET_NAR_TABLE,
     BUILD_OBSERVATION_SAMPLE_TABLE,
     BUILD_OBSERVATION_TABLE,
     DERIVATION_SHAPE_TABLE,
@@ -270,6 +271,19 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
     ),
     (15, (f"ALTER TABLE {BUILD_OBSERVATION_TABLE} ADD COLUMN IF NOT EXISTS cores BIGINT",)),
     (16, (f"ALTER TABLE {BUILD_OBSERVATION_TABLE} ADD COLUMN IF NOT EXISTS oomKills BIGINT",)),
+    (
+        17,
+        (
+            f"""CREATE TABLE IF NOT EXISTS {BUCKET_NAR_TABLE} (
+    path {_T} PRIMARY KEY,
+    url {_T} NOT NULL,
+    compression {_T} NOT NULL,
+    fileHash {_T},
+    fileSize BIGINT
+)""",
+            f"CREATE INDEX IF NOT EXISTS idx_pynixd_bucket_nar_url ON {BUCKET_NAR_TABLE}(url)",
+        ),
+    ),
 )
 """The twin of each SQLite migration after `BASE_VERSION`, by version, applied in order."""
 
