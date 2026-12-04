@@ -625,6 +625,21 @@ class LocalSocketStoreSpec(StoreSpecBase):
     needs `daemon = false`, as a Nix daemon would not know the lower store.
     """
 
+    bucket: Annotated[
+        S3BinaryCacheSpec | LocalBinaryCacheSpec | None,
+        Experiment(
+            replaces="a store holds the files of each path it calls valid, on this machine",
+            issue=1845,
+            tests=("tests/unit/test_bucket_engine.py", "tests/unit/test_bucket_store.py"),
+        ),
+    ] = None
+    """A binary cache that holds the NAR and the narinfo of each path, and no file on this machine.
+
+    The store database stays the authority: it names each path's NAR object (`pynixd_store.bucket_engine`).
+    The cache must write, so it names a `secret_key`, and pynixd signs each narinfo with it. The store needs
+    `daemon = false` and builds nothing itself: a build runs on a remote builder. One pynixd writes a bucket.
+    """
+
     store_dir: Path | None = None
     """The directory in a store path, for a relocated store.
 
@@ -864,6 +879,13 @@ class LocalSocketStoreSpec(StoreSpecBase):
                 raise ValueError("postgres takes no overlay: the lower store's database is SQLite")
             if mode.read_only:
                 raise ValueError("postgres takes no read_only: pynixd opens no read-only store on a server")
+        if self.bucket is not None:
+            if mode.has_daemon:
+                raise ValueError("bucket needs daemon = false: a Nix daemon reads the files of each path")
+            if self.overlay is not None or self.lower_store is not None or mode.read_only:
+                raise ValueError("bucket takes no overlay, lower_store or read_only: pynixd writes each path there")
+            if not self.bucket.writable:
+                raise ValueError("bucket needs a secret_key: pynixd signs each narinfo it writes")
         if self.lower_store is not None:
             if mode.has_daemon:
                 raise ValueError("lower_store needs daemon = false: a Nix daemon would not know the lower store")

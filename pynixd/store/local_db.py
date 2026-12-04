@@ -30,6 +30,7 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import active_builds, collect, unclean
 from pynixd_store.autogc import AutoGC, free_space
+from pynixd_store.bucket_engine import BucketEngine
 from pynixd_store.builder import capabilities, hooks, local as local_builder
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
 from pynixd_store.builder.runner import RunnerSandbox
@@ -353,22 +354,39 @@ class LocalDBStore(Store):
         self.gc_target_usage = spec.gc_target_usage
         self.gc_allow_execute = spec.gc_allow_execute
         self._postgres = spec.postgres
+        #: The binary cache that holds the NARs of a bucket store (`LocalSocketStoreSpec.bucket`).
+        self.bucket = spec.bucket.to_store(f"{self.store_id}-bucket") if spec.bucket is not None else None
         #: pynixd's own local store (`docs/design/store-engine.md`).
-        engine_class = (
-            OverlayEngine
-            if self.layout.overlay is not None
-            else LowerStoreEngine
-            if self.layout.lower is not None
-            else StoreEngine
-        )
-        self.engine = engine_class(
-            self.layout,
-            writes=self.mode.pynixd_writes,
-            read_config=lambda: read_nix_config(spec.nix_bin, nix_environment(self.layout, spec.environment)),
-            on_change=self.forget_path_info,
-            name=str(self.store_id),
-            roots=self._daemon.root_writer,
-        )
+
+        def read_config() -> Awaitable[Mapping[str, Any]]:
+            return read_nix_config(spec.nix_bin, nix_environment(self.layout, spec.environment))
+
+        if self.bucket is not None:
+            self.engine: StoreEngine = BucketEngine(
+                self.layout,
+                bucket=self.bucket,
+                writes=self.mode.pynixd_writes,
+                read_config=read_config,
+                on_change=self.forget_path_info,
+                name=str(self.store_id),
+                roots=self._daemon.root_writer,
+            )
+        else:
+            engine_class = (
+                OverlayEngine
+                if self.layout.overlay is not None
+                else LowerStoreEngine
+                if self.layout.lower is not None
+                else StoreEngine
+            )
+            self.engine = engine_class(
+                self.layout,
+                writes=self.mode.pynixd_writes,
+                read_config=read_config,
+                on_change=self.forget_path_info,
+                name=str(self.store_id),
+                roots=self._daemon.root_writer,
+            )
         self._nix_version_command = (spec.nix_bin, spec.environment)
         self._nix_version: str | None = None
         #: The scheduler's race over the substituters; the instance sets it at start.
@@ -454,9 +472,9 @@ class LocalDBStore(Store):
         return self._daemon
 
     @property
-    def local_builder(self) -> LocalStore | NoDaemonStore:
-        """The daemon, or pynixd's own builder when the mode runs none."""
-        return self._daemon
+    def local_builder(self) -> LocalStore | NoDaemonStore | None:
+        """The daemon, or pynixd's own builder when the mode runs none; none for a store with no files here."""
+        return None if self.bucket is not None else self._daemon
 
     @property
     def output_source(self) -> LocalDBStore:
@@ -475,7 +493,7 @@ class LocalDBStore(Store):
     @property
     def proven_feature_matrix(self) -> dict[str, set[str]] | None:
         """`probe_own_builder`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved."""
-        if isinstance(self._daemon, NoDaemonStore) and self._daemon.probes_own_builder:
+        if isinstance(self._daemon, NoDaemonStore) and self._daemon.probes_own_builder and self.bucket is None:
             return self._daemon.feature_matrix
         return None
 
@@ -647,6 +665,8 @@ class LocalDBStore(Store):
 
     async def start(self, sync_paths: bool = True) -> None:
         """Open the store database. The daemon client is running."""
+        if self.bucket is not None:
+            await self.bucket.start()
         refusal = self._refuses_a_database()
         if refusal is not None:
             log.warning("local_store_db_refused", store_id=str(self.store_id), reason=refusal)
@@ -693,7 +713,7 @@ class LocalDBStore(Store):
             self._marker_lock = anyio.Lock()
             self._background.spawn(self._heartbeat)
         self.db.start(self._background)
-        if isinstance(self._daemon, NoDaemonStore) and self._daemon.probes_own_builder:
+        if isinstance(self._daemon, NoDaemonStore) and self._daemon.probes_own_builder and self.bucket is None:
             self._daemon.feature_matrix = await self.probe_own_builder()
 
     async def probe_own_builder(self) -> dict[str, set[str]]:
@@ -809,6 +829,8 @@ class LocalDBStore(Store):
         await self.db.close()
         if isinstance(self.engine, OverlayEngine | LowerStoreEngine):
             await self.engine.lower.db.close()
+        if self.bucket is not None:
+            await self.bucket.close()
         # The lock file is a regular file: its close may flush on a network mount. Teardown, so shielded.
         with anyio.CancelScope(shield=True):
             while self._big_locks:
