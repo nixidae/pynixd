@@ -274,7 +274,7 @@ Paths in this section are under `nixkube/pkgs/nixkube/src/` unless they begin ot
   - at `/nix` in the build container;
   - at `/build/nix` in the controller.
 - **Listener: the reverse acceptor, 2235.** The pod registers there with a join ticket bound to its
-  attempt. The grant on 2234 is no longer used for build pods.
+  attempt. The grant on 2234 stays only for a derivation that needs `recursive-nix` (User, 2026-12-04).
 
 ## The build container's output without stdout
 
@@ -308,7 +308,7 @@ close to Nix's sandbox as possible. The launcher lives outside `/nix`.
 | pynixd: the controller reads `<dir>/log` and `<dir>/exit` | committed (`runner_sandbox.launch`, `runner_wait.wait_launched`); unit tests; paired by hand with the real launcher. A postStart hook runs beside the container's command, not before it (UML) |
 | nixkube template and central: an NRI-store runner pod (own stores, `sees`, launcher, launch dir mount; no API access) | committed (`buildpods-<system>-nri-runner`). UML `_check_runner_build` passes through central (2026-12-03): localhost, 1000:100, no job key, no token, exactly Nix's sandbox store (6 paths), output in order. Two fixes it needed: an output move across the two store mounts (EXDEV, as Nix's `moveFile`), and no fetch of a builder's spec paths, which name its outputs |
 | launcher: the builder's output on a terminal | committed. The launcher makes Nix's pseudo-terminal (raw mode, stdin `/dev/null`, `setsid`) and copies it to the FIFO; contract test; UML runner build through central reports `tty=yes stdin=other` (2026-12-03) |
-| pynixd: the pod as a one-shot reverse builder | open (the eight pieces under open question 1) |
+| pynixd: the pod as a one-shot reverse builder | implemented (`pod_tokens.py`, `BuildPodStore.attempt`, `Executor._build_remote`, `pynixd build-pod`); unit tests; UML pending |
 
 **The build container on NRI as Nix's sandbox.**
 - Today the sandbox branch of `CreateContainer` returns before any injection (`nri/server.py:329-360`). It
@@ -349,6 +349,10 @@ probe runs only from `add_store` (`reverse_server.py:344-353`).
    usage, the outputs and their signatures all take the path every remote build takes. `checked_result` stays
    on the response: the pod runs untrusted build code. The `ReverseStore` keeps an id of its own, so a pull
    retry never swaps in `BuildPodStore`, whose `execute` raises.
+   The pull is bounded (`stream_paths_store_to_store(only=...)`): from a pod, central takes the build's
+   outputs and nothing it lacks besides. A sandboxed build refers only to its inputs and outputs, but a pod
+   whose pynixd a build took over could name a forged path; the 2234 grant refused that when pods pushed
+   (`kubernetes_pod_refused.py`), and the review missed it on the pull (found in implementation, 2026-12-04).
 5. **Pod failures.** The pod watch stays. Unplaced: `PodUnplaced`. Running but no registration within a
    deadline: `InfrastructureError`, retried. A connection that drops while the watch says disrupted:
    `PodDisrupted`, which counts no failure.
@@ -381,9 +385,9 @@ grant has the same property today.
 4. ~~The build container's output~~ The launcher's FIFO and `wait_launched` (committed).
 5. ~~Inputs?~~ Already valid in the pod's farm; `prepare_build` moves nothing.
 6. ~~A second store per container?~~ Shape A (committed).
-7. Tests: unit tests for the joiner, the claim and the executor split; UML `_check_runner_build` and the
-   sibling build pod checks through the reverse route; the client's log still in order; no Kubernetes log
-   read during the build.
+7. Tests: `test_pod_tokens.py`, `test_pod_build.py` and `test_transfer_only.py`; UML
+   `_check_runner_build` and the farm checks through the reverse route (the farm's input bytes from
+   central's `build_pod_done` event); the client's log still in order.
 
 ## Measurements on sg1 (2026-12-03, fan-outs of 2000 one-second builds)
 

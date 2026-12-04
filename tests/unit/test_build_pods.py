@@ -4,37 +4,18 @@ from __future__ import annotations
 
 import os
 import re
-import time
 from pathlib import Path
 from typing import Any, Final
 
 import pytest
 
 from nix_daemon_protocol.build_derivation import BuildDerivationRequest, BuildDerivationResponse
-from nix_daemon_protocol.build_resources import BuildResources, ResourceSample
 from nix_daemon_protocol.build_result import BuildMode, BuildResult, BuildResultStatus
 from nix_daemon_protocol.derivation_output import DerivationOutput
 from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
-from pynixd.build_job import (
-    CENTRAL_SECONDS,
-    POD_SECONDS,
-    RESULT_BYTES,
-    CentralPart,
-    PodPart,
-    decode_request,
-    decode_response,
-    read_result_line,
-    read_seconds,
-    read_usage_line,
-    result_line,
-    result_message,
-    seconds_line,
-    usage_line,
-    wire_form,
-)
-from pynixd.build_result import failure
+from pynixd.build_job import CENTRAL_SECONDS, CentralPart, decode_request, read_seconds, seconds_line, wire_form
 from pynixd.config import (
     BuildPodFarmSpec,
     BuildPodStoreSpec,
@@ -47,7 +28,7 @@ from pynixd.config import (
 )
 from pynixd.exceptions import InfrastructureError
 from pynixd.placement import MissingInputs, missing_input_bytes, store_setup_seconds
-from pynixd.pod_build import _own_home, process_started
+from pynixd.pod_build import _own_home
 from pynixd.pod_size import size_pod
 from pynixd.provisioning.kubernetes import (
     BUILD_STORE_LABEL,
@@ -90,35 +71,13 @@ from pynixd_store.memory_model import MemoryModel
 
 
 @pytest.mark.anyio
-async def test_the_job_and_the_result_read_back_as_written() -> None:
+async def test_a_request_reads_back_as_written() -> None:
     request = BuildDerivationRequest(
         drv_path=StorePath("/nix/store/00000000000000000000000000000003-x.drv"),
         derivation=BasicDerivation(platform="x86_64-linux", builder="/bin/sh", args=["-c", "true"]),
         build_mode=BuildMode.NORMAL,
     )
-    response = BuildDerivationResponse(result=failure("x" * 10_000))
-
     assert await decode_request(await wire_form(request)) == request
-    message = await result_message(response)
-    assert len(message) <= RESULT_BYTES
-    assert (await decode_response(message)).result.error_msg.endswith("x" * 100)
-
-
-@pytest.mark.anyio
-async def test_a_result_keyed_by_output_name_reads_back() -> None:
-    result = BuildResult(
-        status=BuildResultStatus.BUILT,
-        times_built=1,
-        is_non_deterministic=0,
-        start_time=0,
-        stop_time=0,
-        built_outputs_by_name={"out": UnkeyedRealisation(out_path=StorePath(OUT))},
-    )
-
-    read = await decode_response(await result_message(BuildDerivationResponse(result=result)))
-
-    realised = read.result.realised_outputs()["out"].out_path
-    assert StorePath(str(realised)).with_store_prefix() == StorePath(OUT)
 
 
 OUT = "/nix/store/00000000000000000000000000000004-x"
@@ -351,39 +310,25 @@ def test_a_runner_pod_names_its_own_store_beside_the_farm() -> None:
 
 
 def test_a_build_pod_says_what_each_part_of_its_fixed_cost_took() -> None:
-    pod_line = seconds_line(POD_SECONDS, {PodPart.PYTHON: 2.4, PodPart.BUILD: 1.25, PodPart.SHUTDOWN: 0.2})
-    times = PodTimes(asked=100.0, created=100.1, placed=100.6, ran=101.5)
+    times = PodTimes(asked=100.0, created=100.1, placed=100.6, registered=103.0, ended=107.5)
+    line = seconds_line(CENTRAL_SECONDS, times.parts())
 
-    times.saw("building...")
-    times.first_line = 103.0
-    times.saw(pod_line)
-    times.last_line, times.ended = 107.0, 107.5
-
-    assert read_seconds(POD_SECONDS, pod_line) == {"python": 2.4, "build": 1.25, "shutdown": 0.2}
-    assert read_seconds(CENTRAL_SECONDS, pod_line) is None
     assert times.parts() == pytest.approx(
-        {
-            CentralPart.CREATE: 0.1,
-            CentralPart.PLACE: 0.5,
-            CentralPart.START: 1.4,
-            CentralPart.FIRST_LINE: 1.5,
-            CentralPart.END: 0.5,
-            CentralPart.TOTAL: 7.5,
-        }
+        {CentralPart.CREATE: 0.1, CentralPart.PLACE: 0.5, CentralPart.REGISTER: 2.9, CentralPart.TOTAL: 7.5}
     )
-    # The cost beyond the build is what the placement adds for the store.
-    assert times.fixed() == pytest.approx(6.25)
-    # The attempt span carries every part, so a trace store can say where a slow pod's time went.
+    assert read_seconds(CENTRAL_SECONDS, line) == pytest.approx(
+        {"create": 0.1, "place": 0.5, "register": 2.9, "total": 7.5}
+    )
+    # The cost before the pod could build is what the placement adds for the store; the copies and the build
+    # are priced as on any builder.
+    assert times.fixed() == pytest.approx(3.0)
     attributes = times.attributes()
     assert attributes["pynixd.pod.central.place"] == pytest.approx(0.5)
-    assert attributes["pynixd.pod.own.python"] == pytest.approx(2.4)
-    assert attributes["pynixd.pod.fixed"] == pytest.approx(6.25)
+    assert attributes["pynixd.pod.fixed"] == pytest.approx(3.0)
     assert PodTimes(asked=0.0, ended=1.0).fixed() is None
-    # The process started before this test did, and not before the machine booted.
-    assert 0 < time.monotonic() - process_started() < time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
-def test_build_one_makes_a_home_the_pod_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_pod_makes_a_home_the_pod_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A pod whose store is `/` names its home, and Nix takes it only when this user owns it."""
     home = tmp_path / "build" / "home"
     monkeypatch.setenv("HOME", str(home))
@@ -398,28 +343,21 @@ def test_build_one_makes_a_home_the_pod_names(tmp_path: Path, monkeypatch: pytes
 
 def test_a_build_pod_store_learns_its_fixed_cost() -> None:
     store = BuildPodStoreSpec(templates=["buildpod"], central_host="10.0.0.1").to_store("pods")
-    times = PodTimes(asked=0.0, ended=6.0, pod={"build": 1.0})
 
     assert store.setup_seconds is None
-    store._learn_fixed(times)  # noqa: SLF001 -- the update rule is the unit under test
+    store._learn_fixed(PodTimes(asked=0.0, registered=5.0))  # noqa: SLF001 -- the update rule is the unit under test
     assert store.setup_seconds == 5.0
-    store._learn_fixed(PodTimes(asked=0.0, ended=16.0, pod={"build": 1.0}))  # noqa: SLF001 -- as above
+    store._learn_fixed(PodTimes(asked=0.0, registered=15.0))  # noqa: SLF001 -- as above
     assert store.setup_seconds == pytest.approx(8.0)
 
 
-def test_a_build_pod_s_fixed_cost_leaves_out_its_copies() -> None:
-    """The ranking prices the input and output copies by their bytes; counted here too, a large closure counts twice."""
-    times = PodTimes(asked=0.0, ended=10.0, pod={"build": 1.0, "inputs": 3.0, "outputs": 0.5})
-    assert times.fixed() == pytest.approx(5.5)
-
-
 def test_the_ranking_takes_the_fixed_cost_a_store_learned() -> None:
-    """Until a pod ends the store has no figure, and the ranking takes `remote_setup_seconds`."""
+    """Until a pod registers the store has no figure, and the ranking takes `remote_setup_seconds`."""
     store = BuildPodStoreSpec(templates=["buildpod"], central_host="10.0.0.1").to_store("pods")
     ranking = StoreRankingSettings(remote_setup_seconds=1.0)
 
     assert store_setup_seconds(store, ranking) == 1.0
-    store._learn_fixed(PodTimes(asked=0.0, ended=6.0, pod={"build": 1.0}))  # noqa: SLF001 -- a pod's end sets it
+    store._learn_fixed(PodTimes(asked=0.0, registered=5.0))  # noqa: SLF001 -- a pod's registration sets it
     assert store_setup_seconds(store, ranking) == 5.0
 
 
@@ -739,35 +677,3 @@ async def test_a_placed_pod_is_not_ended_for_waiting() -> None:
     watch.unplaced(1800)
 
     assert watch.placed.is_set() and not watch.ended.is_set()
-
-
-@pytest.mark.anyio
-async def test_central_reads_the_result_only_from_a_line_with_the_jobs_token() -> None:
-    message = await result_message(BuildDerivationResponse(result=failure("no")))
-    line = result_line("token", message)
-
-    assert read_result_line("token", line + "\n") == message
-    assert (await decode_response(message)).result.error_msg == "no"
-    # A builder's line that copies the shape but not the token is not a result.
-    assert read_result_line("token", result_line("guess", message)) is None
-    assert read_result_line("token", "building") is None
-
-
-def test_central_reads_what_a_pod_used_only_from_a_line_with_the_jobs_token() -> None:
-    """The result's wire form drops the resources, so central learned no pod's peak memory or cores (sg1: every
-    `buildpods-x86_64-linux` row had `peakMemoryBytes` and `cores` empty). A builder must not write the history."""
-    used = BuildResources(
-        measured=1,
-        source="cgroup",
-        cpu_user_us=12_000_000,
-        cpu_system_us=5_800_000,
-        peak_memory_bytes=900 * 2**20,
-        cores=4,
-        samples=[ResourceSample(at_ms=0, cpu_us=1, memory_bytes=1, io_read_bytes=0, io_write_bytes=0)],
-    )
-
-    read = read_usage_line("token", usage_line("token", used) + "\n")
-
-    assert read == used.model_copy(update={"samples": []})
-    assert read_usage_line("token", usage_line("guess", used)) is None
-    assert read_usage_line("token", "building") is None

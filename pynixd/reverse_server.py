@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from .instance import Server
     from .provisioning.ticket import Lease
     from .store import Store
+    from .store.pod_tokens import PodClaim
 
 log = structlog.get_logger(__name__)
 
@@ -70,6 +71,8 @@ class Admitted:
     """What the acceptor tells the builder at registration; a builder no pool launched gets none."""
     pool: str | None = None
     """The pool that launched the builder."""
+    claim: PodClaim | None = None
+    """A build pod's attempt, which takes the builder's store; the scheduler never sees it."""
 
 
 async def send_lease(conn: asyncssh.SSHClientConnection, store_id: str, lease: Lease) -> bool:
@@ -312,6 +315,9 @@ async def start_reverse_acceptor(
                 return
             _release_slot(conn)
             store_id_val = admitted.store_id
+            if admitted.claim is not None:
+                await _hand_over(admitted, reg)
+                return
             try:
                 if admitted.lease is not None:
                     await send_lease(conn, admitted.store_id, admitted.lease)
@@ -320,6 +326,19 @@ async def start_reverse_acceptor(
                 if joiner is not None and "join_token" in reg:
                     with anyio.CancelScope(shield=True):
                         await joiner.left(admitted.store_id)
+
+        async def _hand_over(admitted: Admitted, reg: dict[str, object]) -> None:
+            """A build pod's store goes to the attempt that waits for it, until that attempt closes it: the
+            scheduler already placed the build, so no `add_store`, no probe and no lease."""
+            if admitted.claim is None:
+                return
+            store = ReverseStore(reverse_spec(reg, admitted.store_id, frozenset(), None), conn)
+            log.info("reverse_build_pod_registered", store_id=admitted.store_id)
+            admitted.claim.deliver(store)
+            try:
+                await conn.wait_closed()
+            except asyncssh.Error:
+                log.debug("reverse_builder_connection_lost", store_id=admitted.store_id)
 
         async def _serve(admitted: Admitted, reg: dict[str, object]) -> None:
             store_id = admitted.store_id

@@ -125,11 +125,9 @@ async def test_a_runner_pod_store_sends_a_build_it_refuses_elsewhere() -> None:
     store.runners = {"nri": RunnerPod("runner")}
     request = BuildDerivationRequest(drv_path=DRV, derivation=_drv(), build_mode=BuildMode.CHECK)
 
-    async def ignored(_line: str) -> None:
-        pass
-
     with pytest.raises(StoreRefuses, match="pods: the runner container builds no repair or check"):
-        await store.build(request, ignored, template="nri")
+        async with store.attempt(request, template="nri"):
+            pass
     assert issubclass(StoreRefuses, InfrastructureError)
 
 
@@ -141,11 +139,9 @@ async def test_a_build_pod_without_a_runner_sends_a_fixed_output_build_elsewhere
     store.runners = {"buildpod": None}
     request = BuildDerivationRequest(drv_path=DRV, derivation=_drv(outputs={"out": FIXED}), build_mode=BuildMode.NORMAL)
 
-    async def ignored(_line: str) -> None:
-        pass
-
     with pytest.raises(StoreRefuses, match="pods: a build pod without a runner has no network"):
-        await store.build(request, ignored, template="buildpod")
+        async with store.attempt(request, template="buildpod"):
+            pass
 
 
 def _template(resources: dict[str, object], container: str = "runner") -> KubernetesTemplateSettings:

@@ -33,8 +33,8 @@ print(pid, flush=True)
 os._exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 """
 
-#: `build-one` with a build that never ends.
-_BUILD_ONE = """
+#: `build-pod` with a build that never ends.
+_BUILD_POD = """
 import argparse, sys
 import anyio
 from pynixd import pod_build
@@ -43,8 +43,8 @@ async def forever(*_args):
     print("building", flush=True)
     await anyio.sleep_forever()
 
-pod_build.build_one = forever
-pod_build.build_one_main(argparse.Namespace(job=sys.argv[1], result=sys.argv[1] + "/result"))
+pod_build.build_pod = forever
+pod_build.build_pod_main(argparse.Namespace(job=sys.argv[1]))
 """
 
 
@@ -75,6 +75,6 @@ def test_the_sibling_runner_ends_on_sigterm_with_0(tmp_path: Path) -> None:
     assert _terminated(args, ready_file=tmp_path / SOCKET_NAME) == 0
 
 
-def test_build_one_ends_on_sigterm(tmp_path: Path) -> None:
+def test_build_pod_ends_on_sigterm(tmp_path: Path) -> None:
     """Central deletes the pod of a build that its client gave up."""
-    assert _terminated(["-c", _BUILD_ONE, str(tmp_path)], ready="building") == 128 + signal.SIGTERM
+    assert _terminated(["-c", _BUILD_POD, str(tmp_path)], ready="building") == 128 + signal.SIGTERM

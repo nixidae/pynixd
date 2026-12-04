@@ -1,10 +1,9 @@
 """Central makes a pod for one build; the pod dials central, builds, and ends. nixidae/nixidae#1560, spike.
 
-The pod's pynixd is a client of central only: it registers nowhere and
-listens on no port. Central grants the pod's key the one derivation, follows
-the pod's log, and reads the result from the pod's termination message. The
-build runs in the pod's sandbox container, so pid 1 there is the sibling
-runner.
+The pod's pynixd registers at central's reverse acceptor with its job's
+ticket and listens on no port. Central builds on it as on any reverse
+builder, and the pod ends when central closes the connection. The build runs
+in the pod's sandbox container, so pid 1 there is the sibling runner.
 """
 
 from __future__ import annotations

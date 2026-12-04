@@ -79,6 +79,7 @@ if TYPE_CHECKING:
     from .handover import Inherited, Offer
     from .http_server import PynixdHttpServer
     from .provisioning.provider import Provider
+    from .reverse_server import Joiner
     from .serde import BuildDerivationResponse
     from .tracing import Tracing
 
@@ -1226,15 +1227,24 @@ class Server:
         # **The `enabled` check belongs here as well as in the function.**
         # `start_reverse_acceptor` answers `None` for a set that is off, and
         # reaching it at all imports `asyncssh`. Issue #30.
+        pod_stores = [store for store in self.ctx.stores.values() if isinstance(store, BuildPodStore)]
         if s.reverse_acceptor.enabled:
             host_key = _optional.reverse_server.client_key(s.reverse_acceptor)
             self.provisioner = self.ctx.provisioner = self._provisioner(host_key.export_public_key().decode())
+            joiner: Joiner | None = self.provisioner
+            if pod_stores:
+                from .store.pod_tokens import PodTokens  # noqa: PLC0415 -- imports asyncssh, as the acceptor does
+
+                joiner = PodTokens(then=self.provisioner)
+                for store in pod_stores:
+                    store.tokens = joiner
+                    store.acceptor_key = host_key.export_public_key().decode().strip()
             reverse = [
                 await _optional.reverse_server.start_reverse_acceptor(
                     server=self,
                     settings=s.reverse_acceptor,
                     spawn=self._spawn,
-                    joiner=self.provisioner,
+                    joiner=joiner,
                     host_key=host_key,
                     sock=sock,
                 )
@@ -1246,6 +1256,8 @@ class Server:
                 self._spawn_singleton(self.provisioner.run)
         elif s.provisioning.pools:
             raise RuntimeError("provisioning pools need the reverse acceptor: launched builders register through it")
+        elif pod_stores:
+            raise RuntimeError("build pod stores need the reverse acceptor: each pod registers through it")
 
         if s.reverse_initiator.enabled:
             initiator = _optional.reverse_client.ReverseInitiator(self.ctx, s.reverse_initiator)

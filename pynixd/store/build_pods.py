@@ -1,11 +1,11 @@
 """A store whose every build is a Kubernetes pod of its own, which dials central and ends. nixidae/nixidae#1560, spike.
 
 The scheduler places a build here like on any builder, up to the spec's
-slots. No connection goes from central to a pod: the executor creates the
-pod (`Executor.build_in_pod`), grants the pod's key the derivation
-(`build_grant.py`), follows the pod's log, and reads the `BuildResult` from
-the pod's termination message (`pod_build.py`). The pod has added the
-outputs to central's store by then.
+slots. The executor creates the pod (`Executor.build_in_pod`), whose Secret
+holds a join ticket for this attempt alone (`pod_tokens.py`). The pod
+registers at central's reverse acceptor (`pod_build.py`), and central builds
+on it as on any reverse builder: the inputs, `BuildDerivation` with its log,
+and the outputs, signed (pynixd/docs/design/build-pod-isolation.md).
 """
 
 from __future__ import annotations
@@ -24,26 +24,21 @@ import structlog
 from nix_daemon_protocol.build_derivation import BuildDerivationResponse
 from nix_daemon_protocol.build_result import BuildMode
 from nix_daemon_protocol.derivation_output import OutputKind
+from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest, QueryValidPathsResponse
 from nix_daemon_protocol.store_dir import DEFAULT_STORE_DIR
 from nix_daemon_protocol.store_path import StorePath
+from pynixd_store.builder.capabilities import RECURSIVE_FEATURES
 from pynixd_store.builder.runner import drv_refusal, planned_invocation
 
 from ..build_grant import BuildGrant
 from ..build_job import (
-    CENTRAL_SECONDS,
     JOB_NAME,
     KEY_NAME,
-    POD_SECONDS,
     CentralPart,
     Job,
-    PodPart,
+    NestedJob,
     RunnerJob,
-    decode_response,
-    read_result_line,
-    read_seconds,
-    read_usage_line,
-    seconds_line,
     wire_form,
 )
 from ..build_result import failure, result_succeeded
@@ -65,14 +60,14 @@ from ..provisioning.kubernetes import (
     template_store_paths,
 )
 from ..provisioning.provider import ProviderError
+from ..provisioning.ticket import JoinTicket
 from .scheduled import ProbeState, ScheduledStore
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.build_derivation import BuildDerivationRequest
-    from nix_daemon_protocol.build_resources import BuildResources
     from nix_daemon_protocol.set_options import SetOptionsRequest
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.drv_parser import Derivation
@@ -81,6 +76,8 @@ if TYPE_CHECKING:
     from ..config import BuildPodStoreSpec
     from ..connection import ClientConn, Connection
     from ..provisioning.kubernetes import KubernetesProvider
+    from .pod_tokens import PodClaim, PodTokens
+    from .reverse import ReverseStore
 
 log = structlog.get_logger(__name__)
 
@@ -88,8 +85,8 @@ _DELETE_SECONDS: Final = 30.0
 _SWEEP_RETRY_SECONDS: Final = 10.0
 _FIXED_WEIGHT: Final = 0.3
 """How far one pod moves the store's fixed cost: the mean follows a cluster whose load changes."""
-_ENDED_SECONDS: Final = 60.0
-"""How long the kubelet may take to write a container's end after its log ended."""
+_POD_END_SECONDS: Final = 10.0
+"""How long a broken pod connection waits for the pod's status, which says whether Kubernetes took the pod."""
 
 
 FARM_ROOT_NAME: Final = "pynixd-build-inputs"
@@ -125,50 +122,34 @@ class PodTimes:
     asked: float
     created: float | None = None
     placed: float | None = None
-    ran: float | None = None
-    first_line: float | None = None
-    last_line: float | None = None
+    registered: float | None = None
     ended: float | None = None
-    pod: dict[str, float] | None = None
-    """The pod's own seconds of each `PodPart`, from its log."""
-
-    def saw(self, line: str) -> None:
-        now = time.monotonic()
-        if self.first_line is None:
-            self.first_line = now
-        self.last_line = now
-        if (pod := read_seconds(POD_SECONDS, line)) is not None:
-            self.pod = pod
 
     def parts(self) -> dict[CentralPart, float]:
         """The seconds of each part central saw end."""
         spans = {
             CentralPart.CREATE: (self.asked, self.created),
             CentralPart.PLACE: (self.created, self.placed),
-            CentralPart.START: (self.created, self.ran),
-            CentralPart.FIRST_LINE: (self.ran, self.first_line),
-            CentralPart.END: (self.last_line, self.ended),
+            CentralPart.REGISTER: (self.created, self.registered),
             CentralPart.TOTAL: (self.asked, self.ended),
         }
         return {part: end - start for part, (start, end) in spans.items() if start is not None and end is not None}
 
     def fixed(self) -> float | None:
-        """What the pod cost beyond its build and its copies, or `None` without the pod's own seconds.
+        """What the pod cost before it could build: from central's ask to its registration.
 
-        Not the copies: the ranking prices the inputs and the outputs from their bytes (`transfer_seconds`), and
-        adds this beside them.
+        The rest is the generic path's: the ranking prices the copies from their bytes (`transfer_seconds`), and
+        the build from its history.
         """
-        if self.pod is None or self.ended is None or PodPart.BUILD.value not in self.pod:
+        if self.registered is None:
             return None
-        copies = self.pod.get(PodPart.INPUTS.value, 0.0) + self.pod.get(PodPart.OUTPUTS.value, 0.0)
-        return self.ended - self.asked - self.pod[PodPart.BUILD.value] - copies
+        return self.registered - self.asked
 
     def attributes(self) -> dict[str, float]:
-        """The parts central saw, the pod's own and the fixed cost, as attributes of the build's attempt span."""
+        """The parts central saw and the fixed cost, as attributes of the build's attempt span."""
         seen = {f"pynixd.pod.central.{part}": seconds for part, seconds in self.parts().items()}
-        own = {f"pynixd.pod.own.{part}": seconds for part, seconds in (self.pod or {}).items()}
         fixed = self.fixed()
-        return seen | own | ({"pynixd.pod.fixed": fixed} if fixed is not None else {})
+        return seen | ({"pynixd.pod.fixed": fixed} if fixed is not None else {})
 
 
 def runner_refusal(request: BuildDerivationRequest) -> str | None:
@@ -235,7 +216,11 @@ class BuildPodStore(ScheduledStore):
         self.grants: Grants | None = None
         """The context's; `Server` sets it, as the stores exist before the context does."""
         self.central_host_key: str | None = None
-        """Central's SSH host key, which the pod pins; `Server` sets it when the SSH listener starts."""
+        """Central's SSH host key, which a recursive-nix pod pins; `Server` sets it when the SSH listener starts."""
+        self.tokens: PodTokens | None = None
+        """The reverse acceptor's joiner, which hands each pod's registration to its attempt; `Server` sets it."""
+        self.acceptor_key: str | None = None
+        """The reverse acceptor's public key, which each pod serves alone: its join ticket names it."""
         self.kubernetes: KubernetesProvider | None = None
         self.owner = BuildPodOwner(store=str(self.store_id), run=secrets.token_hex(4))
         self.template_paths: dict[str, frozenset[str]] = {}
@@ -410,26 +395,27 @@ class BuildPodStore(ScheduledStore):
     def transfer_conn(self, options: SetOptionsRequest | None = None) -> AbstractAsyncContextManager[Connection]:
         raise InfrastructureError(f"{self.store_id}: a build pod store has no connection")
 
-    async def build(
+    @contextlib.asynccontextmanager
+    async def attempt(
         self,
         request: BuildDerivationRequest,
-        on_line: Callable[[str], Awaitable[None]],
         farm_root: str | None = None,
         depth: int = 0,
         template: str | None = None,
         runner_root: str | None = None,
         size: PodSize | None = None,
         traceparent: str = "",
-    ) -> tuple[BuildDerivationResponse, PodTimes]:
-        """Build *request* in a pod, and say when each step of the pod ended; `InfrastructureError` when the pod,
-        not the build, failed.
+    ) -> AsyncIterator[PodAttempt]:
+        """A pod for *request*, once it registered at central's reverse acceptor: its `ReverseStore`, which takes
+        this build alone and which the scheduler never sees. The pod ends when the attempt does.
 
-        *farm_root*, with the spec's `farm`, is the path the pod's `/nix` is a farm of: central holds it valid.
-        *depth* is the build's in recursive Nix, which picks the pod's PriorityClass. *template* is what
-        `pick_template` gave for the farm root; `None`: the first. *runner_root*, for a runner template, makes the
-        runner's own store in the farm (`runner_references`); the farm root refers to it. *size* gives the build's
-        cores and the pod's requests; `None`: the store's cores and the template's requests. *traceparent* is the
-        build attempt's, which nixkube's spans of the pod's volume join.
+        The pod's Secret holds a `JoinTicket` whose token admits one registration, for this attempt alone; a
+        `recursive-nix` build also gets a grant on central's SSH listener for its nested builds. *farm_root*,
+        with the spec's `farm`, is the path the pod's `/nix` is a farm of: central holds it valid. *depth* is the
+        build's in recursive Nix, which picks the pod's PriorityClass. *template* is what `pick_template` gave;
+        `None`: the first. *runner_root*, for a runner template, makes the runner's own store
+        (`runner_references`). *size* gives the build's cores and the pod's requests. *traceparent* is the build
+        attempt's, which nixkube's spans of the pod's volume join.
         """
         if size is None:
             size = size_pod(cores=self.spec.pod_cores, memory_bytes=None, model=None, cores_used=None)
@@ -440,8 +426,8 @@ class BuildPodStore(ScheduledStore):
             raise StoreRefuses(f"{self.store_id}: {refused}")
         if runner is not None and self.spec.farm is not None and runner_root is None:
             raise InfrastructureError(f"{self.store_id}: a runner pod's farm needs the runner's own store")
-        if self.grants is None or self.central_host_key is None or self.kubernetes is None:
-            raise InfrastructureError(f"{self.store_id}: no SSH listener or no Kubernetes settings for build pods")
+        if self.tokens is None or self.acceptor_key is None or self.kubernetes is None:
+            raise InfrastructureError(f"{self.store_id}: no reverse acceptor or no Kubernetes settings for build pods")
         fill: RunnerFill | None = None
         runner_job: RunnerJob | None = None
         if runner is not None:
@@ -459,119 +445,101 @@ class BuildPodStore(ScheduledStore):
                 network=any(o.kind is OutputKind.CA_FIXED for o in drv.outputs.values()),
                 launched=runner.launched,
             )
-        # A floating output has no path yet: the grant takes it as a content-addressed path.
-        paths = request.derivation.output_paths()
-        outputs = frozenset(str(path) for path in paths.values() if path != StorePath(""))
-        key = asyncssh.generate_private_key("ssh-ed25519")
-        public = key.export_public_key().decode()
         name = f"pynixd-build-{StorePath(str(request.drv_path)).hash_part()[:12]}-{secrets.token_hex(3)}"
-        job = Job(
-            central_host=self.spec.central_host,
-            central_port=self.spec.central_port,
-            central_host_key=self.central_host_key,
-            runner=runner_job,
-            build_cores=size.cores,
-            result_token=secrets.token_hex(16),
-        )
-        self.grants.grant(
-            public, BuildGrant(drv_path=str(request.drv_path), outputs=outputs, request=await wire_form(request))
-        )
-        try:
-            secret = {JOB_NAME: job.model_dump_json(), KEY_NAME: key.export_private_key().decode()}
-            farm = (
-                FarmVolume(
-                    volume=self.spec.farm.volume,
-                    root=farm_root,
-                    systems=frozenset(self.spec.systems or ()),
-                    runner_root=runner_root,
-                    runner_paths=runner_references(request, runner.shell) if runner is not None else frozenset(),
-                )
-                if self.spec.farm is not None and farm_root is not None
-                else None
+        nested: NestedJob | None = None
+        secret: dict[str, str] = {}
+        public: str | None = None
+        if RECURSIVE_FEATURES & request.derivation.required_system_features:
+            if self.grants is None or self.central_host_key is None:
+                raise InfrastructureError(f"{self.store_id}: a recursive-nix build pod needs central's SSH listener")
+            key = asyncssh.generate_private_key("ssh-ed25519")
+            public = key.export_public_key().decode()
+            # A floating output has no path yet: the grant takes it as a content-addressed path.
+            paths = request.derivation.output_paths()
+            outputs = frozenset(str(path) for path in paths.values() if path != StorePath(""))
+            self.grants.grant(
+                public, BuildGrant(drv_path=str(request.drv_path), outputs=outputs, request=await wire_form(request))
             )
-            priority = self.spec.priority_class(depth)
-            times = PodTimes(asked=time.monotonic())
-            watch = BuildPodWatch(self.spec.container)
-            message: str | None = None
-            used: BuildResources | None = None
-            with self.kubernetes.watching(name, watch):
-                await self.kubernetes.start_build_pod(
-                    template,
-                    name,
-                    self.owner,
-                    secret,
-                    farm,
-                    priority_class=priority,
-                    runner=fill,
-                    size=size,
-                    traceparent=traceparent,
+            nested = NestedJob(
+                central_host=self.spec.central_host,
+                central_port=self.spec.central_port,
+                central_host_key=self.central_host_key,
+            )
+            secret[KEY_NAME] = key.export_private_key().decode()
+        farm = (
+            FarmVolume(
+                volume=self.spec.farm.volume,
+                root=farm_root,
+                systems=frozenset(self.spec.systems or ()),
+                runner_root=runner_root,
+                runner_paths=runner_references(request, runner.shell) if runner is not None else frozenset(),
+            )
+            if self.spec.farm is not None and farm_root is not None
+            else None
+        )
+        priority = self.spec.priority_class(depth)
+        times = PodTimes(asked=time.monotonic())
+        watch = BuildPodWatch(self.spec.container)
+        try:
+            with self.tokens.expect(StoreId(f"{self.store_id}/{name}")) as (token, claim):
+                ticket = JoinTicket(
+                    token=token,
+                    acceptor_host=self.spec.central_host,
+                    acceptor_port=self.spec.reverse_port,
+                    controller_key=self.acceptor_key,
                 )
-                times.created = time.monotonic()
-                log.info(
-                    "build_pod_started",
-                    pod=name,
-                    drv=str(request.drv_path),
-                    depth=depth,
-                    priority_class=priority,
-                    template=template,
-                    cores=size.cores,
-                    cpu_millis=size.cpu_millis,
-                    memory_bytes=size.memory_bytes,
-                    cpu_source=size.cpu_source,
-                    memory_source=size.memory_source,
-                )
-                with anyio.move_on_after(self.spec.schedule_seconds):
-                    await watch.placed.wait()
-                    times.placed = time.monotonic()
-                watch.unplaced(self.spec.schedule_seconds)
-                await watch.settled.wait()
-                times.ran = time.monotonic()
-                if watch.ran:
-                    try:
-                        async with contextlib.aclosing(
-                            self.kubernetes.follow_build_pod(name, self.spec.container)
-                        ) as lines:
-                            async for line in lines:
-                                if (message := read_result_line(job.result_token, line)) is not None:
-                                    break
-                                if (measured := read_usage_line(job.result_token, line)) is not None:
-                                    used = measured
-                                    continue
-                                times.saw(line)
-                                await on_line(line)
-                    except ProviderError as error:
-                        # The log of a pod that is preempted or deleted breaks off: how the pod ended says why.
-                        log.warning("build_pod_log_ended", pod=name, error=str(error))
-                if message is None:
-                    with anyio.move_on_after(_ENDED_SECONDS):
-                        await watch.ended.wait()
-            times.ended = time.monotonic()
-            if message is None:
-                # No result line: the termination message, which a pod that dies after writing it still has.
-                ended = watch.end
-                if ended is None:
-                    raise InfrastructureError(f"build pod {name}: its log ended while its container ran")
-                if watch.never_placed:
-                    raise PodUnplaced(f"build pod {name}: {ended.cause}")
-                if ended.exit_code != 0 or not ended.message:
-                    fault = PodDisrupted if ended.disrupted else InfrastructureError
-                    raise fault(f"build pod {name}: {ended.cause} with exit {ended.exit_code} and no result")
-                message = ended.message
-            try:
-                response = checked_result(request, await decode_response(message))
-                if used is not None:
-                    response = response.model_copy(
-                        update={"result": response.result.model_copy(update={"resources": used})}
+                job = Job(ticket=ticket, runner=runner_job, build_cores=size.cores, nested=nested)
+                secret[JOB_NAME] = job.model_dump_json()
+                with self.kubernetes.watching(name, watch):
+                    await self.kubernetes.start_build_pod(
+                        template,
+                        name,
+                        self.owner,
+                        secret,
+                        farm,
+                        priority_class=priority,
+                        runner=fill,
+                        size=size,
+                        traceparent=traceparent,
                     )
-            except (ValueError, EOFError) as error:
-                raise InfrastructureError(f"build pod {name}: its result does not read: {error}") from error
-            await on_line(seconds_line(CENTRAL_SECONDS, times.parts()))
+                    times.created = time.monotonic()
+                    log.info(
+                        "build_pod_started",
+                        pod=name,
+                        drv=str(request.drv_path),
+                        depth=depth,
+                        priority_class=priority,
+                        template=template,
+                        cores=size.cores,
+                        cpu_millis=size.cpu_millis,
+                        memory_bytes=size.memory_bytes,
+                        cpu_source=size.cpu_source,
+                        memory_source=size.memory_source,
+                        recursive=nested is not None,
+                    )
+                    store = await self._registered(name, watch, claim, times)
+                    try:
+                        # The store's loops (keepalive, health) live in its `async with`, which closes it too.
+                        async with store:
+                            yield PodAttempt(name, store, watch, times)
+                    except Exception as error:
+                        if isinstance(error, PodDisrupted):
+                            raise
+                        # The connection breaks before the pod's status says why.
+                        with anyio.move_on_after(_POD_END_SECONDS):
+                            await watch.ended.wait()
+                        end = watch.end
+                        if end is not None and end.disrupted:
+                            raise PodDisrupted(f"build pod {name}: {end.cause}") from error
+                        raise
+                    finally:
+                        times.ended = time.monotonic()
             self._learn_fixed(times)
-            return response, times
         except ProviderError as error:
             raise InfrastructureError(str(error)) from error
         finally:
-            self.grants.revoke(public)
+            if public is not None and self.grants is not None:
+                self.grants.revoke(public)
             # A pod left behind ends at its template's `activeDeadlineSeconds`.
             with (
                 anyio.CancelScope(shield=True),
@@ -579,3 +547,46 @@ class BuildPodStore(ScheduledStore):
                 contextlib.suppress(ProviderError),
             ):
                 await self.kubernetes.terminate(name)
+
+    async def _registered(self, name: str, watch: BuildPodWatch, claim: PodClaim, times: PodTimes) -> ReverseStore:
+        """The pod's store once it registered; `PodUnplaced`, `PodDisrupted` or `InfrastructureError` for a pod that
+        no node took, that ended, or that did not register in `register_seconds` from its placement."""
+        with anyio.move_on_after(self.spec.schedule_seconds):
+            await watch.placed.wait()
+            times.placed = time.monotonic()
+        watch.unplaced(self.spec.schedule_seconds)
+        async with anyio.create_task_group() as tg:
+
+            async def ended() -> None:
+                await watch.ended.wait()
+                tg.cancel_scope.cancel()
+
+            tg.start_soon(ended)
+            with anyio.move_on_after(self.spec.register_seconds):
+                await claim.arrived.wait()
+            tg.cancel_scope.cancel()
+        if claim.store is not None:
+            times.registered = time.monotonic()
+            return claim.store
+        end = watch.end
+        if watch.never_placed and end is not None:
+            raise PodUnplaced(f"build pod {name}: {end.cause}")
+        if end is not None:
+            fault = PodDisrupted if end.disrupted else InfrastructureError
+            raise fault(f"build pod {name}: {end.cause} with exit {end.exit_code} before it registered")
+        raise InfrastructureError(f"build pod {name}: no registration in {self.spec.register_seconds:g} s")
+
+
+@dataclass(frozen=True, slots=True)
+class PodAttempt:
+    """A registered build pod: central builds on *store* as on any reverse builder."""
+
+    name: str
+    store: ReverseStore
+    watch: BuildPodWatch
+    times: PodTimes
+
+    def disrupted(self) -> bool:
+        """Kubernetes took the pod for another: a failure on its store is no failure of the build or the store."""
+        end = self.watch.end
+        return end is not None and end.disrupted

@@ -376,6 +376,8 @@ class LocalDBStore(Store):
         self.recursive_server: RecursiveServer | None = None
         #: What a `reapi` build's builder talks to, when the instance serves the Remote Execution API.
         self.action_server: ActionServer | None = None
+        #: Settings that win over the session's: a build pod builds with what central planned its runner with.
+        self.settings_override: Callable[[BuildSettings], BuildSettings] | None = None
         self.usage_sample_seconds = spec.usage_sample_seconds
         self.build_vm = (
             BuildVm.from_environment(
@@ -1030,7 +1032,7 @@ class LocalDBStore(Store):
             or self._recursive_unsupported(request)
         )
         if reason is None:
-            return settings
+            return settings if self.settings_override is None else self.settings_override(settings)
         self._left_to_the_daemon(request, reason, count=count)
         return NotBuiltHere(reason)
 

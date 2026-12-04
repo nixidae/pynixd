@@ -10,6 +10,7 @@ were signed, so only the builds it placed elsewhere failed.
 from __future__ import annotations
 
 import base64
+import contextlib
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -22,6 +23,7 @@ from nix_daemon_protocol.signature import Signature
 from pynixd.build_queue import BuildQueue
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.handlers._import import sign_admins_paths
+from pynixd.provisioning.kubernetes import BuildPodWatch
 from pynixd.serde import (
     BuildDerivationResponse,
     BuildResult,
@@ -34,7 +36,7 @@ from pynixd.serde import (
     ValidPathInfo,
 )
 from pynixd.serde.auth import Role
-from pynixd.store.build_pods import PodTimes
+from pynixd.store.build_pods import PodAttempt, PodTimes
 from pynixd.store.local_db import LocalDBStore
 from pynixd_store.add import ImportSettings
 from pynixd_store.signing import PublicKey, check_signatures
@@ -42,7 +44,7 @@ from tests._conftest.execution import FakeLocal, FakeSandbox, Streamed, fake_exe
 from tests._conftest.placement import FakeStore
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import AsyncIterator, Iterable
     from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -93,7 +95,7 @@ class TestTheExecutor:
 
 
 class _PodStore:
-    """A build pod store whose pod builds at once: it has added the outputs to the local store by then."""
+    """A build pod store whose pod registers at once: a builder central pulls the outputs from."""
 
     store_id = StoreId("pods")
     spec = SimpleNamespace(pod_cores=1, cpu_share=1.0, pod_memory_bytes=None, farm=None)
@@ -101,8 +103,15 @@ class _PodStore:
     async def pick_template(self) -> str:
         return "template"
 
-    async def build(self, *_args: object, **_kwargs: object) -> tuple[BuildDerivationResponse, PodTimes]:
-        return BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT)), PodTimes(asked=0.0)
+    @contextlib.asynccontextmanager
+    async def attempt(self, *_args: object, **_kwargs: object) -> AsyncIterator[PodAttempt]:
+        pod = FakeStore(StoreId("pods/pynixd-build-0"))
+
+        async def built(_request: WireRequest) -> BuildDerivationResponse:
+            return BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT))
+
+        pod.conn.answer = built
+        yield PodAttempt("pynixd-build-0", cast("Any", pod), BuildPodWatch("pynixd"), PodTimes(asked=0.0))
 
 
 class _Holding(FakeLocal):
@@ -121,7 +130,7 @@ async def test_the_executor_signs_the_outputs_of_a_build_pod() -> None:
     queue = BuildQueue()
     build = await queued(queue, outputs={"out": OUTPUT})
     sandbox = FakeSandbox()
-    executor = fake_executor(queue, {}, local=_Holding(), here=sandbox)
+    executor = fake_executor(queue, {}, local=_Holding(), here=sandbox, stream=Streamed())
 
     await executor.build_in_pod(build, cast("BuildPodStore", _PodStore()))
 

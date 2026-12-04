@@ -1037,7 +1037,9 @@ class BuildPodFarmSpec(BaseModel):
 class BuildPodStoreSpec(StoreSpecBase):
     """Each build a pod of its own from `provisioning.kubernetes.templates`, which dials central (spike).
 
-    The pod reaches central's SSH listener at `central_host`, so `ssh_port` must be set. nixidae/nixidae#1560.
+    The pod registers at central's reverse acceptor at `central_host`, so `reverse_acceptor` must be on, and
+    central builds there as on any reverse builder (pynixd/docs/design/build-pod-isolation.md). A
+    `recursive-nix` build also reaches central's SSH listener, so `ssh_port` must be set. nixidae/nixidae#1560.
     """
 
     type: Literal["kubernetes-build-pods"] = "kubernetes-build-pods"
@@ -1049,9 +1051,15 @@ class BuildPodStoreSpec(StoreSpecBase):
     """How long a pod may wait for a node before central deletes it and the build goes back to the queue. A low
     priority pod waits for room on a full cluster, so this is a bound for a pod that no node will take."""
     container: str = "pynixd"
-    """The template's container that runs `pynixd build-one`: its termination message is the result."""
+    """The template's container that runs `pynixd build-pod`: the pod ends with it."""
     central_host: str
     central_port: int = 2234
+    """Central's SSH listener, which a pod dials only for a `recursive-nix` build's nested builds."""
+    reverse_port: int = 2235
+    """Central's reverse acceptor (`reverse_acceptor`), where each pod registers with its join ticket."""
+    register_seconds: float = Field(default=300.0, gt=0)
+    """How long a pod that a node took may take to register before central ends it and the build goes back to
+    the queue: the image pull, the store and pynixd's start."""
     gc_enabled: bool = False
     farm: BuildPodFarmSpec | None = None
     """Give each pod a nixkube farm of its build's inputs as its `/nix`; `None` copies the inputs in."""

@@ -1,8 +1,8 @@
 """A build pod over a farm builds from the farm's paths and copies none of them in. nixidae/nixidae#1560, spike.
 
 The farm template's pod mounts a store Nix filled as its whole `/nix`, read-only, in both containers. Its
-pynixd reads it as the lower store of its own store in `/build` (`lower_store`). The same build on the plain
-build pod is the control: that pod copies the input from central.
+pynixd reads it as the lower store of its own store in `/build` (`lower_store`), so central sends no input to it.
+The same build on the plain build pod is the control: central sends that pod the input.
 """
 
 from __future__ import annotations
@@ -23,21 +23,22 @@ FARM_DB = "file:/var/lib/pynixd-farm/nix/var/nix/db/db.sqlite?immutable=1"
 
 
 def field(log: str, event: str, name: str) -> int:
-    """The integer *name* of the relayed log's line for *event*, in either of structlog's renderings."""
-    line = next((line for line in log.splitlines() if event in line), None)
+    """The integer *name* of the last line for *event*, in either of structlog's renderings."""
+    line = next((line for line in reversed(log.splitlines()) if event in line), None)
     assert line is not None, f"no {event} line in:\n{log}"
     found = re.search(rf"\b{name}\W+(\d+)", line)
     assert found is not None, line
     return int(found.group(1))
 
 
-async def built(cp: Machine, settings: Mapping[str, str], name: str, feature: str) -> str:
-    """The relayed log of a build of a derivation with busybox as its input, on the pod for *feature*."""
+async def built(cp: Machine, settings: Mapping[str, str], name: str, feature: str) -> int:
+    """The input bytes central sent the pod for *feature*, for a derivation with busybox as its input."""
     drv, _out = await feature_drv(cp, settings, name, SCRIPT, feature)
     code, stderr = await attempt(cp, f"nix-store --realise {drv}", timeout=300)
     print(f"[test] {feature}: nix-store --realise exited {code}:\n{stderr}")
     assert code == 0, stderr
-    return stderr
+    journal = (await cp.succeed("journalctl --unit pynixd.service --output cat")).stdout
+    return field(journal, "build_pod_done", "inputs_bytes")
 
 
 async def test(vms: Machines) -> None:
@@ -53,12 +54,6 @@ async def test(vms: Machines) -> None:
 
     control = await built(cp, settings, "podfarm-control", settings["podBuildFeature"])
     farm = await built(cp, settings, "podfarm", settings["podFarmFeature"])
-    counts = {
-        arm: (field(log, "build_one_inputs", "paths"), field(log, "build_one_inputs", "bytes"))
-        for arm, log in (("control", control), ("farm", farm))
-    }
-    print(f"[test] input paths and bytes copied in from central: {counts}")
-    assert counts["control"][0] >= 1 and counts["control"][1] > 0, counts
-    assert counts["farm"][0] == counts["control"][0], counts
-    assert counts["farm"][1] == 0, counts
-    assert field(farm, "lower_store_loaded", "paths") == rows, farm
+    print(f"[test] input bytes central sent: control {control}, farm {farm}")
+    assert control > 0, control
+    assert farm == 0, farm

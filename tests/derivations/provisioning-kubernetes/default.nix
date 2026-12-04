@@ -47,7 +47,7 @@ let
   # preempts its own outer pod (`kubernetes_pod_evicted.py`).
   podEvictFeature = "k8s-podevict";
   evictMemory = "1400Mi";
-  # A pod that runs `pynixd build-one`.
+  # A pod that runs `pynixd build-pod`.
   buildsOne =
     feature:
     feature == podBuildFeature
@@ -127,9 +127,7 @@ let
           ranking.min_schedule_score = -1.0e9;
           ranking.min_free_bytes = 0;
         }
-        # Central relays the pod's log: `kubernetes_pod_farm.py` reads `build_one_inputs` there, an info event.
-        // lib.optionalAttrs (buildsOne feature) { log_level = "INFO"; }
-        # A build pod is a client of central only: it registers nowhere.
+        # A build pod registers with its job's ticket alone (`pynixd build-pod`).
         // lib.optionalAttrs (!buildsOne feature) {
           reverse_initiator = {
             enabled = true;
@@ -170,7 +168,7 @@ let
           else if buildsOne feature then
             [
               "${package}/bin/pynixd"
-              "build-one"
+              "build-pod"
               "/run/pynixd-job"
             ]
           else if feature == rogueFeature then
@@ -537,6 +535,8 @@ vivariumLib.mkTest {
           systems = [ system ];
           system_features = [ rogueFeature ];
           mandatory_features = [ rogueFeature ];
+          # The rogue never registers; its pod ends first, and the watch says so.
+          register_seconds = 60;
         };
         reverse_acceptor = {
           enabled = true;

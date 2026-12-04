@@ -165,9 +165,12 @@ class ReverseInitiator:
         self,
         ctx: PynixdContext,
         settings: ReverseInitiatorSettings,
+        ticket: JoinTicket | None = None,
     ) -> None:
         self._ctx = ctx
         self._settings = settings
+        self._ticket = ticket
+        """Replaces `join_ticket`'s file: a build pod's, from its Secret."""
 
         store_id = settings.store_id or f"builder-{id(self):x}"
         systems = settings.systems or sorted(self._ctx.local_store.daemon_client.systems or [])
@@ -222,14 +225,24 @@ class ReverseInitiator:
                 await anyio.sleep(delay)
                 delay = min(delay * 2, max_delay)
 
+    async def serve_once(self) -> None:
+        """Connect, register and serve until the controller closes the connection: a build pod's one build.
+
+        No retry: the controller's join token admits one registration, and a failed dial fails the pod.
+        """
+        await self._declare_capacity()
+        await self._connect_and_serve()
+
     async def _connect_and_serve(self) -> None:
         # A key file read, or a 2048-bit RSA key made: both stall the loop.
         host_keys = await anyio.to_thread.run_sync(self._load_host_keys)
         host, port = self._settings.acceptor_host, self._settings.acceptor_port
         ticket_key: str | None = None
         registration = self._registration_info
-        if self._settings.join_ticket is not None:
+        ticket = self._ticket
+        if ticket is None and self._settings.join_ticket is not None:
             ticket = JoinTicket.model_validate_json(await anyio.Path(self._settings.join_ticket).read_text())
+        if ticket is not None:
             host = ticket.acceptor_host or host
             port = ticket.acceptor_port or port
             ticket_key = ticket.controller_key
@@ -240,7 +253,7 @@ class ReverseInitiator:
         if controllers is None:
             unpinned = await anyio.to_thread.run_sync(first_use, record_file(self._ctx.settings), host, port)
 
-        log.info("reverse_initiator_connecting", host=host, port=port, ticket=self._settings.join_ticket is not None)
+        log.info("reverse_initiator_connecting", host=host, port=port, ticket=ticket is not None)
 
         conn = await asyncssh.connect_reverse(
             host,

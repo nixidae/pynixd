@@ -5,7 +5,7 @@ Two measurements, printed as tables and written to `<artifacts>/pod-throughput.j
   floor   a pod that runs `true`: from the create request to the container's start and to its end, one
           at a time and several at once. What any build pod pays before its build starts.
   inputs  one build through the build pod store for each input closure size, a few times each: from the
-          request to the built output. The pod copies its inputs from central over SSH, so the slope
+          request to the built output. Central sends the inputs to the registered pod, so the slope
           against the closure's bytes is that copy's cost.
 
 Times are the host's monotonic clock around kr8s and agent calls; a pod's state is polled every 0.1 s, so a
@@ -32,8 +32,8 @@ REPEATS = 3
 AT_ONCE = 5
 POLL = 0.1
 POD_TIMEOUT = 300
-PARTS_LINES = {"pynixd build-one: seconds:": "pod", "pynixd: build pod seconds:": "central"}
-"""`POD_SECONDS` and `CENTRAL_SECONDS` of `pynixd/build_job.py`, which the phase cannot import."""
+PARTS_LINES = {"pynixd: build pod seconds:": "central"}
+"""`CENTRAL_SECONDS` of `pynixd/build_job.py`, which the phase cannot import."""
 
 type Pending = dict[str, Any]
 """A pod spec, as the API server takes it."""
@@ -118,7 +118,7 @@ async def closure_bytes(cp: Machine, path: str) -> int:
 
 
 def parts(log: str) -> dict[str, float]:
-    """The seconds of each part of a pod's fixed cost, from the pod's and central's lines in the build log."""
+    """The seconds of each part of a pod's fixed cost, from central's line in the build log."""
     found: dict[str, float] = {}
     for line in log.splitlines():
         for prefix, side in PARTS_LINES.items():
@@ -170,9 +170,11 @@ async def test(vms: Machines) -> None:
         names = sorted({name for split in row["parts"] for name in split})
         for name in names:
             print(f"[test]   {label}, {name}: {summary([split[name] for split in row['parts'] if name in split])}")
-    # The pod and central each say what their parts took (nixidae/nixidae#1560: the fixed cost, measured).
-    if not all({"pod build", "central total"} <= split.keys() for row in builds.values() for split in row["parts"]):
-        raise AssertionError(f"a build log lacks the pod's or central's seconds: {builds}")
+    # Central says what each part took (nixidae/nixidae#1560: the fixed cost, measured).
+    if not all(
+        {"central register", "central total"} <= split.keys() for row in builds.values() for split in row["parts"]
+    ):
+        raise AssertionError(f"a build log lacks central's seconds: {builds}")
 
     report = {"load before": load, "floor": floors, "inputs": builds}
     await (anyio.Path(vms.artifacts) / "pod-throughput.json").write_text(json.dumps(report, indent=2) + "\n")
