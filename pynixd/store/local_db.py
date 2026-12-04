@@ -451,7 +451,10 @@ class LocalDBStore(Store):
             DaemonWrites(self._daemon),
             str(self.store_id),
             self.add_path_info,
-            new_auto_gc=lambda: AutoGC(free=self._free_space, collect=self._auto_collect, spawn=self._background.spawn),
+            # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
+            new_auto_gc=None
+            if self.bucket is not None
+            else lambda: AutoGC(free=self._free_space, collect=self._auto_collect, spawn=self._background.spawn),
         )
 
     async def _free_space(self) -> int:

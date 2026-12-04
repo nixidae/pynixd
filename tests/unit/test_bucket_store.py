@@ -32,6 +32,7 @@ def _spec(**update: Any) -> LocalSocketStoreSpec:
             "bucket takes no overlay, lower_store or read_only",
         ),
         ({"bucket": LocalBinaryCacheSpec(path=Path("/cache"))}, "bucket needs a secret_key"),
+        ({"gc_target_usage": 0.8}, "bucket takes no gc_target_usage"),
     ],
 )
 def test_a_bucket_store_refuses_what_needs_files_or_unsigned_writes(update: dict[str, Any], message: str) -> None:
@@ -46,6 +47,8 @@ def test_a_bucket_store_runs_the_bucket_engine_and_builds_nothing() -> None:
     assert store.engine.bucket is store.bucket
     assert store.local_builder is None
     assert store.proven_feature_matrix is None
+    # `min-free` would measure this machine's disk and collect paths in the bucket.
+    assert store.router.new_auto_gc is None
 
 
 def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
@@ -53,3 +56,4 @@ def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
     assert not isinstance(store.engine, BucketEngine)
     assert store.bucket is None
     assert store.local_builder is not None
+    assert store.router.new_auto_gc is not None

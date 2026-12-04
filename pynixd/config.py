@@ -886,6 +886,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
                 raise ValueError("bucket takes no overlay, lower_store or read_only: pynixd writes each path there")
             if not self.bucket.writable:
                 raise ValueError("bucket needs a secret_key: pynixd signs each narinfo it writes")
+            if self.gc_target_usage is not None:
+                raise ValueError("bucket takes no gc_target_usage: it measures this machine's disk, not the bucket")
         if self.lower_store is not None:
             if mode.has_daemon:
                 raise ValueError("lower_store needs daemon = false: a Nix daemon would not know the lower store")
