@@ -35,6 +35,7 @@ import zstandard as zstd
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
+from pynixd_store.bucket_engine import StoredFile
 from pynixd_store.build_trace import parse_build_trace_value
 from pynixd_store.nar_info import COMPRESSIONS as COMPRESSIONS, parse_nar_info
 from pynixd_store.signing import SecretKey, nar_hash_for_a_fingerprint, sign_path_info
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
+    from pynixd_store.bucket_nar_tables import BucketNar
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.source import Source
 
@@ -239,6 +241,11 @@ class BinaryCacheStore(Store):
     def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
         """The decompressed NAR that *narinfo* names; `NarGone` when the cache lost it."""
 
+    def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
+        """The decompressed NAR in the cache's file *url*, with no narinfo; `NarGone` when the cache lost it."""
+        del compression
+        raise CacheFault(f"{self.store_id} cannot read {url} without its narinfo")
+
     async def create_conn(self) -> Connection:
         raise OpNotImplementedError(f"{type(self).__name__} does not use daemon wire connections")
 
@@ -388,6 +395,10 @@ class BinaryCacheStore(Store):
         del data, content_type
         raise CacheFault(f"{self.store_id} cannot write {name}", status=403)
 
+    async def _delete_file(self, name: str) -> None:
+        """Delete file *name*; a file that is gone is no error."""
+        raise CacheFault(f"{self.store_id} cannot delete {name}", status=403)
+
     async def _has_file(self, name: str) -> bool:
         """Whether the cache has file *name* now; `CacheFault` when it cannot say."""
         return await self._get_file(name) is not None
@@ -436,18 +447,45 @@ class BinaryCacheStore(Store):
         before the NAR object commits (`_NarCheck`). Lillecarl/nix#447.
         """
         self._refuse_writes()
-        key = self._secret_key
-        if key is not None:
-            signature = Signature(sign_path_info(key, info))
-            info = ValidPathInfo(
-                path=info.path, info=info.info.model_copy(update={"sigs": {*info.info.sigs, signature}})
-            )
+        info = self.sign(info)
         checked = _NarCheck(nar, info, self.store_id)
         staged = await self._stage(info, checked)
         if not checked.checked:
             await self.discard(staged)
             raise RuntimeError(f"{self.store_id} staged {info.path} without reading its whole NAR")
         return staged
+
+    def sign(self, info: ValidPathInfo) -> ValidPathInfo:
+        """*info* with the cache's signature added, when it has a key."""
+        key = self._secret_key
+        if key is None:
+            return info
+        signature = Signature(sign_path_info(key, info))
+        return ValidPathInfo(path=info.path, info=info.info.model_copy(update={"sigs": {*info.info.sigs, signature}}))
+
+    def nar_object(self, info: ValidPathInfo) -> str:
+        """The key of *info*'s NAR object, compressed as the cache compresses: `nar/<NAR hash>.nar` and the extension."""
+        return nar_object(info, self.compression)
+
+    async def put_nar(self, url: str, source: Source, *, size: int) -> StoredFile:
+        """Put the NAR of *size* bytes that *source* gives as file *url*, unchecked: a `BucketEngine` checks it."""
+        self._refuse_writes()
+        digest = await self._put_nar(url, source, size=size, compression=self.compression)
+        return StoredFile(file_hash=digest.nix32, file_size=digest.size)
+
+    async def publish_narinfo(self, info: ValidPathInfo, nar: BucketNar) -> None:
+        """Put *info*'s narinfo, which names object *nar*. *info* carries the cache's signature already."""
+        if nar.file_hash is None or nar.file_size is None:
+            raise CacheFault(f"{self.store_id} has no file for {info.path}")
+        text = narinfo_text(
+            info, url=nar.url, compression=nar.compression, file_hash=nar.file_hash, file_size=nar.file_size
+        )
+        await self._put_file(f"{info.path.hash_part()}.narinfo", text.encode(), content_type=NARINFO_TYPE)
+
+    async def delete_file(self, name: str) -> None:
+        """Delete file *name* of a writable cache; a file that is gone is no error."""
+        self._refuse_writes()
+        await self._delete_file(name)
 
     async def _stage(self, info: ValidPathInfo, nar: Source) -> StagedNar:
         """Put the NAR of *info* that *nar* gives, as `nar/<NAR hash>.nar` and the extension."""

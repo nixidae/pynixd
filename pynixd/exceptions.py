@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.exceptions import DaemonProtocolError
-from pynixd_store.errors import PynixdError as PynixdError
+from pynixd_store.errors import BucketFault, PynixdError as PynixdError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -58,11 +58,11 @@ def error_traces(ex: BaseException) -> tuple[str, ...]:
     return ()
 
 
-class NarGone(PynixdError):
+class NarGone(BucketFault):
     """A narinfo names a NAR the cache no longer serves: Nix's `SubstituteGone`."""
 
 
-class CacheFault(PynixdError):
+class CacheFault(BucketFault):
     """A binary cache file that exists but could not be read: a transport error, a bad status, a bad body.
 
     `status` is the HTTP status of a refusal, `None` when no answer came.

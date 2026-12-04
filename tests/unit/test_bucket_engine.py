@@ -1,0 +1,210 @@
+"""A store whose NARs are in a bucket: the add, the read and the `.drv` read of `BucketEngine`. nixidae/nixidae#1845.
+
+The bucket is a `file://` binary cache, the transport with no server. What it holds after an add is checked as a
+cache: the NAR object, the narinfo and its signature.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import lzma
+import os
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any
+
+import anyio.to_thread
+import pytest
+
+from nix_daemon_protocol.context import ReadContext
+from nix_daemon_protocol.io import BytesReader
+from nix_daemon_protocol.valid_path_info import ValidPathInfo
+from pynixd.config import LocalBinaryCacheSpec
+from pynixd.nar import NarRegular, write_nar
+from pynixd_store.add import AddError
+from pynixd_store.bucket_engine import BucketEngine, NoFiles
+from pynixd_store.create_store import open_local_store
+from pynixd_store.local_store_db import LocalStoreDB
+from pynixd_store.signing import SecretKey
+from pynixd_store.source import Pieces
+from pynixd_store.store_layout import StoreLayout
+from pynixd_store.store_path import StorePath
+from pynixd_store.utils import nix32_encode
+from tests.unit.test_nix_golden_derivation_invariants import golden
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+    from pynixd.store import LocalBinaryCacheStore
+
+HELLO = "/nix/store/" + "1" * 32 + "-hello"
+TWIN = "/nix/store/" + "2" * 32 + "-twin"
+CONFIG: dict[str, Any] = {
+    name: {"value": value}
+    for name, value in {
+        "require-sigs": False,
+        "trusted-public-keys": [],
+        "secret-key-files": [],
+        "auto-optimise-store": False,
+        "fsync-store-paths": False,
+        "experimental-features": [],
+    }.items()
+}
+
+
+async def _config() -> dict[str, Any]:
+    return CONFIG
+
+
+@asynccontextmanager
+async def _lab(tmp_path: Path) -> AsyncIterator[tuple[BucketEngine, LocalBinaryCacheStore]]:
+    key = tmp_path / "cache.sec"
+    key.write_text(SecretKey.generate("bucket-test").to_string())  # noqa: ASYNC240 -- test setup
+    cache = LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key).to_store("bucket")
+    await cache.start()
+    layout = StoreLayout.chroot(tmp_path / "root")
+    big_lock = await anyio.to_thread.run_sync(open_local_store, layout, {}, "2.35.0")
+    try:
+        engine = BucketEngine(
+            layout, bucket=cache, writes=True, read_config=_config, on_change=lambda _: None, name="bucket"
+        )
+        async with await LocalStoreDB.open(layout) as engine.db:
+            yield engine, cache
+    finally:
+        os.close(big_lock)
+
+
+def _nar(contents: bytes) -> bytes:
+    return write_nar(NarRegular(contents))
+
+
+async def _info(path: str, nar: bytes, *, ca: str = "", nar_hash: bytes | None = None) -> ValidPathInfo:
+    """The info of *path* as the wire carries it: no deriver, no reference, no signature."""
+
+    def frame(token: bytes | int) -> bytes:
+        if isinstance(token, int):
+            return token.to_bytes(8, "little")
+        return len(token).to_bytes(8, "little") + token + b"\0" * (-len(token) % 8)
+
+    digest = nar_hash if nar_hash is not None else hashlib.sha256(nar).digest()
+    tokens: list[bytes | int] = [path.encode(), b"", digest.hex().encode(), 0, 0, len(nar), 0, 0, ca.encode()]
+    context = ReadContext(reader=BytesReader(b"".join(map(frame, tokens))), version=(1 << 8) | 38)
+    return await ValidPathInfo.from_reader(context)
+
+
+async def _pieces(data: bytes) -> AsyncIterator[bytes]:
+    yield data
+
+
+async def _add(engine: BucketEngine, info: ValidPathInfo, nar: bytes) -> None:
+    await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False)
+
+
+async def _read(engine: BucketEngine, path: str) -> bytes:
+    return b"".join([piece async for piece in engine.nar_pieces(path)])
+
+
+async def test_an_added_path_is_valid_and_its_nar_reads_back(tmp_path: Path) -> None:
+    nar = _nar(b"hello from the bucket\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        assert await engine.is_valid_path(HELLO)
+        assert await _read(engine, HELLO) == nar
+        stored = await engine.db.bucket_nar.find(HELLO)
+        assert stored is not None
+        assert stored.file_hash is not None
+        assert stored.url.startswith("nar/")
+        assert stored.url.endswith(".nar.xz")
+        # The narinfo a client of the cache reads names the same object, and carries the cache's signature.
+        narinfo = await cache.get_narinfo(StorePath(path=HELLO))
+        assert narinfo is not None
+        assert (narinfo.url, narinfo.file_size) == (stored.url, stored.file_size)
+        assert narinfo.file_hash.endswith(stored.file_hash)
+        registered = await engine.query_path_info(HELLO)
+        assert registered is not None
+        assert registered.info.sigs == narinfo.valid_path_info.info.sigs
+        assert {str(sig).split(":")[0] for sig in registered.info.sigs} == {"bucket-test"}
+
+
+async def test_a_valid_path_reads_nothing_of_the_source(tmp_path: Path) -> None:
+    nar = _nar(b"once\n")
+    async with _lab(tmp_path) as (engine, _cache):
+        info = await _info(HELLO, nar)
+        await _add(engine, info, nar)
+        await engine.add_to_store(info, Pieces(_pieces(b"not read")), repair=False)
+        assert await _read(engine, HELLO) == nar
+
+
+async def test_a_nar_with_a_wrong_hash_leaves_nothing(tmp_path: Path) -> None:
+    nar = _nar(b"the claimed bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        info = await _info(HELLO, nar, nar_hash=bytes(32))
+        with pytest.raises(AddError, match="hash mismatch"):
+            await _add(engine, info, nar)
+        assert not await engine.is_valid_path(HELLO)
+        assert await engine.db.bucket_nar.find(HELLO) is None
+        # The cache writes `nix-cache-info` before its first write; no NAR object and no part of one stays.
+        assert sorted(p.name for p in cache.path.rglob("*") if p.is_file()) == ["nix-cache-info"]
+        assert await cache.get_narinfo(StorePath(path=HELLO)) is None
+
+
+async def test_two_paths_with_one_nar_share_one_object(tmp_path: Path) -> None:
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        await _add(engine, await _info(TWIN, nar), nar)
+        hello, twin = await engine.db.bucket_nar.find(HELLO), await engine.db.bucket_nar.find(TWIN)
+        assert hello == twin
+        assert hello is not None
+        assert await engine.db.bucket_nar.sharers(hello.url, HELLO) == 1
+        assert len(list((cache.path / "nar").iterdir())) == 1
+        assert await _read(engine, TWIN) == nar
+
+
+async def test_the_second_path_of_an_object_is_still_checked(tmp_path: Path) -> None:
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, _cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        # The claimed hash names the stored object, and the stream is another NAR.
+        with pytest.raises(AddError, match="hash mismatch"):
+            await _add(engine, await _info(TWIN, nar), _nar(b"other bytes!!!!\n"))
+        assert not await engine.is_valid_path(TWIN)
+        assert await engine.db.bucket_nar.find(TWIN) is None
+
+
+async def test_a_derivation_registers_from_its_bytes_and_reads_back(tmp_path: Path) -> None:
+    drv = golden("filled-in-idempotent")
+    text = drv.serialize().encode()
+    path = str(drv.compute_store_path("filled-in-already"))
+    ca = f"text:sha256:{nix32_encode(hashlib.sha256(text).digest())}"
+    nar = _nar(text)
+    async with _lab(tmp_path) as (engine, _cache):
+        await _add(engine, await _info(path, nar, ca=ca), nar)
+        outputs = await engine.query_static_derivation_outputs(path)
+        assert outputs is not None
+        assert {name: str(out) for name, out in outputs.items()} == {"out": drv.outputs[0].path}
+        read = await engine.read_derivation(path)
+        assert read is not None
+        assert read.serialize() == drv.serialize()
+
+
+async def test_contents_good_hashes_the_object_again(tmp_path: Path) -> None:
+    nar = _nar(b"kept whole\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        assert await engine.contents_good(HELLO)
+        stored = await engine.db.bucket_nar.find(HELLO)
+        assert stored is not None
+        # Another NAR under the same name: the object no longer holds the path's NAR.
+        (cache.path / stored.url).write_bytes(lzma.compress(_nar(b"damaged!!!\n"), format=lzma.FORMAT_XZ))  # noqa: ASYNC240 -- test setup
+        assert not await engine.contents_good(HELLO)
+        (cache.path / stored.url).unlink()  # noqa: ASYNC240 -- test setup
+        assert not await engine.contents_good(HELLO)
+        assert not await engine.contents_good(TWIN)
+
+
+async def test_no_files_of_a_bucket_path(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, _cache):
+        with pytest.raises(NoFiles):
+            engine.files_of(HELLO)
+        assert await engine.read_derivation(HELLO + ".drv") is None

@@ -143,11 +143,18 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
         `urljoin` followed an absolute or `//host` URL out of the cache.
         nixidae/nixidae#1008.
         """
-        return f"{self.url.rstrip('/')}/{narinfo.url.lstrip('/')}"
+        return self.object_url(narinfo.url)
 
-    async def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
+    def object_url(self, name: str) -> str:
+        """The cache URL, a slash, and *name*: `nar_url` of a narinfo whose URL is *name*."""
+        return f"{self.url.rstrip('/')}/{name.lstrip('/')}"
+
+    def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
+        return self.stream_object(narinfo.url, narinfo.compression)
+
+    async def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
         session = self._require_session()
-        nar_url = self.nar_url(narinfo)
+        nar_url = self.object_url(url)
         async with session.get(
             self._sent(nar_url),
             headers=await self._headers(nar_url),
@@ -155,16 +162,14 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
             timeout=_TRANSFER_TIMEOUT,
         ) as response:
             if response.status in (403, 404):
-                raise NarGone(f"file '{narinfo.url}' does not exist in binary cache '{display_url(self.url)}'")
+                raise NarGone(f"file '{url}' does not exist in binary cache '{display_url(self.url)}'")
             if response.status != 200:
                 raise RuntimeError(f"HTTP cache returned {response.status} for {nar_url}")
-            if narinfo.compression == "none":
+            if compression == "none":
                 async for chunk in response.content.iter_chunked(_HTTP_CHUNK_SIZE):
                     yield chunk
                 return
-            codec = open_codec(
-                narinfo.compression, io.BufferedReader(_SocketReader(response.content), _HTTP_CHUNK_SIZE)
-            )
+            codec = open_codec(compression, io.BufferedReader(_SocketReader(response.content), _HTTP_CHUNK_SIZE))
             async with contextlib.aclosing(pull(codec)) as pieces:
                 async for piece in pieces:
                     yield piece

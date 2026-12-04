@@ -145,6 +145,9 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
     async def _put_file(self, name: str, data: bytes, *, content_type: str) -> None:
         await self.bucket.expect("PUT", name, data, content_type=content_type)
 
+    async def _delete_file(self, name: str) -> None:
+        await self.bucket.delete(name)
+
     async def _has_file(self, name: str) -> bool:
         """A HEAD of the object, never the narinfo cache."""
         return await self.bucket.exists(name)

@@ -130,7 +130,7 @@ class FileDigest:
         return nix32_encode(self._sha256.digest())
 
 
-def narinfo_text(info: ValidPathInfo, *, url: str, compression: Compression, file_hash: str, file_size: int) -> str:
+def narinfo_text(info: ValidPathInfo, *, url: str, compression: str, file_hash: str, file_size: int) -> str:
     """`NarInfo::to_string` (`nar-info.cc:108`): its fields, order and hash forms.
 
     `References:` is written when empty too, as Nix writes it. Every `Sig:` of *info* stays.

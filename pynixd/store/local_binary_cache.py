@@ -74,13 +74,16 @@ class LocalBinaryCacheStore(BinaryCacheStore):
         """`<dir>/<name>`, as `getFile` joins them."""
         return self.path / name.lstrip("/")
 
-    async def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
-        nar = self.file(narinfo.url)
+    def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
+        return self.stream_object(narinfo.url, narinfo.compression)
+
+    async def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
+        nar = self.file(url)
         try:
             handle = await anyio.to_thread.run_sync(_open, nar)
         except FileNotFoundError as exc:
-            raise NarGone(f"file '{narinfo.url}' does not exist in binary cache") from exc
-        async with contextlib.aclosing(pull(open_codec(narinfo.compression, handle))) as pieces:
+            raise NarGone(f"file '{url}' does not exist in binary cache") from exc
+        async with contextlib.aclosing(pull(open_codec(compression, handle))) as pieces:
             async for piece in pieces:
                 yield piece
 
@@ -119,6 +122,9 @@ class LocalBinaryCacheStore(BinaryCacheStore):
         del content_type
         await self._write_cache_info()
         await self._io(_write_whole, self.file(name), data)
+
+    async def _delete_file(self, name: str) -> None:
+        await self._io(self.file(name).unlink, True)
 
     async def _put_nar(self, name: str, source: Source, *, size: int, compression: NarCompression) -> FileDigest:
         del size
