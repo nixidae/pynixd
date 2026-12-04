@@ -19,11 +19,15 @@ from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest, QueryV
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest, RegisterDrvOutputResponse
 from nix_daemon_protocol.signature import Signature
+from nix_daemon_protocol.valid_path_info import ValidPathInfo
+from pynixd.daemon_extensions import QueryClosureWithInfoRequest, QueryClosureWithInfoResponse
 from pynixd.exceptions import BackendError
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time, UnkeyedValidPathInfo
 from pynixd.store.base import Store, marking, unmarked
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
 
 HELLO = StorePath(path="/nix/store/00000000000000000000000000000001-hello")
@@ -54,6 +58,10 @@ class WireStore:
         self.asked.append((request, client))
         self.marked.append(marking())
         return self.answer
+
+    async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
+        """`Store`'s own, so a method built on it asks this fake."""
+        return await Store.query_closure_with_info(_store(self), paths)
 
 
 def _store(fake: WireStore) -> Store:
@@ -156,3 +164,23 @@ async def test_ensure_path_streams_to_the_client_and_raises_a_daemon_error() -> 
     assert isinstance(request, EnsurePathRequest)
     assert request.path == HELLO
     assert asked_with is client
+
+
+async def test_query_closure_sizes_reads_each_size_from_the_closure() -> None:
+    """A store with no faster answer reads the sizes from `query_closure_with_info`."""
+    seed = ValidPathInfo(path=HELLO, info=INFO.model_copy(update={"nar_size": 42}))
+    reference = ValidPathInfo(path=GONE, info=INFO.model_copy(update={"nar_size": 7}))
+    fake = WireStore(QueryClosureWithInfoResponse(infos=[seed, reference]))
+
+    sizes = await Store.query_closure_sizes(_store(fake), [HELLO])
+
+    assert sizes == {HELLO: 42, GONE: 7}
+    [(request, _)] = fake.asked
+    assert isinstance(request, QueryClosureWithInfoRequest)
+    assert request.paths == {HELLO}
+
+
+async def test_a_store_has_no_external_builders() -> None:
+    assert await Store.external_builder_systems(_store(WireStore(QueryPathInfoResponse.fast(valid=False))), None) == (
+        frozenset()
+    )
