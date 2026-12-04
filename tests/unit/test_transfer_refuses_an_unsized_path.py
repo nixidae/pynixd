@@ -36,6 +36,7 @@ from pynixd.serde import (
     UnkeyedValidPathInfo,
 )
 from pynixd.store.transfer import stream_paths_store_to_store
+from tests._conftest.wire_answers import valid_over_execute
 
 _ZERO_HASH = "0" * 64
 
@@ -75,6 +76,8 @@ class _Destination:
     """Holds nothing, so every path of the closure is a path to transfer."""
 
     store_id = "destination"
+
+    query_valid_paths = valid_over_execute
 
     async def execute(self, _request: object) -> QueryValidPathsResponse:
         return QueryValidPathsResponse(paths=set())

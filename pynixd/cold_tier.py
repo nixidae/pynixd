@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Final
 import anyio
 import structlog
 
-from nix_daemon_protocol import QueryValidPathsRequest, StorePath
+from nix_daemon_protocol import StorePath
 from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
 from pynixd_store.gc import GarbagePlanner
 from pynixd_store.gc_sql import referrer_first
@@ -350,9 +350,7 @@ class ColdUploader:
 async def _held_by(store: Store, paths: set[str]) -> set[StorePath]:
     """What *store* answers it holds; a store that cannot answer holds nothing."""
     try:
-        valid: set[StorePath] = (
-            await store.execute(QueryValidPathsRequest(paths={StorePath(path) for path in paths}))
-        ).paths
+        valid = await store.query_valid_paths(StorePath(path) for path in paths)
     except Exception:
         log.warning("cold_stable_query_failed", store_id=str(store.store_id), exc_info=True)
         return set()

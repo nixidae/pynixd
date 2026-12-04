@@ -31,6 +31,7 @@ from pynixd.state_models import StoreTransfer
 from pynixd.store import transfer as transfer_module
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd.substitution_queue import SubstitutionCandidate, SubstitutionQueue
+from tests._conftest.wire_answers import valid_over_execute
 
 if TYPE_CHECKING:
     from pynixd.store import Store
@@ -105,6 +106,8 @@ class _Dst:
 
     def __init__(self, held: set[StorePath]) -> None:
         self._held = held
+
+    query_valid_paths = valid_over_execute
 
     async def execute(self, _request: object) -> QueryValidPathsResponse:
         return QueryValidPathsResponse(paths=self._held)

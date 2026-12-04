@@ -76,8 +76,9 @@ class _Builder:
     def __init__(self, valid: set[str]) -> None:
         self.valid = valid
 
-    async def execute(self, _request: object) -> QueryValidPathsResponse:
-        return QueryValidPathsResponse(paths={StorePath(path=p) for p in self.valid})
+    async def query_valid_paths(self, paths: object, *, substitute: bool = False) -> set[StorePath]:
+        del paths, substitute
+        return {StorePath(path=p) for p in self.valid}
 
 
 def _refusal(path: str) -> BaseException:

@@ -8,13 +8,12 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol, overload
+from typing import TYPE_CHECKING, Protocol
 
 import anyio
 import structlog
 
 from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsRequest
-from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from pynixd_store.build_stats import (
     ExpectedBytes,
     StoreEstimate,
@@ -55,11 +54,10 @@ from .system_features import BUILTIN_SYSTEM, effective_required_features
 
 if TYPE_CHECKING:
     import random
-    from collections.abc import Callable, Mapping, Set
+    from collections.abc import Callable, Iterable, Mapping, Set
 
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
     from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsResponse
-    from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
     from pynixd_store.build_stats import BuildEstimateSource
 
     from .build_queue import BuildQueue, QueuedBuild
@@ -190,10 +188,8 @@ class AnswersValidity(Protocol):
 
     @property
     def store_id(self) -> StoreId: ...
-    @overload
-    async def execute(self, request: QueryValidPathsRequest, /) -> QueryValidPathsResponse: ...
-    @overload
     async def execute(self, request: QuerySubstitutablePathsRequest, /) -> QuerySubstitutablePathsResponse: ...
+    async def query_valid_paths(self, paths: Iterable[StorePath], /) -> set[StorePath]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,11 +224,11 @@ async def missing_input_bytes(
     answering = answers.get(store.store_id, store)
     try:
         with anyio.fail_after(_MISSING_BYTES_TIMEOUT):
-            valid = await answering.execute(QueryValidPathsRequest(paths=set(sizes), substitute=0))
+            valid = await answering.query_valid_paths(sizes)
     except (TimeoutError, BackendError, InfrastructureError, OSError, EOFError, *ssh_errors()):
         log.debug("missing_input_bytes_unknown", store_id=store.store_id, exc_info=True)
         return None
-    lacking = sizes.keys() - set(valid.paths)
+    lacking = sizes.keys() - valid
     if substitutes is None or not lacking:
         return MissingInputs(sum(sizes[path] for path in lacking), settled=True)
     held, unknown = substitutes.split(store.store_id, lacking, time.monotonic())

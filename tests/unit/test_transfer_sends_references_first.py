@@ -25,6 +25,7 @@ from pynixd.serde import (
     UnkeyedValidPathInfo,
 )
 from pynixd.store import transfer
+from tests._conftest.wire_answers import valid_over_execute
 
 
 def _path(name: str) -> StorePath:
@@ -59,6 +60,8 @@ class _Source:
 
 class _Destination:
     store_id = "destination"
+
+    query_valid_paths = valid_over_execute
 
     async def execute(self, _request: object) -> QueryValidPathsResponse:
         return QueryValidPathsResponse(paths=set())

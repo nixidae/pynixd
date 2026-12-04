@@ -29,6 +29,7 @@ from pynixd.daemon_extensions import (
     QueryClosureResponse,
 )
 from pynixd.gc import Collector
+from tests._conftest.wire_answers import valid_over_execute
 from tests.unit.test_gc_execute_permit import _weighed
 
 A = "/nix/store/00000000000000000000000000000000-a"
@@ -86,6 +87,8 @@ class FakeCache:
     gc_defer: bool = True
     store_id: str = "upstream"
     want_mass_query: bool = False
+
+    query_valid_paths = valid_over_execute
 
     async def execute(self, request: Any, **_kwargs: Any) -> Any:
         if not isinstance(request, QueryValidPathsRequest):

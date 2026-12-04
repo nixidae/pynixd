@@ -14,6 +14,7 @@ import pytest
 from pynixd.exceptions import BackendError
 from pynixd.serde import QueryValidPathsResponse, StorePath
 from pynixd.store.transfer import stream_paths_store_to_store
+from tests._conftest.wire_answers import valid_over_execute
 from tests.unit.test_transfer_refuses_an_unsized_path import _info, _Source
 
 
@@ -24,6 +25,8 @@ class _Holding:
 
     def __init__(self, held: set[StorePath]) -> None:
         self._held = held
+
+    query_valid_paths = valid_over_execute
 
     async def execute(self, _request: object) -> QueryValidPathsResponse:
         return QueryValidPathsResponse(paths=self._held)

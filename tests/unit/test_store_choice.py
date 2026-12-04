@@ -55,6 +55,8 @@ from tests._conftest.placement import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from pynixd.build_queue import QueuedBuild
     from pynixd.wire import NixWriter
 
@@ -863,6 +865,11 @@ class ValidityStore:
                 paths={path for path in request.paths if str(path) in self.substitutable}
             )
         return QueryValidPathsResponse(paths={path for path in request.paths if str(path) in self.held})
+
+    async def query_valid_paths(self, paths: Iterable[StorePath], /) -> set[StorePath]:
+        if self.broken:
+            raise ConnectionResetError("builder went away")
+        return {path for path in paths if str(path) in self.held}
 
 
 SIZES = {StorePath("/nix/store/00000000000000000000000000000001-a"): 10 * MB}

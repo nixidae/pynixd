@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import random
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 
@@ -27,16 +27,18 @@ from pynixd.serde import (
     BuildDerivationRequest,
     SetOptionsRequest,
 )
+from pynixd.store.base import Store
 from tests._conftest.client_options import set_options
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.build_queue import BuildQueue, QueuedBuild
     from pynixd.connection import ClientConn
     from pynixd.placement import Estimates, PlacedStore, Ranks, StartFailure
     from pynixd_store.build_stats import StoreEstimate
+    from pynixd_store.store_path import StorePath
 
 
 @dataclass
@@ -143,6 +145,11 @@ class FakeStore:
         if self.answer is None:
             raise AssertionError(f"{self.store_id} was not asked to answer {type(request).__name__}")
         return await self.answer(request)
+
+    async def query_valid_paths(
+        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
+    ) -> set[StorePath]:
+        return await Store.query_valid_paths(cast("Store", self), paths, substitute=substitute, logs=logs)
 
     @contextlib.asynccontextmanager
     async def _held(self, name: str) -> AsyncIterator[FakeConn]:

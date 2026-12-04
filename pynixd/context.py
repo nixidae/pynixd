@@ -15,7 +15,6 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from ._lazy import ssh_errors
 from .build_grant import Grants
 from .exceptions import BackendError, InfrastructureError, NoDaemonError
-from .serde import QueryValidPathsRequest
 from .session_options import DaemonHeader
 from .sessions import ClientSessions
 from .tracing import NO_TRACING, Tracing
@@ -138,7 +137,7 @@ class PynixdContext:
         held: set[StorePath] = set()
         for store, asked in by_store.values():
             try:
-                resp = await store.execute(QueryValidPathsRequest(paths=asked, substitute=0), client=client)
+                found = await store.query_valid_paths(asked, logs=client)
             except (
                 TimeoutError,
                 BackendError,
@@ -151,7 +150,6 @@ class PynixdContext:
                 # Unreachable is not "lost": the mapping stays for a later read.
                 log.warning("output_location_unreachable", store_id=store.store_id, error=str(error))
                 continue
-            found = set(getattr(resp, "paths", set()))
             held |= found
             for path in asked - found:
                 self.forget_output(str(path), store)

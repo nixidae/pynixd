@@ -7,7 +7,7 @@ a member execution reads. nixidae/nixidae#1246.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from pynixd.config import PlacementTraceSettings, StoreRankingSettings
@@ -25,6 +25,7 @@ from pynixd.serde import (
     DrvOutput,
     Realisation,
 )
+from pynixd.store.base import Store
 from pynixd_store.builder.settings import BuildSettings, NotBuiltHere
 from pynixd_store.store_path import StorePath
 from tests._conftest.placement import FakeConn as FakeConn, FakeStore
@@ -56,6 +57,11 @@ class FakeLocal:
     async def execute(self, request: WireRequest, client: ClientConn | None = None) -> Any:
         del request, client
         return QueryClosureWithInfoResponse(infos=self.infos)
+
+    async def query_valid_paths(
+        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
+    ) -> set[StorePath]:
+        return await Store.query_valid_paths(cast("Store", self), paths, substitute=substitute, logs=logs)
 
 
 class FakeRoots:
@@ -116,6 +122,11 @@ class FakeSandbox:
     async def execute(self, request: WireRequest, client: ClientConn | None = None) -> Any:
         del request, client
         return QueryClosureWithInfoResponse(infos=[])
+
+    async def query_valid_paths(
+        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
+    ) -> set[StorePath]:
+        return await Store.query_valid_paths(cast("Store", self), paths, substitute=substitute, logs=logs)
 
     async def local_build_settings(
         self, request: BuildDerivationRequest, options: SetOptionsRequest | None

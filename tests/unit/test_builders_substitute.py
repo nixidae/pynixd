@@ -17,6 +17,7 @@ from pynixd.serde import QueryValidPathsRequest, QueryValidPathsResponse, StoreP
 from pynixd.store import transfer
 from tests._conftest.execution import FakeConn, Streamed, fake_executor, queued
 from tests._conftest.placement import FakeStore
+from tests._conftest.wire_answers import valid_over_execute
 from tests.unit.test_builder_holds_inputs import BOEHM, INPUT, _info
 
 if TYPE_CHECKING:
@@ -65,6 +66,8 @@ class _Builder:
 
     def __init__(self) -> None:
         self.flags: list[int | None] = []
+
+    query_valid_paths = valid_over_execute
 
     async def execute(self, request: QueryValidPathsRequest) -> QueryValidPathsResponse:
         self.flags.append(request.substitute)

@@ -784,8 +784,7 @@ class Collector:
         if not store.want_mass_query:
             log.debug("gc_store_asked_despite_wantmassquery", store_id=str(store.store_id))
         try:
-            valid: set[StorePath] = (await store.execute(QueryValidPathsRequest(paths=paths))).paths
-            return valid
+            return await store.query_valid_paths(paths)
         except Exception:
             log.warning("gc_store_query_failed", store_id=str(store.store_id), exc_info=True)
             return set()

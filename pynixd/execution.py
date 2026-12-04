@@ -47,7 +47,6 @@ from .serde import (
     DrvOutput,
     KeyedDrvOutput,
     LogNext,
-    QueryValidPathsRequest,
     Realisation,
     RegisterDrvOutputRequest,
     SetOptionsRequest,
@@ -149,6 +148,9 @@ class Answers(Protocol):
     @property
     def store_id(self) -> StoreId: ...
     async def execute(self, request: WireRequest, client: ClientConn | None = None) -> Any: ...
+    async def query_valid_paths(
+        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
+    ) -> set[StorePath]: ...
 
 
 class BuildConn(Protocol):
@@ -1154,12 +1156,16 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             if realisation.out_path:
                 paths[name] = StorePath(str(realisation.out_path)).with_store_prefix()
         paths = {name: path for name, path in paths.items() if path}
-        valid = await self.local.execute(QueryValidPathsRequest(paths=set(paths.values()), substitute=0))
+        try:
+            valid = await self.local.query_valid_paths(paths.values())
+        except BackendError as e:
+            log.warning("build_trace_not_recorded", build_id=build.build_id, error=error_text(e))
+            return
         hashes = from_basic_derivation(derivation).hash_derivation_modulo(mask_outputs=True)
         drv_path = build.request.drv_path
         for name, path in paths.items():
             key = DrvOutput(drv_hash=f"sha256:{hashes[name]}", output_name=name)
-            if path not in valid.paths or await query_realisation_over_wire(self.local, key, drv_path) is not None:
+            if path not in valid or await query_realisation_over_wire(self.local, key, drv_path) is not None:
                 continue
             await self.local.execute(
                 RegisterDrvOutputRequest(
@@ -1406,8 +1412,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             paths_to_check = {StorePath(path=str(p)) for p in input_srcs}
             await self.hold_inputs_on(conn, paths_to_check, build.input_closure)
             try:
-                check = await store.execute(QueryValidPathsRequest(paths=paths_to_check, substitute=1))
-                valid_paths = [str(cp) for cp in check.paths]
+                valid_paths = [str(cp) for cp in await store.query_valid_paths(paths_to_check, substitute=True)]
                 known = [str(p) for p in input_srcs if str(p) in valid_paths]
             except (BackendError, OSError, ConnectionError) as e:
                 # A builder that fell silent while it substituted is asked

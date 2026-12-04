@@ -209,12 +209,9 @@ async def stream_paths_store_to_store(
         return 0
 
     # 2. Filter out paths already in destination
-    from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
-
     closure = _referenced_first(closure_resp.infos)
     closure_paths = {info.path for info in closure}
-    check = await dst.execute(QueryValidPathsRequest(paths=closure_paths, substitute=int(substitute)))
-    check_paths_set = set(check.paths)
+    check_paths_set = await dst.query_valid_paths(closure_paths, substitute=substitute)
     to_transfer: list[ValidPathInfo] = [info for info in closure if info.path not in check_paths_set]
     for _ in range(_SELF_HEAL_ROUNDS):
         if flights is not None:

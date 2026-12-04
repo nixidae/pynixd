@@ -31,6 +31,7 @@ from pynixd.daemon_extensions import (
 )
 from pynixd.exceptions import BackendError
 from pynixd.gc import Collector
+from tests._conftest.wire_answers import valid_over_execute
 
 HELLO = "/nix/store/00000000000000000000000000000000-hello"
 GLIBC = "/nix/store/11111111111111111111111111111111-glibc"
@@ -171,6 +172,8 @@ class FakeCache:
     gc_defer: bool = True
     store_id: str = "upstream"
     want_mass_query: bool = False
+
+    query_valid_paths = valid_over_execute
 
     async def execute(self, request: Any, **_kwargs: Any) -> Any:
         if not self.reachable:

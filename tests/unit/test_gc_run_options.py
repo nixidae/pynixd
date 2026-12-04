@@ -43,6 +43,7 @@ from pynixd.daemon_extensions import (
 from pynixd.gc import Collector
 from pynixd.serde import ValidPathInfo
 from pynixd_store.gc import GarbagePlanner
+from tests._conftest.wire_answers import valid_over_execute
 from tests.unit.temp_root_owner import live_temp_root
 
 A = "/nix/store/00000000000000000000000000000000-a"
@@ -189,6 +190,8 @@ class FakeCache:
     gc_defer: bool = True
     store_id: str = "upstream"
     want_mass_query: bool = False
+
+    query_valid_paths = valid_over_execute
 
     async def execute(self, request: Any, **_kwargs: Any) -> Any:
         if not isinstance(request, QueryValidPathsRequest):
