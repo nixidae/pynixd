@@ -44,6 +44,9 @@ Where registration finds a `.drv` and its input drvs (`register.DrvReader`): `on
 ### Path Locks
 Locks per store path held in the process (`PathLocks`, `pynixd-store/src/pynixd_store/path_locks.py`), for a store with no `<path>.lock` file to `flock`. They are enough only while one process writes the store.
 
+### Bucket Store
+A local store whose NARs and narinfos are in a binary cache, with no file on this machine (`LocalSocketStoreSpec.bucket`, `BucketEngine` in `pynixd-store/src/pynixd_store/bucket_engine.py`). The store database is the authority: `PynixdBucketNar` names each path's NAR object, so a read takes no narinfo request. Two paths with one NAR share one object, which goes with its last path. The bucket is a cache any Nix reads, signed by the store's key. One pynixd writes a bucket.
+
 ### DAG (Directed Acyclic Graph)
 The dependency graph of derivations. `pynixd`'s scheduler is "DAG-aware," meaning it understands the order in which builds must execute based on their dependencies.
 

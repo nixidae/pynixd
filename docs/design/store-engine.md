@@ -51,6 +51,12 @@ reads (`gc`, `gc_sql`) are its parts. It reads its settings with `nix config
 show --json` (`nix_config`), which opens no store, so it needs no daemon for
 them.
 
+Each engine is a `StoreEngine` or a subclass: `OverlayEngine` and `LowerStoreEngine` read a lower store
+too, and `BucketEngine` keeps no file on this machine. Its NARs and narinfos are in a binary cache, which it
+takes as a `NarBucket` Protocol, because pynixd-store has no HTTP client (nixidae/nixidae#1845). An engine
+with `keeps_files` false answers `files_of` with `NoFiles`, and the collector walks its
+`store_dir_entries` and skips `.links`.
+
 **The daemon backend** implements the same interface over a Nix daemon
 connection. It is `DaemonStore` with the method names above.
 
