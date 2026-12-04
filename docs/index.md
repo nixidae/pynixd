@@ -37,6 +37,7 @@ design/build-pods
 design/build-pod-isolation
 design/daemonless
 design/store-engine
+design/store-interface
 design/store-model
 design/upgrade-handover
 ```
