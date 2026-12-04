@@ -32,6 +32,9 @@ Two kinds of `Store`, by the direction of their answers (`docs/design/store-inte
 ### S3 Bucket
 The transport to one S3 bucket, with no store rules (`pynixd/store/s3_bucket.py`): SigV4 signatures, one write at a time to each object, multipart uploads from a byte `Source`, HEAD, DELETE and `ListObjectsV2`. A store holds one; `S3BinaryCacheStore` is the first.
 
+### Stage and Publish
+The two steps of a write to a binary cache (`BinaryCacheStore`, `pynixd/store/binary_cache.py`). `stage` puts the NAR object; `publish` puts the narinfo, which is the commit: a client sees the path only after it. NARs stage in parallel, and narinfos publish references first. `add_to_store` does both, so a transfer can end in a cache. The S3 bucket, a `file://` directory and the GitHub Actions cache are the transports.
+
 ### DAG (Directed Acyclic Graph)
 The dependency graph of derivations. `pynixd`'s scheduler is "DAG-aware," meaning it understands the order in which builds must execute based on their dependencies.
 

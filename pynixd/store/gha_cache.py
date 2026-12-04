@@ -24,20 +24,22 @@ import aiohttp
 import anyio
 import anyio.to_thread
 import structlog
-import zstandard as zstd
 
-from nix_daemon_protocol.valid_path_info import ValidPathInfo
+from pynixd_store.source import CHUNK
 from pynixd_store.store_path import StorePath
-from pynixd_store.utils import nix32_encode
 
 from .. import metrics
 from ..exceptions import CacheFault, NarGone
-from .binary_cache import BinaryCacheStore, NarInfo, default_cache_info, open_codec, pull
+from .binary_cache import BinaryCacheStore, NarInfo, StagedNar, default_cache_info, open_codec, pull
 from .gha_cache_api import GhaCacheApi, GhaCredentials, RateLimited, SignedUrl
 from .http_binary_cache import _SocketReader
+from .s3_upload import FileDigest, compressor, narinfo_text
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
+
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
+    from pynixd_store.source import Source
 
     from ..config import GhaCacheSpec
     from .base import Store
@@ -81,18 +83,11 @@ def parse_head(data: bytes) -> tuple[int, int] | None:
     return len(line) + 1, int(words[2])
 
 
-def entry_narinfo(info: ValidPathInfo, file_hash: str, file_size: int) -> str:
-    """The narinfo of an entry: Nix's, with the compressed NAR at `nar` in the same entry."""
-    lines = info.to_narinfo().splitlines()
-    out = []
-    for line in lines:
-        if line.startswith("URL: "):
-            out.append("URL: nar")
-        elif line.startswith("Compression: "):
-            out.extend(["Compression: zstd", f"FileHash: sha256:{file_hash}", f"FileSize: {file_size}"])
-        else:
-            out.append(line)
-    return "\n".join(out) + "\n"
+@dataclass(frozen=True)
+class SpooledNar(StagedNar):
+    """A NAR compressed into a temporary file: an entry holds its narinfo first, so the NAR waits for its size."""
+
+    spool: io.BufferedRandom
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,12 +286,7 @@ class GhaCacheStore(BinaryCacheStore):
 
     async def _upload_one(self, path: StorePath, limit: anyio.Semaphore) -> None:
         try:
-            while True:
-                try:
-                    await self._upload(path)
-                    break
-                except RateLimited as e:
-                    await anyio.sleep(e.retry_after)
+            await self._upload(path)
         except Exception:
             self.counts.failed += 1
             metrics.GHA_CACHE_UPLOADS.labels(store_id=self.store_id, result="failed").inc()
@@ -309,34 +299,74 @@ class GhaCacheStore(BinaryCacheStore):
                 self._idle.set()
 
     async def _upload(self, path: StorePath) -> None:
-        api = self._require_api()
+        """`BinaryCacheStore.upload`, with each call that the service rate limits asked again after its wait.
+
+        The NAR is staged once: a refused entry creation does not compress it again.
+        """
         local = self.local
         if local is None:
             raise RuntimeError(f"{self.store_id} uploads, and the server set no local store")
-        hash_part = path.hash_part()
-        if await api.download_url(hash_part) is not None:
+        if await _until_allowed(lambda: self.holds(path)):
             self.counts.present += 1
             metrics.GHA_CACHE_UPLOADS.labels(store_id=self.store_id, result="present").inc()
             log.debug("gha_cache_entry_present", store_id=self.store_id, path=str(path))
             return
-        key, upload_url = await self._new_entry(api, hash_part)
-        info = await local.query_path_info(path)
-        if info is None:
-            raise RuntimeError(f"built output {path} is not valid in {local.store_id}")
-        spool = await anyio.to_thread.run_sync(
-            lambda: tempfile.TemporaryFile(prefix="pynixd-gha-")  # noqa: SIM115 -- closed in a thread below
-        )
+        staged = await self.stage(local, path)
         try:
-            file_hash, file_size = await self._compress(local, info, spool)
-            narinfo = entry_narinfo(info, file_hash, file_size)
-            size = await api.put_blob(upload_url, _entry_chunks(entry_head(narinfo), spool))
+            await _until_allowed(lambda: self.publish(staged))
         finally:
             with anyio.CancelScope(shield=True):
-                await anyio.to_thread.run_sync(spool.close)
-        await api.finalize(key, size)
+                await self.discard(staged)
         self.counts.uploaded += 1
         metrics.GHA_CACHE_UPLOADS.labels(store_id=self.store_id, result="uploaded").inc()
-        log.info("gha_cache_uploaded", store_id=self.store_id, path=str(path), nar_size=info.info.nar_size, size=size)
+
+    async def holds(self, path: StorePath) -> bool:
+        """Whether a finished entry holds *path*: a lookup, never the narinfo cache."""
+        return await self._require_api().download_url(path.hash_part()) is not None
+
+    async def _stage(self, info: ValidPathInfo, nar: Source) -> StagedNar:
+        """The NAR, zstd-compressed into a temporary file: the narinfo, which precedes the NAR in the entry, names
+        its size."""
+        spool = await anyio.to_thread.run_sync(
+            lambda: tempfile.TemporaryFile(prefix="pynixd-gha-")  # noqa: SIM115 -- `discard` closes it
+        )
+        digest = FileDigest()
+        compress = compressor("zstd")
+
+        def write(data: bytes) -> None:
+            spool.write(data)
+            digest.update(data)
+
+        try:
+            while chunk := await nar.read(CHUNK):
+                await anyio.to_thread.run_sync(lambda chunk=chunk: write(compress.compress(chunk)))
+            await anyio.to_thread.run_sync(lambda: write(compress.flush()))
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(spool.close)
+            raise
+        return SpooledNar(info=info, url="nar", compression="zstd", digest=digest, spool=spool)
+
+    async def publish(self, staged: StagedNar) -> None:
+        """One entry `<hash part>-<random>`: a head line, the narinfo and the NAR, finalized as the commit."""
+        if not isinstance(staged, SpooledNar):
+            raise TypeError(f"{self.store_id} publishes only what it staged, not a {type(staged).__name__}")
+        api = self._require_api()
+        info, digest = staged.info, staged.digest
+        key, upload_url = await self._new_entry(api, info.path.hash_part())
+        narinfo = narinfo_text(info, url="nar", compression="zstd", file_hash=digest.nix32, file_size=digest.size)
+        # A seek flushes the buffered writes, and rewinds a spool that a rate-limited publish read before.
+        await anyio.to_thread.run_sync(lambda: staged.spool.seek(0))
+        size = await api.put_blob(upload_url, _entry_chunks(entry_head(narinfo), staged.spool))
+        await api.finalize(key, size)
+        self.add_path_info(info)
+        log.info(
+            "gha_cache_uploaded", store_id=self.store_id, path=str(info.path), nar_size=info.info.nar_size, size=size
+        )
+
+    async def discard(self, staged: StagedNar) -> None:
+        if isinstance(staged, SpooledNar):
+            await anyio.to_thread.run_sync(staged.spool.close)
 
     @staticmethod
     async def _new_entry(api: GhaCacheApi, hash_part: str) -> tuple[str, str]:
@@ -358,34 +388,14 @@ class GhaCacheStore(BinaryCacheStore):
                 return key, url
         raise CacheFault(f"five random keys for '{hash_part}' were all taken")
 
-    async def _compress(self, local: Store, info: ValidPathInfo, spool: io.BufferedRandom) -> tuple[str, int]:
-        """The NAR of *info* from *local*, zstd-compressed into *spool*; the hash and size of what it wrote.
 
-        Compressed to a file first: the narinfo, which precedes the NAR in the entry, names its size.
-        """
-        digest = hashlib.sha256()
-        compressor = zstd.ZstdCompressor(level=3).compressobj()
-
-        def write(data: bytes) -> None:
-            spool.write(data)
-            digest.update(data)
-
-        def feed(chunk: bytes) -> None:
-            write(compressor.compress(chunk))
-
-        async with contextlib.aclosing(local.read_nar(info.path, info.info.nar_size)) as chunks:
-            async for chunk in chunks:
-                await anyio.to_thread.run_sync(feed, chunk)
-
-        def finish() -> int:
-            write(compressor.flush())
-            size = spool.tell()
-            # A seek flushes the buffered writes: a disk write.
-            spool.seek(0)
-            return size
-
-        size = await anyio.to_thread.run_sync(finish)
-        return nix32_encode(digest.digest()), size
+async def _until_allowed[T](call: Callable[[], Awaitable[T]]) -> T:
+    """*call*, asked again after each `RateLimited` wait."""
+    while True:
+        try:
+            return await call()
+        except RateLimited as e:
+            await anyio.sleep(e.retry_after)
 
 
 async def _entry_chunks(head: bytes, spool: io.BufferedRandom) -> AsyncIterator[bytes]:
