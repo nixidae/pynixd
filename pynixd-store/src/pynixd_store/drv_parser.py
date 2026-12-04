@@ -61,7 +61,7 @@ from .hintfmt import magenta
 from .store_path import DrvOutput, StorePath
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Awaitable, Callable, Collection
 
     from nix_daemon_protocol.aliases import OutputMap, StorePathSet
 
@@ -1027,7 +1027,7 @@ def outline(parsed: Derivation) -> BasicDerivation:
 
 async def to_basic_derivation(
     parsed: Derivation,
-    layout: StoreLayout,
+    read: Callable[[str], Awaitable[Derivation | None]],
     output_cache: OutputMap | None = None,
 ) -> BasicDerivation:
     """Convert a Derivation to a BasicDerivation (wire protocol format).
@@ -1038,7 +1038,8 @@ async def to_basic_derivation(
 
     Args:
         parsed: The parsed .drv file
-        layout: The store that holds the referenced .drv files
+        read: Reads an input .drv of the store, `None` when the store has none (`register.DrvReader`):
+            the files of a store with files, the NAR objects of a bucket store
         output_cache: Optional {drv_path: {output_name: output_path}} cache
             from the DB to skip reading input .drv files from disk.
     """
@@ -1058,7 +1059,7 @@ async def to_basic_derivation(
             continue
 
         try:
-            input_parsed = await read_drv_file(drv_path, layout)
+            input_parsed = await read(str(drv_path))
         except FileNotFoundError:
             input_parsed = None
 

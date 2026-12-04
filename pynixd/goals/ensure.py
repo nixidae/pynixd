@@ -631,7 +631,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         elif parsed.input_drvs:
             basic = resolve_derivation(parsed, domain_drv_path, await self._input_paths(parsed, dynamic_paths))
         else:
-            basic = await to_basic_derivation(parsed, self.engine.ctx.local_store.layout)
+            basic = await to_basic_derivation(parsed, self.engine.ctx.local_store.read_derivation)
 
         # **Every output of the derivation goes on the wire, and the wanted
         # ones alone do not.** `BuildDerivation` carries no set of wanted
