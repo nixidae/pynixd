@@ -36,6 +36,7 @@ design/builder
 design/build-pods
 design/build-pod-isolation
 design/daemonless
+design/served-store
 design/store-engine
 design/store-interface
 design/store-model
