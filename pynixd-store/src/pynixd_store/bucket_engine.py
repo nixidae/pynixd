@@ -106,6 +106,8 @@ class NarBucket(Protocol):
 class BucketEngine(StoreEngine):
     """The operations of a store over a bucket, with Nix's names."""
 
+    keeps_files = False
+
     def __init__(
         self,
         layout: StoreLayout,
@@ -263,10 +265,46 @@ class BucketEngine(StoreEngine):
             return False
         return sha256.digest() == expected
 
+    async def store_dir_entries(self) -> list[str]:
+        """The base name of each valid path, and of each row an add or a delete left: the collector's walk."""
+        names = {path.name for path in await self.query_all_valid_paths()}
+        names.update(path.rsplit("/", 1)[-1] for path, _url in await self.db.bucket_nar.unfinished())
+        return sorted(names)
+
+    async def delete_store_path(self, base_name: str) -> int:
+        """`LocalStore::deleteStorePath` (`local-store.cc:408`) in the bucket: the narinfo, then the NAR object.
+
+        The object goes only when no other row names it. The row goes last, so a delete that stops part way
+        leaves a row whose path is not valid, which the next collection or `check_after_unclean_stop` finishes.
+        A narinfo never names a NAR object that is gone. It answers the object's file size when it goes.
+        """
+        path = f"{self.layout.store_dir}/{base_name}"
+        async with self.locks.hold(path):
+            nar = await self.db.bucket_nar.find(path)
+            if nar is None:
+                return 0
+            await self.bucket.delete_file(f"{base_name[:32]}.narinfo")
+            async with self.locks.hold(nar.url):
+                freed = 0
+                if not await self.db.bucket_nar.sharers(nar.url, path):
+                    await self.bucket.delete_file(nar.url)
+                    freed = nar.file_size or 0
+                await self.db.bucket_nar.forget(path)
+        return freed
+
     async def check_after_unclean_stop(self, since: int) -> tuple[list[str], list[str]]:
-        """Nothing to hash again: an object commits whole, after its check, and a path is valid only after that."""
+        """Finish each add and delete that stopped part way, before the store serves.
+
+        No path's NAR needs hashing again: an object commits whole, after its check, and a path is valid only
+        after that. A row whose path is not valid goes with its narinfo, and with its object when no other row
+        names it. It answers the removed paths, and keeps none.
+        """
         del since
-        return [], []
+        removed: list[str] = []
+        for path, _url in await self.db.bucket_nar.unfinished():
+            await self.delete_store_path(path.rsplit("/", 1)[-1])
+            removed.append(path)
+        return removed, []
 
     async def optimise_store(
         self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None

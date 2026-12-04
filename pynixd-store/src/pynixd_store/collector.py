@@ -108,7 +108,7 @@ class Collection:
             self.results.paths = set(self.alive)
         elif self.options.action == GCAction.RETURN_DEAD:
             self.results.paths = set(self.dead)
-        elif self.options.links is collect.LinksCleanup.SWEEP:
+        elif self.options.links is collect.LinksCleanup.SWEEP and self.engine.keeps_files:
             await self._sweep_links()
         return self.results
 
@@ -188,7 +188,7 @@ class Collection:
             await self.report(Verbosity.INFO, "determining live/dead paths...")
         layout = self.engine.layout
         store_dir = str(layout.store_dir)
-        names = await anyio.to_thread.run_sync(collect.store_dir_entries, layout.real_store_dir, layout.links_dir.name)
+        names = await self.engine.store_dir_entries()
         if not self.deletes:
             await self._answer_whole_store(names)
             return
@@ -389,7 +389,7 @@ class Collection:
         path = f"{layout.store_dir}/{base_name}"
         real_path = layout.real_store_dir / base_name
         held: int | None = None
-        if base_name.startswith("tmp-"):
+        if base_name.startswith("tmp-") and self.engine.keeps_files:
             held = await anyio.to_thread.run_sync(collect.lock_tmp_dir, real_path)
             if held is None:
                 await self.report(Verbosity.DEBUG, f'skipping locked tempdir "{real_path}"')
@@ -421,7 +421,7 @@ class Collection:
 
         A file the walk cannot read keeps its entry: the next full sweep frees it, so the delete goes on.
         """
-        if self.options.links is not collect.LinksCleanup.DYING:
+        if self.options.links is not collect.LinksCleanup.DYING or not self.engine.keeps_files:
             return []
         try:
             return await anyio.to_thread.run_sync(collect.dying_links, real_path)

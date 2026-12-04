@@ -17,12 +17,15 @@ import pytest
 
 from nix_daemon_protocol.context import ReadContext
 from nix_daemon_protocol.io import BytesReader
+from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.nar import NarRegular, write_nar
 from pynixd_store.add import AddError
-from pynixd_store.bucket_engine import BucketEngine, NoFiles
+from pynixd_store.bucket_engine import BucketEngine, NoFiles, StoredFile
+from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.create_store import open_local_store
+from pynixd_store.errors import BucketFault
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.signing import SecretKey
 from pynixd_store.source import Pieces
@@ -32,10 +35,12 @@ from pynixd_store.utils import nix32_encode
 from tests.unit.test_nix_golden_derivation_invariants import golden
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
     from pathlib import Path
 
     from pynixd.store import LocalBinaryCacheStore
+    from pynixd_store.bucket_nar_tables import BucketNar
+    from pynixd_store.source import Source
 
 HELLO = "/nix/store/" + "1" * 32 + "-hello"
 TWIN = "/nix/store/" + "2" * 32 + "-twin"
@@ -208,3 +213,126 @@ async def test_no_files_of_a_bucket_path(tmp_path: Path) -> None:
         with pytest.raises(NoFiles):
             engine.files_of(HELLO)
         assert await engine.read_derivation(HELLO + ".drv") is None
+
+
+class _Failing:
+    """*cache* as a bucket whose step *fail* raises once: `put_nar`, `publish_narinfo` or `delete_nar`."""
+
+    def __init__(self, cache: LocalBinaryCacheStore, fail: str) -> None:
+        self._cache = cache
+        self._fail = fail
+
+    def _maybe(self, step: str) -> None:
+        if step == self._fail:
+            self._fail = ""
+            raise BucketFault(f"{step} failed on purpose")
+
+    @property
+    def compression(self) -> str:
+        return self._cache.compression
+
+    def nar_object(self, info: ValidPathInfo) -> str:
+        return self._cache.nar_object(info)
+
+    def sign(self, info: ValidPathInfo) -> ValidPathInfo:
+        return self._cache.sign(info)
+
+    async def put_nar(self, url: str, source: Source, *, size: int) -> StoredFile:
+        self._maybe("put_nar")
+        return await self._cache.put_nar(url, source, size=size)
+
+    async def publish_narinfo(self, info: ValidPathInfo, nar: BucketNar) -> None:
+        self._maybe("publish_narinfo")
+        await self._cache.publish_narinfo(info, nar)
+
+    def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
+        return self._cache.stream_object(url, compression)
+
+    async def delete_file(self, name: str) -> None:
+        if name.startswith("nar/"):
+            self._maybe("delete_nar")
+        await self._cache.delete_file(name)
+
+
+def _objects(cache: LocalBinaryCacheStore) -> list[str]:
+    """The NAR objects and narinfos in the cache."""
+    return sorted(
+        str(p.relative_to(cache.path)) for p in cache.path.rglob("*") if p.is_file() and p.name != "nix-cache-info"
+    )
+
+
+async def _say_nothing(_level: Verbosity, _text: str) -> None:
+    pass
+
+
+async def test_a_shared_object_goes_with_its_last_path(tmp_path: Path) -> None:
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        await _add(engine, await _info(TWIN, nar), nar)
+        stored = await engine.db.bucket_nar.find(HELLO)
+        assert stored is not None
+        await engine.db.nix.invalidate_path(HELLO)
+        assert await engine.delete_store_path(StorePath(path=HELLO).name) == 0
+        assert _objects(cache) == sorted([stored.url, f"{'2' * 32}.narinfo"])
+        assert await _read(engine, TWIN) == nar
+        await engine.db.nix.invalidate_path(TWIN)
+        assert await engine.delete_store_path(StorePath(path=TWIN).name) == stored.file_size
+        assert _objects(cache) == []
+        assert await engine.db.bucket_nar.find(TWIN) is None
+
+
+async def test_a_collection_deletes_every_dead_path_from_the_bucket(tmp_path: Path) -> None:
+    shared, own = _nar(b"the same bytes\n"), _nar(b"its own bytes\n")
+    lost = "/nix/store/" + "3" * 32 + "-lost"
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, shared), shared)
+        await _add(engine, await _info(TWIN, shared), shared)
+        await _add(engine, await _info(lost, own), own)
+        dead = await engine.collect_garbage(GCOptions(GCAction.RETURN_DEAD), settings=GCSettings(), report=_say_nothing)
+        assert dead.paths == {HELLO, TWIN, lost}
+        sizes = sum(nar.file_size or 0 for nar in {await engine.db.bucket_nar.find(p) for p in (HELLO, lost)} if nar)
+        results = await engine.collect_garbage(
+            GCOptions(GCAction.DELETE_DEAD), settings=GCSettings(), report=_say_nothing
+        )
+        assert results.paths == {HELLO, TWIN, lost}
+        assert results.bytes_freed == sizes
+        assert _objects(cache) == []
+        assert await engine.query_all_valid_paths() == set()
+        assert await engine.db.bucket_nar.unfinished() == []
+
+
+@pytest.mark.parametrize("fail", ["put_nar", "publish_narinfo"])
+async def test_an_add_that_stops_leaves_nothing_after_the_sweep(tmp_path: Path, fail: str) -> None:
+    nar = _nar(b"half way\n")
+    async with _lab(tmp_path) as (engine, cache):
+        engine.bucket = _Failing(cache, fail)
+        with pytest.raises(BucketFault, match="on purpose"):
+            await _add(engine, await _info(HELLO, nar), nar)
+        assert not await engine.is_valid_path(HELLO)
+        # A row is left only when the object may be in the bucket.
+        left = await engine.db.bucket_nar.unfinished()
+        assert bool(left) == bool(_objects(cache))
+        removed, kept = await engine.check_after_unclean_stop(0)
+        assert (removed, kept) == ([HELLO] if left else [], [])
+        assert _objects(cache) == []
+        assert await engine.db.bucket_nar.find(HELLO) is None
+        # The add goes through once the bucket answers.
+        await _add(engine, await _info(HELLO, nar), nar)
+        assert await _read(engine, HELLO) == nar
+
+
+async def test_a_delete_that_stops_is_finished_by_the_sweep(tmp_path: Path) -> None:
+    nar = _nar(b"half deleted\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        engine.bucket = _Failing(cache, "delete_nar")
+        await engine.db.nix.invalidate_path(HELLO)
+        with pytest.raises(BucketFault, match="on purpose"):
+            await engine.delete_store_path(StorePath(path=HELLO).name)
+        stored = await engine.db.bucket_nar.find(HELLO)
+        assert stored is not None
+        # The narinfo went first: no client is sent to a NAR that goes.
+        assert _objects(cache) == [stored.url]
+        assert await engine.check_after_unclean_stop(0) == ([HELLO], [])
+        assert _objects(cache) == []

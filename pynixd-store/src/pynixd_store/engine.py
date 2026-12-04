@@ -69,6 +69,9 @@ async def _release_gc_lock(gc_lock: int) -> None:
 class StoreEngine:
     """The operations of a local store that pynixd runs itself, with Nix's names."""
 
+    #: Whether the store's paths are files on this machine; a store whose NARs are in a bucket has none.
+    keeps_files = True
+
     def __init__(
         self,
         layout: StoreLayout,
@@ -206,6 +209,12 @@ class StoreEngine:
         An overlay store's `query_referrers` adds the lower store's; this never does (`local-overlay-store.cc:167`).
         """
         return await StoreEngine.query_referrers(self, path)
+
+    async def store_dir_entries(self) -> list[str]:
+        """The names in the store directory, as the collector's walk reads them (`gc.cc:829`)."""
+        return await anyio.to_thread.run_sync(
+            collect.store_dir_entries, self.layout.real_store_dir, self.layout.links_dir.name
+        )
 
     async def delete_store_path(self, base_name: str) -> int:
         """`LocalStore::deleteStorePath` (`local-store.cc:408`): delete one name of the store directory; the bytes freed."""
