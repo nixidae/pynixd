@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.aliases import StorePathSet
+    from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -167,7 +168,9 @@ class BuildConn(Protocol):
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
+        *,
+        sink: LogSink | None = None,
+        traceparent: str = "",
         suppress_last: bool = False,
         raise_on_error: bool = False,
         options: SetOptionsRequest | None = None,
@@ -1017,7 +1020,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         call = functools.partial(
             conn.call,
             build.request,
-            client=cast("ClientConn", clock),
+            sink=clock,
+            traceparent=clock.traceparent,
             options=builder_options(build.options, store, self.local_builder, build.cores_cap),
         )
         try:

@@ -49,7 +49,6 @@ from pynixd.store.local_db import LocalDBStore
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pynixd.connection import ClientConn
 
 PATH = "/nix/store/00000000000000000000000000000001-thing"
 
@@ -93,13 +92,12 @@ class RecordingStore(DaemonStore):
     async def call(
         self,
         request: Any,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         raise_on_error: bool = False,
         skip_probe: bool = False,
         keep_logs: bool = False,
     ) -> Any:
-        del client, suppress_last, raise_on_error, skip_probe, keep_logs
+        del suppress_last, raise_on_error, skip_probe, keep_logs
         self.sent.append(type(request).__name__)
         if isinstance(request, CollectGarbageRequest):
             return CollectGarbageResponse(paths_deleted=set(self.deleted), bytes_freed=0, obsolete=0)

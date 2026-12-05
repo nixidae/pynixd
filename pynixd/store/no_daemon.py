@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
 
     from ..config import LocalSocketStoreSpec
-    from ..connection import ClientConn, Connection
+    from ..connection import Connection
     from ..serde import SetOptionsRequest
 
 __all__ = ["NoDaemonStore"]
@@ -85,7 +85,6 @@ class NoDaemonStore(LocalHost):
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         raise_on_error: bool = False,
         skip_probe: bool = False,
@@ -95,7 +94,6 @@ class NoDaemonStore(LocalHost):
     async def execute(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         skip_probe: bool = False,
         mark: bool = True,
@@ -120,22 +118,20 @@ class NoDaemonStore(LocalHost):
     async def answer_handshake(self) -> None:
         raise self._refuse("a connection to the daemon")
 
-    async def op_sign_path_info(
-        self, request: Any, client: Any = None, suppress_last: bool = False, conn: Connection | None = None
-    ) -> Any:
+    async def op_sign_path_info(self, request: Any, suppress_last: bool = False, conn: Connection | None = None) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def op_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_is_valid_path(self, request: Any, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def op_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def op_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def op_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)
 
-    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
         raise self._refuse(type(request).__name__)

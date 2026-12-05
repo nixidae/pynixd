@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from cachetools import TTLCache
@@ -25,6 +25,7 @@ from cachetools import TTLCache
 from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.serde import IsValidPathRequest, QueryPathInfoRequest, StorePath
+from pynixd.session import Session, entered
 from pynixd.store.local_db import DiskDBStore, LocalDBStore
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB, SyncReader
@@ -137,8 +138,9 @@ class TestTheStoreUsesTheSessionReader:
 
             client = Client()
             try:
-                held = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=HELLO)), client=client)
-                gone = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=GONE)), client=client)
+                with entered(Session(client=cast("Any", client))):
+                    held = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=HELLO)))
+                    gone = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=GONE)))
             finally:
                 if client.sync_reader is not None:
                     client.sync_reader.close()
@@ -152,8 +154,8 @@ class TestTheStoreUsesTheSessionReader:
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             store = _store(db, tmp_path)
 
-            held = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=HELLO)), client=None)
-            gone = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=GONE)), client=None)
+            held = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=HELLO)))
+            gone = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=GONE)))
 
             assert held.valid is True
             assert gone.valid is False
@@ -248,8 +250,9 @@ class TestTheStoreUsesTheReaderForPathInfo:
 
             client = Client()
             try:
-                held = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)), client=client)
-                gone = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)), client=client)
+                with entered(Session(client=cast("Any", client))):
+                    held = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
+                    gone = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)))
             finally:
                 if client.sync_reader is not None:
                     client.sync_reader.close()
@@ -289,13 +292,12 @@ class TestTheStoreUsesTheReaderForPathInfo:
 
             client = Client()
             try:
-                via_reader = await store.own_query_path_info(
-                    QueryPathInfoRequest(path=StorePath(path=HELLO)), client=client
-                )
+                with entered(Session(client=cast("Any", client))):
+                    via_reader = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
             finally:
                 if client.sync_reader is not None:
                     client.sync_reader.close()
-            via_pool = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)), client=None)
+            via_pool = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
 
             assert via_reader.model_dump() == via_pool.model_dump()
 
@@ -305,8 +307,8 @@ class TestTheStoreUsesTheReaderForPathInfo:
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             store = _store(db, tmp_path)
 
-            held = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)), client=None)
-            gone = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)), client=None)
+            held = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
+            gone = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)))
 
             assert held.valid is True
             assert {str(r) for r in held.info.references} == {LIBC}

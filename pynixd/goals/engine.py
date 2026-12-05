@@ -406,7 +406,8 @@ class GoalEngine:
         A repair `_the_store_answers` names, and a check of what pynixd's
         goals do not build, go to the daemon whole.
         """
-        return await self.ctx.local_store.call(request, client=client)
+        with session.serving(client):
+            return await self.ctx.local_store.call(request)
 
     async def query_missing(
         self,

@@ -68,6 +68,7 @@ from ..serde import (
     LogNext,
     StorePath,
 )
+from ..session import current
 from ..write_router import Dump, Write, WriteClient, WriteRouter
 from .abilities import (
     LocalBuildStore,
@@ -114,7 +115,7 @@ if TYPE_CHECKING:
     from pynixd_store.temp_roots import RootWriter
 
     from ..config import LocalSocketStoreSpec
-    from ..connection import ClientConn, Connection
+    from ..connection import Connection
     from ..serde import SetOptionsRequest
     from ..session_options import DaemonHeader
     from ..substitution_queue import SubstitutionQueue
@@ -555,13 +556,12 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         raise_on_error: bool = False,
         skip_probe: bool = False,
     ) -> Any:
         return await self._daemon.call(
-            request, client=client, suppress_last=suppress_last, raise_on_error=raise_on_error, skip_probe=skip_probe
+            request, suppress_last=suppress_last, raise_on_error=raise_on_error, skip_probe=skip_probe
         )
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
@@ -591,16 +591,14 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     async def retire_idle_connections(self) -> int:
         return await self._daemon.retire_idle_connections()
 
-    async def op_sign_path_info(
-        self, request: Any, client: Any = None, suppress_last: bool = False, conn: Connection | None = None
-    ) -> Any:
+    async def op_sign_path_info(self, request: Any, suppress_last: bool = False, conn: Connection | None = None) -> Any:
         """SignPathInfo (op 107): the daemon signs when there is one; else this store, with its own keys.
 
         A store with no daemon has its `secret-key-files` all the same, and signs what it imports with them
         (`sign_paths`). Relayed to `NoDaemonStore`, an admin's AddToStore fails. nixidae/nixidae#1742.
         """
         if self.mode.has_daemon:
-            return await self._daemon.op_sign_path_info(request, client=client, suppress_last=suppress_last, conn=conn)
+            return await self._daemon.op_sign_path_info(request, suppress_last=suppress_last, conn=conn)
         path = request.info.path
         await self.sign_paths([path])
         signed = await self.engine.query_path_info(str(path))
@@ -611,20 +609,20 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     # The five operations `Store` declares abstract. `execute` never reaches
     # them: it gives the daemon client every operation the engine does not answer.
 
-    async def op_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.op_is_valid_path(request, client=client, suppress_last=suppress_last)
+    async def op_is_valid_path(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_is_valid_path(request, suppress_last=suppress_last)
 
-    async def op_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.op_query_path_info(request, client=client, suppress_last=suppress_last)
+    async def op_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_query_path_info(request, suppress_last=suppress_last)
 
-    async def op_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.op_query_path_from_hash_part(request, client=client, suppress_last=suppress_last)
+    async def op_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_query_path_from_hash_part(request, suppress_last=suppress_last)
 
-    async def op_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.op_query_valid_paths(request, client=client, suppress_last=suppress_last)
+    async def op_query_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_query_valid_paths(request, suppress_last=suppress_last)
 
-    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
-        return await self._daemon.op_nar_from_path(request, client=client, suppress_last=suppress_last)
+    async def op_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self._daemon.op_nar_from_path(request, suppress_last=suppress_last)
 
     # ── The engine ──────────────────────────────────────────────────
 
@@ -864,7 +862,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     async def execute(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         skip_probe: bool = False,
         mark: bool = True,
@@ -897,38 +894,36 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         if (extended := self.EXTENDED.get(request.op)) is not None:
             if not skip_probe:
                 await daemon.probe()
-            if answer := await getattr(self, extended)(request, client=client, suppress_last=suppress_last):
+            if answer := await getattr(self, extended)(request, suppress_last=suppress_last):
                 return answer
-            return await daemon.call(request, client=client, suppress_last=suppress_last)
+            return await daemon.call(request, suppress_last=suppress_last)
         owned = self.OWNED.get(request.op)
         route = self.routes.get(request.op, OpRoute.daemon)
         if owned is None or route is OpRoute.daemon:
-            return await daemon.execute(request, client=client, suppress_last=suppress_last, skip_probe=skip_probe)
+            return await daemon.execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
         if route is OpRoute.pynixd:
             if not skip_probe:
                 await daemon.probe()
-            answer = await self._own_answer(owned, request, client, suppress_last)
+            answer = await self._own_answer(owned, request, suppress_last)
             if answer is not None:
                 return answer
             metrics.OP_FALLTHROUGH.labels(store_id=self.store_id, op=request.name).inc()
-            return await daemon.execute(request, client=client, suppress_last=suppress_last, skip_probe=True)
-        theirs = await daemon.execute(request, client=client, suppress_last=suppress_last, skip_probe=skip_probe)
-        await self._shadow(owned, request, client, theirs)
+            return await daemon.execute(request, suppress_last=suppress_last, skip_probe=True)
+        theirs = await daemon.execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
+        await self._shadow(owned, request, theirs)
         return theirs
 
-    async def _own_answer(
-        self, owned: Owned, request: WireRequest, client: ClientConn | None, suppress_last: bool
-    ) -> Any:
+    async def _own_answer(self, owned: Owned, request: WireRequest, suppress_last: bool) -> Any:
         """pynixd's answer, or `None` where it has none and the daemon answers."""
         if not self.db.active:
             return None
         method = getattr(self, owned.method)
         try:
-            return await method(request, client=client, suppress_last=suppress_last)
+            return await method(request, suppress_last=suppress_last)
         except LowerPathNeedsSync:
             return None
 
-    async def _shadow(self, owned: Owned, request: WireRequest, client: ClientConn | None, theirs: Any) -> None:
+    async def _shadow(self, owned: Owned, request: WireRequest, theirs: Any) -> None:
         """Compute pynixd's answer beside the daemon's, and count how they compare.
 
         The daemon's answer is the one the client gets, whatever happens here.
@@ -938,7 +933,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         """
         counter = metrics.OP_SHADOW
         try:
-            ours = await self._own_answer(owned, request, client, suppress_last=True)
+            ours = await self._own_answer(owned, request, suppress_last=True)
         except Exception:
             log.warning("op_shadow_error", op=request.name, exc_info=True)
             counter.labels(store_id=self.store_id, op=request.name, outcome="error").inc()
@@ -961,7 +956,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
     # ── pynixd's answers, by route ─────────────────────────────────
 
-    async def own_ensure_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_ensure_path(self, request: Any, suppress_last: bool = False) -> Any:
         """None: `DaemonProxy._substitute` runs the goals on this route (`goals/substitute_paths.py`).
 
         It stays None: the goal engine sends EnsurePath here to reach the
@@ -969,52 +964,53 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         """
         return None
 
-    async def own_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
         """None: a NAR is a stream, which `NarFromPathHandler` takes from `nar_pieces` on this route."""
         return None
 
-    async def own_add_to_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_add_to_store(self, request: Any, suppress_last: bool = False) -> Any:
         """None: the dump follows the request, and `AddToStoreHandler` adds it with `store/add.py`."""
         return None
 
-    async def own_add_to_store_nar(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_add_to_store_nar(self, request: Any, suppress_last: bool = False) -> Any:
         """None: the NAR follows the request, and `AddToStoreNarHandler` imports it with `store/add.py`."""
         return None
 
-    async def own_add_multiple_to_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_add_multiple_to_store(self, request: Any, suppress_last: bool = False) -> Any:
         """None: the paths follow the request, and `AddMultipleToStoreHandler` imports each with `store/add.py`."""
         return None
 
-    async def own_add_indirect_root(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_add_indirect_root(self, request: Any, suppress_last: bool = False) -> Any:
         """None: `AddIndirectRootHandler` adds the root through the write router."""
         return None
 
-    async def own_add_signatures(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_add_signatures(self, request: Any, suppress_last: bool = False) -> Any:
         """None: `AddSignaturesHandler` merges the signatures through the write router."""
         return None
 
-    async def own_add_perm_root(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_add_perm_root(self, request: Any, suppress_last: bool = False) -> Any:
         """None: `AddPermRootHandler` adds the root through the write router, with the session's temporary root."""
         return None
 
-    async def own_add_build_log(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_add_build_log(self, request: Any, suppress_last: bool = False) -> Any:
         """None: `AddBuildLogHandler` records the log through the write router, after the framed body."""
         return None
 
-    async def own_optimise_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_optimise_store(self, request: Any, suppress_last: bool = False) -> Any:
         """None: `OptimiseStoreHandler` deduplicates the store through the write router, holding each path."""
         return None
 
-    async def own_verify_store(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_verify_store(self, request: Any, suppress_last: bool = False) -> Any:
         """None: `VerifyStoreHandler` verifies the store through the write router, under the GC read lock."""
         return None
 
-    async def own_collect_garbage(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_collect_garbage(self, request: Any, suppress_last: bool = False) -> Any:
         """None: `CollectGarbageHandler` collects through the write router, under the GC write lock."""
         return None
 
-    async def own_build_derivation(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_build_derivation(self, request: Any, suppress_last: bool = False) -> Any:
         """pynixd's sandbox builds it (`docs/design/builder.md`), or `None` and the daemon does."""
+        client = current().client
         options = client.options if client is not None else None
         # The scheduler refuses what no store builds when it places it; op 36 here has no scheduler.
         session = await self._session_build_settings(request, options)
@@ -1507,7 +1503,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         """
         await self.engine.register_valid_paths(infos)
 
-    async def own_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_is_valid_path(self, request: Any, suppress_last: bool = False) -> Any:
         """IsValidPath, from the engine.
 
         The session's synchronous reader answers when it can. It skips the
@@ -1516,19 +1512,20 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         """
         from pynixd.serde import IsValidPathResponse
 
-        valid = await self.engine.is_valid_path(str(request.path), reader=self._session_reader(client))
+        valid = await self.engine.is_valid_path(str(request.path), reader=self._session_reader())
         return IsValidPathResponse.fast(valid=valid)
 
-    def _session_reader(self, client: Any) -> SyncReader | None:
-        """*client*'s synchronous reader when it reads this store's database, else `None`.
+    def _session_reader(self) -> SyncReader | None:
+        """The session's synchronous reader when it reads this store's database, else `None`.
 
         A session opens its reader on the local store. A backend that answers for that session, a path
         `ctx.output_locations` maps to it, reads its own database through the pool (nixidae/nixidae#1358).
         """
-        reader: SyncReader | None = getattr(client, "sync_reader", None)
+        client = current().client
+        reader = client.sync_reader if client is not None else None
         return reader if reader is not None and reader.db_path == self.db.db_path else None
 
-    async def own_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathInfo: the engine's database, never the path-info cache.
 
         Another process writes the same database: the host's daemon on a node
@@ -1540,30 +1537,30 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         """
         from pynixd.serde import QueryPathInfoResponse
 
-        info = await self.engine.query_path_info(str(request.path), reader=self._session_reader(client))
+        info = await self.engine.query_path_info(str(request.path), reader=self._session_reader())
         if info is None:
             return QueryPathInfoResponse.fast(valid=False)
         return QueryPathInfoResponse.fast(valid=True, info=info.info)
 
-    async def own_query_all_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_query_all_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryAllValidPaths, from the engine."""
         from pynixd.serde import QueryAllValidPathsResponse
 
         return QueryAllValidPathsResponse(paths=await self.engine.query_all_valid_paths())
 
-    async def own_query_referrers(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_query_referrers(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryReferrers (`daemon.cc:397`), from the engine."""
         from nix_daemon_protocol.query_referrers import QueryReferrersResponse
 
         return QueryReferrersResponse.fast(paths=await self.engine.query_referrers(str(request.path)))
 
-    async def own_query_valid_derivers(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_query_valid_derivers(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryValidDerivers (`daemon.cc:398`), from the engine."""
         from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversResponse
 
         return QueryValidDeriversResponse.fast(paths=await self.engine.query_valid_derivers(str(request.path)))
 
-    async def own_query_realisation(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_query_realisation(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryRealisation: the build trace of one derivation output, in both wire shapes.
 
         The table and its key follow the shape this store's daemon reads, the
@@ -1603,7 +1600,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             )
         return answer_in_both_shapes(response, request)
 
-    async def own_register_drv_output(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_register_drv_output(self, request: Any, suppress_last: bool = False) -> Any:
         """RegisterDrvOutput: record one build-trace entry, as `LocalStore::registerDrvOutput` does.
 
         The table and its key follow the shape this store's daemon reads, the
@@ -1638,7 +1635,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         await self.engine.register_drv_output(drv_key, output_name, out_path, sigs, by_path=by_path)
         return RegisterDrvOutputResponse()
 
-    async def own_query_substitutable_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_query_substitutable_paths(self, request: Any, suppress_last: bool = False) -> Any:
         """QuerySubstitutablePaths: the paths some substituter holds, from the scheduler's race.
 
         `Store::querySubstitutablePaths` at `store-api.cc:504` skips each
@@ -1660,7 +1657,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         queue = self.substitution_queue
         if queue is None:
             return None
-        stores = await queue.substituters_for(client)
+        stores = await queue.substituters_for(current().client)
         if stores is None:
             return None
         massed = tuple(store for store in stores if store.want_mass_query)
@@ -1678,16 +1675,14 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
                 tg.start_soon(ask, path)
         return QuerySubstitutablePathsResponse.fast(paths=found)
 
-    async def own_query_substitutable_path_info(
-        self, request: Any, client: Any = None, suppress_last: bool = False
-    ) -> Any:
+    async def own_query_substitutable_path_info(self, request: Any, suppress_last: bool = False) -> Any:
         """QuerySubstitutablePathInfo (`daemon.cc:819`): op 30 for one path, with no path in the answer."""
         from nix_daemon_protocol.query_substitutable_path_info import (
             QuerySubstitutablePathInfoResponse,
             UnkeyedSubstitutablePathInfo,
         )
 
-        found = await self._substitutable_path_infos({request.path: None}, client)
+        found = await self._substitutable_path_infos({request.path: None})
         if found is None:
             return None
         if not found:
@@ -1703,9 +1698,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             ),
         )
 
-    async def own_query_substitutable_path_infos(
-        self, request: Any, client: Any = None, suppress_last: bool = False
-    ) -> Any:
+    async def own_query_substitutable_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
         """QuerySubstitutablePathInfos (`daemon.cc:837`): what a substituter knows of each path it holds.
 
         A content address lets a substituter of another store directory hold the path (`store-api.cc:461`).
@@ -1714,14 +1707,12 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         from pynixd_store.content_address import ContentAddress
 
         addresses = {path: ContentAddress.parse(str(ca)) if ca else None for path, ca in request.paths.items()}
-        found = await self._substitutable_path_infos(addresses, client)
+        found = await self._substitutable_path_infos(addresses)
         if found is None:
             return None
         return QuerySubstitutablePathInfosResponse.fast(infos=found)
 
-    async def _substitutable_path_infos(
-        self, paths: Mapping[StorePath, ContentAddress | None], client: Any
-    ) -> list[Any] | None:
+    async def _substitutable_path_infos(self, paths: Mapping[StorePath, ContentAddress | None]) -> list[Any] | None:
         """What the highest-priority backend holding each path knows of it, in Nix's map order.
 
         `querySubstitutablePathInfos` (`misc.cc:90`) walks the substituters
@@ -1741,7 +1732,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         queue = self.substitution_queue
         if queue is None:
             return None
-        stores = await queue.substituters_for(client)
+        stores = await queue.substituters_for(current().client)
         if stores is None:
             return None
         if not stores:
@@ -1769,7 +1760,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
                 tg.start_soon(ask, path, ca)
         return sorted(found, key=lambda info: info.path.name)
 
-    async def own_find_roots(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_find_roots(self, request: Any, suppress_last: bool = False) -> Any:
         """FindRoots: every root and the links that name it, uncensored (`gc.cc:319`).
 
         The handler censors for an untrusted client. Nix walks the roots in
@@ -1790,9 +1781,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         roots = await self.engine.find_roots(tidy=self.mode.pynixd_writes)
         return FindRootsResponse.fast(roots=[FindRootsEntry(link=link, target=path) for link, path in roots])
 
-    async def own_query_derivation_output_map(
-        self, request: Any, client: Any = None, suppress_last: bool = False
-    ) -> Any:
+    async def own_query_derivation_output_map(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryDerivationOutputMap: the outputs of a derivation (`store-api.cc:467`).
 
         `DerivationOutputs` holds the outputs whose path is known statically.
@@ -1835,7 +1824,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
                 items.setdefault(name, StorePath())
         return QueryDerivationOutputMapResponse.fast(items=items)
 
-    async def own_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_query_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryValidPaths — fast-path via SQLite."""
         if request.substitute:
             # The daemon substitutes before it queries: `daemon.cc:377` runs
@@ -1851,7 +1840,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
         return QueryValidPathsResponse(paths=await self.engine.query_valid_paths(str(p) for p in request.paths))
 
-    async def own_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def own_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathFromHashPart: the valid path whose hash part this is (`local-store.cc:958`).
 
         A miss is the empty path. A hash part of another length goes to the
@@ -1864,13 +1853,13 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         found = await self.engine.query_path_from_hash_part(str(request.path))
         return QueryPathFromHashPartResponse.fast(value=found)
 
-    async def op_query_closure(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_closure(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryClosure, from the engine."""
         from pynixd.serde import QueryClosureResponse
 
         return QueryClosureResponse(paths=await self.engine.query_closure(str(p) for p in request.paths))
 
-    async def op_query_closure_with_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_closure_with_info(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryClosureWithInfo, from the engine."""
         from pynixd.serde import QueryClosureWithInfoResponse
 
@@ -1897,7 +1886,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             return False
         return self._daemon.keeps_provenance if self.mode.has_daemon else db.active
 
-    async def op_query_active_builds(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_active_builds(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryActiveBuilds (op 48): the builds of pynixd's builder, and those of a daemon that names the feature.
 
         A daemon without it never gets the request: upstream Nix closes the connection on an op it does not know.
@@ -1908,21 +1897,19 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             raise PynixdError(f"Querying active builds not supported by store '{magenta(self.store_id)}'")
         builds = await anyio.to_thread.run_sync(active_builds.query, self.engine.active_builds.snapshot())
         if self._daemon.answers_active_builds:
-            theirs = await self._daemon.call(request, client=client, suppress_last=suppress_last)
+            theirs = await self._daemon.call(request, suppress_last=suppress_last)
             builds += json.loads(theirs.builds)
         # `nlohmann::json::dump` writes no spaces (`daemon.cc:1118`).
         return QueryActiveBuildsResponse(builds=json.dumps(builds, separators=(",", ":")))
 
-    async def op_query_path_infos(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathInfos: the engine's database, never the path-info cache (`own_query_path_info` says why)."""
         from pynixd.serde import QueryPathInfosResponse
 
         paths = [str(path) for path in request.paths]
         return QueryPathInfosResponse(infos=await self.engine.query_path_infos(paths) if paths else [])
 
-    async def op_query_derivation_output_map_batch(
-        self, request: Any, client: Any = None, suppress_last: bool = False
-    ) -> Any:
+    async def op_query_derivation_output_map_batch(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryDerivationOutputMapBatch: the engine's static outputs, else the outputs of the parsed derivation."""
         from pynixd.daemon_extensions.query_derivation_output_map_batch import DerivationOutputMapBatchResponse
 

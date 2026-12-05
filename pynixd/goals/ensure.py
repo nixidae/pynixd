@@ -38,7 +38,7 @@ from ..serde import (
     LogNext,
     Realisation,
 )
-from ..session import detached
+from ..session import detached, serving
 from ..store.base import unmarked
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
@@ -984,14 +984,14 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         derived = DerivedPath.built(StorePath(str(build_drv_path)), OutputsNames(frozenset(wanted)))
         log.debug("resolved_realise_asking", derived_path=str(derived), wanted=sorted(wanted))
         try:
-            await self.engine.ctx.local_store.execute(
-                BuildPathsRequest(
-                    derived_paths=[derived],
-                    build_mode=self.build_mode,
-                ),
-                client=client,
-                mark=False,
-            )
+            with serving(client):
+                await self.engine.ctx.local_store.execute(
+                    BuildPathsRequest(
+                        derived_paths=[derived],
+                        build_mode=self.build_mode,
+                    ),
+                    mark=False,
+                )
         except (BackendError, DaemonProtocolError, OSError, EOFError) as ex:
             # A miss is the ordinary answer for a derivation that the client
             # must build. The build road is still there.
@@ -1086,8 +1086,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             wanted=sorted(wanted),
         )
         try:
-            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout):
-                await self.engine.ctx.local_store.execute(request, client=client, mark=False)
+            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout), serving(client):
+                await self.engine.ctx.local_store.execute(request, mark=False)
         except TimeoutError as ex:
             # A fetch that makes no progress for the whole import budget is
             # dead, and the goal must not wait out a client with it: the build

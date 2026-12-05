@@ -20,6 +20,7 @@ from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsRequest
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.serde import StorePath
+from pynixd.session import Session, entered
 from pynixd.store.local_db import LocalDBStore
 from pynixd.substitution_queue import SubstitutionAvailability
 from tests.substitution_fakes import ServesAsBackends
@@ -63,7 +64,8 @@ def _client(*, use_substitutes: int = 1, **overrides: str) -> Any:
 async def _ask(store: LocalDBStore, client: Any = None) -> set[StorePath] | None:
     request = QuerySubstitutablePathsRequest(paths={HELD, SLOW, MISSING})
     with anyio.fail_after(5):
-        answer = await store.own_query_substitutable_paths(request, client=client)
+        with entered(Session(client=client)):
+            answer = await store.own_query_substitutable_paths(request)
     return None if answer is None else set(answer.paths)
 
 

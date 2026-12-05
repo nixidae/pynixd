@@ -73,7 +73,7 @@ if TYPE_CHECKING:
 
     from ..build_grant import Grants
     from ..config import BuildPodStoreSpec
-    from ..connection import ClientConn, Connection
+    from ..connection import Connection
     from ..provisioning.kubernetes import KubernetesProvider
     from .pod_tokens import PodClaim, PodTokens
     from .reverse import ReverseStore
@@ -345,7 +345,6 @@ class BuildPodStore(ScheduledStore):
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         raise_on_error: bool = False,
         skip_probe: bool = False,
@@ -355,7 +354,6 @@ class BuildPodStore(ScheduledStore):
     async def execute(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         skip_probe: bool = False,
     ) -> Any:  # noqa: ANN401 -- the base class's signature
@@ -366,23 +364,23 @@ class BuildPodStore(ScheduledStore):
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         return None
 
-    async def op_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
+    async def op_is_valid_path(self, request: Any, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
         raise self._holds_nothing()
 
-    async def op_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
+    async def op_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
         raise self._holds_nothing()
 
-    async def op_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
+    async def op_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
         raise self._holds_nothing()
 
-    async def op_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
+    async def op_query_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
         # A copy-in pod starts empty and central sends it every input, so the placement prices the whole
         # closure. A farm pod reads its inputs from the node, which central does not see: its price stays unknown.
         if self.spec.farm is None:
             return QueryValidPathsResponse(paths=set())
         raise self._holds_nothing()
 
-    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
+    async def op_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:  # noqa: ANN401 -- the base class's
         raise self._holds_nothing()
 
     async def answer_handshake(self) -> None:

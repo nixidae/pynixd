@@ -44,7 +44,7 @@ class FindRootsHandler(Handler):
     async def handle(self, ctx: RequestContext) -> object | None:
         """Ask the daemon, and censor the answer for an untrusted client, as `daemon.cc:717` does."""
         require(ctx.proxy.local_store, GcStore)
-        resp: FindRootsResponse = await ctx.proxy.local_store.execute(FindRootsRequest(), client=ctx.proxy.client)
+        resp: FindRootsResponse = await ctx.proxy.local_store.execute(FindRootsRequest())
         if ctx.role < Role.ADMIN:
             resp = resp.model_copy(update={"roots": censor(resp.roots)})
         return resp

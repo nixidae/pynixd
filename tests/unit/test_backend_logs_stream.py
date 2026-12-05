@@ -188,7 +188,7 @@ async def test_progress_streams_to_the_client_and_is_not_kept() -> None:
 
     tracemalloc.start()
     try:
-        resp = await conn.call(QueryValidPathsRequest(paths=set(), substitute=1), client=cast("Any", client))
+        resp = await conn.call(QueryValidPathsRequest(paths=set(), substitute=1), sink=cast("Any", client))
     finally:
         tracemalloc.stop()
 
@@ -222,7 +222,7 @@ async def test_a_long_stream_lets_the_event_loop_run() -> None:
         tg.start_soon(tick)
         await anyio.sleep(0)
         try:
-            await conn.call(QueryValidPathsRequest(paths=set(), substitute=1), client=cast("Any", _Client(daemon)))
+            await conn.call(QueryValidPathsRequest(paths=set(), substitute=1), sink=cast("Any", _Client(daemon)))
         finally:
             done.set()
     assert daemon.sent == _MESSAGES
@@ -246,7 +246,7 @@ async def test_a_download_with_no_client_keeps_no_progress() -> None:
 
     store = SimpleNamespace(transfer_conn=pool, build_conn=pool, read_timeout=math.inf, store_id="builder")
     resp = await DaemonStore.call(
-        cast("Any", store), QueryValidPathsRequest(paths=set(), substitute=1), client=None, skip_probe=True
+        cast("Any", store), QueryValidPathsRequest(paths=set(), substitute=1), skip_probe=True
     )
 
     assert daemon.sent == _TRACED_MESSAGES
@@ -254,9 +254,7 @@ async def test_a_download_with_no_client_keeps_no_progress() -> None:
 
     conn = _connection(_Daemon(3, _error("substituter refused")))
     with pytest.raises(BackendError, match="substituter refused"):
-        await DaemonStore.call(
-            cast("Any", store), QueryValidPathsRequest(paths=set(), substitute=1), client=None, skip_probe=True
-        )
+        await DaemonStore.call(cast("Any", store), QueryValidPathsRequest(paths=set(), substitute=1), skip_probe=True)
 
 
 async def test_a_call_with_no_client_keeps_only_what_it_asks_for() -> None:
@@ -285,7 +283,7 @@ async def test_an_error_ends_the_stream_once() -> None:
     with pytest.raises(BackendError, match="substituter refused"):
         await conn.call(
             QueryValidPathsRequest(paths=set(), substitute=1),
-            client=cast("Any", client),
+            sink=cast("Any", client),
             raise_on_error=True,
         )
     assert client.received == 3

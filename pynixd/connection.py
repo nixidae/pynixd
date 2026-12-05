@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from types import TracebackType
 
+    from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.wire_message import WireModel
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.local_store_db import SyncReader
@@ -386,7 +387,9 @@ class Connection:
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
+        *,
+        sink: LogSink | None = None,
+        traceparent: str = "",
         suppress_last: bool = False,
         raise_on_error: bool = False,
         options: SetOptionsRequest | None = None,
@@ -394,15 +397,17 @@ class Connection:
     ) -> Any:
         """Send an operation on the established connection.
 
+        The connection reads no session: `DaemonStore.call` passes the session's client, and a build passes its
+        log clock.
+
         Args:
             request: Request object with ClassVars for op and response_type
-            client: If provided, stream stderr to this client via send()
+            sink: Where each log message goes as it arrives
+            traceparent: The trace context to send with the request
             suppress_last: If True, consume STDERR_LAST
                 but don't write it to client
             raise_on_error: If True, raise BackendError on stderr errors
-            options: The option set to apply first. Defaults to the set of
-                *client*. A build reads it from the queue instead, because the
-                build runs after the request of the client returned.
+            options: The option set to apply first.
             keep_logs: Keep the stream in the response, for a caller that
                 reads `resp.logs.messages`. An error is kept always. A
                 substituting operation sends one message per chunk it copies,
@@ -411,19 +416,19 @@ class Connection:
         if not self.connected:
             raise InfrastructureError(f"Connection {self.id!r} not connected")
 
-        await self.apply_options(options if options is not None else (client.options if client else None))
+        await self.apply_options(options)
 
         self.current_op = (type(request).__name__, time.monotonic())
         self.error_reply = None
         try:
-            await self.send_request(request, client.traceparent if client is not None else "")
+            await self.send_request(request, traceparent)
             await self.w.drain()
             resp_cls = type(request).response_type
             return await self._read_reply(
                 resp_cls,
                 ReadContext.from_conn(
                     self,
-                    client=client,
+                    sink=sink,
                     buffer_logs=keep_logs,
                     raise_on_error=raise_on_error,
                 ),
@@ -435,30 +440,26 @@ class Connection:
         self,
         request: WireRequest,
         payload: bytes,
-        client: ClientConn | None = None,
-        suppress_last: bool = False,
     ) -> Any:
         """Send an operation whose header is followed by framed bytes.
 
         `AddToStore` is the operation that needs this: it writes the header,
         and then the file itself in the framed form that `FramedSource` of Nix
         reads. `AddToStoreHandler` forwards those frames from a client, and
-        this sends frames that pynixd made.
+        this sends frames that pynixd made. Its one caller sends no options and relays no log.
         """
         if not self.connected:
             raise InfrastructureError(f"Connection {self.id!r} not connected")
 
-        await self.apply_options(client.options if client else None)
-
         self.current_op = (type(request).__name__, time.monotonic())
         self.error_reply = None
         try:
-            await self.send_request(request, client.traceparent if client is not None else "")
+            await self.send_request(request)
             framed = self.w.framed()
             framed.write(payload)
             await framed.finalize()
             resp_cls = type(request).response_type
-            return await self._read_reply(resp_cls, ReadContext.from_conn(self, client=client))
+            return await self._read_reply(resp_cls, ReadContext.from_conn(self))
         finally:
             self.current_op = None
 

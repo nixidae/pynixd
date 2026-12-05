@@ -58,6 +58,18 @@ def detached() -> contextlib.AbstractContextManager[None]:
     return entered(NO_SESSION)
 
 
+def serving(client: ClientConn | None) -> contextlib.AbstractContextManager[None]:
+    """Run the body for *client*, where an argument still names the client: the running session when it is
+    *client*'s, else a session of *client* alone, or `NO_SESSION` for `None`.
+
+    The one place outside the front that makes a session. It carries the client and nothing else, so it goes
+    once the arguments that name a client have gone.
+    """
+    if client is current().client:
+        return contextlib.nullcontext()
+    return entered(Session(client=client)) if client is not None else detached()
+
+
 async def _in_session(session: Session, fn: Callable[..., Awaitable[object]], *args: object) -> None:
     with entered(session):
         await fn(*args)

@@ -11,7 +11,6 @@ from ..serde import KeyedDrvOutput, QueryRealisationRequest, Realisation, StoreP
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
 
-    from ..connection import ClientConn
     from ..serde import DrvOutput, QueryRealisationResponse
 
 log = structlog.get_logger(__name__)
@@ -20,7 +19,7 @@ log = structlog.get_logger(__name__)
 class Answers(Protocol):
     """A store that answers an operation: all this module asks of one."""
 
-    async def execute(self, request: WireRequest, client: ClientConn | None = None) -> Any: ...
+    async def execute(self, request: WireRequest) -> Any: ...
 
 
 async def query_realisation_over_wire(store: Answers, key: DrvOutput, drv_path: StorePath) -> Realisation | None:

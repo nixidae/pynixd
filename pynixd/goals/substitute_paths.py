@@ -25,6 +25,7 @@ from pynixd_store.store_path import StorePath
 from ..build_result import result_succeeded
 from ..exceptions import BackendError
 from ..op_routes import OpRoute
+from ..session import detached
 from ..store.local_db import LocalDBStore
 from ..trust import warning_text
 from .query_missing import daemon_substitutes
@@ -106,7 +107,8 @@ async def valid_substituting(
     request = QueryValidPathsRequest(paths=set(paths), substitute=1)
     if await pynixd_substitutes(store, None, queue):
         request = await substitute_paths(engine, request, None, None)
-    response = await store.execute(request, client=None)
+    with detached():
+        response = await store.execute(request)
     return {StorePath(str(path)) for path in response.paths}
 
 

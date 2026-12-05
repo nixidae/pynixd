@@ -34,6 +34,7 @@ from tests._conftest.client_options import set_options
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
+    from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.drv_output import DrvOutput
     from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -64,19 +65,21 @@ class FakeConn:
         self.calls: list[WireRequest] = []
         self.events = events
         self.answer: Callable[[WireRequest], Awaitable[Any]] | None = None
-        self.during: Callable[[ClientConn], Awaitable[None]] | None = None
+        self.during: Callable[[LogSink], Awaitable[None]] | None = None
         """Runs with a `BuildDerivation` call's log sink before *answer*: a builder that prints as it builds."""
 
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
+        *,
+        sink: LogSink | None = None,
+        traceparent: str = "",
         suppress_last: bool = False,
         raise_on_error: bool = False,
         options: SetOptionsRequest | None = None,
         keep_logs: bool | None = None,
     ) -> Any:
-        del suppress_last, options, keep_logs
+        del traceparent, suppress_last, options, keep_logs
         self.calls.append(request)
         if isinstance(request, (AddTempRootRequest, AddTempRootsRequest)):
             assert raise_on_error, "a root that did not hold must fail the build"
@@ -85,8 +88,8 @@ class FakeConn:
             return None
         if self.answer is None:
             raise AssertionError(f"the connection was not asked to answer {type(request).__name__}")
-        if self.during is not None and client is not None and isinstance(request, BuildDerivationRequest):
-            await self.during(client)
+        if self.during is not None and sink is not None and isinstance(request, BuildDerivationRequest):
+            await self.during(sink)
         return await self.answer(request)
 
 

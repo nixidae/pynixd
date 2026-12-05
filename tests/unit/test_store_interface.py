@@ -23,6 +23,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.daemon_extensions import QueryClosureWithInfoRequest, QueryClosureWithInfoResponse
 from pynixd.exceptions import BackendError
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time, UnkeyedValidPathInfo
+from pynixd.session import current
 from pynixd.store.abilities import Unsupported, WritableStore
 from pynixd.store.base import Store, marking, unmarked
 from pynixd.store.wire_methods import WireBuilds, WireWrites
@@ -57,8 +58,9 @@ class WireStore:
         self.asked: list[tuple[WireRequest, Any]] = []
         self.marked: list[bool] = []
 
-    async def execute(self, request: WireRequest, client: Any = None) -> WireResponse:  # noqa: ANN401 -- a ClientConn or None, as `Store.execute`
-        self.asked.append((request, client))
+    async def execute(self, request: WireRequest) -> WireResponse:
+        """Keep *request* with the client of the session it runs under."""
+        self.asked.append((request, current().client))
         self.marked.append(marking())
         return self.answer
 

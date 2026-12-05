@@ -45,7 +45,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
-    from pynixd.connection import ClientConn
     from pynixd_store.build_stats import DerivationIdentity
 
 log = structlog.get_logger(__name__)
@@ -86,7 +85,9 @@ class StatsTestStore(LocalStore):
                 async def call(
                     self,
                     request: object,
-                    client: object = None,
+                    *,
+                    sink: object = None,
+                    traceparent: str = "",
                     suppress_last: bool = False,
                     raise_on_error: bool = False,
                     options: object = None,
@@ -108,7 +109,6 @@ class StatsTestStore(LocalStore):
     async def execute(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         skip_probe: bool = False,
         mark: bool = True,
@@ -133,7 +133,6 @@ class StatsTestStore(LocalStore):
             return QueryClosureWithInfoResponse(infos=[])
         return await super().execute(
             request,
-            client,
             suppress_last,
             skip_probe=skip_probe,
         )
@@ -141,7 +140,6 @@ class StatsTestStore(LocalStore):
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         raise_on_error: bool = False,
         skip_probe: bool = False,
@@ -149,7 +147,6 @@ class StatsTestStore(LocalStore):
     ) -> Any:
         return await super().call(
             request,
-            client,
             suppress_last,
             raise_on_error,
             skip_probe=skip_probe,

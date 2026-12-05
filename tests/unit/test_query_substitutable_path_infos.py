@@ -22,6 +22,7 @@ from nix_daemon_protocol.query_substitutable_path_infos import QuerySubstitutabl
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time
+from pynixd.session import Session, entered
 from pynixd.store.local_db import LocalDBStore
 from pynixd.substitution_queue import SubstitutionCandidate
 from pynixd_store.content_address import ContentAddress as CA
@@ -91,7 +92,8 @@ async def _infos(store: LocalDBStore, client: Any = None, *, ca: str = "") -> An
         paths={HELD: ContentAddress(""), SLOW: ContentAddress(ca), MISSING: ContentAddress("")}
     )
     with anyio.fail_after(5):
-        return await store.own_query_substitutable_path_infos(request, client=client)
+        with entered(Session(client=client)):
+            return await store.own_query_substitutable_path_infos(request)
 
 
 @pytest.mark.anyio
@@ -140,7 +142,8 @@ class TestQuerySubstitutablePathInfo:
         queue = _Queue()
         queue.expected = 1
         request = QuerySubstitutablePathInfoRequest(path=HELD)
-        answer = await _store(tmp_path, queue).own_query_substitutable_path_info(request, client=_client())
+        with entered(Session(client=_client())):
+            answer = await _store(tmp_path, queue).own_query_substitutable_path_info(request)
         assert answer.found
         assert answer.info.deriver == DERIVER
         assert (answer.info.download_size, answer.info.nar_size) == (123, 456)
@@ -149,13 +152,13 @@ class TestQuerySubstitutablePathInfo:
         queue = _Queue()
         queue.expected = 1
         request = QuerySubstitutablePathInfoRequest(path=MISSING)
-        answer = await _store(tmp_path, queue).own_query_substitutable_path_info(request, client=_client())
+        with entered(Session(client=_client())):
+            answer = await _store(tmp_path, queue).own_query_substitutable_path_info(request)
         assert not answer.found
         assert answer.info is None
 
     async def test_without_substitute_the_path_is_not_found(self, tmp_path: Path) -> None:
         request = QuerySubstitutablePathInfoRequest(path=HELD)
-        answer = await _store(tmp_path, _Queue()).own_query_substitutable_path_info(
-            request, client=_client(use_substitutes=0)
-        )
+        with entered(Session(client=_client(use_substitutes=0))):
+            answer = await _store(tmp_path, _Queue()).own_query_substitutable_path_info(request)
         assert not answer.found

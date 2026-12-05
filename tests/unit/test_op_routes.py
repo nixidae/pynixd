@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
-    from pynixd.connection import ClientConn
 
 HELLO = "/nix/store/00000000000000000000000000000001-hello"
 STORE = StoreId("local")
@@ -52,7 +51,6 @@ def _store(root: Path, **routes: OpRoute) -> tuple[LocalDBStore, list[Any]]:
 
     async def call(
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         raise_on_error: bool = False,
         skip_probe: bool = False,

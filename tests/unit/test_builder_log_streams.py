@@ -21,6 +21,7 @@ from tests._conftest.execution import FakeLocal, Logs, fake_executor, queued
 from tests._conftest.placement import FakeStore
 
 if TYPE_CHECKING:
+    from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.connection import ClientConn
@@ -58,7 +59,7 @@ async def _serialized(message: LogMessage) -> bytes:
 async def test_a_line_reaches_the_client_before_the_build_ends() -> None:
     ends = anyio.Event()
 
-    async def prints(sink: ClientConn) -> None:
+    async def prints(sink: LogSink) -> None:
         await sink.send(_line())
 
     async def builds(request: WireRequest) -> BuildDerivationResponse:
@@ -86,7 +87,7 @@ async def test_a_line_reaches_the_client_before_the_build_ends() -> None:
 
 
 async def test_an_attempt_that_raises_closes_the_activities_it_opened() -> None:
-    async def starts(sink: ClientConn) -> None:
+    async def starts(sink: LogSink) -> None:
         await sink.send(LogStartActivity(act_id=ACTIVITY, level=Verbosity.INFO, type=ActivityType.BUILD, text="x"))
 
     async def drops(request: WireRequest) -> BuildDerivationResponse:

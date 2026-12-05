@@ -35,7 +35,7 @@ from pynixd.store.daemon import DaemonStore
 
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
-    from pynixd.connection import ClientConn, Connection
+    from pynixd.connection import Connection
     from pynixd.wire import NixReader, NixWriter
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.store_path import StorePath
@@ -127,7 +127,6 @@ class MockConnection:
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         raise_on_error: bool = False,
     ) -> Any:
@@ -266,11 +265,10 @@ class MockStore(DaemonStore):
     async def execute(  # type: ignore[override]
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         skip_probe: bool = False,
     ) -> Any:
         """Always use the dynamic mock logic, bypassing request.execute()."""
         if isinstance(request, WireModel):
-            return await self.call(request, client=client, suppress_last=suppress_last)
+            return await self.call(request, suppress_last=suppress_last)
         raise TypeError(f"MockStore only supports WireRequest, got {type(request).__name__}")

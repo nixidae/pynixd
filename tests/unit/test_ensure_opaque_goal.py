@@ -33,7 +33,6 @@ from tests.goal_group import result_of
 
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
-    from pynixd.connection import ClientConn
     from pynixd.goals.engine import GoalEngine
     from pynixd.store.base import Store
 
@@ -102,12 +101,11 @@ class OfflineBackend(DaemonStore):
     async def execute(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         skip_probe: bool = False,
         mark: bool = True,
     ) -> Any:
-        del client, suppress_last, skip_probe, mark
+        del suppress_last, skip_probe, mark
         assert isinstance(request, QueryValidPathsRequest)
         return QueryValidPathsResponse(paths={p for p in request.paths if str(p) in self.holds})
 

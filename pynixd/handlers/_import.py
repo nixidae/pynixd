@@ -69,7 +69,7 @@ async def pull_backend_references(ctx: RequestContext, references: Iterable[Stor
         for ref in refs:
             await ctx.proxy.add_temp_root(ref)
     held = await ctx.proxy.local_store.execute(
-        QueryValidPathsRequest(paths={ref for _, refs in by_store.values() for ref in refs}), client=ctx.proxy.client
+        QueryValidPathsRequest(paths={ref for _, refs in by_store.values() for ref in refs})
     )
     for store, refs in by_store.values():
         if missing := refs - set(held.paths):

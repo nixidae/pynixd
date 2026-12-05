@@ -16,6 +16,7 @@ from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store.store_path import StorePath
 
+from ..session import serving
 from .abilities import BuildingStore, IndexedStore, Unsupported, WritableStore
 from .base import _answered
 from .daemon_writes import DaemonWrites
@@ -90,12 +91,12 @@ class WireBuilds(BuildingStore):
 
     async def ensure_path(self, path: StorePath, *, logs: ClientConn | None = None) -> None:
         """The substitution streams its log lines to *logs*."""
-        _answered(await self.execute(EnsurePathRequest(path=path), client=logs))
+        with serving(logs):
+            _answered(await self.execute(EnsurePathRequest(path=path)))
 
     async def query_missing(
         self, targets: Iterable[DerivedPath], *, logs: ClientConn | None = None
     ) -> QueryMissingResponse:
-        response: QueryMissingResponse = await self.execute(
-            QueryMissingRequest(derived_paths=set(targets)), client=logs
-        )
+        with serving(logs):
+            response: QueryMissingResponse = await self.execute(QueryMissingRequest(derived_paths=set(targets)))
         return _answered(response)

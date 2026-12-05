@@ -13,7 +13,9 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.connection import Connection
 from pynixd.serde import IsValidPathRequest, StorePath
+from pynixd.session import Session, entered
 from pynixd.store import LocalSocketStore
+from pynixd.store.daemon import for_the_session
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests.conftest import make_test_spec
@@ -39,6 +41,7 @@ async def test_a_traced_session_reads_each_operation_whole(tmp_path: Path) -> No
 
         absent = StorePath(path="/nix/store/00000000000000000000000000000000-absent")
         for _ in range(2):
-            resp = await conn.call(IsValidPathRequest(path=absent), client=client, raise_on_error=True)
+            with entered(Session(client=client)):
+                resp = await for_the_session(conn.call)(IsValidPathRequest(path=absent), raise_on_error=True)
             assert not resp.valid
         await conn.close()

@@ -27,10 +27,8 @@ from .base import Store
 if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
 
-    from ..connection import ClientConn
 
-
-async def execute(store: Store, request: WireRequest, client: ClientConn | None = None) -> WireResponse | None:
+async def execute(store: Store, request: WireRequest) -> WireResponse | None:
     """The response of *store*'s plain method to *request*; `OpNotImplementedError` for an op it does not override.
 
     `None` is the answer to a hash part the store does not hold, as `QueryPathFromHashPart` has no empty response.
@@ -50,6 +48,6 @@ async def execute(store: Store, request: WireRequest, client: ClientConn | None 
         path = await store.query_path_from_hash_part(request.path)
         return None if path is None else QueryPathFromHashPartResponse(value=path)
     if isinstance(request, QueryValidPathsRequest) and kind.query_valid_paths is not Store.query_valid_paths:
-        valid = await store.query_valid_paths(request.paths, substitute=bool(request.substitute), logs=client)
+        valid = await store.query_valid_paths(request.paths, substitute=bool(request.substitute))
         return QueryValidPathsResponse(paths=valid)
     raise OpNotImplementedError(f"{kind.__name__} does not support {type(request).__name__}")

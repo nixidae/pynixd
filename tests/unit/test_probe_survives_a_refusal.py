@@ -66,7 +66,7 @@ async def test_the_wire_raises_the_class_the_probe_catches() -> None:
     is the production one down to that argument.
     """
     conn = cast("Any", _RefusingConnection())
-    ctx = ReadContext.from_conn(conn, client=None, buffer_logs=True, raise_on_error=False)
+    ctx = ReadContext.from_conn(conn, buffer_logs=True, raise_on_error=False)
     with pytest.raises(BackendError, match="not privileged"):
         await BuildDerivationResponse.from_reader(ctx)
 

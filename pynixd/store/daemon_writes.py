@@ -37,6 +37,7 @@ from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResp
 
 from ..serde import AddToStoreRequest, StorePath
 from ..serde.context import ReadContext
+from ..session import serving
 from ..wire import FramedWriter, send_framed, send_raw
 
 if TYPE_CHECKING:
@@ -146,7 +147,8 @@ class DaemonWrites:
         cached info of each deleted path, as `invalidatePath` does
         (`local-store.cc:1016`). nixidae/nixidae#1007.
         """
-        response: CollectGarbageResponse = await self.store.execute(request, client=client)
+        with serving(client):
+            response: CollectGarbageResponse = await self.store.execute(request)
         return response
 
     async def verify_store(
@@ -158,7 +160,8 @@ class DaemonWrites:
         `substituters`: without them it answered "cannot repair path" for a path the client's substituter held.
         """
         request = VerifyStoreRequest(check_contents=bool(check_contents), repair=bool(repair))
-        response: VerifyStoreResponse = await self.store.call(request, client=client)
+        with serving(client):
+            response: VerifyStoreResponse = await self.store.call(request)
         return response
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> AddSignaturesResponse:
@@ -210,7 +213,7 @@ class DaemonWrites:
             await conn.w.drain()
             await _answer_beside_send(
                 lambda go_on: send_framed(source.read, conn.w, on_bytes=on_bytes, go_on=go_on),
-                lambda: AddToStoreNarResponse.from_reader(ReadContext.from_conn(conn, client=logs)),
+                lambda: AddToStoreNarResponse.from_reader(ReadContext.from_conn(conn, sink=logs)),
                 conn,
             )
 
@@ -249,7 +252,7 @@ class DaemonWrites:
             await conn.w.drain()
             response = await _answer_beside_send(
                 lambda go_on: send_framed(source.read, conn.w, on_bytes=on_bytes, go_on=go_on),
-                lambda: AddToStoreResponse.from_reader(ReadContext.from_conn(conn, client=logs)),
+                lambda: AddToStoreResponse.from_reader(ReadContext.from_conn(conn, sink=logs)),
                 conn,
             )
             info = response.info

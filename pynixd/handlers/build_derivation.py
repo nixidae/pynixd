@@ -57,7 +57,7 @@ class BuildDerivationHandler(Handler):
 
         if not ctx.proxy.use_scheduler_for_builds:
             logger.debug("handle_local_mode_fallback")
-            result: BuildDerivationResponse = await ctx.proxy.local_store.execute(self_req, client=ctx.proxy.client)
+            result: BuildDerivationResponse = await ctx.proxy.local_store.execute(self_req)
 
             if result.result.status == 0:
                 logger.debug("responded_op")

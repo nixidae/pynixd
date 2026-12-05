@@ -6,11 +6,15 @@ anyio's `start_soon` copies the caller's context: a child of an operation keeps 
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any, cast
+
 import anyio
 import pytest
 
 from pynixd import session
 from pynixd.session import NO_SESSION, Session, SharedGroup, entered
+from pynixd.store.daemon import for_the_session
 
 
 async def test_outside_an_operation_the_session_is_no_session() -> None:
@@ -86,3 +90,25 @@ def test_sessions_compare_by_identity() -> None:
     """A session keys subscriptions and watcher lists: two empty sessions are two clients."""
     assert Session() != Session()
     assert len({Session(), Session()}) == 2
+
+
+async def _sent(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 -- what `Connection.call` took
+    return kwargs
+
+
+async def test_a_store_call_carries_the_session_s_client() -> None:
+    """A handler names no client: the session gives `Connection.call` its options, its trace context and its log.
+
+    A nested call with no options discards the pooled connection, and the handler pays a fresh handshake: the
+    `AddToStore` half of a NixOS system instantiation measured 80 s against 7 s.
+    """
+    client = SimpleNamespace(options=object(), traceparent="00-trace-span-01")
+
+    with entered(Session(client=cast("Any", client))):
+        sent = await for_the_session(_sent)()
+
+    assert sent == {"sink": client, "traceparent": client.traceparent, "options": client.options}
+
+
+async def test_a_store_call_outside_a_session_carries_nothing() -> None:
+    assert await for_the_session(_sent)() == {}

@@ -34,6 +34,7 @@ from ..daemon_extensions.query_closure import QueryClosureRequest
 from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
 from ..exceptions import BackendError, OpNotImplementedError
 from ..experiments import active
+from ..session import serving
 from ..session_options import DaemonHeader
 from ..trust import TrustPolicy
 from .copied import as_copied
@@ -341,7 +342,6 @@ class Store(ABC):
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         raise_on_error: bool = False,
         skip_probe: bool = False,
@@ -353,7 +353,6 @@ class Store(ABC):
     async def execute(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         skip_probe: bool = False,
     ) -> Any:
@@ -390,7 +389,8 @@ class Store(ABC):
     ) -> set[StorePath]:
         """Nix's `queryValidPaths`. A substitution streams its log lines to *logs* as they come."""
         request = QueryValidPathsRequest(paths=set(paths), substitute=int(substitute))
-        response: QueryValidPathsResponse = await self.execute(request, client=logs)
+        with serving(logs):
+            response: QueryValidPathsResponse = await self.execute(request)
         return _answered(response).paths
 
     async def query_closure(self, paths: Iterable[StorePath]) -> set[StorePath]:
@@ -527,27 +527,27 @@ class Store(ABC):
     # ── Wire executors ──────────────────────────────────────────────
 
     @executor(op=1)
-    async def op_is_valid_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_is_valid_path(self, request: Any, suppress_last: bool = False) -> Any:
         """IsValidPath (op 1). A wire store answers it; a native store answers through its plain methods."""
         raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     @executor(op=26)
-    async def op_query_path_info(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathInfo (op 26). A wire store answers it; a native store answers through its plain methods."""
         raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     @executor(op=29)
-    async def op_query_path_from_hash_part(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathFromHashPart (op 29). A wire store answers it; a native store answers through its plain methods."""
         raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     @executor(op=31)
-    async def op_query_valid_paths(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_query_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryValidPaths (op 31). A wire store answers it; a native store answers through its plain methods."""
         raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 
     @executor(op=38)
-    async def op_nar_from_path(self, request: Any, client: Any = None, suppress_last: bool = False) -> Any:
+    async def op_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
         """NarFromPath (op 38). A wire store answers it; a native store answers through its plain methods."""
         raise OpNotImplementedError(f"{type(self).__name__} does not support {type(request).__name__}")
 

@@ -11,7 +11,9 @@ from ..exceptions import BackendError
 from .auth import Role
 
 if TYPE_CHECKING:
-    from ..connection import ClientConn, Connection
+    from nix_daemon_protocol.context import LogSink
+
+    from ..connection import Connection
     from ..proxy import DaemonProxy
 
 
@@ -50,7 +52,7 @@ class ReadContext(ProtocolReadContext):
     def from_conn(
         cls,
         conn: Connection,
-        client: ClientConn | None = None,
+        sink: LogSink | None = None,
         buffer_logs: bool = False,
         raise_on_error: bool = True,
     ) -> ReadContext:
@@ -59,7 +61,7 @@ class ReadContext(ProtocolReadContext):
         return cls(
             reader=conn.r,
             version=conn.version,
-            log_sink=client,
+            log_sink=sink,
             buffer_logs=buffer_logs,
             raise_on_error=raise_on_error,
             error_factory=BackendError,

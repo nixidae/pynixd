@@ -15,6 +15,8 @@ from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.store_path import StorePath
 from pynixd.connection import Connection
 from pynixd.serde.context import WriteContext
+from pynixd.session import Session, entered
+from pynixd.store.daemon import for_the_session
 from pynixd.wire import BytesReader, BytesWriter
 
 TRACED = frozenset({FEATURE_OPEN_TELEMETRY})
@@ -54,7 +56,8 @@ async def test_a_backend_call_carries_the_trace_context_of_its_client() -> None:
     conn.standard_features = TRACED
     client = SimpleNamespace(traceparent=TRACEPARENT, options=None)
 
-    response = await conn.call(IsValidPathRequest(path=PATH), client=cast("Any", client))
+    with entered(Session(client=cast("Any", client))):
+        response = await for_the_session(conn.call)(IsValidPathRequest(path=PATH))
 
     assert response.valid
     assert sent.get_bytes() == _expected(TRACEPARENT)

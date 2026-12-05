@@ -76,7 +76,6 @@ class LocalStoreSubstituter(LocalFSStore):
     async def call(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         raise_on_error: bool = False,
         skip_probe: bool = False,
@@ -86,11 +85,10 @@ class LocalStoreSubstituter(LocalFSStore):
     async def execute(
         self,
         request: WireRequest,
-        client: ClientConn | None = None,
         suppress_last: bool = False,
         skip_probe: bool = False,
     ) -> Any:
-        return await wire_adapter.execute(self, request, client)
+        return await wire_adapter.execute(self, request)
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         return await self.engine.read_derivation(str(drv_store_path))

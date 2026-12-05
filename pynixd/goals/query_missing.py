@@ -26,7 +26,7 @@ from ..serde import (
     QueryMissingResponse,
     QuerySubstitutablePathInfosRequest,
 )
-from ..session import detached
+from ..session import detached, serving
 from ..store.base import unmarked
 from ..substitution_queue import SubstitutionAvailability
 from .goal import ExecutionGoal
@@ -520,11 +520,11 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         if not await daemon_substitutes(self.client, self.engine.substitution_queue):
             return SubstitutionAvailability.unavailable()
         wire_path = StorePath(path=str(path))
-        response = await self.engine.ctx.local_store.execute(
-            QuerySubstitutablePathInfosRequest(paths={wire_path: WireAddress(ca.render() if ca else "")}),
-            client=self.client,
-            mark=False,
-        )
+        with serving(self.client):
+            response = await self.engine.ctx.local_store.execute(
+                QuerySubstitutablePathInfosRequest(paths={wire_path: WireAddress(ca.render() if ca else "")}),
+                mark=False,
+            )
         info = next((one for one in response.infos if one.path == wire_path), None)
         if info is None:
             return SubstitutionAvailability.unavailable()

@@ -655,7 +655,7 @@ class DaemonProxy:
 
         local_resp: WireResponse | None = None
         try:
-            local_resp = await self.local_store.execute(request, client=self.client)
+            local_resp = await self.local_store.execute(request)
             mapped_resp = await self._mapped_output_response(request, local_resp)
             if mapped_resp is not None:
                 return mapped_resp
@@ -682,7 +682,7 @@ class DaemonProxy:
             try:
                 # We don't forward client logs to remote stores for simple queries
                 # unless they are builds.
-                resp = await store.execute(request, client=self.client)
+                resp = await store.execute(request)
                 if not resp.is_not_found:
                     return resp
             except OpNotImplementedError:
@@ -711,7 +711,7 @@ class DaemonProxy:
             store = self.store_for_output_path(str(request.path))
             if store is None:
                 return None
-            resp = await store.execute(request, client=self.client)
+            resp = await store.execute(request)
             if not getattr(resp, "valid", False):
                 self.ctx.forget_output(str(request.path), store)
             return cast("WireResponse", resp)
