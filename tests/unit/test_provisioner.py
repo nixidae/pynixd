@@ -40,6 +40,7 @@ from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, Bui
 from pynixd_store.build_stats import StoreEstimate
 from pynixd_store.create_store import open_local_store
 from pynixd_store.database import DatabaseError
+from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
 from tests.functional.mock_store import MockStore
@@ -96,6 +97,7 @@ class _World:
         features: list[str] | None = None,
     ) -> None:
         self.db = db
+        self.records = InstanceState(db)
         self.scheduler = scheduler
         self.provider = provider
         self.now = 1000.0
@@ -124,7 +126,7 @@ class _World:
         self.provisioner = Provisioner(
             settings,
             [provider],
-            db.provisioned,
+            self.records.provisioned,
             scheduler,
             self._remove,
             controller_key="ssh-ed25519 AAAA controller",
@@ -197,7 +199,7 @@ async def test_a_waiting_build_launches_a_builder_whose_ticket_joins_once(world:
         "ssh-ed25519 AAAA controller",
     )
     assert launched.tags[OWNER_TAG] == "controller"
-    [row] = await world.db.provisioned.live()
+    [row] = await world.records.provisioned.live()
     assert (row.id, row.provider_id, row.token_sha256) == (
         launched.tags[INSTANCE_TAG],
         launched.provider_id,
@@ -257,7 +259,7 @@ async def test_an_idle_builder_ends_after_its_idle_time(world: _World) -> None:
 
     assert world.provider.terminated == [launched.provider_id]
     assert world.removed == [store_id]
-    assert await world.db.provisioned.live() == []
+    assert await world.records.provisioned.live() == []
 
 
 async def test_a_builder_that_booted_long_is_told_and_given_its_boot_time_to_idle(world: _World) -> None:
@@ -299,7 +301,7 @@ async def test_a_full_cloud_ends_the_row_and_waits_a_heartbeat(world: _World) ->
     await world.provisioner.step()
 
     assert world.provider.launches == 1
-    assert await world.db.provisioned.live() == []
+    assert await world.records.provisioned.live() == []
     world.now += 31
     await world.provisioner.step()
     assert world.provider.launches == 2
@@ -341,7 +343,7 @@ async def test_a_builder_stuck_booting_is_replaced(world: _World) -> None:
 
 
 async def test_a_start_ends_what_the_last_run_left(world: _World) -> None:
-    await world.db.provisioned.record_launch("arm-old", "arm", "vivarium", "00" * 32, at_ms=1)
+    await world.records.provisioned.record_launch("arm-old", "arm", "vivarium", "00" * 32, at_ms=1)
     await world.provider.launch("worker", {OWNER_TAG: "controller", INSTANCE_TAG: "arm-old"}, "")
     await world.provider.launch("worker", {OWNER_TAG: "controller", INSTANCE_TAG: "arm-lost"}, "")
     await world.provider.launch("worker", {OWNER_TAG: "someone-else"}, "")
@@ -349,7 +351,7 @@ async def test_a_start_ends_what_the_last_run_left(world: _World) -> None:
     await world.provisioner.reconcile()
 
     assert sorted(world.provider.terminated) == ["worker-1", "worker-2"]
-    assert await world.db.provisioned.live() == []
+    assert await world.records.provisioned.live() == []
 
 
 async def test_a_step_ends_a_machine_of_this_owner_that_no_row_tracks(world: _World) -> None:
@@ -366,7 +368,7 @@ async def test_a_terminate_that_failed_is_tried_again_by_the_next_step(world: _W
     await world.wait_for("1")
     await world.provisioner.step()
     [machine] = world.provider.machines_.values()
-    [row] = await world.db.provisioned.live()
+    [row] = await world.records.provisioned.live()
     terminate = world.provider.terminate
 
     async def refuse(provider_id: str) -> None:
@@ -375,7 +377,7 @@ async def test_a_terminate_that_failed_is_tried_again_by_the_next_step(world: _W
     world.provider.terminate = refuse  # type: ignore[method-assign]  # one failed call, as EC2 throttles
     await world.provisioner._end(row, EndReason.IDLE)
     world.provider.terminate = terminate  # type: ignore[method-assign]
-    assert await world.db.provisioned.live() == [], "the row ends, though the machine runs"
+    assert await world.records.provisioned.live() == [], "the row ends, though the machine runs"
     await world.provisioner.step()
     assert world.provider.terminated == [machine.provider_id]
 
@@ -427,7 +429,7 @@ async def test_a_machine_the_provider_ended_ends_its_row(world: _World) -> None:
 
     await world.provisioner.step()
 
-    assert [row.id for row in await world.db.provisioned.live()] != [first.tags[INSTANCE_TAG]]
+    assert [row.id for row in await world.records.provisioned.live()] != [first.tags[INSTANCE_TAG]]
     assert world.provider.launches == 1, "no replacement at once: the provider just ended one"
     world.now += 30
     await world.provisioner.step()
@@ -898,14 +900,20 @@ async def test_each_pool_launches_and_ends_through_its_own_provider(world: _Worl
     assert settings.providers == {"vivarium", "gha"}
     default, gha = _Provider(), _GhaProvider()
     provisioner = Provisioner(
-        settings, [default, gha], world.db.provisioned, world.scheduler, world._remove, None, clock=lambda: world.now
+        settings,
+        [default, gha],
+        world.records.provisioned,
+        world.scheduler,
+        world._remove,
+        None,
+        clock=lambda: world.now,
     )
     await world.wait_for("1")
 
     await provisioner.step()
 
     assert (default.launches, gha.launches) == (0, 1)
-    [row] = await world.db.provisioned.live()
+    [row] = await world.records.provisioned.live()
     assert (row.pool, row.provider) == ("second", "gha")
     [launched] = gha.machines_.values()
     assert await provisioner.join(JoinTicket.model_validate_json(gha.user_data[launched.provider_id]).token)
@@ -917,9 +925,9 @@ async def test_each_pool_launches_and_ends_through_its_own_provider(world: _Worl
 
 
 async def test_a_row_of_a_provider_no_longer_configured_ends_without_a_call(world: _World) -> None:
-    await world.db.provisioned.record_launch("gone-1", "gone", "ec2", "00" * 32, at_ms=1)
+    await world.records.provisioned.record_launch("gone-1", "gone", "ec2", "00" * 32, at_ms=1)
     await world.provisioner.reconcile()
-    assert await world.db.provisioned.live() == []
+    assert await world.records.provisioned.live() == []
     assert world.provider.terminated == []
 
 
@@ -930,4 +938,6 @@ def test_a_pool_whose_provider_has_no_settings_is_refused() -> None:
 
 async def test_a_provisioner_without_a_pool_s_provider_is_refused(world: _World, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"no provider \['gha'\]"):
-        Provisioner(_two_providers(tmp_path), [_Provider()], world.db.provisioned, world.scheduler, world._remove, None)
+        Provisioner(
+            _two_providers(tmp_path), [_Provider()], world.records.provisioned, world.scheduler, world._remove, None
+        )

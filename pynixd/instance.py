@@ -526,7 +526,7 @@ class Server:
         settings = self.ctx.settings.provisioning
         if not settings.pools:
             return None
-        if self.ctx.db is None or self.ctx.scheduler is None:
+        if self.ctx.instance_state is None or self.ctx.scheduler is None:
             raise RuntimeError("provisioning pools need the store database and the scheduler: the rows outlive pynixd")
         providers: list[Provider] = []
         for name in sorted(settings.providers):
@@ -546,7 +546,7 @@ class Server:
         return Provisioner(
             settings,
             providers,
-            self.ctx.db.provisioned,
+            self.ctx.instance_state.provisioned,
             self.ctx.scheduler,
             self.remove_store,
             controller_key,

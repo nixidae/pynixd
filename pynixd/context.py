@@ -73,6 +73,7 @@ class PynixdContext:
     """Configured stores whose start failed, out of `_stores`; a build that only one of them could take names its
     error (nixidae/nixidae#1572)."""
     db: LocalStoreDB | None = None
+    """The local store's database as its catalog: the Nix tables and the store's own (liveness, access, held-by)."""
     instance_state: InstanceState | None = None
     """The instance's records (`docs/design/store-architecture.md`, "Data owners"); `Server.start` sets it over the
     local store's database, and it stays `None` when that store has none."""

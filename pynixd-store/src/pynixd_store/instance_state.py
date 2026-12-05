@@ -18,6 +18,7 @@ from .builder.usage import UsageSource
 from .database import DatabaseError
 from .memory_model import MemoryPoint, fit
 from .placement_tables import PlacementTables
+from .provisioning_tables import ProvisioningTables
 
 if TYPE_CHECKING:
     from .build_stats import BuildObservation, DerivationIdentity
@@ -49,6 +50,8 @@ class InstanceState:
         self._db = db
         self.placements = PlacementTables(db)
         """The scheduler's placement trace tables."""
+        self.provisioned = ProvisioningTables(db)
+        """The builder machines the provisioner started."""
 
     @property
     def usable(self) -> bool:
