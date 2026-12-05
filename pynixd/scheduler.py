@@ -75,6 +75,10 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
+STOP_WAIT_SECONDS = 30.0
+"""How long `Scheduler.close` waits for the cancelled builds to unwind. Each build's teardown is shielded and
+bounded on its own; this bound only keeps a stuck one from holding the server's shutdown."""
+
 
 def nest(build: QueuedBuild, builds: Iterable[QueuedBuild], askers: Sequence[ClientConn]) -> None:
     """Mark *build* nested in each running build whose build pod session among *askers* asked for it."""
@@ -136,6 +140,9 @@ class Scheduler:
         self.allocator = BuildAllocator(self.stores, self.local_builder, self.ranker)
         self.trigger_event = anyio.Event()
         self.running = False
+        self._loop_scope: anyio.CancelScope | None = None
+        self._loop_ended: anyio.Event | None = None
+        """Set when `start` returns: every build it ran has unwound and let go of its store."""
         self.stores_opened: anyio.Event | None = None
         """Set once the server's stores have opened; the loop places no build before, or every early one goes local."""
         self._workers: TaskGroup | None = None
@@ -486,6 +493,14 @@ class Scheduler:
     async def start(self) -> None:
         """Run the scheduler loop. Its end cancels every build."""
         self.running = True
+        self._loop_ended = ended = anyio.Event()
+        try:
+            with anyio.CancelScope() as self._loop_scope:
+                await self._loop()
+        finally:
+            ended.set()
+
+    async def _loop(self) -> None:
         log.info("scheduler_started")
         self.trace.records = self.ctx.instance_state
         if self.stores_opened is not None:
@@ -522,9 +537,20 @@ class Scheduler:
         self.trigger()
 
     async def close(self) -> None:
-        """Alias for stop() for consistency."""
+        """Stop the loop, cancel its builds and wait until they have unwound.
+
+        The server closes the stores next: a build still unwinding would hold a connection of a closed pool.
+        """
         await self.substitution_queue.close()
         await self.stop()
+        if self._loop_scope is not None:
+            self._loop_scope.cancel()
+        if (ended := self._loop_ended) is None:
+            return
+        with anyio.move_on_after(STOP_WAIT_SECONDS) as waited:
+            await ended.wait()
+        if waited.cancelled_caught:
+            log.warning("scheduler_builds_still_unwinding", seconds=STOP_WAIT_SECONDS)
 
     async def schedule(self) -> None:
         """The core scheduling logic.

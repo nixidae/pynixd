@@ -1368,13 +1368,14 @@ class Server:
         # a dead socket. Issue #64.
         await self.ctx.sessions.shutdown()
 
+        # The builds first: one that unwinds may still read its store or write its record.
+        if self.ctx.scheduler:
+            await self.ctx.scheduler.close()
+
         if self.ctx.db:
             await self.ctx.db.close()
             self.ctx.db = None
             self.ctx.instance_state = None
-
-        if self.ctx.scheduler:
-            await self.ctx.scheduler.close()
 
         # The stores' hosts are background tasks: this closes the stores too.
         await self._background.aclose()

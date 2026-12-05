@@ -136,3 +136,33 @@ async def test_a_build_cancelled_before_its_worker_starts_never_runs(monkeypatch
         await _until(lambda: not build.is_building)
 
     assert ran == []
+
+
+async def test_close_returns_after_every_build_let_go_of_its_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`Server.close` closes the stores right after `Scheduler.close`. A build still unwinding then holds a connection
+    of a closed pool: `test_stats::test_scheduler_local_fasttrack` failed so under load."""
+    scheduler = _scheduler()
+    await _enqueue(scheduler, "slow")
+    started = anyio.Event()
+    released: list[str] = []
+
+    async def execute(build: QueuedBuild, store: DaemonStore) -> None:
+        del build, store
+        started.set()
+        try:
+            await anyio.sleep_forever()
+        finally:
+            # A connection goes back to its pool through awaits, as `Pool.acquire` does.
+            with anyio.CancelScope(shield=True):
+                await anyio.sleep(0.05)
+            released.append("connection")
+
+    monkeypatch.setattr(scheduler.executor, "run", execute)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(scheduler.start)
+        with anyio.fail_after(5):
+            await started.wait()
+            await scheduler.close()
+        assert released == ["connection"]
+        tg.cancel_scope.cancel()
