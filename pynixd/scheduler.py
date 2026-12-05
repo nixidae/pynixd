@@ -155,7 +155,7 @@ class Scheduler:
         self.ahead = Ahead()
         """The builds goals will run once their inputs exist (`expect`); a provisioner counts them."""
         self.trace = PlacementTrace(None, ctx.settings.placement_trace)
-        """Writes nothing until `start` hands it the database, which the local store opens after this."""
+        """Writes nothing until `start` hands it the instance's records, which open with the local store after this."""
         self.estimator = TransferEstimator(
             self.local_store,
             lambda: ctx.instance_state,
@@ -487,12 +487,12 @@ class Scheduler:
         """Run the scheduler loop. Its end cancels every build."""
         self.running = True
         log.info("scheduler_started")
-        self.trace.db = self.local_store.db
+        self.trace.records = self.ctx.instance_state
         if self.stores_opened is not None:
             await self.stores_opened.wait()
         async with self.workers():
             self.estimator.substitutes.task_group = self._workers
-            if self._workers is not None and self.trace.db is not None:
+            if self._workers is not None and self.trace.records is not None:
                 self._workers.start_soon(self.trace.run)
             while self.running:
                 try:

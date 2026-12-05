@@ -161,7 +161,7 @@ class TestTheTables:
         """The candidate write replaces a row of the same decision and store, as SQLite's `INSERT OR REPLACE`."""
         decision = _decision()
         decision.candidates.append(CandidateTrace(store_id=str(LOCAL_STORE_ID), reason="at its build limit"))
-        trace = PlacementTrace(db, PlacementTraceSettings(enabled=True))
+        trace = PlacementTrace(InstanceState(db), PlacementTraceSettings(enabled=True))
         trace.record(decision)
 
         assert await trace.flush() == 1
@@ -170,7 +170,7 @@ class TestTheTables:
         assert sorted(tuple(r) for r in stores) == [(str(LOCAL_STORE_ID), "at its build limit"), (str(REMOTE), None)]
 
     async def test_a_decision_holds_each_store_with_its_terms_and_estimate(self, db: LocalStoreDB) -> None:
-        trace = PlacementTrace(db, PlacementTraceSettings(enabled=True))
+        trace = PlacementTrace(InstanceState(db), PlacementTraceSettings(enabled=True))
         trace.record(_decision())
 
         assert await trace.flush() == 1
@@ -203,7 +203,7 @@ class TestTheTables:
 
     async def test_the_observation_links_to_a_decision_still_in_the_buffer(self, db: LocalStoreDB) -> None:
         """A short build ends before the flush that writes its decision."""
-        trace = PlacementTrace(db, PlacementTraceSettings(enabled=True))
+        trace = PlacementTrace(InstanceState(db), PlacementTraceSettings(enabled=True))
         decision = _decision()
         trace.record(decision)
         observation_id = await InstanceState(db).record_build_observation(
@@ -220,7 +220,7 @@ class TestTheTables:
 
     async def test_the_sweep_takes_old_rows_in_chunks_and_keeps_young_ones(self, db: LocalStoreDB) -> None:
         settings = PlacementTraceSettings(enabled=True, max_age=3600.0, sweep_chunk=3)
-        trace = PlacementTrace(db, settings)
+        trace = PlacementTrace(InstanceState(db), settings)
         now_ms = int(time.time() * 1000)
         for index in range(7):
             trace.record(_decision(f"old{index}", at_ms=now_ms - 7200_000))
@@ -236,7 +236,7 @@ class TestTheTables:
         assert left[0][0] == 4
 
     async def test_a_full_buffer_drops_and_counts(self, db: LocalStoreDB) -> None:
-        trace = PlacementTrace(db, PlacementTraceSettings(enabled=True, buffer_limit=2))
+        trace = PlacementTrace(InstanceState(db), PlacementTraceSettings(enabled=True, buffer_limit=2))
         for index in range(5):
             trace.record(_decision(f"b{index}"))
 
@@ -244,7 +244,7 @@ class TestTheTables:
         assert await trace.flush() == 2
 
     async def test_a_disabled_trace_records_nothing(self, db: LocalStoreDB) -> None:
-        trace = PlacementTrace(db, PlacementTraceSettings(enabled=False))
+        trace = PlacementTrace(InstanceState(db), PlacementTraceSettings(enabled=False))
         trace.record(_decision())
 
         assert await trace.flush() == 0

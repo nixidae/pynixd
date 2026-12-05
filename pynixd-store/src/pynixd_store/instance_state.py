@@ -17,6 +17,7 @@ from .build_stats import BuildEstimateSource, ExpectedBytes, StoreLink
 from .builder.usage import UsageSource
 from .database import DatabaseError
 from .memory_model import MemoryPoint, fit
+from .placement_tables import PlacementTables
 
 if TYPE_CHECKING:
     from .build_stats import BuildObservation, DerivationIdentity
@@ -46,6 +47,8 @@ class InstanceState:
 
     def __init__(self, db: LocalStoreDB) -> None:
         self._db = db
+        self.placements = PlacementTables(db)
+        """The scheduler's placement trace tables."""
 
     @property
     def usable(self) -> bool:

@@ -29,7 +29,7 @@ from pynixd_store.placement_tables import DecisionWrite, ObservationWrite
 
 if TYPE_CHECKING:
     from pynixd_store.build_stats import StoreEstimate
-    from pynixd_store.local_store_db import LocalStoreDB
+    from pynixd_store.instance_state import InstanceState
 
     from .allocator import ScoreBreakdown
     from .config import PlacementTraceSettings
@@ -182,8 +182,8 @@ def candidate_row(candidate: CandidateTrace) -> tuple[object, ...]:
 class PlacementTrace:
     """The buffer of decisions, and the loop that writes and sweeps it."""
 
-    def __init__(self, db: LocalStoreDB | None, settings: PlacementTraceSettings) -> None:
-        self.db = db
+    def __init__(self, records: InstanceState | None, settings: PlacementTraceSettings) -> None:
+        self.records = records
         self.settings = settings
         self._buffer: list[PlacementDecision | _Observed] = []
         self.dropped = 0
@@ -192,8 +192,7 @@ class PlacementTrace:
 
     @property
     def enabled(self) -> bool:
-        db = self.db
-        return self.settings.enabled and db is not None and db.active and not db.read_only and db.schema.usable
+        return self.settings.enabled and self.records is not None and self.records.writable
 
     def due(self, previous: tuple[tuple[object, ...], float] | None, decision: PlacementDecision) -> bool:
         """Whether *decision* differs from *previous*, or repeats it after `repeat_interval`."""
@@ -221,8 +220,8 @@ class PlacementTrace:
 
     async def flush(self) -> int:
         """Write the buffer in one transaction; answer the decisions written."""
-        db = self.db
-        if not self._buffer or db is None or not self.enabled:
+        records = self.records
+        if not self._buffer or records is None or not self.enabled:
             return 0
         pending, self._buffer = self._buffer, []
         dropped, self.dropped = self.dropped, 0
@@ -235,7 +234,7 @@ class PlacementTrace:
             for item in pending
         ]
         try:
-            return await db.placements.write(writes)
+            return await records.placements.write(writes)
         except DatabaseError:
             log.warning(
                 "placement_trace_flush_failed",
@@ -249,14 +248,14 @@ class PlacementTrace:
 
     async def sweep(self, now_ms: int | None = None) -> int:
         """Delete the decisions older than `max_age`, chunk by chunk; answer how many."""
-        db = self.db
-        if db is None or not self.enabled:
+        records = self.records
+        if records is None or not self.enabled:
             return 0
         now_ms = int(time.time() * 1000) if now_ms is None else now_ms
         cutoff = now_ms - int(self.settings.max_age * 1000)
         removed = 0
         try:
-            while count := await db.placements.sweep_chunk(cutoff, self.settings.sweep_chunk):
+            while count := await records.placements.sweep_chunk(cutoff, self.settings.sweep_chunk):
                 removed += count
                 if count < self.settings.sweep_chunk:
                     break
