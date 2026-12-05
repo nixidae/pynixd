@@ -491,7 +491,7 @@ class SubstitutionQueue:
     def _substituter_of(self, store: Store) -> Substituter:
         substituter = self._configured.get(store.store_id)
         if substituter is None or substituter.store is not store:
-            substituter = self._configured[store.store_id] = Substituter(store)
+            substituter = self._configured[store.store_id] = store.spec.to_substituter(store)
         return substituter
 
     def substituters(self) -> Iterable[Substituter]:

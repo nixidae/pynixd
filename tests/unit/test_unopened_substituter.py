@@ -101,7 +101,10 @@ async def test_a_client_named_cache_that_fails_to_open_is_left_out_until_its_coo
     assert second == first
     assert asked_while_cooling == [200, 404, 500], "no client opens a cache while it cools down"
     assert third is not None
-    assert [store.store.url for store in third if isinstance(store.store, HTTPBinaryCacheStore)] == [f"{dead}/", f"{live}/"]
+    assert [store.store.url for store in third if isinstance(store.store, HTTPBinaryCacheStore)] == [
+        f"{dead}/",
+        f"{live}/",
+    ]
     assert fourth == third
     assert asked_before_the_second_wait_ends == [200, 200, 404, 404, 500], "a second failure waits twice as long"
     assert sorted(asked) == [200, 200, 404, 404, 404, 500]

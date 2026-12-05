@@ -46,9 +46,7 @@ _NARINFO = (
 
 
 def _store(store_id: str, url: str, priority: float = 10.0) -> HTTPBinaryCacheStore:
-    store = HTTPBinaryCacheStore(HTTPBinaryCacheSpec(store_id=StoreId(store_id), url=url))
-    store.priority = priority
-    return store
+    return HTTPBinaryCacheStore(HTTPBinaryCacheSpec(store_id=StoreId(store_id), url=url, priority=priority))
 
 
 def _queue(*stores: HTTPBinaryCacheStore, **settings_kwargs: Any) -> SubstitutionQueue:

@@ -50,7 +50,7 @@ def _candidate(path: StorePath) -> SubstitutionCandidate:
         ca=ContentAddress(value=""),
     )
     return SubstitutionCandidate(
-        substituter=Substituter(SimpleNamespace(store_id=StoreId("cache"))),  # type: ignore[arg-type]  # the answer reads no store field
+        substituter=Substituter(SimpleNamespace(store_id=StoreId("cache")), priority=1.0, trusted=False),  # type: ignore[arg-type]  # the answer reads no store field
         path_info=ValidPathInfo(path=path, info=info),
         download_size=123,
     )

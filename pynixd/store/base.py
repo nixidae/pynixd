@@ -133,8 +133,9 @@ class Store(ABC):
         if spec.store_id is None:
             raise RuntimeError("store_id must be set on the spec before Store construction")
         self.store_id: StoreId = spec.store_id
+        self.spec = spec
+        """The spec this store came from; `spec.to_substituter` makes its substituter."""
         self.priority = spec.priority
-        self.trusted = spec.trusted
         self.want_mass_query = bool(spec.want_mass_query)
         """Nix's `want-mass-query`: the URL's, else false, and a binary cache's `nix-cache-info` sets the default."""
         self.no_schedule = spec.no_schedule
@@ -220,28 +221,8 @@ class Store(ABC):
         return True
 
     @property
-    def opened(self) -> bool:
-        """Whether the store opened; a binary cache whose `nix-cache-info` failed is in no substituter list."""
-        return True
-
-    @property
     def in_flight(self) -> int:
         return 0
-
-    @property
-    def asked_last(self) -> bool:
-        """Whether a substitution asks this store only after every other one missed the path."""
-        return False
-
-    @property
-    def joins_every_client(self) -> bool:
-        """Whether this substituter joins the list of a client that names its own: no client can name it by URL."""
-        return False
-
-    def vouches_for(self, info: ValidPathInfo) -> bool:
-        """Whether this store's own key signed *info*, so a substitution takes it whatever keys the client trusts."""
-        del info
-        return False
 
     def take_built_outputs(self, local: Store, paths: Iterable[StorePath]) -> None:
         """*paths*, outputs a build just put in *local*; a store that keeps built outputs queues them."""

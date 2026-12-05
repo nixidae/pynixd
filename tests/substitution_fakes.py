@@ -18,4 +18,8 @@ class ServesAsBackends:
         options = getattr(client, "options", None)
         if options is not None and not options.use_substitutes:
             return ()
-        return None if client_names_a_substituter(client) or self.uncovered else (Substituter(cast("Any", self)),)
+        return (
+            None
+            if client_names_a_substituter(client) or self.uncovered
+            else (Substituter(cast("Any", self), priority=1.0, trusted=False),)
+        )

@@ -36,7 +36,8 @@ def test_a_cold_store_parses_from_a_settings_document(tmp_path: Path) -> None:
     assert spec.url() == "https://account.eu.r2.cloudflarestorage.com/dynhetz-store/"
     store = spec.to_store("cold")
     assert isinstance(store, S3BinaryCacheStore)
-    assert (store.gc_cold, store.region, store.profile, store.joins_every_client) == (True, "auto", "r2", True)
+    assert (store.gc_cold, store.region, store.profile) == (True, "auto", "r2")
+    assert spec.to_substituter(store).joins_every_client
 
 
 def test_a_cold_store_needs_a_signing_key(tmp_path: Path) -> None:

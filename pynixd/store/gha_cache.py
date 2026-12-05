@@ -151,19 +151,6 @@ class GhaCacheStore(BinaryCacheStore):
         """The store whose built outputs are uploaded; the server sets it."""
 
     @property
-    def asked_last(self) -> bool:
-        return True
-
-    @property
-    def joins_every_client(self) -> bool:
-        """MNC-DEVIATION (#1398): `main.rs:438` writes the cache into nix.conf's `extra-substituters`,
-        and a client that sends its own `substituters` loses it. A Nix client sends nix.conf's list
-        too, so here the cache joins every client's list; `use-substitutes = false` still leaves it
-        out. Reverse it if a job needs to keep this cache out while it substitutes from others.
-        """
-        return True
-
-    @property
     def opened(self) -> bool:
         return self._api is not None and self._api.credentials.mode.readable
 

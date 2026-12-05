@@ -17,6 +17,7 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd_store.background import Background
+from pynixd_store.signing import check_signatures
 from pynixd_store.url import display_url
 
 from .config import BinaryCacheSpecBase
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 
     from .config import PynixdSettings
     from .store import Store
+    from .store.binary_cache import BinaryCacheStore
 
 log = structlog.get_logger(__name__)
 
@@ -41,13 +43,29 @@ log = structlog.get_logger(__name__)
 class Substituter:
     """A store and its policy as a substituter (`docs/design/store-architecture.md`, "Substituters").
 
-    One for each backend, made where the backend is made: the queue's lists compare substituters by identity.
+    The spec makes it (`StoreSpecBase.to_substituter`), one for each backend, where the backend is made: the
+    queue's lists compare substituters by identity.
     """
 
-    __slots__ = ("store",)
+    __slots__ = ("_priority", "asked_last", "joins_every_client", "store", "trusted")
 
-    def __init__(self, store: Store) -> None:
+    def __init__(
+        self,
+        store: Store,
+        *,
+        priority: float,
+        trusted: bool,
+        asked_last: bool = False,
+        joins_every_client: bool = False,
+    ) -> None:
         self.store = store
+        self._priority = priority
+        self.trusted = trusted
+        """Whether a substitution takes this store's paths with no signature check."""
+        self.asked_last = asked_last
+        """Whether a substitution asks this store only after every other one missed the path."""
+        self.joins_every_client = joins_every_client
+        """Whether this substituter joins the list of a client that names its own: no client can name it by URL."""
 
     def __repr__(self) -> str:
         return f"Substituter({self.store.store_id})"
@@ -59,31 +77,60 @@ class Substituter:
     @property
     def priority(self) -> float:
         """Nix's `priority`: a lower number is asked first, and the listed order breaks a tie."""
-        return self.store.priority
-
-    @property
-    def trusted(self) -> bool:
-        """Whether a substitution takes this store's paths with no signature check."""
-        return self.store.trusted
+        return self._priority
 
     @property
     def opened(self) -> bool:
-        """Whether the store opened; a binary cache whose `nix-cache-info` failed is in no substituter list."""
-        return self.store.opened
-
-    @property
-    def asked_last(self) -> bool:
-        """Whether a substitution asks this store only after every other one missed the path."""
-        return self.store.asked_last
-
-    @property
-    def joins_every_client(self) -> bool:
-        """Whether this substituter joins the list of a client that names its own: no client can name it by URL."""
-        return self.store.joins_every_client
+        """Whether a query may ask this substituter; a store that is not a binary cache opens with its start."""
+        return True
 
     def vouches_for(self, info: ValidPathInfo) -> bool:
         """Whether this store's own key signed *info*, so a substitution takes it whatever keys the client trusts."""
-        return self.store.vouches_for(info)
+        del info
+        return False
+
+
+class CacheSubstituter(Substituter):
+    """A binary cache as a substituter: its `nix-cache-info` and its own key decide what the spec leaves open."""
+
+    __slots__ = ("_cache", "_priority_given", "_vouches")
+
+    def __init__(
+        self,
+        cache: BinaryCacheStore,
+        *,
+        priority: float,
+        priority_given: bool,
+        trusted: bool,
+        asked_last: bool = False,
+        joins_every_client: bool = False,
+        vouches: bool = False,
+    ) -> None:
+        """*vouches* lets the cache's own key admit a path (`vouches_for`)."""
+        super().__init__(
+            cache, priority=priority, trusted=trusted, asked_last=asked_last, joins_every_client=joins_every_client
+        )
+        self._cache = cache
+        self._priority_given = priority_given
+        self._vouches = vouches
+
+    @property
+    def priority(self) -> float:
+        """`nix-cache-info` only sets the default: `?priority=` wins (`binary-cache-store.cc:66`)."""
+        if self._priority_given or "Priority" not in self._cache.cache_info:
+            return self._priority
+        return float(self._cache.cache_info["Priority"])
+
+    @property
+    def opened(self) -> bool:
+        """A binary cache whose `nix-cache-info` failed is in no substituter list."""
+        return self._cache.opened
+
+    def vouches_for(self, info: ValidPathInfo) -> bool:
+        key = self._cache.own_key
+        if not self._vouches or key is None:
+            return False
+        return check_signatures(info, {key.name: key}, self._cache.store_dir) > 0
 
 
 class _StartFailed(Exception):
@@ -204,7 +251,7 @@ class ClientSubstituters:
                 )
                 raise _StartFailed(url) from e
             self._unopened.pop(key, None)
-            substituter = Substituter(store)
+            substituter = spec.to_substituter(store)
             self._made[key] = substituter
             return substituter
 

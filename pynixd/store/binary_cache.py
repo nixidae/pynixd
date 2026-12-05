@@ -41,7 +41,7 @@ from pynixd_store.bucket_engine import StoredFile
 from pynixd_store.build_trace import parse_build_trace_value
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.nar_info import COMPRESSIONS as COMPRESSIONS, parse_nar_info
-from pynixd_store.signing import SecretKey, nar_hash_for_a_fingerprint, sign_path_info
+from pynixd_store.signing import PublicKey, SecretKey, nar_hash_for_a_fingerprint, sign_path_info
 from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
 from pynixd_store.text_add import text_path
@@ -157,7 +157,6 @@ class BinaryCacheStore(Store):
         super().__init__(spec)
         self.max_fail_ratio = spec.max_fail_ratio
         self.cache_info: dict[str, str] = {}
-        self._priority_given = "priority" in spec.model_fields_set
         self._want_mass_query_given = spec.want_mass_query is not None
         self._recent_results: deque[bool] = deque(maxlen=spec.health_window)
         self._store_dir = spec.store_dir or store_dir()
@@ -172,8 +171,19 @@ class BinaryCacheStore(Store):
         """The store directory the cache holds paths of: `?store=`, else pynixd's own."""
         return self._store_dir
 
+    @property
+    def opened(self) -> bool:
+        """Whether the cache opened; one whose `nix-cache-info` failed is in no substituter list."""
+        return True
+
+    @property
+    def own_key(self) -> PublicKey | None:
+        """The public half of the key that signs what the cache writes, once `start` read it."""
+        key = self._secret_key
+        return None if key is None else PublicKey(key.name, key.public_key_bytes)
+
     def _take_cache_info(self, info: dict[str, str]) -> None:
-        """Keep *info*, and rank by its `Priority` unless the spec names one.
+        """Keep *info*; its `Priority` ranks the cache unless the spec names one (`CacheSubstituter.priority`).
 
         `nix-cache-info` only sets the defaults: `?priority=` and `?want-mass-query=` win (`binary-cache-store.cc:66`).
         A cache of another store directory does not open (`binary-cache-store.cc:58`).
@@ -185,8 +195,6 @@ class BinaryCacheStore(Store):
         self.cache_info = info
         if not self._want_mass_query_given:
             self.want_mass_query = info.get("WantMassQuery") == "1"
-        if not self._priority_given:
-            self.priority = float(info["Priority"])
 
     @abstractmethod
     async def _get_file(self, name: str) -> str | None:

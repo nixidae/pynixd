@@ -210,9 +210,10 @@ def checked_result(request: BuildDerivationRequest, response: BuildDerivationRes
 
 
 class BuildPodStore(ScheduledStore):
+    spec: BuildPodStoreSpec
+
     def __init__(self, spec: BuildPodStoreSpec) -> None:
         super().__init__(spec)
-        self.spec = spec
         self.grants: Grants | None = None
         """The context's; `Server` sets it, as the stores exist before the context does."""
         self.central_host_key: str | None = None

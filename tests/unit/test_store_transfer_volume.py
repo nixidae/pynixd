@@ -190,7 +190,8 @@ async def test_substitution_import_counts_in_for_its_store(monkeypatch: pytest.M
     """The third road: a substituted path arrives from its substituter."""
     info = _info("s", 300)
     candidate = SubstitutionCandidate(
-        substituter=Substituter(cast("Store", SimpleNamespace(store_id="vol-cache"))), path_info=info
+        substituter=Substituter(cast("Store", SimpleNamespace(store_id="vol-cache")), priority=1.0, trusted=False),
+        path_info=info,
     )
     queue = SubstitutionQueue(
         cast(

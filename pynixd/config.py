@@ -70,6 +70,7 @@ if TYPE_CHECKING:
         Store,
     )
     from .store.build_pods import BuildPodStore
+    from .substituters import CacheSubstituter, Substituter
 
 
 def _feature_matrix_from_config(
@@ -495,6 +496,12 @@ class StoreSpecBase(BaseModel):
 
     def to_store(self, store_id: str) -> Store:
         raise NotImplementedError(f"{type(self).__name__} must implement to_store()")
+
+    def to_substituter(self, store: Store) -> Substituter:
+        """*store*, which this spec made, as a substituter with this spec's policy."""
+        from .substituters import Substituter
+
+        return Substituter(store, priority=self.priority, trusted=self.trusted)
 
 
 class BuildVmSpec(BaseModel):
@@ -1702,6 +1709,27 @@ class BinaryCacheSpecBase(StoreSpecBase):
     """An HTTP or S3 cache whose `nix-cache-info` cannot be read refuses to start, as Nix's does. A
     substituter that a client names sets it; a configured cache starts with Nix's defaults instead."""
 
+    def to_substituter(self, store: Store) -> CacheSubstituter:
+        return self._cache_substituter(store)
+
+    def _cache_substituter(
+        self, store: Store, *, asked_last: bool = False, joins_every_client: bool = False, vouches: bool = False
+    ) -> CacheSubstituter:
+        from .store.binary_cache import BinaryCacheStore
+        from .substituters import CacheSubstituter
+
+        if not isinstance(store, BinaryCacheStore):
+            raise TypeError(f"{type(self).__name__} makes a binary cache, not {type(store).__name__}")
+        return CacheSubstituter(
+            store,
+            priority=self.priority,
+            priority_given="priority" in self.model_fields_set,
+            trusted=self.trusted,
+            asked_last=asked_last,
+            joins_every_client=joins_every_client,
+            vouches=vouches,
+        )
+
 
 class HTTPBinaryCacheSpec(BinaryCacheSpecBase):
     """A remote binary cache accessed via HTTP, with a concurrency limit."""
@@ -1809,6 +1837,16 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     incomplete multipart uploads removes no object and is safe. nixidae/nixidae#1600.
     """
 
+    def to_substituter(self, store: Store) -> CacheSubstituter:
+        """The cold tier holds what the collector took from the local store, so every client reaches it.
+
+        NIX-DEVIATION (#27): `substitution-goal.cc:116` takes a substitute only under the client's
+        `trusted-public-keys`. A cold tier's path is one pynixd signed and the collector deleted from the local
+        store, so its own key admits it: a client that sends its own keys still gets back what the collector took.
+        Without it that client rebuilds the path. Reverse it if the cold tier serves paths pynixd did not upload.
+        """
+        return self._cache_substituter(store, joins_every_client=self.gc_cold, vouches=self.gc_cold)
+
     @model_validator(mode="after")
     def _cold_writes(self) -> Self:
         if self.gc_cold and self.secret_key is None:
@@ -1891,6 +1929,16 @@ class GhaCacheSpec(BinaryCacheSpecBase):
     def reference_key(self) -> object | None:
         """The credentials file and the salt: one cache per pair."""
         return ("gha-cache", self.credentials_file, self.version_salt, self.store_dir)
+
+    def to_substituter(self, store: Store) -> CacheSubstituter:
+        """Asked last, as the store's MNC-DEVIATION says, and in every client's list.
+
+        MNC-DEVIATION (#1398): `main.rs:438` writes the cache into nix.conf's `extra-substituters`,
+        and a client that sends its own `substituters` loses it. A Nix client sends nix.conf's list
+        too, so here the cache joins every client's list; `use-substitutes = false` still leaves it
+        out. Reverse it if a job needs to keep this cache out while it substitutes from others.
+        """
+        return self._cache_substituter(store, asked_last=True, joins_every_client=True)
 
     def to_store(self, store_id: str) -> GhaCacheStore:
         """Build a ``GhaCacheStore`` from this spec."""

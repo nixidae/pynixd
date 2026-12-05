@@ -19,7 +19,7 @@ from pynixd.store_url import substituter_spec
 def _trusted(url: str) -> bool:
     spec = substituter_spec(url, PynixdSettings())
     assert spec is not None
-    return spec.to_store(str(spec.store_id)).trusted
+    return spec.to_substituter(spec.to_store(str(spec.store_id))).trusted
 
 
 @pytest.mark.parametrize(

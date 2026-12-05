@@ -67,6 +67,21 @@ class FakeSubstituter:
 
     query_path_info = path_info_over_execute
 
+    @property
+    def spec(self) -> FakeSubstituter:
+        """The fake is its own spec: its substituter takes the policy it names."""
+        return self
+
+    def to_substituter(self, store: object) -> Substituter:
+        del store
+        return Substituter(
+            cast("Store", self),
+            priority=self.priority,
+            trusted=False,
+            asked_last=self.asked_last,
+            joins_every_client=self.joins_every_client,
+        )
+
     async def execute(self, request: WireRequest, **kwargs: Any) -> QueryPathInfoResponse:
         del request, kwargs
         self.queries += 1
@@ -488,6 +503,8 @@ async def test_a_store_on_this_machine_hands_its_files_to_the_import(
 
     monkeypatch.setattr(substitution_queue, "write_router", lambda _store: Router())
     ctx = cast("PynixdContext", SimpleNamespace(settings=PynixdSettings(), stores={}, local_store=object()))
-    candidate = SubstitutionCandidate(substituter=Substituter(cast("Store", store)), path_info=info)
+    candidate = SubstitutionCandidate(
+        substituter=Substituter(cast("Store", store), priority=1.0, trusted=False), path_info=info
+    )
     await SubstitutionQueue(ctx)._import_nar(path, candidate)  # noqa: SLF001 -- the import step alone
     assert trees == [there]

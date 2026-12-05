@@ -18,7 +18,6 @@ from pynixd.instance import _add_substituter_stores
 from pynixd.serde import DrvOutput
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore
 from pynixd.store_url import spec_for
-from pynixd.substituters import Substituter
 from pynixd.substitution_queue import SubstitutionQueue
 from pynixd_store.content_address import ContentAddress, Method, content_addressed_path
 from pynixd_store.store_path import StorePath
@@ -156,7 +155,7 @@ def test_a_readable_directory_gets_a_backend(tmp_path: Path) -> None:
     added = _add_substituter_stores(stores, [f"file://{root}?trusted=1"], PynixdSettings())
     caches = [store for store in added if isinstance(store, LocalBinaryCacheStore)]
     assert [store.path for store in caches] == [root]
-    assert caches[0].trusted
+    assert caches[0].spec.to_substituter(caches[0]).trusted
     assert _add_substituter_stores(stores, [f"file://{root}/?trusted=1"], PynixdSettings()) == []
 
 
@@ -167,7 +166,7 @@ def test_another_trust_is_another_store(tmp_path: Path) -> None:
     _add_substituter_stores(stores, [f"file://{root}?trusted=1"], PynixdSettings())
     (added,) = _add_substituter_stores(stores, [f"file://{root}"], PynixdSettings())
     assert isinstance(added, LocalBinaryCacheStore)
-    assert not added.trusted
+    assert not added.spec.to_substituter(added).trusted
 
 
 def test_an_unreadable_directory_is_left_to_the_daemon(tmp_path: Path) -> None:
@@ -219,7 +218,7 @@ async def test_a_cache_of_another_store_directory_holds_a_content_address_under_
     """`store-api.cc:461`: the path is made again for the substituter's store directory."""
     queue, cache = await _fnord_queue(tmp_path)
     assert HERE != THERE
-    candidate = await queue.get_substituter(HERE, [Substituter(cache)], ca=FILE_CA)
+    candidate = await queue.get_substituter(HERE, [cache.spec.to_substituter(cache)], ca=FILE_CA)
     assert candidate is not None
     assert candidate.path_info.path == HERE
     assert candidate.store_path == THERE
@@ -228,13 +227,13 @@ async def test_a_cache_of_another_store_directory_holds_a_content_address_under_
 async def test_a_cache_of_another_store_directory_has_no_path_without_its_address(tmp_path: Path) -> None:
     """`store-api.cc:471`: a path with no content address is not looked for there."""
     queue, cache = await _fnord_queue(tmp_path)
-    assert await queue.get_substituter(HERE, [Substituter(cache)]) is None
+    assert await queue.get_substituter(HERE, [cache.spec.to_substituter(cache)]) is None
 
 
 async def test_a_cache_of_another_store_directory_has_no_path_with_references(tmp_path: Path) -> None:
     """`store-api.cc:481`: across store directories only a content-addressed path with no references."""
     queue, cache = await _fnord_queue(tmp_path, references=PATH.name)
-    assert await queue.get_substituter(HERE, [Substituter(cache)], ca=FILE_CA) is None
+    assert await queue.get_substituter(HERE, [cache.spec.to_substituter(cache)], ca=FILE_CA) is None
 
 
 async def test_a_daemon_cache_ranks_by_its_nix_cache_info_unless_a_priority_is_given(tmp_path: Path) -> None:
@@ -244,7 +243,7 @@ async def test_a_daemon_cache_ranks_by_its_nix_cache_info_unless_a_priority_is_g
     configured = LocalBinaryCacheSpec(path=_cache(tmp_path / "configured"), priority=5).to_store("configured")
     for store in (*added, configured):
         await store.start()
-    assert [store.priority for store in (*added, configured)] == [30.0, 10.0, 5.0]
+    assert [store.spec.to_substituter(store).priority for store in (*added, configured)] == [30.0, 10.0, 5.0]
 
 
 async def test_want_mass_query_comes_from_the_url_before_nix_cache_info(tmp_path: Path) -> None:

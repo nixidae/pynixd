@@ -78,7 +78,8 @@ def test_url_parameters_reach_the_backend() -> None:
     stores: dict[Any, Any] = {}
     added = _add_substituter_stores(stores, [f"{LOCAL}/?trusted=1&priority=10"], PynixdSettings())
     caches = [store for store in added if is_http_binary_cache(store)]
-    assert [(store.url.rstrip("/"), store.trusted, store.priority) for store in caches] == [(LOCAL, True, 10.0)]
+    policies = [(store.url.rstrip("/"), store.spec.to_substituter(store)) for store in caches]
+    assert [(url, policy.trusted, policy.priority) for url, policy in policies] == [(LOCAL, True, 10.0)]
     assert len(added) == 1
     assert _add_substituter_stores(stores, [f"{LOCAL}?priority=10&trusted=1"], PynixdSettings()) == []
 
