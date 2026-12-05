@@ -13,6 +13,7 @@ from .. import state as state_collector
 from ..daemon_extensions.pynixd_state import PynixdStateRequest, PynixdStateResponse
 from ..exceptions import OpNotImplementedError
 from ..serde.auth import Role
+from ..session import detached
 from ..state_models import FederatedError, StateReport
 from ._base import Handler, read_request
 
@@ -42,7 +43,7 @@ async def _query_one(
     if PynixdStateRequest.name not in store.features:
         return FederatedError(error="state op not advertised by this store")
     try:
-        with anyio.fail_after(timeout):
+        with anyio.fail_after(timeout), detached():
             resp = await store.execute(
                 PynixdStateRequest(version=1, wants=wants, federated=False),
             )

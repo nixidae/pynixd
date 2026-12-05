@@ -23,7 +23,7 @@ from . import metrics
 from .answer import Answer
 from .exceptions import NarGone, OpNotImplementedError, leaves
 from .serde import StorePath
-from .session import NO_SESSION, SharedGroup
+from .session import NO_SESSION, SharedGroup, detached
 from .store import is_binary_cache
 from .store.abilities import LocalFSStore
 from .store.local_db import write_router
@@ -664,7 +664,8 @@ class SubstitutionQueue:
         started = time.monotonic()
         try:
             with anyio.fail_after(self.ctx.settings.substitution_query_timeout):
-                found = await store.query_path_info(there)
+                with detached():
+                    found = await store.query_path_info(there)
         except OpNotImplementedError:
             counted("unsupported")
             return SubstitutionQueryResult(store_id=store.store_id, path_info=None, query_succeeded=False)

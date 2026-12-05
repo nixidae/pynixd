@@ -16,6 +16,7 @@ from ..exceptions import ClosingError, error_text
 from ..op_routes import OpRoute
 from ..serde import QueryPathInfoRequest
 from ..serde.context import ReadContext, WriteContext
+from ..session import detached
 from ..store.local_db import LocalDBStore
 from ..store.nar_reader import NarShadow
 from ._base import Handler, read_request
@@ -42,12 +43,14 @@ class NarFromPathHandler(Handler):
         """Stream the NAR of the decoded *req*."""
         # 2. Query path info to determine nar_size
         store: ScheduledStore | LocalDBStore = ctx.proxy.local_store
-        info_resp = await store.execute(QueryPathInfoRequest(path=req.path))
+        with detached():
+            info_resp = await store.execute(QueryPathInfoRequest(path=req.path))
         if (not info_resp.valid or info_resp.info is None) and (
             mapped_store := ctx.proxy.store_for_output_path(str(req.path))
         ) is not None:
             store = mapped_store
-            info_resp = await store.execute(QueryPathInfoRequest(path=req.path))
+            with detached():
+                info_resp = await store.execute(QueryPathInfoRequest(path=req.path))
         if not info_resp.valid or info_resp.info is None:
             # NIX-DEVIATION (#27): `narFromPath` at `daemon.cc:918` throws
             # after `stopWork`, so Nix writes `STDERR_LAST`, then the error,

@@ -17,6 +17,7 @@ from pynixd_store.store_path import StorePath
 
 from ..activity import fields, next_activity_id
 from ..serde import BuildResultStatus
+from ..session import detached
 from ..store.base import unmarked
 from ..store.local_db import write_router
 from ..trust import warning_text
@@ -283,7 +284,7 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
                 await self._say(LogStopActivity(act_id=substitute))
 
     async def _is_valid_local_path(self, path: StorePath) -> bool:
-        with unmarked():
+        with unmarked(), detached():
             return await self.engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
 
 

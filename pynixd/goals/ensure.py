@@ -38,6 +38,7 @@ from ..serde import (
     LogNext,
     Realisation,
 )
+from ..session import detached
 from ..store.base import unmarked
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
@@ -123,7 +124,7 @@ async def _held_and_valid(engine: GoalEngine, path: StorePath) -> bool:
     """
     if engine.hold is not None:
         await engine.hold([path])
-    with unmarked():
+    with unmarked(), detached():
         return await engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
 
 
@@ -388,7 +389,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         if self.build_mode == BuildMode.REPAIR:
             return await self._repair_opaque(store_path)
         path = StorePath(path=self.derived_path.drv_path)
-        with unmarked():
+        with unmarked(), detached():
             valid = await self.engine.ctx.local_store.is_valid_path(path)
         if valid:
             return self._opaque_success(store_path)
@@ -407,7 +408,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # The backend is asked, not the map alone: a backend that lost the path
         # made this succeed and the first read fail (nixidae/nixidae#1382). A
         # denied mapping is dropped, and the path is substituted as if unmapped.
-        if store_path in await self.engine.ctx.backend_holds({store_path}):
+        with detached():
+            held = await self.engine.ctx.backend_holds({store_path})
+        if store_path in held:
             log.debug("opaque_path_resident_on_backend", path=str(store_path))
             return self._opaque_success(store_path)
 
@@ -857,7 +860,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
                 return False
             for key, realisation in built.items():
                 produced = StorePath(str(realisation.out_path))
-                with unmarked():
+                with unmarked(), detached():
                     valid = await store.is_valid_path(produced)
                 if not valid:
                     return False
@@ -1292,12 +1295,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             # store directory in front of it again, and `IsValidPath` needs
             # the whole path.
             out_path = StorePath(str(realisation.out_path))
-            with unmarked():
+            with unmarked(), detached():
                 valid = await self.engine.ctx.local_store.is_valid_path(out_path)
             if not valid:
                 continue
             try:
-                with unmarked():
+                with unmarked(), detached():
                     await self.engine.ctx.local_store.register_drv_output(realisation, StorePath(path=str(keyed_drv)))
             except Exception:
                 log.warning("register_drv_output_failed", drv_output=str(realisation.id), exc_info=True)
@@ -1329,7 +1332,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         text = unparse_basic_derivation(basic)
         references = {str(path) for path in basic.input_srcs}
         try:
-            path = await self.engine.ctx.local_store.add_text_to_store(name, text, references)
+            with detached():
+                path = await self.engine.ctx.local_store.add_text_to_store(name, text, references)
         except Exception:
             log.warning("resolved_derivation_not_stored", drv_path=str(original), exc_info=True)
             return original
@@ -1361,7 +1365,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         return await self.engine.contents_good(path, self._say_at)
 
     async def _is_valid(self, path: StorePath) -> bool:
-        with unmarked():
+        with unmarked(), detached():
             return await self.engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
 
     async def _repair_if_valid(

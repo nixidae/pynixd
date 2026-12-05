@@ -36,6 +36,7 @@ from ..serde import (
     Realisation,
     StorePath,
 )
+from ..session import detached
 from ..system_features import KNOWN_FEATURES, PROBE_SYSTEMS
 from .abilities import GcStore, LogStore, OptimiseStore, SignatureStore, VerifyStore
 from .pool import ConnectionPool
@@ -965,7 +966,8 @@ class DaemonStore(
 
         sp = StorePath(path=str(drv_store_path))
 
-        found = await self.query_path_info(sp)
+        with detached():
+            found = await self.query_path_info(sp)
         if found is None:
             log.warning("drv_not_found", drv_path=str(drv_store_path), reason="not_valid")
             return None

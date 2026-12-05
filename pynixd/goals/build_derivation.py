@@ -19,6 +19,7 @@ from ..serde import (
     BuildResult,
     BuildResultStatus,
 )
+from ..session import detached
 from ..store.base import unmarked
 from .goal import ExecutionGoal
 from .results import GoalResult, goal_failure
@@ -323,5 +324,5 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
             await anyio.sleep(0.05)
 
     async def _is_valid_local_path(self, path: StorePath) -> bool:
-        with unmarked():
+        with unmarked(), detached():
             return await self.engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))

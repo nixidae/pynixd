@@ -548,7 +548,8 @@ class GoalEngine:
         if hold is not None:
             await hold(paths)
         request = QueryValidPathsRequest(paths=set(paths), substitute=0)
-        response = await self.ctx.local_store.execute(request, mark=False)
+        with session.detached():
+            response = await self.ctx.local_store.execute(request, mark=False)
         held = {str(path) for path in response.paths}
         attempts: dict[StorePath, SubstituteAttempt] = {}
         for path in paths:

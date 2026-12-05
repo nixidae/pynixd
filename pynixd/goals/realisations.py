@@ -31,6 +31,7 @@ from pynixd_store.drv_hash import output_hashes
 
 from ..exceptions import BackendError, CacheFault
 from ..serde import DrvOutput, Realisation, StorePath
+from ..session import detached
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -77,7 +78,8 @@ async def realisations_of(
         if digest is None:
             return None
         key = f"sha256:{digest}!{output_name}"
-        realisation = await store.find_realisation(DrvOutput(key), drv_path, by_path=False)
+        with detached():
+            realisation = await store.find_realisation(DrvOutput(key), drv_path, by_path=False)
         if realisation is None:
             return None
         answer[key] = realisation
@@ -151,7 +153,8 @@ async def _first_holding(
     failed = False
     for store in substituters:
         try:
-            found = await store.find_realisation(key, drv_path, by_path=by_path)
+            with detached():
+                found = await store.find_realisation(key, drv_path, by_path=by_path)
         except (CacheFault, BackendError, DaemonProtocolError, OSError, EOFError):
             log.warning(
                 "substituter_realisation_failed", store_id=str(store.store_id), drv_output=str(key), exc_info=True

@@ -26,6 +26,7 @@ from ..serde import (
     QueryMissingResponse,
     QuerySubstitutablePathInfosRequest,
 )
+from ..session import detached
 from ..store.base import unmarked
 from ..substitution_queue import SubstitutionAvailability
 from .goal import ExecutionGoal
@@ -477,7 +478,7 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
                 self._enqueue(walk, DerivedPath.opaque(StorePath(reference)))
 
     async def _is_valid(self, path: StorePath) -> bool:
-        with unmarked():
+        with unmarked(), detached():
             return await self.engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
 
     async def _can_substitute(self, path: StorePath, ca: ContentAddress | None = None) -> SubstitutionAvailability:

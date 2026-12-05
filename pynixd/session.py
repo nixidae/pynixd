@@ -52,6 +52,12 @@ def entered(session: Session) -> Iterator[None]:
         _CURRENT.reset(token)
 
 
+def detached() -> contextlib.AbstractContextManager[None]:
+    """Run the body under `NO_SESSION`: pynixd's own lookup inside an operation, which the client neither sees nor
+    configures."""
+    return entered(NO_SESSION)
+
+
 async def _in_session(session: Session, fn: Callable[..., Awaitable[object]], *args: object) -> None:
     with entered(session):
         await fn(*args)

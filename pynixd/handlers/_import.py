@@ -9,6 +9,7 @@ import structlog
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 
 from ..serde.auth import Role
+from ..session import detached
 from ..store.local_db import LocalDBStore
 from ..store.transfer import stream_paths_store_to_store
 from ..write_router import WriteClient
@@ -73,9 +74,10 @@ async def pull_backend_references(ctx: RequestContext, references: Iterable[Stor
     for store, refs in by_store.values():
         if missing := refs - set(held.paths):
             logger.info("pull_backend_references", store_id=store.store_id, paths=sorted(map(str, missing)))
-            await stream_paths_store_to_store(
-                store, ctx.proxy.local_store, missing, peer_store_id=store.store_id, direction="in"
-            )
+            with detached():
+                await stream_paths_store_to_store(
+                    store, ctx.proxy.local_store, missing, peer_store_id=store.store_id, direction="in"
+                )
 
 
 async def sign_admins_paths(ctx: RequestContext, sent: Mapping[str, UnkeyedValidPathInfo | None]) -> bool:
