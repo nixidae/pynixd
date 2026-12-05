@@ -157,7 +157,12 @@ class Scheduler:
         self.trace = PlacementTrace(None, ctx.settings.placement_trace)
         """Writes nothing until `start` hands it the database, which the local store opens after this."""
         self.estimator = TransferEstimator(
-            self.local_store, lambda: self.stores, ctx.stores, self.ranker.settings, self.trace
+            self.local_store,
+            lambda: ctx.instance_state,
+            lambda: self.stores,
+            ctx.stores,
+            self.ranker.settings,
+            self.trace,
         )
         self.estimator.substitutes.on_learned = self.trigger
         self.placer: Placer[ScheduledStore] = Placer(
@@ -190,6 +195,7 @@ class Scheduler:
             strip_handled_features=self.allocator.strip_handled_features,
             stream=functools.partial(stream_paths_store_to_store, flights=Flights()),
             marks=lambda: local.db,
+            records=lambda: ctx.instance_state,
             add_build_log=lambda name, text: write_router(local).add_build_log(name, text),
             output_locations=ctx.output_locations,
             trace=self.trace,
@@ -358,7 +364,7 @@ class Scheduler:
             return False
         options = next((c.options for c in askers if c.options is not None), None)
         builders, pools = await self.reach(options, askers)
-        db = self.local_store.db
+        db = self.ctx.instance_state
         ms = None if db is None else await db.expected_build_ms(identity_of(derivation))
         kind = AheadKind(
             platform=derivation.platform,
@@ -391,7 +397,7 @@ class Scheduler:
         hint = None
         memory = None
         cores_used = None
-        if (db := self.local_store.db) is not None:
+        if (db := self.ctx.instance_state) is not None:
             identity = identity_of(request.derivation)
             hint = await db.expected_build_ms(identity)
             memory = await db.memory_model(identity)

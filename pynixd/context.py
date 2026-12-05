@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from nix_daemon_protocol.store_path import StorePath
+    from pynixd_store.instance_state import InstanceState
     from pynixd_store.local_store_db import LocalStoreDB
 
     from .config import PynixdSettings
@@ -72,6 +73,9 @@ class PynixdContext:
     """Configured stores whose start failed, out of `_stores`; a build that only one of them could take names its
     error (nixidae/nixidae#1572)."""
     db: LocalStoreDB | None = None
+    instance_state: InstanceState | None = None
+    """The instance's records (`docs/design/store-architecture.md`, "Data owners"); `Server.start` sets it over the
+    local store's database, and it stays `None` when that store has none."""
     scheduler: Scheduler | None = None
     session_builders: SessionBuilders | None = None
     """The stores of trusted clients' `builders`; `Server` sets it."""

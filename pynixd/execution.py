@@ -226,8 +226,6 @@ class Sandbox(Answers, Protocol):
     """A local store that pynixd's own builder builds into (`docs/design/builder.md`)."""
 
     @property
-    def db(self) -> Records: ...
-    @property
     def engine(self) -> Engine: ...
 
     async def local_build_settings(
@@ -588,6 +586,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         strip_handled_features: Callable[[QueuedBuild], None],
         stream: Streams[S | L | H],
         marks: Callable[[], Marks | None],
+        records: Callable[[], Records | None],
         add_build_log: Callable[[str, bytes], Awaitable[object]],
         output_locations: MutableMapping[str, StoreId],
         trace: PlacementTrace,
@@ -611,6 +610,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         self.strip_handled_features = strip_handled_features
         self.stream = stream
         self._marks = marks
+        self._records = records
+        """The instance's records (`InstanceState`), or `None` when the instance keeps none."""
         self._add_build_log = add_build_log
         self.output_locations = output_locations
         self.trace = trace
@@ -1254,8 +1255,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             build.trace.event(
                 "oom_kill", {"pynixd.cores": used.killed_cores, "pynixd.peak_memory_bytes": used.killed_peak_bytes}
             )
-        here, observation = self.here, build.observation
-        if not used.killed_cores or here is None or observation is None:
+        records, observation = self._records(), build.observation
+        if not used.killed_cores or records is None or observation is None:
             return
         killed = BuildObservation(
             store_id=observation.store_id,
@@ -1265,7 +1266,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             cores=used.killed_cores,
             oom_kills=1,
         )
-        await here.db.record_build_observation(identity_of(build.request.derivation), killed)
+        await records.record_build_observation(identity_of(build.request.derivation), killed)
 
     async def _record_observation(self, build: QueuedBuild, resp: BuildDerivationResponse) -> None:
         """Write what this build cost, for the next build of the same identity.
@@ -1275,8 +1276,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         nixidae/nixidae#1001.
         """
         observation = build.observation
-        here = self.here
-        if here is None or observation is None:
+        records = self._records()
+        if records is None or observation is None:
             return
         observation.status = int(resp.result.status)
         observation.cpu_user_us = resp.result.cpu_user.value if resp.result.cpu_user else None
@@ -1300,7 +1301,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                 observation.host_cpu_system_us = used.host_cpu_system_us
                 observation.host_peak_memory_bytes = used.host_peak_memory_bytes
         identity = identity_of(build.request.derivation)
-        observation_id = await here.db.record_build_observation(identity, observation)
+        observation_id = await records.record_build_observation(identity, observation)
         if build.placement is not None and observation_id is not None:
             self.trace.observed(build.placement, observation_id)
         log.info(

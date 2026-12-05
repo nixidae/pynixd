@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
     from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsResponse
     from pynixd_store.build_stats import BuildEstimateSource
+    from pynixd_store.instance_state import InstanceState
 
     from .build_queue import BuildQueue, QueuedBuild
     from .config import StoreRankingSettings
@@ -242,12 +243,15 @@ class TransferEstimator:
     def __init__(
         self,
         local_store: Store,
+        records: Callable[[], InstanceState | None],
         stores: Callable[[], Mapping[StoreId, ScheduledStore]],
         answers: Mapping[StoreId, AnswersValidity],
         settings: StoreRankingSettings,
         trace: PlacementTrace,
     ) -> None:
         self.local_store = local_store
+        self.records = records
+        """The instance's measurements, read on each call: the database opens after the scheduler exists."""
         self.stores = stores
         """The stores a build may go to, read on each call: a builder can join or leave between passes."""
         self.answers = answers
@@ -269,7 +273,7 @@ class TransferEstimator:
         now (`missing_input_bytes`); the pull bytes are the identity's
         history, since no output exists before the build.
         """
-        db = self.local_store.db
+        db = self.records()
         if db is None:
             return {}
         identity = identity_of(build.request.derivation)
@@ -361,7 +365,7 @@ class TransferEstimator:
         return build.input_closure
 
     async def _link(self, store_id: StoreId) -> StoreLink:
-        db = self.local_store.db
+        db = self.records()
         if db is None:
             return StoreLink()
         cached = self._links.get(store_id)

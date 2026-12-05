@@ -34,7 +34,8 @@ from pynixd.serde import (
 )
 from pynixd.store import LocalDBStore, LocalStore
 from pynixd_store.build_stats import BuildObservation, identity_of
-from pynixd_store.local_store_db import OBSERVATIONS_KEPT, LocalStoreDB
+from pynixd_store.instance_state import OBSERVATIONS_KEPT, InstanceState
+from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
 from tests._conftest.invariants import Invariant
@@ -271,9 +272,11 @@ async def test_scheduler_local_fasttrack(tmp_path: Path) -> None:
         ssh_port=None,
         unix_path=pynixd_local_path / "socket",
     ) as server:
-        assert pynixd_local.db is not None
+        # The server's own records: the scheduler reads its estimates there, and not through the local store.
+        records = server.ctx.instance_state
+        assert records is not None
         # Pre-seed the DB with "tiny" stats
-        await pynixd_local.db.record_build_observation(
+        await records.record_build_observation(
             identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "tiny-pkg"})),
             BuildObservation(store_id="remote", status=0, build_ms=100),
         )
@@ -327,7 +330,7 @@ async def test_scheduler_local_fasttrack(tmp_path: Path) -> None:
 
 
 async def _peak(db: LocalStoreDB, identity: DerivationIdentity) -> int:
-    model = await db.memory_model(identity)
+    model = await InstanceState(db).memory_model(identity)
     assert model is not None
     return model.peak(1)
 
@@ -345,27 +348,27 @@ async def test_the_memory_model_of_rows_without_cores_is_their_median() -> None:
     async with await LocalStoreDB.open(StoreLayout.chroot(path)) as db:
         testpkg = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "testpkg"}))
         for peak in (500, 300, 400, None):
-            await db.record_build_observation(
+            await InstanceState(db).record_build_observation(
                 testpkg, BuildObservation(store_id="a", status=0, build_ms=1, peak_memory_bytes=peak)
             )
-        await db.record_build_observation(
+        await InstanceState(db).record_build_observation(
             testpkg, BuildObservation(store_id="a", status=BuildResultStatus.MISC_FAILURE, peak_memory_bytes=9000)
         )
 
         assert await _peak(db, testpkg) == 400
         # A VM build costs the host its guest's RAM: the host's peak is the one a store's free memory loses.
         vmpkg = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "vmpkg"}))
-        await db.record_build_observation(
+        await InstanceState(db).record_build_observation(
             vmpkg,
             BuildObservation(store_id="a", status=0, build_ms=1, peak_memory_bytes=300, host_peak_memory_bytes=900),
         )
         assert await _peak(db, vmpkg) == 900
         other = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "otherpkg"}))
-        assert await db.memory_model(other) is None
+        assert await InstanceState(db).memory_model(other) is None
         # `rusage` counts the largest single process; a cgroup counts the whole build.
         mixed = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "mixedpkg"}))
         for source, peak in (("rusage", 100), ("cgroup", 700), ("rusage", 200)):
-            await db.record_build_observation(
+            await InstanceState(db).record_build_observation(
                 mixed,
                 BuildObservation(store_id="a", status=0, build_ms=1, resource_source=source, peak_memory_bytes=peak),
             )
@@ -381,15 +384,15 @@ async def test_pruning_keeps_the_last_successful_build_of_an_identity() -> None:
         conn.execute("CREATE TABLE ValidPaths (id INTEGER PRIMARY KEY, path TEXT UNIQUE)")
     async with await LocalStoreDB.open(StoreLayout.chroot(path)) as db:
         testpkg = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "testpkg"}))
-        await db.record_build_observation(
+        await InstanceState(db).record_build_observation(
             testpkg, BuildObservation(store_id="a", status=0, build_ms=500, peak_memory_bytes=700)
         )
         for _ in range(OBSERVATIONS_KEPT + 1):
-            await db.record_build_observation(
+            await InstanceState(db).record_build_observation(
                 testpkg, BuildObservation(store_id="a", status=BuildResultStatus.MISC_FAILURE, build_ms=1)
             )
 
-        assert await db.expected_build_ms(testpkg) == 500
+        assert await InstanceState(db).expected_build_ms(testpkg) == 500
         assert await _peak(db, testpkg) == 700
 
 
@@ -416,25 +419,27 @@ async def test_expected_build_ms_is_the_median_of_the_identity(tmp_path: Path) -
 
         testpkg = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "testpkg"}))
         for store_id, build_ms in (("a", 500), ("b", 300), ("a", 400)):
-            await db.record_build_observation(testpkg, BuildObservation(store_id=store_id, status=0, build_ms=build_ms))
+            await InstanceState(db).record_build_observation(
+                testpkg, BuildObservation(store_id=store_id, status=0, build_ms=build_ms)
+            )
         # A builder that already held the output built nothing: no estimate.
-        await db.record_build_observation(
+        await InstanceState(db).record_build_observation(
             testpkg, BuildObservation(store_id="a", status=BuildResultStatus.ALREADY_VALID, build_ms=5)
         )
 
-        assert await db.expected_build_ms(testpkg) == 400
+        assert await InstanceState(db).expected_build_ms(testpkg) == 400
 
         # A new attribute is a new shape; the name still answers.
         reshaped = identity_of(
             BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "testpkg", "doCheck": "1"})
         )
         assert reshaped.shape != testpkg.shape
-        assert await db.expected_build_ms(reshaped) == 400
+        assert await InstanceState(db).expected_build_ms(reshaped) == 400
 
         other_system = identity_of(BasicDerivation(platform="aarch64-linux", builder="", env={"pname": "testpkg"}))
-        assert await db.expected_build_ms(other_system) is None
+        assert await InstanceState(db).expected_build_ms(other_system) is None
         other_name = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "otherpkg"}))
-        assert await db.expected_build_ms(other_name) is None
+        assert await InstanceState(db).expected_build_ms(other_name) is None
 
 
 class CpuUtilTestStore(StatsTestStore):

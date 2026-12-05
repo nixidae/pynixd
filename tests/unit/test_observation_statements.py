@@ -5,12 +5,20 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.build_resources import ResourceSample
-from pynixd_store.build_stats import BuildEstimateSource, BuildObservation, DerivationIdentity
+from pynixd_store.build_stats import (
+    BuildEstimateSource,
+    BuildObservation,
+    DerivationIdentity,
+    ExpectedBytes,
+    StoreLink,
+)
 from pynixd_store.db_migrations import BUILD_OBSERVATION_SAMPLE_TABLE, BUILD_OBSERVATION_TABLE
-from pynixd_store.local_store_db import OBSERVATIONS_KEPT
+from pynixd_store.instance_state import OBSERVATIONS_KEPT, InstanceState
+from pynixd_store.local_store_db import LocalStoreDB
+from pynixd_store.store_layout import StoreLayout
 
 if TYPE_CHECKING:
-    from pynixd_store.local_store_db import LocalStoreDB
+    from pathlib import Path
 
 HELLO = DerivationIdentity(name="hello", system="x86_64-linux", shape="s1", keys=("out",), features=())
 RESHAPED = DerivationIdentity(name="hello", system="x86_64-linux", shape="s2", keys=("out",), features=())
@@ -23,7 +31,7 @@ def _built(store: str, build_ms: int) -> BuildObservation:
 
 
 async def _peak(db: LocalStoreDB, identity: DerivationIdentity) -> int:
-    model = await db.memory_model(identity)
+    model = await InstanceState(db).memory_model(identity)
     assert model is not None
     return model.peak(1)
 
@@ -36,10 +44,10 @@ async def _count(db: LocalStoreDB, table: str) -> int:
 
 async def test_an_observation_and_its_samples_are_kept(store_db: LocalStoreDB) -> None:
     samples = (ResourceSample(at_ms=0, cpu_us=1), ResourceSample(at_ms=100, cpu_us=2, memory_bytes=1 << 33))
-    first = await store_db.record_build_observation(
+    first = await InstanceState(store_db).record_build_observation(
         HELLO, BuildObservation(store_id="local", status=BUILT, samples=samples)
     )
-    second = await store_db.record_build_observation(HELLO, _built("local", 10))
+    second = await InstanceState(store_db).record_build_observation(HELLO, _built("local", 10))
     assert first is not None
     assert second is not None
     assert second > first
@@ -48,26 +56,33 @@ async def test_an_observation_and_its_samples_are_kept(store_db: LocalStoreDB) -
 
 async def test_the_estimates_read_the_newest_built_rows(store_db: LocalStoreDB) -> None:
     for build_ms in (100, 200, 300):
-        await store_db.record_build_observation(
+        await InstanceState(store_db).record_build_observation(
             HELLO, BuildObservation(store_id="remote", status=BUILT, build_ms=build_ms, peak_memory_bytes=1 << 33)
         )
-    await store_db.record_build_observation(HELLO, BuildObservation(store_id="remote", status=FAILED, build_ms=9))
-    await store_db.record_build_observation(
+    await InstanceState(store_db).record_build_observation(
+        HELLO, BuildObservation(store_id="remote", status=FAILED, build_ms=9)
+    )
+    await InstanceState(store_db).record_build_observation(
         RESHAPED, BuildObservation(store_id="local", status=BUILT, build_ms=1000, host_peak_memory_bytes=1 << 34)
     )
 
-    assert await store_db.expected_build_ms(HELLO) == 200
+    assert await InstanceState(store_db).expected_build_ms(HELLO) == 200
     assert await _peak(store_db, HELLO) == 1 << 33
     unseen = DerivationIdentity(name="hello", system="x86_64-linux", shape="s3", keys=(), features=())
-    assert await store_db.expected_build_ms(unseen) == 250
+    assert await InstanceState(store_db).expected_build_ms(unseen) == 250
     assert await _peak(store_db, RESHAPED) == 1 << 34
-    assert await store_db.expected_build_ms_on(HELLO, "remote") == (200, BuildEstimateSource.SHAPE_ON_STORE)
-    assert await store_db.expected_build_ms_on(HELLO, "local") == (200, BuildEstimateSource.SHAPE)
-    assert await store_db.expected_build_ms_on(unseen, "local") == (250, BuildEstimateSource.NAME)
+    assert await InstanceState(store_db).expected_build_ms_on(HELLO, "remote") == (
+        200,
+        BuildEstimateSource.SHAPE_ON_STORE,
+    )
+    assert await InstanceState(store_db).expected_build_ms_on(HELLO, "local") == (200, BuildEstimateSource.SHAPE)
+    assert await InstanceState(store_db).expected_build_ms_on(unseen, "local") == (250, BuildEstimateSource.NAME)
 
 
 async def test_an_observation_keeps_its_cores(store_db: LocalStoreDB) -> None:
-    row_id = await store_db.record_build_observation(HELLO, BuildObservation(store_id="local", status=BUILT, cores=12))
+    row_id = await InstanceState(store_db).record_build_observation(
+        HELLO, BuildObservation(store_id="local", status=BUILT, cores=12)
+    )
     assert await store_db.fetchone(f"SELECT cores FROM {BUILD_OBSERVATION_TABLE} WHERE id = {row_id}") == (12,)
 
 
@@ -75,28 +90,30 @@ async def test_the_link_and_the_bytes_read_the_store_s_rows(store_db: LocalStore
     remote = BuildObservation(
         store_id="remote", status=BUILT, build_ms=50, inputs_bytes=1000, inputs_ms=1000, pull_bytes=4000, pull_ms=2000
     )
-    await store_db.record_build_observation(HELLO, remote)
+    await InstanceState(store_db).record_build_observation(HELLO, remote)
     local = BuildObservation(store_id="local", status=BUILT, build_ms=7, pull_bytes=0, pull_ms=1)
-    await store_db.record_build_observation(HELLO, local)
+    await InstanceState(store_db).record_build_observation(HELLO, local)
 
-    link = await store_db.store_link("remote")
+    link = await InstanceState(store_db).store_link("remote")
     assert (link.send_bytes_per_s, link.receive_bytes_per_s) == (1000.0, 2000.0)
-    expected = await store_db.expected_bytes(HELLO, "remote", local_id="local")
+    expected = await InstanceState(store_db).expected_bytes(HELLO, "remote", local_id="local")
     assert (expected.inputs, expected.pull) == (1000, 4000)
 
 
 async def test_the_history_keeps_its_newest_rows_and_its_newest_built_row(store_db: LocalStoreDB) -> None:
-    await store_db.record_build_observation(HELLO, _built("remote", 1))
+    await InstanceState(store_db).record_build_observation(HELLO, _built("remote", 1))
     for _ in range(OBSERVATIONS_KEPT + 3):
-        await store_db.record_build_observation(HELLO, BuildObservation(store_id="remote", status=FAILED))
+        await InstanceState(store_db).record_build_observation(
+            HELLO, BuildObservation(store_id="remote", status=FAILED)
+        )
     assert await _count(store_db, BUILD_OBSERVATION_TABLE) == OBSERVATIONS_KEPT + 1
-    assert await store_db.expected_build_ms(HELLO) == 1
+    assert await InstanceState(store_db).expected_build_ms(HELLO) == 1
 
 
 async def test_the_cores_a_build_kept_busy_are_its_cpu_time_over_its_build_time(store_db: LocalStoreDB) -> None:
     """sg1's hello in a build pod: 12 s user and 5.8 s system in a 15.3 s build, 1.2 cores."""
     for user_s, build_s in ((12.0, 15.3), (40.0, 10.0), (2.0, 10.0)):
-        await store_db.record_build_observation(
+        await InstanceState(store_db).record_build_observation(
             HELLO,
             BuildObservation(
                 store_id="pods",
@@ -106,14 +123,28 @@ async def test_the_cores_a_build_kept_busy_are_its_cpu_time_over_its_build_time(
                 cpu_system_us=5_800_000,
             ),
         )
-    await store_db.record_build_observation(
+    await InstanceState(store_db).record_build_observation(
         HELLO, BuildObservation(store_id="pods", status=FAILED, build_ms=1, cpu_user_us=10**9, cpu_system_us=0)
     )
-    await store_db.record_build_observation(HELLO, BuildObservation(store_id="pods", status=BUILT, build_ms=0))
+    await InstanceState(store_db).record_build_observation(
+        HELLO, BuildObservation(store_id="pods", status=BUILT, build_ms=0)
+    )
 
-    used = await store_db.cores_used(HELLO)
+    used = await InstanceState(store_db).cores_used(HELLO)
     assert used is not None and round(used, 2) == 1.16
     unseen = DerivationIdentity(name="hello", system="x86_64-linux", shape="s3", keys=(), features=())
-    assert await store_db.cores_used(unseen) == used
+    assert await InstanceState(store_db).cores_used(unseen) == used
     other = DerivationIdentity(name="other", system="x86_64-linux", shape="s1", keys=(), features=())
-    assert await store_db.cores_used(other) is None
+    assert await InstanceState(store_db).cores_used(other) is None
+
+
+async def test_records_over_a_database_that_is_not_open_answer_nothing(tmp_path: Path) -> None:
+    records = InstanceState(LocalStoreDB.inactive(StoreLayout.chroot(tmp_path)))
+
+    assert not records.usable
+    assert not records.writable
+    assert await records.record_build_observation(HELLO, _built("local", 10)) is None
+    assert await records.expected_build_ms(HELLO) is None
+    assert await records.expected_build_ms_on(HELLO, "local") == (None, None)
+    assert await records.store_link("local") == StoreLink()
+    assert await records.expected_bytes(HELLO, "local", local_id="local") == ExpectedBytes()

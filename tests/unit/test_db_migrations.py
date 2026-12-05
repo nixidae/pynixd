@@ -30,6 +30,7 @@ from pynixd_store.db_migrations import (
     apply_migrations,
     expected_tables,
 )
+from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
 
@@ -253,14 +254,16 @@ class TestBuildStatisticsSurviveARestart:
 
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             assert db.schema.usable, db.schema.reason
-            await db.record_build_observation(HELLO, BuildObservation(store_id="local", status=0, build_ms=1234))
+            await InstanceState(db).record_build_observation(
+                HELLO, BuildObservation(store_id="local", status=0, build_ms=1234)
+            )
 
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as reopened:
-            assert await reopened.expected_build_ms(HELLO) == 1234
+            assert await InstanceState(reopened).expected_build_ms(HELLO) == 1234
 
     async def test_the_statistics_are_off_when_the_schema_is_not_usable(self, tmp_path: Path) -> None:
         """A store whose tables pynixd cannot bring up must not query them."""
         _nix_database(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             db.schema = db_migrations.SchemaState(version=0, usable=False, reason="test")
-            assert await db.expected_build_ms(HELLO) is None
+            assert await InstanceState(db).expected_build_ms(HELLO) is None

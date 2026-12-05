@@ -28,7 +28,6 @@ give the first and refuse the second, and then every fast path that reads
 from __future__ import annotations
 
 import os
-import statistics
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -40,12 +39,9 @@ import anyio.to_thread
 import structlog
 
 from .bucket_nar_tables import BucketNarTables
-from .build_stats import BuildEstimateSource, ExpectedBytes, StoreLink
-from .builder.usage import UsageSource
 from .database import Backend, DatabaseError, Params, Row, Session
 from .db_migrations import SchemaState
 from .held_by_tables import HeldByTables
-from .memory_model import MemoryPoint, fit
 from .nix_tables import NixTables
 from .placement_tables import PlacementTables
 from .provisioning_tables import ProvisioningTables
@@ -62,9 +58,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.aliases import StorePathSet
 
     from .background import Background
-    from .build_stats import BuildObservation, DerivationIdentity
     from .database import SyncSession
-    from .memory_model import MemoryModel
     from .sql import Statements
 
 log = structlog.get_logger(__name__)
@@ -101,21 +95,7 @@ class RootAttribution:
     exclusive_bytes: int
 
 
-OBSERVATIONS_KEPT = 20
-"""Rows kept per identity and store. Enough for a median that one outlier
-cannot move, and few enough that a store's history stays a few MB."""
-
-LINK_ROWS = 50
-"""A store's newest rows that its link rates read: recent enough to follow a
-change of network, many enough that one stalled transfer does not decide."""
-
 _DEFAULT_REFERENCE_FLUSH_INTERVAL = 5.0
-
-
-def _bytes_per_s(transfers: list[tuple[int, int]]) -> float | None:
-    """Total bytes over total time, for `(bytes, ms)` pairs."""
-    total_ms = sum(ms for _, ms in transfers)
-    return sum(size for size, _ in transfers) * 1000 / total_ms if total_ms else None
 
 
 class LocalStoreDB:
@@ -612,218 +592,6 @@ class LocalStoreDB:
         if self.active and not self.read_only:
             queue = self.pending_build_references if kind == "build" else self.pending_references
             queue.update(str(path) for path in paths)
-
-    async def record_build_observation(self, identity: DerivationIdentity, observation: BuildObservation) -> int | None:
-        """Store one build's cost, and keep the newest `OBSERVATIONS_KEPT` of its identity and store, and its newest `BUILT`.
-
-        Answers the row id, or `None` when nothing was written.
-        """
-        if not self.active or self.read_only or not self.schema.usable:
-            return None
-        key = (identity.name, identity.system, identity.shape, observation.store_id)
-        try:
-            async with self.transaction() as db:
-                await db.execute(
-                    self.sql.observations.insert_derivation_shape,
-                    (
-                        identity.shape,
-                        self.sql.codec.string_list(identity.keys),
-                        self.sql.codec.string_list(identity.features),
-                    ),
-                )
-                row_id = await db.insert(
-                    self.sql.observations.insert_build_observation,
-                    (
-                        *key,
-                        observation.status,
-                        observation.queued_ms,
-                        observation.inputs_ms,
-                        observation.inputs_bytes,
-                        observation.build_ms,
-                        observation.cpu_user_us,
-                        observation.cpu_system_us,
-                        observation.pull_ms,
-                        observation.pull_bytes,
-                        observation.resource_source,
-                        observation.peak_memory_bytes,
-                        observation.io_read_bytes,
-                        observation.io_write_bytes,
-                        observation.cpu_stall_us,
-                        observation.memory_stall_us,
-                        observation.io_stall_us,
-                        observation.host_resource_source,
-                        observation.host_cpu_user_us,
-                        observation.host_cpu_system_us,
-                        observation.host_peak_memory_bytes,
-                        observation.cores,
-                        observation.oom_kills,
-                    ),
-                )
-                await db.executemany(
-                    self.sql.observations.insert_build_observation_sample,
-                    [
-                        (row_id, s.at_ms, s.cpu_us, s.memory_bytes, s.io_read_bytes, s.io_write_bytes)
-                        for s in observation.samples
-                    ],
-                )
-                # The samples first: the subquery finds the rows the next statement removes.
-                pruned = dict(zip(("name", "system", "shape", "store"), key, strict=True), kept=OBSERVATIONS_KEPT)
-                await db.execute(self.sql.observations.prune_build_observation_samples, pruned)
-                await db.execute(self.sql.observations.prune_build_observations, pruned)
-        except DatabaseError:
-            log.warning("record_build_observation_failed", name=identity.name, exc_info=True)
-            return None
-        return row_id
-
-    async def expected_build_ms(self, identity: DerivationIdentity) -> int | None:
-        """The median time of the identity's recent `BUILT` builds, on any store.
-
-        Falls back to the name and system under any shape: a derivation that
-        gained an attribute is still mostly the same build.
-        """
-        if not self.active or not self.schema.usable:
-            return None
-        try:
-            for query, params in (
-                (
-                    self.sql.observations.build_ms_of_shape,
-                    (identity.name, identity.system, identity.shape, OBSERVATIONS_KEPT),
-                ),
-                (self.sql.observations.build_ms_of_name, (identity.name, identity.system, OBSERVATIONS_KEPT)),
-            ):
-                rows = await self.fetchall(query, params)
-                if rows:
-                    return int(statistics.median(int(row[0]) for row in rows))
-        except DatabaseError:
-            log.debug("expected_build_ms_failed", name=identity.name, exc_info=True)
-        return None
-
-    async def memory_model(self, identity: DerivationIdentity) -> MemoryModel | None:
-        """The peak memory of the identity's recent `BUILT` and killed attempts, on any store, as a function of cores.
-
-        A VM build counts its host peak: the guest's RAM is what the host's available memory loses. Falls back to the
-        name and system under any shape, as `expected_build_ms` does.
-        """
-        if not self.active or not self.schema.usable:
-            return None
-        try:
-            for query, params in (
-                (
-                    self.sql.observations.memory_points_of_shape,
-                    (identity.name, identity.system, identity.shape, OBSERVATIONS_KEPT),
-                ),
-                (self.sql.observations.memory_points_of_name, (identity.name, identity.system, OBSERVATIONS_KEPT)),
-            ):
-                rows = await self.fetchall(query, params)
-                if rows:
-                    return fit(
-                        MemoryPoint(
-                            cores=int(cores or 0),
-                            peak_bytes=int(peak),
-                            killed=bool(kills),
-                            whole=source != UsageSource.RUSAGE,
-                        )
-                        for cores, peak, kills, source in rows
-                    )
-        except DatabaseError:
-            log.debug("memory_model_failed", name=identity.name, exc_info=True)
-        return None
-
-    async def cores_used(self, identity: DerivationIdentity) -> float | None:
-        """The median cores the identity's recent `BUILT` builds kept busy: CPU time over build time, on any store.
-
-        Falls back to the name and system under any shape, as `expected_build_ms` does.
-        """
-        if not self.active or not self.schema.usable:
-            return None
-        try:
-            for query, params in (
-                (
-                    self.sql.observations.cpu_of_shape,
-                    (identity.name, identity.system, identity.shape, OBSERVATIONS_KEPT),
-                ),
-                (self.sql.observations.cpu_of_name, (identity.name, identity.system, OBSERVATIONS_KEPT)),
-            ):
-                rows = await self.fetchall(query, params)
-                if rows:
-                    return statistics.median(
-                        (int(user) + int(system or 0)) / (int(build_ms) * 1000) for user, system, build_ms in rows
-                    )
-        except DatabaseError:
-            log.debug("cores_used_failed", name=identity.name, exc_info=True)
-        return None
-
-    async def expected_build_ms_on(
-        self, identity: DerivationIdentity, store_id: str
-    ) -> tuple[int | None, BuildEstimateSource | None]:
-        """The median time of the identity's recent `BUILT` builds on *store_id*, and which history answered.
-
-        Falls back to the shape on any store, then to the name and system.
-        """
-        if not self.active or not self.schema.usable:
-            return None, None
-        shape = (identity.name, identity.system, identity.shape)
-        try:
-            for source, query, params in (
-                (
-                    BuildEstimateSource.SHAPE_ON_STORE,
-                    self.sql.observations.build_ms_of_shape_on_store,
-                    (*shape, store_id),
-                ),
-                (BuildEstimateSource.SHAPE, self.sql.observations.build_ms_of_shape, shape),
-                (BuildEstimateSource.NAME, self.sql.observations.build_ms_of_name, (identity.name, identity.system)),
-            ):
-                rows = await self.fetchall(query, (*params, OBSERVATIONS_KEPT))
-                if rows:
-                    return int(statistics.median(int(row[0]) for row in rows)), source
-        except DatabaseError:
-            log.debug("expected_build_ms_on_failed", name=identity.name, exc_info=True)
-        return None, None
-
-    async def store_link(self, store_id: str) -> StoreLink:
-        """The store's send and receive rates and dispatch round trip, from its newest rows.
-
-        A rate is total bytes over total time, so a large transfer weighs
-        what it moved. The round trip is the median build time of the
-        successes that built nothing: their whole time is delegation.
-        """
-        if not self.active or not self.schema.usable:
-            return StoreLink()
-        try:
-            rows = await self.fetchall(self.sql.observations.store_link, (store_id, LINK_ROWS))
-        except DatabaseError:
-            log.debug("store_link_failed", store_id=store_id, exc_info=True)
-            return StoreLink()
-        sent = [(int(r[1]), int(r[2])) for r in rows if r[1] and r[2]]
-        pulled = [(int(r[3]), int(r[4])) for r in rows if r[3] and r[4]]
-        round_trips = [int(r[5]) for r in rows if r[0] != 0 and r[5] is not None]
-        return StoreLink(
-            send_bytes_per_s=_bytes_per_s(sent),
-            receive_bytes_per_s=_bytes_per_s(pulled),
-            dispatch_ms=int(statistics.median(round_trips)) if round_trips else None,
-        )
-
-    async def expected_bytes(self, identity: DerivationIdentity, store_id: str, *, local_id: str) -> ExpectedBytes:
-        """The median bytes the identity sent to this store, and pulled from any store but *local_id*."""
-        if not self.active or not self.schema.usable:
-            return ExpectedBytes()
-        shape = (identity.name, identity.system, identity.shape)
-        try:
-            inputs = [
-                int(r[0])
-                for r in await self.fetchall(self.sql.observations.inputs_bytes, (*shape, store_id, OBSERVATIONS_KEPT))
-            ]
-            pulls = [
-                int(r[0])
-                for r in await self.fetchall(self.sql.observations.pull_bytes, (*shape, local_id, OBSERVATIONS_KEPT))
-            ]
-        except DatabaseError:
-            log.debug("expected_bytes_failed", name=identity.name, exc_info=True)
-            return ExpectedBytes()
-        return ExpectedBytes(
-            inputs=int(statistics.median(inputs)) if inputs else None,
-            pull=int(statistics.median(pulls)) if pulls else None,
-        )
 
     async def flush_references(self) -> None:
         """Expand the pending seeds over their closures and touch the union.

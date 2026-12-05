@@ -18,6 +18,7 @@ from pynixd.psi import PsiMetric, PsiSnapshot, SystemHealth
 from pynixd_store.build_stats import BuildEstimateSource, BuildObservation, DerivationIdentity, StoreEstimate, StoreLink
 from pynixd_store.database import Row
 from pynixd_store.db_migrations import PLACEMENT_CANDIDATE_TABLE, PLACEMENT_DECISION_TABLE
+from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
 from tests._conftest.placement import FakeBuild, FakeMonitor, FakeStore, cpu
 from tests.unit.test_store_choice import REMOTE
@@ -189,12 +190,14 @@ class TestTheTables:
     async def test_a_local_build_is_no_pull_history(self, db: LocalStoreDB) -> None:
         """A local build records 0 pull bytes; a remote's pull prices the output. nixidae/nixidae#1259."""
         for _ in range(3):
-            await db.record_build_observation(
+            await InstanceState(db).record_build_observation(
                 HELLO, BuildObservation(store_id=str(LOCAL_STORE_ID), status=0, pull_bytes=0)
             )
-        await db.record_build_observation(HELLO, BuildObservation(store_id=str(REMOTE), status=0, pull_bytes=8 * MB))
+        await InstanceState(db).record_build_observation(
+            HELLO, BuildObservation(store_id=str(REMOTE), status=0, pull_bytes=8 * MB)
+        )
 
-        expected = await db.expected_bytes(HELLO, str(REMOTE), local_id=str(LOCAL_STORE_ID))
+        expected = await InstanceState(db).expected_bytes(HELLO, str(REMOTE), local_id=str(LOCAL_STORE_ID))
 
         assert expected.pull == 8 * MB
 
@@ -203,7 +206,9 @@ class TestTheTables:
         trace = PlacementTrace(db, PlacementTraceSettings(enabled=True))
         decision = _decision()
         trace.record(decision)
-        observation_id = await db.record_build_observation(HELLO, BuildObservation(store_id=str(REMOTE), status=0))
+        observation_id = await InstanceState(db).record_build_observation(
+            HELLO, BuildObservation(store_id=str(REMOTE), status=0)
+        )
         assert observation_id is not None
         trace.observed(decision, observation_id)
 

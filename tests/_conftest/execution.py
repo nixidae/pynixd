@@ -342,6 +342,7 @@ def fake_executor(
         strip_handled_features=lambda _build: None,
         stream=stream or Streamed(),  # type: ignore[arg-type]  # zuban-bug: a union type argument fails a callable Protocol; mypy accepts the call
         marks=lambda: None,
+        records=lambda: None if here is None else here.db,
         add_build_log=logs or Logs(),
         output_locations={} if output_locations is None else output_locations,
         builder_may_come=builder_may_come,

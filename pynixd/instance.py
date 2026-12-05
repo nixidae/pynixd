@@ -27,6 +27,7 @@ from pynixd_store.builder.cgroup import default_cores
 from pynixd_store.db_migrations import TARGET_VERSION
 from pynixd_store.drv_hash import configure_memos, sweep_memos
 from pynixd_store.gc import LivenessWatch, pressure_usage
+from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
@@ -1126,6 +1127,7 @@ class Server:
         if isinstance(local_store, LocalDBStore) and self.ctx.scheduler:
             local_store.substitution_queue = self.ctx.scheduler.substitution_queue
         self.ctx.db = local_store.db
+        self.ctx.instance_state = None if self.ctx.db is None else InstanceState(self.ctx.db)
         if self.ctx.db is not None:
             log.info("local_store_db_connected", db_path=str(self.ctx.db.db_path))
         else:
@@ -1369,6 +1371,7 @@ class Server:
         if self.ctx.db:
             await self.ctx.db.close()
             self.ctx.db = None
+            self.ctx.instance_state = None
 
         if self.ctx.scheduler:
             await self.ctx.scheduler.close()
