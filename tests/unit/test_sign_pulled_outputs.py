@@ -21,7 +21,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from nix_daemon_protocol.signature import Signature
 from pynixd.build_job import CENTRAL_SECONDS
 from pynixd.build_queue import BuildQueue
-from pynixd.config import LocalSocketStoreSpec
+from pynixd.daemon_extensions.sign_path_info import SignPathInfoRequest, SignPathInfoResponse
 from pynixd.handlers._import import sign_admins_paths
 from pynixd.provisioning.kubernetes import BuildPodWatch
 from pynixd.serde import (
@@ -36,9 +36,9 @@ from pynixd.serde import (
     ValidPathInfo,
 )
 from pynixd.serde.auth import Role
+from pynixd.session import NO_SESSION, Session, current, entered
+from pynixd.signer import Signer
 from pynixd.store.build_pods import PodAttempt, PodTimes
-from pynixd.store.local_db import LocalDBStore
-from pynixd_store.add import ImportSettings
 from pynixd_store.signing import PublicKey, check_signatures
 from tests._conftest.execution import FakeLocal, FakeSandbox, Streamed, fake_executor, queued
 from tests._conftest.placement import FakeStore
@@ -49,8 +49,9 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.wire_ops import WireRequest
-    from pynixd.connection import ClientConn
+    from pynixd.connection import ClientConn, Connection
     from pynixd.serde.context import RequestContext
+    from pynixd.signer import SigningDaemon
     from pynixd.store.build_pods import BuildPodStore
 
 OUTPUT = "/nix/store/00000000000000000000000000000001-out"
@@ -185,26 +186,30 @@ def _info(path: str) -> ValidPathInfo:
 
 
 class _Store:
-    """A `LocalDBStore` whose engine answers from a dict and whose router records signatures."""
+    """A store that answers from a dict and records signatures, and the instance `Signer` over it."""
 
-    def __init__(self, tmp_path: Path, key_files: Iterable[Path], valid: Iterable[str]) -> None:
-        self.store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path / "store"))
+    def __init__(self, key_files: Iterable[Path], valid: Iterable[str], *, daemon: SigningDaemon | None = None) -> None:
         self.infos = {path: _info(path) for path in valid}
         self.added: dict[str, set[Signature]] = {}
-        settings = ImportSettings(secret_key_files=tuple(str(file) for file in key_files))
+        self.read_under: list[Session] = []
+        files = tuple(str(file) for file in key_files)
 
-        async def settings_() -> ImportSettings:
-            return settings
+        async def key_files_() -> tuple[str, ...]:
+            return files
 
-        async def query_path_info(path: str) -> ValidPathInfo | None:
-            return self.infos.get(path)
+        self.store = Signer(self, key_files_, sign_added_paths=True, daemon=daemon)
 
-        async def add_signatures(path: str, sigs: Iterable[Signature]) -> None:
-            self.added.setdefault(path, set()).update(sigs)
+    async def query_path_info(self, path: StorePath) -> ValidPathInfo | None:
+        self.read_under.append(current())
+        found = self.infos.get(str(path))
+        if found is None:
+            return None
+        info = found.model_copy(deep=True)
+        info.info.sigs = set(self.added.get(str(path), set()))
+        return info
 
-        self.store.engine.settings = settings_  # type: ignore[method-assign]  # a stand-in for the store's nix.conf
-        self.store.engine.query_path_info = query_path_info  # type: ignore[method-assign,assignment]  # no database
-        self.store.router.add_signatures = add_signatures  # type: ignore[method-assign,assignment]  # recorded
+    async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None:
+        self.added.setdefault(str(path), set()).update(sigs)
 
     def vouched(self, path: str, keys: dict[str, PublicKey]) -> int:
         info = self.infos[path].model_copy(deep=True)
@@ -216,7 +221,7 @@ class TestSignPulled:
     @pytest.mark.anyio
     async def test_signs_each_output_with_each_secret_key(self, tmp_path: Path) -> None:
         (file_a, public_a), (file_b, public_b) = _key(tmp_path, "pynixd-a"), _key(tmp_path, "pynixd-b")
-        store = _Store(tmp_path, [file_a, file_b], [OUTPUT])
+        store = _Store([file_a, file_b], [OUTPUT])
 
         await store.store.sign_pulled([StorePath(OUTPUT)])
 
@@ -225,7 +230,7 @@ class TestSignPulled:
 
     @pytest.mark.anyio
     async def test_signs_nothing_without_a_secret_key(self, tmp_path: Path) -> None:
-        store = _Store(tmp_path, [], [OUTPUT])
+        store = _Store([], [OUTPUT])
 
         await store.store.sign_pulled([StorePath(OUTPUT)])
 
@@ -234,7 +239,7 @@ class TestSignPulled:
     @pytest.mark.anyio
     async def test_refuses_an_output_the_pull_left_invalid(self, tmp_path: Path) -> None:
         file, _public = _key(tmp_path, "pynixd-a")
-        store = _Store(tmp_path, [file], [])
+        store = _Store([file], [])
 
         with pytest.raises(Exception, match="is not valid, so pynixd cannot sign it"):
             await store.store.sign_pulled([StorePath(OUTPUT)])
@@ -242,10 +247,23 @@ class TestSignPulled:
     @pytest.mark.anyio
     async def test_fails_on_a_key_file_it_cannot_read(self, tmp_path: Path) -> None:
         """As a local build fails on one (`Store::signPathInfo`)."""
-        store = _Store(tmp_path, [tmp_path / "missing"], [OUTPUT])
+        store = _Store([tmp_path / "missing"], [OUTPUT])
 
         with pytest.raises(FileNotFoundError):
             await store.store.sign_pulled([StorePath(OUTPUT)])
+
+
+@pytest.mark.anyio
+async def test_the_signer_reads_a_path_s_info_outside_the_client_s_session(tmp_path: Path) -> None:
+    """Its lookup is pynixd's own: the client neither sees its log lines nor configures it, as the engine read was."""
+    file, _public = _key(tmp_path, "pynixd-a")
+    store = _Store([file], [OUTPUT])
+
+    with entered(Session()):
+        await store.store.sign_added({OUTPUT: None})
+        await store.store.sign_info(_info(OUTPUT), None)
+
+    assert store.read_under == [NO_SESSION] * 3
 
 
 class TestSignAdded:
@@ -254,8 +272,8 @@ class TestSignAdded:
     @staticmethod
     def _store(tmp_path: Path, *, on: bool = True) -> tuple[_Store, PublicKey]:
         file, public = _key(tmp_path, "pynixd-a")
-        store = _Store(tmp_path, [file], [OUTPUT])
-        store.store.settings = store.store.settings.model_copy(update={"sign_added_paths": on})
+        store = _Store([file], [OUTPUT])
+        store.store.sign_added_paths = on
         return store, public
 
     @pytest.mark.anyio
@@ -301,8 +319,62 @@ class TestSignAdded:
     @pytest.mark.parametrize(("role", "signed"), [(Role.ADMIN, True), (Role.USER, False)])
     async def test_signs_for_an_admin_alone(self, tmp_path: Path, role: Role, signed: bool) -> None:
         store, _public = self._store(tmp_path)
-        ctx = cast("RequestContext", SimpleNamespace(role=role, proxy=SimpleNamespace(local_store=store.store)))
+        ctx = cast("RequestContext", SimpleNamespace(role=role, proxy=SimpleNamespace(ctx=_Instance(store.store))))
 
         assert await sign_admins_paths(ctx, {OUTPUT: None}) is signed
 
         assert bool(store.added) is signed
+
+    @pytest.mark.anyio
+    async def test_an_instance_with_no_signer_signs_nothing(self) -> None:
+        """A local store that is a daemon alone: the instance has no `Signer`, as no store of it signed before."""
+        ctx = cast("RequestContext", SimpleNamespace(role=Role.ADMIN, proxy=SimpleNamespace(ctx=_Instance(None))))
+
+        assert await sign_admins_paths(ctx, {OUTPUT: None}) is False
+
+
+class _Instance:
+    def __init__(self, signer: Signer | None) -> None:
+        self.signer = signer
+
+
+class _Daemon:
+    """A daemon that signs AddToStore with its own keys: records the request and the connection."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[SignPathInfoRequest, object]] = []
+
+    async def op_sign_path_info(
+        self, request: SignPathInfoRequest, suppress_last: bool = False, conn: Connection | None = None
+    ) -> SignPathInfoResponse:
+        del suppress_last
+        self.asked.append((request, conn))
+        signed = request.info.model_copy(deep=True)
+        signed.info.sigs = {Signature("daemon:sig")}
+        return SignPathInfoResponse(info=signed)
+
+
+class TestSignInfo:
+    """AddToStore (op 7): the daemon signs when there is one, else the instance's keys (nixidae/nixidae#1742)."""
+
+    @pytest.mark.anyio
+    async def test_signs_with_the_instance_keys_without_a_daemon(self, tmp_path: Path) -> None:
+        file, public = _key(tmp_path, "pynixd-a")
+        store = _Store([file], [OUTPUT])
+
+        signed = await store.store.sign_info(_info(OUTPUT), None)
+
+        assert check_signatures(signed, {"pynixd-a": public}, "/nix/store") == 1
+
+    @pytest.mark.anyio
+    async def test_the_daemon_signs_on_the_connection_the_add_held(self, tmp_path: Path) -> None:
+        file, _public = _key(tmp_path, "pynixd-a")
+        daemon = _Daemon()
+        store = _Store([file], [OUTPUT], daemon=daemon)
+        conn = cast("Connection", object())
+
+        signed = await store.store.sign_info(_info(OUTPUT), conn)
+
+        assert signed.info.sigs == {Signature("daemon:sig")}
+        assert [held for _request, held in daemon.asked] == [conn]
+        assert store.added == {}

@@ -203,6 +203,7 @@ class Scheduler:
             stream=functools.partial(stream_paths_store_to_store, flights=Flights()),
             marks=lambda: local.db,
             records=lambda: ctx.instance_state,
+            signer=lambda: ctx.signer,
             add_build_log=lambda name, text: write_router(local).add_build_log(name, text),
             output_locations=ctx.output_locations,
             trace=self.trace,

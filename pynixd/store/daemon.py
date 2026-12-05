@@ -39,6 +39,7 @@ from ..serde import (
 from ..session import current, detached
 from ..system_features import KNOWN_FEATURES, PROBE_SYSTEMS
 from .abilities import GcStore, LogStore, OptimiseStore, SignatureStore, VerifyStore
+from .daemon_writes import DaemonWrites
 from .pool import ConnectionPool
 from .probe import (
     ACCEPTED,
@@ -54,9 +55,10 @@ from .scheduled import ProbeState, ScheduledStore
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Set as AbstractSet
+    from collections.abc import Awaitable, Callable, Iterable, Set as AbstractSet
     from contextlib import AbstractAsyncContextManager
 
+    from nix_daemon_protocol.signature import Signature
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.store_path import StorePath
 
@@ -702,6 +704,10 @@ class DaemonStore(
         response = await self.call(request, suppress_last=suppress_last)
         self.forget_path_info(request.path)
         return response
+
+    async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None:
+        """`SignatureStore`: AddSignatures (op 37) over the wire."""
+        await DaemonWrites(self).add_signatures(str(path), sigs)
 
     async def op_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
         """NarFromPath (op 38) — delegate to daemon."""

@@ -10,7 +10,6 @@ from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 
 from ..serde.auth import Role
 from ..session import detached
-from ..store.local_db import LocalDBStore
 from ..store.transfer import stream_paths_store_to_store
 from ..write_router import WriteClient
 
@@ -22,6 +21,7 @@ if TYPE_CHECKING:
 
     from ..serde.context import RequestContext
     from ..store.daemon import DaemonStore
+    from ..store.local_db import LocalDBStore
 
 logger = structlog.get_logger(__name__)
 
@@ -74,12 +74,12 @@ async def pull_backend_references(ctx: RequestContext, references: Iterable[Stor
 
 
 async def sign_admins_paths(ctx: RequestContext, sent: Mapping[str, UnkeyedValidPathInfo | None]) -> bool:
-    """Sign what an admin added to pynixd's own store (`LocalDBStore.sign_added`); whether this store signs.
+    """Sign what an admin added to pynixd's own store (`Signer.sign_added`); whether the instance signs.
 
     *sent*: each path and the info the admin sent, `None` for a content-addressed add.
     """
-    store = ctx.proxy.local_store
-    if ctx.role < Role.ADMIN or not isinstance(store, LocalDBStore):
+    signer = ctx.proxy.ctx.signer
+    if ctx.role < Role.ADMIN or signer is None:
         return False
-    await store.sign_added(sent)
+    await signer.sign_added(sent)
     return True

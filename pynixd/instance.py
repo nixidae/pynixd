@@ -57,6 +57,7 @@ from .recursive import restricted_server
 from .scheduler import Scheduler
 from .serde.protocol import PynixdGCAction
 from .session_builders import SessionBuilders
+from .signer import Signer
 from .state import upstream_in_flight
 from .store import LocalDBStore, LocalStore, Store, preload as preload_stores
 from .store.build_pods import BuildPodStore
@@ -138,6 +139,26 @@ def _adopt_store_dir(local_store: Store) -> None:
         set_real_store_dir(layout.real_store_dir)
     if layout.store_dir != DEFAULT_STORE_DIR:
         set_store_dir(layout.store_dir)
+
+
+def _signer(local_store: Store) -> Signer | None:
+    """The instance `Signer` over a local store pynixd writes; `None` over a daemon alone, which signs nothing.
+
+    The keys are the local store's `secret-key-files`. With a daemon, the daemon signs an AddToStore (op 7).
+    """
+    if not isinstance(local_store, LocalDBStore):
+        return None
+    engine = local_store.engine
+
+    async def key_files() -> tuple[str, ...]:
+        return tuple((await engine.settings()).secret_key_files)
+
+    return Signer(
+        local_store,
+        key_files,
+        sign_added_paths=local_store.settings.sign_added_paths,
+        daemon=local_store.daemon_client if local_store.mode.has_daemon else None,
+    )
 
 
 def _configured_substituters(local_store: Store) -> Sequence[str] | None:
@@ -1128,6 +1149,7 @@ class Server:
             local_store.substitution_queue = self.ctx.scheduler.substitution_queue
         self.ctx.db = local_store.db
         self.ctx.instance_state = None if self.ctx.db is None else InstanceState(self.ctx.db)
+        self.ctx.signer = _signer(local_store)
         if self.ctx.db is not None:
             log.info("local_store_db_connected", db_path=str(self.ctx.db.db_path))
         else:
@@ -1376,6 +1398,7 @@ class Server:
             await self.ctx.db.close()
             self.ctx.db = None
             self.ctx.instance_state = None
+        self.ctx.signer = None
 
         # The stores' hosts are background tasks: this closes the stores too.
         await self._background.aclose()

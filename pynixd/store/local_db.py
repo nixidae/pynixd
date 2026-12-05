@@ -50,14 +50,12 @@ from pynixd_store.signing import (
     hash_keyed_realisation_fingerprint,
     read_secret_keys,
     realisation_fingerprint,
-    sign_path_info,
 )
 from pynixd_store.source import Pieces
 
 from .. import metrics, store as store_package
 from ..activity import BuildActivity, PostBuildHookActivity
 from ..connection import KEPT_FROM_THE_DAEMON
-from ..daemon_extensions.sign_path_info import SignPathInfoResponse
 from ..op_routes import OpRoute, Owned
 from ..serde import (
     BuildDerivationRequest,
@@ -101,7 +99,6 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.logs import LogMessage
-    from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.add import ImportSettings
@@ -593,19 +590,12 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         return await self._daemon.retire_idle_connections()
 
     async def op_sign_path_info(self, request: Any, suppress_last: bool = False, conn: Connection | None = None) -> Any:
-        """SignPathInfo (op 107): the daemon signs when there is one; else this store, with its own keys.
+        """SignPathInfo (op 107) on the daemon. With no daemon the instance `Signer` signs (nixidae/nixidae#1742)."""
+        return await self._daemon.op_sign_path_info(request, suppress_last=suppress_last, conn=conn)
 
-        A store with no daemon has its `secret-key-files` all the same, and signs what it imports with them
-        (`sign_paths`). Relayed to `NoDaemonStore`, an admin's AddToStore fails. nixidae/nixidae#1742.
-        """
-        if self.mode.has_daemon:
-            return await self._daemon.op_sign_path_info(request, suppress_last=suppress_last, conn=conn)
-        path = request.info.path
-        await self.sign_paths([path])
-        signed = await self.engine.query_path_info(str(path))
-        if signed is None:
-            raise PynixdError(f"path '{path}' is not valid, so pynixd cannot sign it")
-        return SignPathInfoResponse(info=signed)
+    async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None:
+        """`SignatureStore`: AddSignatures (op 37) on the route the router picks."""
+        await self.router.add_signatures(str(path), sigs)
 
     # The five operations `Store` declares abstract. `execute` never reaches
     # them: it gives the daemon client every operation the engine does not answer.
@@ -1358,67 +1348,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         if not settings.post_build_hook:
             return None
         return await self._post_build_hook(settings, request.drv_path, out_paths, on_log)
-
-    async def sign_pulled(self, out_paths: Iterable[StorePath]) -> None:
-        """Sign the outputs of a build on another store with this store's `secret-key-files`.
-
-        NIX-DIVERGENCE: Nix copies a hook build's outputs back unsigned
-        (`build-remote.cc:432`). pynixd fronts its builders, so a client that
-        trusts pynixd's key trusts what they built too. The store's own
-        settings, never a client's: a session cannot name the key. A bad key
-        file fails the collection, as it fails a local build.
-        """
-        await self.sign_paths(out_paths)
-
-    async def sign_added(self, sent: Mapping[str, UnkeyedValidPathInfo | None]) -> None:
-        """Sign what an admin added, when `sign_added_paths` is on.
-
-        *sent* maps each path to the info the admin sent, or `None` for a
-        content-addressed add, whose path fixes its content. A path already
-        valid is skipped unread, so a stored NAR hash or reference set that
-        differs is someone else's, and stays unsigned: the signature covers both.
-        One that matches is signed: an admin's `AddToStoreNar` of a valid path
-        is how a path that an untrusted client added gets this store's
-        signature (ekn's `storecheck.resend_unsigned`; `nix copy` skips a valid path).
-
-        NIX-DEVIATION (#27): Nix signs build outputs alone (`derivation-builder.cc:1605`),
-        and its add of a valid path changes nothing (`LocalStore::addToStore`,
-        `local-store.cc:1046`). A store that others build in hands back what its
-        admins pushed too, and a client that trusts only this store's key refuses
-        it unsigned: on sg1 on 2026-11-28 one path of a node environment's 371
-        had no signature, and no node took it. The caller checks the role: an
-        untrusted client's path carries no attestation of pynixd's key
-        (nixidae/nixidae#1009). Off unless `sign_added_paths` is set. To reverse
-        it, show a client that trusts this store's key and must not trust what
-        its admins add.
-        """
-        if self.settings.sign_added_paths:
-            await self.sign_paths(sent.keys(), expected=sent)
-
-    async def sign_paths(
-        self, paths: Iterable[StorePath | str], *, expected: Mapping[str, UnkeyedValidPathInfo | None] | None = None
-    ) -> None:
-        """Sign each valid path with this store's `secret-key-files`; none signs nothing.
-
-        With *expected*, a path whose stored NAR hash or references differ stays unsigned.
-        """
-        keys = await anyio.to_thread.run_sync(read_secret_keys, (await self.engine.settings()).secret_key_files)
-        if not keys:
-            return
-        router = write_router(self)
-        for path in paths:
-            info = await self.engine.query_path_info(str(path))
-            if info is None:
-                raise PynixdError(f"path '{path}' is not valid, so pynixd cannot sign it")
-            want = (expected or {}).get(str(path))
-            if want is not None and (
-                info.info.nar_hash != want.nar_hash
-                or {str(ref) for ref in info.info.references} != {str(ref) for ref in want.references}
-            ):
-                log.warning("sign_skipped_other_content", path=str(path))
-                continue
-            sigs = {Signature(sign_path_info(key, info)) for key in keys}
-            await router.add_signatures(str(path), sigs)
 
     async def _post_build_hook(
         self,

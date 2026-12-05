@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from .provisioning.provisioner import Provisioner
     from .scheduler import Scheduler
     from .session_builders import SessionBuilders
+    from .signer import Signer
     from .store.base import Store
     from .store.daemon import DaemonStore
     from .store.local_daemon import LocalStore
@@ -77,6 +78,9 @@ class PynixdContext:
     instance_state: InstanceState | None = None
     """The instance's records (`docs/design/store-architecture.md`, "Data owners"); `Server.start` sets it over the
     local store's database, and it stays `None` when that store has none."""
+    signer: Signer | None = None
+    """The instance's `secret-key-files` (`docs/design/store-architecture.md`, "StoreService"); `Server.start` sets
+    it over a local store pynixd writes, and it stays `None` over a daemon alone."""
     scheduler: Scheduler | None = None
     session_builders: SessionBuilders | None = None
     """The stores of trusted clients' `builders`; `Server` sets it."""

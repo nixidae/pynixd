@@ -211,6 +211,12 @@ class Records(Protocol):
     ) -> int | None: ...
 
 
+class OutputSigner(Protocol):
+    """The instance `Signer`: what signs the outputs pulled from a builder."""
+
+    async def sign_pulled(self, out_paths: Iterable[StorePath], /) -> None: ...
+
+
 class Roots(Protocol):
     """Temporary roots in a store pynixd builds into itself."""
 
@@ -247,7 +253,6 @@ class Sandbox(Answers, Protocol):
         on_log: Callable[[LogMessage], Awaitable[None]],
         /,
     ) -> str | None: ...
-    async def sign_pulled(self, out_paths: Iterable[StorePath], /) -> None: ...
 
 
 class Streams[E](Protocol):
@@ -587,6 +592,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         stream: Streams[S | L | H],
         marks: Callable[[], Marks | None],
         records: Callable[[], Records | None],
+        signer: Callable[[], OutputSigner | None],
         add_build_log: Callable[[str, bytes], Awaitable[object]],
         output_locations: MutableMapping[str, StoreId],
         trace: PlacementTrace,
@@ -612,6 +618,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         self._marks = marks
         self._records = records
         """The instance's records (`InstanceState`), or `None` when the instance keeps none."""
+        self._signer = signer
+        """The instance `Signer`, or `None` when the instance signs nothing."""
         self._add_build_log = add_build_log
         self.output_locations = output_locations
         self.trace = trace
@@ -1203,8 +1211,9 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             await self._record_observation(build, resp)
         # The outputs alone: the pull brings their closure, which pynixd did
         # not build. A client's own builder signs nothing with pynixd's key.
-        if self.here is not None and store is not self.local_builder and not store.session_only:
-            await self.here.sign_pulled(all_output_paths)
+        signer = self._signer()
+        if signer is not None and store is not self.local_builder and not store.session_only:
+            await signer.sign_pulled(all_output_paths)
         # After the pull, and not before it: `_ensure_opaque` answers success
         # for a path named here, and a failed pull left nothing local to serve.
         for path in all_output_paths:

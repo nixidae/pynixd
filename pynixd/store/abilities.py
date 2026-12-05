@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.query_missing import QueryMissingResponse
+    from nix_daemon_protocol.signature import Signature
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.source import Source
     from pynixd_store.store_path import StorePath
@@ -141,6 +142,10 @@ class SignatureStore(Ability):
     """Takes signatures for its paths: Nix's `Store::addSignatures`."""
 
     operation_name = "Adding signatures"
+
+    @abstractmethod
+    async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None:
+        """Nix's `addSignatures`: merge *sigs* into the signatures of *path*."""
 
 
 class VerifyStore(Ability):
