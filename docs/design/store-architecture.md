@@ -1,7 +1,7 @@
 # The store architecture: the final shape
 
-Status: proposal, awaiting User (2026-12-05). Draft 4, after review rounds
-1 to 5 (log at the end). Nothing here is implemented. Nix 2.35.6 is the
+Status: proposal, awaiting User (2026-12-05). Draft 6, after review rounds
+1 to 8 (log at the end). Nothing here is implemented. Nix 2.35.6 is the
 reference (`nixpkgs` `nix.src`).
 
 The question is not how to fit a custom store into the present code. It is
@@ -27,14 +27,14 @@ the best final shape of pynixd's stores, and then the steps to reach it.
   caches and keys.
 - Only `LocalDBStore` can be served. Its 108 methods hold the engine's
   answers, the daemon and its routes, signing, and about 450 lines of
-  building here. 22 sites ask `isinstance(store, LocalDBStore)`; 41
-  annotations name it.
+  building here. 22 sites ask `isinstance(store, LocalDBStore)`, and 27
+  annotations in 14 files name it.
 - Building is a property of a store; a build pod is a store that "holds no
   paths" (`BuildPodStore`).
-- Session state is a `client` argument. Of 115 functions in `pynixd/store`
-  that take it, 113 only pass it on or ignore it. In all of `pynixd`, 24 of
-  176 read a field: `options` 18 times, the log sink 8, the trace 3, the
-  database reader 2. No store reads the trust role.
+- Session state is a `client` argument. Of the 115 functions in
+  `pynixd/store` that take it, 113 only pass it on or ignore it; the two
+  that read it read `options` and the log sink. No store reads the trust
+  role. Eight more functions take a `logs: ClientConn`.
 - Absent abilities are `None` fields and spec flags, or methods that raise:
   `BucketEngine` declares verify, optimise, `add_placed` and build logs and
   raises `NoFiles`; a cache without a key has `add_to_store` and refuses.
@@ -50,26 +50,32 @@ time (`store-api.hh:503`, `:575`).
 
 - **P1. Abilities by inheritance, work by composition.** An ability is an
   abstract class with no state and no `__init__`; it inherits `Store`, as
-  `GcStore : virtual Store` does. One implementation class per family
-  (`EngineStore`, `BinaryCacheStore`, `DaemonStore`) implements its methods
-  over parts. The factory composes the concrete class from the family and
-  the abilities its configuration has (below).
+  `GcStore : virtual Store` does. Each concrete class is declared, `@final`,
+  and lists its abilities; a shared implementation base holds the parts and
+  the methods. zuban then checks every concrete class against every ability
+  it claims (round 7's stub). zuban names only one missing method of
+  several (the stub's class lacked two; zuban named one), so a unit test
+  also asserts `__abstractmethods__` is empty for each `@final` store class
+  and names them all.
 - **P2. One interface, Nix's names.** `Store` and its abilities hold Nix's
   methods with plain types: no wire request, connection, scheduler field or
   policy.
 - **P3. Any store can be served.** A front serves a `StoreService`: a `Store`
-  and the goal engine. Nix's daemon serves any `Store` (`daemon.hh:11`).
+  and what builds for it. Nix's daemon serves any `Store` (`daemon.hh:11`).
 - **P4. Building is not a property of a store.** A builder builds into a
   store; the scheduler holds builders.
 - **P5. Session state is a context.** A context variable holds the client's
   options, log sink, trace and temp-roots handles, as Nix keeps them per
   worker.
-- **P6. An absent ability is an absent class.** No method raises because
-  the store cannot. `isinstance(store, Ability)` asks; `require(store,
-  Ability)` asks and fails with Nix's "%s not supported by store '%s'"
-  (`store-cast.hh`). Nix calls each `require` after `startWork`
-  (`daemon.cc:694`, `:705`, `:723`, `:775`, `:1017`): the op fails, the
-  session stays.
+- **P6. An absent ability is an absent class.** None of pynixd's own stores
+  has a method that raises because the store cannot. `isinstance(store,
+  Ability)` asks; `require(store, Ability)` asks and fails with Nix's "%s
+  not supported by store '%s'" (`store-cast.hh`). Nix calls each `require`
+  after `startWork` (`daemon.cc:694`, `:705`, `:723`, `:775`, `:1017`): the
+  op fails, the session stays. A wire store is the exception, as Nix's
+  `RemoteStore` is: its abilities are its peer's, which can change with the
+  protocol version (ops 47 to 50 need 1.36 or 1.38) or a reconnect, so it
+  declares every ability and relays the peer's refusal.
 - **P7. Data has one owner.** A store's catalog holds what is true of its
   paths. The scheduler's records belong to the instance.
 
@@ -77,11 +83,11 @@ time (`store-api.hh:503`, `:575`).
 
 ```
 fronts       daemon protocol · HTTP cache · REAPI · FUSE              serve a StoreService
-service      StoreService = Store + goals (substituters, scheduler, instance keys)
+service      StoreService = Store + builds (the goals, or forward to a daemon)
                └─ RestrictedService: recursive Nix
-stores       EngineStore · DaemonStore · BinaryCacheStore · LocalStoreSubstituter
+stores       EngineStore family · DaemonStore · BinaryCacheStore family · LocalStoreSubstituter
                └─ RoutedStore (stage: engine + daemon, routes, shadow)
-parts        Catalog: Sqlite, Postgres, Layered · Content: Disk, Overlay, Lower, Bucket
+parts        Catalog (Sqlite, Postgres) · Content (Disk, Overlay, Bucket) · Lower
              StateDir (roots, locks, logs) · PathInfoCache · a store key (caches, bucket)
 ───────
 builders     SandboxBuilder · RemoteBuilder · PodBuilder                held by the scheduler
@@ -93,10 +99,10 @@ instance     InstanceState (records, placements, provisioning) · Signer · Mach
 
 | ability | methods | Nix |
 | --- | --- | --- |
-| `Store` (every store) | `is_valid_path`, `query_path_info`, `query_path_infos`, `query_valid_paths`, `query_path_from_hash_part`, `read_nar`, `read_derivation`, `query_realisation`, `download_size`, `query_closure`, `query_closure_with_info` (a default over `query_path_info`; engines override), `start`, `close`; `store_dir`, `human_readable_uri`, `keeps_provenance` | `Store` |
-| `WritableStore` | `add_to_store`, `add_to_store_from_dump` (op 7), `add_to_store_scanning` (op 1001), `add_multiple_to_store`, `register_drv_output` | `Store`, unsupported on a read-only store |
-| `IndexedStore` | `query_all_valid_paths`, `query_referrers`, `query_valid_derivers`, `query_derivation_output_map(s)` | unsupported in base (`store-api.hh:503`, `:575`) |
-| `GcStore` | `collect_garbage`, `find_roots`, `add_temp_root(s)`, `add_indirect_root`, `add_perm_root` | `GcStore`, `IndirectRootStore`, `LocalFSStore::addPermRoot` |
+| `Store` (every store) | `is_valid_path`, `query_path_info`, `query_path_infos`, `query_valid_paths`, `query_path_from_hash_part`, `read_nar`, `read_derivation`, `query_realisation`, `download_size`, `query_valid_derivers` (default: none), `query_derivation_output_map` (default: from the derivation and its realisations), `add_temp_root` (default: nothing to root), `query_closure`, `query_closure_with_info` (default over `query_path_info`), `start`, `close`; `store_dir`, `human_readable_uri`, `keeps_provenance` | `Store`, with its defaults (`store-api.hh:586`, `:862`; `store-api.cc:447`) |
+| `WritableStore` | `add_to_store`, `add_to_store_from_dump` (op 7), `add_to_store_scanning` (op 1001), `add_multiple_to_store`, `register_drv_output` | `Store`, refused by a read-only store |
+| `IndexedStore` | `query_all_valid_paths`, `query_referrers` | unsupported in base (`store-api.hh:503`, `:575`) |
+| `GcStore` | `collect_garbage`, `find_roots`, `add_indirect_root`, `add_perm_root` | `GcStore`, `IndirectRootStore`, `LocalFSStore::addPermRoot` |
 | `PolicyGcStore(GcStore)` | `mark_paths`, `plan_collection(policy)`, `roots_report`, held-by records | none: pynixd's ops 101, 110 |
 | `LogStore` | `get_build_log`, `add_build_log` | `LogStore` |
 | `SignatureStore` | `add_signatures` | `Store::addSignatures` |
@@ -104,118 +110,144 @@ instance     InstanceState (records, placements, provisioning) · Signer · Mach
 | `OptimiseStore` | `optimise_store` | `Store::optimiseStore` |
 | `NarHashIndex` | `query_path_from_nar_hash` | none: the HTTP cache's `/nar/<hash>` |
 | `LocalFSStore` | `files_of(path)` | `LocalFSStore` |
-| `LocalBuildStore(LocalFSStore)` | `place`, `register_placed`, path locks | `LocalBuildStoreConfig` (`local-store.hh:36`) |
+| `LocalBuildStore(LocalFSStore, WritableStore)` | `place`, `register_placed`, path locks | `LocalBuildStoreConfig` (`local-store.hh:36`) |
 | `BuildingStore` | `build_paths(_with_results)`, `build_derivation`, `ensure_path`, `query_missing`, `query_substitutable_paths`, `query_substitutable_path_info(s)`, `query_valid_paths(substitute=True)` | `RemoteStore` forwards these |
 
-`NIX-DEVIATION` candidate: Nix gives perm and indirect roots to
-`LocalFSStore` only. pynixd keeps roots in its state directory and catalog
-(`PynixdGCRoot`), so a store with no files has them too.
+`require` is `def require[A: Store](store: Store, ability: type[A]) -> A`.
+zuban accepts an abstract class there, and narrows after `isinstance`
+(round 7).
 
-### Every class against every ability
+### The concrete classes
 
-| class, configuration | Wr | Ix | Gc | Pol | Log | Sig | Ver | Opt | NarH | FS | Bld | Building |
+| class | Wr | Ix | Gc | Pol | Log | Sig | Ver | Opt | NarH | FS | Bld | Building |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `EngineStore`, disk | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | |
-| `EngineStore`, disk, read-only | | ✓ | ✓ | ✓ | | | ✓ | | ✓ | ✓ | | |
-| `EngineStore`, overlay or lower | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | |
-| `EngineStore`, bucket | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | ✓ | | | |
-| `DaemonStore` | ✓ | ✓ | ✓ | | ✓ | ✓ | ✓ | ✓ | | | | ✓ |
-| `BinaryCacheStore`, with a key | ✓ | | | | ✓ | ✓ | | | | | | |
-| `BinaryCacheStore`, no key | | | | | | | | | | | | |
+| `LocalEngineStore` (disk; with a lower part, overlay or separate) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | |
+| `ReadOnlyLocalEngineStore` | | ✓ | | | | | | | ✓ | ✓ | | |
+| `EngineStore` (bucket) | ✓ | ✓ | ✓ | ✓ | ✓† | ✓ | ✓† | | ✓ | | | |
+| `DaemonStore` (relays its peer) | ✓ | ✓ | ✓ | | ✓ | ✓ | ✓ | ✓ | | | | ✓ |
+| `WritableBinaryCacheStore` (with a key) | ✓ | | | | ✓† | ✓ | | | | | | |
+| `BinaryCacheStore` | | | | | | | | | | | | |
 | `LocalStoreSubstituter` | | | | | | | | | | ✓ | | |
-| `RoutedStore` | as its `EngineStore` |
-| `StoreService` | is not a `Store` | | | | | | | | | | | ✓ (through the goals) |
+| `RoutedStore` | as `LocalEngineStore` |
+| `RestrictedService`'s view | ✓ (adds join the allowed set) | ✓ (filtered) | ✓ (roots and collect do nothing, Nix's answer) | | | | | | | | | builds through `builds`; BuildDerivation refused |
 
-Static class pairs would need eight engine classes. Instead the factory
-composes the class: `type(name, (EngineStore, *abilities), {})`, with
-`abilities` from the content (local or not), the catalog (writable or not).
-The type checker never sees a concrete class: every site narrows on an
-ability, which is a real class. `EngineStore` implements every engine
-method; an ability it lacks is a method no typed caller can reach, and
-`isinstance` answers false. Alternatives refused: static pairs (eight
-classes, and more with each part); facets (`require` returns a view, as COM's
-`QueryInterface`), which loses the store type at the site.
+The restricted view is Nix's `RestrictedStore` (`restricted-store.cc:41`):
+reads filtered to the allowed paths, adds allowed, `GcStore` with no-op
+roots and collection, and `addSignatures`, `addBuildLog` and
+`buildDerivation` refused (`:129`, `:145`, `:157`). pynixd declares the
+same.
+
+† new behaviour, User's decision: build logs in a bucket and a cache
+(`log/`, which Nix's binary caches have), and verify on a bucket (each
+path's object hashed against its catalog row). A read-only engine verifies,
+collects and writes marks nowhere: each needs `writable` today
+(`engine.py:460`-`:624`).
+
+A read-only engine still holds temp roots: `TempRoots(read_only=True)`
+holds them in memory and writes nothing (`temp_roots.py:372`), which is
+`Store.add_temp_root`.
 
 ## Every worker op
 
 | layer | ops (code) |
 | --- | --- |
-| `Store` | IsValidPath 1, QueryPathInfo 26, QueryPathInfos 50, QueryValidPaths 31 (no substitute), QueryPathFromHashPart 29, QueryRealisation 43, NarFromPath 38; pynixd QueryClosure 104, QueryClosureWithInfo 105 |
+| `Store` | IsValidPath 1, QueryPathInfo 26, QueryPathInfos 50, QueryValidPaths 31 (no substitute), QueryPathFromHashPart 29, QueryValidDerivers 33, QueryDerivationOutputMap 41, QueryRealisation 43, NarFromPath 38, AddTempRoot 11, AddTempRoots 49; pynixd QueryClosure 104, QueryClosureWithInfo 105, QueryDerivationOutputMapBatch 106 |
 | `WritableStore` | AddToStore 7, AddToStoreNar 39, AddMultipleToStore 44, AddToStoreScanning 1001, RegisterDrvOutput 42 |
-| `IndexedStore` | QueryAllValidPaths 23, QueryReferrers 6, QueryValidDerivers 33, QueryDerivationOutputMap 41; pynixd QueryDerivationOutputMapBatch 106 |
-| `GcStore` | AddTempRoot 11, AddTempRoots 49, AddIndirectRoot 12, AddPermRoot 47, FindRoots 14, CollectGarbage 20 |
+| `IndexedStore` | QueryAllValidPaths 23, QueryReferrers 6 |
+| `GcStore` | AddIndirectRoot 12, AddPermRoot 47, FindRoots 14, CollectGarbage 20 |
 | `PolicyGcStore` | pynixd CollectGarbage 101, RootsReport 110 |
 | other abilities | AddBuildLog 45 (`LogStore`), AddSignatures 37 (`SignatureStore`), VerifyStore 35, OptimiseStore 34 |
-| `StoreService` | QueryValidPaths 31 with substitute, QuerySubstitutablePaths 32, QuerySubstitutablePathInfo 21, QuerySubstitutablePathInfos 30, QueryMissing 40, EnsurePath 10, BuildPaths 9, BuildPathsWithResults 46, BuildDerivation 36, QueryActiveBuilds 48, SubmitOutput 1000; pynixd SignPathInfo 107 (instance keys) |
-| instance | pynixd State 111, HostHealth 112, 113 (`Machine`), GhaCacheWait 114 (the cache service), ProbeSystems 108, ProbeFeatures 109 (a builder's probe) |
+| `StoreService` | QueryValidPaths 31 with substitute, QuerySubstitutablePaths 32, QuerySubstitutablePathInfo 21, QuerySubstitutablePathInfos 30, QueryMissing 40, EnsurePath 10, BuildPaths 9, BuildPathsWithResults 46, BuildDerivation 36, QueryActiveBuilds 48, SubmitOutput 1000; pynixd SignPathInfo 107 (the instance's keys) |
+| instance | pynixd State 111, HostHealth 112, 113 (`Machine`), GhaCacheWait 114 (the cache), ProbeSystems 108, ProbeFeatures 109 (a builder's probe) |
 | front only | SetOptions 19 (the session) |
 
 ## Engine stores
 
-`EngineStore` is Nix's `LocalStore` without the files as a given. It runs
-add, register, GC and verify over parts.
+An engine store is Nix's `LocalStore` without the files as a given. One
+implementation base runs add, register, GC and verify over parts; the three
+classes above declare which abilities it offers.
 
 **`Catalog`**: the Nix tables and the store's own tables (`PathAccess`,
-`HeldBy`, `BuildAccess`, `GCRoot`, `Live`, `LivenessStreak`, `BucketNar`).
-The GC planner joins them with `ValidPaths` in SQL, so they live with the
-Nix tables. `SqliteCatalog`, `PostgresCatalog`, and `LayeredCatalog(own,
-lower)`, which reads a lower store's database: what `LayeredEngine`
-overrides today (every read, `register_valid_paths`, the realisation pair).
+`HeldBy`, `BuildAccess`, `GCRoot`, `Live`, `LivenessStreak`). The GC planner
+joins them with `ValidPaths` in SQL, so they live with the Nix tables.
+`SqliteCatalog`, `PostgresCatalog`. A content may own tables in the catalog
+(`BucketNar`): it writes them in the catalog's transaction, so a row and the
+registration it guards commit together.
 
 **`Content`**: where the bytes are. Its methods are what the engine
-subclasses override today:
+subclasses override today. `LocalContent` is the protocol of a content with
+a tree on this machine; only it has `tree` and `optimise`.
 
-| `Content` | `DiskContent` | `BucketContent` | `LowerContent` | `OverlayContent` |
-| --- | --- | --- | --- | --- |
-| `put(path, source, info, repair)` | restore to a temporary, rename | intent row; upload through `CheckedSource`, or `check_source` against a shared object | as disk | as disk, in the upper |
-| `publish(info)`, after registrations are ready, and again on `add_signatures` | nothing | the narinfo, with every `Sig:` | nothing | nothing |
-| `nar(path)` | dump the tree | stream the object | dump | dump |
-| `read_file(path)` (derivations) | read it | from the NAR | read it | read it |
-| `contents_good(path)` | hash the tree | hash the object | hash | hash |
-| `remove(path)` | delete the tree | narinfo; NAR when no row shares it; the row | refuse a lower path | whiteout, `remount` |
-| `entries()` | the store directory | the catalog rows | upper only | upper only |
-| `recover(since)` | the unclean check | sweep rows whose path is not valid | as disk | as disk |
-| `put_dump(path, dump)` (fast path) | write the tree, copy offload | none: the engine frames a NAR | as disk | as disk |
-| `put_log(drv, log)` | the log directory | `log/` in the bucket | as disk | as disk |
-| `tree(path)` (local only) | the path | — | the path | the path |
-| `optimise()` (local only) | hard links | — | upper | upper |
-| `collect(plan)` hook | nothing | nothing | nothing | upper only, then remount (`OverlayEngine.collect_garbage`) |
+| `Content` | `DiskContent` (local) | `OverlayContent` (local) | `BucketContent` |
+| --- | --- | --- | --- |
+| `put(path, source, info, repair)` | restore to a temporary, rename | as disk, in the upper | intent row; upload through `CheckedSource`, or `check_source` against a shared object |
+| `publish(info)`, after registrations are ready, and on each `add_signatures` | nothing | nothing | the narinfo, with every `Sig:`† |
+| `nar(path)` | dump the tree | dump | stream the object |
+| `read_file(path)` (derivations) | read it | read it | from the NAR |
+| `contents_good(path)` | hash the tree | hash | hash the object |
+| `remove(path)` | delete the tree | whiteout; `remount` after the collection | narinfo; NAR when no row shares it; the row |
+| `entries()` | the store directory | the upper | the catalog rows |
+| `recover(since)` | the unclean check | as disk | sweep rows whose path is not valid |
+| `put_dump(path, dump)` (a fast path) | write the tree, copy offload | as disk | none: the engine frames a NAR |
+| `put_log(drv, log)` | the log directory | as disk | `log/` in the bucket† |
+| `tree(path)`, `optimise()` (`LocalContent`) | the path; hard links | the path; the upper | — |
 
-`import_nar` and `add_to_store_from_dump` are engine algorithms over
-`put`: today `BucketEngine` reimplements them, and in this shape it does not.
-The realisation pair of `LowerStoreEngine` is a catalog matter
-(`LayeredCatalog`).
+† new behaviour. The republish fixes the lag of `Sig:` that
+nixidae/nixidae#1853 lists.
 
-Valid pairs, enforced by the factory as the spec validators do today:
+`import_nar` and `add_to_store_from_dump` are engine algorithms over `put`.
+`BucketEngine` reimplements them today; here it does not.
 
-| catalog | Disk | Overlay | Lower | Bucket |
-| --- | --- | --- | --- | --- |
-| Sqlite | ✓ | | | ✓ |
-| Postgres | ✓ | | | ✓ |
-| Layered | | ✓ | ✓ | |
+**`Lower`**: a read-only `ReadOnlyLocalEngineStore` under the store, as
+Nix's `LocalOverlayStore` holds `lowerStore`. Today `LayeredEngine` holds a
+full lower engine and consults it at four points, and the part keeps those
+four:
 
-Read-only takes Disk only. A host-daemon builder needs Sqlite at the
-daemon's database path and Disk at the daemon's store: the engine's catalog
-*is* the daemon's database.
+- validity: a miss in the upper catalog copies the lower path's closure up
+  (`_sync_from_lower`); on a store that cannot write, it raises
+  `LowerPathNeedsSync` as today;
+- files: a lower path's tree is the lower store's (`files_of`; with an
+  overlay, the mount shows both);
+- delete: a path the lower store holds loses only its upper copy, and the
+  overlay then needs a remount (`OverlayEngine.delete_store_path`);
+- realisations: the lower tables, by the keyings it holds (`load_lower`).
+
+Valid configurations, enforced by the factory as the spec validators do
+today:
+
+| catalog | content | lower | class |
+| --- | --- | --- | --- |
+| Sqlite or Postgres | Disk | none | `LocalEngineStore` |
+| Sqlite | Disk | separate directories | `LocalEngineStore` |
+| Sqlite | Overlay | the overlay's lower | `LocalEngineStore` |
+| Sqlite | Disk, read-only | none | `ReadOnlyLocalEngineStore` |
+| Sqlite or Postgres | Bucket | none | `EngineStore` |
+
+A host-daemon builder needs Sqlite at the daemon's database path and Disk at
+the daemon's store: the engine's catalog *is* the daemon's database.
 
 The S3 store is `EngineStore(PostgresCatalog, BucketContent(s3, key),
-StateDir)`. The bucket's key signs every narinfo it publishes: it is the
-bucket's identity, a part of its content, as a cache's key is.
+StateDir)`. The bucket's key signs every narinfo it publishes: the key is
+the bucket's identity, a part of its content, as a cache's key is.
 
 ## Other stores
 
-- **`DaemonStore`**: Nix's `RemoteStore`, over unix, ssh or reverse ssh. It
-  is `BuildingStore`. Pools, handshakes, `SetOptions`, the trace and its
-  `PathInfoCache` stay inside.
-- **`BinaryCacheStore`** and its transports, **`LocalStoreSubstituter`**: as
-  today, with abilities by the matrix.
+- **`DaemonStore`**: Nix's `RemoteStore`, over unix, ssh or reverse ssh. Its
+  pools, handshakes, `SetOptions`, the trace, its `PathInfoCache`, and the
+  translation for older peers (`request_in_the_shape_this_store_reads`,
+  `_old_drv_output_id`, `_old_realisation`, today in `ScheduledStore`) stay
+  inside.
+- **`BinaryCacheStore`**, **`WritableBinaryCacheStore`** and their
+  transports; **`LocalStoreSubstituter`**.
 
 ## RoutedStore: a stage
 
 `RoutedStore(engine, daemon, routes)` answers each method from the engine,
-the daemon, or both with a compare (the shadow). It has the abilities of its
-engine; the daemon serves the same files and database. It clears the
-daemon's `PathInfoCache` for each path the engine writes. It replaces
+the daemon, or both with a compare (the shadow). It has the abilities of a
+`LocalEngineStore`: the daemon serves the same files and database. It
+subscribes to the engine's `on_change` (`engine.py:81`) and clears the
+daemon's `PathInfoCache` for each path the engine writes, including the
+writes of a `SandboxBuilder` that targets the engine directly. It replaces
 `routes`, `_shadow`, `WriteRouter`, `nar_route` and the routes in
 `NarReader`.
 
@@ -225,35 +257,42 @@ Two route checks leave the routes, because they are not store operations:
   is a `RemoteBuilder` that builds into the served store. The scheduler
   picks it or the sandbox like any builder.
 - **EnsurePath on the daemon** (`goals/substitute_paths.py:52`,
-  `own_ensure_path`): the daemon is the last substituter, for the
+  `own_ensure_path`): the daemon is `DaemonSubstitution`, for the
   substituters only it reaches.
 
-When every route is `pynixd`, the served store is the engine store, and
-`RoutedStore` and `ManagedDaemon` go.
+When every route is `pynixd`, the served store is the `LocalEngineStore`,
+and `RoutedStore` and `ManagedDaemon` go.
 
-## StoreService: the store and the goals
+## StoreService: the store and what builds for it
 
-`StoreService(store, goals)` is what a front serves. The goals are Nix's
-`Worker`: the substituters, the scheduler, the instance's `Signer` and
-`InstanceState`. A build or substitution op goes to the store when it is a
-`BuildingStore` (pynixd as a proxy to a daemon), and to the goals otherwise:
-Nix's split, where `Store::buildPaths` runs a `Worker` over `*this` and
-`RemoteStore` overrides it. Building through the goals needs a
-`WritableStore`; on any other store the op fails after `startWork`.
+`StoreService(store, builds)` is what a front serves. `builds` is
+configuration, not an ability of the store:
+
+- **`Goals`**: Nix's `Worker` with the substituters, the scheduler, the
+  instance's `Signer` and `InstanceState`. Every pynixd instance serves this
+  today: BuildPaths runs pynixd's goals whatever the local store is
+  (`proxy.py:612`).
+- **`Forward(store: BuildingStore)`**: send the build ops to a daemon. A
+  build pod's nested builds go to central this way (`restricted_server(...,
+  builds_at=central)` today).
+
+Building through the goals needs a `WritableStore`; on any other store the
+op fails after `startWork`.
 
 The instance's `Signer` (`secret-key-files`) signs what the goals build and
-what an admin adds, and gives the signatures to `SignatureStore`. So no
-store has a "sign with your own keys" method, and no store needs one.
+what an admin adds, and gives the signatures to `SignatureStore`. No store
+has a "sign with your own keys" method.
 
 `RestrictedService(service, allowed)` is recursive Nix (Nix's
 `restricted-store.hh`): reads and writes see only the build's inputs and its
-own adds; its builds go through the same goals. Each build job carries the
-service it builds for, so a builder needs no reference to the service.
+own adds; its builds go through the same `builds`. Each build job carries
+the service it builds for, so a builder holds no reference to it.
 
 ## Builders
 
 The `Builder` interface comes from what execution reads today (`Builder`,
-`BuildConn`, `Sandbox`, `Roots` in `execution.py`) and `ScheduledStore`:
+`BuildConn`, `Sandbox`, `Roots` in `execution.py`) and from
+`ScheduledStore`:
 
 - placement: `systems`, `features`, `mandatory_features`,
   `supports_derivation`, `cores`, `pool`, `session_only`, `probe`;
@@ -261,13 +300,18 @@ The `Builder` interface comes from what execution reads today (`Builder`,
   `disk_full_until`, `in_flight`, the pressure samples;
 - `builds_into: Store`, where outputs appear;
 - `build(job) -> BuildResult`: the derivation, the session snapshot, the
-  service, a log sink.
+  service, the log sink. The builder owns the whole sequence and its roots,
+  as `Executor` does today (`execution.py:739`): it copies the inputs and
+  builds on one build connection, whose daemon worker roots them; before
+  that connection ends it roots the outputs again on a transfer connection
+  (`_hold_outputs`, `execution.py:1135`), which holds them through the copy
+  out. Callers see one `build`.
 
 | builder | talks to | builds into | copies |
 | --- | --- | --- | --- |
 | `SandboxBuilder(target: LocalBuildStore, machine)` | itself | the target | none |
 | `RemoteBuilder(DaemonStore)`, the host daemon | the daemon | the served store | none |
-| `RemoteBuilder(DaemonStore)`, another machine | the daemon | its own store | inputs out, outputs back |
+| `RemoteBuilder(DaemonStore)`, another machine | the daemon | its own store | inputs in, outputs out |
 | `PodBuilder` | the pod | the pod's store | as remote |
 
 - A **session-only builder** (a client's `--builders`) lives as long as its
@@ -276,9 +320,9 @@ The `Builder` interface comes from what execution reads today (`Builder`,
   `DaemonStore`. Today a reconnect makes a new store object under the same id
   (`scheduler.py:217`).
 - **Pod provisioning** makes `PodBuilder`s.
-- **Check and repair** build into a store and compare. Today they need the
-  local store as builder. With `builds_into`, a check can build anywhere and
-  compare NAR hashes: a `NIX-DEVIATION` candidate, measured before it ships.
+- **Check and repair** build and compare. Today they need the local store as
+  builder. With `builds_into`, a check can build anywhere and compare NAR
+  hashes: a `NIX-DEVIATION` candidate, User's decision.
 
 `SandboxBuilder` holds the VMs, the post-build hook, the realisation
 registration and the recursive server. Nix casts to `LocalStore` here;
@@ -288,9 +332,19 @@ can build for it, as a remote build does.
 
 ## Substituters
 
-`Substituter(store, priority, trusted, last_resort, joins_every_client,
-own_key)`: a `Store` and its policy. `opened`, `asked_last`,
-`joins_every_client` and `vouches_for` leave `Store`.
+Two kinds, as builders have two:
+
+- **`Substituter(store, priority, trusted, last_resort, joins_every_client,
+  own_key)`**: a `Store` and its policy. The goals read a path's info and
+  NAR from it and add them to the served store. `opened`, `asked_last`,
+  `joins_every_client` and `vouches_for` leave `Store` for it.
+- **`DaemonSubstitution(daemon: BuildingStore)`**: the host daemon fetches
+  into its own store, which is the served store's files: the goals send it
+  EnsurePath and then read validity (`_try_substitute_upstream`,
+  `goals/ensure.py:1838`). It reaches the substituters pynixd has no client
+  for (`--substituters file:///...`). It is the substitution twin of the
+  host-daemon builder, with the same invariant, and goes with it at
+  daemonless.
 
 ## Sessions
 
@@ -298,29 +352,38 @@ own_key)`: a `Store` and its policy. `opened`, `asked_last`,
 | --- | --- |
 | `Session` (context variable) | log sink, options (`SetOptions`), role, trace, `on_this_machine`, `serves_build`, `delegated`, pynixd's own options, temp-roots handle per store, database reader per catalog |
 | method argument (Nix's API) | `substitute=` (service only), `repair=`, `check_sigs=` |
-| front only | the writer, `standard_features`, `suppress_last`, `keep_logs` |
+| front only | the writer, `standard_features` |
+| the wire, inside `DaemonStore` and a builder's connections | `suppress_last`, `keep_logs`: arguments of `BuildConn.call`, never in a session |
 
 Readers: options (connections, build settings), log sink (every op that
 logs), trace (`Connection.call`, spans), role (the handlers only), the rest
 one reader each.
 
+The stderr rules hold with a sink in the context. The sink writes each
+message to the client as it arrives and buffers nothing: a `DaemonStore`
+relays each of its peer's messages to the sink as it reads it, so a
+substituting QueryValidPaths does not grow memory (nixidae/nixidae#507).
+The terminating `LogError` never goes to the sink; the front writes it as
+the op's answer.
+
 `anyio`'s `start_soon` copies the caller's context and takes no other
 (anyio 4.15.1, `abc/_tasks.py:138`). A child of an op keeps the session, as
-it should. Shared work must not. Five sites start shared work under an op
-today: `goals/goal.py:53` (a goal's run, which clients share),
-`goals/engine.py:306` (collection while building),
-`substitution_queue.py:429`, `:845` (an import that clients share),
+it should. Shared work must not. In the goals, the substitution queue and
+the build queue, five sites start shared work under an op:
+`goals/goal.py:53` (a goal's run, which clients share),
+`goals/engine.py:306`, `substitution_queue.py:429`, `:845`,
 `build_queue.py:711`. Each long-lived group becomes a `SharedGroup` whose
 `spawn(fn, *args, session=snapshot)` takes the snapshot as a required
 argument and sets it at the start of the task: the build's options
 (nixidae/nixidae#231), no log sink (clients follow the build's log), the
-trace link. The type enforces the rule; no convention to forget.
+trace link. Changing the groups' type finds every other site: a `spawn`
+without a snapshot does not type-check.
 
 ## Data owners
 
 | owner | tables |
 | --- | --- |
-| a store's `Catalog` | the Nix tables, `BucketNar`, `PathAccess`, `HeldBy`, `BuildAccess`, `GCRoot`, `Live`, `LivenessStreak` |
+| a store's `Catalog` | the Nix tables, `PathAccess`, `HeldBy`, `BuildAccess`, `GCRoot`, `Live`, `LivenessStreak`; a content's own (`BucketNar`) |
 | `InstanceState` | `DerivationStats`, `DerivationShape`, `BuildObservation`, `BuildObservationSample`, `PlacementDecision`, `PlacementCandidate`, `ProvisionedInstance` |
 
 Two interfaces, which may share one database file or server as today. A
@@ -349,36 +412,50 @@ keeps its records.
 - **`Machine`**: monitors, pressure, sandbox helpers.
 - **Configuration does not change.** One spec still yields its store, its
   builder and its substituter: the factory maps a spec to those objects, and
-  `store-model.md`'s rule that roles are spec settings holds. User decides
-  if a new config shape is wanted; this design needs none.
+  `store-model.md`'s rule that roles are spec settings holds.
 
 ## Where each member goes
 
 | today | final |
 | --- | --- |
-| `Store`: the plain methods, `store_dir`, `human_readable_uri`, `keeps_provenance`, `read_derivation`, `download_size` | `Store` |
+| `Store`: the plain reads, `store_dir`, `human_readable_uri`, `keeps_provenance`, `read_derivation`, `download_size`, `add_temp_root` | `Store` |
 | `Store`: `add_to_store`, `add_multiple_to_store`, `register_drv_output`, `add_text_to_store` | `WritableStore` |
 | `Store`: `create_conn`, `call`, `execute`, `retire_idle_connections`, `daemon_client`, `daemon_header` | `DaemonStore` |
 | `Store`: `feature_matrix`, `features`, `is_healthy`, `in_flight`, `local_builder`, `external_builder_systems`, `take_built_outputs`, `output_source` | builders |
 | `Store`: `opened`, `asked_last`, `joins_every_client`, `vouches_for` | `Substituter` |
-| `Store`: `answers_active_builds` | the scheduler |
-| `Store`: `trust_policy` | the instance (`nix.conf` trusted users) |
-| `Store`: `db` | `EngineStore.catalog`; `InstanceState` |
-| `Store`: `local_tree` | `LocalFSStore.files_of` |
-| `Store`: signing keys | the instance `Signer`; a cache's or bucket's key in its part |
+| `Store`: `answers_active_builds`; `trust_policy` | the scheduler; the instance (`nix.conf` trusted users) |
+| `Store`: `db` | `Catalog`; `InstanceState` |
+| `Store`: `local_tree`; signing keys | `LocalFSStore.files_of`; the instance `Signer`, or the key of a cache or bucket |
 | `Store`: path-info cache, `remember_copied` | `PathInfoCache` in `DaemonStore`, `BinaryCacheStore` |
-| `LocalHost`: `layout` | `DiskContent`, `StateDir` |
-| `LocalHost`: `root_writer`, `nix_config`, `settings` | `StateDir`, the engine's settings |
-| `LocalHost`: `monitor`, `helpers`, pressure | `Machine` |
+| `ScheduledStore`: placement, health, probe; the translation for older peers | builders; `DaemonStore` |
+| `LocalHost`: `layout`; `root_writer`, `nix_config`, `settings`; `monitor`, `helpers`, pressure | `DiskContent`, `StateDir`; the engine; `Machine` |
 | `LocalStore`: socket, subprocess | `ManagedDaemon` |
+
+`LocalDBStore`'s 108 methods, by destination:
+
+| destination | methods |
+| --- | --- |
+| the engine family (implementation base) | `read_derivation`, `add_text_to_store`, `root_writer`, `db`, `query_closure_sizes`, `register_valid_paths`, `nar_pieces`, `read_nar`, `add_to_store`, `add_multiple_to_store`, `import_settings`, `contents_good`, `start`, `close`, `_run`, `_check_unclean_stop` (`Content.recover`), `_heartbeat`, and every `own_*` read and write the engine answers (`own_is_valid_path` to `own_query_path_from_hash_part`, `own_find_roots`, `own_query_realisation`, `own_register_drv_output`, `own_query_derivation_output_map`, the `op_query_*` closures and batches) |
+| `RoutedStore` | `execute`, `_own_answer`, `_shadow`, `_refuse_routes_without_a_database`, `_refuses_a_database`, `nar_route`, the `op_*` delegations, `own_ensure_path`, `own_nar_from_path` |
+| `DaemonStore` (the daemon half) | `daemon_client`, `create_conn`, `transfer_conn`, `call`, `retire_idle_connections`, `daemon_header`, `read_nix_config`, `version` |
+| `SandboxBuilder` | `own_build_derivation`, `build_here`, `_vm_for`, `local_build_settings`, `external_builder_systems`, `_session_build_settings`, `_left_to_the_daemon`, `sandbox`, `_recursive_unsupported`, `_check_unsupported`, `_known_paths`, `_ca_derivations`, `_realisations_unsupported`, `_realisation_keys`, `_realised`, `_register_realisations`, `post_build_hook_after`, `_post_build_hook`, `probe_own_builder`, `_send_probe`, `builds_here`, `local_builder`, `features`, `feature_matrix`, `proven_feature_matrix`, `is_healthy`, `in_flight`, `probe`, `output_source` |
+| the scheduler | `answers_active_builds`, `op_query_active_builds` |
+| `StoreService` (goals) | `own_query_substitutable_paths`, `own_query_substitutable_path_info(s)`, `_substitutable_path_infos` |
+| the instance `Signer` | `sign_pulled`, `sign_added`, `sign_paths`, `op_sign_path_info` |
+| AutoGC | `_free_space`, `_auto_collect` |
+| the instance | `trust_policy`, `keeps_provenance` (a spec setting) |
+| the session | `_session_reader` |
+| the factory | `__init__` |
 
 ## The annotations
 
-| group (count) | today | final |
+27 annotations in 14 files name `LocalDBStore`.
+
+| group | today | final |
 | --- | --- | --- |
 | the local store: `context.py`, `proxy.py`, `instance.py`, `http_server.py`, `cold_tier.py`, `gc.py` (3) | `LocalStore \| LocalDBStore` | `StoreService`; `gc.py`'s disk reads go to AutoGC |
 | output mapping: `context.py` (3), `proxy.py`, `_import.py`, `base.py` | `DaemonStore \| LocalDBStore` | `Store`: a builder's `builds_into`, read with `read_nar` |
-| own store: `scheduler.py` (2), `goals/engine.py`, `nar_from_path.py`, `nar_reader.py` (2), `gc.py` | `LocalDBStore` | `LocalBuildStore`, `RoutedStore`, `GcStore` |
+| own store: `scheduler.py` (2), `goals/engine.py`, `nar_from_path.py` (2), `nar_reader.py` (2), `gc.py` | `LocalDBStore` | `LocalBuildStore`, `RoutedStore`, `GcStore` |
 | REAPI: `reapi/blobs.py`, `executor.py`, `server.py` (2) | `LocalDBStore` | `StoreService`; blobs through `read_nar`, `LocalFSStore` as a fast path |
 | `config.py` | the factory | the factory |
 
@@ -400,27 +477,29 @@ keeps its records.
 
 ## Flows
 
-Each flow passes with no concrete-class `isinstance`, no `None` check and no
+Each passes with no concrete-class `isinstance`, no `None` check and no
 method that raises "cannot".
 
 1. **A build through the S3 store** (`test_bucket_store_build.py`). The
-   front sends BuildPathsWithResults to the goals: the store is not a
-   `BuildingStore`. The goals read the derivation (`read_derivation`), find
-   no substitute, and the scheduler gives the only builder, a
-   `RemoteBuilder`. Execution copies inputs with `read_nar` into
-   `builds_into` (`WritableStore`), builds, and copies outputs back into the
-   served store (`WritableStore`). Temp roots: `GcStore`. The `Signer` signs
-   and `add_signatures` republishes the narinfo with the new `Sig:`, which
-   nixidae/nixidae#1853 lists as missing today. Realisations:
-   `register_drv_output`. Records: `InstanceState`. Marks: `PolicyGcStore`.
+   front sends BuildPathsWithResults to `Goals`. The goals read the
+   derivation, find no substitute, and the scheduler gives the only builder,
+   a `RemoteBuilder`. Its `build(job)` copies the inputs (`read_nar` into
+   its store), builds and copies the outputs into the served store
+   (`WritableStore`), and hands the roots from the build connection to a
+   transfer connection between the two. Temp roots on the served store:
+   `Store.add_temp_root`.
+   The `Signer` signs; `add_signatures` republishes the narinfo with the new
+   `Sig:`. Realisations: `register_drv_output`. Records: `InstanceState`.
+   Marks: `PolicyGcStore`.
 2. **A daemon store with shadow.** QueryPathInfo goes to `RoutedStore`: the
    engine and the daemon, compared. A build: the scheduler picks
-   `SandboxBuilder(target=engine)` or `RemoteBuilder(host daemon)`. The
-   daemon's outputs are in the engine's catalog: it is the daemon's
+   `SandboxBuilder(target=engine)` or `RemoteBuilder(host daemon)`. A sandbox
+   write reaches the engine, whose `on_change` clears the daemon's cache.
+   The daemon's outputs are in the engine's catalog: it is the daemon's
    database.
 3. **Recursive Nix.** The `SandboxBuilder` serves `RestrictedService(job's
    service, inputs)` in the sandbox through the daemon-protocol front. Its
-   adds join the allowed set; its builds go through the goals.
+   adds join the allowed set; its builds go through the same `builds`.
 4. **Policy GC and the cold tier on S3.** PolicyGC plans over
    `PolicyGcStore` (marks, `GCRoot`, temp roots, held-by; no host walk, no
    local files). The cold tier copies to the cold store and records held-by.
@@ -431,50 +510,161 @@ method that raises "cannot".
    root.
 6. **A build a second client joins.** The first client's goal started
    through `SharedGroup.spawn` with a snapshot. The second client joins the
-   goal and follows its log. Nothing of the first client's session reaches
-   the build but its snapshot.
+   goal and follows its log. Nothing of the first session reaches the build
+   but its snapshot.
 7. **HTTP cache GET and PUT.** GET of a narinfo: `query_path_from_hash_part`,
    `query_path_info`. GET of a NAR by its hash: `isinstance(store,
    NarHashIndex)`, else 404. PUT: `require(store, WritableStore)`, then
    `add_to_store`.
+8. **A daemon-only local store, and a pod's nested build.** A local store
+   with no database is `DaemonStore(managed or host)`; `builds` is `Goals`,
+   and the host daemon is a `RemoteBuilder` into it, as `proxy.py:612` does
+   today. In a pod, `StoreService(pod store, Forward(central))` restricted
+   by the job sends a nested BuildPaths to central.
 
-## Open questions for User
+## User's decisions
 
-- **Configuration.** The design keeps today's config file. A new shape
-  (stores, builders and substituters as separate sections) is possible and
-  not needed.
-- **Parity without pass-through.** A front that writes every byte from a
-  method's answer copies each Nix defect itself. Daemonless needs that
-  anyway; the parity and differential suites measure it.
+- **New behaviour on a bucket and a cache**: build logs (`log/`), verify on
+  a bucket, and the narinfo republished on `add_signatures`.
+- **`NIX-DEVIATION` candidates**: GC roots on a store with no files (Nix
+  gives roots to `LocalFSStore` only); a check that builds anywhere and
+  compares NAR hashes.
+- **Configuration** stays as it is. A new shape, with stores, builders and
+  substituters as separate sections, is possible and not needed.
+
+Parity is a measurement, not a decision: a front that writes every byte
+from a method's answer copies each Nix defect itself, as daemonless needs
+anyway, and the parity and differential suites measure it.
+
+## The steps
+
+Each step keeps every gate and guest suite green and lands on its own. A
+step that changes an answer says so and names the test that proves it;
+every other step changes no wire byte, and parity and the differential
+suite prove that.
+
+1. **Sessions.** `Session` as a context variable, set by the front for each
+   op. `SharedGroup` for the long-lived groups, with a required snapshot;
+   the five sites move, and the type finds the rest. Then the store layer
+   loses its `client` and `logs` arguments, one method family per commit.
+   No answer changes; nixidae/nixidae#231's test proves the options.
+2. **Abilities.** The ability classes and `require`. Today's classes declare
+   what they have. `to_store` picks `@final` subclasses for the three engine
+   rows (`LocalDBStore`, `ReadOnlyLocalDBStore`, `BucketDBStore`) and the
+   two cache rows, so each declares exactly its abilities from this step on;
+   step 9 renames them. The handlers ask with `require` or `isinstance`
+   after `startWork`. Nix's base defaults (derivers, the output map, temp
+   roots) move to `Store`. **Changes answers**: refusals take Nix's text
+   ("%s not supported by store '%s'"), and a cache answers QueryValidDerivers
+   with none instead of a refusal, as Nix's base does. A unit test per
+   ability, and the `__abstractmethods__` test.
+3. **Substituters.** `Substituter` takes `opened`, `asked_last`,
+   `joins_every_client`, `vouches_for` and the policy fields off `Store`;
+   `DaemonSubstitution` takes the daemon's EnsurePath.
+4. **Instance state.** `InstanceState` beside `Catalog` over the same
+   database: records, placements and provisioning go through it; `ctx.db`
+   splits into the two.
+5. **The service.** `StoreService` with `Goals` or `Forward`; the fronts
+   serve it; the goals own the substitution queue; the pod's `builds_at`
+   becomes `Forward`; REAPI becomes a front over it. The instance `Signer`
+   replaces `sign_added`, `sign_pulled` and `sign_paths`.
+6. **Builders.** The `Builder` interface. `RemoteBuilder` wraps today's
+   daemon stores, `PodBuilder` replaces `BuildPodStore`, the scheduler holds
+   builders, and `ScheduledStore`'s placement members move to them.
+   `builds_into`; `build(job)` owns the copies and the root hand-off; the
+   job carries its session snapshot (step 1) and its service (step 5).
+7. **The sandbox builder.** `SandboxBuilder` takes `build_here` and the
+   rest of its table from `LocalDBStore`, which declares `LocalBuildStore`.
+   The recursive server takes the job's service.
+8. **Parts.** `StoreEngine` becomes the implementation base over `Content`
+   and `Lower`: `DiskContent`, `OverlayContent` and `Lower` from today's
+   engine subclasses, `BucketContent` from `BucketEngine`. **Changes
+   answers**, with User's decision: the bucket keeps build logs, verifies,
+   and republishes the narinfo on `add_signatures`. Functional tests on the
+   directory and moto buckets.
+9. **The split**, three landings, smallest first:
+   - **9a. The bucket** is served as `EngineStore`, not `LocalDBStore`
+     (after 2, 5 and 8). It proves P3 before the builder moves.
+   - **9b. The disk store with no daemon** is `LocalEngineStore` (after 7
+     and 8).
+   - **9c. The daemon store with routes** is `RoutedStore(LocalEngineStore,
+     DaemonStore)` and `ManagedDaemon`; the host daemon becomes a
+     `RemoteBuilder` and `DaemonSubstitution` (after 3, 6 and 9b).
+     `LocalDBStore` is gone.
+10. **GC services.** `PolicyGcStore`, PolicyGC and AutoGC out of `gc.py` and
+    the write router (after 2 and 4).
+11. **Daemonless** (`daemonless.md`): when every route is `pynixd`, the
+    served store is the engine store, and `RoutedStore`, `ManagedDaemon`,
+    the host-daemon builder and `DaemonSubstitution` go.
+
+Order: 1 to 4 in any order; 5 after 2; 6 after 1 and 5; 7 after 6; 8 after
+2; 9a after 2, 5 and 8; 9b after 7 and 8; 9c after 3, 6 and 9b; 10 after 2
+and 4.
+
+What each step removes. The columns sum to the 22 sites, the 27
+annotations and the 108 methods of `LocalDBStore`.
+
+| step | sites | annotations | `LocalDBStore` methods |
+| --- | --- | --- | --- |
+| 1 | — | — | 1 (`_session_reader`) |
+| 2 | 3: `http_server.py:598`, `goals/engine.py:127`, `execution.py:889` | 1: `goals/engine.py` | — |
+| 5 | 3: `handlers/_import.py:87`, `instance.py:1126`, `instance.py:1263` | 9: the local store in `context.py`, `proxy.py`, `instance.py`, `http_server.py`, `cold_tier.py`; REAPI (4) | 10: the substitutable infos (4), the `Signer` (4), `trust_policy`, `keeps_provenance` |
+| 6 | — | 6: output mapping | 2: active builds |
+| 7 | 5: `recursive.py:287`, `instance.py:1098`, `pod_build.py:73`, `scheduler.py:184`, `:212` | 2: `scheduler.py` | 29: the sandbox builder's table |
+| 9b | — | — | 33: the engine family (32), `__init__` |
+| 9c | 9: `substitute_paths.py:52`, `goals/engine.py:363`, `nar_from_path.py:70`, `:71`, `:74`, `nar_reader.py:103`, `:140`, `:160`, `local_db.py:1956` | 5: `nar_from_path.py` (2), `nar_reader.py` (2), `config.py` | 31: the routes (23), the daemon half (8) |
+| 10 | 2: `gc.py:834`, `goals/engine.py:305` | 4: `gc.py` | 2: `_free_space`, `_auto_collect` |
+| sum | 22 | 27 | 108 |
 
 ## Review log
 
 - **Round 1** (self, scenarios): `LocalBuildStore` for the sandbox; builders
   name `builds_into`; `NarHashIndex`; signing has two halves; abilities
-  inherit `Store`; overlay is a catalog layer; the cost of a session context;
-  parity.
+  inherit `Store`; overlay is more than content; the cost of a session
+  context; parity.
 - **Round 2** (outside): abilities split into "any content" and "local";
   combinator abilities stated; `isinstance` beside `require`, which Nix runs
   after `startWork`; the goal layer named; route checks go to builders and
   substituters; P7; session fields by kind; shared builds.
 - **Round 3** (tables from code): `Content` from the engine subclasses'
-  overrides; ops; base `Store` and `LocalHost` members; the 41 annotations.
+  overrides; ops; base `Store` and `LocalHost` members; the annotations.
 - **Round 4** (outside): P6 failed in base `Store`; the catalog had tables
   and no interface; `Builder` had no methods; P5 was argued, not measured;
   the op and content tables missed rows; configuration, the managed daemon
   and the signer were not placed; flows wanted.
 - **Round 5** (code and traces): the class-ability matrix; `WritableStore`
-  and `IndexedStore` from Nix's base refusals; the factory composes classes,
-  over static pairs and facets; `PolicyGcStore` over the tables the GC
-  planner joins; `Builder` from `execution.py`; P5 measured (113 of 115 store
-  functions pass `client` on) and five shared spawns found, enforced by a
-  `SharedGroup` type; ops from `STANDARD_OPERATIONS` and the extensions;
-  every engine override in `Content`; valid part pairs; signing goes to the
-  instance `Signer`, and a cache's or bucket's key is part of its content, so
-  `SigningStore` goes; the seven flows, which found the daemon cache
-  invalidation in `RoutedStore`, the service on each build job, and the
-  session's temp-roots handle.
-
-## The steps
-
-After the final review.
+  and `IndexedStore`; `PolicyGcStore` over the tables the GC planner joins;
+  `Builder` from `execution.py`; P5 measured, the shared spawns typed; ops
+  from `STANDARD_OPERATIONS`; every engine override in `Content`; signing
+  to the instance; seven flows, which found the daemon cache, the service on
+  each job and the session's temp-roots handle.
+- **Round 6** (outside): the "eight classes" count was wrong; "forward when
+  `BuildingStore`" changed behaviour; P6 needed a scope for wire stores; the
+  builder's root lifetime; the read-only, overlay and `IndexedStore` rows
+  were unchecked; a stub wanted; `LocalDBStore`'s members unmapped; counts
+  corrected.
+- **Round 7** (code and stub): three static engine classes and two cache
+  classes, `@final`; a zuban stub (`--strict`) shows `require` with an
+  abstract ability, `isinstance` narrowing and the `Store` diamond pass, and
+  a `@final` class that misses an ability method fails ("has abstract
+  attributes"); P6 scoped to pynixd's own stores; Nix's base defaults for
+  derivers, the output map and temp roots move to `Store`; the read-only
+  engine verifies, collects and marks nowhere (`engine.py:460`-`:624`);
+  `Lower` is a part over a read-only engine store, not a layered catalog
+  (`_sync_from_lower`, `load_lower`, `OverlayEngine.delete_store_path`);
+  BuildPaths runs the goals on every local store today (`proxy.py:612`), so
+  `builds` is configuration, `Goals` or `Forward`; `RoutedStore` hears the
+  engine's `on_change`; `LocalDBStore`'s 108 methods mapped; 27
+  annotations, not 41.
+- **Round 8** (outside, then code): the builder does not copy on one
+  connection: it roots the outputs again on a transfer connection before the
+  build connection ends (`execution.py:1135`), and owns that hand-off; zuban
+  names one missing ability method of several, so a test checks
+  `__abstractmethods__`; the daemon's EnsurePath is `DaemonSubstitution`, the
+  twin of the host-daemon builder (`goals/ensure.py:1838`); `suppress_last`
+  and `keep_logs` belong to the wire, and the context sink keeps the stderr
+  rules (#507); `RestrictedService` gets Nix's row
+  (`restricted-store.cc:41`); the steps reordered (the service before the
+  builders), step 2 adds the `@final` subclasses, step 9 is three landings
+  with the bucket first, each answer change marked, and a table of what each
+  step removes that sums to 22, 27 and 108.
