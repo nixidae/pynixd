@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from pynixd_store.local_store_db import LocalStoreDB
 
     from .config import PynixdSettings
-    from .connection import ClientConn
     from .placement import StartFailure
     from .provisioning.provisioner import Provisioner
     from .scheduler import Scheduler
@@ -122,7 +121,7 @@ class PynixdContext:
         store = self._stores.get(store_id)
         return None if store is None else store.output_source
 
-    async def backend_holds(self, paths: set[StorePath], client: ClientConn | None = None) -> set[StorePath]:
+    async def backend_holds(self, paths: set[StorePath]) -> set[StorePath]:
         """Those of *paths* the backend `output_locations` names for each still holds.
 
         A mapping the backend denies is dropped. Nothing answers "valid" from the map alone: a backend that lost
@@ -137,7 +136,7 @@ class PynixdContext:
         held: set[StorePath] = set()
         for store, asked in by_store.values():
             try:
-                found = await store.query_valid_paths(asked, logs=client)
+                found = await store.query_valid_paths(asked)
             except (
                 TimeoutError,
                 BackendError,

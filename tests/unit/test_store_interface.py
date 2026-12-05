@@ -23,7 +23,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.daemon_extensions import QueryClosureWithInfoRequest, QueryClosureWithInfoResponse
 from pynixd.exceptions import BackendError
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time, UnkeyedValidPathInfo
-from pynixd.session import current
+from pynixd.session import Session, current, entered
 from pynixd.store.abilities import Unsupported, WritableStore
 from pynixd.store.base import Store, marking, unmarked
 from pynixd.store.wire_methods import WireBuilds, WireWrites
@@ -106,7 +106,8 @@ async def test_query_valid_paths_streams_a_substitution_to_the_client() -> None:
     fake = WireStore(QueryValidPathsResponse(paths={HELLO}))
     client = object()
 
-    valid = await Store.query_valid_paths(_store(fake), {HELLO, GONE}, substitute=True, logs=cast("Any", client))
+    with entered(Session(client=cast("Any", client))):
+        valid = await Store.query_valid_paths(_store(fake), {HELLO, GONE}, substitute=True)
 
     assert valid == {HELLO}
     [(request, asked_with)] = fake.asked
@@ -163,8 +164,8 @@ async def test_ensure_path_streams_to_the_client_and_raises_a_daemon_error() -> 
     fake = WireStore(answer)
     client = object()
 
-    with pytest.raises(BackendError, match="path is not valid"):
-        await WireBuilds.ensure_path(cast("Any", _store(fake)), HELLO, logs=cast("Any", client))
+    with entered(Session(client=cast("Any", client))), pytest.raises(BackendError, match="path is not valid"):
+        await WireBuilds.ensure_path(cast("Any", _store(fake)), HELLO)
     [(request, asked_with)] = fake.asked
     assert isinstance(request, EnsurePathRequest)
     assert request.path == HELLO

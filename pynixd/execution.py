@@ -83,7 +83,6 @@ if TYPE_CHECKING:
 
     from .build_queue import BuildQueue, QueuedBuild
     from .config import StoreRankingSettings
-    from .connection import ClientConn
     from .placement_trace import PlacementTrace
     from .serde import BuildDerivationRequest, BuildResult
 
@@ -144,9 +143,7 @@ class Reads(Protocol):
 
     @property
     def store_id(self) -> StoreId: ...
-    async def query_valid_paths(
-        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
-    ) -> set[StorePath]: ...
+    async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]: ...
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]: ...
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None: ...
 

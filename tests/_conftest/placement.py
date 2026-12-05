@@ -153,10 +153,8 @@ class FakeStore:
             raise AssertionError(f"{self.store_id} was not asked to answer {type(request).__name__}")
         return await self.answer(request)
 
-    async def query_valid_paths(
-        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
-    ) -> set[StorePath]:
-        return await Store.query_valid_paths(cast("Store", self), paths, substitute=substitute, logs=logs)
+    async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]:
+        return await Store.query_valid_paths(cast("Store", self), paths, substitute=substitute)
 
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
         return await Store.query_closure_with_info(cast("Store", self), paths)

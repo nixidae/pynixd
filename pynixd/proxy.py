@@ -719,14 +719,14 @@ class DaemonProxy:
         if isinstance(request, IsValidPathRequest):
             if local_resp is not None and getattr(local_resp, "valid", False):
                 return None
-            if not await self.ctx.backend_holds({request.path}, client=self.client):
+            if not await self.ctx.backend_holds({request.path}):
                 return None
             # A constant of the declared type: nothing to coerce or refuse.
             return IsValidPathResponse.fast(valid=True)
 
         if isinstance(request, QueryValidPathsRequest):
             local_paths = set(getattr(local_resp, "paths", set())) if local_resp is not None else set()
-            held = await self.ctx.backend_holds(set(request.paths) - local_paths, client=self.client)
+            held = await self.ctx.backend_holds(set(request.paths) - local_paths)
             if not held and local_resp is not None:
                 return None
             return QueryValidPathsResponse(paths=local_paths | held)

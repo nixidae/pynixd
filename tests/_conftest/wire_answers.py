@@ -101,11 +101,9 @@ async def temp_root_over_execute(
 async def ensure_over_execute(
     store: Any,  # noqa: ANN401 -- any fake with an `execute(request, client=...)` that answers EnsurePath
     path: StorePath,
-    *,
-    logs: object = None,
 ) -> None:
     """`Store.ensure_path` for such a fake: `ensure_path = ensure_over_execute`."""
-    await WireBuilds.ensure_path(cast("Any", store), path, logs=cast("Any", logs))
+    await WireBuilds.ensure_path(cast("Any", store), path)
 
 
 async def realisation_over_execute(

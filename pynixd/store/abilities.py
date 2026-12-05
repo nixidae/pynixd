@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from pynixd_store.source import Source
     from pynixd_store.store_path import StorePath
 
-    from ..connection import ClientConn
     from ..serde import Realisation
 
 
@@ -102,13 +101,11 @@ class BuildingStore(Ability):
     operation_name = "Building"
 
     @abstractmethod
-    async def ensure_path(self, path: StorePath, *, logs: ClientConn | None = None) -> None:
+    async def ensure_path(self, path: StorePath) -> None:
         """Nix's `ensurePath`: substitute *path* when the store lacks it."""
 
     @abstractmethod
-    async def query_missing(
-        self, targets: Iterable[DerivedPath], *, logs: ClientConn | None = None
-    ) -> QueryMissingResponse:
+    async def query_missing(self, targets: Iterable[DerivedPath]) -> QueryMissingResponse:
         """Nix's `queryMissing`: what *targets* need built, substituted, or cannot be known."""
 
 

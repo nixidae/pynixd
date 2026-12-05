@@ -1871,8 +1871,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return None
         wire_path = StorePath(path=str(path))
         try:
-            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout), unmarked():
-                await self.engine.ctx.local_store.ensure_path(wire_path, logs=client)
+            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout), unmarked(), serving(client):
+                await self.engine.ctx.local_store.ensure_path(wire_path)
         except TimeoutError as ex:
             # A fetch that makes no progress for the whole import budget is
             # dead, and the goal must not wait out a client with it: the build

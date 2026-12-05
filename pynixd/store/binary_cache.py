@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from pynixd_store.source import Source
 
     from ..config import GhaCacheSpec, HTTPBinaryCacheSpec, LocalBinaryCacheSpec, NarCompression, S3BinaryCacheSpec
-    from ..connection import ClientConn, Connection
+    from ..connection import Connection
     from .s3_upload import FileDigest
 
 log = structlog.get_logger(__name__)
@@ -299,16 +299,14 @@ class BinaryCacheStore(Store):
         narinfo = await self.get_narinfo_by_hash_part(hash_part)
         return None if narinfo is None else StorePath(path=str(narinfo.path))
 
-    async def query_valid_paths(
-        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
-    ) -> set[StorePath]:
-        """Each path's `.narinfo`, all at once. A cache substitutes nothing, so *substitute* and *logs* change nothing.
+    async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]:
+        """Each path's `.narinfo`, all at once. A cache substitutes nothing, so *substitute* changes nothing.
 
         Over HTTPS a serial loop pays the full latency of every miss: a
         thousand-path closure at 50 ms a lookup is nearly a minute. The
         transport bounds the flight (`HTTPBinaryCacheStore`'s semaphore).
         """
-        del substitute, logs
+        del substitute
         valid: set[StorePath] = set()
 
         async def check(path: StorePath) -> None:

@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from pynixd_store.drv_parser import Derivation
 
     from ..config import LocalStoreSubstituterSpec
-    from ..connection import ClientConn, Connection
+    from ..connection import Connection
     from ..serde import DrvOutput
 
 
@@ -103,11 +103,9 @@ class LocalStoreSubstituter(LocalFSStore):
         found = await self.engine.query_path_from_hash_part(hash_part)
         return None if found is None else StorePath(path=str(found))
 
-    async def query_valid_paths(
-        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
-    ) -> set[StorePath]:
-        """The valid ones of *paths*. The store substitutes nothing, so *substitute* and *logs* change nothing."""
-        del substitute, logs
+    async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]:
+        """The valid ones of *paths*. The store substitutes nothing, so *substitute* changes nothing."""
+        del substitute
         return await self.engine.query_valid_paths(str(path) for path in paths)
 
     def files_of(self, path: StorePath) -> Path:

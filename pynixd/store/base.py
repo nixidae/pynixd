@@ -34,7 +34,6 @@ from ..daemon_extensions.query_closure import QueryClosureRequest
 from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
 from ..exceptions import BackendError, OpNotImplementedError
 from ..experiments import active
-from ..session import serving
 from ..session_options import DaemonHeader
 from ..trust import TrustPolicy
 from .copied import as_copied
@@ -55,7 +54,7 @@ if TYPE_CHECKING:
     from pynixd_store.signing import SecretKey
 
     from ..config import StoreSpecBase
-    from ..connection import ClientConn, Connection
+    from ..connection import Connection
     from ..daemon_extensions.query_closure import QueryClosureResponse
     from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoResponse
     from ..serde import DrvOutput, Realisation, SetOptionsRequest
@@ -384,13 +383,10 @@ class Store(ABC):
         )
         return None if response is None else _answered(response).value
 
-    async def query_valid_paths(
-        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
-    ) -> set[StorePath]:
-        """Nix's `queryValidPaths`. A substitution streams its log lines to *logs* as they come."""
+    async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]:
+        """Nix's `queryValidPaths`. A substitution streams its log lines to the session's client as they come."""
         request = QueryValidPathsRequest(paths=set(paths), substitute=int(substitute))
-        with serving(logs):
-            response: QueryValidPathsResponse = await self.execute(request)
+        response: QueryValidPathsResponse = await self.execute(request)
         return _answered(response).paths
 
     async def query_closure(self, paths: Iterable[StorePath]) -> set[StorePath]:
