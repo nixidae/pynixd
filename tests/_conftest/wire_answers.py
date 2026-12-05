@@ -12,6 +12,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.daemon_extensions import QueryClosureRequest, QueryClosureWithInfoRequest
 from pynixd.store.base import Store
 from pynixd.store.realisation_query import query_realisation_over_wire
+from pynixd.store.wire_methods import WireBuilds, WireWrites
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -86,7 +87,7 @@ async def register_over_execute(
     drv_path: StorePath,
 ) -> None:
     """`Store.register_drv_output` for such a fake: `register_drv_output = register_over_execute`."""
-    await Store.register_drv_output(cast("Store", store), realisation, drv_path)
+    await WireWrites.register_drv_output(cast("Any", store), realisation, drv_path)
 
 
 async def temp_root_over_execute(
@@ -104,7 +105,7 @@ async def ensure_over_execute(
     logs: object = None,
 ) -> None:
     """`Store.ensure_path` for such a fake: `ensure_path = ensure_over_execute`."""
-    await Store.ensure_path(cast("Store", store), path, logs=cast("Any", logs))
+    await WireBuilds.ensure_path(cast("Any", store), path, logs=cast("Any", logs))
 
 
 async def realisation_over_execute(

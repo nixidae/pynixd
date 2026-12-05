@@ -45,9 +45,10 @@ from .engine import StoreEngine
 from .errors import BucketFault as BucketFault, PynixdError
 from .hintfmt import magenta
 from .nar_check import CheckedSource, NarCheck, check_source
-from .nar_parse import NAR_MAGIC, Contents, NarParser, Regular
+from .nar_parse import Contents, NarParser, Regular
 from .path_locks import PathLocks
 from .source import Pieces, Prefixed
+from .text_add import regular_framing
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
@@ -399,7 +400,7 @@ class BucketEngine(StoreEngine):
             if not repair and await self.is_valid_path_uncached(path):
                 return path
             framed = method in (Method.FLAT, Method.TEXT)
-            head, tail = _regular_framing(spool.size) if framed else (b"", b"")
+            head, tail = regular_framing(spool.size) if framed else (b"", b"")
             nar_size = len(head) + spool.size + len(tail)
             nar_hash = await anyio.to_thread.run_sync(spool.nar_hash, head, tail)
             info = ValidPathInfo(
@@ -422,16 +423,6 @@ class BucketEngine(StoreEngine):
 
 
 _DUMP_READ: Final = 64 * 1024
-
-
-def _regular_framing(size: int) -> tuple[bytes, bytes]:
-    """What a NAR of one regular file of *size* bytes holds before the file and after it."""
-
-    def string(text: bytes) -> bytes:
-        return len(text).to_bytes(8, "little") + text + b"\0" * (-len(text) % 8)
-
-    head = b"".join(map(string, (NAR_MAGIC, b"(", b"type", b"regular", b"contents"))) + size.to_bytes(8, "little")
-    return head, b"\0" * (-size % 8) + string(b")")
 
 
 class _Spool:

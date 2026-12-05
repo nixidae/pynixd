@@ -19,7 +19,7 @@ from pynixd_store.nar_fs import dump_path
 from ..exceptions import BackendError, CacheFault, OpNotImplementedError
 from ..serde import Realisation, StorePath
 from . import wire_adapter
-from .base import Store
+from .abilities import LocalFSStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterable, Mapping
@@ -43,7 +43,7 @@ def _nothing_cached(_path: StorePath) -> None:
     """The store never changes under this engine, so nothing above it is stale."""
 
 
-class LocalStoreSubstituter(Store):
+class LocalStoreSubstituter(LocalFSStore):
     """A local store at a chroot root that pynixd reads and never changes."""
 
     def __init__(self, spec: LocalStoreSubstituterSpec) -> None:
@@ -112,7 +112,7 @@ class LocalStoreSubstituter(Store):
         del substitute, logs
         return await self.engine.query_valid_paths(str(path) for path in paths)
 
-    def local_tree(self, path: StorePath) -> Path:
+    def files_of(self, path: StorePath) -> Path:
         """The store never changes under pynixd, so a path its database holds is its files."""
         return self.layout.real_store_dir / path.name
 

@@ -19,19 +19,13 @@ import structlog
 from cachetools import TTLCache
 
 from nix_daemon_protocol.add_temp_root import AddTempRootRequest
-from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.is_valid_path import IsValidPathRequest
-from nix_daemon_protocol.keyed_drv_output import KeyedDrvOutput
 from nix_daemon_protocol.logging import reply_error
 from nix_daemon_protocol.logs import LogError
-from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsRequest
-from nix_daemon_protocol.query_missing import QueryMissingRequest
 from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartRequest
 from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
-from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest
 from nix_daemon_protocol.store_dir import store_dir
-from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.background import Background
 from pynixd_store.store_path import StorePath
@@ -43,19 +37,14 @@ from ..experiments import active
 from ..session_options import DaemonHeader
 from ..trust import TrustPolicy
 from .copied import as_copied
-from .daemon_writes import DaemonWrites
 from .realisation_query import query_realisation_over_wire
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Iterator, Mapping, Set as AbstractSet
-    from pathlib import Path
     from types import TracebackType
 
-    from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.is_valid_path import IsValidPathResponse
-    from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsResponse
-    from nix_daemon_protocol.query_missing import QueryMissingResponse
     from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartResponse
     from nix_daemon_protocol.query_path_info import QueryPathInfoResponse
     from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
@@ -63,7 +52,6 @@ if TYPE_CHECKING:
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.signing import SecretKey
-    from pynixd_store.source import Source
 
     from ..config import StoreSpecBase
     from ..connection import ClientConn, Connection
@@ -405,11 +393,6 @@ class Store(ABC):
         response: QueryValidPathsResponse = await self.execute(request, client=logs)
         return _answered(response).paths
 
-    async def query_all_valid_paths(self) -> set[StorePath]:
-        """Nix's `queryAllValidPaths`."""
-        response: QueryAllValidPathsResponse = await self.execute(QueryAllValidPathsRequest())
-        return _answered(response).paths
-
     async def query_closure(self, paths: Iterable[StorePath]) -> set[StorePath]:
         """Nix's `computeFSClosure` over the references of *paths*."""
         response: QueryClosureResponse = await self.execute(QueryClosureRequest(paths=set(paths)))
@@ -424,51 +407,13 @@ class Store(ABC):
         """The closure of *paths*, each with its NAR size."""
         return {info.path: info.info.nar_size for info in await self.query_closure_with_info(paths)}
 
-    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        """Nix's `registerDrvOutput`: *realisation* of an output of *drv_path*.
-
-        The request carries both wire shapes, and the codec writes the one the
-        peers agreed on (`realisation-with-path-not-hash`).
-        """
-        if realisation.out_path is None:
-            raise ValueError(f"realisation {realisation.id} has no output path")
-        request = RegisterDrvOutputRequest(
-            realisation=realisation,
-            keyed_drv_output=KeyedDrvOutput(drv_path=drv_path, output_name=realisation.id.output_name),
-            # The whole path: `Realisation` carries the bare `<hash>-<name>`,
-            # and the feature shape writes a `StorePath`. The bare name made the
-            # daemon answer "not an absolute path", and `ca:build-cache` read it.
-            unkeyed_realisation=UnkeyedRealisation(
-                out_path=StorePath(str(realisation.out_path)), signatures=set(realisation.signatures)
-            ),
-        )
-        _answered(await self.execute(request))
-
     async def add_temp_root(self, path: StorePath) -> None:
         """Nix's `addTempRoot`."""
         _answered(await self.execute(AddTempRootRequest(path=path)))
 
-    async def ensure_path(self, path: StorePath, *, logs: ClientConn | None = None) -> None:
-        """Nix's `ensurePath`: substitute *path* when the store lacks it. The substitution streams its log lines to *logs*."""
-        _answered(await self.execute(EnsurePathRequest(path=path), client=logs))
-
-    async def query_missing(
-        self, targets: Iterable[DerivedPath], *, logs: ClientConn | None = None
-    ) -> QueryMissingResponse:
-        """Nix's `queryMissing`: what *targets* need built, substituted, or cannot be known."""
-        response: QueryMissingResponse = await self.execute(
-            QueryMissingRequest(derived_paths=set(targets)), client=logs
-        )
-        return _answered(response)
-
     async def download_size(self, path: StorePath) -> int:
         """The bytes a substitute of *path* downloads, 0 when unknown (`misc.cc:139`)."""
         return 0
-
-    def local_tree(self, path: StorePath) -> Path | None:
-        """*path*'s files on this machine, for a copy by the kernel instead of a NAR; `None` when they are elsewhere."""
-        del path
-        return None
 
     async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
         """The NAR of *path*, piece by piece: Nix's `narFromPath`. A worker-protocol store reads it over a transfer connection."""
@@ -487,35 +432,6 @@ class Store(ABC):
             async for chunk in chunks:
                 yield chunk
 
-    async def add_to_store(
-        self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
-    ) -> None:
-        """Nix's `addToStore(info, source)`: the path *info* names, its NAR read from *source*. The daemon takes op 39."""
-        client = self.daemon_client
-        if client is None:
-            raise OpNotImplementedError(f"{type(self).__name__} does not support AddToStoreNarRequest")
-        await DaemonWrites(client).add_to_store(info, source, repair=repair, dont_check_sigs=dont_check_sigs)
-
-    async def add_multiple_to_store(
-        self,
-        count: int,
-        paths: AsyncIterator[tuple[ValidPathInfo, Source]],
-        *,
-        repair: bool = False,
-        dont_check_sigs: bool = False,
-    ) -> None:
-        """Nix's `addMultipleToStore`: *count* paths, each NAR read to its end before the next path.
-
-        The daemon takes them as one op 44. A store with no daemon adds each path with `add_to_store`, in
-        the order *paths* gives, as `Store::addMultipleToStore` does (`store-api.cc:220`).
-        """
-        client = self.daemon_client
-        if client is None:
-            async for info, nar in paths:
-                await self.add_to_store(info, nar, repair=repair, dont_check_sigs=dont_check_sigs)
-            return
-        await DaemonWrites(client).add_multiple_to_store(count, paths, repair=repair, dont_check_sigs=dont_check_sigs)
-
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
         """The realisation of *key* this store holds: Nix's `queryRealisation`. *by_path* names a binary cache's file layout."""
         del by_path
@@ -525,15 +441,6 @@ class Store(ABC):
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         """Fetch and parse a .drv file from this store."""
         ...
-
-    async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
-        """Put a text file in this store, and answer the path it took.
-
-        `Store::addTextToStore` of Nix, which `writeDerivation` uses to put a
-        resolved derivation in the store. A store that cannot do this raises,
-        and the caller then keeps the derivation it has.
-        """
-        raise NotImplementedError(f"{type(self).__name__} cannot add a text file to its store")
 
     async def retire_idle_connections(self) -> int:
         """Close each connection to this store that nobody uses now.

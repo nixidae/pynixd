@@ -20,6 +20,7 @@ from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.exceptions import BackendError, CacheFault
 from pynixd.store import LocalBinaryCacheStore, LocalDBStore, Store
+from pynixd.store.abilities import WritableStore, require
 from pynixd.store.s3_upload import Uploaded
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd_store.signing import PublicKey, SecretKey, check_signatures
@@ -184,7 +185,7 @@ async def test_a_nar_that_fails_its_hash_publishes_nothing(lab: _Lab) -> None:
         async with contextlib.aclosing(Pieces(local.read_nar(child.path, child.info.nar_size))) as wrong:
             # The child's NAR is the shorter one: it ends before the parent's size.
             with pytest.raises(BackendError, match="the NAR ended"):
-                await cache.add_to_store(parent, wrong)
+                await require(cache, WritableStore).add_to_store(parent, wrong)
         assert not await cache.holds(StorePath(lab.parent))
     assert not (lab.cache / f"{StorePath(lab.parent).hash_part()}.narinfo").exists()
     assert list((lab.cache / "nar").iterdir()) == []

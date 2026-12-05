@@ -9,7 +9,7 @@ nixidae/nixidae#1417.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, final
 from urllib.parse import urljoin
 
 import structlog
@@ -21,7 +21,7 @@ from pynixd_store.signing import PublicKey, check_signatures
 from pynixd_store.url import display_url
 
 from ..exceptions import CacheFault, CacheUnopened
-from .binary_cache import parse_cache_info
+from .binary_cache import CacheWrites, parse_cache_info
 from .http_binary_cache import HTTPBinaryCacheStore
 from .s3_bucket import S3Bucket, sent_url
 from .s3_upload import CACHE_INFO_TYPE, cache_info_text
@@ -59,6 +59,13 @@ def resolve_aws_credentials(profile: str | None) -> AwsCredentials | None:
 
 class S3BinaryCacheStore(HTTPBinaryCacheStore):
     """Store over an `s3://` binary cache; it uploads when its spec names a `secret_key`."""
+
+    def __new__(cls, spec: S3BinaryCacheSpec) -> S3BinaryCacheStore:
+        """`WritableS3BinaryCacheStore` when the spec names a `secret_key`, as `pathlib.Path()` gives a `PosixPath`."""
+        target: type[S3BinaryCacheStore] = cls
+        if cls is S3BinaryCacheStore and spec.writable:
+            target = WritableS3BinaryCacheStore
+        return object.__new__(target)
 
     def __init__(self, spec: S3BinaryCacheSpec) -> None:
         super().__init__(spec, spec.url())
@@ -151,3 +158,8 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
     async def _has_file(self, name: str) -> bool:
         """A HEAD of the object, never the narinfo cache."""
         return await self.bucket.exists(name)
+
+
+@final
+class WritableS3BinaryCacheStore(S3BinaryCacheStore, CacheWrites):
+    """S3BinaryCacheStore that takes writes: the spec names a `secret_key`."""

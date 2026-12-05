@@ -28,6 +28,7 @@ from pynixd.serde import (
     SetOptionsRequest,
 )
 from pynixd.store.base import Store
+from pynixd.store.wire_methods import WireWrites
 from tests._conftest.client_options import set_options
 
 if TYPE_CHECKING:
@@ -158,7 +159,7 @@ class FakeStore:
         return await Store.query_closure_with_info(cast("Store", self), paths)
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        await Store.register_drv_output(cast("Store", self), realisation, drv_path)
+        await WireWrites.register_drv_output(cast("Any", self), realisation, drv_path)
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
         return await Store.find_realisation(cast("Store", self), key, drv_path, by_path=by_path)

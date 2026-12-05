@@ -37,6 +37,7 @@ from ..serde import (
     StorePath,
 )
 from ..system_features import KNOWN_FEATURES, PROBE_SYSTEMS
+from .abilities import GcStore, LogStore, OptimiseStore, SignatureStore, VerifyStore
 from .pool import ConnectionPool
 from .probe import (
     ACCEPTED,
@@ -49,6 +50,7 @@ from .probe import (
     refusal,
 )
 from .scheduled import ProbeState, ScheduledStore
+from .wire_methods import WireBuilds, WireIndex, WireWrites
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Set as AbstractSet
@@ -171,7 +173,17 @@ def answer_in_both_shapes(response: QueryRealisationResponse, request: Any) -> Q
     return response
 
 
-class DaemonStore(ScheduledStore):
+class DaemonStore(
+    ScheduledStore,
+    WireWrites,
+    WireIndex,
+    WireBuilds,
+    GcStore,
+    LogStore,
+    SignatureStore,
+    VerifyStore,
+    OptimiseStore,
+):
     """Store that communicates with a Nix daemon via the wire protocol.
 
     Adds connection pooling, protocol probing and reconnect logic to what

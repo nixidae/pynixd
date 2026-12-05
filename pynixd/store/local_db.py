@@ -10,7 +10,7 @@ import os
 import time
 import types
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, Union, final, get_args, get_origin
 
 import anyio
 import anyio.to_thread
@@ -69,11 +69,21 @@ from ..serde import (
     StorePath,
 )
 from ..write_router import Dump, Write, WriteClient, WriteRouter
+from .abilities import (
+    LocalBuildStore,
+    LogStore,
+    NarHashIndex,
+    OptimiseStore,
+    PolicyGcStore,
+    SignatureStore,
+    VerifyStore,
+)
 from .base import Store, marking
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .no_daemon import NoDaemonStore
 from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
+from .wire_methods import WireBuilds, WireIndex, WireWrites
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -86,6 +96,7 @@ if TYPE_CHECKING:
         Set as AbstractSet,
     )
     from contextlib import AbstractAsyncContextManager
+    from pathlib import Path
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.logs import LogMessage
@@ -274,8 +285,11 @@ async def _auto_gc_report(level: Verbosity, text: str) -> None:
     log.debug("auto_gc_line", level=level.name, text=text)
 
 
-class LocalDBStore(Store):
+class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureStore, NarHashIndex):
     """pynixd's local store: the engine, the managed daemon, and the router between them.
+
+    `WireBuilds` is a stage: the goals send EnsurePath and QueryMissing here to reach the daemon, until
+    `DaemonSubstitution` takes them (`docs/design/store-architecture.md`, step 3).
 
     The daemon client (`LocalStore`) builds, and answers every operation the
     engine does not. The scheduler builds on it through `daemon_client`.
@@ -336,6 +350,14 @@ class LocalDBStore(Store):
         105: "op_query_closure_with_info",
         106: "op_query_derivation_output_map_batch",
     }
+
+    def __new__(cls, spec: LocalSocketStoreSpec) -> LocalDBStore:
+        """The class the spec names, as `pathlib.Path()` gives a `PosixPath`: `BucketDBStore` for a `bucket`, else
+        `DiskDBStore`. Each declares exactly the abilities its storage has."""
+        target: type[LocalDBStore] = cls
+        if cls is LocalDBStore:
+            target = BucketDBStore if spec.bucket is not None else DiskDBStore
+        return object.__new__(target)
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
         super().__init__(spec)
@@ -1949,6 +1971,24 @@ def _build_overrides(options: SetOptionsRequest | None) -> dict[str, str]:
     if "build-timeout" in overrides:
         overrides.setdefault("timeout", overrides["build-timeout"])
     return overrides
+
+
+@final
+class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuildStore):
+    """pynixd's store whose paths are files on this machine: a chroot, an overlay, a lower store, or `/`.
+
+    A read-only one declares the same: it refuses at its first write, as Nix's `local?read-only=true` does
+    (`test_nixft_read_only_store.py` holds the text).
+    """
+
+    def files_of(self, path: StorePath) -> Path:
+        return self.engine.files_of(path)
+
+
+@final
+class BucketDBStore(LocalDBStore):
+    """pynixd's store whose NARs and narinfos are in a bucket (nixidae/nixidae#1845): no file on this machine, so no
+    logs, verify, optimise or builds here yet."""
 
 
 def write_router(store: Store) -> WriteRouter:

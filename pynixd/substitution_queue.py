@@ -25,6 +25,7 @@ from .answer import Answer
 from .exceptions import NarGone, OpNotImplementedError, leaves
 from .serde import StorePath
 from .store import is_binary_cache
+from .store.abilities import LocalFSStore
 from .store.local_db import write_router
 from .store_url import is_own_cache, reference_key
 from .substituters import ClientSubstituters
@@ -785,7 +786,8 @@ class SubstitutionQueue:
         """
         # A store on this machine gives its files, which the kernel copies: on btrfs and XFS that shares the
         # extents. The NAR stays the fallback and is read only when the daemon takes the import.
-        tree = candidate.store.local_tree(candidate.store_path or path)
+        source = candidate.store
+        tree = source.files_of(candidate.store_path or path) if isinstance(source, LocalFSStore) else None
         async with Pieces(self._nar_pieces(path, candidate)) as nar:
             await write_router(self.ctx.local_store).import_nar(
                 candidate.path_info, nar, dont_check_sigs=candidate.store.trusted or checked, repair=repair, tree=tree

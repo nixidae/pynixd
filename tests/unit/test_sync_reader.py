@@ -25,7 +25,7 @@ from cachetools import TTLCache
 from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.serde import IsValidPathRequest, QueryPathInfoRequest, StorePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store.local_db import DiskDBStore, LocalDBStore
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB, SyncReader
 from pynixd_store.store_layout import StoreLayout
@@ -45,7 +45,7 @@ async def _no_settings() -> dict[str, Any]:
 
 def _store(db: LocalStoreDB, root: Path) -> LocalDBStore:
     """A store with what the read answers use, and no daemon: `__init__` would start one."""
-    store = LocalDBStore.__new__(LocalDBStore)
+    store: LocalDBStore = object.__new__(DiskDBStore)
     store.engine = StoreEngine(
         StoreLayout.chroot(root), writes=False, read_config=_no_settings, on_change=lambda _: None, name="test"
     )

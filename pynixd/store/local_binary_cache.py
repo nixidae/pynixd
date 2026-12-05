@@ -12,7 +12,7 @@ import contextlib
 import io
 import os
 import tempfile
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, final
 
 import anyio
 import anyio.to_thread
@@ -21,7 +21,7 @@ import structlog
 from pynixd_store.source import CHUNK
 
 from ..exceptions import CacheFault, NarGone
-from .binary_cache import BinaryCacheStore, default_cache_info, open_codec, parse_cache_info, pull
+from .binary_cache import BinaryCacheStore, CacheWrites, default_cache_info, open_codec, parse_cache_info, pull
 from .s3_upload import FileDigest, cache_info_text, compressor
 
 if TYPE_CHECKING:
@@ -39,6 +39,13 @@ log = structlog.get_logger(__name__)
 
 class LocalBinaryCacheStore(BinaryCacheStore):
     """Store over a directory in Nix's binary cache layout; it writes when its spec names a `secret_key`."""
+
+    def __new__(cls, spec: LocalBinaryCacheSpec) -> LocalBinaryCacheStore:
+        """`WritableLocalBinaryCacheStore` when the spec names a `secret_key`, as `pathlib.Path()` gives a `PosixPath`."""
+        target: type[LocalBinaryCacheStore] = cls
+        if cls is LocalBinaryCacheStore and spec.writable:
+            target = WritableLocalBinaryCacheStore
+        return object.__new__(target)
 
     def __init__(self, spec: LocalBinaryCacheSpec) -> None:
         super().__init__(spec)
@@ -191,3 +198,8 @@ def _write_whole(target: Path, data: bytes) -> None:
 
 def _open(path: Path) -> io.BufferedReader:
     return io.BufferedReader(io.FileIO(path, "r"))
+
+
+@final
+class WritableLocalBinaryCacheStore(LocalBinaryCacheStore, CacheWrites):
+    """LocalBinaryCacheStore that takes writes: the spec names a `secret_key`."""

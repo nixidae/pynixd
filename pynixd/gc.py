@@ -60,6 +60,7 @@ from .daemon_extensions import (
 )
 from .exceptions import BackendError, CacheFault, GCNotPermittedError, PynixdError
 from .psi import ReclaimSample
+from .store.abilities import IndexedStore, require
 from .store.base import unmarked
 from .store.local_db import LocalDBStore
 
@@ -671,7 +672,7 @@ class Collector:
         if not stores and tier is None:
             return set()
 
-        all_paths = await local.query_all_valid_paths()
+        all_paths = await require(local, IndexedStore).query_all_valid_paths()
         if not all_paths:
             return set()
 
@@ -712,7 +713,7 @@ class Collector:
         what still names it. A failure anywhere plans nothing: an LRU pass
         that cannot see the whole state deletes nothing.
         """
-        all_paths = await local.query_all_valid_paths()
+        all_paths = await require(local, IndexedStore).query_all_valid_paths()
         if not all_paths:
             return set()
 

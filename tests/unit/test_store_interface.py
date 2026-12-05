@@ -24,6 +24,7 @@ from pynixd.daemon_extensions import QueryClosureWithInfoRequest, QueryClosureWi
 from pynixd.exceptions import BackendError, OpNotImplementedError
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time, UnkeyedValidPathInfo
 from pynixd.store.base import Store, marking, unmarked
+from pynixd.store.wire_methods import WireBuilds, WireWrites
 from pynixd_store.source import Pieces
 
 if TYPE_CHECKING:
@@ -131,7 +132,7 @@ async def test_register_drv_output_sends_both_shapes_of_the_realisation() -> Non
         id=DrvOutput(drv_hash="sha256:" + "0" * 64, output_name="out"), out_path=HELLO, signatures=[signature]
     )
 
-    await Store.register_drv_output(_store(fake), realisation, HELLO_DRV)
+    await WireWrites.register_drv_output(cast("Any", _store(fake)), realisation, HELLO_DRV)
 
     [(request, _)] = fake.asked
     assert isinstance(request, RegisterDrvOutputRequest)
@@ -148,7 +149,7 @@ async def test_register_drv_output_refuses_a_realisation_with_no_output_path() -
     fake = WireStore(RegisterDrvOutputResponse())
 
     with pytest.raises(ValueError, match="no output path"):
-        await Store.register_drv_output(_store(fake), Realisation(), HELLO_DRV)
+        await WireWrites.register_drv_output(cast("Any", _store(fake)), Realisation(), HELLO_DRV)
     assert fake.asked == []
 
 
@@ -160,7 +161,7 @@ async def test_ensure_path_streams_to_the_client_and_raises_a_daemon_error() -> 
     client = object()
 
     with pytest.raises(BackendError, match="path is not valid"):
-        await Store.ensure_path(_store(fake), HELLO, logs=cast("Any", client))
+        await WireBuilds.ensure_path(cast("Any", _store(fake)), HELLO, logs=cast("Any", client))
     [(request, asked_with)] = fake.asked
     assert isinstance(request, EnsurePathRequest)
     assert request.path == HELLO
@@ -215,7 +216,7 @@ async def test_a_store_with_no_daemon_adds_many_paths_one_at_a_time() -> None:
     """`Store::addMultipleToStore` (`store-api.cc:220`): `addToStore` per path, in the order of the stream."""
     fake = NativeStore()
 
-    await Store.add_multiple_to_store(cast("Store", fake), 2, _two_paths(), dont_check_sigs=True)
+    await WireWrites.add_multiple_to_store(cast("Any", fake), 2, _two_paths(), dont_check_sigs=True)
 
     assert fake.added == [(HELLO, b"hello", True), (GONE, b"gone", True)]
 
@@ -224,4 +225,4 @@ async def test_a_store_with_no_daemon_and_no_add_refuses_it() -> None:
     fake = NativeStore()
 
     with pytest.raises(OpNotImplementedError, match="does not support AddToStoreNarRequest"):
-        await Store.add_to_store(cast("Store", fake), ValidPathInfo(path=HELLO, info=INFO), Pieces(_pieces(b"")))
+        await WireWrites.add_to_store(cast("Any", fake), ValidPathInfo(path=HELLO, info=INFO), Pieces(_pieces(b"")))

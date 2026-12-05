@@ -138,8 +138,8 @@ def machine_fault(result: BuildResult) -> str | None:
     return next((words for words in _MACHINE_FAULTS if words in message), None)
 
 
-class Answers(Protocol):
-    """A store, as execution reads and writes it: through the plain methods of `Store`."""
+class Reads(Protocol):
+    """A store, as execution reads it: through the plain methods of `Store`."""
 
     @property
     def store_id(self) -> StoreId: ...
@@ -147,8 +147,13 @@ class Answers(Protocol):
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
     ) -> set[StorePath]: ...
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]: ...
-    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None: ...
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None: ...
+
+
+class Answers(Reads, Protocol):
+    """The local store, as execution reads and writes it: it also takes the realisations of what was built."""
+
+    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None: ...
 
 
 class BuildConn(Protocol):
@@ -170,7 +175,7 @@ class BuildConn(Protocol):
     ) -> Any: ...
 
 
-class Builder(Answers, Protocol):
+class Builder(Reads, Protocol):
     """What execution reads of a store that builds."""
 
     @property
@@ -430,7 +435,7 @@ def marked_raised(resp: BuildDerivationResponse) -> BuildDerivationResponse:
 
 
 def builder_options(
-    options: SetOptionsRequest | None, store: Answers, local_builder: Answers | None, cores_cap: int | None = None
+    options: SetOptionsRequest | None, store: Reads, local_builder: Reads | None, cores_cap: int | None = None
 ) -> SetOptionsRequest | None:
     """The client's options, with `max-jobs = 1` for a builder, as the hook sends them (`build-remote.cc:97`).
 
@@ -529,7 +534,7 @@ def build_decision_seeds(drv_path: str, input_srcs: Iterable[str]) -> set[str]:
     return {drv_path, *input_srcs}
 
 
-async def say_where_it_builds(build: QueuedBuild, store: Answers) -> None:
+async def say_where_it_builds(build: QueuedBuild, store: Reads) -> None:
     """Name the backend, but only when the backend is not the local one.
 
     Nix writes `building '<drv>'...` for a local build, and `building

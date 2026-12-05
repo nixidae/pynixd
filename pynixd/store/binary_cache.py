@@ -19,10 +19,12 @@ import bz2
 import contextlib
 import gzip
 import hashlib
+import json
 import lzma
 from abc import abstractmethod
 from collections import deque
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, NoReturn, Protocol
 
 import anyio
@@ -37,22 +39,25 @@ from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.bucket_engine import StoredFile
 from pynixd_store.build_trace import parse_build_trace_value
+from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.nar_info import COMPRESSIONS as COMPRESSIONS, parse_nar_info
 from pynixd_store.signing import SecretKey, nar_hash_for_a_fingerprint, sign_path_info
 from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
+from pynixd_store.text_add import text_path
 from pynixd_store.utils import nix32_encode
 
 from .. import metrics
 from ..exceptions import BackendError, CacheFault, NarGone, OpNotImplementedError, PathGone, StoreDirMismatch
 from ..serde import DrvOutput, Realisation
 from . import wire_adapter
+from .abilities import WritableStore
 from .base import Store, unmarked
 from .s3_upload import NARINFO_TYPE, Uploaded, nar_object, narinfo_text
 
 if TYPE_CHECKING:
     import io
-    from collections.abc import AsyncGenerator, Iterable
+    from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Set as AbstractSet
     from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -513,21 +518,6 @@ class BinaryCacheStore(Store):
         """Let go of what *staged* holds on this side, published or not. A NAR object in the cache stays."""
         del staged
 
-    async def add_to_store(
-        self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
-    ) -> None:
-        """Nix's `BinaryCacheStore::addToStore` (`binary-cache-store.cc:311`): a path the cache holds stays, unless
-        *repair*. A cache checks no signature, so *dont_check_sigs* changes nothing."""
-        del dont_check_sigs
-        if not repair and await self.holds(info.path):
-            return
-        staged = await self.stage_nar(info, source)
-        try:
-            await self.publish(staged)
-        finally:
-            with anyio.CancelScope(shield=True):
-                await self.discard(staged)
-
     def remember_copied(self, infos: Iterable[ValidPathInfo]) -> None:
         """`publish` keeps the path info it wrote, with the cache's signature: a copy's info has none."""
         del infos
@@ -546,6 +536,51 @@ def parse_cache_info(text: str, priority: float, store_dir: str) -> dict[str, st
 
 def default_cache_info(priority: float, store_dir: str) -> dict[str, str]:
     return {"WantMassQuery": "0", "Priority": str(int(priority)), "StoreDir": store_dir}
+
+
+class CacheWrites(BinaryCacheStore, WritableStore):
+    """A binary cache that takes writes: Nix's `BinaryCacheStore` writes. Each transport's writable class takes this."""
+
+    async def add_to_store(
+        self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
+    ) -> None:
+        """Nix's `BinaryCacheStore::addToStore` (`binary-cache-store.cc:311`): a path the cache holds stays, unless
+        *repair*. A cache checks no signature, so *dont_check_sigs* changes nothing."""
+        del dont_check_sigs
+        if not repair and await self.holds(info.path):
+            return
+        staged = await self.stage_nar(info, source)
+        try:
+            await self.publish(staged)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.discard(staged)
+
+    async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
+        """`Store::addTextToStore` over `add_to_store`: the text's NAR, as `BinaryCacheStore::addToStoreFromDump`
+        frames a flat dump (`binary-cache-store.cc:486`)."""
+        info, nar = text_path(name, drv_bytes(text), references, self.store_dir)
+
+        async def body() -> AsyncIterator[bytes]:
+            yield nar
+
+        async with Pieces(body()) as source:
+            await self.add_to_store(info, source)
+        return str(info.path)
+
+    async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
+        """`BinaryCacheStore::registerDrvOutput` (`binary-cache-store.cc:705`): the unkeyed realisation as JSON in
+        `build-trace-v2/<drv>/<output>.doi`, where `find_realisation` reads it."""
+        self._refuse_writes()
+        if realisation.out_path is None:
+            raise ValueError(f"realisation {realisation.id} has no output path")
+        # nlohmann's `dump()`: keys in order, no spaces, the signatures as a sorted set.
+        value = {
+            "outPath": PurePosixPath(str(realisation.out_path)).name,
+            "signatures": sorted({str(signature) for signature in realisation.signatures}),
+        }
+        name = f"build-trace-v2/{drv_path.name}/{realisation.id.output_name}.doi"
+        await self._put_file(name, json.dumps(value, separators=(",", ":")).encode(), content_type="application/json")
 
 
 class _Codec(Protocol):

@@ -18,7 +18,7 @@ import secrets
 import tempfile
 from collections import deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, final
 
 import aiohttp
 import anyio
@@ -30,7 +30,7 @@ from pynixd_store.store_path import StorePath
 
 from .. import metrics
 from ..exceptions import CacheFault, NarGone
-from .binary_cache import BinaryCacheStore, NarInfo, StagedNar, default_cache_info, open_codec, pull
+from .binary_cache import BinaryCacheStore, CacheWrites, NarInfo, StagedNar, default_cache_info, open_codec, pull
 from .gha_cache_api import GhaCacheApi, GhaCredentials, RateLimited, SignedUrl
 from .http_binary_cache import _SocketReader
 from .s3_upload import FileDigest, compressor, narinfo_text
@@ -123,6 +123,13 @@ class GhaCacheStore(BinaryCacheStore):
     the cache holds only what pynixd built, and no other substituter has that. Reverse it if a
     path the cache holds is often found elsewhere first, slower.
     """
+
+    def __new__(cls, spec: GhaCacheSpec) -> GhaCacheStore:
+        """`WritableGhaCacheStore` when the spec turns `uploads` on. Its credentials decide at start whether the cache takes them, so it relays the cache's refusal, as a wire store relays its peer's, as `pathlib.Path()` gives a `PosixPath`."""
+        target: type[GhaCacheStore] = cls
+        if cls is GhaCacheStore and spec.uploads:
+            target = WritableGhaCacheStore
+        return object.__new__(target)
 
     def __init__(self, spec: GhaCacheSpec) -> None:
         super().__init__(spec)
@@ -402,3 +409,8 @@ async def _entry_chunks(head: bytes, spool: io.BufferedRandom) -> AsyncIterator[
     yield head
     while piece := await anyio.to_thread.run_sync(spool.read, _COPY_PIECE):
         yield piece
+
+
+@final
+class WritableGhaCacheStore(GhaCacheStore, CacheWrites):
+    """GhaCacheStore that takes writes: the spec turns `uploads` on. Its credentials decide at start whether the cache takes them, so it relays the cache's refusal, as a wire store relays its peer's."""
