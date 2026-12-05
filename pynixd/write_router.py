@@ -362,7 +362,7 @@ class WriteRouter:
                 await self._check_signatures(info, settings)
             if root:
                 await client.root(str(info.path))
-            await self.auto_gc_before_import(current().client)
+            await self.auto_gc_before_import()
             await engine.add_to_store(
                 info,
                 source,
@@ -437,7 +437,7 @@ class WriteRouter:
         engine = self._engine()
         settings = await engine.settings()
         method, algo = parse_dump_header(dump, settings.experimental_features)
-        await self.auto_gc_before_import(current().client)
+        await self.auto_gc_before_import()
         path = await engine.add_to_store_from_dump(
             dump.name,
             method,
@@ -520,8 +520,9 @@ class WriteRouter:
                 meter.on_bytes(copied.info.nar_size)
             meter.finish()
 
-    async def _auto_gc(self, conn: ClientConn | None) -> tuple[AutoGC, AutoGCSettings, Mapping[str, str]] | None:
+    async def _auto_gc(self) -> tuple[AutoGC, AutoGCSettings, Mapping[str, str]] | None:
         """The session's auto-GC and its `min-free` settings, when the engine collects; `None` when the daemon does."""
+        conn = current().client
         engine = self._root_engine("CollectGarbage")
         if engine is None or self.new_auto_gc is None or conn is None:
             return None
@@ -534,14 +535,14 @@ class WriteRouter:
             auto_gc = self._auto_gcs[conn] = self.new_auto_gc()
         return auto_gc, settings, overrides
 
-    async def auto_gc_before_import(self, conn: ClientConn | None) -> None:
+    async def auto_gc_before_import(self) -> None:
         """`autoGC()` before an import writes its NAR (`local-store.cc:1151`, `:1533`): it waits for a collection."""
-        found = await self._auto_gc(conn)
+        found = await self._auto_gc()
         if found is not None:
             auto_gc, settings, overrides = found
             await auto_gc.check(settings, overrides, wait=True)
 
-    async def auto_gc_while_building(self, conn: ClientConn | None) -> None:
+    async def auto_gc_while_building(self) -> None:
         """`autoGC(false)` while a request builds (`worker.cc:294`): it starts a collection and does not wait.
 
         NIX-DEVIATION (#27): `Worker::run` checks at each pass of its loop,
@@ -557,7 +558,7 @@ class WriteRouter:
         """
         if self.route("BuildDerivation") is not OpRoute.pynixd:
             return
-        found = await self._auto_gc(conn)
+        found = await self._auto_gc()
         if found is None:
             return
         auto_gc, settings, overrides = found

@@ -17,6 +17,7 @@ from nix_daemon_protocol.protocol import GCAction, Verbosity
 from pynixd.connection import ClientConn
 from pynixd.op_routes import OpRoute
 from pynixd.serde import SetOptionsRequest, TimeSpan
+from pynixd.session import Session, entered
 from pynixd.wire import BytesWriter
 from pynixd.write_router import WriteRouter
 from pynixd_store.autogc import FREE_SPACE_FILE, AutoGC, AutoGCSettings, bytes_to_free, free_space, parse_size
@@ -265,9 +266,10 @@ async def _imports(route: OpRoute, *sessions: ClientConn) -> list[int]:
             new_auto_gc=lambda: _auto_gc([100], collect, spawn, _Clock()),
         )
         with anyio.fail_after(10):
-            for session in sessions:
-                await router.auto_gc_before_import(session)
-                await router.auto_gc_before_import(session)
+            for client in sessions:
+                with entered(Session(client=client)):
+                    await router.auto_gc_before_import()
+                    await router.auto_gc_before_import()
     return collected
 
 

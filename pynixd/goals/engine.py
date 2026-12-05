@@ -303,7 +303,7 @@ class GoalEngine:
         async with self.running():
             local = self.ctx.local_store
             if isinstance(local, LocalDBStore):
-                self.goal_group.spawn(local.router.auto_gc_while_building, client, session=session.current())
+                self.goal_group.spawn(local.router.auto_gc_while_building, session=session.current())
             self.hold = hold
             try:
                 with op_trace.stage("goals"):
