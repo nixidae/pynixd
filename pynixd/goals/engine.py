@@ -260,7 +260,7 @@ class GoalEngine:
     ) -> BuildPathsResponse:
         """Execute a BuildPaths request, returning a simple success/failure response."""
         if request.build_mode != BuildMode.NORMAL and await self._the_store_answers(request, client):
-            straight: BuildPathsResponse = await self._straight_to_the_store(request, client)
+            straight: BuildPathsResponse = await self._straight_to_the_store(request)
             return straight
         response = await self.build_paths_with_results(
             BuildPathsWithResultsRequest(
@@ -296,7 +296,7 @@ class GoalEngine:
         `CollectGarbage` retires it. nixidae/nixidae#1007.
         """
         if request.build_mode != BuildMode.NORMAL and await self._the_store_answers(request, client):
-            straight: BuildPathsWithResultsResponse = await self._straight_to_the_store(request, client)
+            straight: BuildPathsWithResultsResponse = await self._straight_to_the_store(request)
             return straight
         op_trace = client.op_trace if client is not None else NO_OP_TRACE
         op_trace.annotate("pynixd.derived_paths", len(request.derived_paths))
@@ -400,14 +400,13 @@ class GoalEngine:
                     finally:
                         self.reap()
 
-    async def _straight_to_the_store(self, request: Any, client: ClientConn | None) -> Any:
-        """The local store's daemon does the work, and pynixd carries the bytes.
+    async def _straight_to_the_store(self, request: Any) -> Any:
+        """The local store's daemon does the work for the session's client, and pynixd carries the bytes.
 
         A repair `_the_store_answers` names, and a check of what pynixd's
         goals do not build, go to the daemon whole.
         """
-        with session.serving(client):
-            return await self.ctx.local_store.call(request)
+        return await self.ctx.local_store.call(request)
 
     async def query_missing(
         self,
