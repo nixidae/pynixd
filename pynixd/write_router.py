@@ -41,7 +41,7 @@ from pynixd_store.source import Metered
 
 from . import metrics
 from .op_routes import OpRoute
-from .session import detached
+from .session import current, detached
 from .store.copied import as_copied
 from .store.daemon_writes import DaemonWrites
 
@@ -59,7 +59,6 @@ if TYPE_CHECKING:
     from pynixd_store.source import Source
 
     from .connection import ClientConn, Connection
-    from .serde import SetOptionsRequest
     from .store.scheduled import ScheduledStore
 
 log = structlog.get_logger(__name__)
@@ -178,10 +177,21 @@ async def _client_log(conn: ClientConn | None, level: Verbosity, text: str) -> N
         await conn.send(LogNext(text=f"{text}\n"))
 
 
-def _override(client: WriteClient, name: str) -> bool | None:
+def _overrides() -> Mapping[str, str]:
+    client = current().client
+    return client.options.overrides if client is not None and client.options is not None else {}
+
+
+def _override(name: str) -> bool | None:
     """The session's *name*: `ClientSettings::apply` (`daemon.cc:233`) sets it for the worker's adds too."""
-    value = client.options.overrides.get(name) if client.options is not None else None
+    value = _overrides().get(name)
     return {"true": True, "false": False}.get(value) if value is not None else None
+
+
+def _reader() -> SyncReader | None:
+    """The session's synchronous reader of the store database: a read on it skips the pool's thread hop."""
+    client = current().client
+    return client.sync_reader if client is not None else None
 
 
 async def _no_root(path: str) -> None:
@@ -190,16 +200,11 @@ async def _no_root(path: str) -> None:
 
 @dataclass(frozen=True)
 class WriteClient:
-    """What a write needs of the client session it serves."""
+    """What a write needs of the client session it serves, besides the session's client."""
 
-    options: SetOptionsRequest | None = None
-    #: The session's connection: signature warnings and the daemon's log lines of op 44 go there.
-    conn: ClientConn | None = None
     #: Holds a path for the session (`local-store.cc:1052`). nixidae/nixidae#1007.
     root: Callable[[str], Awaitable[None]] = _no_root
     metered: bool = False
-    #: The session's synchronous reader of the store database: a read on it skips the pool's thread hop.
-    reader: SyncReader | None = None
 
 
 def _add_meter(client: WriteClient) -> metrics.TransferMeter:
@@ -299,11 +304,11 @@ class WriteRouter:
         except ValueError:
             return None, source
         path, source = await valid_dump(
-            engine, dump.name, method, algo, dump.references, source, root=client.root, reader=client.reader
+            engine, dump.name, method, algo, dump.references, source, root=client.root, reader=_reader()
         )
         if path is None:
             return None, source
-        info = await engine.query_path_info(path, reader=client.reader)
+        info = await engine.query_path_info(path, reader=_reader())
         if info is None:
             return None, source
         # The rest of the dump is empty: `valid_dump` read all of it.
@@ -327,17 +332,17 @@ class WriteRouter:
             return Signatures.UNTRUSTED
         return Signatures.TRUSTED
 
-    async def _check_signatures(self, info: ValidPathInfo, settings: ImportSettings, client: WriteClient) -> None:
+    async def _check_signatures(self, info: ValidPathInfo, settings: ImportSettings) -> None:
         """`pathInfoIsUntrusted` and its refusal (`local-store.cc:1048`), with the client's key overrides."""
         warnings: list[str] = []
         try:
-            overrides = client.options.overrides if client.options is not None else {}
-            self._engine().check_signatures(info, settings, overrides, warnings)
+            self._engine().check_signatures(info, settings, _overrides(), warnings)
         finally:
             # Nix prints each warning as it checks, before any refusal.
-            if client.conn is not None:
+            conn = current().client
+            if conn is not None:
                 for warning in warnings:
-                    await client.conn.send(LogNext(text=f"{warning}\n"))
+                    await conn.send(LogNext(text=f"{warning}\n"))
 
     async def _engine_add(
         self,
@@ -354,18 +359,18 @@ class WriteRouter:
         engine = self._engine()
         try:
             if not dont_check_sigs and settings.require_sigs:
-                await self._check_signatures(info, settings, client)
+                await self._check_signatures(info, settings)
             if root:
                 await client.root(str(info.path))
-            await self.auto_gc_before_import(client.conn)
+            await self.auto_gc_before_import(current().client)
             await engine.add_to_store(
                 info,
                 source,
                 repair=repair,
                 ignored_acls=settings.ignored_acls,
-                auto_optimise=_override(client, "auto-optimise-store"),
-                fsync=_override(client, "fsync-store-paths"),
-                report=partial(_client_log, client.conn),
+                auto_optimise=_override("auto-optimise-store"),
+                fsync=_override("fsync-store-paths"),
+                report=partial(_client_log, current().client),
             )
         finally:
             engine.invalidate_path_info_cache_for(info.path)
@@ -432,7 +437,7 @@ class WriteRouter:
         engine = self._engine()
         settings = await engine.settings()
         method, algo = parse_dump_header(dump, settings.experimental_features)
-        await self.auto_gc_before_import(client.conn)
+        await self.auto_gc_before_import(current().client)
         path = await engine.add_to_store_from_dump(
             dump.name,
             method,
@@ -443,9 +448,9 @@ class WriteRouter:
             repair=write.repair,
             provenance=dump.provenance,
             ignored_acls=settings.ignored_acls,
-            auto_optimise=_override(client, "auto-optimise-store"),
-            fsync=_override(client, "fsync-store-paths"),
-            report=partial(_client_log, client.conn),
+            auto_optimise=_override("auto-optimise-store"),
+            fsync=_override("fsync-store-paths"),
+            report=partial(_client_log, current().client),
         )
         meter.finish()
         # `invalidatePathInfoCacheFor`: a path valid before this op may hold a negative entry.

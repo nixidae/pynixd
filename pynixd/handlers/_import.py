@@ -27,19 +27,12 @@ logger = structlog.get_logger(__name__)
 
 
 def write_client(ctx: RequestContext) -> WriteClient:
-    """The client's options, its connection, its temporary roots and its metrics switch."""
+    """The client's temporary roots and its metrics switch. The session gives the rest."""
 
     async def root(path: str) -> None:
         await ctx.proxy.add_temp_root(path)
 
-    client = ctx.proxy.client
-    return WriteClient(
-        options=client.options if client is not None else None,
-        conn=client,
-        root=root,
-        metered=ctx.proxy.metrics_enabled,
-        reader=client.sync_reader if client is not None else None,
-    )
+    return WriteClient(root=root, metered=ctx.proxy.metrics_enabled)
 
 
 async def pull_backend_references(ctx: RequestContext, references: Iterable[StorePath], sent: Container[str]) -> None:
