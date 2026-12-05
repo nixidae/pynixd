@@ -41,6 +41,7 @@ from pynixd_store.source import Metered
 
 from . import metrics
 from .op_routes import OpRoute
+from .session import detached
 from .store.copied import as_copied
 from .store.daemon_writes import DaemonWrites
 
@@ -393,8 +394,6 @@ class WriteRouter:
                 source,
                 repair=write.repair,
                 dont_check_sigs=dont_check_sigs,
-                options=client.options,
-                logs=client.conn,
                 on_bytes=meter.on_bytes,
             )
         meter.finish()
@@ -424,8 +423,6 @@ class WriteRouter:
                 source,
                 repair=write.repair,
                 provenance=dump.provenance,
-                options=client.options,
-                logs=client.conn,
                 root=client.root,
                 sign=sign,
                 on_bytes=meter.on_bytes,
@@ -479,7 +476,7 @@ class WriteRouter:
         if not await self.engine_takes(write):
             async with contextlib.aclosing(_forward_metered(paths, client.metered)) as metered:
                 infos = await self.daemon.add_multiple_to_store(
-                    count, metered, repair=write.repair, dont_check_sigs=dont_check_sigs, options=client.options
+                    count, metered, repair=write.repair, dont_check_sigs=dont_check_sigs
                 )
             # The session holds each path, as Nix's worker does for its client. nixidae/nixidae#1007.
             for info in infos:
@@ -511,8 +508,6 @@ class WriteRouter:
                         nar,
                         repair=write.repair,
                         dont_check_sigs=dont_check_sigs,
-                        options=client.options,
-                        logs=client.conn,
                     )
                 finally:
                     engine.invalidate_path_info_cache_for(copied.path)
@@ -702,4 +697,5 @@ class WriteRouter:
         if await self.engine_takes(pynixd_import(info, repair=repair)):
             await self._engine().import_nar(info, source, dont_check_sigs=dont_check_sigs, repair=repair, tree=tree)
         else:
-            await self.daemon.add_to_store(info, source, dont_check_sigs=dont_check_sigs, repair=repair)
+            with detached():
+                await self.daemon.add_to_store(info, source, dont_check_sigs=dont_check_sigs, repair=repair)

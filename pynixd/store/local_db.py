@@ -68,7 +68,7 @@ from ..serde import (
     LogNext,
     StorePath,
 )
-from ..session import current
+from ..session import current, detached
 from ..write_router import Dump, Write, WriteClient, WriteRouter
 from .abilities import (
     LocalBuildStore,
@@ -579,13 +579,14 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         async def unsigned(info: ValidPathInfo, conn: Connection | None) -> ValidPathInfo:
             return info
 
-        async with Pieces(body()) as source:
-            info = await self.router.add_to_store_from_dump(
-                Write(op="AddToStore", dump=Dump(name, "text:sha256", frozenset(references))),
-                source,
-                client=WriteClient(),
-                sign=unsigned,
-            )
+        with detached():
+            async with Pieces(body()) as source:
+                info = await self.router.add_to_store_from_dump(
+                    Write(op="AddToStore", dump=Dump(name, "text:sha256", frozenset(references))),
+                    source,
+                    client=WriteClient(),
+                    sign=unsigned,
+                )
         return str(info.path)
 
     async def retire_idle_connections(self) -> int:
@@ -1460,7 +1461,8 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     ) -> None:
         """Op 39 on the route the router picks: the engine or the daemon."""
         write = Write(op="AddToStoreNar", repair=repair, info=info)
-        await self.router.add_to_store(write, source, dont_check_sigs=dont_check_sigs, client=WriteClient())
+        with detached():
+            await self.router.add_to_store(write, source, dont_check_sigs=dont_check_sigs, client=WriteClient())
 
     async def add_multiple_to_store(
         self,
@@ -1472,9 +1474,10 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     ) -> None:
         """Op 44 on the route the router picks: the engine, the daemon, or the engine with the daemon per path."""
         write = Write(op="AddMultipleToStore", repair=repair)
-        await self.router.add_multiple_to_store(
-            write, count, paths, dont_check_sigs=dont_check_sigs, client=WriteClient()
-        )
+        with detached():
+            await self.router.add_multiple_to_store(
+                write, count, paths, dont_check_sigs=dont_check_sigs, client=WriteClient()
+            )
 
     @property
     def nar_route(self) -> OpRoute:

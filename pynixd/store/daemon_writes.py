@@ -37,7 +37,7 @@ from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResp
 
 from ..serde import AddToStoreRequest, StorePath
 from ..serde.context import ReadContext
-from ..session import serving
+from ..session import current, serving
 from ..wire import FramedWriter, send_framed, send_raw
 
 if TYPE_CHECKING:
@@ -108,6 +108,10 @@ async def _answer_beside_send[T](
     if broken is not None:
         raise broken
     return answers[0]
+
+
+def _options_of(client: ClientConn | None) -> SetOptionsRequest | None:
+    return None if client is None else client.options
 
 
 class DaemonWrites:
@@ -201,12 +205,13 @@ class DaemonWrites:
         *,
         repair: bool = False,
         dont_check_sigs: bool = False,
-        options: SetOptionsRequest | None = None,
-        logs: ClientConn | None = None,
         on_bytes: Callable[[int], None] | None = None,
     ) -> None:
-        """AddToStoreNar (op 39). *logs* gets the daemon's log lines as they come."""
+        """AddToStoreNar (op 39) with the session's options. The session's client gets the daemon's log lines as
+        they come."""
         request = AddToStoreNarRequest(info=info, repair=bool(repair), dont_check_sigs=bool(dont_check_sigs))
+        logs = current().client
+        options = _options_of(logs)
         async with self.store.transfer_conn(options) as conn:
             await conn.apply_options(options)
             await conn.send_request(request)
@@ -226,13 +231,12 @@ class DaemonWrites:
         *,
         repair: bool = False,
         provenance: str = "",
-        options: SetOptionsRequest | None = None,
-        logs: ClientConn | None = None,
         root: Callable[[str], Awaitable[None]],
         sign: Callable[[ValidPathInfo, Connection], Awaitable[ValidPathInfo]] | None = None,
         on_bytes: Callable[[int], None] | None = None,
     ) -> ValidPathInfo:
-        """AddToStore (op 7). *root* temp-roots the path as soon as the daemon names it; *logs* gets its log lines as they come.
+        """AddToStore (op 7) with the session's options. *root* temp-roots the path as soon as the daemon names it; the
+        session's client gets its log lines as they come.
 
         *sign* runs over the same connection, idle once the response is read.
         A second pooled connection without the client's options makes the
@@ -246,6 +250,8 @@ class DaemonWrites:
             repair=bool(repair),
             provenance=provenance,
         )
+        logs = current().client
+        options = _options_of(logs)
         async with self.store.transfer_conn(options) as conn:
             await conn.apply_options(options)
             await conn.send_request(request)
@@ -269,13 +275,14 @@ class DaemonWrites:
         *,
         repair: bool = False,
         dont_check_sigs: bool = False,
-        options: SetOptionsRequest | None = None,
     ) -> list[ValidPathInfo]:
-        """AddMultipleToStore (op 44): *count* paths in one stream, each NAR read to its end before the next path.
+        """AddMultipleToStore (op 44) with the session's options: *count* paths in one stream, each NAR read to its end
+        before the next path.
 
         The daemon may answer before the stream ends, so its response is read beside the send.
         """
         request = AddMultipleToStoreRequest(repair=bool(repair), dont_check_sigs=bool(dont_check_sigs))
+        options = _options_of(current().client)
         async with self.store.transfer_conn(options) as conn:
             await conn.apply_options(options)
             await conn.send_request(request)

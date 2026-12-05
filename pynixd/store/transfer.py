@@ -15,6 +15,7 @@ from pynixd_store.store_path import StorePath
 
 from .. import metrics
 from ..exceptions import BackendError, leaves
+from ..session import detached
 from .abilities import WritableStore, require
 
 if TYPE_CHECKING:
@@ -265,9 +266,10 @@ async def _stream_checked(
     # 3. Stream the missing paths: each NAR is the source's `read_nar`, on the route the source picks, and *dst*
     # adds them all as one AddMultipleToStore, on the route it picks. The source's pool gives each read the
     # connection that the read before it gave back.
-    await require(dst, WritableStore).add_multiple_to_store(
-        len(to_transfer), _nars_of(src, to_transfer, cancel_event), dont_check_sigs=True
-    )
+    with detached():
+        await require(dst, WritableStore).add_multiple_to_store(
+            len(to_transfer), _nars_of(src, to_transfer, cancel_event), dont_check_sigs=True
+        )
 
     moved = sum(info.info.nar_size for info in to_transfer)
     if peer_store_id is not None and direction is not None:

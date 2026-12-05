@@ -103,19 +103,35 @@ def _write_client_calls(path: Path) -> list[ast.Call]:
     ]
 
 
+def _detached_calls() -> set[int]:
+    """The line of each router call inside a `with detached():` block, where the write serves no client."""
+    tree = ast.parse(_WRITE_ROUTER.read_text())
+    return {
+        node.lineno
+        for block in ast.walk(tree)
+        if isinstance(block, ast.With) and any(ast.unparse(item.context_expr) == "detached()" for item in block.items)
+        for node in ast.walk(block)
+        if isinstance(node, ast.Call)
+    }
+
+
 def test_the_router_gives_the_daemon_the_options_of_the_client() -> None:
-    """Each write of the router to the daemon names `client.options`, except where no client exists."""
+    """Each write of the router to the daemon runs in the client's session, which gives `DaemonWrites` the
+    client's options; only pynixd's own import runs detached."""
     calls = _router_daemon_calls()
     assert {method for method, _ in calls} >= {"add_to_store", "add_to_store_from_dump", "add_multiple_to_store"}
-    bare = [
+    detached = _detached_calls()
+    sessionless = [
         f"{method}:{call.lineno}"
         for method, call in calls
-        if method not in OPTIONLESS_ROUTER_METHODS
-        and not any(
-            keyword.arg == "options" and ast.unparse(keyword.value) == "client.options" for keyword in call.keywords
-        )
+        if method not in OPTIONLESS_ROUTER_METHODS and call.lineno in detached
     ]
-    assert bare == [], f"router daemon writes without the client's options: {bare}. Issue nixidae/nixidae#236."
+    assert sessionless == [], (
+        f"router daemon writes outside the client's session: {sessionless}. Issue nixidae/nixidae#236."
+    )
+    assert all(call.lineno in detached for method, call in calls if method == "import_nar"), (
+        "import_nar serves no client: its daemon write runs detached"
+    )
     assert set(OPTIONLESS_ROUTER_METHODS) <= {method for method, _ in calls}
 
 
