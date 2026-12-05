@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, ClassVar, TypeVar, cast
 
 import anyio
 
+from .. import session
 from ..answer import Answer
 
 if TYPE_CHECKING:
@@ -50,7 +51,8 @@ class Goal[T]:
         earlier than the end of the build. Issue nixidae/nixidae#246.
         """
         if self._scope is None:
-            self._scope = self.engine.goal_group.spawn(self._answer_with_the_run)
+            # The engine serves one request, so a goal runs for the client that made it.
+            self._scope = self.engine.goal_group.spawn(self._answer_with_the_run, session=session.current())
 
     async def _answer_with_the_run(self) -> None:
         # An error goes to the waiters, never to the group: it would cancel every other goal of the request.

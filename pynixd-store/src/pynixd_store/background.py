@@ -32,7 +32,7 @@ async def _logged(name: str, scope: anyio.CancelScope, fn: Callable[..., Awaitab
             raise
 
 
-def _name(fn: Callable[..., object]) -> str:
+def task_name(fn: Callable[..., object]) -> str:
     """Never `repr`: a bound method's shows its whole object, 12% of a busy server's time."""
     while isinstance(fn, functools.partial):
         fn = fn.func
@@ -95,11 +95,11 @@ class Background:
         """Whether `spawn` and `start` accept a loop now."""
         return self._tg is not None
 
-    def spawn(self, fn: Callable[..., Awaitable[object]], *args: object) -> anyio.CancelScope:
-        """Run *fn* until the owner closes, or until the answered scope is cancelled."""
+    def spawn(self, fn: Callable[..., Awaitable[object]], *args: object, name: str | None = None) -> anyio.CancelScope:
+        """Run *fn* until the owner closes, or until the answered scope is cancelled. *name* names a wrapper's task."""
         if self._tg is None:
             raise RuntimeError(f"{self.owner} runs its background loops only inside its `async with`")
-        name = _name(fn)
+        name = name or task_name(fn)
         scope = anyio.CancelScope()
         self._tg.start_soon(_logged, name, scope, fn, *args, name=name)
         return scope
@@ -111,7 +111,7 @@ class Background:
         """
         if self._tg is None:
             raise RuntimeError(f"{self.owner} runs its background loops only inside its `async with`")
-        return await self._tg.start(fn, *args, name=_name(fn))
+        return await self._tg.start(fn, *args, name=task_name(fn))
 
     async def aclose(self) -> None:
         """Cancel every loop and wait for them to end. Safe to call twice."""

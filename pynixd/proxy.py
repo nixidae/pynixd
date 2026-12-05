@@ -61,6 +61,7 @@ from .serde import (
 from .serde.auth import Role
 from .serde.context import ReadContext, RequestContext as RequestContext, WriteContext
 from .serde.protocol import OptTrusted, Verbosity
+from .session import Session, entered
 from .store.abilities import Ability, IndexedStore, Unsupported, WritableStore, require
 from .tracing import NO_OP_TRACE, OpTrace, SessionIdentity
 
@@ -195,6 +196,8 @@ class DaemonProxy:
         state` reads it to say what each client waits on. Issue #92."""
         self.w = client_w
         self.client = ClientConn(w=self.w)
+        self.session = Session(client=self.client)
+        """What each operation of this client runs under: `op_loop` enters it around the dispatch."""
         self._client_traceparent = ""
         """What the client sent under `open-telemetry`. `client.traceparent` is the operation span's, when it has one."""
         if grant is not None:
@@ -559,7 +562,8 @@ class DaemonProxy:
             error: str | None = None
             responding = False
             try:
-                response = await self.dispatch(op_num)
+                with entered(self.session):
+                    response = await self.dispatch(op_num)
 
                 if response is not None:
                     await self.client.flush()

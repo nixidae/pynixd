@@ -22,14 +22,13 @@ from .answer import Answer
 from .exceptions import DelegationLoopError
 from .serde import BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from .serde.context import WriteContext
+from .session import NO_SESSION, SharedGroup
 from .state_models import QueueCounts
 from .tracing import NO_TRACE, NO_TRACING, BuildTrace, Ending, Tracing
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence, Set as AbstractSet
     from pathlib import Path
-
-    from anyio.abc import TaskGroup
 
     from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.logs import LogMessage
@@ -657,7 +656,7 @@ class BuildQueue:
     def __init__(self, spill_dir: Path | None = None) -> None:
         """Initialize an empty build queue with deduplication indices."""
         self._spill_dir = spill_dir
-        self._senders: TaskGroup | None = None
+        self._senders: SharedGroup | None = None
         self._waiting_senders: list[tuple[Callable[..., Coroutine[object, object, None]], tuple[object, ...]]] = []
         """Senders of subscriptions made before `sending`: a client can ask for a build while the stores open."""
         self._queue: list[QueuedBuild] = []
@@ -692,23 +691,24 @@ class BuildQueue:
     @contextlib.asynccontextmanager
     async def sending(self) -> AsyncIterator[None]:
         """The task group that sends each build's log to its subscribers. Leaving it stops every sender."""
-        async with anyio.create_task_group() as tg:
-            self._senders = tg
+        senders = SharedGroup("BuildQueue senders")
+        async with senders.running():
+            self._senders = senders
             waiting, self._waiting_senders = self._waiting_senders, []
             for sender, args in waiting:
-                tg.start_soon(sender, *args)
+                senders.spawn(sender, *args, session=NO_SESSION)
             try:
                 yield
             finally:
                 self._senders = None
-                tg.cancel_scope.cancel()
 
     def _start_sender(self, sender: Callable[..., Coroutine[object, object, None]], *args: object) -> bool:
         """Start *sender* now, or once `sending` begins; True when now."""
         if self._senders is None:
             self._waiting_senders.append((sender, args))
             return False
-        self._senders.start_soon(sender, *args)
+        # A sender writes one build's log to the client its arguments name, for every request that follows it.
+        self._senders.spawn(sender, *args, session=NO_SESSION)
         return True
 
     def counts(self) -> QueueCounts:

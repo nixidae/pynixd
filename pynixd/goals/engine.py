@@ -14,11 +14,11 @@ import structlog
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId
 from nix_daemon_protocol.protocol import Verbosity
-from pynixd_store.background import Background
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 from pynixd_store.verify import RepairError
 
+from .. import session
 from ..build_result import result_succeeded
 from ..exceptions import BackendError
 from ..op_routes import OpRoute
@@ -115,7 +115,7 @@ class GoalEngine:
         self.request_id = RequestId(next(_REQUEST_IDS))
         self._lock = anyio.Lock()
         self._goals: dict[Any, Goal[Any]] = {}
-        self._background: Background | None = None
+        self._background: session.SharedGroup | None = None
         self.substitution_import_limiter = anyio.Semaphore(4)
         self._contents: dict[str, bool] = {}
         """`Worker::pathContentsGoodCache` (`worker.cc:556`): a path's contents are checked once per request."""
@@ -154,7 +154,7 @@ class GoalEngine:
         return scheduler.substitution_queue if scheduler is not None else None
 
     @property
-    def goal_group(self) -> Background:
+    def goal_group(self) -> session.SharedGroup:
         """The task group the goals of this request run in, open inside `running`."""
         if self._background is None:
             raise RuntimeError("GoalEngine runs its goals only inside `running`")
@@ -166,7 +166,7 @@ class GoalEngine:
         if self._background is not None:
             raise RuntimeError("GoalEngine is running already")
         # A fresh one each time: a `Background` runs once.
-        self._background = Background("GoalEngine")
+        self._background = session.SharedGroup("GoalEngine")
         try:
             async with self._background.running():
                 yield
@@ -303,7 +303,7 @@ class GoalEngine:
         async with self.running():
             local = self.ctx.local_store
             if isinstance(local, LocalDBStore):
-                self.goal_group.spawn(local.router.auto_gc_while_building, client)
+                self.goal_group.spawn(local.router.auto_gc_while_building, client, session=session.current())
             self.hold = hold
             try:
                 with op_trace.stage("goals"):

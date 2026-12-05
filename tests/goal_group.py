@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 from typing import TYPE_CHECKING
 
-from pynixd_store.background import Background
+from pynixd.session import SharedGroup
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 @contextlib.asynccontextmanager
 async def goals_running(engine: object) -> AsyncIterator[None]:
     """Run the goals of *engine* for the body of this block, as one request does."""
-    group = Background("test engine")
+    group = SharedGroup("test engine")
     async with group.running():
         engine.goal_group = group  # type: ignore[attr-defined]  # each fake engine is its own class
         yield

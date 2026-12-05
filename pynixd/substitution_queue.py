@@ -15,7 +15,6 @@ from cachetools import TTLCache
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
-from pynixd_store.background import Background
 from pynixd_store.content_address import content_addressed_path, is_content_addressed, store_path_name
 from pynixd_store.source import Pieces
 from pynixd_store.url import display_url
@@ -24,6 +23,7 @@ from . import metrics
 from .answer import Answer
 from .exceptions import NarGone, OpNotImplementedError, leaves
 from .serde import StorePath
+from .session import NO_SESSION, SharedGroup
 from .store import is_binary_cache
 from .store.abilities import LocalFSStore
 from .store.local_db import write_router
@@ -205,7 +205,7 @@ class SubstitutionQueue:
             TTLCache(maxsize=settings.substitution_cache_maxsize, ttl=settings.substitution_negative_ttl),
         )
         self.health: dict[StoreId, SubstitutionHealthLog] = {}
-        self._probes = Background("SubstitutionQueue")
+        self._probes = SharedGroup("SubstitutionQueue")
         """The probes that outlive their lookup: the stragglers of a race, and the unhealthy stores."""
         self._active_imports: dict[
             tuple[StorePath, tuple[StoreId, ...], bool, bool], Answer[SubstitutionImportResult]
@@ -427,7 +427,7 @@ class SubstitutionQueue:
         answer = self._active_imports.get(key)
         if answer is None:
             answer = Answer()
-            self._probes.spawn(self._answer_the_import, path, chosen, key, answer, ca)
+            self._probes.spawn(self._answer_the_import, path, chosen, key, answer, ca, session=NO_SESSION)
             self._active_imports[key] = answer
         return await answer.wait()
 
@@ -844,7 +844,7 @@ class SubstitutionQueue:
         return store_id in self.positive.get(path, {}) or store_id in self.negative.get(path, {})
 
     def _spawn_probe(self, fn: Callable[..., Awaitable[None]], *args: object) -> None:
-        self._probes.spawn(_best_effort, fn, *args)
+        self._probes.spawn(_best_effort, fn, *args, session=NO_SESSION)
 
 
 async def _best_effort(fn: Callable[..., Awaitable[None]], *args: object) -> None:
