@@ -582,8 +582,8 @@ suite prove that.
    The handlers ask with `require` after `startWork`. **Changes answers**:
    refusals take Nix's text ("%s not supported by store '%s'"). A unit test
    per ability, and the `__abstractmethods__` test. As built:
-   - `LocalDBStore` keeps `BuildingStore` (`WireBuilds`) until step 3: the
-     goals call `ensure_path` and `query_missing` on it.
+   - `LocalDBStore` keeps `BuildingStore` (`WireBuilds`) until 9c:
+     `DaemonSubstitution` sends `ensure_path` and `query_missing` to it.
    - A `DiskDBStore` substituter gives the import its files (`files_of`), as
      `LocalStoreSubstituter` does, so the kernel copies them.
    - AddPermRoot needs `GcStore`, not Nix's `LocalFSStore`: pynixd keeps
@@ -595,7 +595,22 @@ suite prove that.
      cache be the served store.
 3. **Substituters.** `Substituter` takes `opened`, `asked_last`,
    `joins_every_client`, `vouches_for` and the policy fields off `Store`;
-   `DaemonSubstitution` takes the daemon's EnsurePath.
+   `DaemonSubstitution` takes the daemon's EnsurePath. As built:
+   - `StoreSpecBase.to_substituter(store)` is the factory. A store keeps
+     the spec it came from, because `Server` takes stores and not specs;
+     the queue makes one substituter for each configured store, and
+     `ClientSubstituters` one for each backend a client names.
+   - A binary cache's substituter is a `CacheSubstituter`. What changes
+     after the store exists stays a fact of the cache and the substituter
+     reads it: `nix-cache-info`'s `Priority` when the spec names none,
+     whether the cache opened, and the cold tier's own key.
+   - `priority` also ranks builders, so `Store` keeps it until step 6;
+     `nix-cache-info` no longer overwrites it. `want_mass_query` stays on
+     the store.
+   - `DaemonSubstitution(daemon, served)` holds EnsurePath, the validity
+     read after it, and the daemon's plan (`query_missing`). Both are the
+     local store until 9c. `LocalDBStore` keeps `BuildingStore`, which
+     the route sends to.
 4. **Instance state.** `InstanceState` beside `Catalog` over the same
    database: records, placements and provisioning go through it; `ctx.db`
    splits into the two.
