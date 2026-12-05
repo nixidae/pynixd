@@ -554,6 +554,27 @@ suite prove that.
    the five sites move, and the type finds the rest. Then the store layer
    loses its `client` and `logs` arguments, one method family per commit.
    No answer changes; nixidae/nixidae#231's test proves the options.
+   As built:
+   - `Session` holds the client's connection, and the readers take its
+     options, trace and sink from there. The fields of the Sessions table
+     stay on `ClientConn` until a step needs them apart.
+   - `Connection.call` reads no session: it takes `sink`, `traceparent` and
+     `options` as arguments, because a build passes its log clock as the
+     sink. `DaemonStore.call` reads the session (`for_the_session`).
+   - A goal runs under the whole session of the op that made it, not under
+     the snapshot above (options and trace, no sink). Five goal sites act for
+     the first watcher with options, through `session.serving(client)`, as
+     `_run` of `goals/build_derivation.py` already did. Step 6 makes the
+     real snapshot: a build that outlives its client cannot hold that
+     client's connection.
+   - pynixd's own work inside an op runs `detached()`: a probe, an import
+     (`import_nar`, the writes of `LocalDBStore` itself), the copy between
+     stores, a lookup the client never sees.
+   - The daemon route of OptimiseStore, AddSignatures, AddBuildLog,
+     AddPermRoot and AddIndirectRoot carries the session's options and
+     streams the daemon's lines, as every other forwarded op. Nix reads no
+     setting there, so the answer is the same, and the pool keeps the
+     client's connection.
 2. **Abilities.** The ability classes and `require`. Today's classes declare
    what they have. `LocalDBStore(spec)` builds `@final` `DiskDBStore` or
    `BucketDBStore`, and a cache with a key builds `Writable<Cache>`, so each

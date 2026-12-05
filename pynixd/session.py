@@ -59,11 +59,12 @@ def detached() -> contextlib.AbstractContextManager[None]:
 
 
 def serving(client: ClientConn | None) -> contextlib.AbstractContextManager[None]:
-    """Run the body for *client*, where an argument still names the client: the running session when it is
-    *client*'s, else a session of *client* alone, or `NO_SESSION` for `None`.
+    """Run the body for *client*: the running session when it is *client*'s, else a session of *client* alone,
+    or `NO_SESSION` for `None`.
 
-    The one place outside the front that makes a session. It carries the client and nothing else, so it goes
-    once the arguments that name a client have gone.
+    The one place outside the front that makes a session: a goal that clients share acts for one watcher. The
+    session carries the client and nothing else. Step 6 of `docs/design/store-architecture.md` replaces it with the
+    build's snapshot.
     """
     if client is current().client:
         return contextlib.nullcontext()
