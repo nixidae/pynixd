@@ -131,8 +131,8 @@ async def _ensure(tmp_path: Path, target: Path, url: str, parent: str, *, daemon
         finally:
             await conn.close()
         assert server.ctx.scheduler is not None
-        backends = server.ctx.scheduler.substitution_queue.client_substituters.stores()
-    assert [type(store) for store in backends] == [SSHSubprocessStore]
+        backends = server.ctx.scheduler.substitution_queue.client_substituters.substituters()
+    assert [type(store.store) for store in backends] == [SSHSubprocessStore]
     value: int = response.value
     return value
 
@@ -232,12 +232,12 @@ async def test_a_host_key_the_openssh_config_does_not_list_is_refused(
         substituters = ClientSubstituters(PynixdSettings(), runs_daemon=lambda: False)
         async with substituters.running():
             refused = await substituters.resolve([_CONFIGURED_URL], [])
-            made_after_refusal = substituters.stores()
+            made_after_refusal = substituters.substituters()
             monkeypatch.setattr(store_url, "SSH_NG_CONFIG_FILES", (str(_ssh_config(right, source.port, host_key)),))
             accepted = await substituters.resolve([_CONFIGURED_URL], [])
     assert (refused, made_after_refusal) == ((), ())
     assert accepted is not None
-    assert [type(store) for store in accepted] == [SSHSubprocessStore]
+    assert [type(store.store) for store in accepted] == [SSHSubprocessStore]
 
 
 async def test_a_host_key_that_does_not_match_gets_no_backend(tmp_path: Path) -> None:
@@ -247,7 +247,7 @@ async def test_a_host_key_that_does_not_match_gets_no_backend(tmp_path: Path) ->
         substituters = ClientSubstituters(PynixdSettings())
         async with substituters.running():
             assert await substituters.resolve([_url(source.port, other)], []) is None
-            assert substituters.stores() == ()
+            assert substituters.substituters() == ()
             right = await substituters.resolve([_url(source.port, host_key)], [])
             assert right is not None
-            assert [type(store) for store in right] == [SSHSubprocessStore]
+            assert [type(store.store) for store in right] == [SSHSubprocessStore]

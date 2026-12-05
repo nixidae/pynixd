@@ -97,11 +97,11 @@ async def test_a_client_named_cache_that_fails_to_open_is_left_out_until_its_coo
             await substituters.resolve(urls, [])
 
     assert first is not None
-    assert [store.url for store in first if isinstance(store, HTTPBinaryCacheStore)] == [f"{live}/"]
+    assert [store.store.url for store in first if isinstance(store.store, HTTPBinaryCacheStore)] == [f"{live}/"]
     assert second == first
     assert asked_while_cooling == [200, 404, 500], "no client opens a cache while it cools down"
     assert third is not None
-    assert [store.url for store in third if isinstance(store, HTTPBinaryCacheStore)] == [f"{dead}/", f"{live}/"]
+    assert [store.store.url for store in third if isinstance(store.store, HTTPBinaryCacheStore)] == [f"{dead}/", f"{live}/"]
     assert fourth == third
     assert asked_before_the_second_wait_ends == [200, 200, 404, 404, 500], "a second failure waits twice as long"
     assert sorted(asked) == [200, 200, 404, 404, 404, 500]
@@ -129,7 +129,7 @@ async def test_a_configured_cache_that_fails_to_open_is_absent_until_it_opens() 
             with anyio.fail_after(5):
                 while not store.opened:
                     await anyio.sleep(0.01)
-            assert await queue.substituters_for(None) == (store,)
+            assert [substituter.store for substituter in await queue.substituters_for(None) or ()] == [store]
             assert store.cache_info["Priority"] == "40"
     assert asked[0] == 500
     assert asked[-1] == 200

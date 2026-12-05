@@ -225,7 +225,7 @@ async def test_a_dead_host_leaves_the_client_op_to_the_daemon_where_one_runs() -
     substituters = ClientSubstituters(PynixdSettings())
     async with substituters.running():
         assert await substituters.resolve(["ssh-ng://127.0.0.1:1"], []) is None
-        assert substituters.stores() == ()
+        assert substituters.substituters() == ()
 
 
 async def test_a_dead_host_is_skipped_and_cools_down_with_no_daemon() -> None:
@@ -241,7 +241,7 @@ async def test_a_dead_host_is_skipped_and_cools_down_with_no_daemon() -> None:
             clock[0] = 60
             after = await substituters.resolve([url], [])
             starts = sum(entry["event"] == "client_substituter_start_failed" for entry in logs)
-        assert substituters.stores() == ()
+        assert substituters.substituters() == ()
 
     assert (first, cooling, after) == ((), (), ())
     assert starts_while_cooling == 1, "a resolve during the cooldown starts nothing"

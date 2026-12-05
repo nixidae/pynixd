@@ -17,6 +17,7 @@ import pytest
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.goals import realisations
 from pynixd.goals.realisations import RealisationSearch, substitutable_realisations
+from pynixd.substituters import Substituter
 from pynixd_store.store_path import StorePath
 
 if TYPE_CHECKING:
@@ -55,7 +56,7 @@ async def _search(stores: list[Store]) -> RealisationSearch:
     return await substitutable_realisations(
         cast("Derivation", None),
         ["out"],
-        stores,
+        [Substituter(store) for store in stores],
         cast("Store", SimpleNamespace(read_derivation=None)),
         DRV,
         by_path=False,

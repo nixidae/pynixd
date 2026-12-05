@@ -179,7 +179,7 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
         log.info(
             "substitute_path_hit",
             path=str(self.path),
-            store_id=candidate.store.store_id,
+            store_id=candidate.substituter.store_id,
             references=len(reference_goals),
         )
 
@@ -199,10 +199,10 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
             if not _result_succeeded(reference_result.result):
                 return SubstituteAttempt(found=True, result=reference_result.result)
 
-        log.info("substitute_path_import_start", path=str(self.path), store_id=candidate.store.store_id)
-        async with self._copying(candidate.store):
+        log.info("substitute_path_import_start", path=str(self.path), store_id=candidate.substituter.store_id)
+        async with self._copying(candidate.substituter.store):
             import_result = await queue.substitute(
-                self.path, (candidate.store,), repair=self.repair, ca=self.ca, checked=checked
+                self.path, (candidate.substituter,), repair=self.repair, ca=self.ca, checked=checked
             )
         if import_result.gone:
             # A substitute that vanished is no substitute, and no failure (`substitution-goal.cc:269`).
@@ -223,7 +223,7 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
             )
 
         result = goal_success()
-        log.info("substitute_path_import_done", path=str(self.path), store_id=candidate.store.store_id)
+        log.info("substitute_path_import_done", path=str(self.path), store_id=candidate.substituter.store_id)
         self.engine.mark_contents_good(self.path)
         result.produced_paths.add(self.path)
         result.resolved_outputs["out"] = self.path
@@ -238,14 +238,14 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
         """
         router = write_router(self.engine.ctx.local_store)
         for candidate in candidates:
-            if candidate.store.trusted or candidate.store.vouches_for(candidate.path_info):
+            if candidate.substituter.trusted or candidate.substituter.vouches_for(candidate.path_info):
                 return candidate, True
             verdict = await router.signatures(candidate.path_info, dict(self.keys))
             if verdict is not Signatures.UNTRUSTED:
                 return candidate, verdict is Signatures.TRUSTED
-            queue.forget_refused(self.path, candidate.store.store_id)
+            queue.forget_refused(self.path, candidate.substituter.store_id)
             text = (
-                f"ignoring substitute for '{magenta(self.path)}' from '{magenta(candidate.store.human_readable_uri())}',"
+                f"ignoring substitute for '{magenta(self.path)}' from '{magenta(candidate.substituter.store.human_readable_uri())}',"
                 " as it's not signed by any of the keys in 'trusted-public-keys'"
             )
             await self._say(LogNext(text=warning_text(text)))

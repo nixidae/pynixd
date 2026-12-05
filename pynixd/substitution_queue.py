@@ -28,7 +28,7 @@ from .store import is_binary_cache
 from .store.abilities import LocalFSStore
 from .store.local_db import write_router
 from .store_url import is_own_cache, reference_key
-from .substituters import ClientSubstituters
+from .substituters import ClientSubstituters, Substituter
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
@@ -49,7 +49,7 @@ log = structlog.get_logger(__name__)
 _NAR_CHUNK_SIZE = 1024 * 256
 
 
-def _split_asked_last(stores: Iterable[Store]) -> tuple[list[Store], list[Store]]:
+def _split_asked_last(stores: Iterable[Substituter]) -> tuple[list[Substituter], list[Substituter]]:
     """*stores* in two groups: the ones asked at once, then the ones asked when all of those missed."""
     first = [store for store in stores if not store.asked_last]
     last = [store for store in stores if store.asked_last]
@@ -118,7 +118,7 @@ class SubstitutionAvailability:
 class SubstitutionCandidate:
     """Selected substituter source for one path."""
 
-    store: Store
+    substituter: Substituter
     path_info: ValidPathInfo
     download_size: int = 0
     """The narinfo's `FileSize`, as `SubstitutionQueryResult.download_size`."""
@@ -232,6 +232,8 @@ class SubstitutionQueue:
         self.uncovered: tuple[str, ...] = ()
         """The daemon's substituters that no backend stands for: `ssh://`, a `file://` cache pynixd cannot read."""
         self.client_substituters = ClientSubstituters(settings, runs_daemon=self._runs_daemon)
+        self._configured: dict[StoreId, Substituter] = {}
+        """The substituter of each configured backend, made once, so the lists compare them by identity."""
         self.restarting: tuple[str, ...] = ()
         """The daemon's substituters whose configured backend failed its start, on a store with no daemon."""
 
@@ -259,7 +261,7 @@ class SubstitutionQueue:
 
         This pynixd's own cache needs no backend: pynixd answers for it.
         """
-        keys = {store.reference_key for store in self.configured_substituter_stores()}
+        keys = {substituter.store.reference_key for substituter in self.configured_substituters()}
 
         def covered(url: str) -> bool:
             return is_own_cache(url, self.ctx.settings) or ((key := reference_key(url)) is not None and key in keys)
@@ -271,7 +273,7 @@ class SubstitutionQueue:
         if self.stores_opened is not None:
             await self.stores_opened.wait()
 
-    async def substituters_for(self, client: ClientConn | None) -> tuple[Store, ...] | None:
+    async def substituters_for(self, client: ClientConn | None) -> tuple[Substituter, ...] | None:
         """The backends that stand for the substituters *client* reaches, in its order; `None` when only the daemon reaches them.
 
         A client's `substituters` replaces the daemon's list (`substituters.py`).
@@ -288,13 +290,13 @@ class SubstitutionQueue:
         if named is None:
             if self.uncovered:
                 return None
-            configured = tuple(self.substituter_stores())
+            configured = tuple(self.substituters())
             if not self.restarting:
                 return configured
-            restarted = await self.client_substituters.resolve(self.restarting, self.ctx.stores.items())
+            restarted = await self.client_substituters.resolve(self.restarting, self.configured_substituters())
             return (*configured, *(store for store in restarted or () if store not in configured))
-        resolved = await self.client_substituters.resolve(named.split(), self.ctx.stores.items())
-        joining = tuple(store for store in self.substituter_stores() if store.joins_every_client)
+        resolved = await self.client_substituters.resolve(named.split(), self.configured_substituters())
+        joining = tuple(store for store in self.substituters() if store.joins_every_client)
         if resolved is None or not joining:
             return resolved
         return (*resolved, *(store for store in joining if store not in resolved))
@@ -316,14 +318,14 @@ class SubstitutionQueue:
         await self.client_substituters.close()
 
     async def can_substitute(
-        self, path: StorePath, stores: Iterable[Store] | None = None, *, ca: ContentAddress | None = None
+        self, path: StorePath, stores: Iterable[Substituter] | None = None, *, ca: ContentAddress | None = None
     ) -> SubstitutionAvailability:
         """Whether one of *stores*, the daemon's list without it, holds *path*: the first to say so wins.
 
         *ca* is the path's content address, which a substituter of another store directory needs.
         """
         await self._opened()
-        stores = self._reaching(path, self.substituter_stores() if stores is None else stores, ca)
+        stores = self._reaching(path, self.substituters() if stores is None else stores, ca)
         first, last = _split_asked_last(stores)
         found = await self._can_substitute_from(path, first, ca)
         if found.available or not last:
@@ -331,7 +333,7 @@ class SubstitutionQueue:
         return await self._can_substitute_from(path, last, ca)
 
     async def _can_substitute_from(
-        self, path: StorePath, stores: list[Store], ca: ContentAddress | None
+        self, path: StorePath, stores: list[Substituter], ca: ContentAddress | None
     ) -> SubstitutionAvailability:
         cached = self._cached_positive(path, stores)
         if cached is not None:
@@ -349,7 +351,7 @@ class SubstitutionQueue:
         first_positive: SubstitutionQueryResult | None = None
         healthy_pending = {store.store_id for store in to_probe if self.should_wait_for(store.store_id)}
 
-        async def probe_store(store: Store) -> None:
+        async def probe_store(store: Substituter) -> None:
             nonlocal first_positive
             result = await self._query_store(path, store, ca)
             self.record_query_result(path, result)
@@ -373,14 +375,14 @@ class SubstitutionQueue:
         return SubstitutionAvailability.unavailable()
 
     async def get_substituter(
-        self, path: StorePath, stores: Iterable[Store] | None = None, *, ca: ContentAddress | None = None
+        self, path: StorePath, stores: Iterable[Substituter] | None = None, *, ca: ContentAddress | None = None
     ) -> SubstitutionCandidate | None:
         """The highest-priority of *stores*, the daemon's list without it, that holds *path*; the first listed wins a tie.
 
         *ca* as for `can_substitute`.
         """
         await self._opened()
-        stores = self._reaching(path, self.substituter_stores() if stores is None else stores, ca)
+        stores = self._reaching(path, self.substituters() if stores is None else stores, ca)
         best = None
         for group in _split_asked_last(stores):
             if not group:
@@ -393,7 +395,7 @@ class SubstitutionQueue:
         return best
 
     async def get_substituters(
-        self, path: StorePath, stores: Iterable[Store], *, ca: ContentAddress | None = None
+        self, path: StorePath, stores: Iterable[Substituter], *, ca: ContentAddress | None = None
     ) -> list[SubstitutionCandidate]:
         """Each of *stores* that holds *path*, by priority; the first listed wins a tie. *ca* as for `can_substitute`."""
         await self._opened()
@@ -409,7 +411,7 @@ class SubstitutionQueue:
     async def substitute(
         self,
         path: StorePath,
-        stores: Iterable[Store] | None = None,
+        stores: Iterable[Substituter] | None = None,
         *,
         repair: bool = False,
         ca: ContentAddress | None = None,
@@ -422,7 +424,7 @@ class SubstitutionQueue:
         *checked* says the caller checked the signatures with the client's keys, which the import does not know.
         """
         await self._opened()
-        chosen = tuple(self.substituter_stores() if stores is None else stores)
+        chosen = tuple(self.substituters() if stores is None else stores)
         key = (path, tuple(store.store_id for store in chosen), repair, checked)
         answer = self._active_imports.get(key)
         if answer is None:
@@ -434,7 +436,7 @@ class SubstitutionQueue:
     async def _answer_the_import(
         self,
         path: StorePath,
-        stores: tuple[Store, ...],
+        stores: tuple[Substituter, ...],
         key: tuple[StorePath, tuple[StoreId, ...], bool, bool],
         answer: Answer[SubstitutionImportResult],
         ca: ContentAddress | None,
@@ -478,25 +480,31 @@ class SubstitutionQueue:
         metrics.SUBSTITUTER_WAITED_FOR.labels(store_id=store_id).set(1 if healthy else 0)
         return healthy
 
-    def configured_substituter_stores(self) -> Iterable[Store]:
+    def configured_substituters(self) -> Iterable[Substituter]:
         """Every substituter backend of the daemon's list, ordered by id; one that has not opened stands for its URL too."""
         return (
-            store
+            self._substituter_of(store)
             for store_id, store in sorted(self.ctx.stores.items(), key=lambda item: str(item[0]))
             if store_id != LOCAL_STORE_ID and store.no_schedule
         )
 
-    def substituter_stores(self) -> Iterable[Store]:
-        """The configured substituter backends that a query may ask: the ones that opened."""
-        return (store for store in self.configured_substituter_stores() if store.opened)
+    def _substituter_of(self, store: Store) -> Substituter:
+        substituter = self._configured.get(store.store_id)
+        if substituter is None or substituter.store is not store:
+            substituter = self._configured[store.store_id] = Substituter(store)
+        return substituter
 
-    def stores_with_ids(self, ids: Iterable[str]) -> tuple[Store, ...]:
+    def substituters(self) -> Iterable[Substituter]:
+        """The configured substituter backends that a query may ask: the ones that opened."""
+        return (store for store in self.configured_substituters() if store.opened)
+
+    def stores_with_ids(self, ids: Iterable[str]) -> tuple[Substituter, ...]:
         """The substituter backends with *ids*, in that order: the daemon's and the ones clients named."""
-        known = {str(store.store_id): store for store in self.substituter_stores()}
-        known |= {str(store.store_id): store for store in self.client_substituters.stores()}
+        known = {str(store.store_id): store for store in self.substituters()}
+        known |= {str(store.store_id): store for store in self.client_substituters.substituters()}
         return tuple(known[store_id] for store_id in ids if store_id in known)
 
-    def http_substituter_stores(self) -> list[Store]:
+    def http_substituters(self) -> list[Substituter]:
         """Binary cache substituters, HTTP or a directory: the only ones a narinfo race can ask.
 
         A daemon substituter answers the wire protocol, not `.narinfo`,
@@ -505,8 +513,8 @@ class SubstitutionQueue:
         """
         return [
             store
-            for store in self.substituter_stores()
-            if is_binary_cache(store) and store.store_dir == store_dir() and not store.asked_last
+            for store in self.substituters()
+            if is_binary_cache(store.store) and store.store.store_dir == store_dir() and not store.asked_last
         ]
 
     async def race_http_narinfo(self, hash_part: str) -> UpstreamNarinfo | None:
@@ -521,7 +529,7 @@ class SubstitutionQueue:
             return None
 
         await self._opened()
-        stores = self.http_substituter_stores()
+        stores = self.http_substituters()
         if not stores:
             return None
         # The scheduler asks every substituter before it builds, and the local
@@ -564,7 +572,7 @@ class SubstitutionQueue:
                 return None
             path = winner.info.path
 
-        stores = self.http_substituter_stores()
+        stores = self.http_substituters()
         stale = [
             store
             for store in stores
@@ -578,7 +586,8 @@ class SubstitutionQueue:
             (store for store in stores if positive.get(store.store_id) is not None),
             key=lambda store: store.priority,
         )
-        for store in ranked:
+        for substituter in ranked:
+            store = substituter.store
             if not is_binary_cache(store):
                 continue
             narinfo = await store.get_narinfo(path)
@@ -586,7 +595,7 @@ class SubstitutionQueue:
                 return store, narinfo
         return None
 
-    async def _cached_http_narinfo(self, hash_part: str, stores: list[Store]) -> UpstreamNarinfo | None:
+    async def _cached_http_narinfo(self, hash_part: str, stores: list[Substituter]) -> UpstreamNarinfo | None:
         path = self._http_hash_paths.get(hash_part)
         if path is None:
             return None
@@ -595,7 +604,8 @@ class SubstitutionQueue:
             (store for store in stores if positive.get(store.store_id) is not None),
             key=lambda store: store.priority,
         )
-        for store in ranked:
+        for substituter in ranked:
+            store = substituter.store
             if not is_binary_cache(store):
                 continue
             try:
@@ -609,7 +619,8 @@ class SubstitutionQueue:
             return UpstreamNarinfo(raw=raw, store=store, info=info)
         return None
 
-    async def _probe_http_narinfo(self, hash_part: str, store: Store, race: _UpstreamNarinfoRace) -> None:
+    async def _probe_http_narinfo(self, hash_part: str, substituter: Substituter, race: _UpstreamNarinfoRace) -> None:
+        store = substituter.store
         if not is_binary_cache(store):
             return
         started = time.monotonic()
@@ -652,7 +663,11 @@ class SubstitutionQueue:
                 if race.remaining <= 0:
                     race.event.set()
 
-    async def _query_store(self, path: StorePath, store: Store, ca: ContentAddress | None) -> SubstitutionQueryResult:
+    async def _query_store(
+        self, path: StorePath, substituter: Substituter, ca: ContentAddress | None
+    ) -> SubstitutionQueryResult:
+        store = substituter.store
+
         # `store_id` is a label, and it comes from the configuration, so the
         # series count is the number of substituters. The path does not appear.
         def counted(result: str) -> None:
@@ -711,12 +726,12 @@ class SubstitutionQueue:
         )
 
     async def _query_stores_for_selection(
-        self, path: StorePath, stores: list[Store], ca: ContentAddress | None
+        self, path: StorePath, stores: list[Substituter], ca: ContentAddress | None
     ) -> None:
         healthy_stores = [store for store in stores if self.should_wait_for(store.store_id)]
         background_stores = [store for store in stores if store not in healthy_stores]
 
-        async def query_and_record(store: Store) -> None:
+        async def query_and_record(store: Substituter) -> None:
             self.record_query_result(path, await self._query_store(path, store, ca))
 
         async with anyio.create_task_group() as tg:
@@ -742,7 +757,7 @@ class SubstitutionQueue:
     async def _substitute_uncached(
         self,
         path: StorePath,
-        stores: tuple[Store, ...],
+        stores: tuple[Substituter, ...],
         *,
         repair: bool = False,
         ca: ContentAddress | None = None,
@@ -762,7 +777,9 @@ class SubstitutionQueue:
                 await self._import_nar(path, candidate, repair=repair, checked=checked)
         except Exception as exc:
             metrics.SUBSTITUTIONS.labels(result="error").inc()
-            log.warning("substitution_import_failed", store_id=candidate.store.store_id, path=str(path), exc_info=True)
+            log.warning(
+                "substitution_import_failed", store_id=candidate.substituter.store_id, path=str(path), exc_info=True
+            )
             gone = next((leaf for leaf in leaves(exc) if isinstance(leaf, NarGone)), None)
             return SubstitutionImportResult(
                 substituted=False, path=path, candidate=candidate, error=str(gone or exc), gone=gone is not None
@@ -770,7 +787,7 @@ class SubstitutionQueue:
         else:
             metrics.SUBSTITUTIONS.labels(result="ok").inc()
             metrics.SUBSTITUTED_BYTES.inc(candidate.path_info.info.nar_size)
-            metrics.record_store_transfer(candidate.store.store_id, "in", candidate.path_info.info.nar_size)
+            metrics.record_store_transfer(candidate.substituter.store_id, "in", candidate.path_info.info.nar_size)
             return SubstitutionImportResult(substituted=True, path=path, candidate=candidate)
         finally:
             # The whole attempt, the query for a candidate included. That
@@ -787,31 +804,37 @@ class SubstitutionQueue:
         """
         # A store on this machine gives its files, which the kernel copies: on btrfs and XFS that shares the
         # extents. The NAR stays the fallback and is read only when the daemon takes the import.
-        source = candidate.store
+        source = candidate.substituter.store
         tree = source.files_of(candidate.store_path or path) if isinstance(source, LocalFSStore) else None
         async with Pieces(self._nar_pieces(path, candidate)) as nar:
             await write_router(self.ctx.local_store).import_nar(
-                candidate.path_info, nar, dont_check_sigs=candidate.store.trusted or checked, repair=repair, tree=tree
+                candidate.path_info,
+                nar,
+                dont_check_sigs=candidate.substituter.trusted or checked,
+                repair=repair,
+                tree=tree,
             )
 
     async def _nar_pieces(self, path: StorePath, candidate: SubstitutionCandidate) -> AsyncGenerator[bytes]:
         """The NAR of *path* from *candidate*, piece by piece."""
         there = candidate.store_path or path
         # Closed here, not at garbage collection: the read gives its connection back as it closes (#1604).
-        async with contextlib.aclosing(candidate.store.read_nar(there, candidate.path_info.info.nar_size)) as chunks:
+        async with contextlib.aclosing(
+            candidate.substituter.store.read_nar(there, candidate.path_info.info.nar_size)
+        ) as chunks:
             async for chunk in chunks:
                 yield chunk
 
-    def _best_candidate_from_cache(self, path: StorePath, stores: list[Store]) -> SubstitutionCandidate | None:
+    def _best_candidate_from_cache(self, path: StorePath, stores: list[Substituter]) -> SubstitutionCandidate | None:
         candidates = self._candidates_from_cache(path, stores)
         return candidates[0] if candidates else None
 
-    def _candidates_from_cache(self, path: StorePath, stores: list[Store]) -> list[SubstitutionCandidate]:
+    def _candidates_from_cache(self, path: StorePath, stores: list[Substituter]) -> list[SubstitutionCandidate]:
         """The cached candidates of *stores*, by priority; `sorted` keeps the listed order of a tie."""
         positive = self.positive.get(path, {})
         candidates = [
             SubstitutionCandidate(
-                store=store,
+                substituter=store,
                 path_info=result.path_info,
                 download_size=result.download_size,
                 store_path=result.store_path,
@@ -819,14 +842,14 @@ class SubstitutionQueue:
             for store in stores
             if (result := positive.get(store.store_id)) is not None and result.path_info is not None
         ]
-        return sorted(candidates, key=lambda candidate: candidate.store.priority)
+        return sorted(candidates, key=lambda candidate: candidate.substituter.priority)
 
     @staticmethod
-    def _reaching(path: StorePath, stores: Iterable[Store], ca: ContentAddress | None) -> list[Store]:
+    def _reaching(path: StorePath, stores: Iterable[Substituter], ca: ContentAddress | None) -> list[Substituter]:
         """*stores* that may hold *path*: no negative answer is cached for a store Nix does not ask."""
-        return [store for store in stores if path_in_store(path, store, ca) is not None]
+        return [store for store in stores if path_in_store(path, store.store, ca) is not None]
 
-    def _cached_positive(self, path: StorePath, stores: list[Store]) -> SubstitutionQueryResult | None:
+    def _cached_positive(self, path: StorePath, stores: list[Substituter]) -> SubstitutionQueryResult | None:
         positive = self.positive.get(path, {})
         for store in stores:
             result = positive.get(store.store_id)
@@ -834,7 +857,7 @@ class SubstitutionQueue:
                 return result
         return None
 
-    def _every_store_missed(self, hash_part: str, stores: list[Store]) -> bool:
+    def _every_store_missed(self, hash_part: str, stores: list[Substituter]) -> bool:
         path = self._negative_hash_paths.get(hash_part)
         if path is None or path in self.positive:
             return False

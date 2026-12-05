@@ -190,7 +190,7 @@ async def test_ensure_path_fetches_the_closure(lab: _Lab) -> None:
         response = await conn.call(EnsurePathRequest(path=StorePath(path=lab.parent)), raise_on_error=True)
         if lab.transport.startswith("client"):
             assert lab.queue is not None
-            assert len(lab.queue.client_substituters.stores()) == 1
+            assert len(lab.queue.client_substituters.substituters()) == 1
     assert response.value == 1
     assert await _valid(lab.target) == {lab.parent, lab.child}
 

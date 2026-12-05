@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pynixd.connection import ClientConn
     from pynixd.context import PynixdContext
     from pynixd.store import Store
+    from pynixd.substituters import Substituter
 
 
 def _client(*, use_substitutes: bool = True, **overrides: str) -> ClientConn:
@@ -37,6 +38,10 @@ def _queue(stores: dict[Any, Store] | None = None, settings: PynixdSettings | No
     return SubstitutionQueue(cast("PynixdContext", ctx))
 
 
+def _stores(substituters: tuple[Substituter, ...] | None) -> tuple[Store, ...] | None:
+    return None if substituters is None else tuple(substituter.store for substituter in substituters)
+
+
 def _cache(root: Path) -> Path:
     root.mkdir()
     (root / "nix-cache-info").write_text("StoreDir: /nix/store\nPriority: 30\n")
@@ -46,8 +51,8 @@ def _cache(root: Path) -> Path:
 async def test_without_a_list_the_daemons_set_holds() -> None:
     daemon_cache = HTTPBinaryCacheSpec(url="https://cache.example/").to_store("http-cache.example")
     queue = _queue({"http-cache.example": daemon_cache})
-    assert await queue.substituters_for(None) == (daemon_cache,)
-    assert await queue.substituters_for(_client()) == (daemon_cache,)
+    assert _stores(await queue.substituters_for(None)) == (daemon_cache,)
+    assert _stores(await queue.substituters_for(_client())) == (daemon_cache,)
 
 
 async def test_an_uncovered_daemon_substituter_sends_a_client_without_a_list_to_the_daemon() -> None:
@@ -69,7 +74,7 @@ async def test_a_list_replaces_the_daemons_set(tmp_path: Path) -> None:
         stores = await queue.substituters_for(_client(substituters=f"file://{root}"))
     assert stores is not None
     assert len(stores) == 1
-    store = stores[0]
+    store = stores[0].store
     assert isinstance(store, LocalBinaryCacheStore)
     assert store.path == root
 
@@ -98,7 +103,7 @@ async def test_a_named_backend_is_made_once_and_kept(tmp_path: Path) -> None:
 async def test_a_named_substituter_the_daemon_has_reuses_its_backend() -> None:
     daemon_cache = HTTPBinaryCacheSpec(url="https://cache.example/").to_store("http-cache.example")
     queue = _queue({"http-cache.example": daemon_cache})
-    assert await queue.substituters_for(_client(substituters="https://cache.example")) == (daemon_cache,)
+    assert _stores(await queue.substituters_for(_client(substituters="https://cache.example"))) == (daemon_cache,)
 
 
 async def test_a_trusted_spelling_gets_a_backend_of_its_own(tmp_path: Path) -> None:
@@ -110,10 +115,10 @@ async def test_a_trusted_spelling_gets_a_backend_of_its_own(tmp_path: Path) -> N
         stores = await queue.substituters_for(_client(substituters=f"file://{root}?trusted=1"))
         assert stores is not None
         assert len(stores) == 1
-        assert stores[0] is not daemon_cache
-        assert isinstance(stores[0], LocalBinaryCacheStore)
+        assert stores[0].store is not daemon_cache
+        assert isinstance(stores[0].store, LocalBinaryCacheStore)
         assert stores[0].trusted
-        assert await queue.substituters_for(_client(substituters=f"file://{root}")) == (daemon_cache,)
+        assert _stores(await queue.substituters_for(_client(substituters=f"file://{root}"))) == (daemon_cache,)
 
 
 async def test_a_named_substituter_with_no_backend_sends_the_client_to_the_daemon(tmp_path: Path) -> None:
@@ -134,7 +139,7 @@ async def test_a_named_cache_of_another_store_directory_is_dropped(tmp_path: Pat
     async with queue.running():
         stores = await queue.substituters_for(_client(substituters=f"file://{other} file://{root}"))
     assert stores is not None
-    assert [store.path for store in stores if isinstance(store, LocalBinaryCacheStore)] == [root]
+    assert [store.store.path for store in stores if isinstance(store.store, LocalBinaryCacheStore)] == [root]
     assert len(stores) == 1
 
 
@@ -159,6 +164,6 @@ async def test_one_import_per_path_and_set(monkeypatch: Any) -> None:
     second = SimpleNamespace(store_id="b")
     path = StorePath("/nix/store/00000000000000000000000000000001-hello")
     async with queue.running():
-        await queue.substitute(path, cast("list[Store]", [first]))
-        await queue.substitute(path, cast("list[Store]", [second]))
+        await queue.substitute(path, cast("list[Substituter]", [first]))
+        await queue.substitute(path, cast("list[Substituter]", [second]))
     assert sets == [(first,), (second,)]

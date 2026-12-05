@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from pynixd_store.store_path import StorePath
 
     from ..store.base import Store
+    from ..substituters import Substituter
 
 log = structlog.get_logger(__name__)
 
@@ -104,7 +105,7 @@ class RealisationSearch:
 async def substitutable_realisations(
     parsed: Derivation,
     wanted: Iterable[str],
-    substituters: Iterable[Store],
+    substituters: Iterable[Substituter],
     local: Store,
     drv_path: StorePath,
     *,
@@ -148,13 +149,13 @@ async def substitutable_realisations(
 
 
 async def _first_holding(
-    substituters: Iterable[Store], key: DrvOutput, drv_path: StorePath, *, by_path: bool
+    substituters: Iterable[Substituter], key: DrvOutput, drv_path: StorePath, *, by_path: bool
 ) -> tuple[Realisation | None, bool]:
     failed = False
     for store in substituters:
         try:
             with detached():
-                found = await store.find_realisation(key, drv_path, by_path=by_path)
+                found = await store.store.find_realisation(key, drv_path, by_path=by_path)
         except (CacheFault, BackendError, DaemonProtocolError, OSError, EOFError):
             log.warning(
                 "substituter_realisation_failed", store_id=str(store.store_id), drv_output=str(key), exc_info=True

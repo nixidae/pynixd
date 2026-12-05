@@ -15,7 +15,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
-from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
+from nix_daemon_protocol.ids import StoreId
 from pynixd_store.background import Background
 from pynixd_store.url import display_url
 
@@ -30,10 +30,60 @@ if TYPE_CHECKING:
 
     from anyio.abc import TaskStatus
 
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
+
     from .config import PynixdSettings
     from .store import Store
 
 log = structlog.get_logger(__name__)
+
+
+class Substituter:
+    """A store and its policy as a substituter (`docs/design/store-architecture.md`, "Substituters").
+
+    One for each backend, made where the backend is made: the queue's lists compare substituters by identity.
+    """
+
+    __slots__ = ("store",)
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+
+    def __repr__(self) -> str:
+        return f"Substituter({self.store.store_id})"
+
+    @property
+    def store_id(self) -> StoreId:
+        return self.store.store_id
+
+    @property
+    def priority(self) -> float:
+        """Nix's `priority`: a lower number is asked first, and the listed order breaks a tie."""
+        return self.store.priority
+
+    @property
+    def trusted(self) -> bool:
+        """Whether a substitution takes this store's paths with no signature check."""
+        return self.store.trusted
+
+    @property
+    def opened(self) -> bool:
+        """Whether the store opened; a binary cache whose `nix-cache-info` failed is in no substituter list."""
+        return self.store.opened
+
+    @property
+    def asked_last(self) -> bool:
+        """Whether a substitution asks this store only after every other one missed the path."""
+        return self.store.asked_last
+
+    @property
+    def joins_every_client(self) -> bool:
+        """Whether this substituter joins the list of a client that names its own: no client can name it by URL."""
+        return self.store.joins_every_client
+
+    def vouches_for(self, info: ValidPathInfo) -> bool:
+        """Whether this store's own key signed *info*, so a substitution takes it whatever keys the client trusts."""
+        return self.store.vouches_for(info)
 
 
 class _StartFailed(Exception):
@@ -60,7 +110,7 @@ class ClientSubstituters:
         self._settings = settings
         self._now = now
         self._runs_daemon = runs_daemon
-        self._made: dict[object, Store] = {}
+        self._made: dict[object, Substituter] = {}
         self._dropped: set[object] = set()
         self._unopened: dict[object, Cooldown] = {}
         self._lock = anyio.Lock()
@@ -70,20 +120,14 @@ class ClientSubstituters:
         """Hold the backends open for the body of this block; outside it none is made."""
         return self._held.running()
 
-    async def resolve(
-        self, urls: Sequence[str], configured: Iterable[tuple[StoreId, Store]]
-    ) -> tuple[Store, ...] | None:
+    async def resolve(self, urls: Sequence[str], configured: Iterable[Substituter]) -> tuple[Substituter, ...] | None:
         """A backend for each of *urls*, in order, or `None` when one has none.
 
-        *configured* is every store pynixd runs. `None` sends the question to
-        the daemon, which reaches every kind of substituter.
+        *configured* is the daemon's list, opened or not. `None` sends the
+        question to the daemon, which reaches every kind of substituter.
         """
-        backends = {
-            key: store
-            for store_id, store in configured
-            if store_id != LOCAL_STORE_ID and store.no_schedule and (key := store.reference_key) is not None
-        }
-        resolved: list[Store] = []
+        backends = {key: store for store in configured if (key := store.store.reference_key) is not None}
+        resolved: list[Substituter] = []
         for url in urls:
             key = reference_key(url)
             if key in self._dropped:
@@ -103,16 +147,16 @@ class ClientSubstituters:
                 resolved.append(store)
         return tuple(resolved)
 
-    async def _backend(self, url: str, backends: dict[object, Store]) -> Store | None:
+    async def _backend(self, url: str, backends: dict[object, Substituter]) -> Substituter | None:
         key = reference_key(url)
         if key is None:
             return None
-        if (store := backends.get(key) or self._made.get(key)) is not None:
-            return store
+        if (known := backends.get(key) or self._made.get(key)) is not None:
+            return known
         # Only a new backend waits here: its `start` reads `nix-cache-info`, 30 s for a dead host.
         async with self._lock:
-            if (store := self._made.get(key)) is not None:
-                return store
+            if (known := self._made.get(key)) is not None:
+                return known
             # `substituter_spec` asks whether a `file://` directory is readable.
             spec = await anyio.to_thread.run_sync(lambda: substituter_spec(url, self._settings, prefix="client-"))
             if spec is None:
@@ -160,8 +204,9 @@ class ClientSubstituters:
                 )
                 raise _StartFailed(url) from e
             self._unopened.pop(key, None)
-            self._made[key] = store
-            return store
+            substituter = Substituter(store)
+            self._made[key] = substituter
+            return substituter
 
     async def _hold(self, key: object, store: Store, url: str, *, task_status: TaskStatus[None]) -> None:
         """Keep *store* open, its loops in its own `async with`, as `Server._host_store` does.
@@ -180,14 +225,14 @@ class ClientSubstituters:
                 raise
             log.exception("client_substituter_failed", url=display_url(url))
         finally:
-            if self._made.get(key) is store:
+            if (made := self._made.get(key)) is not None and made.store is store:
                 del self._made[key]
 
     def start_failed(self, url: str) -> float:
         """Count a failed start of a backend for *url* made elsewhere, and return the wait before one starts here."""
         return self._unopened.setdefault(reference_key(url), Cooldown(now=self._now)).failed()
 
-    def stores(self) -> tuple[Store, ...]:
+    def substituters(self) -> tuple[Substituter, ...]:
         return tuple(self._made.values())
 
     async def close(self) -> None:

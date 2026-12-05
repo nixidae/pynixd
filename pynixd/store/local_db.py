@@ -1663,7 +1663,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         stores = await queue.substituters_for(current().client)
         if stores is None:
             return None
-        massed = tuple(store for store in stores if store.want_mass_query)
+        massed = tuple(store for store in stores if store.store.want_mass_query)
         if not massed:
             return QuerySubstitutablePathsResponse.fast(paths=set())
 

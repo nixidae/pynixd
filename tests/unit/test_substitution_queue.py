@@ -19,6 +19,7 @@ from pynixd import substitution_queue
 from pynixd.config import PynixdSettings
 from pynixd.serde import QueryPathInfoResponse
 from pynixd.store.abilities import LocalFSStore
+from pynixd.substituters import Substituter
 from pynixd.substitution_queue import (
     SubstitutionCandidate,
     SubstitutionHealthLog,
@@ -167,7 +168,7 @@ async def test_a_store_asked_last_is_asked_only_after_every_other_missed() -> No
         assert (await queue.can_substitute(path)).available
         candidate = await queue.get_substituter(path)
         assert candidate is not None
-        assert candidate.store.store_id == other.store_id
+        assert candidate.substituter.store_id == other.store_id
         assert last.queries == 0
 
         other.valid = False
@@ -328,7 +329,7 @@ async def test_get_substituter_selects_highest_priority_positive_store() -> None
     candidate = await queue.get_substituter(path)
 
     assert candidate is not None
-    assert candidate.store is high_priority  # type: ignore[comparison-overlap]  # the fake substituter stands in for a Store; the test checks identity only
+    assert candidate.substituter.store is high_priority  # type: ignore[comparison-overlap]  # the fake substituter stands in for a Store; the test checks identity only
 
 
 @pytest.mark.anyio
@@ -487,6 +488,6 @@ async def test_a_store_on_this_machine_hands_its_files_to_the_import(
 
     monkeypatch.setattr(substitution_queue, "write_router", lambda _store: Router())
     ctx = cast("PynixdContext", SimpleNamespace(settings=PynixdSettings(), stores={}, local_store=object()))
-    candidate = SubstitutionCandidate(store=cast("Store", store), path_info=info)
+    candidate = SubstitutionCandidate(substituter=Substituter(cast("Store", store)), path_info=info)
     await SubstitutionQueue(ctx)._import_nar(path, candidate)  # noqa: SLF001 -- the import step alone
     assert trees == [there]

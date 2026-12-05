@@ -24,6 +24,7 @@ from pynixd.config import LocalSocketStoreSpec
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time
 from pynixd.session import Session, entered
 from pynixd.store.local_db import LocalDBStore
+from pynixd.substituters import Substituter
 from pynixd.substitution_queue import SubstitutionCandidate
 from pynixd_store.content_address import ContentAddress as CA
 from tests.substitution_fakes import ServesAsBackends
@@ -49,7 +50,7 @@ def _candidate(path: StorePath) -> SubstitutionCandidate:
         ca=ContentAddress(value=""),
     )
     return SubstitutionCandidate(
-        store=SimpleNamespace(store_id=StoreId("cache")),  # type: ignore[arg-type]  # the answer reads no store field
+        substituter=Substituter(SimpleNamespace(store_id=StoreId("cache"))),  # type: ignore[arg-type]  # the answer reads no store field
         path_info=ValidPathInfo(path=path, info=info),
         download_size=123,
     )

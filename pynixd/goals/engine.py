@@ -52,7 +52,6 @@ if TYPE_CHECKING:
     from ..connection import ClientConn
     from ..context import PynixdContext
     from ..serde import BasicDerivation, BuildPathsWithResultsResponse
-    from ..store import Store
     from ..substitution_queue import SubstitutionQueue
     from .goal import Goal
     from .results import GoalResult
@@ -575,13 +574,4 @@ class GoalEngine:
             str(store_id)
             for store_id, store in self.ctx.stores.items()
             if store_id != LOCAL_STORE_ID and store.no_schedule
-        )
-
-    def substituter_stores(self) -> Iterable[Store]:
-        """Yield healthy substituter stores, ordered by store ID."""
-        ids = set(self.substituter_ids())
-        return (
-            store
-            for store_id, store in sorted(self.ctx.stores.items(), key=lambda item: str(item[0]))
-            if store_id != LOCAL_STORE_ID and str(store_id) in ids and store.is_healthy and store.opened
         )

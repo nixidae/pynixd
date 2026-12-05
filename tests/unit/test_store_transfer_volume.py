@@ -30,6 +30,7 @@ from pynixd.sessions import ClientSessions
 from pynixd.state_models import StoreTransfer
 from pynixd.store.abilities import WritableStore
 from pynixd.store.transfer import stream_paths_store_to_store
+from pynixd.substituters import Substituter
 from pynixd.substitution_queue import SubstitutionCandidate, SubstitutionQueue
 from tests._conftest.wire_answers import closure_with_info_over_execute, valid_over_execute
 
@@ -188,7 +189,9 @@ async def test_peer_and_direction_come_together() -> None:
 async def test_substitution_import_counts_in_for_its_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """The third road: a substituted path arrives from its substituter."""
     info = _info("s", 300)
-    candidate = SubstitutionCandidate(store=cast("Store", SimpleNamespace(store_id="vol-cache")), path_info=info)
+    candidate = SubstitutionCandidate(
+        substituter=Substituter(cast("Store", SimpleNamespace(store_id="vol-cache"))), path_info=info
+    )
     queue = SubstitutionQueue(
         cast(
             "Any",
