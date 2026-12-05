@@ -408,7 +408,7 @@ async def test_delete_refuses_a_live_path_without_stopping_the_rest(tmp_path: Pa
     collector = Collector(FakeContext(local=local))  # type: ignore[arg-type]  # fakes
 
     lines: list[Any] = []
-    resp = await collector._delete([first, live, second], {}, lines, None)
+    resp = await collector._delete([first, live, second], {}, lines)
 
     assert {str(path) for path in resp.store_paths} == {first, second}
     assert any("refused" in line.text for line in lines)

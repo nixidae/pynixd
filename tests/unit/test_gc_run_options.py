@@ -42,6 +42,7 @@ from pynixd.daemon_extensions import (
 )
 from pynixd.gc import Collector
 from pynixd.serde import ValidPathInfo
+from pynixd.session import Session, entered
 from pynixd.store.abilities import IndexedStore
 from pynixd.store.base import marking
 from pynixd_store.gc import GarbagePlanner
@@ -308,7 +309,8 @@ async def test_limit_takes_the_weight_order_head(tmp_path: Path) -> None:
     collector, local, _state_dir = _collector(tmp_path)
     client = FakeClient()
 
-    resp = await collector.run(PynixdGCAction.EXECUTE, client=client, limit=1)  # type: ignore[arg-type]  # fake client
+    with entered(Session(client=client)):  # type: ignore[arg-type]  # fake client
+        resp = await collector.run(PynixdGCAction.EXECUTE, limit=1)
 
     assert {str(path) for path in resp.store_paths} == {B}
     assert local.deleted == [B]

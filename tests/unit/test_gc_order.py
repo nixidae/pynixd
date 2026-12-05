@@ -46,7 +46,7 @@ async def test_205_child_first_paths_delete_in_three_requests() -> None:
     collector = Collector(FakeContext(local=local, cache=None))  # type: ignore[arg-type]  # test store
     ordered = await collector._order_batch(local, paths)  # type: ignore[arg-type]  # test store
     assert ordered == paths[::-1]
-    response = await collector._delete(ordered, {}, [], None)
+    response = await collector._delete(ordered, {}, [])
     assert {str(path) for path in response.store_paths} == set(paths)
     assert local.sizes == [100, 100, 5]
 

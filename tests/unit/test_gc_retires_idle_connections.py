@@ -246,7 +246,7 @@ async def test_the_pynixd_operation_reaches_the_collector() -> None:
     async def run(self: Any, action: PynixdGCAction, **kwargs: Any) -> str:
         del self
         seen.append(action)
-        assert kwargs == {"client": None, "limit": None}
+        assert kwargs == {"limit": None}
         return "collected"
 
     with patch.object(Collector, "run", run):

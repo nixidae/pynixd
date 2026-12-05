@@ -60,7 +60,7 @@ from .daemon_extensions import (
 )
 from .exceptions import BackendError, CacheFault, GCNotPermittedError, PynixdError
 from .psi import ReclaimSample
-from .session import serving
+from .session import current
 from .store.abilities import IndexedStore, require
 from .store.base import unmarked
 from .store.local_db import LocalDBStore
@@ -70,7 +70,7 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.collect_garbage import CollectGarbageResponse
 
-    from .connection import ClientConn, Connection
+    from .connection import Connection
     from .context import PynixdContext
     from .store.base import Store
     from .store.local_daemon import LocalStore
@@ -148,6 +148,13 @@ class _MemoryPlan:
         return await self._collector._order_batch(self._collector.ctx.local_store, batch)
 
 
+async def _send(line: LogNext) -> None:
+    """A progress line, live to the session's client when there is one."""
+    client = current().client
+    if client is not None:
+        await client.send(line)
+
+
 class Collector:
     """Chooses what leaves the local store, and asks Nix to delete it."""
 
@@ -162,7 +169,6 @@ class Collector:
     async def run(
         self,
         action: PynixdGCAction,
-        client: ClientConn | None = None,
         limit: int | None = None,
         target_usage: float | None = None,
     ) -> PynixdCollectGarbageResponse:
@@ -190,7 +196,7 @@ class Collector:
         `gc_allow_execute` on the local store is the signature, off by
         default, and EXECUTE without it raises `GCNotPermittedError`.
 
-        Progress travels on the wire when *client* is set: one `deleting`
+        Progress travels on the wire when the session has a client: one `deleting`
         line per path, in the words `gc.cc:574` uses, plus the veto line
         and the outcome. The same lines buffer into the response, which is
         what a client that reads at the end prints.
@@ -223,13 +229,12 @@ class Collector:
                 text=f"usage {usage[0] / usage[1]:.3f} is at or under the target {target}: nothing to delete"
             )
             lines.append(line)
-            if client is not None:
-                await client.send(line)
+            await _send(line)
             return self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
         tier = ColdTier.of(self.ctx)
-        response, before = await self._pass(action, client, limit, target, usage, lines, tier)
+        response, before = await self._pass(action, limit, target, usage, lines, tier)
         if action == PynixdGCAction.EXECUTE and target is not None and before is not None and limit is None:
-            response = await self._until_under_target(response, before, target, client, lines, tier)
+            response = await self._until_under_target(response, before, target, lines, tier)
         if tier is None or action != PynixdGCAction.EXECUTE or target is None or local.gc_max_age is None:
             return response
         usage = await run_sync(self._disk_usage, local)
@@ -245,8 +250,7 @@ class Collector:
             "but the cold tier holds no more of the dead paths: stopping short"
         )
         lines.append(line)
-        if client is not None:
-            await client.send(line)
+        await _send(line)
         # A fresh response: `response` already carries every line before this one, and `_answered` appends.
         stopped = PynixdCollectGarbageResponse(store_paths=response.store_paths, bytes=response.bytes)
         return self._answered(stopped, lines)
@@ -256,7 +260,6 @@ class Collector:
         response: PynixdCollectGarbageResponse,
         before: tuple[int, int],
         target: float,
-        client: ClientConn | None,
         lines: list[LogNext],
         tier: ColdTier | None,
     ) -> PynixdCollectGarbageResponse:
@@ -294,10 +297,9 @@ class Collector:
                 log.warning("gc_freed_nothing", before=before[0], used=settled[0], total=settled[1])
                 line = LogNext(text=f"usage {settled[0] / settled[1]:.3f}: the last pass freed nothing on disk")
                 lines.append(line)
-                if client is not None:
-                    await client.send(line)
+                await _send(line)
                 break
-            last, again = await self._pass(PynixdGCAction.EXECUTE, client, None, target, settled, lines, tier)
+            last, again = await self._pass(PynixdGCAction.EXECUTE, None, target, settled, lines, tier)
             deleted |= {str(path) for path in last.store_paths}
             freed_bytes += last.bytes
             if again is None:
@@ -318,7 +320,6 @@ class Collector:
     async def _pass(
         self,
         action: PynixdGCAction,
-        client: ClientConn | None,
         limit: int | None,
         target: float | None,
         usage: tuple[int, int] | None,
@@ -353,8 +354,7 @@ class Collector:
                     text=f"volatile veto: rechecked {len(volatile)} living roots, spared {plan.spared} planned paths"
                 )
                 lines.append(veto)
-                if client is not None:
-                    await client.send(veto)
+                await _send(veto)
                 log.info("gc_volatile_veto", fresh=len(volatile), spared=plan.spared)
                 now = int(time.time())
                 rows = await plan.weighed(order=self.order, now=now, bound=None, limit=limit)
@@ -406,14 +406,12 @@ class Collector:
             return self._answered(empty, lines), None
         # The plan's connection is closed by here: the deletes below must not
         # run under its read transaction.
-        if tier is not None and not await self._cold_still_holds(tier, batch, lines, client):
+        if tier is not None and not await self._cold_still_holds(tier, batch, lines):
             return self._answered(empty, lines), None
         before = await run_sync(self._disk_usage, self.ctx.local_store)
-        return await self._delete(batch, weights, lines, client), before
+        return await self._delete(batch, weights, lines), before
 
-    async def _cold_still_holds(
-        self, tier: ColdTier, batch: list[str], lines: list[LogNext], client: ClientConn | None
-    ) -> bool:
+    async def _cold_still_holds(self, tier: ColdTier, batch: list[str], lines: list[LogNext]) -> bool:
         """Whether the bucket still holds every path of *batch* its record covers.
 
         One missing path stops the whole pass: dropping it from the batch would leave its referrers in the
@@ -431,8 +429,7 @@ class Collector:
             text = f"the cold tier no longer holds {len(gone)} recorded paths: this pass deletes nothing"
         line = LogNext(text=text)
         lines.append(line)
-        if client is not None:
-            await client.send(line)
+        await _send(line)
         return False
 
     async def cold_window(self, tier: ColdTier, budget: int) -> ColdWindow:
@@ -786,7 +783,7 @@ class Collector:
             return set()
 
     async def _delete(
-        self, batch: list[str], weights: dict[str, tuple[int, int]], lines: list[LogNext], client: ClientConn | None
+        self, batch: list[str], weights: dict[str, tuple[int, int]], lines: list[LogNext]
     ) -> PynixdCollectGarbageResponse:
         """Delete the batch: in one collection on the engine, in groups of 100 through the daemon.
 
@@ -814,8 +811,7 @@ class Collector:
         async def say(text: str) -> None:
             line = LogNext(text=text)
             lines.append(line)
-            if client is not None:
-                await client.send(line)
+            await _send(line)
 
         async def recheck(conn: Connection, paths: Sequence[str]) -> list[str]:
             # Bypass the caches: a failed delete can already invalidate paths.
@@ -834,7 +830,7 @@ class Collector:
 
         await local.probe()
         if isinstance(local, LocalDBStore) and local.router.engine_collects():
-            return self._answered(await self._delete_on_engine(local, batch, physical, say, client), lines)
+            return self._answered(await self._delete_on_engine(local, batch, physical, say), lines)
 
         async def delete(conn: Connection, group: list[str]) -> CollectGarbageResponse:
             request = _request(GCAction.DELETE_SPECIFIC, {StorePath(path) for path in group})
@@ -945,7 +941,6 @@ class Collector:
         batch: list[str],
         physical: int | None,
         say: Callable[[str], Awaitable[None]],
-        client: ClientConn | None,
     ) -> PynixdCollectGarbageResponse:
         """The whole batch in one collection: Nix's `DELETE_DEAD` within named paths.
 
@@ -970,8 +965,7 @@ class Collector:
         ).with_both_shapes()
         await say(f"deleting {len(batch)} paths")
         try:
-            with serving(client):
-                response = await local.router.collect_garbage(request, links=LinksCleanup.DYING)
+            response = await local.router.collect_garbage(request, links=LinksCleanup.DYING)
             deleted = {str(path) for path in response.paths_deleted}
             freed = response.bytes_freed
             failed = False

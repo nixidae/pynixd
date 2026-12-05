@@ -238,12 +238,7 @@ async def test_chunk_refusals_keep_roots_and_release_cross_chunk_references(
     root = lab.store_path / "nix/var/nix/gcroots/chunk-test"
     root.symlink_to(lab.unique)  # noqa: ASYNC240 -- test setup
     async with _pynixd(lab, None) as server:
-        response = await Collector(server.ctx)._delete(
-            [lab.child, lab.unique, lab.parent, lab.spare],
-            {},
-            [],
-            None,
-        )
+        response = await Collector(server.ctx)._delete([lab.child, lab.unique, lab.parent, lab.spare], {}, [])
     assert {str(path) for path in response.store_paths} == {lab.child, lab.parent, lab.spare}
     assert await _valid(lab.store_path) == {lab.unique}
     assert response.bytes > 0
@@ -287,7 +282,7 @@ async def test_a_real_store_deletes_205_paths_in_the_requests_of_its_route(
     calls: list[int] = []
     _record_deletes(monkeypatch, lambda request: calls.append(len(request.paths_to_delete)))
     async with _pynixd(lab, None, op_routes={"CollectGarbage": route}) as server:
-        response = await Collector(server.ctx)._delete(paths, {}, [], None)
+        response = await Collector(server.ctx)._delete(paths, {}, [])
     assert {str(path) for path in response.store_paths} == set(paths)
     assert calls == ([205] if route is OpRoute.pynixd else [100, 100, 5])
     assert await _valid(store_path) == set()

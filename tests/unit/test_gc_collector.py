@@ -282,7 +282,7 @@ async def test_delete_sends_100_paths_per_request() -> None:
     weights = {path: (10, 0) for path in batch}
     lines: list[Any] = []
 
-    resp = await collector._delete(batch, weights, lines, None)
+    resp = await collector._delete(batch, weights, lines)
 
     assert local.deleted == batch
     assert local.acquired == 1
@@ -299,7 +299,7 @@ async def test_delete_refusal_mid_queue_deletes_the_rest() -> None:
     batch = [HELLO, GLIBC, ONLY_HERE]
     weights = {path: (10, 0) for path in batch}
 
-    resp = await collector._delete(batch, weights, [], None)
+    resp = await collector._delete(batch, weights, [])
 
     assert local.deleted == [HELLO, ONLY_HERE]
     assert local.sizes == [3, 1, 1, 1]
@@ -315,7 +315,7 @@ async def test_delete_retries_a_path_its_referrer_blocked(monkeypatch: pytest.Mo
     batch = [GLIBC, HELLO]
     weights = {path: (10, 0) for path in batch}
 
-    resp = await collector._delete(batch, weights, [], None)
+    resp = await collector._delete(batch, weights, [])
 
     assert sorted(local.deleted) == sorted([GLIBC, HELLO])
     assert local.acquired == 2
@@ -337,7 +337,7 @@ async def test_delete_timeout_skips_the_path_and_keeps_the_queue(monkeypatch: py
     batch = [GLIBC, HELLO, ONLY_HERE]
     weights = {path: (10, 0) for path in batch}
 
-    resp = await collector._delete(batch, weights, [], None)
+    resp = await collector._delete(batch, weights, [])
 
     assert sorted(local.deleted) == sorted([HELLO, ONLY_HERE])
     assert local.acquired == 3
@@ -352,7 +352,7 @@ async def test_delete_silent_skip_stays_for_next_pass() -> None:
     batch = [HELLO, GLIBC, ONLY_HERE]
     weights = {path: (10, 0) for path in batch}
 
-    resp = await collector._delete(batch, weights, [], None)
+    resp = await collector._delete(batch, weights, [])
 
     assert local.deleted == [HELLO, ONLY_HERE]
     assert _names(resp.store_paths) == {HELLO, ONLY_HERE}
@@ -360,7 +360,7 @@ async def test_delete_silent_skip_stays_for_next_pass() -> None:
 
 async def test_delete_referrer_and_child_in_one_group() -> None:
     collector, local = _collector(None, refuse_until_gone={GLIBC: HELLO})
-    response = await collector._delete([GLIBC, HELLO], {}, [], None)
+    response = await collector._delete([GLIBC, HELLO], {}, [])
     assert _names(response.store_paths) == {GLIBC, HELLO}
     assert local.sizes == [2]
 
@@ -369,7 +369,7 @@ async def test_failed_recheck_skips_group_and_continues(monkeypatch: pytest.Monk
     monkeypatch.setattr("pynixd.gc._DELETE_BATCH_SIZE", 2)
     collector, local = _collector(None, refuse={GLIBC})
     local.recheck_failures = 1
-    response = await collector._delete([HELLO, GLIBC, ONLY_HERE], {}, [], None)
+    response = await collector._delete([HELLO, GLIBC, ONLY_HERE], {}, [])
     assert _names(response.store_paths) == {HELLO, ONLY_HERE}
     assert local.sizes == [2, 1]
     assert local.connections[0].dirty
@@ -382,7 +382,7 @@ async def test_multiple_timeouts_do_not_abandon_the_rest(monkeypatch: pytest.Mon
     batch = [f"/nix/store/{i:032d}-path" for i in range(6)]
     hangs = set(batch[::2])
     collector, local = _collector(None, hang=hangs)
-    response = await collector._delete(batch, {}, [], None)
+    response = await collector._delete(batch, {}, [])
     assert _names(response.store_paths) == set(batch) - hangs
     assert local.sizes == [1] * 6
     assert all(conn.dirty for conn in local.connections[:3])
@@ -391,7 +391,7 @@ async def test_multiple_timeouts_do_not_abandon_the_rest(monkeypatch: pytest.Mon
 async def test_partial_error_reports_missing_bytes_without_inventing_sizes() -> None:
     collector, local = _collector(None, refuse={GLIBC})
     lines: list[Any] = []
-    response = await collector._delete([HELLO, GLIBC, ONLY_HERE], {}, lines, None)
+    response = await collector._delete([HELLO, GLIBC, ONLY_HERE], {}, lines)
     assert _names(response.store_paths) == {HELLO, ONLY_HERE}
     assert response.bytes == 1
     assert any("byte count excludes" in line.text for line in lines)
@@ -402,7 +402,7 @@ async def test_timeout_reconciles_partial_deletion_and_skips_group(monkeypatch: 
     monkeypatch.setattr("pynixd.gc._DELETE_BATCH_SIZE", 2)
     monkeypatch.setattr("pynixd.gc._DELETE_TIMEOUT_S", 0.01)
     collector, local = _collector(None, hang={GLIBC})
-    response = await collector._delete([HELLO, GLIBC, ONLY_HERE], {}, [], None)
+    response = await collector._delete([HELLO, GLIBC, ONLY_HERE], {}, [])
     assert _names(response.store_paths) == {HELLO, ONLY_HERE}
     assert local.sizes == [2, 1]
     assert local.forgotten == {HELLO, GLIBC, ONLY_HERE}
@@ -413,7 +413,7 @@ async def test_one_refusal_in_100_does_not_stop_later_groups() -> None:
     batch = [f"/nix/store/{i:032d}-path" for i in range(205)]
     blocked = batch[50]
     collector, local = _collector(None, refuse={blocked})
-    response = await collector._delete(batch, {}, [], None)
+    response = await collector._delete(batch, {}, [])
     assert _names(response.store_paths) == set(batch) - {blocked}
     assert local.attempts.count(frozenset({blocked})) == 2
     assert all(size <= 100 for size in local.sizes)
