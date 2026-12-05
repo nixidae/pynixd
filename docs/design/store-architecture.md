@@ -75,7 +75,13 @@ time (`store-api.hh:503`, `:575`).
   op fails, the session stays. A wire store is the exception, as Nix's
   `RemoteStore` is: its abilities are its peer's, which can change with the
   protocol version (ops 47 to 50 need 1.36 or 1.38) or a reconnect, so it
-  declares every ability and relays the peer's refusal.
+  declares every ability and relays the peer's refusal. Two more stores
+  relay too. A GHA cache learns whether it may write only when it reads its
+  credentials at start, so a cache built to write declares `WritableStore`
+  and relays the service's refusal. A read-only disk store declares the
+  disk store's abilities and refuses at the first write, in Nix's words
+  ("attempt to write a readonly database", which nixft's read-only test
+  expects).
 - **P7. Data has one owner.** A store's catalog holds what is true of its
   paths. The scheduler's records belong to the instance.
 
@@ -122,7 +128,6 @@ zuban accepts an abstract class there, and narrows after `isinstance`
 | class | Wr | Ix | Gc | Pol | Log | Sig | Ver | Opt | NarH | FS | Bld | Building |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `LocalEngineStore` (disk; with a lower part, overlay or separate) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | |
-| `ReadOnlyLocalEngineStore` | | ✓ | | | | | | | ✓ | ✓ | | |
 | `EngineStore` (bucket) | ✓ | ✓ | ✓ | ✓ | ✓† | ✓ | ✓† | | ✓ | | | |
 | `DaemonStore` (relays its peer) | ✓ | ✓ | ✓ | | ✓ | ✓ | ✓ | ✓ | | | | ✓ |
 | `WritableBinaryCacheStore` (with a key) | ✓ | | | | ✓† | ✓ | | | | | | |
@@ -141,7 +146,8 @@ same.
 (`log/`, which Nix's binary caches have), and verify on a bucket (each
 path's object hashed against its catalog row). A read-only engine verifies,
 collects and writes marks nowhere: each needs `writable` today
-(`engine.py:460`-`:624`).
+(`engine.py:460`-`:624`). A read-only engine is the disk class all the
+same (P6): it refuses at the write, as Nix's read-only `LocalStore` does.
 
 A read-only engine still holds temp roots: `TempRoots(read_only=True)`
 holds them in memory and writes nothing (`temp_roots.py:372`), which is
@@ -198,7 +204,7 @@ nixidae/nixidae#1853 lists.
 `import_nar` and `add_to_store_from_dump` are engine algorithms over `put`.
 `BucketEngine` reimplements them today; here it does not.
 
-**`Lower`**: a read-only `ReadOnlyLocalEngineStore` under the store, as
+**`Lower`**: a read-only `LocalEngineStore` under the store, as
 Nix's `LocalOverlayStore` holds `lowerStore`. Today `LayeredEngine` holds a
 full lower engine and consults it at four points, and the part keeps those
 four:
@@ -220,7 +226,7 @@ today:
 | Sqlite or Postgres | Disk | none | `LocalEngineStore` |
 | Sqlite | Disk | separate directories | `LocalEngineStore` |
 | Sqlite | Overlay | the overlay's lower | `LocalEngineStore` |
-| Sqlite | Disk, read-only | none | `ReadOnlyLocalEngineStore` |
+| Sqlite | Disk, read-only | none | `LocalEngineStore` (refuses at the write, P6) |
 | Sqlite or Postgres | Bucket | none | `EngineStore` |
 
 A host-daemon builder needs Sqlite at the daemon's database path and Disk at
@@ -549,15 +555,23 @@ suite prove that.
    loses its `client` and `logs` arguments, one method family per commit.
    No answer changes; nixidae/nixidae#231's test proves the options.
 2. **Abilities.** The ability classes and `require`. Today's classes declare
-   what they have. `to_store` picks `@final` subclasses for the three engine
-   rows (`LocalDBStore`, `ReadOnlyLocalDBStore`, `BucketDBStore`) and the
-   two cache rows, so each declares exactly its abilities from this step on;
-   step 9 renames them. The handlers ask with `require` or `isinstance`
-   after `startWork`. Nix's base defaults (derivers, the output map, temp
-   roots) move to `Store`. **Changes answers**: refusals take Nix's text
-   ("%s not supported by store '%s'"), and a cache answers QueryValidDerivers
-   with none instead of a refusal, as Nix's base does. A unit test per
-   ability, and the `__abstractmethods__` test.
+   what they have. `LocalDBStore(spec)` builds `@final` `DiskDBStore` or
+   `BucketDBStore`, and a cache with a key builds `Writable<Cache>`, so each
+   declares exactly its abilities from this step on; step 9 renames them.
+   The handlers ask with `require` after `startWork`. **Changes answers**:
+   refusals take Nix's text ("%s not supported by store '%s'"). A unit test
+   per ability, and the `__abstractmethods__` test. As built:
+   - `LocalDBStore` keeps `BuildingStore` (`WireBuilds`) until step 3: the
+     goals call `ensure_path` and `query_missing` on it.
+   - A `DiskDBStore` substituter gives the import its files (`files_of`), as
+     `LocalStoreSubstituter` does, so the kernel copies them.
+   - AddPermRoot needs `GcStore`, not Nix's `LocalFSStore`: pynixd keeps
+     roots in the catalog, so a bucket store takes them (NIX-DEVIATION).
+   - A writable cache adds text files and registers realisations, in both
+     Nix 2.34's `realisations/` and 2.35's `build-trace-v2/` layouts.
+   - Nix's base defaults (derivers, the output map, temp roots) move to
+     step 5: only the served store is asked for them, and only step 5 lets a
+     cache be the served store.
 3. **Substituters.** `Substituter` takes `opened`, `asked_last`,
    `joins_every_client`, `vouches_for` and the policy fields off `Store`;
    `DaemonSubstitution` takes the daemon's EnsurePath.
@@ -565,7 +579,9 @@ suite prove that.
    database: records, placements and provisioning go through it; `ctx.db`
    splits into the two.
 5. **The service.** `StoreService` with `Goals` or `Forward`; the fronts
-   serve it; the goals own the substitution queue; the pod's `builds_at`
+   serve it; Nix's base defaults (derivers, the output map, temp roots) go on
+   `Store`, and a cache answers QueryValidDerivers with none instead of a
+   refusal (**changes an answer**); the goals own the substitution queue; the pod's `builds_at`
    becomes `Forward`; REAPI becomes a front over it. The instance `Signer`
    replaces `sign_added`, `sign_pulled` and `sign_paths`.
 6. **Builders.** The `Builder` interface. `RemoteBuilder` wraps today's

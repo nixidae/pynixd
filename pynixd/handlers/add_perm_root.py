@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ..exceptions import ClosingError
 from ..serde import AddPermRootRequest
 from ..serde.auth import Role
+from ..store.abilities import GcStore, require
 from ..store.local_db import write_router
 from ._base import Handler, read_request
 
@@ -28,6 +29,9 @@ class AddPermRootHandler(Handler):
                 "and probably want to do that instead."
             )
         req = await read_request(AddPermRootRequest, ctx.proxy.read_context)
+        # NIX-DEVIATION (#27): Nix requires a `LocalFSStore` (`daemon.cc:746`). pynixd keeps its roots in the
+        # store's database, so a store with no files of its own (a bucket store) takes them too.
+        require(ctx.proxy.local_store, GcStore)
         return await write_router(ctx.proxy.local_store).add_perm_root(
             str(req.store_path), req.gc_root, hold=ctx.proxy.add_temp_root
         )

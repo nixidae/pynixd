@@ -569,18 +569,28 @@ class CacheWrites(BinaryCacheStore, WritableStore):
         return str(info.path)
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        """`BinaryCacheStore::registerDrvOutput` (`binary-cache-store.cc:705`): the unkeyed realisation as JSON in
-        `build-trace-v2/<drv>/<output>.doi`, where `find_realisation` reads it."""
+        """`BinaryCacheStore::registerDrvOutput`, in both layouts `find_realisation` reads.
+
+        Nix 2.34 writes `realisations/<drvOutput>.doi` (`binary-cache-store.cc:554`), 2.35
+        `build-trace-v2/<drv>/<output>.doi` (`binary-cache-store.cc:705`), and each reads only its own. pynixd writes
+        both, so a client of either version finds the realisation.
+        """
         self._refuse_writes()
         if realisation.out_path is None:
             raise ValueError(f"realisation {realisation.id} has no output path")
-        # nlohmann's `dump()`: keys in order, no spaces, the signatures as a sorted set.
-        value = {
+        # nlohmann's `dump()`: keys sorted, no spaces, the signatures as a sorted set.
+        unkeyed = {
             "outPath": PurePosixPath(str(realisation.out_path)).name,
             "signatures": sorted({str(signature) for signature in realisation.signatures}),
         }
-        name = f"build-trace-v2/{drv_path.name}/{realisation.id.output_name}.doi"
-        await self._put_file(name, json.dumps(value, separators=(",", ":")).encode(), content_type="application/json")
+        keyed = {"dependentRealisations": {}, "id": str(realisation.id), **unkeyed}
+        for name, value in (
+            (f"realisations/{realisation.id}.doi", keyed),
+            (f"build-trace-v2/{drv_path.name}/{realisation.id.output_name}.doi", unkeyed),
+        ):
+            await self._put_file(
+                name, json.dumps(value, separators=(",", ":")).encode(), content_type="application/json"
+            )
 
 
 class _Codec(Protocol):

@@ -35,6 +35,7 @@ from pynixd.serde import (
     Time,
     UnkeyedValidPathInfo,
 )
+from pynixd.store.abilities import WritableStore
 from pynixd.store.transfer import stream_paths_store_to_store
 from tests._conftest.wire_answers import closure_with_info_over_execute, valid_over_execute
 
@@ -74,6 +75,7 @@ class _Source:
         raise AssertionError("a refused transfer must not read a NAR")
 
 
+@WritableStore.register
 class _Destination:
     """Holds nothing, so every path of the closure is a path to transfer."""
 

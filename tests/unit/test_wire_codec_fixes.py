@@ -21,6 +21,7 @@ from pynixd.handlers.add_build_log import AddBuildLogHandler
 from pynixd.serde import BuildResult, BuildResultStatus, StorePath
 from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext, WriteContext
+from pynixd.store.abilities import LogStore
 from pynixd.store.daemon import answer_in_both_shapes
 from pynixd.wire import BytesReader, BytesWriter
 
@@ -31,6 +32,7 @@ DRV = "00000000000000000000000000000001-x.drv"
 OUT = "/nix/store/00000000000000000000000000000002-x"
 
 
+@LogStore.register
 class Upstream:
     def __init__(self) -> None:
         answer = BytesWriter("upstream")

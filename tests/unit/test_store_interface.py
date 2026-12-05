@@ -21,8 +21,9 @@ from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest, Re
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.daemon_extensions import QueryClosureWithInfoRequest, QueryClosureWithInfoResponse
-from pynixd.exceptions import BackendError, OpNotImplementedError
+from pynixd.exceptions import BackendError
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time, UnkeyedValidPathInfo
+from pynixd.store.abilities import Unsupported, WritableStore
 from pynixd.store.base import Store, marking, unmarked
 from pynixd.store.wire_methods import WireBuilds, WireWrites
 from pynixd_store.source import Pieces
@@ -189,8 +190,9 @@ async def test_a_store_has_no_external_builders() -> None:
 
 
 class NativeStore:
-    """A store with no daemon that adds one path at a time, as a bucket store does."""
+    """A store with no daemon that adds one path at a time, as a binary cache does."""
 
+    store_id = "native"
     daemon_client = None
 
     def __init__(self) -> None:
@@ -212,17 +214,17 @@ async def _pieces(nar: bytes) -> AsyncIterator[bytes]:
     yield nar
 
 
-async def test_a_store_with_no_daemon_adds_many_paths_one_at_a_time() -> None:
+async def test_a_store_with_no_wire_adds_many_paths_one_at_a_time() -> None:
     """`Store::addMultipleToStore` (`store-api.cc:220`): `addToStore` per path, in the order of the stream."""
     fake = NativeStore()
 
-    await WireWrites.add_multiple_to_store(cast("Any", fake), 2, _two_paths(), dont_check_sigs=True)
+    await WritableStore.add_multiple_to_store(cast("Any", fake), 2, _two_paths(), dont_check_sigs=True)
 
     assert fake.added == [(HELLO, b"hello", True), (GONE, b"gone", True)]
 
 
-async def test_a_store_with_no_daemon_and_no_add_refuses_it() -> None:
+async def test_a_wire_store_with_no_daemon_refuses_a_write() -> None:
     fake = NativeStore()
 
-    with pytest.raises(OpNotImplementedError, match="does not support AddToStoreNarRequest"):
+    with pytest.raises(Unsupported, match="store native has no daemon to write to"):
         await WireWrites.add_to_store(cast("Any", fake), ValidPathInfo(path=HELLO, info=INFO), Pieces(_pieces(b"")))

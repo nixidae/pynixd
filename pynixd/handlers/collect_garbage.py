@@ -12,6 +12,7 @@ from ..constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS
 from ..exceptions import ClosingError
 from ..serde import CollectGarbageRequest, CollectGarbageResponse, LogError
 from ..serde.auth import Role
+from ..store.abilities import GcStore, require
 from ..store.local_db import write_router
 from ._base import Handler, read_request
 
@@ -76,6 +77,7 @@ class CollectGarbageHandler(Handler):
         if req.ignore_liveness and not in_nix_test():
             await ctx.proxy.send_error("you are not allowed to ignore liveness")
             return None
+        require(ctx.proxy.local_store, GcStore)
         untrusted = ctx.role < Role.ADMIN
         response = await write_router(ctx.proxy.local_store).collect_garbage(
             req, conn=ctx.proxy.client, censor=untrusted

@@ -38,6 +38,7 @@ from pynixd.daemon_extensions import (
 from pynixd.exceptions import GCNotPermittedError
 from pynixd.gc import Collector
 from pynixd.serde import ValidPathInfo
+from pynixd.store.abilities import IndexedStore
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
 
 A = "/nix/store/00000000000000000000000000000000-a"
@@ -76,6 +77,7 @@ class FakeDeleteConn:
 
 
 @dataclass
+@IndexedStore.register
 class FakeLocal:
     """A local store with one droppable path and an unset permit."""
 

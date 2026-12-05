@@ -42,6 +42,7 @@ from pynixd.daemon_extensions import (
 )
 from pynixd.gc import Collector
 from pynixd.serde import ValidPathInfo
+from pynixd.store.abilities import IndexedStore
 from pynixd.store.base import marking
 from pynixd_store.gc import GarbagePlanner
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
@@ -101,6 +102,7 @@ class FakeDeleteConn:
 
 
 @dataclass
+@IndexedStore.register
 class FakeLocal:
     """A local store with two droppable paths and an open permit."""
 

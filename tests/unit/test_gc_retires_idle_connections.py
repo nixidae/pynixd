@@ -44,6 +44,7 @@ from pynixd.serde import CollectGarbageRequest, CollectGarbageResponse
 from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext, WriteContext
 from pynixd.serde.protocol import GCAction
+from pynixd.store.abilities import PolicyGcStore
 from pynixd.store.base import Store
 from pynixd.store.daemon import DaemonStore
 from pynixd.wire import BytesReader, BytesWriter
@@ -93,6 +94,7 @@ async def test_a_store_that_pools_nothing_answers_zero() -> None:
     assert await NoPool().retire_idle_connections() == 0  # type: ignore[misc]  # the fake borrows the real method on a class that is not a Store
 
 
+@PolicyGcStore.register
 class FakeStore:
     """A local store that counts what the handler asked it, and in what order."""
 

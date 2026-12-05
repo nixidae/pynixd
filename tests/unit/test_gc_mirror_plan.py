@@ -28,6 +28,7 @@ from nix_daemon_protocol import (
 from nix_daemon_protocol.store_path import StorePath
 from pynixd.exceptions import BackendError
 from pynixd.gc import Collector
+from pynixd.store.abilities import IndexedStore
 from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, apply_migrations
 from pynixd_store.gc import over_target
 from pynixd_store.local_store_db import LocalStoreDB
@@ -77,6 +78,7 @@ class LabDB(LocalStoreDB):
 
 
 @dataclass
+@IndexedStore.register
 class FakeLocal:
     """A local store over a lab database, with a layout and an open permit."""
 

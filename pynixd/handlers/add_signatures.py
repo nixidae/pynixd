@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar
 
 from ..serde import AddSignaturesRequest
+from ..store.abilities import SignatureStore, require
 from ..store.local_db import write_router
 from ._base import Handler, read_request
 
@@ -20,4 +21,5 @@ class AddSignaturesHandler(Handler):
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode the request; the store's write router merges the signatures."""
         req = await read_request(AddSignaturesRequest, ctx.proxy.read_context)
+        require(ctx.proxy.local_store, SignatureStore)
         return await write_router(ctx.proxy.local_store).add_signatures(str(req.path), req.sigs)

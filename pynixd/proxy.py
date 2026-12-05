@@ -20,6 +20,8 @@ from nix_daemon_protocol.add_to_store_scanning import AddToStoreScanningRequest
 from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from nix_daemon_protocol.logs import TraceLine
+from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsRequest
+from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.submit_output import SubmitOutputRequest
 from nix_daemon_protocol.wire_ops import WIRE_REGISTRY, WireResponse
@@ -59,6 +61,7 @@ from .serde import (
 from .serde.auth import Role
 from .serde.context import ReadContext, RequestContext as RequestContext, WriteContext
 from .serde.protocol import OptTrusted, Verbosity
+from .store.abilities import Ability, IndexedStore, Unsupported, WritableStore, require
 from .tracing import NO_OP_TRACE, OpTrace, SessionIdentity
 
 if TYPE_CHECKING:
@@ -75,6 +78,12 @@ if TYPE_CHECKING:
 
 from .store import DaemonStore as DaemonStore
 from .store.probe import PROVEN_MATRIX
+
+ABILITY_OF: Mapping[type[WireRequest], type[Ability]] = {
+    QueryAllValidPathsRequest: IndexedStore,
+    RegisterDrvOutputRequest: WritableStore,
+}
+"""The ability an op with no handler of its own needs of the local store. A handler asks for its own."""
 
 log = structlog.get_logger(__name__)
 
@@ -569,6 +578,13 @@ class DaemonProxy:
                 await self.send_error(str(ex))
                 await self._linger_before_close()
                 break
+            except Unsupported as ex:
+                # After `startWork`, as Nix's `require<T>` throws: the op fails and the session stays.
+                result = "error"
+                error = str(ex)
+                log.info("handle_op_unsupported", name=op_name, reason=error)
+                await self.client.flush()
+                await self.send_error(error)
             except Exception as ex:
                 result = "error"
                 error = error_text(ex)
@@ -628,6 +644,10 @@ class DaemonProxy:
             self._force_substitute_on_destination(request)
             if request.substitute and await self._pynixd_substitutes():
                 request = await substitute_paths(self.goal_engine, request, self.client, self.add_temp_roots)
+
+        ability = ABILITY_OF.get(type(request))
+        if ability is not None:
+            require(self.local_store, ability)
 
         local_resp: WireResponse | None = None
         try:

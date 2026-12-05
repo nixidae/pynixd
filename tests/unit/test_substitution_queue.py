@@ -18,6 +18,7 @@ from nix_daemon_protocol.wire_time import Time
 from pynixd import substitution_queue
 from pynixd.config import PynixdSettings
 from pynixd.serde import QueryPathInfoResponse
+from pynixd.store.abilities import LocalFSStore
 from pynixd.substitution_queue import (
     SubstitutionCandidate,
     SubstitutionHealthLog,
@@ -27,6 +28,7 @@ from pynixd.substitution_queue import (
 )
 from pynixd_store.store_path import StorePath
 from tests._conftest.all_of import all_of
+from tests._conftest.bare_store import bare
 from tests._conftest.wire_answers import path_info_over_execute
 
 if TYPE_CHECKING:
@@ -456,7 +458,7 @@ async def test_imports_stream_max_substitution_jobs_at_once(monkeypatch: pytest.
 async def test_a_store_on_this_machine_hands_its_files_to_the_import(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A substituter with `local_tree` gives the import the path's files; the kernel copies them, not a NAR."""
+    """A `LocalFSStore` substituter gives the import the path's files; the kernel copies them, not a NAR."""
     path = StorePath("/nix/store/00000000000000000000000000000000-example")
     there = tmp_path / path.name
 
@@ -464,7 +466,7 @@ async def test_a_store_on_this_machine_hands_its_files_to_the_import(
         raise AssertionError("the import read the NAR")
         yield b""  # an async generator, so the raise waits for the first read
 
-    store = SimpleNamespace(local_tree=lambda asked: tmp_path / asked.name, read_nar=no_nar, trusted=True)
+    store = bare(LocalFSStore, files_of=lambda asked: tmp_path / asked.name, read_nar=no_nar, trusted=True)
     info = ValidPathInfo(
         path=path,
         info=UnkeyedValidPathInfo(

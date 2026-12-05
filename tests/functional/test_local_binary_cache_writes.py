@@ -7,14 +7,19 @@ signature, and each narinfo is compared with the one `nix copy --to file://` wri
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 import pytest
 
+from nix_daemon_protocol.drv_output import DrvOutput
 from nix_daemon_protocol.ids import StoreId
+from nix_daemon_protocol.realisation import Realisation
+from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec
@@ -211,6 +216,46 @@ async def test_a_bad_stream_leaves_the_good_object_alone(lab: _Lab) -> None:
             await cache.stage_nar(info, Pieces(_bytes(bytes(bad))))
         assert good.read_bytes() == before  # noqa: ASYNC240 -- test check
     assert [p.name for p in (lab.cache / "nar").iterdir()] == [good.name]
+
+
+async def test_a_text_file_lands_where_nix_names_it(lab: _Lab) -> None:
+    """`add_text_to_store` takes the path `builtins.toFile` names, and Nix reads the file back from the cache."""
+    text = f"the text file refers to {lab.child}\n"
+    async with _stores(lab) as (_local, cache):
+        path = await require(cache, WritableStore).add_text_to_store("pynixd-text", text, {lab.child})
+    expr = f'builtins.toFile "pynixd-text" "the text file refers to ${{builtins.storePath "{lab.child}"}}\\n"'
+    assert path == await _nix("eval", "--raw", "--read-only", "--impure", "--expr", expr)
+    assert await _nix("store", "cat", "--store", f"file://{lab.cache}", path) == text.strip()
+    _rc, references, _stderr, _both = await run_subproc(
+        [str(NIX_BIN.with_name("nix-store")), "--store", f"file://{lab.cache}", "--query", "--references", path],
+        verbose=False,
+    )
+    assert references.split() == [lab.child]
+
+
+async def test_a_realisation_reads_back_in_both_layouts(lab: _Lab) -> None:
+    """Nix 2.34 reads `realisations/`, 2.35 `build-trace-v2/`: the cache writes both."""
+    drv = StorePath("/nix/store/00000000000000000000000000000000-pynixd-realised.drv")
+    key = DrvOutput(drv_hash="sha256:" + "1" * 64, output_name="out")
+    signature = Signature("file-cache-test:c2lnbmF0dXJl")
+    async with _stores(lab) as (_local, cache):
+        realisation = Realisation(id=key, out_path=StorePath(lab.child), signatures=[signature])
+        await require(cache, WritableStore).register_drv_output(realisation, drv)
+        for by_path in (False, True):
+            found = await cache.find_realisation(key, drv, by_path=by_path)
+            assert found is not None, by_path
+            # The cache keeps the base name, as Nix's JSON does.
+            assert (PurePosixPath(str(found.out_path)).name, found.signatures) == (
+                StorePath(lab.child).name,
+                [signature],
+            )
+    keyed = json.loads((lab.cache / "realisations" / f"{key}.doi").read_text())
+    assert keyed == {
+        "dependentRealisations": {},
+        "id": str(key),
+        "outPath": StorePath(lab.child).name,
+        "signatures": [str(signature)],
+    }
 
 
 async def test_a_cache_with_no_key_takes_no_writes_and_stays_untouched(lab: _Lab) -> None:

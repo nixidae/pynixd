@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ..gc import Collector
 from ..serde import PynixdCollectGarbageRequest
 from ..serde.auth import Role
+from ..store.abilities import PolicyGcStore, require
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:
@@ -27,6 +28,7 @@ class PynixdCollectGarbageHandler(Handler):
                 "Operation 'PynixdCollectGarbage' requires administrative privileges.",
             )
             return None
+        require(ctx.proxy.local_store, PolicyGcStore)
 
         # The collector, and not the local store: op 101 is pynixd's own, and
         # the `nix daemon` under it answers `invalid operation 101`.

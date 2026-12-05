@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from ..serde import AddBuildLogRequest
 from ..serde.auth import Role
+from ..store.abilities import LogStore, require
 from ..store.local_db import write_router
 from ..wire import FramedReader
 from ._base import Handler, read_request
@@ -30,6 +31,7 @@ class AddBuildLogHandler(Handler):
         if ctx.role < Role.ADMIN:
             await ctx.proxy.send_error("you are not privileged to add logs")
             return None
+        require(ctx.proxy.local_store, LogStore)
 
         # Nix drains the log whole into a `StringSink` before it writes
         # (`daemon.cc:1019`), so the router takes the bytes, not a stream.

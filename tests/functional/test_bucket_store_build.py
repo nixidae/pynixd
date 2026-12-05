@@ -98,3 +98,37 @@ async def test_a_bucket_store_builds_on_a_builder_and_keeps_the_references(tmp_p
     assert {ref.path for ref in top_info.info.references} == {dep}
     assert dep.encode() in nar
     assert not any((central / "nix" / "store").glob("*-*"))
+
+
+async def test_a_bucket_store_refuses_what_it_cannot_do_in_nix_words(tmp_path: Path) -> None:
+    """A store with no files of its own optimises and verifies nothing: `require<T>`'s text (`store-cast.hh`).
+
+    The refusal comes after `startWork`, so the daemon stays up and answers the next client.
+    """
+    key = tmp_path / "bucket.sec"
+    key.write_text(await _nix("key", "generate-secret", "--key-name", "bucket-refusal"))  # noqa: ASYNC240 -- test setup
+    store = LocalDBStore(
+        make_test_spec(
+            store_id="local",
+            store_path=tmp_path / "central",
+            no_probe=True,
+            daemon=False,
+            nix_config=for_test_store(substituters=()),
+            op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
+            bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key),
+        )
+    )
+    with tempfile.TemporaryDirectory(prefix="pynixd-bucket-") as directory:
+        sock = Path(directory) / "sock"
+        async with Server(stores={StoreId("local"): store}, unix_path=sock, ssh_port=None, http_port=None):
+            uri = f"unix://{sock}"
+            refused: dict[str, tuple[bool, bool]] = {}
+            for name, command, ability in (
+                ("optimise", [str(NIX_BIN), "store", "optimise", "--store", uri], "Optimising the store"),
+                ("verify", [str(NIX_BIN.with_name("nix-store")), "--verify", "--store", uri], "Verifying the store"),
+            ):
+                rc, _stdout, stderr, _both = await run_subproc(command, verbose=False, expected_retcode=None)
+                refused[name] = (rc != 0, f"{ability} not supported by store 'local'" in stderr)
+            # `_nix` asserts the exit code: the daemon still answers after both refusals.
+            await _nix("store", "info", "--store", uri)
+    assert refused == {"optimise": (True, True), "verify": (True, True)}

@@ -13,11 +13,13 @@ import pytest
 
 from pynixd.exceptions import BackendError
 from pynixd.serde import QueryValidPathsResponse, StorePath
+from pynixd.store.abilities import WritableStore
 from pynixd.store.transfer import stream_paths_store_to_store
 from tests._conftest.wire_answers import valid_over_execute
 from tests.unit.test_transfer_refuses_an_unsized_path import _info, _Source
 
 
+@WritableStore.register
 class _Holding:
     """Holds *held*, and adds nothing."""
 

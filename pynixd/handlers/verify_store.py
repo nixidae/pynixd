@@ -8,6 +8,7 @@ from pynixd_store.store_path import StorePath
 
 from ..serde import VerifyStoreRequest
 from ..serde.auth import Role
+from ..store.abilities import VerifyStore, require
 from ..store.local_db import write_router
 from ._base import Handler, read_request
 
@@ -27,6 +28,7 @@ class VerifyStoreHandler(Handler):
         if req.repair and ctx.role < Role.ADMIN:
             await ctx.proxy.send_error("you are not privileged to repair paths")
             return None
+        require(ctx.proxy.local_store, VerifyStore)
 
         client = ctx.proxy.client
 

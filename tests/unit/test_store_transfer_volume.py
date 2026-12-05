@@ -28,6 +28,7 @@ from pynixd.serde import (
 )
 from pynixd.sessions import ClientSessions
 from pynixd.state_models import StoreTransfer
+from pynixd.store.abilities import WritableStore
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd.substitution_queue import SubstitutionCandidate, SubstitutionQueue
 from tests._conftest.wire_answers import closure_with_info_over_execute, valid_over_execute
@@ -104,6 +105,7 @@ class _Src:
         yield b""
 
 
+@WritableStore.register
 class _Dst:
     """Holds the paths named at construction, so the rest are moved."""
 

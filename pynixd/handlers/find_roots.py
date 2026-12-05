@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, ClassVar
 from nix_daemon_protocol.find_roots import FindRootsEntry, FindRootsRequest, FindRootsResponse
 
 from ..serde.auth import Role
+from ..store.abilities import GcStore, require
 from ._base import Handler
 
 if TYPE_CHECKING:
@@ -42,6 +43,7 @@ class FindRootsHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Ask the daemon, and censor the answer for an untrusted client, as `daemon.cc:717` does."""
+        require(ctx.proxy.local_store, GcStore)
         resp: FindRootsResponse = await ctx.proxy.local_store.execute(FindRootsRequest(), client=ctx.proxy.client)
         if ctx.role < Role.ADMIN:
             resp = resp.model_copy(update={"roots": censor(resp.roots)})
