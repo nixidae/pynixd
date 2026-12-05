@@ -28,6 +28,7 @@ from ..serde import (
 )
 from ..session import detached, serving
 from ..store.base import unmarked
+from ..substituters import DaemonSubstitution
 from ..substitution_queue import SubstitutionAvailability
 from .goal import ExecutionGoal
 from .realisations import realisations_of, substitutable_realisations
@@ -403,8 +404,9 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         if not await daemon_substitutes(self.client, self.engine.substitution_queue):
             return False
         try:
-            with unmarked(), serving(self.client):
-                response = await self.engine.ctx.local_store.query_missing([derived_path])
+            local = self.engine.ctx.local_store
+            with serving(self.client):
+                response = await DaemonSubstitution(local, local).plan([derived_path])
         except (BackendError, DaemonProtocolError, OSError, EOFError) as ex:
             # The plan is a question, and a question that fails is not a
             # failure of the request. The build road stays open.

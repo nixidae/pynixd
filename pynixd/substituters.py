@@ -23,6 +23,7 @@ from pynixd_store.url import display_url
 from .config import BinaryCacheSpecBase
 from .cooldown import Cooldown
 from .exceptions import CacheUnopened, StoreDirMismatch
+from .store.base import unmarked
 from .store_url import reference_key, substituter_spec
 
 if TYPE_CHECKING:
@@ -31,10 +32,14 @@ if TYPE_CHECKING:
 
     from anyio.abc import TaskStatus
 
+    from nix_daemon_protocol.derived_path import DerivedPath
+    from nix_daemon_protocol.query_missing import QueryMissingResponse
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
+    from pynixd_store.store_path import StorePath
 
     from .config import PynixdSettings
     from .store import Store
+    from .store.abilities import BuildingStore
     from .store.binary_cache import BinaryCacheStore
 
 log = structlog.get_logger(__name__)
@@ -131,6 +136,37 @@ class CacheSubstituter(Substituter):
         if not self._vouches or key is None:
             return False
         return check_signatures(info, {key.name: key}, self._cache.store_dir) > 0
+
+
+class DaemonSubstitution:
+    """The host daemon as a substituter: it fetches into its own store, which holds the served store's files.
+
+    It reaches the substituters pynixd has no backend for (`--substituters file:///...`): the goals send it
+    EnsurePath, then read validity in the served store. The substitution twin of the host-daemon builder, with
+    the same invariant; it goes at daemonless (`docs/design/store-architecture.md`, "Substituters").
+    """
+
+    def __init__(self, daemon: BuildingStore, served: Store) -> None:
+        self.daemon = daemon
+        self.served = served
+
+    async def ensure_path(self, path: StorePath) -> None:
+        """Ask the daemon's substituters for *path*; EnsurePath's error raises, and a miss is one.
+
+        `Store::ensurePath` makes a substitution goal and nothing else, so this never starts a build.
+        """
+        with unmarked():
+            await self.daemon.ensure_path(path)
+
+    async def holds(self, path: StorePath) -> bool:
+        """Whether the served store has *path*: the daemon's fetch lands in its files."""
+        with unmarked():
+            return await self.served.is_valid_path(path)
+
+    async def plan(self, targets: Iterable[DerivedPath]) -> QueryMissingResponse:
+        """The daemon's `queryMissing` for *targets*, over the substituters it reaches."""
+        with unmarked():
+            return await self.daemon.query_missing(targets)
 
 
 class _StartFailed(Exception):

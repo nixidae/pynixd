@@ -40,6 +40,7 @@ from ..serde import (
 )
 from ..session import detached, serving
 from ..store.base import unmarked
+from ..substituters import DaemonSubstitution
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
 from .query_missing import daemon_substitutes, substitutes_allowed
@@ -1869,10 +1870,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         client = next((c for c in self._watchers if c.options is not None), None)
         if not await daemon_substitutes(client, self.engine.substitution_queue):
             return None
+        local = self.engine.ctx.local_store
+        daemon = DaemonSubstitution(local, local)
         wire_path = StorePath(path=str(path))
         try:
-            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout), unmarked(), serving(client):
-                await self.engine.ctx.local_store.ensure_path(wire_path)
+            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout), serving(client):
+                await daemon.ensure_path(wire_path)
         except TimeoutError as ex:
             # A fetch that makes no progress for the whole import budget is
             # dead, and the goal must not wait out a client with it: the build
@@ -1884,9 +1887,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         except (BackendError, DaemonProtocolError) as ex:
             log.debug("upstream_substitute_miss", path=str(path), reason=str(ex))
             return None
-        with unmarked():
-            valid = await self.engine.ctx.local_store.is_valid_path(wire_path)
-        if not valid:
+        if not await daemon.holds(wire_path):
             return None
         log.debug("substituted_through_the_local_daemon", path=str(path))
         return GoalResult(
