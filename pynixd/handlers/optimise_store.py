@@ -23,6 +23,4 @@ class OptimiseStoreHandler(Handler):
         # The request carries no body past the op code; read it for symmetry.
         await read_request(OptimiseStoreRequest, ctx.proxy.read_context)
         require(ctx.proxy.local_store, OptimiseStore)
-        return await write_router(ctx.proxy.local_store).optimise_store(
-            hold=ctx.proxy.add_temp_root, conn=ctx.proxy.client
-        )
+        return await write_router(ctx.proxy.local_store).optimise_store(hold=ctx.proxy.add_temp_root)

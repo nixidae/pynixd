@@ -37,7 +37,7 @@ from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResp
 
 from ..serde import AddToStoreRequest, StorePath
 from ..serde.context import ReadContext
-from ..session import current, serving
+from ..session import current
 from ..wire import FramedWriter, send_framed, send_raw
 
 if TYPE_CHECKING:
@@ -142,30 +142,24 @@ class DaemonWrites:
         response: OptimiseStoreResponse = await self.store.call(OptimiseStoreRequest())
         return response
 
-    async def collect_garbage(
-        self, request: CollectGarbageRequest, *, client: ClientConn | None
-    ) -> CollectGarbageResponse:
-        """CollectGarbage (op 20). The client's connection carries its options and takes the daemon's lines as they come.
+    async def collect_garbage(self, request: CollectGarbageRequest) -> CollectGarbageResponse:
+        """CollectGarbage (op 20). The session's client gives its options and takes the daemon's lines as they come.
 
         `execute`, not `call`: `DaemonStore.op_collect_garbage` forgets the
         cached info of each deleted path, as `invalidatePath` does
         (`local-store.cc:1016`). nixidae/nixidae#1007.
         """
-        with serving(client):
-            response: CollectGarbageResponse = await self.store.execute(request)
+        response: CollectGarbageResponse = await self.store.execute(request)
         return response
 
-    async def verify_store(
-        self, *, check_contents: bool, repair: bool, client: ClientConn | None
-    ) -> VerifyStoreResponse:
-        """VerifyStore (op 35). The client's connection carries its options and takes the daemon's lines as they come.
+    async def verify_store(self, *, check_contents: bool, repair: bool) -> VerifyStoreResponse:
+        """VerifyStore (op 35). The session's client gives its options and takes the daemon's lines as they come.
 
         A repair substitutes (`Store::repairPath`, `build/entry-points.cc:118`), so the daemon needs the client's
         `substituters`: without them it answered "cannot repair path" for a path the client's substituter held.
         """
         request = VerifyStoreRequest(check_contents=bool(check_contents), repair=bool(repair))
-        with serving(client):
-            response: VerifyStoreResponse = await self.store.call(request)
+        response: VerifyStoreResponse = await self.store.call(request)
         return response
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> AddSignaturesResponse:

@@ -79,7 +79,5 @@ class CollectGarbageHandler(Handler):
             return None
         require(ctx.proxy.local_store, GcStore)
         untrusted = ctx.role < Role.ADMIN
-        response = await write_router(ctx.proxy.local_store).collect_garbage(
-            req, conn=ctx.proxy.client, censor=untrusted
-        )
+        response = await write_router(ctx.proxy.local_store).collect_garbage(req, censor=untrusted)
         return censor_refusals(response) if untrusted else response

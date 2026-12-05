@@ -65,8 +65,8 @@ OPTIONLESS_ROUTER_METHODS = {
     "add_signatures": "`LocalStore::addSignatures` reads no setting, so the client's options change nothing.",
     "add_build_log": "`LocalStore::addBuildLog` reads no setting, so the client's options change nothing.",
     "optimise_store": "`LocalStore::optimiseStore` reads no setting, so the client's options change nothing.",
-    "verify_store": "The daemon route calls the store with the client's connection, which carries its options.",
-    "collect_garbage": "The daemon route runs through `Store.execute` with the client's connection, which carries its options.",
+    "verify_store": "The daemon route calls the store in the client's session, which gives its options.",
+    "collect_garbage": "The daemon route runs through `Store.execute` in the client's session, which gives its options.",
 }
 """Each router method whose daemon write may carry no client options, and why."""
 

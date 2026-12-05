@@ -39,6 +39,5 @@ class VerifyStoreHandler(Handler):
         return await write_router(ctx.proxy.local_store).verify_store(
             check_contents=bool(req.check_contents),
             repair=bool(req.repair),
-            conn=client,
             repair_path=repair_path,
         )

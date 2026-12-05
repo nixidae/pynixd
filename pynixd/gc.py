@@ -60,6 +60,7 @@ from .daemon_extensions import (
 )
 from .exceptions import BackendError, CacheFault, GCNotPermittedError, PynixdError
 from .psi import ReclaimSample
+from .session import serving
 from .store.abilities import IndexedStore, require
 from .store.base import unmarked
 from .store.local_db import LocalDBStore
@@ -969,7 +970,8 @@ class Collector:
         ).with_both_shapes()
         await say(f"deleting {len(batch)} paths")
         try:
-            response = await local.router.collect_garbage(request, conn=client, links=LinksCleanup.DYING)
+            with serving(client):
+                response = await local.router.collect_garbage(request, links=LinksCleanup.DYING)
             deleted = {str(path) for path in response.paths_deleted}
             freed = response.bytes_freed
             failed = False
