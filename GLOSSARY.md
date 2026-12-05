@@ -77,6 +77,9 @@ How a local store runs, named on two axes. Who answers: `proxy` (the daemon answ
 ### Scheduled Store
 What the scheduler reads of a store it places builds on: what it builds, its host's pressure, its build limit and its health (`ScheduledStore`, `pynixd/store/scheduled.py`). `DaemonStore` adds the wire to a Nix daemon: pools, probes and reconnect. `LocalHost` (`pynixd/store/local_host.py`) adds what a store on this machine knows: nix.conf, the machine's samples and the derivation files. `LocalStore` is both, and `NoDaemonStore` is a `LocalHost` alone.
 
+### Instance State
+pynixd's records of itself, not of a store: what each build cost (`BuildObservation`), where the scheduler placed it (the placement trace) and which machines the provisioner started. `pynixd_store/instance_state.py`; the server keeps it on `ctx.instance_state`. It shares the local store's database file today, but no store owns it (`docs/design/store-architecture.md`, "Data owners").
+
 ### Provisioner, Pool, Instance
 The provisioner starts builders at a cloud provider while builds wait for a store, and ends them when they are idle (`pynixd/provisioning/`, nixidae/nixidae#1198). A pool is one kind of machine it starts: its systems, its features, how many at most, and how many builds each takes. An instance is one machine of a pool. It is pending until its builder registers over reverse SSH, then running. `pynixd/provisioning/decide.py` holds the rules for what to launch and what to end.
 

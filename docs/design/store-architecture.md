@@ -390,7 +390,7 @@ without a snapshot does not type-check.
 | owner | tables |
 | --- | --- |
 | a store's `Catalog` | the Nix tables, `PathAccess`, `HeldBy`, `BuildAccess`, `GCRoot`, `Live`, `LivenessStreak`; a content's own (`BucketNar`) |
-| `InstanceState` | `DerivationStats`, `DerivationShape`, `BuildObservation`, `BuildObservationSample`, `PlacementDecision`, `PlacementCandidate`, `ProvisionedInstance` |
+| `InstanceState` | `DerivationShape`, `BuildObservation`, `BuildObservationSample`, `PlacementDecision`, `PlacementCandidate`, `ProvisionedInstance` (`DerivationStats` is gone: a migration drops it) |
 
 Two interfaces, which may share one database file or server as today. A
 store with no catalog of pynixd's (a proxy) can be served, and the scheduler
@@ -613,7 +613,19 @@ suite prove that.
      the route sends to.
 4. **Instance state.** `InstanceState` beside `Catalog` over the same
    database: records, placements and provisioning go through it; `ctx.db`
-   splits into the two.
+   splits into the two. As built:
+   - `pynixd_store.instance_state.InstanceState` takes the build
+     observations and the estimates over them, `placements` and
+     `provisioned` from `LocalStoreDB`. `usable` and `writable` are the
+     one test of whether the records answer; the trace asks `writable`.
+   - `Server.start` sets `ctx.instance_state` over the local store's
+     database, or `None` when that store has none. The scheduler, the
+     transfer estimator, the executor and the provisioner ask the context,
+     never a store. The estimator and the executor read it on each call:
+     the scheduler exists before the database opens.
+   - No `Catalog` class exists yet: `LocalStoreDB` is the catalog half,
+     and `ctx.db` names it. No step names the class; the parts of step 8
+     are where it fits.
 5. **The service.** `StoreService` with `Goals` or `Forward`; the fronts
    serve it; Nix's base defaults (derivers, the output map, temp roots) go on
    `Store`, and a cache answers QueryValidDerivers with none instead of a
