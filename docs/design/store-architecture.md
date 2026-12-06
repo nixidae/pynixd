@@ -631,7 +631,51 @@ suite prove that.
    `Store`, and a cache answers QueryValidDerivers with none instead of a
    refusal (**changes an answer**); the goals own the substitution queue; the pod's `builds_at`
    becomes `Forward`; REAPI becomes a front over it. The instance `Signer`
-   replaces `sign_added`, `sign_pulled` and `sign_paths`.
+   replaces `sign_added`, `sign_pulled` and `sign_paths`. As built:
+   - `pynixd/signer.py`: `Signer(store, key_files, sign_added_paths,
+     daemon)`. `Server.start` sets `ctx.signer` over a local store pynixd
+     writes; the executor and the import handlers ask the context. The keys
+     are the local store's `secret-key-files`, read on each call. A local
+     store that is a daemon alone gets no Signer and signs nothing, as
+     before. The Signer reads a path's info `detached()`, as the engine read
+     was.
+   - With a daemon, op 7 still asks the daemon to sign (op 107) on the add's
+     own connection, and the op 107 handler still relays to the daemon, not
+     to the instance's keys. Both go with the daemon half in 9c.
+   - `SignatureStore.add_signatures` and `NarHashIndex.query_path_from_nar_hash`
+     are the abilities' first methods. The HTTP front asks `NarHashIndex`
+     and takes a `Store` for GET; a PUT still goes through `write_router`,
+     which needs a daemon client or `LocalDBStore`.
+   - `pynixd/service.py`: `StoreService(store, builds)`, `Builds`,
+     `BuildRequest`, `Goals`, `Forward`. `Goals.request()` is a new
+     `GoalEngine` for each op, because the build queue tells requests apart
+     by the engine's id. The daemon front sends BuildPaths,
+     BuildPathsWithResults and QueryMissing to `service.builds`; EnsurePath
+     and the substituting QueryValidPaths stay on the goal engine.
+   - `Forward(served, daemon)` takes BuildPathsWithResults alone: a build
+     pod's QueryMissing stays on the pod's goals, which hold the
+     derivations. Nix's `RemoteStore` would forward it, and central would
+     not know them.
+   - `pynixd/substitutable.py` answers ops 32, 21 and 30 over the queue. It
+     sits beside the queue, not in `goals/`, which imports the store.
+     `LocalDBStore` keeps three delegates and `substitution_queue`: the
+     route table names the methods, and the shadow compares them, until 9c.
+   - A store with no wire answers QueryValidDerivers with none and
+     AddTempRoot(s) with success, as Nix's base `Store` does (parity, not a
+     marker). The output map stays: Nix's base reads the derivation, and a
+     cache cannot. No front shows it until 9a serves a cache.
+   - Not moved, with the step that takes each: `trust_policy` and
+     `keeps_provenance` (the daemon half, 9c: five `ca-derivations` reads
+     and the daemon's provenance answer); the local store in `context.py`,
+     `proxy.py` and `instance.py` (typed `Store`, the type checker names 50
+     reads of GC, the routes, builders and the host's layout); `cold_tier.py`
+     (the planner's layout and database, step 10); REAPI (the engine, the
+     layout and the database, 9b; it signs at registration, as the sandbox
+     does, step 7).
+   - Step 2's three sites slipped: `http_server.py:598` moved here;
+     `goals/engine.py:127` waits for 9b, because `Store.query_closure` goes
+     through `execute`, which marks the paths and probes the daemon;
+     `execution.py:889` (the farm root) waits for step 7.
 6. **Builders.** The `Builder` interface. `RemoteBuilder` wraps today's
    daemon stores, `PodBuilder` replaces `BuildPodStore`, the scheduler holds
    builders, and `ScheduledStore`'s placement members move to them.
@@ -666,18 +710,19 @@ Order: 1 to 4 in any order; 5 after 2; 6 after 1 and 5; 7 after 6; 8 after
 and 4.
 
 What each step removes. The columns sum to the 22 sites, the 27
-annotations and the 108 methods of `LocalDBStore`.
+annotations and the 108 methods of `LocalDBStore`. The rows of steps 2 and 5
+are as built; what they did not remove moved to the step that takes it.
 
 | step | sites | annotations | `LocalDBStore` methods |
 | --- | --- | --- | --- |
 | 1 | — | — | 1 (`_session_reader`) |
-| 2 | 3: `http_server.py:598`, `goals/engine.py:127`, `execution.py:889` | 1: `goals/engine.py` | — |
-| 5 | 3: `handlers/_import.py:87`, `instance.py:1126`, `instance.py:1263` | 9: the local store in `context.py`, `proxy.py`, `instance.py`, `http_server.py`, `cold_tier.py`; REAPI (4) | 10: the substitutable infos (4), the `Signer` (4), `trust_policy`, `keeps_provenance` |
+| 2 | — | — | — |
+| 5 | 2: `handlers/_import.py:87`, `http_server.py:598` | 1: `http_server.py` | 4: `sign_pulled`, `sign_added`, `sign_paths`, `_substitutable_path_infos` |
 | 6 | — | 6: output mapping | 2: active builds |
-| 7 | 5: `recursive.py:287`, `instance.py:1098`, `pod_build.py:73`, `scheduler.py:184`, `:212` | 2: `scheduler.py` | 29: the sandbox builder's table |
-| 9b | — | — | 33: the engine family (32), `__init__` |
-| 9c | 9: `substitute_paths.py:52`, `goals/engine.py:363`, `nar_from_path.py:70`, `:71`, `:74`, `nar_reader.py:103`, `:140`, `:160`, `local_db.py:1956` | 5: `nar_from_path.py` (2), `nar_reader.py` (2), `config.py` | 31: the routes (23), the daemon half (8) |
-| 10 | 2: `gc.py:834`, `goals/engine.py:305` | 4: `gc.py` | 2: `_free_space`, `_auto_collect` |
+| 7 | 6: `recursive.py:287`, `instance.py:1098`, `pod_build.py:73`, `scheduler.py:184`, `:212`, `execution.py:889` | 2: `scheduler.py` | 29: the sandbox builder's table |
+| 9b | 2: `goals/engine.py:127`, `instance.py:1263` | 5: `goals/engine.py`, REAPI (4) | 33: the engine family (32), `__init__` |
+| 9c | 10: `substitute_paths.py:52`, `goals/engine.py:363`, `nar_from_path.py:70`, `:71`, `:74`, `nar_reader.py:103`, `:140`, `:160`, `local_db.py:1956`, `instance.py:1126` | 8: `nar_from_path.py` (2), `nar_reader.py` (2), `config.py`, the local store in `context.py`, `proxy.py`, `instance.py` | 37: the routes (23), the daemon half (8), the three substitutable delegates, `op_sign_path_info`, `trust_policy`, `keeps_provenance` |
+| 10 | 2: `gc.py:834`, `goals/engine.py:305` | 5: `gc.py` (4), `cold_tier.py` | 2: `_free_space`, `_auto_collect` |
 | sum | 22 | 27 | 108 |
 
 ## Review log

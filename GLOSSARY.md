@@ -80,6 +80,12 @@ What the scheduler reads of a store it places builds on: what it builds, its hos
 ### Instance State
 pynixd's records of itself, not of a store: what each build cost (`BuildObservation`), where the scheduler placed it (the placement trace) and which machines the provisioner started. `pynixd_store/instance_state.py`; the server keeps it on `ctx.instance_state`. It shares the local store's database file today, but no store owns it (`docs/design/store-architecture.md`, "Data owners").
 
+### StoreService, Goals, Forward
+What a front serves: a store, and what builds for it (`pynixd/service.py`, `docs/design/store-architecture.md`, "StoreService"). `Goals` is Nix's `Worker`: pynixd's goals, one `GoalEngine` for each request. `Forward` sends the builds to a daemon that builds into another store, with the derivations copied there first and the outputs copied back: a build pod's nested builds go to central this way (nixidae/nixidae#1560). What builds is configuration, not an ability of the store.
+
+### Signer
+The instance's `secret-key-files` (`pynixd/signer.py`): it signs what a configured builder built, once pynixd pulled it, and what an admin adds with `sign_added_paths`. The server keeps it on `ctx.signer`. No store has a "sign with your own keys" method; a store only takes signatures (`SignatureStore.add_signatures`).
+
 ### Provisioner, Pool, Instance
 The provisioner starts builders at a cloud provider while builds wait for a store, and ends them when they are idle (`pynixd/provisioning/`, nixidae/nixidae#1198). A pool is one kind of machine it starts: its systems, its features, how many at most, and how many builds each takes. An instance is one machine of a pool. It is pending until its builder registers over reverse SSH, then running. `pynixd/provisioning/decide.py` holds the rules for what to launch and what to end.
 
