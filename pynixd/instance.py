@@ -1122,9 +1122,9 @@ class Server:
             if self.ctx.scheduler:
                 self.ctx.scheduler.queue.tracing = self._tracing
 
-        if isinstance(local_store, LocalDBStore) and local_store.sandbox_builder is not None:
+        if (sandbox := local_store.sandbox_builder) is not None:
             # Before the start: its probe advertises a recursive feature only with the server.
-            local_store.sandbox_builder.recursive = RecursiveNix(self.ctx)
+            sandbox.recursive = RecursiveNix(self.ctx)
         await self._background.start(self._host_store, local_store, False, None, True)
 
         self.ctx.trust = await local_store.trust_policy()

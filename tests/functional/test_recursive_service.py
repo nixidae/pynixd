@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.logs import LogMessage
     from pynixd.recursive import RecursiveNix
     from pynixd.service import StoreService
+    from pynixd_store.engine import StoreEngine
 
 NAME = "recursive-service"
 OUT = f"/nix/store/{'1' * 32}-{NAME}"
@@ -37,13 +38,13 @@ INSTANCE = cast("StoreService", object())
 
 
 class _Servers:
-    """`RecursiveNix`: a server per service, each a marker of the service it serves."""
+    """`RecursiveNix`: a server per build, a marker of the service it serves and the engine it reads."""
 
     def __init__(self) -> None:
         self.instance_service = INSTANCE
 
-    def server(self, service: StoreService) -> tuple[str, StoreService]:
-        return ("server", service)
+    def server(self, service: StoreService, engine: StoreEngine) -> tuple[str, StoreService, StoreEngine]:
+        return ("server", service, engine)
 
 
 def _request() -> BuildDerivationRequest:
@@ -104,7 +105,7 @@ async def test_a_recursive_server_serves_the_job_s_service_else_the_instance_s(
         sandbox.recursive = cast("RecursiveNix", _Servers())
         await sandbox.build_here(_request(), sandbox_settings(), _quiet, 3, JOB)
         await sandbox.build_here(_request(), sandbox_settings(), _quiet, 3, None)
-    assert servers == [("server", JOB), ("server", INSTANCE)]
+    assert servers == [("server", JOB, store.engine), ("server", INSTANCE, store.engine)]
 
 
 async def test_a_build_derivation_with_no_queue_serves_its_session_s_service(
@@ -120,4 +121,4 @@ async def test_a_build_derivation_with_no_queue_serves_its_session_s_service(
         sandbox.recursive = cast("RecursiveNix", _Servers())
         with entered(Session(serves=lambda: JOB)):
             await sandbox.build_derivation(_request())
-    assert servers == [("server", JOB)]
+    assert servers == [("server", JOB, store.engine)]

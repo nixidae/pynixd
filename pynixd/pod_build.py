@@ -33,7 +33,6 @@ from .recursive import RecursiveNix
 from .reverse_client import ReverseInitiator
 from .service import Forward, Goals
 from .store.daemon import DaemonStore
-from .store.local_db import LocalDBStore
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -43,6 +42,7 @@ if TYPE_CHECKING:
     from .config import PynixdSettings
     from .context import PynixdContext
     from .store.abilities import BuildingStore
+    from .store.sandbox_builder import SandboxBuilder
 
 log = structlog.get_logger(__name__)
 
@@ -72,34 +72,31 @@ async def build_pod(job_dir: Path) -> int:
         scheduler = server.ctx.scheduler
         if scheduler is not None and scheduler.stores_opened is not None:
             await scheduler.stores_opened.wait()
-        local = server.ctx.stores[LOCAL_STORE_ID]
-        if not isinstance(local, LocalDBStore):
-            raise SystemExit("pynixd build-pod: the local store is not one pynixd builds into")
+        sandbox = server.ctx.stores[LOCAL_STORE_ID].sandbox_builder
+        if sandbox is None:
+            raise SystemExit("pynixd build-pod: the local store keeps no files here, so it has no sandbox")
         # A nested build goes to central, whose key refuses what the derivation does not build; none without it.
         recursive = None
         if job.nested is not None:
             central = server.ctx.stores[CENTRAL]
             if not isinstance(central, DaemonStore):
                 raise SystemExit("pynixd build-pod: central is not a daemon store")
-            recursive = nest(server.ctx, local, central)
-        arm(local, job, recursive)
+            recursive = nest(server.ctx, sandbox, central)
+        arm(sandbox, job, recursive)
         initiator = ReverseInitiator(server.ctx, ReverseInitiatorSettings(max_jobs=1), ticket=job.ticket)
         await initiator.serve_once()
         log.info("build_pod_released")
     return 0
 
 
-def nest(ctx: PynixdContext, local: LocalDBStore, central: BuildingStore) -> RecursiveNix:
+def nest(ctx: PynixdContext, sandbox: SandboxBuilder, central: BuildingStore) -> RecursiveNix:
     """The pod's service forwards its builds to *central*, and a recursive-nix build's nested builds with them."""
-    ctx.builds = Forward(local, central, Goals(ctx))
+    ctx.builds = Forward(sandbox.target, central, Goals(ctx))
     return RecursiveNix(ctx)
 
 
-def arm(local: LocalDBStore, job: Job, recursive: RecursiveNix | None) -> None:
+def arm(sandbox: SandboxBuilder, job: Job, recursive: RecursiveNix | None) -> None:
     """The pod's sandbox builds with what central planned, and serves a recursive-nix build with *recursive*."""
-    sandbox = local.sandbox_builder
-    if sandbox is None:
-        raise SystemExit(f"pynixd build-pod: store {local.store_id} keeps no files here, so it has no sandbox")
     sandbox.recursive = recursive
     sandbox.settings_override = planned(job)
 

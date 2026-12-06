@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoResponse
     from ..serde import DrvOutput, Realisation
     from ..state_models import ExperimentRow
+    from .sandbox_builder import PostBuildHook, SandboxBuilder
     from .scheduled import ScheduledStore
 
 
@@ -119,6 +120,10 @@ class Store(ABC):
     _executors: ClassVar[dict[int, str]] = {}
     reconnects_on_close: ClassVar[bool] = False
     """The far end opened this store's connection and opens it again when it closes: a reverse builder."""
+    sandbox_builder: SandboxBuilder | None = None
+    """pynixd's sandbox, which builds into this store; only a store whose files are on this machine has one."""
+    post_build_hook: PostBuildHook | None = None
+    """Nix's post-build hook of this store, which a build on another store runs too; every local store has one."""
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

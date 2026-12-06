@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.build_queue import BuildQueue, QueuedBuild
     from pynixd.connection import ClientConn
-    from pynixd.execution import Answers, BuildConn, Builder, Named, Pods, Sandbox, SandboxTarget, Streams, Talks
+    from pynixd.execution import Answers, BuildConn, Builder, Pods, Sandbox, SandboxTarget, Streams, Talks
     from pynixd.serde import SetOptionsRequest
     from pynixd.service import StoreService
     from pynixd_store.build_stats import BuildObservation, DerivationIdentity
@@ -210,8 +210,8 @@ class FakePods:
         self.pods: list[FakeStore] = []
 
     @contextlib.asynccontextmanager
-    async def pod_for(self, build: QueuedBuild, local: Named) -> AsyncIterator[PodAttempt]:
-        del build, local
+    async def pod_for(self, build: QueuedBuild) -> AsyncIterator[PodAttempt]:
+        del build
         if self.raises is not None:
             raise self.raises
         pod = FakeStore(StoreId(f"{self.store_id}/pynixd-build-0"))

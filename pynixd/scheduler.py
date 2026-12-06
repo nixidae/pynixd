@@ -228,7 +228,7 @@ class Scheduler:
             local=local,
             local_builder=self.local_builder,
             talks=lambda builder: builder.store,
-            post_build_hook=local.post_build_hook if isinstance(local, LocalDBStore) else None,
+            post_build_hook=local.post_build_hook,
             sandbox=self._sandbox_of,
             pods=lambda builder: builder if isinstance(builder, PodBuilder) else None,
             stores=lambda: self.stores,
@@ -258,7 +258,9 @@ class Scheduler:
         builder = self._builders.get(store.store_id)
         if builder is None or builder.store is not store:
             builder = self._builders[store.store_id] = (
-                PodBuilder(store, builds_into) if isinstance(store, BuildPodStore) else Builder(store, builds_into)
+                PodBuilder(store, builds_into, self.local_store.sandbox_builder)
+                if isinstance(store, BuildPodStore)
+                else Builder(store, builds_into)
             )
         return builder
 
@@ -307,13 +309,12 @@ class Scheduler:
 
         The local store's daemon takes what its sandbox refuses. Another local store's daemon takes every build.
         """
-        local = self.local_store
         if builder is self.local_builder:
-            return local.sandbox_builder if isinstance(local, LocalDBStore) else None
+            return self.local_store.sandbox_builder
         store = self.ctx.stores.get(builder.store_id)
-        if isinstance(store, LocalDBStore) and store is not local and not builder.runs_daemon:
-            return store.sandbox_builder
-        return None
+        if store is None or store is self.local_store or builder.runs_daemon:
+            return None
+        return store.sandbox_builder
 
     def _current(self, store_id: StoreId) -> ScheduledStore | None:
         """The store under *store_id* now: a reverse builder that reconnects is a new object under the same id."""
@@ -537,7 +538,7 @@ class Scheduler:
             queued.memory_model = memory
         if queued is not None and queued.cores_used is None:
             queued.cores_used = cores_used
-        sandbox = self.local_store.sandbox_builder if isinstance(self.local_store, LocalDBStore) else None
+        sandbox = self.local_store.sandbox_builder
         if queued is not None and sandbox is not None:
             queued.external_systems |= await sandbox.external_builder_systems(options)
         t_enqueue = time.monotonic()

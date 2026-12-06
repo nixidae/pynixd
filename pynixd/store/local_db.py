@@ -329,9 +329,8 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         #: The scheduler's race over the substituters; the instance sets it at start.
         self.substitution_queue: SubstitutionQueue | None = None
         #: Nix's post-build hook, after a build into this store here or elsewhere.
-        self.post_build_hook = PostBuildHook(self, spec)
-        #: pynixd's own sandbox, which builds into this store; none for a store that keeps no files here.
-        self.sandbox_builder: SandboxBuilder | None = None
+        self.post_build_hook: PostBuildHook = PostBuildHook(self, spec)
+        self.sandbox_builder = None
         self.configured_routes = {_OP_CODES[name]: route for name, route in spec.op_routes.items()}
         for op, route in self.configured_routes.items():
             if route is OpRoute.daemon:

@@ -267,7 +267,7 @@ class PostBuild(Protocol):
 class Pods(Named, Protocol):
     """A builder whose every build is a Kubernetes pod of its own (`PodBuilder`)."""
 
-    def pod_for(self, build: QueuedBuild, local: Named, /) -> AbstractAsyncContextManager[PodAttempt]: ...
+    def pod_for(self, build: QueuedBuild, /) -> AbstractAsyncContextManager[PodAttempt]: ...
 
 
 class Streams[E](Protocol):
@@ -859,7 +859,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         """
         attempt: PodAttempt | None = None
         try:
-            async with store.pod_for(build, self.local) as attempt:
+            async with store.pod_for(build) as attempt:
                 times = attempt.times
 
                 async def report_times() -> None:

@@ -71,7 +71,6 @@ from .handlers.nar_from_path import NarFromPathHandler
 from .proxy import BUILDER_ONLY_OPS, DaemonProxy
 from .serde.auth import Role
 from .service import served
-from .store import LocalDBStore
 from .unix_socket import as_link
 from .wire import FramedReader, UnixNixReader, UnixNixWriter
 
@@ -138,9 +137,10 @@ class RestrictedProxy(DaemonProxy):
         ctx: PynixdContext,
         restriction: RestrictionContext,
         service: StoreService,
+        engine: StoreEngine,
     ):
-        # Before the base: its session takes the service.
         self._service = service
+        self._target = engine
         # `processConnection` watches no hangup in recursive mode (`daemon.cc:1016`).
         super().__init__(reader, writer, ctx, role=Role.USER, username="recursive-nix", transport="recursive")
         self.restriction = restriction
@@ -287,10 +287,8 @@ class RestrictedProxy(DaemonProxy):
 
     @property
     def _engine(self) -> StoreEngine:
-        store = self.local_store
-        if not isinstance(store, LocalDBStore):
-            raise TypeError("recursive Nix needs pynixd's own store")
-        return store.engine
+        """The engine of the store the sandbox builds into: the build's inputs and its adds are there."""
+        return self._target
 
     async def _next(self, request: WireRequest) -> WireResponse:
         """The answer of the store behind the restriction (`next`)."""
@@ -463,8 +461,8 @@ class RecursiveNix:
     def __init__(self, ctx: PynixdContext) -> None:
         self._ctx = ctx
 
-    def server(self, service: StoreService) -> RecursiveServer:
-        return restricted_server(self._ctx, service)
+    def server(self, service: StoreService, engine: StoreEngine) -> RecursiveServer:
+        return restricted_server(self._ctx, service, engine)
 
     @property
     def instance_service(self) -> StoreService:
@@ -472,8 +470,9 @@ class RecursiveNix:
         return served(self._ctx)
 
 
-def restricted_server(ctx: PynixdContext, service: StoreService) -> RecursiveServer:
-    """The `RecursiveServer` for one recursive-nix build: its nested builds go through *service*'s `builds`."""
+def restricted_server(ctx: PynixdContext, service: StoreService, engine: StoreEngine) -> RecursiveServer:
+    """The `RecursiveServer` for one recursive-nix build into *engine*: its nested builds go through *service*'s
+    `builds`."""
 
     @contextlib.asynccontextmanager
     async def serve(listener: socket.socket, restriction: RestrictionContext) -> AsyncIterator[None]:
@@ -486,6 +485,7 @@ def restricted_server(ctx: PynixdContext, service: StoreService) -> RecursiveSer
                     ctx,
                     restriction,
                     service,
+                    engine,
                 )
                 await proxy.run()
             except Exception:

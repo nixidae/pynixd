@@ -344,7 +344,9 @@ class SandboxBuilder:
         """
         recursive = None
         if self.recursive is not None:
-            recursive = self.recursive.server(service if service is not None else self.recursive.instance_service)
+            recursive = self.recursive.server(
+                service if service is not None else self.recursive.instance_service, self.target.engine
+            )
         drv_path = str(request.drv_path)
         realised = await self._realised(request)
         checking = request.build_mode == BuildMode.CHECK

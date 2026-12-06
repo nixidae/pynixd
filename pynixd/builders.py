@@ -39,7 +39,6 @@ from .execution import (
 from .placement import ms_since
 from .pod_size import size_pod
 from .store.build_pods import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_references, farm_text, runner_references
-from .store.local_db import LocalDBStore
 from .tracing import Phase
 
 if TYPE_CHECKING:
@@ -57,6 +56,7 @@ if TYPE_CHECKING:
     from .serde import BuildDerivationResponse, SetOptionsRequest
     from .store.base import Store
     from .store.build_pods import BuildPodStore, PodAttempt, PodTimes
+    from .store.sandbox_builder import SandboxBuilder
     from .store.scheduled import ScheduledStore
 
 __all__ = ["Builder", "PodBuilder", "RemoteBuild"]
@@ -177,15 +177,17 @@ class PodBuilder(Builder):
     builder holds what a build here learns: the fixed cost of a pod.
     """
 
-    def __init__(self, pods: BuildPodStore, builds_into: Store) -> None:
+    def __init__(self, pods: BuildPodStore, builds_into: Store, farm: SandboxBuilder | None) -> None:
         super().__init__(pods, builds_into)
         self.pods = pods
+        self.farm = farm
+        """The local sandbox's store, which roots the paths a pod's `/nix` is a farm of."""
 
     @contextlib.asynccontextmanager
-    async def pod_for(self, build: QueuedBuild, local: Named) -> AsyncIterator[PodAttempt]:
+    async def pod_for(self, build: QueuedBuild) -> AsyncIterator[PodAttempt]:
         """A pod of its own for *build*, sized for it, once it registered at central (`BuildPodStore.attempt`).
 
-        The farm of the pod, if its template takes one, is rooted in *local* until the attempt ends. The fixed
+        The farm of the pod, if its template takes one, is rooted in `farm`'s store until the attempt ends. The fixed
         cost is learned when the attempt ends without an error.
         """
         spec = self.pods.spec
@@ -201,7 +203,7 @@ class PodBuilder(Builder):
         build.cores_cap, build.expected_peak_bytes = size.cores, size.memory_bytes
         async with contextlib.AsyncExitStack() as held:
             template = await self.pods.pick_template()
-            farm_root, runner_root = await self._farm_root(build, local, template, held)
+            farm_root, runner_root = await self._farm_root(build, template, held)
             async with self.pods.attempt(
                 build.request,
                 farm_root,
@@ -215,17 +217,19 @@ class PodBuilder(Builder):
             self.learn_fixed(attempt.times)
 
     async def _farm_root(
-        self, build: QueuedBuild, local: Named, template: str, held: contextlib.AsyncExitStack
+        self, build: QueuedBuild, template: str, held: contextlib.AsyncExitStack
     ) -> tuple[str | None, str | None]:
         """The path the `/nix` of *template*'s pod is a farm of (`BuildPodFarmSpec`), and for a runner template
         the path its runner's store is made of; both rooted until *held* closes.
 
-        A node realises them from *local* while the pod waits for its volume, so they must outlive the build.
+        A node realises them from the local store while the pod waits for its volume, so they must outlive the
+        build.
         """
         if self.pods.spec.farm is None:
             return None, None
-        if not isinstance(local, LocalDBStore):
-            raise InfrastructureError(f"{self.store_id}: a build pod's farm needs a local store pynixd runs")
+        if self.farm is None:
+            raise InfrastructureError(f"{self.store_id}: a build pod's farm needs a local store pynixd builds into")
+        local = self.farm.target
         references = farm_references(build.request, self.pods.template_paths[template])
         runner_root = None
         if (runner := self.pods.runners.get(template)) is not None:

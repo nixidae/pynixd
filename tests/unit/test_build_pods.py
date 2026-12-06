@@ -72,7 +72,7 @@ from pynixd.store.build_pods import (
 from pynixd.store.scheduled import ProbeState
 from pynixd_store.builder.runner import LAUNCHER_ANNOTATION, SANDBOX_ANNOTATION, SHELL_ANNOTATION, invocation
 from pynixd_store.memory_model import MemoryModel
-from tests._conftest.execution import FakeLocal, queued
+from tests._conftest.execution import queued
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -340,7 +340,7 @@ def test_build_pod_makes_a_home_the_pod_names(tmp_path: Path, monkeypatch: pytes
 
 def _pod_builder() -> PodBuilder:
     store = BuildPodStoreSpec(templates=["buildpod"], central_host="10.0.0.1").to_store("pods")
-    return PodBuilder(store, store)
+    return PodBuilder(store, store, None)
 
 
 def test_a_pod_builder_learns_its_fixed_cost() -> None:
@@ -399,7 +399,7 @@ class TestPodFor:
         builder = self._builder(monkeypatch, asked)
         build = await queued(BuildQueue())
 
-        async with builder.pod_for(build, FakeLocal()):
+        async with builder.pod_for(build):
             pass
 
         [one] = asked
@@ -413,7 +413,7 @@ class TestPodFor:
     async def test_learns_the_fixed_cost_once_the_attempt_ends(self, monkeypatch: pytest.MonkeyPatch) -> None:
         builder = self._builder(monkeypatch, [])
 
-        async with builder.pod_for(await queued(BuildQueue()), FakeLocal()):
+        async with builder.pod_for(await queued(BuildQueue())):
             assert builder.setup_seconds is None
 
         assert builder.setup_seconds == 2.0
@@ -423,7 +423,7 @@ class TestPodFor:
         builder = self._builder(monkeypatch, [])
 
         with pytest.raises(InfrastructureError):
-            async with builder.pod_for(await queued(BuildQueue()), FakeLocal()):
+            async with builder.pod_for(await queued(BuildQueue())):
                 raise InfrastructureError("the pod's connection broke")
 
         assert builder.setup_seconds is None

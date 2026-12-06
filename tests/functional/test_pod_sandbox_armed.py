@@ -66,9 +66,9 @@ async def test_the_pod_s_sandbox_builds_with_central_s_plan(tmp_path: Path) -> N
         http_port=None,
         schedule_mode=ScheduleMode.proxy,
     ):
-        arm(store, Job(ticket=_TICKET, build_cores=7), None)
         sandbox = store.sandbox_builder
         assert sandbox is not None
+        arm(sandbox, Job(ticket=_TICKET, build_cores=7), None)
         settings = await sandbox.local_build_settings(_request(), None)
         assert isinstance(settings, BuildSettings), settings
         assert settings.build_cores == 7
@@ -96,11 +96,11 @@ async def test_a_nested_pod_s_service_forwards_to_central_and_its_sandbox_serves
         http_port=None,
         schedule_mode=ScheduleMode.proxy,
     ) as server:
-        recursive = nest(server.ctx, store, central)
-        arm(store, Job(ticket=_TICKET), recursive)
-        service = served(server.ctx)
         sandbox = store.sandbox_builder
         assert sandbox is not None
+        recursive = nest(server.ctx, sandbox, central)
+        arm(sandbox, Job(ticket=_TICKET), recursive)
+        service = served(server.ctx)
         assert sandbox.recursive is recursive
         assert sandbox.sandbox.builder_server
         assert recursive.instance_service.builds is service.builds
