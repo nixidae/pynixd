@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from pynixd_store.overlay_engine import mounted_correctly
+from pynixd_store.overlay import mounted_correctly
 from pynixd_store.store_layout import Overlay, StoreLayout
 
 OVERLAY = Overlay(lower=StoreLayout.chroot(Path("/s/store-a")), upper_layer=Path("/s/store-b"))

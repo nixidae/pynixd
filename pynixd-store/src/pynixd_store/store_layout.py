@@ -104,7 +104,7 @@ class StoreLayout:
     """A lower store: immutable, never written, its paths valid here with their files where they are.
 
     No OverlayFS merges the two directories, so a path's files are in one of them
-    (`LowerStoreEngine.files_of`). A build pod's nixkube farm is the case: a
+    (`Lower.holds_files_of`). A build pod's nixkube farm is the case: a
     read-only volume with its own database. nixidae/nixidae#1560, spike.
     """
 

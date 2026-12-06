@@ -27,13 +27,13 @@ from pynixd_store.autogc import AutoGC, free_space
 from pynixd_store.bucket_engine import BucketEngine
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.drv_parser import drv_bytes
-from pynixd_store.engine import StoreEngine, hashes_self_reference_positions
+from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
 from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta, missing_feature
 from pynixd_store.local_store_db import LocalStoreDB
-from pynixd_store.lower_store_engine import LowerStoreEngine
+from pynixd_store.lower import LowerKind, LowerPathNeedsSync
 from pynixd_store.nix_config import nix_environment, read_nix_config
-from pynixd_store.overlay_engine import LowerPathNeedsSync, OverlayEngine, check_mount
+from pynixd_store.overlay import OverlayContent, check_mount
 from pynixd_store.source import Pieces
 
 from .. import metrics, store as store_package, substitutable
@@ -216,7 +216,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     and returns `None` when it is not. `execute` then asks the daemon, so a
     database pynixd cannot open costs correctness nothing.
 
-    An overlay store (`StoreLayout.overlay`) gets an `OverlayEngine`, which
+    An overlay store (`StoreLayout.overlay`) gets an `OverlayContent` and a `Lower`, which
     reads the lower store's database too. A read that must copy a lower path
     up, with `pynixd_writes` off, raises `LowerPathNeedsSync`, and the daemon
     answers. A collection and an optimisation delete through the upper
@@ -311,20 +311,26 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
                 roots=self._daemon.root_writer,
             )
         else:
-            engine_class = (
-                OverlayEngine
-                if self.layout.overlay is not None
-                else LowerStoreEngine
-                if self.layout.lower is not None
-                else StoreEngine
-            )
-            self.engine = engine_class(
+            lower = None
+            content = None
+            if self.layout.overlay is not None:
+                lower = lower_store(
+                    self.layout.overlay.lower, LowerKind.OVERLAY, read_config=read_config, name=f"{self.store_id} lower"
+                )
+                content = OverlayContent(self.layout)
+            elif self.layout.lower is not None:
+                lower = lower_store(
+                    self.layout.lower, LowerKind.FARM, read_config=read_config, name=f"{self.store_id} lower"
+                )
+            self.engine = StoreEngine(
                 self.layout,
                 writes=self.mode.pynixd_writes,
                 read_config=read_config,
                 on_change=self.forget_path_info,
                 name=str(self.store_id),
                 roots=self._daemon.root_writer,
+                content=content,
+                lower=lower,
             )
         #: The scheduler's race over the substituters; the instance sets it at start.
         self.substitution_queue: SubstitutionQueue | None = None
@@ -587,7 +593,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
                 # opens its lower store as a plain local store, which makes it (`local-overlay-store.cc:50`).
                 config = await self.engine.nix_config()
                 layouts = [self.layout]
-                if isinstance(self.engine, OverlayEngine):
+                if self.engine.lower is not None and self.engine.lower.makes_store:
                     layouts.append(self.engine.lower.layout)
                 sqlite = self._postgres is None
                 for layout in layouts:
@@ -600,20 +606,18 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
                 self.engine.db = await store_package.open_postgres_db(self._postgres, self.layout)
             else:
                 self.engine.db = await LocalStoreDB.open(self.layout)
-            if isinstance(self.engine, OverlayEngine) and self.engine.db.active:
-                self.engine.lower.db = await LocalStoreDB.open(self.engine.lower.layout, read_only=True)
-                if not self.engine.lower.db.active:
+            lower = self.engine.lower
+            if lower is not None and self.engine.db.active:
+                if await lower.open():
+                    if lower.kind is LowerKind.FARM:
+                        log.info("lower_store_loaded", store_id=str(self.store_id), paths=len(lower.names))
+                elif lower.kind is LowerKind.FARM:
+                    raise PynixdError(f"store {self.store_id}: the lower store's database does not open")
+                else:
                     # The upper database alone would call each lower path invalid.
                     log.warning("lower_store_db_unavailable", store_id=str(self.store_id))
                     await self.engine.db.close()
                     self.engine.db = LocalStoreDB.inactive(self.layout)
-            if isinstance(self.engine, LowerStoreEngine) and self.engine.db.active:
-                # The layout says immutable: the open reads no `-wal` and takes no lock.
-                self.engine.lower.db = await LocalStoreDB.open(self.engine.lower.layout)
-                if not self.engine.lower.db.active:
-                    raise PynixdError(f"store {self.store_id}: the lower store's database does not open")
-                await self.engine.load_lower()
-                log.info("lower_store_loaded", store_id=str(self.store_id), paths=len(self.engine.lower_names))
         self._refuse_routes_without_a_database()
         self.engine.hashes_self_reference_positions = hashes_self_reference_positions(self._daemon.nix_version)
         if self.engine.writes and self.engine.writable and self.engine.db.active and not self.mode.read_only:
@@ -670,8 +674,8 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
                 async with lock:
                     await anyio.to_thread.run_sync(unclean.clear, self.layout.state_dir)
         await self.db.close()
-        if isinstance(self.engine, OverlayEngine | LowerStoreEngine):
-            await self.engine.lower.db.close()
+        if self.engine.lower is not None:
+            await self.engine.lower.close()
         if self.bucket is not None:
             await self.bucket.close()
         # The lock file is a regular file: its close may flush on a network mount. Teardown, so shielded.

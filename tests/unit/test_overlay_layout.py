@@ -16,7 +16,8 @@ from pydantic import ValidationError
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec, OverlaySpec
 from pynixd.store.local_db import LocalDBStore
-from pynixd_store.overlay_engine import OverlayEngine
+from pynixd_store.lower import LowerKind
+from pynixd_store.overlay import OverlayContent
 
 
 def _spec(*, check_mount: bool = True, remount_hook: Path | None = None) -> LocalSocketStoreSpec:
@@ -79,6 +80,8 @@ def test_a_relocated_store_takes_no_overlay() -> None:
 def test_an_overlay_store_reads_the_lower_store_too() -> None:
     store = LocalDBStore(_spec())
     assert store._refuses_a_database() is None
-    assert isinstance(store.engine, OverlayEngine)
+    assert isinstance(store.engine.content, OverlayContent)
+    assert store.engine.lower is not None
+    assert store.engine.lower.kind is LowerKind.OVERLAY
     assert store.engine.lower.layout.real_store_dir == Path("/s/lower/nix/store")
     assert store.engine.lower.writes is False

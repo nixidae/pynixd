@@ -22,9 +22,9 @@ from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 from pynixd_store.create_store import open_local_store
-from pynixd_store.engine import StoreEngine
+from pynixd_store.engine import StoreEngine, lower_store
 from pynixd_store.local_store_db import LocalStoreDB
-from pynixd_store.lower_store_engine import LowerStoreEngine
+from pynixd_store.lower import LowerKind
 from pynixd_store.store_layout import StoreLayout
 
 if TYPE_CHECKING:
@@ -109,7 +109,7 @@ async def _pod_store(
     farm_config: dict[str, Any] | None = None,
     farm_nix: str = NIX_VERSION,
     pod_nix: str = NIX_VERSION,
-) -> AsyncIterator[LowerStoreEngine]:
+) -> AsyncIterator[StoreEngine]:
     """A pod's store over a farm. The farm has no realisation table unless *farm_config* turns CA on."""
     lower_root, upper_root = tmp_path / "farm", tmp_path / "build"
     farm_paths = [_info(FARM_INPUT, set()), _info(FARM_DRV, set())]
@@ -120,10 +120,14 @@ async def _pod_store(
     # The pod's own store has the realisation table: its `NIX_CONFIG` turns `ca-derivations` on.
     big_lock = await anyio.to_thread.run_sync(open_local_store, layout, CA, pod_nix)
     try:
-        engine = LowerStoreEngine(layout, writes=True, read_config=_config, on_change=lambda _: None, name="pod")
-        async with await LocalStoreDB.open(layout) as engine.db, await LocalStoreDB.open(lower) as engine.lower.db:
-            await engine.load_lower()
-            yield engine
+        farm = lower_store(lower, LowerKind.FARM, read_config=_config, name="pod lower")
+        engine = StoreEngine(layout, writes=True, read_config=_config, on_change=lambda _: None, name="pod", lower=farm)
+        async with await LocalStoreDB.open(layout) as engine.db:
+            assert await farm.open()
+            try:
+                yield engine
+            finally:
+                await farm.close()
     finally:
         os.close(big_lock)
         _thaw(lower_root)
@@ -141,7 +145,7 @@ async def test_a_farm_path_keeps_its_files_in_the_farm_after_an_output_refers_to
         await engine.register_valid_paths([_info(OWN_INPUT, set()), _info(OUTPUT, {FARM_INPUT, OWN_INPUT})])
 
         # The output's reference put the farm path in the pod's database; its files did not move.
-        assert FARM_INPUT in await StoreEngine.query_valid_paths(engine, [str(FARM_INPUT)])
+        assert FARM_INPUT in await engine.db.nix.valid_paths([str(FARM_INPUT)])
         assert engine.files_of(FARM_INPUT) == farm / FARM_INPUT.name
         assert engine.files_of(FARM_INPUT).read_text() == FARM_INPUT.name
         assert engine.files_of(OWN_INPUT) == build / OWN_INPUT.name

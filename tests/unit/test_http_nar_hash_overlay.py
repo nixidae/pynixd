@@ -17,7 +17,7 @@ from pynixd.config import LocalSocketStoreSpec, OverlaySpec
 from pynixd.http_server import PynixdHttpServer
 from pynixd.store.local_db import LocalDBStore
 from pynixd_store.local_store_db import LocalStoreDB
-from pynixd_store.overlay_engine import OverlayEngine
+from pynixd_store.overlay import OverlayContent
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -47,7 +47,8 @@ async def test_a_nar_hash_only_the_lower_store_holds_resolves(tmp_path: Path) ->
     store = LocalDBStore(spec)
     engine = store.engine
     layout = spec.layout()
-    assert isinstance(engine, OverlayEngine)
+    assert isinstance(engine.content, OverlayContent)
+    assert engine.lower is not None
     assert layout.overlay is not None
     _store_db(layout.db_path, {})
     _store_db(layout.overlay.lower.db_path, {LOWER: f"sha256:{NAR_HASH}"})

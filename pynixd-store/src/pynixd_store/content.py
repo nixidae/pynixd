@@ -66,6 +66,10 @@ class Content(Protocol):
         """Share the bytes that two paths hold alike (`LocalStore::optimiseStore`)."""
         ...
 
+    async def collected(self, report: Report) -> None:
+        """What the content does after a collection, its lock released."""
+        ...
+
 
 class DiskContent:
     """A store directory on this machine, as Nix's `LocalStore` keeps it."""
@@ -131,6 +135,9 @@ class DiskContent:
             await anyio.to_thread.run_sync(add.delete_path, self.layout.real_path(path))
             removed.append(path)
         return removed, kept
+
+    async def collected(self, report: Report) -> None:
+        del report
 
     async def optimise(
         self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None

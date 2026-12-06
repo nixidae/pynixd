@@ -51,8 +51,9 @@ reads (`gc`, `gc_sql`) are its parts. It reads its settings with `nix config
 show --json` (`nix_config`), which opens no store, so it needs no daemon for
 them.
 
-Each engine is a `StoreEngine` or a subclass: `OverlayEngine` and `LowerStoreEngine` read a lower store
-too, and `BucketEngine` keeps no file on this machine. Its NARs and narinfos are in a binary cache, which it
+Each engine is a `StoreEngine` over parts. Its `Content` says where the bytes are: `DiskContent`, or
+`OverlayContent` for an OverlayFS mount. Its `Lower`, when it has one, is a read-only store it reads after
+its own catalog: an overlay's lower store, or a build pod's farm. `BucketEngine` keeps no file on this machine. Its NARs and narinfos are in a binary cache, which it
 takes as a `NarBucket` Protocol, because pynixd-store has no HTTP client (nixidae/nixidae#1845). An engine
 with `keeps_files` false answers `files_of` with `NoFiles`, and the collector walks its
 `store_dir_entries` and skips `.links`.

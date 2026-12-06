@@ -27,6 +27,7 @@ from .content_address import parse_any_sha256
 from .hintfmt import WARNING_PREFIX, magenta, show_error
 from .liveness import unlink_stale_auto_roots, walk_roots
 from .local_store_db import LocalStoreDB
+from .lower import Lower, LowerKind, LowerPathNeedsSync
 from .nix_config import nix_at_least
 from .nix_tables import path_info
 from .temp_roots import GC_SOCKET_PATH, RootWriter, TempRoots
@@ -82,11 +83,14 @@ class StoreEngine:
         name: str,
         roots: RootWriter | None = None,
         content: Content | None = None,
+        lower: Lower | None = None,
     ) -> None:
         self.layout = layout
         #: Where the store's bytes are; a store directory on this machine unless the owner passes another.
         self.content: Content = content if content is not None else DiskContent(layout)
         self.content.attach(self)
+        #: A read-only store under this one, consulted after this store's own catalog (`Lower`).
+        self.lower = lower
         #: The thread that writes the store's temporary roots; its owner runs it (`LocalHost`).
         self.roots = roots if roots is not None else RootWriter(layout.state_dir)
         #: Whether pynixd itself may change the store (`LocalSocketStoreSpec.pynixd_writes`).
@@ -153,6 +157,8 @@ class StoreEngine:
 
         A write goes to `layout.real_path`, always this store's own directory.
         """
+        if self.lower is not None and self.lower.holds_files_of(path):
+            return self.lower.files_of(path)
         return self.layout.real_path(path)
 
     async def nar_pieces(self, path: StorePath | str) -> AsyncGenerator[bytes]:
@@ -169,8 +175,10 @@ class StoreEngine:
             pieces.close()
 
     async def is_valid_path_uncached(self, path: str) -> bool:
-        """`isValidPathUncached`: the table itself, never the path-info cache."""
-        return await self.db.nix.is_valid_path(path)
+        """`isValidPathUncached` (`local-overlay-store.cc:143` over a lower store): the table, never the cache."""
+        if await self.db.nix.is_valid_path(path):
+            return True
+        return self.lower is not None and await self._sync_from_lower([path]) == {path}
 
     async def query_path_info(self, path: str, *, reader: SyncReader | None = None) -> ValidPathInfo | None:
         """`queryPathInfoUncached`: the info of a valid path, or `None`.
@@ -181,55 +189,115 @@ class StoreEngine:
         found = reader.query_path_info(path) if reader is not None else None
         if found is not None:
             row, references = found
-            return None if row is None else path_info(row, references, self.db.sql.codec)
-        return await self.db.nix.path_info(path)
+            own = None if row is None else path_info(row, references, self.db.sql.codec)
+        else:
+            own = await self.db.nix.path_info(path)
+        if own is None and self.lower is not None:
+            # `LocalOverlayStore::queryPathInfoUncached` (`local-overlay-store.cc:92`): the upper store, then the lower.
+            return await self.lower.engine.query_path_info(path)
+        return own
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         """`Store::readDerivation`: the parsed `.drv` file, or `None` when the content holds none."""
+        if self.lower is not None and self.lower.holds_files_of(drv_path):
+            return await self.lower.engine.read_derivation(drv_path)
         return await self.content.read_derivation(drv_path)
 
     async def is_valid_path(self, path: str, *, reader: SyncReader | None = None) -> bool:
         """`isValidPathUncached`, through a session's *reader* when it can answer."""
         valid = reader.is_valid_path(path) if reader is not None else None
-        if valid is not None:
-            return valid
-        return await self.db.nix.is_valid_path(path)
+        if valid is None:
+            valid = await self.db.nix.is_valid_path(path)
+        if valid:
+            return True
+        return self.lower is not None and await self._sync_from_lower([path]) == {path}
 
     async def query_all_valid_paths(self) -> set[StorePath]:
         """`LocalStore::queryAllValidPaths` (`local-store.cc:822`)."""
         return await self.db.nix.all_valid_paths()
 
     async def query_valid_paths(self, paths: Iterable[str]) -> set[StorePath]:
-        """The valid ones of *paths*, without substitution (`Store::queryValidPaths`)."""
-        return await self.db.nix.valid_paths(paths)
+        """The valid ones of *paths*, without substitution (`Store::queryValidPaths`).
+
+        Over a lower store it is `isValidPath` of each (`local-store.cc:844`), so it syncs too.
+        """
+        if self.lower is None:
+            return await self.db.nix.valid_paths(paths)
+        paths = list(paths)
+        upper = await self.db.nix.valid_paths(paths)
+        rest = [path for path in paths if StorePath(path=path) not in upper]
+        return upper | {StorePath(path=path) for path in await self._sync_from_lower(rest)}
+
+    async def _sync_from_lower(self, paths: list[str]) -> set[str]:
+        """Copy the info of each of *paths* the lower store holds, with its closure, into this store's catalog.
+
+        Answers the paths the lower store holds. Nix registers one path at a
+        time, references first; pynixd registers the closure in one
+        transaction, which leaves the same rows.
+
+        Nix skips the sync when its path-info cache already holds the path
+        (`Store::isValidPath`, `store-api.cc:520`). pynixd syncs whenever the
+        upper database lacks the path.
+        """
+        if self.lower is None or not paths:
+            return set()
+        held = {str(path) for path in await self.lower.engine.query_valid_paths(paths)}
+        if not held:
+            return held
+        if not (self.writes and self.writable):
+            raise LowerPathNeedsSync(sorted(held)[0])
+        closure = await self.lower.engine.query_closure_with_info(sorted(held))
+        upper = await self.db.nix.valid_paths(str(info.path) for info in closure)
+        if missing := [info for info in closure if info.path not in upper]:
+            await self._register(await self.prepare_registrations(missing))
+        return held
+
+    async def _split(self, paths: Iterable[str]) -> tuple[list[str], list[str]]:
+        """*paths* this store's own catalog holds, and the rest."""
+        paths = list(paths)
+        upper = {str(path) for path in await self.db.nix.valid_paths(paths)}
+        return [path for path in paths if path in upper], [path for path in paths if path not in upper]
 
     async def query_referrers(self, path: str) -> set[StorePath]:
-        """`LocalStore::queryReferrers`: the paths whose references name *path*."""
-        return await self.db.nix.referrers(path)
+        """`LocalStore::queryReferrers`: the paths whose references name *path*; both stores over a lower store.
+
+        `LocalOverlayStore::queryReferrers` (`local-overlay-store.cc:161`).
+        """
+        own = await self.db.nix.referrers(path)
+        return own if self.lower is None else own | await self.lower.engine.query_referrers(path)
 
     async def query_gc_referrers(self, path: str) -> set[StorePath]:
         """`queryGCReferrers`, and the referrers `invalidatePathChecked` reads: this store's own database alone.
 
         An overlay store's `query_referrers` adds the lower store's; this never does (`local-overlay-store.cc:167`).
         """
-        return await StoreEngine.query_referrers(self, path)
+        return await self.db.nix.referrers(path)
 
     async def store_dir_entries(self) -> list[str]:
         """The names in the store directory, as the collector's walk reads them (`gc.cc:829`)."""
         return await self.content.entries()
 
     async def delete_store_path(self, base_name: str) -> int:
-        """`LocalStore::deleteStorePath` (`local-store.cc:408`): delete one name of the store directory; the bytes freed."""
+        """`LocalStore::deleteStorePath` (`local-store.cc:408`): delete one name of the store directory; the bytes freed.
+
+        A farm path's files are the farm's: this store frees nothing of them.
+        """
+        if self.lower is not None and self.lower.holds_name(base_name):
+            return 0
         return await self.content.remove(base_name)
 
     async def query_valid_derivers(self, path: str) -> set[StorePath]:
-        """`LocalStore::queryValidDerivers`: the valid derivations that name *path* as an output."""
-        return await self.db.nix.valid_derivers(path)
+        """`LocalStore::queryValidDerivers`: the valid derivations that name *path* as an output; both stores."""
+        own = await self.db.nix.valid_derivers(path)
+        return own if self.lower is None else own | await self.lower.engine.query_valid_derivers(path)
 
     async def query_path_from_hash_part(self, hash_part: str) -> StorePath | None:
         """`LocalStore::queryPathFromHashPart` (`local-store.cc:958`): the valid path with this hash part."""
         prefix = f"{self.layout.store_dir}/{hash_part}"
-        return await self.db.nix.path_in_range(prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1))
+        found = await self.db.nix.path_in_range(prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1))
+        if found is None and self.lower is not None:
+            return await self.lower.engine.query_path_from_hash_part(hash_part)
+        return found
 
     async def query_path_from_nar_hash(self, nar_hash: str) -> StorePath | None:
         """A valid path whose NAR has this base-16 SHA-256 hash, or `None` when *nar_hash* is not base-16."""
@@ -237,23 +305,53 @@ class StoreEngine:
             digest = bytes.fromhex(nar_hash)
         except ValueError:
             return None
-        return await self.db.nix.path_from_nar_hash(digest)
+        found = await self.db.nix.path_from_nar_hash(digest)
+        if found is None and self.lower is not None:
+            return await self.lower.engine.query_path_from_nar_hash(nar_hash)
+        return found
 
     async def query_closure(self, paths: Iterable[str]) -> set[StorePath]:
         """`computeFSClosure` of *paths* over the references."""
-        return await self.db.nix.closure(paths)
+        if self.lower is None:
+            return await self.db.nix.closure(paths)
+        upper, rest = await self._split(paths)
+        return await self.db.nix.closure(upper) | await self.lower.engine.query_closure(rest)
 
     async def query_closure_sizes(self, paths: Iterable[str]) -> dict[StorePath, int]:
         """The closure of *paths*, each with its NAR size, 0 where Nix knows none."""
-        return await self.db.nix.closure_sizes(paths)
+        if self.lower is None:
+            return await self.db.nix.closure_sizes(paths)
+        upper, rest = await self._split(paths)
+        return await self.lower.engine.query_closure_sizes(rest) | await self.db.nix.closure_sizes(upper)
 
     async def query_closure_with_info(self, paths: Iterable[str]) -> list[ValidPathInfo]:
-        """The closure of *paths*, each with its info."""
-        return await self.db.nix.closure_with_info(paths)
+        """The closure of *paths*, each with its info.
+
+        Over a lower store: the upper closure, then the rest of the lower closure, each part in registration
+        order. A lower path refers to lower paths only, and an upper one to upper paths only, so the order keeps
+        each reference ahead of its referrer.
+        """
+        if self.lower is None:
+            return await self.db.nix.closure_with_info(paths)
+        upper, rest = await self._split(paths)
+        found = await self.db.nix.closure_with_info(upper)
+        held = {info.path for info in found}
+        lower = await self.lower.engine.query_closure_with_info(rest)
+        upper_lower = await self.db.nix.valid_paths(str(info.path) for info in lower)
+        # The upper database holds the closure of each of these, so its order keeps references first too.
+        merged = await self.db.nix.closure_with_info(sorted(str(path) for path in upper_lower - held))
+        return [
+            *found,
+            *(info for info in merged if info.path not in held),
+            *(info for info in lower if info.path not in upper_lower),
+        ]
 
     async def query_path_infos(self, paths: Iterable[str]) -> list[ValidPathInfo]:
         """The info of each valid one of *paths*."""
-        return await self.db.nix.path_infos(paths)
+        if self.lower is None:
+            return await self.db.nix.path_infos(paths)
+        upper, rest = await self._split(paths)
+        return [*await self.db.nix.path_infos(upper), *await self.lower.engine.query_path_infos(rest)]
 
     async def query_realisation(
         self, drv: str, output_name: str, *, by_path: bool
@@ -266,6 +364,10 @@ class StoreEngine:
         """
         found = await self.db.nix.realisation(drv, output_name, by_path=by_path)
         if found is None:
+            # `LocalOverlayStore::queryRealisationUncached` (`local-overlay-store.cc:117`): the upper store, then
+            # the lower, when the lower store holds a table of this keying.
+            if self.lower is not None and by_path in self.lower.realisations:
+                return await self.lower.engine.query_realisation(drv, output_name, by_path=by_path)
             return None
         output, texts = found
         # Nix orders a `std::set<Signature>` by key name, then signature.
@@ -411,7 +513,16 @@ class StoreEngine:
         The files must already be in the store, unless *read* gives each `.drv` and its inputs. `RegistrationError` carries
         Nix's reason for a path Nix would refuse. *report* gets each warning of
         `checkInvariants`, before the write, where Nix prints it.
+
+        Over a lower store (`local-overlay-store.cc:189`), a path the lower store holds and this one does not
+        takes the lower info first, so the request updates that row.
         """
+        if self.lower is not None:
+            infos = list(infos)
+            _upper, rest = await self._split(str(info.path) for info in infos)
+            held = sorted(str(path) for path in await self.lower.engine.query_valid_paths(rest))
+            if held:
+                await self._register(await self.prepare_registrations(await self.lower.engine.query_path_infos(held)))
         await self._register(await self.prepare_registrations(infos, report, read))
 
     async def prepare_registrations(
@@ -481,6 +592,12 @@ class StoreEngine:
             raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd registers no realisation")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
+        if self.lower is not None and by_path in self.lower.realisations:
+            # `LocalOverlayStore::registerDrvOutput` (`local-overlay-store.cc:82`): the lower realisation first.
+            found = await self.lower.engine.query_realisation(drv, output_name, by_path=by_path)
+            if found is not None:
+                lower_path, lower_sigs = found
+                await self.db.nix.register_drv_output(drv, output_name, str(lower_path), lower_sigs, by_path=by_path)
         await self.db.nix.register_drv_output(drv, output_name, out_path, sigs, by_path=by_path)
 
     async def add_build_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
@@ -577,6 +694,13 @@ class StoreEngine:
             raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd collects no garbage")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
+        results = await self._collect(options, settings=settings, report=report)
+        await self.content.collected(report)
+        return results
+
+    async def _collect(
+        self, options: collect.GCOptions, *, settings: collect.GCSettings, report: Report
+    ) -> collect.GCResults:
         if options.paths is not None and not options.paths:
             return collect.GCResults()
         state_dir = self.layout.state_dir
@@ -731,3 +855,19 @@ class StoreEngine:
     async def _fill_hashes(self, path: str, *, nar_hash: bytes, nar_size: int) -> None:
         await self.db.nix.update_path_hashes(path, nar_hash=nar_hash, nar_size=nar_size)
         self._on_change(StorePath(path=path))
+
+
+def _forget_nothing(_path: StorePath) -> None:
+    """A lower store changes no path the cache above the engine holds."""
+
+
+def lower_store(
+    layout: StoreLayout,
+    kind: LowerKind,
+    *,
+    read_config: Callable[[], Awaitable[Mapping[str, Any]]],
+    name: str,
+) -> Lower:
+    """The read-only store at *layout*, read with the upper store's settings."""
+    engine = StoreEngine(layout, writes=False, read_config=read_config, on_change=_forget_nothing, name=name)
+    return Lower(engine, kind)

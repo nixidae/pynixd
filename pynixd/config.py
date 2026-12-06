@@ -627,7 +627,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
     """The root of an immutable store under this one, such as a build pod's nixkube farm.
 
     Its paths are valid here, and their files stay at `<lower_store>/nix/store`:
-    no OverlayFS merges the two (`pynixd_store.lower_store_engine`). pynixd
+    no OverlayFS merges the two (`pynixd_store.lower`). pynixd
     opens its database read-only and immutable, and writes only this store. It
     needs `daemon = false`, as a Nix daemon would not know the lower store.
     """
