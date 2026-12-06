@@ -17,7 +17,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.build_queue import BuildQueue
 from pynixd.execution import builder_options, fewer_cores_on_a_daemon, ran_with
 from pynixd.serde import BuildDerivationResponse, BuildResult, BuildResultStatus
-from pynixd.store.local_db import fewer_cores_here
+from pynixd.store.sandbox_builder import fewer_cores_here
 from pynixd_store.builder.cgroup import read
 from pynixd_store.builder.usage import BuildUsage, UsageSource
 from tests._conftest.execution import FakeSandbox, Triggers, fake_executor, queued, sandbox_settings

@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     )
     from .store.base import Store
     from .store.local_daemon import LocalStore
+    from .store.sandbox_builder import SandboxBuilder
 
 log = structlog.get_logger(__name__)
 
@@ -225,7 +226,7 @@ class Scheduler:
             local=local,
             local_builder=self.local_builder,
             talks=lambda builder: builder.store,
-            here=local if isinstance(local, LocalDBStore) else None,
+            here=local.sandbox_builder if isinstance(local, LocalDBStore) else None,
             sandbox_at=self._sandbox_at,
             pods=lambda builder: builder if isinstance(builder, PodBuilder) else None,
             stores=lambda: self.stores,
@@ -296,10 +297,10 @@ class Scheduler:
             if (client := failure.store.local_builder) is not None and not client.no_schedule
         }
 
-    def _sandbox_at(self, store_id: StoreId) -> LocalDBStore | None:
-        """A local store other than this one that pynixd's builder builds into, as it runs no daemon."""
+    def _sandbox_at(self, store_id: StoreId) -> SandboxBuilder | None:
+        """pynixd's builder for a local store other than this one, which it builds into as it runs no daemon."""
         store = self.ctx.stores.get(store_id)
-        return store if isinstance(store, LocalDBStore) and store is not self.local_store else None
+        return store.sandbox_builder if isinstance(store, LocalDBStore) and store is not self.local_store else None
 
     def _current(self, store_id: StoreId) -> ScheduledStore | None:
         """The store under *store_id* now: a reverse builder that reconnects is a new object under the same id."""

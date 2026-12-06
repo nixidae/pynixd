@@ -223,11 +223,18 @@ class Engine(Protocol):
     def temp_roots(self) -> Roots: ...
 
 
-class Sandbox(Answers, Protocol):
+class SandboxTarget(Answers, Protocol):
     """A local store that pynixd's own builder builds into (`docs/design/builder.md`)."""
 
     @property
     def engine(self) -> Engine: ...
+
+
+class Sandbox[X: SandboxTarget](Protocol):
+    """pynixd's own builder for one local store, *target* (`SandboxBuilder`)."""
+
+    @property
+    def target(self) -> X: ...
 
     async def local_build_settings(
         self, request: BuildDerivationRequest, options: SetOptionsRequest | None, /
@@ -456,7 +463,7 @@ def fewer_cores_on_a_daemon(resp: BuildDerivationResponse, ran_with: int | None)
     """Half the cores of a build that its builder lost to SIGKILL, or `None` when that cannot help.
 
     A pynixd builder with a build cgroup counts the OOM kills (`resources.source` is `cgroup`) and builds again
-    with fewer cores itself (`LocalDBStore.build_here`). A Nix daemon, or a pynixd builder without a cgroup, counts
+    with fewer cores itself (`SandboxBuilder.build_here`). A Nix daemon, or a pynixd builder without a cgroup, counts
     none, so pynixd reads SIGKILL in the error as the OOM killer here and queues the build again. Something else may
     have sent it; halving bounds the cost to one attempt per halving. `NIX_BUILD_CORES` is not part of the
     derivation's hash, so each attempt builds the same outputs. A builder that reported its cores wins over
@@ -543,12 +550,12 @@ class RemoteOutcome:
     pull_error: Exception | None = None
 
 
-class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
+class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     """Runs a build on the builder the placer chose, and moves it on when the machine fails.
 
     *S* is a builder, *T* the store a builder talks to (`talks`), *L* the
     local store, and *H* a local store that pynixd's own builder builds
-    into. *here* is the local store as such a store, or `None` when a daemon
+    into. *here* is that builder for the local store, or `None` when a daemon
     builds for it.
     """
 
@@ -559,8 +566,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         local: L,
         local_builder: S | None,
         talks: Callable[[S], T],
-        here: H | None,
-        sandbox_at: Callable[[StoreId], H | None],
+        here: Sandbox[H] | None,
+        sandbox_at: Callable[[StoreId], Sandbox[H] | None],
         pods: Callable[[S], Pods | None],
         stores: Callable[[], Mapping[StoreId, S]],
         settings: StoreRankingSettings,
@@ -638,12 +645,12 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
                     settings = capped(settings, build.cores_cap)
                     # `derivation-building-goal.cc:44`, `derivation-goal.cc:67`: the derivation and its outputs.
                     # The collector matches hash parts, so the `.lock` and `.drv.chroot` beside them stay too.
-                    roots = here.engine.temp_roots()
+                    roots = here.target.engine.temp_roots()
                     try:
                         await _hold(
                             roots,
                             [build.request.drv_path, *build.request.derivation.output_paths().values()],
-                            here.store_id,
+                            here.target.store_id,
                         )
                         await self.build_in_sandbox(build, store, here, settings)
                     finally:
@@ -667,10 +674,10 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
                     await self._fail_unbuildable(build, _cannot_build_there(build, store.store_id, settings))
                     return
                 settings = capped(settings, build.cores_cap)
-                roots = other.engine.temp_roots()
+                roots = other.target.engine.temp_roots()
                 try:
                     with build.trace.phase(Phase.INPUTS):
-                        await self.send_inputs(build, other, roots)
+                        await self.send_inputs(build, other.target, roots)
                     await self.build_in_sandbox(build, store, other, settings, roots)
                 finally:
                     with anyio.CancelScope(shield=True), anyio.move_on_after(ROOTS_CLOSE_SECONDS):
@@ -771,11 +778,11 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         self,
         build: QueuedBuild,
         store: S,
-        local: H,
+        sandbox: Sandbox[H],
         settings: BuildSettings,
         roots: Roots | None = None,
     ) -> None:
-        """pynixd's own sandbox builds it into *local* (`docs/design/builder.md`).
+        """pynixd's own *sandbox* builds it into its target (`docs/design/builder.md`).
 
         Into the local store, nothing is pulled and no worker of the daemon
         holds a root. Into another local store, which has no daemon, *roots*
@@ -797,7 +804,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         verbosity = build.options.verbosity if build.options is not None else Verbosity.INFO
         try:
             with build.trace.phase(Phase.BUILD):
-                resp = without_error_prefix(await local.build_here(build.request, settings, keep, verbosity))
+                resp = without_error_prefix(await sandbox.build_here(build.request, settings, keep, verbosity))
         except Exception as e:
             # pynixd's own builder raised: a bug, or this machine (a full disk). Either way not a
             # lost connection, so the same store gets no second try; another store may.
@@ -808,10 +815,14 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         if result_succeeded(resp.result) and roots is not None:
             try:
                 # Until the pull ends, as `_hold_outputs` holds them on a builder.
-                await _hold(roots, output_paths(build, resp), local.store_id)
+                await _hold(roots, output_paths(build, resp), sandbox.target.store_id)
                 with build.trace.phase(Phase.OUTPUTS):
                     await self.stream(
-                        local, self.local, output_paths(build, resp), peer_store_id=store.store_id, direction="in"
+                        sandbox.target,
+                        self.local,
+                        output_paths(build, resp),
+                        peer_store_id=store.store_id,
+                        direction="in",
                     )
             except Exception as e:
                 log.exception("output_pull_failed", build_id=build.build_id, store_id=store.store_id)

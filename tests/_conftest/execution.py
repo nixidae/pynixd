@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.build_queue import BuildQueue, QueuedBuild
     from pynixd.connection import ClientConn
-    from pynixd.execution import Answers, BuildConn, Builder, Named, Pods, Sandbox, Streams, Talks
+    from pynixd.execution import Answers, BuildConn, Builder, Named, Pods, Sandbox, SandboxTarget, Streams, Talks
     from pynixd.serde import SetOptionsRequest
     from pynixd_store.build_stats import BuildObservation, DerivationIdentity
 
@@ -116,7 +116,7 @@ class FakeRecords:
 
 @dataclass
 class FakeSandbox:
-    """A local store pynixd's builder builds into; *build* answers each build."""
+    """A local store pynixd's builder builds into, and that builder (`target` is itself); *build* answers each build."""
 
     store_id: StoreId = LOCAL_STORE_ID
     build: Callable[[], Awaitable[BuildDerivationResponse]] | None = None
@@ -132,6 +132,10 @@ class FakeSandbox:
     @property
     def engine(self) -> FakeEngine:
         return FakeEngine(self.roots)
+
+    @property
+    def target(self) -> FakeSandbox:
+        return self
 
     async def query_valid_paths(
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
@@ -272,9 +276,9 @@ class Logs:
 
 def _conforms(
     store: FakeStore, local: FakeLocal, conn: FakeConn, streamed: Streamed, sandbox: FakeSandbox, pods: FakePods
-) -> tuple[Builder, Talks, Answers, BuildConn, Streams[End], Sandbox, Pods]:
+) -> tuple[Builder, Talks, Answers, BuildConn, Streams[End], Sandbox[FakeSandbox], SandboxTarget, Pods]:
     """Never called. A fake that lacks a member fails `checks.types` here, and the error names the member."""
-    return store, store, local, conn, streamed, sandbox, pods
+    return store, store, local, conn, streamed, sandbox, sandbox, pods
 
 
 def starts_in(tg: TaskGroup) -> Callable[..., bool]:

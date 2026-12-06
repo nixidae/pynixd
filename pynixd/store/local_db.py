@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import functools
 import os
 import time
@@ -16,13 +15,9 @@ import anyio.to_thread
 import structlog
 from pydantic import BaseModel
 
-from nix_daemon_protocol.build_resources import BuildResources, ResourceSample
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
-from nix_daemon_protocol.derivation_output import OutputKind
-from nix_daemon_protocol.drv_output import DrvOutput
 from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 from nix_daemon_protocol.operations import STANDARD_OPERATIONS
-from nix_daemon_protocol.opt_microseconds import OptMicroseconds
 from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.signature import Signature
@@ -30,39 +25,23 @@ from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import collect, unclean
 from pynixd_store.autogc import AutoGC, free_space
 from pynixd_store.bucket_engine import BucketEngine
-from pynixd_store.builder import capabilities, hooks, local as local_builder
-from pynixd_store.builder.darwin_vm import DarwinBuildVm
-from pynixd_store.builder.runner import RunnerSandbox
+from pynixd_store.builder import capabilities, local as local_builder
 from pynixd_store.builder.settings import BuildSettings, NotBuiltHere
-from pynixd_store.builder.sibling import SiblingSandbox
-from pynixd_store.builder.vm import BuildVm
 from pynixd_store.create_store import check_read_only_store, open_local_store
-from pynixd_store.drv_parser import drv_bytes, from_basic_derivation
+from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions
 from pynixd_store.errors import PynixdError
-from pynixd_store.hintfmt import magenta, missing_feature, show_error
+from pynixd_store.hintfmt import magenta, missing_feature
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.lower_store_engine import LowerStoreEngine
-from pynixd_store.nix_config import nix_environment, read_nix_config, read_nix_config_text, read_nix_version
+from pynixd_store.nix_config import nix_environment, read_nix_config
 from pynixd_store.overlay_engine import LowerPathNeedsSync, OverlayEngine, check_mount
-from pynixd_store.signing import (
-    hash_keyed_realisation_fingerprint,
-    read_secret_keys,
-    realisation_fingerprint,
-)
 from pynixd_store.source import Pieces
 
 from .. import metrics, store as store_package, substitutable
-from ..activity import BuildActivity, PostBuildHookActivity
-from ..connection import KEPT_FROM_THE_DAEMON
 from ..op_routes import OpRoute, Owned
 from ..serde import (
     BuildDerivationRequest,
-    BuildDerivationResponse,
-    BuildMode,
-    BuildResult,
-    BuildResultStatus,
-    LogNext,
     StorePath,
 )
 from ..session import current, detached
@@ -81,6 +60,7 @@ from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .no_daemon import NoDaemonStore
 from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
+from .sandbox_builder import SandboxBuilder, build_overrides
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
 if TYPE_CHECKING:
@@ -88,7 +68,6 @@ if TYPE_CHECKING:
         AsyncGenerator,
         AsyncIterator,
         Awaitable,
-        Callable,
         Iterable,
         Mapping,
         Set as AbstractSet,
@@ -96,14 +75,10 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
-    from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.add import ImportSettings
-    from pynixd_store.builder.restriction import ActionServer, RecursiveServer
-    from pynixd_store.builder.spec import AwsCredentials
-    from pynixd_store.builder.usage import BuildUsage
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import SyncReader
     from pynixd_store.source import Source
@@ -230,52 +205,6 @@ def referenced_paths(request: object) -> set[str]:
     return found
 
 
-def fewer_cores_here(status: BuildResultStatus, used: list[BuildUsage], cores: int) -> int | None:
-    """Half of *cores*, after the build's cgroup counted an OOM kill and its builder failed; else `None`.
-
-    Not after a timeout or a refusal: a build that also met the OOM killer would time out again, once per halving.
-
-    `NIX_BUILD_CORES` is not part of the derivation's hash, so the next attempt builds the same outputs, and here,
-    with its inputs in place already. A build on one core fails as it stands (nixidae/nixidae#1558).
-    """
-    if status not in (BuildResultStatus.PERMANENT_FAILURE, BuildResultStatus.TRANSIENT_FAILURE) or cores <= 1:
-        return None
-    return cores // 2 if used and used[-1].oom_kills > 0 else None
-
-
-def _resources(usage: BuildUsage, killed: BuildUsage | None) -> BuildResources:
-    return BuildResources(
-        measured=1,
-        source=usage.source,
-        cpu_user_us=usage.cpu_user_us,
-        cpu_system_us=usage.cpu_system_us,
-        peak_memory_bytes=usage.peak_memory_bytes,
-        io_read_bytes=usage.io_read_bytes,
-        io_write_bytes=usage.io_write_bytes,
-        cpu_stall=_stall(usage.cpu_stall_us),
-        memory_stall=_stall(usage.memory_stall_us),
-        io_stall=_stall(usage.io_stall_us),
-        samples=[ResourceSample(**dataclasses.asdict(sample)) for sample in usage.samples],
-        host_source=usage.host_source or "",
-        host_cpu_user_us=usage.host_cpu_user_us or 0,
-        host_cpu_system_us=usage.host_cpu_system_us or 0,
-        host_peak_memory_bytes=usage.host_peak_memory_bytes or 0,
-        cores=usage.cores,
-        oom_kills=usage.oom_kills,
-        killed_cores=killed.cores if killed else 0,
-        killed_peak_bytes=(killed.host_peak_memory_bytes or killed.peak_memory_bytes) if killed else 0,
-    )
-
-
-def _stall(us: int | None) -> OptMicroseconds:
-    return OptMicroseconds() if us is None else OptMicroseconds(tag=1, value=us)
-
-
-def _aws_credentials(profile: str | None) -> AwsCredentials | None:
-    """botocore takes ~90 ms to import, so `s3_binary_cache` loads with the first `s3://` fetch, not at start."""
-    return store_package.resolve_aws_credentials(profile)
-
-
 async def _auto_gc_report(level: Verbosity, text: str) -> None:
     """An auto-GC has no client to tell: its lines go to the log."""
     log.debug("auto_gc_line", level=level.name, text=text)
@@ -332,7 +261,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         35: Owned("own_verify_store", writes=True),
         20: Owned("own_collect_garbage", writes=True),
         43: Owned("own_query_realisation", default=OpRoute.pynixd),
-        # The scheduler calls `local_build_settings` and `build_here` itself, for its own log fan-out.
+        # The scheduler calls the sandbox builder's `local_build_settings` and `build_here` itself.
         36: Owned("own_build_derivation", writes=True),
     }
 
@@ -404,40 +333,10 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
                 name=str(self.store_id),
                 roots=self._daemon.root_writer,
             )
-        self._nix_version_command = (spec.nix_bin, spec.environment)
-        self._nix_version: str | None = None
         #: The scheduler's race over the substituters; the instance sets it at start.
         self.substitution_queue: SubstitutionQueue | None = None
-        #: What a recursive-nix build's builder talks to; the instance sets it at start, and without it the daemon
-        #: builds those.
-        self.recursive_server: RecursiveServer | None = None
-        #: What a `reapi` build's builder talks to, when the instance serves the Remote Execution API.
-        self.action_server: ActionServer | None = None
-        #: Settings that win over the session's: a build pod builds with what central planned its runner with.
-        self.settings_override: Callable[[BuildSettings], BuildSettings] | None = None
-        self.usage_sample_seconds = spec.usage_sample_seconds
-        self.build_vm = (
-            BuildVm.from_environment(
-                memory_mib=spec.build_vm.memory_mib,
-                cpus=spec.build_vm.cpus,
-                dax_window_mib=spec.build_vm.dax_window_mib,
-                disk_gib=spec.build_vm.disk_gib,
-                network=spec.build_vm.network,
-            )
-            if spec.build_vm is not None
-            else None
-        )
-        #: A Mac's two: the build VM is Linux's, and the darwin build VM darwin's.
-        self.darwin_build_vm = (
-            DarwinBuildVm.from_environment(spec.darwin_build_vm.snapshot) if spec.darwin_build_vm is not None else None
-        )
-        self.sibling_sandbox = SiblingSandbox(spec.sibling_sandbox) if spec.sibling_sandbox is not None else None
-        runner = spec.runner_sandbox
-        self.runner_sandbox = (
-            RunnerSandbox(runner.top, runner.ready, runner.container, runner.root, runner.launch)
-            if runner is not None
-            else None
-        )
+        #: pynixd's own sandbox, which builds into this store.
+        self.sandbox_builder = SandboxBuilder(self, spec)
         self.configured_routes = {_OP_CODES[name]: route for name, route in spec.op_routes.items()}
         for op, route in self.configured_routes.items():
             if route is OpRoute.daemon:
@@ -738,9 +637,9 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         (`Placer._fail_no_compatible_store`). sg1's pynixd-0 took every build
         and failed each in 0.33 s, as its sandbox could not mount `/proc`.
         """
-        settings = BuildSettings.from_nix_config(await self.engine.nix_config(), _build_overrides(None))
+        settings = BuildSettings.from_nix_config(await self.engine.nix_config(), build_overrides(None))
         systems = {settings.system, *settings.extra_platforms}
-        features = capabilities.offered(settings, self.sandbox)
+        features = capabilities.offered(settings, self.sandbox_builder.sandbox)
         built = {feature for feature in features if capabilities.kind_of(feature) is capabilities.FeatureKind.BUILT}
         labels = set(features - built)
         store_id = str(self.store_id)
@@ -771,20 +670,20 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
         try:
             with anyio.fail_after(_PROBE_SECONDS):
-                session = await self._session_build_settings(request, None)
+                session = await self.sandbox_builder.session_build_settings(request, None)
                 if session is None:
                     return name, False, "pynixd's builder does not build into this store"
                 rejected = local_builder.rejection(request.drv_path, request.derivation, session)
                 if rejected is not None:
                     return name, False, rejected
-                settings = await self.local_build_settings(request, None, count=False)
+                settings = await self.sandbox_builder.local_build_settings(request, None, count=False)
                 if isinstance(settings, NotBuiltHere):
                     return name, False, settings.reason
                 roots = self.engine.temp_roots()
                 try:
                     for path in request.derivation.output_paths().values():
                         await roots.add(path)
-                    resp = await self.build_here(request, settings, keep, Verbosity.INFO)
+                    resp = await self.sandbox_builder.build_here(request, settings, keep, Verbosity.INFO)
                 finally:
                     with anyio.CancelScope(shield=True), anyio.move_on_after(_PROBE_SECONDS):
                         await roots.close()
@@ -997,380 +896,17 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         return None
 
     async def own_build_derivation(self, request: Any, suppress_last: bool = False) -> Any:
-        """pynixd's sandbox builds it (`docs/design/builder.md`), or `None` and the daemon does."""
-        client = current().client
-        options = client.options if client is not None else None
-        # The scheduler refuses what no store builds when it places it; op 36 here has no scheduler.
-        session = await self._session_build_settings(request, options)
-        if session is None and not isinstance(self, LocalBuildStore) and not self.mode.has_daemon:
-            return _input_rejected(
-                f"store {magenta(self.store_id)} keeps no files on this machine, so pynixd builds nothing into it, "
-                "and it runs no daemon: a build needs a remote builder"
-            )
-        if session is not None:
-            refusal = local_builder.rejection(request.drv_path, request.derivation, session)
-            # With no daemon, no build hook takes what pynixd refuses.
-            # `hands_off` reads an `@file` of `builders` from disk.
-            if refusal is not None and not (
-                self.mode.has_daemon and await anyio.to_thread.run_sync(local_builder.hands_off, session)
-            ):
-                return _input_rejected(refusal)
-            if refusal is not None:
-                # `execute` counts the fallthrough of an owned op that answers `None`.
-                self._left_to_the_daemon(request, "a build only the daemon's builders can run", count=False)
-                return None
-        settings = await self.local_build_settings(request, options, count=False)
-        if isinstance(settings, NotBuiltHere):
-            return None
-
-        async def send(message: LogMessage) -> None:
-            if client is not None:
-                await client.send(message)
-
-        verbosity = options.verbosity if options is not None else Verbosity.INFO
-        return await self.build_here(request, settings, send, verbosity)
-
-    def _vm_for(
-        self, drv: BasicDerivation, settings: BuildSettings
-    ) -> BuildVm | DarwinBuildVm | SiblingSandbox | RunnerSandbox | None:
-        """The VM a build of *drv* may run in: on a Mac, the Linux build VM for a Linux build, else the darwin one.
-        A pod's runner or sandbox container takes the place of either."""
-        if self.runner_sandbox is not None:
-            return self.runner_sandbox
-        if self.sibling_sandbox is not None:
-            return self.sibling_sandbox
-        if self.darwin_build_vm is None or local_builder.in_linux_guest(drv, settings, self.build_vm):
-            return self.build_vm
-        return self.darwin_build_vm
-
-    async def local_build_settings(
-        self, request: BuildDerivationRequest, options: SetOptionsRequest | None, *, count: bool = True
-    ) -> BuildSettings | NotBuiltHere:
-        """The settings pynixd's sandbox builds *request* with, or why the daemon builds it.
-
-        What `unsupported` or `_check_unsupported` names stays on the daemon. A repair of an output with no
-        known path builds it, as `checkPathValidity` finds it absent.
-        """
-        settings = await self._session_build_settings(request, options)
-        if settings is None:
-            return NotBuiltHere("pynixd's builder does not build into this store")
-        layout = self.engine.layout
-        reason = (
-            local_builder.unsupported(
-                request.derivation,
-                settings,
-                store_dir=str(layout.store_dir),
-                relocated=layout.store_dir != layout.real_store_dir,
-                vm=self.build_vm,
-            )
-            or await self._realisations_unsupported(request)
-            or await self._check_unsupported(request, settings)
-            or self._recursive_unsupported(request)
-        )
-        if reason is None:
-            return settings if self.settings_override is None else self.settings_override(settings)
-        self._left_to_the_daemon(request, reason, count=count)
-        return NotBuiltHere(reason)
+        """pynixd's sandbox builds it (`SandboxBuilder.build_derivation`), or `None` and the daemon does."""
+        return await self.sandbox_builder.build_derivation(request)
 
     async def external_builder_systems(self, options: SetOptionsRequest | None) -> frozenset[str]:
         """The systems this store's external builders take under the session's settings, the daemon's or pynixd's."""
-        settings = BuildSettings.from_nix_config(await self.engine.nix_config(), _build_overrides(options))
+        settings = BuildSettings.from_nix_config(await self.engine.nix_config(), build_overrides(options))
         return frozenset().union(*(builder.systems for builder in settings.external_builders))
-
-    async def _session_build_settings(
-        self, request: BuildDerivationRequest, options: SetOptionsRequest | None
-    ) -> BuildSettings | None:
-        """The store's settings under the session's, or `None` when pynixd builds nothing here."""
-        if not self.builds_here:
-            return None
-        # `builtin:fetchurl` sends `nixVersion` in its User-Agent.
-        if request.derivation.builder == "builtin:fetchurl" and self._nix_version is None:
-            nix_bin, extra_env = self._nix_version_command
-            self._nix_version = await read_nix_version(nix_bin, nix_environment(self.engine.layout, extra_env))
-        return BuildSettings.from_nix_config(
-            await self.engine.nix_config(), _build_overrides(options), nix_version=self._nix_version or ""
-        )
-
-    def _left_to_the_daemon(self, request: BuildDerivationRequest, reason: str, *, count: bool) -> None:
-        log.info("build_left_to_the_daemon", drv=str(request.drv_path), reason=reason)
-        if count:
-            metrics.OP_FALLTHROUGH.labels(store_id=self.store_id, op=request.name).inc()
-
-    @property
-    def sandbox(self) -> capabilities.Sandbox:
-        """The shape of pynixd's sandbox here: a recursive builder needs the server the instance gives the store."""
-        return capabilities.Sandbox(
-            "pynixd's sandbox",
-            builder_server=self.recursive_server is not None,
-            action_server=self.action_server is not None,
-        )
-
-    def _recursive_unsupported(self, request: BuildDerivationRequest) -> str | None:
-        """Why the sandbox's shape refuses *request*: a route, as a daemon may still build it."""
-        for feature in sorted(request.derivation.required_system_features):
-            if (refused := capabilities.shape_refusal(feature, self.sandbox)) is not None:
-                return refused
-        return None
-
-    async def _check_unsupported(self, request: BuildDerivationRequest, settings: BuildSettings) -> str | None:
-        """Why the daemon checks *request*, or `None`; also `None` for a request that does not check.
-
-        `DerivationGoal` substitutes a missing output before it checks
-        (`derivation-goal.cc:113`). pynixd's goals do that before they send a
-        check; an output that is still not valid here goes to the daemon.
-        """
-        if request.build_mode != BuildMode.CHECK:
-            return None
-        paths = await self._known_paths(request)
-        if paths is None:
-            return "a check of an output with no path"
-        if not all([await self.engine.is_valid_path_uncached(path) for path in paths]):
-            return "a check of an output that is not valid"
-        return None
-
-    async def _known_paths(self, request: BuildDerivationRequest) -> list[str] | None:
-        """Each output's path: the derivation's, else a floating output's realised one. `None` when one has none.
-
-        An impure derivation has none to check or replace: it builds again (`derivation-goal.cc:71`).
-        """
-        if request.derivation.has_impure:
-            return []
-        paths: list[str] = []
-        by_path, keys = self._realisation_keys(request)
-        for name, output in request.derivation.outputs.items():
-            path = output.path
-            if not path and await self._ca_derivations():
-                found = await self.engine.query_realisation(keys[name], name, by_path=by_path)
-                path = str(found[0]) if found is not None else ""
-            if not path:
-                return None
-            paths.append(path)
-        return paths
 
     async def contents_good(self, path: str) -> bool:
         """`Worker::pathContentsGood` (`worker.cc:553`) without its cache and its lines."""
         return await self.engine.contents_good(path)
-
-    async def _ca_derivations(self) -> bool:
-        return "ca-derivations" in (await self.trust_policy()).experimental_features
-
-    async def _realisations_unsupported(self, request: BuildDerivationRequest) -> str | None:
-        """Why the daemon builds *request* for its realisations, or `None`.
-
-        Without `ca-derivations` the daemon refuses a floating output when it
-        reads the derivation, and without `impure-derivations` an impure one
-        (`derivations.cc:325`).
-        """
-        kinds = {o.kind for o in request.derivation.outputs.values()}
-        features = (await self.trust_policy()).experimental_features
-        if OutputKind.IMPURE in kinds and "impure-derivations" not in features:
-            return "an impure output without impure-derivations"
-        if not await self._ca_derivations():
-            return "a floating output without ca-derivations" if OutputKind.CA_FLOATING in kinds else None
-        return None
-
-    def _realisation_keys(self, request: BuildDerivationRequest) -> tuple[bool, dict[str, str]]:
-        """Whether this store keys a realisation by the derivation's path, and each output's key.
-
-        Nix 2.34 keys it by `staticOutputHashes` of the derivation the daemon read (`derivation-building-goal.cc:307`
-        of 2.34), which has no input derivation.
-        """
-        if FEATURE_REALISATION_WITH_PATH in self.features:
-            return True, dict.fromkeys(request.derivation.outputs, request.drv_path.name)
-        hashes = from_basic_derivation(request.derivation).hash_derivation_modulo(mask_outputs=True)
-        return False, {name: f"sha256:{digest}" for name, digest in hashes.items()}
-
-    async def _realised(self, request: BuildDerivationRequest) -> dict[str, StorePath]:
-        """`checkPathValidity` (`derivation-building-goal.cc:1329`): the realised path of each output.
-
-        A valid static output with no realisation gets one, as Nix registers it there. An impure
-        derivation has none.
-        """
-        realised: dict[str, StorePath] = {}
-        if request.derivation.has_impure or not await self._ca_derivations():
-            return realised
-        by_path, keys = self._realisation_keys(request)
-        for name, output in request.derivation.outputs.items():
-            found = await self.engine.query_realisation(keys[name], name, by_path=by_path)
-            if found is not None:
-                realised[name] = found[0]
-            elif output.path and await self.engine.is_valid_path_uncached(output.path):
-                await self.engine.register_drv_output(keys[name], name, output.path, (), by_path=by_path)
-        return realised
-
-    async def _register_realisations(
-        self, request: BuildDerivationRequest, built: Iterable[tuple[str, StorePath]], settings: BuildSettings
-    ) -> dict[str, set[Signature]]:
-        """The end of `registerOutputs` (`derivation-builder.cc:1656`): sign and register each built output.
-
-        Answers each output's signatures, which `builtOutputs` carries too.
-        """
-        by_path, drv_keys = self._realisation_keys(request)
-        fingerprint = realisation_fingerprint if by_path else hash_keyed_realisation_fingerprint
-        keys = await anyio.to_thread.run_sync(read_secret_keys, settings.secret_key_files)
-        signed: dict[str, set[Signature]] = {}
-        for name, path in built:
-            fp = fingerprint(drv_keys[name], name, path.name)
-            sigs = signed[name] = {Signature(key.sign_fingerprint(fp)) for key in keys}
-            await self.engine.register_drv_output(drv_keys[name], name, str(path), sigs, by_path=by_path)
-        return signed
-
-    async def build_here(
-        self,
-        request: BuildDerivationRequest,
-        settings: BuildSettings,
-        on_log: Callable[[LogMessage], Awaitable[None]],
-        verbosity: int,
-    ) -> BuildDerivationResponse:
-        """Build *request* in pynixd's sandbox and register its outputs in this store.
-
-        *on_log* gets Nix's `actBuild` activity (`BuildActivity`). *verbosity*
-        is the client's, which a builder's `@nix` message must pass.
-        """
-        drv_path = str(request.drv_path)
-        realised = await self._realised(request)
-        checking = request.build_mode == BuildMode.CHECK
-        repairing = request.build_mode == BuildMode.REPAIR
-        activity = BuildActivity(drv_path, on_log, verbosity, checking=checking, repairing=repairing)
-        used: list[BuildUsage] = []
-        killed: BuildUsage | None = None
-        await activity.start()
-        try:
-            while True:
-                used.clear()
-                built = await local_builder.build(
-                    self.engine,
-                    request.drv_path,
-                    request.derivation,
-                    settings,
-                    on_lines=activity.emit,
-                    realised=realised,
-                    check=checking,
-                    repair=repairing,
-                    recursive=self.recursive_server,
-                    actions=self.action_server,
-                    vm=self._vm_for(request.derivation, settings),
-                    on_usage=used.append,
-                    sample_seconds=self.usage_sample_seconds,
-                    aws_credentials=_aws_credentials,
-                    helpers=self._daemon.helpers,
-                )
-                if (cores := fewer_cores_here(built.status, used, settings.build_cores)) is None:
-                    break
-                killed = used[-1]
-                log.warning("build_out_of_memory", drv=drv_path, cores=settings.build_cores, retry_cores=cores)
-                await on_log(
-                    LogNext(
-                        text=f"pynixd: the OOM killer ended the build of '{drv_path}' on {settings.build_cores} "
-                        f"cores; building it again with {cores}\n"
-                    )
-                )
-                settings = dataclasses.replace(settings, build_cores=cores)
-            signed: dict[str, set[Signature]] = {}
-            if (
-                built.status is BuildResultStatus.BUILT
-                and not request.derivation.has_impure
-                and await self._ca_derivations()
-            ):
-                signed = await self._register_realisations(
-                    request, ((name, info.path) for name, info in built.outputs.items()), settings
-                )
-            # Inside `actBuild`, which the goal keeps until it ends (`derivation-building-goal.cc:1079`).
-            if settings.post_build_hook and built.status is BuildResultStatus.BUILT:
-                failure = await self._post_build_hook(settings, request.drv_path, built.paths.values(), on_log)
-                if failure is not None:
-                    built = dataclasses.replace(built, status=BuildResultStatus.MISC_FAILURE, error_msg=failure)
-        finally:
-            with anyio.CancelScope(shield=True):
-                await activity.stop()
-        # `--print-out-paths` prints these; `GoalEngine` keys them by `DrvOutput`, and copies the signatures.
-        # `BuildResult.for_the_wire` fills the shape the client reads from the one this store's Nix writes.
-        by_path, keys = self._realisation_keys(request)
-        by_name: dict[str, UnkeyedRealisation] | None = None
-        by_id: dict[str, Realisation] | None = None
-        if by_path:
-            by_name = {
-                name: UnkeyedRealisation(out_path=path, signatures=signed.get(name, set()))
-                for name, path in built.paths.items()
-            }
-        else:
-            by_id = {
-                f"{keys[name]}!{name}": Realisation(
-                    id=DrvOutput(drv_hash=keys[name], output_name=name),
-                    out_path=path,
-                    signatures=sorted(signed.get(name, set()), key=lambda s: (s.name, s.signature)),
-                )
-                for name, path in built.paths.items()
-            }
-        return BuildDerivationResponse(
-            result=BuildResult(
-                status=int(built.status),
-                error_msg=built.error_msg,
-                times_built=1 if built.status is BuildResultStatus.BUILT else 0,
-                is_non_deterministic=int(built.status is BuildResultStatus.NOT_DETERMINISTIC),
-                start_time=built.start_time,
-                stop_time=built.stop_time,
-                built_outputs=by_id,
-                built_outputs_by_name=by_name,
-                # NIX-DEVIATION (#27): `linux-derivation-builder.cc:950` fills `cpuUser` and `cpuSystem`
-                # from the build's cgroup alone, so without `use-cgroups` Nix sends neither. pynixd sends
-                # the helper's `wait4` usage too: the scheduler's observations read it (nixidae/nixidae#1187).
-                # To reverse it, show a client that misreads a BuildResult with CPU times.
-                cpu_user=OptMicroseconds(tag=1, value=used[0].cpu_user_us) if used else OptMicroseconds(),
-                cpu_system=OptMicroseconds(tag=1, value=used[0].cpu_system_us) if used else OptMicroseconds(),
-                resources=_resources(used[0], killed) if used else BuildResources(),
-            )
-        )
-
-    async def post_build_hook_after(
-        self,
-        request: BuildDerivationRequest,
-        options: SetOptionsRequest | None,
-        out_paths: Iterable[StorePath],
-        on_log: Callable[[LogMessage], Awaitable[None]],
-    ) -> str | None:
-        """`runPostBuildHook` here after a build on another store (`derivation-building-goal.cc:765`): its failure.
-
-        The daemon of this store never sees that build, so pynixd runs the hook whatever the route.
-        """
-        settings = BuildSettings.from_nix_config(
-            await self.engine.nix_config(), _build_overrides(options), nix_version=self._nix_version or ""
-        )
-        if not settings.post_build_hook:
-            return None
-        return await self._post_build_hook(settings, request.drv_path, out_paths, on_log)
-
-    async def _post_build_hook(
-        self,
-        settings: BuildSettings,
-        drv_path: StorePath,
-        out_paths: Iterable[StorePath],
-        on_log: Callable[[LogMessage], Awaitable[None]],
-    ) -> str | None:
-        """`runPostBuildHook` (`derivation-building-goal.cc:1105`) after a build or a check (`:1066`): its failure.
-
-        The hook gets the daemon's environment, and `NIX_CONFIG` holds every setting as the session set them.
-        """
-        nix_bin, extra_env = self._nix_version_command
-        env = nix_environment(self.engine.layout, extra_env)
-        # An inherited `NIX_CONFIG` wins (`hooks.post_build_hook`), so the dump would go unused.
-        config = (
-            env["NIX_CONFIG"]
-            if "NIX_CONFIG" in env
-            else await read_nix_config_text(nix_bin, env, self._daemon.config_arguments(), settings.session)
-        )
-        activity = PostBuildHookActivity(settings.post_build_hook, str(drv_path), on_log)
-        await activity.start()
-        try:
-            code = await hooks.post_build_hook(
-                settings.post_build_hook, env, drv_path, out_paths, config, on_line=activity.line
-            )
-        finally:
-            with anyio.CancelScope(shield=True):
-                await activity.stop()
-        if code == 0:
-            return None
-        return show_error(f'program "{magenta(settings.post_build_hook)}" {magenta(hooks.status_text(code))}')
 
     async def import_settings(self) -> ImportSettings:
         """What `addToStore` reads of this store's Nix settings. Read once, as the daemon reads them."""
@@ -1491,10 +1027,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         `ca-derivations` there is none to read: `Store::queryRealisation` answers
         nothing (`store-api.cc:657`).
         """
-        from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
         from nix_daemon_protocol.query_realisation import QueryRealisationResponse
-        from nix_daemon_protocol.realisation import Realisation
-        from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 
         from .daemon import answer_in_both_shapes
 
@@ -1532,7 +1065,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         This op runs through `execute` on both the client wire and the scheduler's
         own registration (`goals/ensure.py`).
         """
-        from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
         from nix_daemon_protocol.register_drv_output import RegisterDrvOutputResponse
 
         if "ca-derivations" not in (await self.trust_policy()).experimental_features:
@@ -1606,7 +1138,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         (`local-store.cc:900`), with or without a daemon. One whose file pynixd
         cannot read, or whose hashes the closure cannot give, goes to the daemon.
         """
-        from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
         from nix_daemon_protocol.query_derivation_output_map import QueryDerivationOutputMapResponse
         from pynixd_store.drv_hash import output_hashes
 
@@ -1682,7 +1213,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
     @property
     def builds_here(self) -> bool:
-        """Whether pynixd's own builder builds into this store (`_session_build_settings`)."""
+        """Whether pynixd's own builder builds into this store (`SandboxBuilder.session_build_settings`)."""
         return (
             isinstance(self, LocalBuildStore)
             and self.routes.get(BuildDerivationRequest.op) is OpRoute.pynixd
@@ -1727,34 +1258,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
 
 # `daemon.cc:271-283`: the daemon keeps its own value of these, even for a trusted client. pynixd's builder
-# keeps the client's `store` and `builders` too, as the daemons do (`KEPT_FROM_THE_DAEMON`).
-_NEVER_APPLIED = frozenset({"experimental-features", "plugin-files", "ssh-auth-sock"}) | KEPT_FROM_THE_DAEMON
-
-
-def _build_overrides(options: SetOptionsRequest | None) -> dict[str, str]:
-    """The session's settings for a build: `ClientSettings::apply` (`daemon.cc:234`).
-
-    The fixed fields of SetOptions apply first and the overrides over them.
-    `build-timeout` is the old name of `timeout`.
-    """
-    if options is None:
-        return {}
-    overrides = {
-        "keep-failed": "true" if options.keep_failed else "false",
-        "keep-going": "true" if options.keep_going else "false",
-        "fallback": "true" if options.try_fallback else "false",
-        "max-jobs": str(options.max_build_jobs),
-        "max-silent-time": str(int(options.max_silent_time)),
-        "cores": str(options.build_cores),
-        "substitute": "true" if options.use_substitutes else "false",
-    }
-    # `ClientSettings::overrides` is a `std::map`: `apply` walks it sorted.
-    overrides.update((k, v) for k, v in sorted(options.overrides.items()) if k not in _NEVER_APPLIED)
-    if "build-timeout" in overrides:
-        overrides.setdefault("timeout", overrides["build-timeout"])
-    return overrides
-
-
 @final
 class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuildStore):
     """pynixd's store whose paths are files on this machine: a chroot, an overlay, a lower store, or `/`.
@@ -1771,21 +1274,6 @@ class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuild
 class BucketDBStore(LocalDBStore):
     """pynixd's store whose NARs and narinfos are in a bucket (nixidae/nixidae#1845): no file on this machine, so no
     logs, verify, optimise or builds here yet."""
-
-
-def _input_rejected(reason: str) -> BuildDerivationResponse:
-    return BuildDerivationResponse(
-        result=BuildResult(
-            status=int(BuildResultStatus.INPUT_REJECTED),
-            error_msg=reason,
-            times_built=0,
-            is_non_deterministic=0,
-            start_time=0,
-            stop_time=0,
-            built_outputs={},
-            built_outputs_by_name={},
-        )
-    )
 
 
 def write_router(store: Store) -> WriteRouter:

@@ -38,6 +38,7 @@ from .store.local_db import LocalDBStore
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pynixd_store.builder.restriction import RecursiveServer
     from pynixd_store.builder.settings import BuildSettings
 
     from .config import PynixdSettings
@@ -74,17 +75,23 @@ async def build_pod(job_dir: Path) -> int:
         if not isinstance(local, LocalDBStore):
             raise SystemExit("pynixd build-pod: the local store is not one pynixd builds into")
         # A nested build goes to central, whose key refuses what the derivation does not build; none without it.
-        local.recursive_server = None
+        recursive = None
         if job.nested is not None:
             central = server.ctx.stores[CENTRAL]
             if not isinstance(central, DaemonStore):
                 raise SystemExit("pynixd build-pod: central is not a daemon store")
-            local.recursive_server = restricted_server(server.ctx, forward=Forward(local, central))
-        local.settings_override = planned(job)
+            recursive = restricted_server(server.ctx, forward=Forward(local, central))
+        arm(local, job, recursive)
         initiator = ReverseInitiator(server.ctx, ReverseInitiatorSettings(max_jobs=1), ticket=job.ticket)
         await initiator.serve_once()
         log.info("build_pod_released")
     return 0
+
+
+def arm(local: LocalDBStore, job: Job, recursive: RecursiveServer | None) -> None:
+    """The pod's sandbox builds with what central planned, and sends a nested build to *recursive*."""
+    local.sandbox_builder.recursive_server = recursive
+    local.sandbox_builder.settings_override = planned(job)
 
 
 def planned(job: Job) -> Callable[[BuildSettings], BuildSettings] | None:
