@@ -61,6 +61,7 @@ from .serde import (
 from .serde.auth import Role
 from .serde.context import ReadContext, RequestContext as RequestContext, WriteContext
 from .serde.protocol import OptTrusted, Verbosity
+from .service import Goals, StoreService
 from .session import Session, entered
 from .store.abilities import Ability, IndexedStore, Unsupported, WritableStore, require
 from .tracing import NO_OP_TRACE, OpTrace, SessionIdentity
@@ -259,6 +260,11 @@ class DaemonProxy:
     def build_queue(self) -> BuildQueue | None:
         """Build queue from the scheduler, or None if unconfigured."""
         return self.scheduler.queue if self.scheduler else None
+
+    @property
+    def service(self) -> StoreService:
+        """What this front serves: the local store, built for through the goals."""
+        return StoreService(self.local_store, Goals(self.ctx))
 
     @property
     def goal_engine(self) -> GoalEngine:
@@ -630,14 +636,14 @@ class DaemonProxy:
             # `daemon.cc:554,572`, before `startWork`, so Nix closes the connection.
             raise ClosingError("repairing is not allowed because you are not in 'trusted-users'")
         if isinstance(request, BuildPathsWithResultsRequest | BuildPathsRequest | QueryMissingRequest):
-            engine = self.goal_engine
-            self.request_id = engine.request_id
+            build = self.service.builds.request()
+            self.request_id = build.request_id
             try:
                 if isinstance(request, BuildPathsWithResultsRequest):
-                    return await engine.build_paths_with_results(request, client=self.client, hold=self.add_temp_roots)
+                    return await build.build_paths_with_results(request, client=self.client, hold=self.add_temp_roots)
                 if isinstance(request, BuildPathsRequest):
-                    return await engine.build_paths(request, client=self.client, hold=self.add_temp_roots)
-                return await engine.query_missing(request, client=self.client)
+                    return await build.build_paths(request, client=self.client, hold=self.add_temp_roots)
+                return await build.query_missing(request, client=self.client)
             finally:
                 self.request_id = None
 
