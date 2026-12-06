@@ -247,7 +247,12 @@ class Sandbox[X: SandboxTarget](Protocol):
         verbosity: int,
         /,
     ) -> BuildDerivationResponse: ...
-    async def post_build_hook_after(
+
+
+class PostBuild(Protocol):
+    """Nix's post-build hook of the local store (`PostBuildHook`)."""
+
+    async def after(
         self,
         request: BuildDerivationRequest,
         options: SetOptionsRequest | None,
@@ -556,8 +561,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     *S* is a builder, *T* the store a builder talks to (`talks`), *L* the
     local store, and *H* a local store that pynixd's own builder builds
     into. *sandbox* gives a builder's sandbox: the local store's, or that of
-    another local store that runs no daemon. *local_sandbox* is the local
-    store's, which runs the post-build hook after a build elsewhere.
+    another local store that runs no daemon. *post_build_hook* is the local
+    store's, which runs after a build elsewhere.
     """
 
     def __init__(
@@ -567,7 +572,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         local: L,
         local_builder: S | None,
         talks: Callable[[S], T],
-        local_sandbox: Sandbox[H] | None,
+        post_build_hook: PostBuild | None,
         sandbox: Callable[[S], Sandbox[H] | None],
         pods: Callable[[S], Pods | None],
         stores: Callable[[], Mapping[StoreId, S]],
@@ -590,7 +595,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         self.local_builder = local_builder
         """The builder that builds into the local store, or `None`; `local` answers its reads."""
         self._talks = talks
-        self.local_sandbox = local_sandbox
+        self.post_build_hook = post_build_hook
         self._sandbox = sandbox
         self._pods = pods
         """The pods a builder builds in, or `None` for a builder that is one machine."""
@@ -912,9 +917,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         and the builder runs its own as well. `build-remote-input-addressed.sh:35` counts both. The local
         goal never sees the builder's status, so an `ALREADY_VALID` answer runs the hook too.
         """
-        if store is self.local_builder or self.local_sandbox is None or not result_succeeded(resp.result):
+        if store is self.local_builder or self.post_build_hook is None or not result_succeeded(resp.result):
             return resp
-        failed = await self.local_sandbox.post_build_hook_after(
+        failed = await self.post_build_hook.after(
             build.request, build.options, output_paths(build, resp), build.post_log_and_fanout
         )
         if failed is None:

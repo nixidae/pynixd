@@ -63,7 +63,9 @@ async def test_the_pod_s_sandbox_builds_with_central_s_plan(tmp_path: Path) -> N
         schedule_mode=ScheduleMode.proxy,
     ):
         arm(store, Job(ticket=_TICKET, build_cores=7), None)
-        settings = await store.sandbox_builder.local_build_settings(_request(), None)
+        sandbox = store.sandbox_builder
+        assert sandbox is not None
+        settings = await sandbox.local_build_settings(_request(), None)
         assert isinstance(settings, BuildSettings), settings
         assert settings.build_cores == 7
-        assert not store.sandbox_builder.sandbox.builder_server
+        assert not sandbox.sandbox.builder_server

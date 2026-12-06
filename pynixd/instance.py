@@ -1122,7 +1122,7 @@ class Server:
             if self.ctx.scheduler:
                 self.ctx.scheduler.queue.tracing = self._tracing
 
-        if isinstance(local_store, LocalDBStore):
+        if isinstance(local_store, LocalDBStore) and local_store.sandbox_builder is not None:
             # Before the start: its probe advertises a recursive feature only with the server.
             local_store.sandbox_builder.recursive_server = restricted_server(self.ctx)
         await self._background.start(self._host_store, local_store, False, None, True)
@@ -1293,7 +1293,10 @@ class Server:
                 raise RuntimeError("reapi needs a local store with a database, and the scheduler")
             # A thread: grpclib and the generated protobuf code take long to import.
             reapi = await anyio.to_thread.run_sync(lambda: importlib.import_module("pynixd.reapi.server"))
-            local_store.sandbox_builder.action_server = reapi.action_server(s.reapi, local_store, self.ctx.scheduler)
+            if local_store.sandbox_builder is not None:
+                local_store.sandbox_builder.action_server = reapi.action_server(
+                    s.reapi, local_store, self.ctx.scheduler
+                )
             if s.reapi.path is not None:
                 self._spawn(reapi.serve, s.reapi, s.reapi.path, local_store, self.ctx.scheduler)
 

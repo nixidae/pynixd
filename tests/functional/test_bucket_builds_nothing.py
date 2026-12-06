@@ -66,7 +66,7 @@ async def test_a_bucket_store_runs_no_build(tmp_path: Path) -> None:
         ),
         ExternalUnixStore(ExternalUnixStoreSpec(store_id=StoreId("client"), socket_path=socket, store_path=root)) as c,
     ):
-        assert not store.builds_here
+        assert store.sandbox_builder is None
         result = (await c.call(_request(), skip_probe=True)).result
         assert result.status == BuildResultStatus.INPUT_REJECTED, (result.status, result.error_msg)
         assert "keeps no files on this machine" in result.error_msg

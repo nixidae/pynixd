@@ -63,6 +63,8 @@ async def test_the_oom_killer_halves_the_cores_until_another_failure(
         op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
     )
     store = LocalDBStore(spec)
+    sandbox = store.sandbox_builder
+    assert sandbox is not None
     stores: dict[StoreId, Store] = {StoreId("local"): store}
     said: list[str] = []
 
@@ -72,7 +74,7 @@ async def test_the_oom_killer_halves_the_cores_until_another_failure(
 
     async with Server(stores=stores, ssh_port=None, http_port=None):
         settings = dataclasses.replace(sandbox_settings(), build_cores=8)
-        resp = await store.sandbox_builder.build_here(request("oom"), settings, on_log, 3)
+        resp = await sandbox.build_here(request("oom"), settings, on_log, 3)
 
     assert ran_with == [8, 4, 2]
     assert resp.result.status == BuildResultStatus.PERMANENT_FAILURE

@@ -226,7 +226,7 @@ class Scheduler:
             local=local,
             local_builder=self.local_builder,
             talks=lambda builder: builder.store,
-            local_sandbox=local.sandbox_builder if isinstance(local, LocalDBStore) else None,
+            post_build_hook=local.post_build_hook if isinstance(local, LocalDBStore) else None,
             sandbox=self._sandbox_of,
             pods=lambda builder: builder if isinstance(builder, PodBuilder) else None,
             stores=lambda: self.stores,
@@ -267,7 +267,10 @@ class Scheduler:
         if not isinstance(local, LocalDBStore):
             return local.answers_active_builds
         daemon = local.daemon_client
-        return local.builds_here or (isinstance(daemon, DaemonStore) and daemon.answers_active_builds)
+        sandbox = local.sandbox_builder
+        return (sandbox is not None and sandbox.builds_here) or (
+            isinstance(daemon, DaemonStore) and daemon.answers_active_builds
+        )
 
     async def query_active_builds(self, request: QueryActiveBuildsRequest) -> QueryActiveBuildsResponse:
         """QueryActiveBuilds (op 48): the builds of pynixd's builder, and those of a daemon that names the feature.

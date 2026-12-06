@@ -49,7 +49,9 @@ async def test_a_bucket_local_store_builds_nothing_and_runs_the_post_build_hook(
         pynixd_writes=True,
         bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=tmp_path / "cache.sec"),
     )
-    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: LocalDBStore(spec)})
+    store = LocalDBStore(spec)
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
     scheduler = Scheduler(ctx)
     assert scheduler.local_builder is None
-    assert scheduler.executor.local_sandbox is not None
+    assert store.sandbox_builder is None
+    assert scheduler.executor.post_build_hook is store.post_build_hook

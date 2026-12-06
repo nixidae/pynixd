@@ -41,7 +41,6 @@ from pynixd_store.source import Pieces
 from .. import metrics, store as store_package, substitutable
 from ..op_routes import OpRoute, Owned
 from ..serde import (
-    BuildDerivationRequest,
     StorePath,
 )
 from ..session import current, detached
@@ -60,7 +59,7 @@ from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .no_daemon import NoDaemonStore
 from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
-from .sandbox_builder import SandboxBuilder, build_overrides
+from .sandbox_builder import PostBuildHook, SandboxBuilder, build_overrides, input_rejected
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
 if TYPE_CHECKING:
@@ -335,8 +334,10 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             )
         #: The scheduler's race over the substituters; the instance sets it at start.
         self.substitution_queue: SubstitutionQueue | None = None
-        #: pynixd's own sandbox, which builds into this store.
-        self.sandbox_builder = SandboxBuilder(self, spec)
+        #: Nix's post-build hook, after a build into this store here or elsewhere.
+        self.post_build_hook = PostBuildHook(self, spec)
+        #: pynixd's own sandbox, which builds into this store; none for a store that keeps no files here.
+        self.sandbox_builder: SandboxBuilder | None = None
         self.configured_routes = {_OP_CODES[name]: route for name, route in spec.op_routes.items()}
         for op, route in self.configured_routes.items():
             if route is OpRoute.daemon:
@@ -623,10 +624,14 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             self._marker_lock = anyio.Lock()
             self._background.spawn(self._heartbeat)
         self.db.start(self._background)
-        if isinstance(self._daemon, NoDaemonStore) and self._daemon.probes_own_builder and self.bucket is None:
-            self._daemon.feature_matrix = await self.probe_own_builder()
+        if (
+            isinstance(self._daemon, NoDaemonStore)
+            and self._daemon.probes_own_builder
+            and self.sandbox_builder is not None
+        ):
+            self._daemon.feature_matrix = await self.probe_own_builder(self.sandbox_builder)
 
-    async def probe_own_builder(self) -> dict[str, set[str]]:
+    async def probe_own_builder(self, sandbox: SandboxBuilder) -> dict[str, set[str]]:
         """What pynixd's sandbox builds into this store: nix.conf's systems and features, proven by builds.
 
         Each system nix.conf names builds a probe, and so does each of `BUILT_FEATURES` it names on each
@@ -639,7 +644,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         """
         settings = BuildSettings.from_nix_config(await self.engine.nix_config(), build_overrides(None))
         systems = {settings.system, *settings.extra_platforms}
-        features = capabilities.offered(settings, self.sandbox_builder.sandbox)
+        features = capabilities.offered(settings, sandbox.sandbox)
         built = {feature for feature in features if capabilities.kind_of(feature) is capabilities.FeatureKind.BUILT}
         labels = set(features - built)
         store_id = str(self.store_id)
@@ -647,8 +652,9 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         started = time.monotonic()
         # All at once: `PROBE_CONCURRENCY` is for an SSH server's sessions, and no SSH runs here.
         limiter = anyio.CapacityLimiter(max(1, len(systems) * max(1, len(built))))
-        proven = await probe_systems(store_id, self._send_probe, systems, limiter)
-        tested = await probe_features(store_id, self._send_probe, proven, built, limiter)
+        send = functools.partial(self._send_probe, sandbox)
+        proven = await probe_systems(store_id, send, systems, limiter)
+        tested = await probe_features(store_id, send, proven, built, limiter)
         matrix = {system: features | labels for system, features in tested.items()}
         log.info(
             "store_probed",
@@ -659,7 +665,13 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         return matrix
 
     async def _send_probe(
-        self, name: str, system: str, required_features: str, args: list[str], extra_env: dict[str, str] | None = None
+        self,
+        sandbox: SandboxBuilder,
+        name: str,
+        system: str,
+        required_features: str,
+        args: list[str],
+        extra_env: dict[str, str] | None = None,
     ) -> tuple[str, bool, str]:
         """Build one probe in pynixd's sandbox: its name, whether it built, and why it did not."""
         request = probe_request(name, system, required_features, args, extra_env)
@@ -670,20 +682,20 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
         try:
             with anyio.fail_after(_PROBE_SECONDS):
-                session = await self.sandbox_builder.session_build_settings(request, None)
+                session = await sandbox.session_build_settings(request, None)
                 if session is None:
                     return name, False, "pynixd's builder does not build into this store"
                 rejected = local_builder.rejection(request.drv_path, request.derivation, session)
                 if rejected is not None:
                     return name, False, rejected
-                settings = await self.sandbox_builder.local_build_settings(request, None, count=False)
+                settings = await sandbox.local_build_settings(request, None, count=False)
                 if isinstance(settings, NotBuiltHere):
                     return name, False, settings.reason
                 roots = self.engine.temp_roots()
                 try:
                     for path in request.derivation.output_paths().values():
                         await roots.add(path)
-                    resp = await self.sandbox_builder.build_here(request, settings, keep, Verbosity.INFO)
+                    resp = await sandbox.build_here(request, settings, keep, Verbosity.INFO)
                 finally:
                     with anyio.CancelScope(shield=True), anyio.move_on_after(_PROBE_SECONDS):
                         await roots.close()
@@ -896,8 +908,18 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         return None
 
     async def own_build_derivation(self, request: Any, suppress_last: bool = False) -> Any:
-        """pynixd's sandbox builds it (`SandboxBuilder.build_derivation`), or `None` and the daemon does."""
-        return await self.sandbox_builder.build_derivation(request)
+        """pynixd's sandbox builds it (`SandboxBuilder.build_derivation`), or `None` and the daemon does.
+
+        The scheduler refuses what no store builds when it places it; op 36 here has no scheduler.
+        """
+        if self.sandbox_builder is not None:
+            return await self.sandbox_builder.build_derivation(request)
+        if self.mode.has_daemon:
+            return None
+        return input_rejected(
+            f"store {magenta(self.store_id)} keeps no files on this machine, so pynixd builds nothing into it, "
+            "and it runs no daemon: a build needs a remote builder"
+        )
 
     async def external_builder_systems(self, options: SetOptionsRequest | None) -> frozenset[str]:
         """The systems this store's external builders take under the session's settings, the daemon's or pynixd's."""
@@ -1212,15 +1234,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         )
 
     @property
-    def builds_here(self) -> bool:
-        """Whether pynixd's own builder builds into this store (`SandboxBuilder.session_build_settings`)."""
-        return (
-            isinstance(self, LocalBuildStore)
-            and self.routes.get(BuildDerivationRequest.op) is OpRoute.pynixd
-            and self.engine.writable
-        )
-
-    @property
     def keeps_provenance(self) -> bool:
         """Both writers and the fast reads keep it: the database, when pynixd reads one, and the daemon, when one runs."""
         db = self.engine.db
@@ -1257,7 +1270,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         return DerivationOutputMapBatchResponse(outputs=result)
 
 
-# `daemon.cc:271-283`: the daemon keeps its own value of these, even for a trusted client. pynixd's builder
 @final
 class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuildStore):
     """pynixd's store whose paths are files on this machine: a chroot, an overlay, a lower store, or `/`.
@@ -1265,6 +1277,10 @@ class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuild
     A read-only one declares the same: it refuses at its first write, as Nix's `local?read-only=true` does
     (`test_nixft_read_only_store.py` holds the text).
     """
+
+    def __init__(self, spec: LocalSocketStoreSpec) -> None:
+        super().__init__(spec)
+        self.sandbox_builder = SandboxBuilder(self, spec, self.post_build_hook)
 
     def files_of(self, path: StorePath) -> Path:
         return self.engine.files_of(path)

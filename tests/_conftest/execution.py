@@ -174,7 +174,7 @@ class FakeSandbox:
             await self.during(on_log)
         return await self.build()
 
-    async def post_build_hook_after(
+    async def after(
         self,
         request: BuildDerivationRequest,
         options: SetOptionsRequest | None,
@@ -372,7 +372,7 @@ def fake_executor(
         local=local,
         local_builder=local_builder,
         talks=lambda store: store,
-        local_sandbox=here,
+        post_build_hook=here,
         sandbox=lambda store: here if store is local_builder else (sandboxes or {}).get(store.store_id),
         pods=lambda store: (pods or {}).get(store.store_id),
         stores=lambda: stores,

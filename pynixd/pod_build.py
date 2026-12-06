@@ -90,8 +90,11 @@ async def build_pod(job_dir: Path) -> int:
 
 def arm(local: LocalDBStore, job: Job, recursive: RecursiveServer | None) -> None:
     """The pod's sandbox builds with what central planned, and sends a nested build to *recursive*."""
-    local.sandbox_builder.recursive_server = recursive
-    local.sandbox_builder.settings_override = planned(job)
+    sandbox = local.sandbox_builder
+    if sandbox is None:
+        raise SystemExit(f"pynixd build-pod: store {local.store_id} keeps no files here, so it has no sandbox")
+    sandbox.recursive_server = recursive
+    sandbox.settings_override = planned(job)
 
 
 def planned(job: Job) -> Callable[[BuildSettings], BuildSettings] | None:

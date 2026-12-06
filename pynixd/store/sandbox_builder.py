@@ -1,9 +1,10 @@
 """`SandboxBuilder`: pynixd's own sandbox, which builds into one local store (`docs/design/builder.md`).
 
-The store holds one and hands it `BuildDerivation` (op 36) when no scheduler runs. The scheduler calls
-`local_build_settings` and `build_here` itself, for its own log fan-out. The builder holds the VMs, the
-recursive and action servers, the post-build hook and the registration of realisations
-(`docs/design/store-architecture.md`, step 7).
+A store whose files are on this machine (`LocalBuildStore`) holds one and hands it `BuildDerivation` (op 36)
+when no scheduler runs. The scheduler calls `local_build_settings` and `build_here` itself, for its own log
+fan-out. The builder holds the VMs, the recursive and action servers and the registration of realisations
+(`docs/design/store-architecture.md`, step 7). `PostBuildHook` runs Nix's post-build hook: every local store
+has one, as a build on another store runs it too.
 """
 
 from __future__ import annotations
@@ -38,9 +39,9 @@ from pynixd_store.signing import hash_keyed_realisation_fingerprint, read_secret
 from .. import metrics, store as store_package
 from ..activity import BuildActivity, PostBuildHookActivity
 from ..connection import KEPT_FROM_THE_DAEMON
+from ..op_routes import OpRoute
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
-from .abilities import LocalBuildStore
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -53,10 +54,11 @@ if TYPE_CHECKING:
 
     from ..config import LocalSocketStoreSpec
     from ..serde import SetOptionsRequest, StorePath
-    from .local_db import LocalDBStore
+    from .local_db import DiskDBStore, LocalDBStore
 
 log = structlog.get_logger(__name__)
 
+# `daemon.cc:271-283`: the daemon keeps its own value of these, even for a trusted client. pynixd's builder
 # keeps the client's `store` and `builders` too, as the daemons do (`KEPT_FROM_THE_DAEMON`).
 _NEVER_APPLIED = frozenset({"experimental-features", "plugin-files", "ssh-auth-sock"}) | KEPT_FROM_THE_DAEMON
 
@@ -64,9 +66,10 @@ _NEVER_APPLIED = frozenset({"experimental-features", "plugin-files", "ssh-auth-s
 class SandboxBuilder:
     """pynixd's sandbox for *target*: what builds there, the build, and what Nix does after it."""
 
-    def __init__(self, target: LocalDBStore, spec: LocalSocketStoreSpec) -> None:
+    def __init__(self, target: DiskDBStore, spec: LocalSocketStoreSpec, hook: PostBuildHook) -> None:
         #: The store the sandbox builds into: its engine registers the outputs.
         self.target = target
+        self.hook = hook
         self._nix_version_command = (spec.nix_bin, spec.environment)
         self._nix_version: str | None = None
         #: What a recursive-nix build's builder talks to; the instance sets it at start, and without it the daemon
@@ -105,13 +108,7 @@ class SandboxBuilder:
         target = self.target
         client = current().client
         options = client.options if client is not None else None
-        # The scheduler refuses what no store builds when it places it; op 36 here has no scheduler.
         session = await self.session_build_settings(request, options)
-        if session is None and not isinstance(target, LocalBuildStore) and not target.mode.has_daemon:
-            return input_rejected(
-                f"store {magenta(target.store_id)} keeps no files on this machine, so pynixd builds nothing into it, "
-                "and it runs no daemon: a build needs a remote builder"
-            )
         if session is not None:
             refusal = local_builder.rejection(request.drv_path, request.derivation, session)
             # With no daemon, no build hook takes what pynixd refuses.
@@ -181,7 +178,7 @@ class SandboxBuilder:
         self, request: BuildDerivationRequest, options: SetOptionsRequest | None
     ) -> BuildSettings | None:
         """The store's settings under the session's, or `None` when pynixd builds nothing here."""
-        if not self.target.builds_here:
+        if not self.builds_here:
             return None
         # `builtin:fetchurl` sends `nixVersion` in its User-Agent.
         if request.derivation.builder == "builtin:fetchurl" and self._nix_version is None:
@@ -190,6 +187,11 @@ class SandboxBuilder:
         return BuildSettings.from_nix_config(
             await self.target.engine.nix_config(), build_overrides(options), nix_version=self._nix_version or ""
         )
+
+    @property
+    def builds_here(self) -> bool:
+        """Whether this sandbox builds at all: op 36 of the target takes pynixd's route, and the target is writable."""
+        return self.target.routes.get(BuildDerivationRequest.op) is OpRoute.pynixd and self.target.engine.writable
 
     def _left_to_the_daemon(self, request: BuildDerivationRequest, reason: str, *, count: bool) -> None:
         log.info("build_left_to_the_daemon", drv=str(request.drv_path), reason=reason)
@@ -374,7 +376,7 @@ class SandboxBuilder:
                 )
             # Inside `actBuild`, which the goal keeps until it ends (`derivation-building-goal.cc:1079`).
             if settings.post_build_hook and built.status is BuildResultStatus.BUILT:
-                failure = await self._post_build_hook(settings, request.drv_path, built.paths.values(), on_log)
+                failure = await self.hook.run(settings, request.drv_path, built.paths.values(), on_log)
                 if failure is not None:
                     built = dataclasses.replace(built, status=BuildResultStatus.MISC_FAILURE, error_msg=failure)
         finally:
@@ -419,7 +421,15 @@ class SandboxBuilder:
             )
         )
 
-    async def post_build_hook_after(
+
+class PostBuildHook:
+    """Nix's post-build hook for one local store, *target*: after a build here, and after one on another store."""
+
+    def __init__(self, target: LocalDBStore, spec: LocalSocketStoreSpec) -> None:
+        self.target = target
+        self._nix_command = (spec.nix_bin, spec.environment)
+
+    async def after(
         self,
         request: BuildDerivationRequest,
         options: SetOptionsRequest | None,
@@ -430,14 +440,12 @@ class SandboxBuilder:
 
         The daemon of the target store never sees that build, so pynixd runs the hook whatever the route.
         """
-        settings = BuildSettings.from_nix_config(
-            await self.target.engine.nix_config(), build_overrides(options), nix_version=self._nix_version or ""
-        )
+        settings = BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(options))
         if not settings.post_build_hook:
             return None
-        return await self._post_build_hook(settings, request.drv_path, out_paths, on_log)
+        return await self.run(settings, request.drv_path, out_paths, on_log)
 
-    async def _post_build_hook(
+    async def run(
         self,
         settings: BuildSettings,
         drv_path: StorePath,
@@ -448,7 +456,7 @@ class SandboxBuilder:
 
         The hook gets the daemon's environment, and `NIX_CONFIG` holds every setting as the session set them.
         """
-        nix_bin, extra_env = self._nix_version_command
+        nix_bin, extra_env = self._nix_command
         env = nix_environment(self.target.engine.layout, extra_env)
         # An inherited `NIX_CONFIG` wins (`hooks.post_build_hook`), so the dump would go unused.
         config = (
