@@ -2,7 +2,8 @@
 
 The local store builds in place: it holds the derivation and its outputs, and pulls nothing. Another local store
 with no daemon gets the inputs, holds them and the outputs, and gives the outputs back. A store that runs a daemon
-takes what the sandbox refuses. A pod builder comes before another store's sandbox, and after the local one's.
+takes what the sandbox refuses. A pod builder comes before any sandbox; the local builder is never a pod builder
+(`Scheduler.builder_for`). Which builders get a sandbox at all: `tests/functional/test_sandbox_of.py`.
 """
 
 from __future__ import annotations
@@ -111,13 +112,13 @@ async def test_another_local_store_that_runs_a_daemon_builds_through_it() -> Non
     store.conn.answer = answering(BuildResultStatus.BUILT)
     queue = BuildQueue()
     build = await _build(queue, remote=True)
-    # `FakeSandbox` with no `build` raises when asked.
+    # `FakeSandbox` with no settings refuses, and with no `build` raises when asked.
     await fake_executor(queue, {OTHER: store}, sandboxes={OTHER: FakeSandbox(store_id=OTHER)}).run(build, store)
     assert _asked_to_build(store)
     assert _status(build) == BuildResultStatus.BUILT
 
 
-async def test_a_pod_builder_comes_before_another_store_s_sandbox() -> None:
+async def test_a_pod_builder_comes_before_a_sandbox() -> None:
     store = FakeStore(OTHER)
     store.runs_daemon = False
     pods = FakePods(OTHER)
@@ -127,14 +128,4 @@ async def test_a_pod_builder_comes_before_another_store_s_sandbox() -> None:
         build, store
     )
     assert len(pods.pods) == 1
-    assert _status(build) == BuildResultStatus.BUILT
-
-
-async def test_the_local_sandbox_comes_before_a_pod_builder() -> None:
-    store = FakeStore(LOCAL_STORE_ID)
-    pods = FakePods(LOCAL_STORE_ID)
-    queue = BuildQueue()
-    build = await _build(queue)
-    await fake_executor(queue, {LOCAL_STORE_ID: store}, here=_building(), pods={LOCAL_STORE_ID: pods}).run(build, store)
-    assert pods.pods == []
     assert _status(build) == BuildResultStatus.BUILT

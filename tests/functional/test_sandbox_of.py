@@ -1,0 +1,40 @@
+"""Which builders pynixd's own sandbox builds for: the local store's, and another local store's that runs no daemon.
+
+The local store's daemon takes what its sandbox refuses (`Executor.run`). Another local store's daemon takes every
+build, so the scheduler gives it no sandbox.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
+from pynixd.config import PynixdSettings
+from pynixd.context import PynixdContext
+from pynixd.scheduler import Scheduler
+from pynixd.store import LocalDBStore
+from tests.conftest import make_test_spec
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+NO_DAEMON = StoreId("no-daemon")
+DAEMON = StoreId("daemon")
+
+
+def _store(store_id: StoreId, path: Path, *, daemon: bool) -> LocalDBStore:
+    return LocalDBStore(make_test_spec(store_id=store_id, store_path=path / store_id, no_probe=True, daemon=daemon))
+
+
+async def test_the_scheduler_gives_a_sandbox_to_the_local_store_and_to_one_with_no_daemon(tmp_path: Path) -> None:
+    local = _store(LOCAL_STORE_ID, tmp_path, daemon=True)
+    no_daemon = _store(NO_DAEMON, tmp_path, daemon=False)
+    daemon = _store(DAEMON, tmp_path, daemon=True)
+    ctx = PynixdContext(
+        settings=PynixdSettings(), _stores={LOCAL_STORE_ID: local, NO_DAEMON: no_daemon, DAEMON: daemon}
+    )
+    scheduler = Scheduler(ctx)
+    assert scheduler.local_builder is not None
+    assert scheduler._sandbox_of(scheduler.local_builder) is local.sandbox_builder
+    assert scheduler._sandbox_of(scheduler.stores[NO_DAEMON]) is no_daemon.sandbox_builder
+    assert scheduler._sandbox_of(scheduler.stores[DAEMON]) is None

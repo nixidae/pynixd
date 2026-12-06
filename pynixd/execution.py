@@ -555,8 +555,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
 
     *S* is a builder, *T* the store a builder talks to (`talks`), *L* the
     local store, and *H* a local store that pynixd's own builder builds
-    into. *here* is that builder for the local store, or `None` when a daemon
-    builds for it.
+    into. *sandbox* gives a builder's sandbox: the local store's, or that of
+    another local store that runs no daemon. *local_sandbox* is the local
+    store's, which runs the post-build hook after a build elsewhere.
     """
 
     def __init__(
@@ -566,8 +567,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         local: L,
         local_builder: S | None,
         talks: Callable[[S], T],
-        here: Sandbox[H] | None,
-        sandbox_at: Callable[[StoreId], Sandbox[H] | None],
+        local_sandbox: Sandbox[H] | None,
+        sandbox: Callable[[S], Sandbox[H] | None],
         pods: Callable[[S], Pods | None],
         stores: Callable[[], Mapping[StoreId, S]],
         settings: StoreRankingSettings,
@@ -589,8 +590,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         self.local_builder = local_builder
         """The builder that builds into the local store, or `None`; `local` answers its reads."""
         self._talks = talks
-        self.here = here
-        self._sandbox_at = sandbox_at
+        self.local_sandbox = local_sandbox
+        self._sandbox = sandbox
         self._pods = pods
         """The pods a builder builds in, or `None` for a builder that is one machine."""
         self._stores = stores
@@ -638,51 +639,20 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         build_resp: BuildDerivationResponse | None = None
         completed = False
         try:
-            here = self.here
-            if store is self.local_builder and here is not None:
-                settings = await here.local_build_settings(build.request, build.options)
-                if not isinstance(settings, NotBuiltHere):
-                    settings = capped(settings, build.cores_cap)
-                    # `derivation-building-goal.cc:44`, `derivation-goal.cc:67`: the derivation and its outputs.
-                    # The collector matches hash parts, so the `.lock` and `.drv.chroot` beside them stay too.
-                    roots = here.target.engine.temp_roots()
-                    try:
-                        await _hold(
-                            roots,
-                            [build.request.drv_path, *build.request.derivation.output_paths().values()],
-                            here.target.store_id,
-                        )
-                        await self.build_in_sandbox(build, store, here, settings)
-                    finally:
-                        with anyio.CancelScope(shield=True), anyio.move_on_after(ROOTS_CLOSE_SECONDS):
-                            await roots.close()
-                    return
-                if not store.runs_daemon:
-                    await self._fail_unbuildable(build, _cannot_build_there(build, store.store_id, settings))
-                    return
             if (pods := self._pods(store)) is not None:
                 build_resp, completed = await self.build_in_pod(build, pods, store)
                 if build_resp is not None and not completed:
                     await self.queue.complete(build.build_id, build_resp)
                     self.trigger()
                 return
-            # A local store with no daemon has none to delegate to: pynixd builds into it itself.
-            other = self._sandbox_at(store.store_id)
-            if other is not None and not store.runs_daemon:
-                settings = await other.local_build_settings(build.request, build.options)
-                if isinstance(settings, NotBuiltHere):
+            if (sandbox := self._sandbox(store)) is not None:
+                settings = await sandbox.local_build_settings(build.request, build.options)
+                if not isinstance(settings, NotBuiltHere):
+                    await self.build_in_sandbox_holding(build, store, sandbox, capped(settings, build.cores_cap))
+                    return
+                if not store.runs_daemon:
                     await self._fail_unbuildable(build, _cannot_build_there(build, store.store_id, settings))
                     return
-                settings = capped(settings, build.cores_cap)
-                roots = other.target.engine.temp_roots()
-                try:
-                    with build.trace.phase(Phase.INPUTS):
-                        await self.send_inputs(build, other.target, roots)
-                    await self.build_in_sandbox(build, store, other, settings, roots)
-                finally:
-                    with anyio.CancelScope(shield=True), anyio.move_on_after(ROOTS_CLOSE_SECONDS):
-                        await roots.close()
-                return
             build_resp, completed = await self._build_remote(build, self._talks(store), store)
 
         except Exception as e:
@@ -773,6 +743,33 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         await build.post_log_and_fanout(LogNext(text=f"{message}\n"))
         await self.queue.fail(build.build_id, message, BuildResultStatus.INPUT_REJECTED)
         self.trigger()
+
+    async def build_in_sandbox_holding(
+        self, build: QueuedBuild, store: S, sandbox: Sandbox[H], settings: BuildSettings
+    ) -> None:
+        """`build_in_sandbox` under temporary roots on the sandbox's target, closed when it ends.
+
+        Into the local store the roots hold the derivation and its outputs. Into another local store they hold
+        the input closure that `send_inputs` sends first, and then the outputs until the pull ends.
+        """
+        roots = sandbox.target.engine.temp_roots()
+        try:
+            if store is self.local_builder:
+                # `derivation-building-goal.cc:44`, `derivation-goal.cc:67`: the derivation and its outputs.
+                # The collector matches hash parts, so the `.lock` and `.drv.chroot` beside them stay too.
+                await _hold(
+                    roots,
+                    [build.request.drv_path, *build.request.derivation.output_paths().values()],
+                    sandbox.target.store_id,
+                )
+                await self.build_in_sandbox(build, store, sandbox, settings)
+            else:
+                with build.trace.phase(Phase.INPUTS):
+                    await self.send_inputs(build, sandbox.target, roots)
+                await self.build_in_sandbox(build, store, sandbox, settings, roots)
+        finally:
+            with anyio.CancelScope(shield=True), anyio.move_on_after(ROOTS_CLOSE_SECONDS):
+                await roots.close()
 
     async def build_in_sandbox(
         self,
@@ -915,9 +912,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         and the builder runs its own as well. `build-remote-input-addressed.sh:35` counts both. The local
         goal never sees the builder's status, so an `ALREADY_VALID` answer runs the hook too.
         """
-        if store is self.local_builder or self.here is None or not result_succeeded(resp.result):
+        if store is self.local_builder or self.local_sandbox is None or not result_succeeded(resp.result):
             return resp
-        failed = await self.here.post_build_hook_after(
+        failed = await self.local_sandbox.post_build_hook_after(
             build.request, build.options, output_paths(build, resp), build.post_log_and_fanout
         )
         if failed is None:

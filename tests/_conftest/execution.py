@@ -366,13 +366,14 @@ def fake_executor(
     """An executor over fake stores. The local builder is `stores["local"]`, or a fresh one."""
     local = local or FakeLocal()
     streamed = stream or Streamed()
+    local_builder = stores.get(LOCAL_STORE_ID) or FakeStore(LOCAL_STORE_ID)
     return Executor(
         queue=queue,
         local=local,
-        local_builder=stores.get(LOCAL_STORE_ID) or FakeStore(LOCAL_STORE_ID),
+        local_builder=local_builder,
         talks=lambda store: store,
-        here=here,
-        sandbox_at=lambda store_id: (sandboxes or {}).get(store_id),
+        local_sandbox=here,
+        sandbox=lambda store: here if store is local_builder else (sandboxes or {}).get(store.store_id),
         pods=lambda store: (pods or {}).get(store.store_id),
         stores=lambda: stores,
         settings=settings or StoreRankingSettings(),
