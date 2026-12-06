@@ -53,7 +53,7 @@ from pynixd_store.signing import (
 )
 from pynixd_store.source import Pieces
 
-from .. import metrics, store as store_package
+from .. import metrics, store as store_package, substitutable
 from ..activity import BuildActivity, PostBuildHookActivity
 from ..connection import KEPT_FROM_THE_DAEMON
 from ..op_routes import OpRoute, Owned
@@ -105,7 +105,6 @@ if TYPE_CHECKING:
     from pynixd_store.builder.restriction import ActionServer, RecursiveServer
     from pynixd_store.builder.spec import AwsCredentials
     from pynixd_store.builder.usage import BuildUsage
-    from pynixd_store.content_address import ContentAddress
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import SyncReader
     from pynixd_store.source import Source
@@ -1573,130 +1572,18 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         await self.engine.register_drv_output(drv_key, output_name, out_path, sigs, by_path=by_path)
         return RegisterDrvOutputResponse()
 
+    # The route of ops 32, 21 and 30 names these methods (`OWNED`), and the shadow compares them, until 9c.
     async def own_query_substitutable_paths(self, request: Any, suppress_last: bool = False) -> Any:
-        """QuerySubstitutablePaths: the paths some substituter holds, from the scheduler's race.
-
-        `Store::querySubstitutablePaths` at `store-api.cc:504` skips each
-        substituter without `want-mass-query` (`:526`), so a cache that opts
-        out of mass queries gets none, and pynixd skips it too
-        (`binary-cache.sh:53`). Nix then asks the others one after another;
-        pynixd asks them at once for each path and takes the first hit
-        (`SubstitutionQueue.can_substitute`). The set is the same: a path
-        counts when any of them holds it.
-
-        A client that names its own substituters is asked of backends for
-        those (`SubstitutionQueue.substituters_for`). A substituter no backend
-        stands for, the client's or the daemon's, sends the question to the
-        daemon. Without `substitute`, nothing is substitutable
-        (`store-api.cc:506`).
-        """
-        from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsResponse
-
-        queue = self.substitution_queue
-        if queue is None:
-            return None
-        stores = await queue.substituters_for(current().client)
-        if stores is None:
-            return None
-        massed = tuple(store for store in stores if store.store.want_mass_query)
-        if not massed:
-            return QuerySubstitutablePathsResponse.fast(paths=set())
-
-        found: set[StorePath] = set()
-
-        async def ask(path: StorePath) -> None:
-            if (await queue.can_substitute(path, massed)).available:
-                found.add(path)
-
-        async with anyio.create_task_group() as tg:
-            for path in request.paths:
-                tg.start_soon(ask, path)
-        return QuerySubstitutablePathsResponse.fast(paths=found)
+        """QuerySubstitutablePaths over the goals' queue (`substitutable.substitutable_paths`)."""
+        return await substitutable.substitutable_paths(self.substitution_queue, request)
 
     async def own_query_substitutable_path_info(self, request: Any, suppress_last: bool = False) -> Any:
-        """QuerySubstitutablePathInfo (`daemon.cc:819`): op 30 for one path, with no path in the answer."""
-        from nix_daemon_protocol.query_substitutable_path_info import (
-            QuerySubstitutablePathInfoResponse,
-            UnkeyedSubstitutablePathInfo,
-        )
-
-        found = await self._substitutable_path_infos({request.path: None})
-        if found is None:
-            return None
-        if not found:
-            return QuerySubstitutablePathInfoResponse.fast(found=False)
-        (info,) = found
-        return QuerySubstitutablePathInfoResponse.fast(
-            found=True,
-            info=UnkeyedSubstitutablePathInfo(
-                deriver=info.deriver,
-                references=info.references,
-                download_size=info.download_size,
-                nar_size=info.nar_size,
-            ),
-        )
+        """QuerySubstitutablePathInfo over the goals' queue (`substitutable.substitutable_path_info`)."""
+        return await substitutable.substitutable_path_info(self.substitution_queue, request)
 
     async def own_query_substitutable_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
-        """QuerySubstitutablePathInfos (`daemon.cc:837`): what a substituter knows of each path it holds.
-
-        A content address lets a substituter of another store directory hold the path (`store-api.cc:461`).
-        """
-        from nix_daemon_protocol.query_substitutable_path_infos import QuerySubstitutablePathInfosResponse
-        from pynixd_store.content_address import ContentAddress
-
-        addresses = {path: ContentAddress.parse(str(ca)) if ca else None for path, ca in request.paths.items()}
-        found = await self._substitutable_path_infos(addresses)
-        if found is None:
-            return None
-        return QuerySubstitutablePathInfosResponse.fast(infos=found)
-
-    async def _substitutable_path_infos(self, paths: Mapping[StorePath, ContentAddress | None]) -> list[Any] | None:
-        """What the highest-priority backend holding each path knows of it, in Nix's map order.
-
-        `querySubstitutablePathInfos` (`misc.cc:90`) walks the substituters
-        in priority order and takes the first that holds the path, which is
-        the one `SubstitutionQueue.get_substituter` picks. Without
-        `substitute` nothing is substitutable (`misc.cc:92`). `None` where
-        the daemon answers, as `own_query_substitutable_paths` decides.
-
-        NIX-DEVIATION (#27): a substituter whose query fails reads as one
-        that lacks the path. With `fallback` off Nix raises that error
-        (`misc.cc:151`). pynixd's race counts the failure against the
-        store's health instead, so one unreachable cache does not fail every
-        plan. To reverse it, measure how often a plan fails that way on Nix.
-        """
-        from nix_daemon_protocol.query_substitutable_path_infos import SubstitutablePathInfo
-
-        queue = self.substitution_queue
-        if queue is None:
-            return None
-        stores = await queue.substituters_for(current().client)
-        if stores is None:
-            return None
-        if not stores:
-            return []
-
-        found: list[SubstitutablePathInfo] = []
-
-        async def ask(path: StorePath, ca: ContentAddress | None) -> None:
-            candidate = await queue.get_substituter(path, stores, ca=ca)
-            if candidate is None:
-                return
-            info = candidate.path_info.info
-            found.append(
-                SubstitutablePathInfo(
-                    path=path,
-                    deriver=info.deriver,
-                    references=set(info.references),
-                    download_size=candidate.download_size,
-                    nar_size=info.nar_size,
-                )
-            )
-
-        async with anyio.create_task_group() as tg:
-            for path, ca in paths.items():
-                tg.start_soon(ask, path, ca)
-        return sorted(found, key=lambda info: info.path.name)
+        """QuerySubstitutablePathInfos over the goals' queue (`substitutable.substitutable_path_infos`)."""
+        return await substitutable.substitutable_path_infos(self.substitution_queue, request)
 
     async def own_find_roots(self, request: Any, suppress_last: bool = False) -> Any:
         """FindRoots: every root and the links that name it, uncensored (`gc.cc:319`).
