@@ -40,21 +40,26 @@ from .tracing import Phase
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
+    from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.aliases import StorePathSet
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
 
     from .build_queue import QueuedBuild
+    from .config import BuildPodStoreSpec
     from .execution import Answers, BuildConn, Named, Streams, Talks
     from .monitor import ResourceMonitor
+    from .pod_size import PodSize
     from .pressure import BuildLimit
+    from .provisioning.kubernetes import RunnerPod
     from .psi import CpuUtil
-    from .serde import BuildDerivationResponse, SetOptionsRequest
+    from .serde import BuildDerivationRequest, BuildDerivationResponse, SetOptionsRequest
     from .store.base import Store
+    from .store.build_pods import BuildPodStore, PodAttempt, PodTimes
     from .store.scheduled import ScheduledStore
 
-__all__ = ["Builder", "RemoteBuild"]
+__all__ = ["Builder", "PodBuilder", "RemoteBuild"]
 
 log = structlog.get_logger(__name__)
 
@@ -66,6 +71,8 @@ SILENT_BUILD_PROBE = 600.0
 """How long a build on a builder is silent before pynixd asks its daemon for a fresh handshake."""
 HANDSHAKE_TIMEOUT = 60.0
 """How long that handshake may take before pynixd moves the build to another store."""
+_FIXED_WEIGHT = 0.3
+"""How far one pod moves a pod builder's fixed cost: the mean follows a cluster whose load changes."""
 
 
 class Builder:
@@ -83,6 +90,9 @@ class Builder:
         """No new build goes here: a drain before removal, or a single-use machine after its build."""
         self.disk_full_until = 0.0
         """Until when a build failed here for want of disk; read when no disk sample is known."""
+        self.setup_seconds: float | None = None
+        """What a build here costs beyond its own run and transfers, as measured; `None` takes
+        `ranking.remote_setup_seconds`. A pod builder learns its pods' fixed cost (`PodBuilder`)."""
 
     def __repr__(self) -> str:
         return f"Builder({self.store_id!r})"
@@ -150,10 +160,6 @@ class Builder:
         return self.store.feature_matrix
 
     @property
-    def setup_seconds(self) -> float | None:
-        return self.store.setup_seconds
-
-    @property
     def in_flight(self) -> int:
         return self.store.in_flight
 
@@ -162,6 +168,56 @@ class Builder:
 
     async def until_idle(self) -> None:
         await self.store.until_idle()
+
+
+class PodBuilder(Builder):
+    """A builder whose every build is a Kubernetes pod of its own (`store/build_pods.py`).
+
+    *pods* is the spec's store: it holds no paths, makes each pod and is armed and swept as a store. The
+    builder holds what a build here learns: the fixed cost of a pod.
+    """
+
+    def __init__(self, pods: BuildPodStore, builds_into: Store) -> None:
+        super().__init__(pods, builds_into)
+        self.pods = pods
+
+    @property
+    def spec(self) -> BuildPodStoreSpec:
+        return self.pods.spec
+
+    @property
+    def template_paths(self) -> Mapping[str, frozenset[str]]:
+        return self.pods.template_paths
+
+    @property
+    def runners(self) -> Mapping[str, RunnerPod | None]:
+        return self.pods.runners
+
+    async def pick_template(self) -> str:
+        return await self.pods.pick_template()
+
+    def attempt(
+        self,
+        request: BuildDerivationRequest,
+        farm_root: str | None = None,
+        depth: int = 0,
+        template: str | None = None,
+        runner_root: str | None = None,
+        size: PodSize | None = None,
+        traceparent: str = "",
+    ) -> AbstractAsyncContextManager[PodAttempt]:
+        return self.pods.attempt(
+            request, farm_root, depth, template, runner_root=runner_root, size=size, traceparent=traceparent
+        )
+
+    def learn_fixed(self, times: PodTimes) -> None:
+        """Move the fixed cost, which the placement adds to each build here, toward this pod's."""
+        fixed = times.fixed()
+        if fixed is None:
+            return
+        old = self.setup_seconds
+        self.setup_seconds = fixed if old is None else old + _FIXED_WEIGHT * (fixed - old)
+        log.info("build_pod_fixed_seconds", store_id=self.store_id, pod=fixed, store=self.setup_seconds)
 
 
 class _OutputClock:

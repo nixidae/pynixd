@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
-from pynixd.config import PynixdSettings
+from pynixd.builders import PodBuilder
+from pynixd.config import BuildPodStoreSpec, PynixdSettings
 from pynixd.context import PynixdContext
 from pynixd.scheduler import Scheduler
 from tests.functional.mock_store import MockStore
@@ -90,3 +91,19 @@ def test_the_allocator_ranks_the_builder_the_scheduler_holds() -> None:
     joined = stores[StoreId("joined")] = _store("joined")
     scheduler.on_store_added(joined)
     assert scheduler.allocator.stores[StoreId("joined")] is scheduler.stores[StoreId("joined")]
+
+
+def test_a_build_pod_store_gets_a_pod_builder_the_executor_sends_to_pods() -> None:
+    """A pod's outputs come in as a remote's: the builder builds into its own store, never the local one, or the
+    executor's checks `is local_builder` sign nothing and pass the client's cores and post-build hook through."""
+    scheduler, stores = _scheduler()
+    pods = stores[StoreId("pods")] = BuildPodStoreSpec(templates=["buildpod"], central_host="10.0.0.1").to_store("pods")
+
+    builder = scheduler.stores[StoreId("pods")]
+
+    assert isinstance(builder, PodBuilder)
+    assert builder.pods is pods
+    assert builder.builds_into is not stores[LOCAL_STORE_ID]
+    assert builder is not scheduler.executor.local_builder
+    assert scheduler.executor._pods(builder) is builder  # noqa: SLF001 -- the dispatch is the unit under test
+    assert scheduler.executor._pods(scheduler.stores[REMOTE]) is None  # noqa: SLF001 -- as above

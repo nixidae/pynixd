@@ -204,9 +204,13 @@ class FakePods:
         self.answer = answer or answering(BuildResultStatus.BUILT)
         self.raises = raises
         self.pods: list[FakeStore] = []
+        self.learned: list[PodTimes] = []
 
     async def pick_template(self) -> str:
         return "template"
+
+    def learn_fixed(self, times: PodTimes) -> None:
+        self.learned.append(times)
 
     @contextlib.asynccontextmanager
     async def attempt(
@@ -225,7 +229,9 @@ class FakePods:
         pod = FakeStore(StoreId(f"{self.store_id}/pynixd-build-0"))
         pod.conn.answer = self.answer
         self.pods.append(pod)
-        yield PodAttempt("pynixd-build-0", cast("Any", pod), BuildPodWatch("pynixd"), PodTimes(asked=0.0))
+        yield PodAttempt(
+            "pynixd-build-0", cast("Any", pod), BuildPodWatch("pynixd"), PodTimes(asked=0.0, registered=2.0)
+        )
 
 
 type End = FakeStore | FakeLocal | FakeSandbox

@@ -54,6 +54,7 @@ from .store.build_pods import (
     RUNNER_ROOT_NAME,
     PodAttempt,
     PodDisrupted,
+    PodTimes,
     PodUnplaced,
     checked_result,
     farm_references,
@@ -281,6 +282,7 @@ class Pods(Named, Protocol):
         size: PodSize | None = None,
         traceparent: str = "",
     ) -> AbstractAsyncContextManager[PodAttempt]: ...
+    def learn_fixed(self, times: PodTimes, /) -> None: ...
 
 
 class Streams[E](Protocol):
@@ -938,6 +940,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
                         confined=True,
                         before_complete=report_times,
                     )
+                store.learn_fixed(attempt.times)
         except PodUnplaced:
             build.pod_unplaced = True
             raise

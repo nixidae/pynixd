@@ -128,9 +128,6 @@ class ScheduledStore(Store):
         self.builds_running: Callable[[], int] | None = None
         """The builds that hold a slot here, as the scheduler counts them for its gate. `None`: no
         scheduler places builds here, so none run."""
-        self.setup_seconds: float | None = None
-        """What a build here costs beyond its own run and transfers, as measured; `None` takes
-        `ranking.remote_setup_seconds`. A build pod store learns its pods' fixed cost (`BuildPodStore`)."""
         metrics.STORE_PRESSURE.register(self)
         self.monitor: ResourceMonitor | None = None
         self.consecutive_failures: int = 0

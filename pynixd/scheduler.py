@@ -37,7 +37,7 @@ from .allocator import (
     TelemetryStoreRanker,
 )
 from .build_queue import BuildQueue, QueuedBuild
-from .builders import Builder, RemoteBuild
+from .builders import Builder, PodBuilder, RemoteBuild
 from .command_options import PynixdOption
 from .exceptions import PynixdError, error_text
 from .execution import Executor
@@ -227,7 +227,7 @@ class Scheduler:
             talks=lambda builder: builder.store,
             here=local if isinstance(local, LocalDBStore) else None,
             sandbox_at=self._sandbox_at,
-            pods=lambda builder: builder.store if isinstance(builder.store, BuildPodStore) else None,
+            pods=lambda builder: builder if isinstance(builder, PodBuilder) else None,
             stores=lambda: self.stores,
             settings=self.ranker.settings,
             trigger=self.trigger,
@@ -254,7 +254,9 @@ class Scheduler:
         """The builder of *store*, made on first sight; another store object under a known id is another builder."""
         builder = self._builders.get(store.store_id)
         if builder is None or builder.store is not store:
-            builder = self._builders[store.store_id] = Builder(store, builds_into)
+            builder = self._builders[store.store_id] = (
+                PodBuilder(store, builds_into) if isinstance(store, BuildPodStore) else Builder(store, builds_into)
+            )
         return builder
 
     @property

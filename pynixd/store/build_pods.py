@@ -82,8 +82,6 @@ log = structlog.get_logger(__name__)
 
 _DELETE_SECONDS: Final = 30.0
 _SWEEP_RETRY_SECONDS: Final = 10.0
-_FIXED_WEIGHT: Final = 0.3
-"""How far one pod moves the store's fixed cost: the mean follows a cluster whose load changes."""
 _POD_END_SECONDS: Final = 10.0
 """How long a broken pod connection waits for the pod's status, which says whether Kubernetes took the pod."""
 
@@ -228,15 +226,6 @@ class BuildPodStore(ScheduledStore):
         """By template, the store paths it names, which the farm of its pod holds; `arm` reads them."""
         self.runners: dict[str, RunnerPod | None] = {}
         """By template, its runner container; `arm` reads them."""
-
-    def _learn_fixed(self, times: PodTimes) -> None:
-        """Move the store's fixed cost, which the placement adds to each build here, toward this pod's."""
-        fixed = times.fixed()
-        if fixed is None:
-            return
-        old = self.setup_seconds
-        self.setup_seconds = fixed if old is None else old + _FIXED_WEIGHT * (fixed - old)
-        log.info("build_pod_fixed_seconds", store_id=self.store_id, pod=fixed, store=self.setup_seconds)
 
     async def sweep(self) -> None:
         """Delete the store's pods an earlier process left, once the API server answers.
@@ -532,7 +521,6 @@ class BuildPodStore(ScheduledStore):
                     finally:
                         if times.ended is None:
                             times.ended = time.monotonic()
-            self._learn_fixed(times)
         except ProviderError as error:
             raise InfrastructureError(str(error)) from error
         finally:

@@ -546,7 +546,7 @@ Answered 2026-11-23. Every item is decided.
    one-second relist (read, not measured alone). The levers, largest first:
    the result over the pod's SSH session in place of the termination
    message (1 s); a pod without a server start (1 s); a faster Python start.
-   The store learns its fixed cost from each pod (`BuildPodStore.setup_seconds`),
+   The builder learns its fixed cost from each pod (`PodBuilder.setup_seconds`),
    and the build history records the pod's build alone.
 
    **Measured** (run `nkunsb1`, the runner pod, 2026-11-25): 6.9 s for a

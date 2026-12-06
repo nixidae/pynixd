@@ -16,6 +16,7 @@ from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd.build_job import CENTRAL_SECONDS, CentralPart, read_seconds, seconds_line
+from pynixd.builders import PodBuilder
 from pynixd.config import (
     BuildPodFarmSpec,
     BuildPodStoreSpec,
@@ -330,24 +331,37 @@ def test_build_pod_makes_a_home_the_pod_names(tmp_path: Path, monkeypatch: pytes
     assert os.environ["HOME"] == str(home)
 
 
-def test_a_build_pod_store_learns_its_fixed_cost() -> None:
+def _pod_builder() -> PodBuilder:
     store = BuildPodStoreSpec(templates=["buildpod"], central_host="10.0.0.1").to_store("pods")
-
-    assert store.setup_seconds is None
-    store._learn_fixed(PodTimes(asked=0.0, registered=5.0))  # noqa: SLF001 -- the update rule is the unit under test
-    assert store.setup_seconds == 5.0
-    store._learn_fixed(PodTimes(asked=0.0, registered=15.0))  # noqa: SLF001 -- as above
-    assert store.setup_seconds == pytest.approx(8.0)
+    return PodBuilder(store, store)
 
 
-def test_the_ranking_takes_the_fixed_cost_a_store_learned() -> None:
-    """Until a pod registers the store has no figure, and the ranking takes `remote_setup_seconds`."""
-    store = BuildPodStoreSpec(templates=["buildpod"], central_host="10.0.0.1").to_store("pods")
+def test_a_pod_builder_learns_its_fixed_cost() -> None:
+    builder = _pod_builder()
+
+    assert builder.setup_seconds is None
+    builder.learn_fixed(PodTimes(asked=0.0, registered=5.0))
+    assert builder.setup_seconds == 5.0
+    builder.learn_fixed(PodTimes(asked=0.0, registered=15.0))
+    assert builder.setup_seconds == pytest.approx(8.0)
+
+
+def test_a_pod_that_never_registered_teaches_nothing() -> None:
+    builder = _pod_builder()
+
+    builder.learn_fixed(PodTimes(asked=0.0, ended=30.0))
+
+    assert builder.setup_seconds is None
+
+
+def test_the_ranking_takes_the_fixed_cost_a_builder_learned() -> None:
+    """Until a pod registers the builder has no figure, and the ranking takes `remote_setup_seconds`."""
+    builder = _pod_builder()
     ranking = StoreRankingSettings(remote_setup_seconds=1.0)
 
-    assert store_setup_seconds(store, ranking) == 1.0
-    store._learn_fixed(PodTimes(asked=0.0, registered=5.0))  # noqa: SLF001 -- a pod's registration sets it
-    assert store_setup_seconds(store, ranking) == 5.0
+    assert store_setup_seconds(builder, ranking) == 1.0
+    builder.learn_fixed(PodTimes(asked=0.0, registered=5.0))
+    assert store_setup_seconds(builder, ranking) == 5.0
 
 
 def test_a_build_pod_takes_the_priority_class_of_its_depth() -> None:
