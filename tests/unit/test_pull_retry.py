@@ -12,9 +12,9 @@ from __future__ import annotations
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
-from pynixd.build_queue import BuildQueue
-from pynixd.serde import BuildDerivationResponse, BuildResult, BuildResultStatus
-from tests._conftest.execution import Streamed, fake_executor, queued
+from pynixd.build_queue import BuildQueue, QueuedBuild
+from pynixd.serde import BuildResultStatus
+from tests._conftest.execution import Streamed, answering, fake_executor, queued
 from tests._conftest.placement import FakeStore
 
 OUTPUT = "/nix/store/00000000000000000000000000000001-big"
@@ -23,13 +23,14 @@ BUILDER = StoreId("sg1-n1")
 
 async def _collect(
     stream: Streamed, stores: dict[StoreId, FakeStore], store: FakeStore, located: dict[str, StoreId] | None = None
-) -> None:
-    """Collect a built output from *store*; *located* gets where pynixd then says the output is."""
+) -> QueuedBuild:
+    """Build on *store*, which answers `BUILT`; *located* gets where pynixd then says the output is."""
+    store.conn.answer = answering(BuildResultStatus.BUILT)
     queue = BuildQueue()
     build = await queued(queue, outputs={"out": OUTPUT})
     executor = fake_executor(queue, stores, stream=stream, output_locations=located)
-    response = BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT))
-    await executor.collect_outputs(build, store, response, charged=store)
+    await executor.run(build, store)
+    return build
 
 
 class TestAPullThatFails:
@@ -39,10 +40,11 @@ class TestAPullThatFails:
         store = FakeStore(BUILDER)
         located: dict[str, StoreId] = {}
 
-        await _collect(stream, {BUILDER: store}, store, located)
+        build = await _collect(stream, {BUILDER: store}, store, located)
 
         assert len(stream.calls) == 3
         assert located == {OUTPUT: BUILDER}
+        assert build.answer.result().result.status == BuildResultStatus.BUILT
 
     @pytest.mark.anyio
     async def test_names_no_builder_when_it_never_arrives(self) -> None:
@@ -50,11 +52,11 @@ class TestAPullThatFails:
         store = FakeStore(BUILDER)
         located: dict[str, StoreId] = {}
 
-        with pytest.raises(EOFError):
-            await _collect(stream, {BUILDER: store}, store, located)
+        build = await _collect(stream, {BUILDER: store}, store, located)
 
         assert len(stream.calls) == 3
         assert located == {}
+        assert build.answer.result().result.status == BuildResultStatus.MISC_FAILURE
 
 
 class TestABuilderThatReconnects:
