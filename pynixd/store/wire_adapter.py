@@ -1,7 +1,8 @@
 """The `execute` of a native store: each wire request to the plain method that answers it.
 
 A native store (`docs/design/store-interface.md`) overrides Nix's plain
-methods and has no wire of its own. A handler still forwards a client's op as
+methods and has no wire of its own. What it does not override answers as Nix's
+base `Store` does, where Nix gives one. A handler still forwards a client's op as
 a request, so this maps each request to the method and the answer back to the
 response. A row answers only when the store overrides its method: `Store`'s
 own method asks `execute`, which is this function, and would loop.
@@ -10,6 +11,10 @@ own method asks `execute`, which is this function, and would loop.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+
+from nix_daemon_protocol.add_temp_root import AddTempRootRequest, AddTempRootResponse
+from nix_daemon_protocol.add_temp_roots import AddTempRootsRequest, AddTempRootsResponse
+from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversRequest, QueryValidDeriversResponse
 
 from ..exceptions import OpNotImplementedError
 from ..serde import (
@@ -50,4 +55,11 @@ async def execute(store: Store, request: WireRequest) -> WireResponse | None:
     if isinstance(request, QueryValidPathsRequest) and kind.query_valid_paths is not Store.query_valid_paths:
         valid = await store.query_valid_paths(request.paths, substitute=bool(request.substitute))
         return QueryValidPathsResponse(paths=valid)
+    # Nix's base `Store` answers these for every store that does not override them.
+    if isinstance(request, QueryValidDeriversRequest):
+        return QueryValidDeriversResponse(paths=set())  # `Store::queryValidDerivers`, `store-api.hh:603`
+    if isinstance(request, AddTempRootRequest):
+        return AddTempRootResponse(value=1)  # `Store::addTempRoots`, `store-api.hh:822`: a store without GC
+    if isinstance(request, AddTempRootsRequest):
+        return AddTempRootsResponse(value=1)
     raise OpNotImplementedError(f"{kind.__name__} does not support {type(request).__name__}")
