@@ -10,6 +10,7 @@ has one, as a build on another store runs it too.
 from __future__ import annotations
 
 import dataclasses
+import time
 from typing import TYPE_CHECKING
 
 import anyio
@@ -42,6 +43,7 @@ from ..connection import KEPT_FROM_THE_DAEMON
 from ..op_routes import OpRoute
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
+from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -57,6 +59,9 @@ if TYPE_CHECKING:
     from .local_db import DiskDBStore, LocalDBStore
 
 log = structlog.get_logger(__name__)
+
+_PROBE_SECONDS = 60.0
+"""A bound on one probe build, an `echo` with no inputs: past it the sandbox does not build, and start goes on."""
 
 # `daemon.cc:271-283`: the daemon keeps its own value of these, even for a trusted client. pynixd's builder
 # keeps the client's `store` and `builders` too, as the daemons do (`KEPT_FROM_THE_DAEMON`).
@@ -420,6 +425,80 @@ class SandboxBuilder:
                 resources=_resources(used[0], killed) if used else BuildResources(),
             )
         )
+
+    async def probe(self) -> dict[str, set[str]]:
+        """What this sandbox builds into its target: nix.conf's systems and features, proven by builds.
+
+        Each system nix.conf names builds a probe, and so does each of `BUILT_FEATURES` it names on each
+        system that built. Its other features go with each system that built.
+
+        Before the server serves: a store that has not proved a system builds
+        nothing, and placement fails a build for which no store is left
+        (`Placer._fail_no_compatible_store`). sg1's pynixd-0 took every build
+        and failed each in 0.33 s, as its sandbox could not mount `/proc`.
+        """
+        settings = BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(None))
+        systems = {settings.system, *settings.extra_platforms}
+        features = capabilities.offered(settings, self.sandbox)
+        built = {feature for feature in features if capabilities.kind_of(feature) is capabilities.FeatureKind.BUILT}
+        labels = set(features - built)
+        store_id = str(self.target.store_id)
+        log.info("store_probing", store_id=store_id, systems=sorted(systems), features=sorted(features))
+        started = time.monotonic()
+        # All at once: `PROBE_CONCURRENCY` is for an SSH server's sessions, and no SSH runs here.
+        limiter = anyio.CapacityLimiter(max(1, len(systems) * max(1, len(built))))
+        proven = await probe_systems(store_id, self._send_probe, systems, limiter)
+        tested = await probe_features(store_id, self._send_probe, proven, built, limiter)
+        matrix = {system: features | labels for system, features in tested.items()}
+        log.info(
+            "store_probed",
+            store_id=store_id,
+            feature_matrix={k: sorted(v) for k, v in matrix.items()},
+            seconds=round(time.monotonic() - started, 2),
+        )
+        return matrix
+
+    async def _send_probe(
+        self,
+        name: str,
+        system: str,
+        required_features: str,
+        args: list[str],
+        extra_env: dict[str, str] | None = None,
+    ) -> tuple[str, bool, str]:
+        """Build one probe in pynixd's sandbox: its name, whether it built, and why it did not."""
+        request = probe_request(name, system, required_features, args, extra_env)
+        messages: list[LogMessage] = []
+
+        async def keep(message: LogMessage) -> None:
+            messages.append(message)
+
+        try:
+            with anyio.fail_after(_PROBE_SECONDS):
+                session = await self.session_build_settings(request, None)
+                if session is None:
+                    return name, False, "pynixd's builder does not build into this store"
+                rejected = local_builder.rejection(request.drv_path, request.derivation, session)
+                if rejected is not None:
+                    return name, False, rejected
+                settings = await self.local_build_settings(request, None, count=False)
+                if isinstance(settings, NotBuiltHere):
+                    return name, False, settings.reason
+                roots = self.target.engine.temp_roots()
+                try:
+                    for path in request.derivation.output_paths().values():
+                        await roots.add(path)
+                    resp = await self.build_here(request, settings, keep, Verbosity.INFO)
+                finally:
+                    with anyio.CancelScope(shield=True), anyio.move_on_after(_PROBE_SECONDS):
+                        await roots.close()
+        except Exception as e:
+            # A probe answers whether the sandbox builds; a raise or a hang here is a no, not a failed start.
+            log.warning("probe_crashed", store_id=str(self.target.store_id), probe=name, exc_info=True)
+            return name, False, f"{type(e).__name__}: {e}"
+        if resp.result.status in ACCEPTED:
+            return name, True, ""
+        return name, False, refusal(resp.result.error_msg, resp.result.status, messages)
 
 
 class PostBuildHook:

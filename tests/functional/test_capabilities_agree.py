@@ -1,6 +1,6 @@
 """A store advertises a feature exactly when its sandbox takes a build that needs it (nixidae/nixidae#1726).
 
-The advertisement is what the store's probe proved (`probe_own_builder`). The
+The advertisement is what the store's probe proved (`SandboxBuilder.probe`). The
 refusal is the build path itself (`own_build_derivation`). Both read one
 function, so the two cannot disagree: a store advertised `recursive-nix` while
 its sandbox had no server for the builder, and failed each such build.

@@ -552,7 +552,7 @@ Answered 2026-11-23. Every item is decided.
    **Measured** (run `nkunsb1`, the runner pod, 2026-11-25): 6.9 s for a
    build of 0.30 s. Create to container running 2.88 s, Python 0.77 s,
    server start 2.19 s, last log line to result 1.00 s. Of the server start,
-   1.59 s is `probe_own_builder` in the pod: a probe build for each of the six
+   1.59 s is `SandboxBuilder.probe` in the pod: a probe build for each of the six
    systems of nix.conf, after central picked the store for one known system.
    Both are gone: the pod's store sends no probe builds (`without_probe`), and
    central reads the result from a log line that carries the job's

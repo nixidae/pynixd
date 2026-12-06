@@ -4,7 +4,7 @@
 in the `daemonless` mode (`pynixd/store_mode.py`). Both are a `LocalHost`: the
 layout, the monitor, nix.conf and what the store builds. This one has no
 connection pool and no reconnect loop, and refuses every operation it would send
-to a daemon. It builds nothing until `LocalDBStore.probe_own_builder` proves what
+to a daemon. It builds nothing until `SandboxBuilder.probe` proves what
 pynixd's sandbox builds (nixidae/nixidae#1541).
 """
 

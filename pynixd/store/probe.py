@@ -1,7 +1,7 @@
 """Test builds that prove what a store builds: one per system, then one per feature on each system that built.
 
 A `DaemonStore` sends them to its daemon. A local store with no daemon builds
-them in pynixd's own sandbox (`LocalDBStore.probe_own_builder`). nixidae/nixidae#1541.
+them in pynixd's own sandbox (`SandboxBuilder.probe`). nixidae/nixidae#1541.
 """
 
 from __future__ import annotations

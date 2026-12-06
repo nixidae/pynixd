@@ -25,8 +25,7 @@ from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import collect, unclean
 from pynixd_store.autogc import AutoGC, free_space
 from pynixd_store.bucket_engine import BucketEngine
-from pynixd_store.builder import capabilities, local as local_builder
-from pynixd_store.builder.settings import BuildSettings, NotBuiltHere
+from pynixd_store.builder.settings import BuildSettings
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions
@@ -58,7 +57,6 @@ from .base import Store, marking
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .no_daemon import NoDaemonStore
-from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
 from .sandbox_builder import PostBuildHook, SandboxBuilder, build_overrides, input_rejected
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
@@ -74,7 +72,6 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
-    from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.add import ImportSettings
@@ -95,8 +92,6 @@ log = structlog.get_logger(__name__)
 _OP_CODES = {op.name: op.code for op in STANDARD_OPERATIONS}
 _OP_NAMES = {op.code: op.name for op in STANDARD_OPERATIONS}
 _HASH_PART_LENGTH = 32  # `StorePath::HashLen`
-_PROBE_SECONDS = 60.0
-"""A bound on one probe build, an `echo` with no inputs: past it the sandbox does not build, and start goes on."""
 
 #: The most of one value a shadow mismatch logs: `QueryAllValidPaths` answers the whole store.
 _LOGGED_CHARACTERS = 2000
@@ -406,8 +401,12 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
     @property
     def proven_feature_matrix(self) -> dict[str, set[str]] | None:
-        """`probe_own_builder`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved."""
-        if isinstance(self._daemon, NoDaemonStore) and self._daemon.probes_own_builder and self.bucket is None:
+        """`SandboxBuilder.probe`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved."""
+        if (
+            isinstance(self._daemon, NoDaemonStore)
+            and self._daemon.probes_own_builder
+            and self.sandbox_builder is not None
+        ):
             return self._daemon.feature_matrix
         return None
 
@@ -629,83 +628,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             and self._daemon.probes_own_builder
             and self.sandbox_builder is not None
         ):
-            self._daemon.feature_matrix = await self.probe_own_builder(self.sandbox_builder)
-
-    async def probe_own_builder(self, sandbox: SandboxBuilder) -> dict[str, set[str]]:
-        """What pynixd's sandbox builds into this store: nix.conf's systems and features, proven by builds.
-
-        Each system nix.conf names builds a probe, and so does each of `BUILT_FEATURES` it names on each
-        system that built. Its other features go with each system that built.
-
-        Before the server serves: a store that has not proved a system builds
-        nothing, and placement fails a build for which no store is left
-        (`Placer._fail_no_compatible_store`). sg1's pynixd-0 took every build
-        and failed each in 0.33 s, as its sandbox could not mount `/proc`.
-        """
-        settings = BuildSettings.from_nix_config(await self.engine.nix_config(), build_overrides(None))
-        systems = {settings.system, *settings.extra_platforms}
-        features = capabilities.offered(settings, sandbox.sandbox)
-        built = {feature for feature in features if capabilities.kind_of(feature) is capabilities.FeatureKind.BUILT}
-        labels = set(features - built)
-        store_id = str(self.store_id)
-        log.info("store_probing", store_id=store_id, systems=sorted(systems), features=sorted(features))
-        started = time.monotonic()
-        # All at once: `PROBE_CONCURRENCY` is for an SSH server's sessions, and no SSH runs here.
-        limiter = anyio.CapacityLimiter(max(1, len(systems) * max(1, len(built))))
-        send = functools.partial(self._send_probe, sandbox)
-        proven = await probe_systems(store_id, send, systems, limiter)
-        tested = await probe_features(store_id, send, proven, built, limiter)
-        matrix = {system: features | labels for system, features in tested.items()}
-        log.info(
-            "store_probed",
-            store_id=store_id,
-            feature_matrix={k: sorted(v) for k, v in matrix.items()},
-            seconds=round(time.monotonic() - started, 2),
-        )
-        return matrix
-
-    async def _send_probe(
-        self,
-        sandbox: SandboxBuilder,
-        name: str,
-        system: str,
-        required_features: str,
-        args: list[str],
-        extra_env: dict[str, str] | None = None,
-    ) -> tuple[str, bool, str]:
-        """Build one probe in pynixd's sandbox: its name, whether it built, and why it did not."""
-        request = probe_request(name, system, required_features, args, extra_env)
-        messages: list[LogMessage] = []
-
-        async def keep(message: LogMessage) -> None:
-            messages.append(message)
-
-        try:
-            with anyio.fail_after(_PROBE_SECONDS):
-                session = await sandbox.session_build_settings(request, None)
-                if session is None:
-                    return name, False, "pynixd's builder does not build into this store"
-                rejected = local_builder.rejection(request.drv_path, request.derivation, session)
-                if rejected is not None:
-                    return name, False, rejected
-                settings = await sandbox.local_build_settings(request, None, count=False)
-                if isinstance(settings, NotBuiltHere):
-                    return name, False, settings.reason
-                roots = self.engine.temp_roots()
-                try:
-                    for path in request.derivation.output_paths().values():
-                        await roots.add(path)
-                    resp = await sandbox.build_here(request, settings, keep, Verbosity.INFO)
-                finally:
-                    with anyio.CancelScope(shield=True), anyio.move_on_after(_PROBE_SECONDS):
-                        await roots.close()
-        except Exception as e:
-            # A probe answers whether the sandbox builds; a raise or a hang here is a no, not a failed start.
-            log.warning("probe_crashed", store_id=str(self.store_id), probe=name, exc_info=True)
-            return name, False, f"{type(e).__name__}: {e}"
-        if resp.result.status in ACCEPTED:
-            return name, True, ""
-        return name, False, refusal(resp.result.error_msg, resp.result.status, messages)
+            self._daemon.feature_matrix = await self.sandbox_builder.probe()
 
     async def _check_unclean_stop(self) -> None:
         """After a run with no clean stop, the paths it registered last are hashed again (`pynixd_store.unclean`)."""

@@ -112,7 +112,7 @@ def planned(job: Job) -> Callable[[BuildSettings], BuildSettings] | None:
 def without_probe(settings: PynixdSettings) -> None:
     """The pod's store builds the one derivation central placed here, so it proves nothing by probe builds.
 
-    `probe_own_builder` builds a probe for each system of nix.conf: 1.59 s of the pod's 2.19 s server start (run
+    `SandboxBuilder.probe` builds a probe for each system of nix.conf: 1.59 s of the pod's 2.19 s server start (run
     `nkunsb1`). It guards nothing here: a pod whose probe fails answers MISC_FAILURE, as a failed build does.
     """
     local = settings.stores.get(str(LOCAL_STORE_ID))
