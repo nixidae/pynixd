@@ -51,6 +51,7 @@ from .placement_trace import PlacementTrace
 from .serde import (
     BuildDerivationResponse,
 )
+from .session import detached
 from .store import DaemonStore, LocalDBStore, ScheduledStore
 from .store.local_db import write_router
 from .store.transfer import Flights, stream_paths_store_to_store
@@ -558,7 +559,8 @@ class Scheduler:
             # after `Executor.run` has already marked paths and named a store.
             if scope.cancel_called:
                 return
-            with scope:
+            # A build serves every client that joins it and outlives the one that asked, so it runs under no client's session.
+            with scope, detached():
                 await self.executor.run(build, store)
         except Exception as e:
             # Failed, not left pending: the loop would retry a deterministic

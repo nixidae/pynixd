@@ -7,7 +7,7 @@ reached nobody.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import anyio
 import pytest
@@ -24,6 +24,7 @@ from pynixd.serde import (
     BuildResult,
     BuildResultStatus,
 )
+from pynixd.session import NO_SESSION, Session, current, entered
 from pynixd_store.store_path import StorePath
 from tests.conftest import serde_path
 from tests.functional.mock_store import MockStore
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pynixd.build_queue import QueuedBuild
+    from pynixd.connection import ClientConn
     from pynixd.store import DaemonStore
 
 
@@ -117,6 +119,32 @@ async def test_a_crashed_worker_leaves_its_siblings_running(monkeypatch: pytest.
         await _until(lambda: slow.is_done)
 
     assert slow.answer.result().result.status == BuildResultStatus.BUILT
+
+
+async def test_a_build_runs_under_no_client_s_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A build outlives the request that asked for it and serves every client that joins it.
+
+    It carries its own options and trace (`QueuedBuild`), never a client's connection. The pass that places
+    it runs in the scheduler's loop today, so a worker that inherited the pass's session was right by
+    accident. Step 6 of `docs/design/store-architecture.md`.
+    """
+    scheduler = _scheduler()
+    await _enqueue(scheduler, "detached")
+    seen: list[Session] = []
+
+    async def execute(build: QueuedBuild, store: DaemonStore) -> None:
+        del store
+        seen.append(current())
+        await scheduler.queue.complete(build.build_id, _BUILT)
+
+    monkeypatch.setattr(scheduler.executor, "run", execute)
+
+    async with scheduler.workers():
+        with entered(Session(client=cast("ClientConn", object()))):
+            await scheduler.schedule()
+        await _until(lambda: bool(seen))
+
+    assert seen == [NO_SESSION]
 
 
 async def test_a_build_cancelled_before_its_worker_starts_never_runs(monkeypatch: pytest.MonkeyPatch) -> None:
