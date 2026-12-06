@@ -1002,6 +1002,11 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         options = client.options if client is not None else None
         # The scheduler refuses what no store builds when it places it; op 36 here has no scheduler.
         session = await self._session_build_settings(request, options)
+        if session is None and not isinstance(self, LocalBuildStore) and not self.mode.has_daemon:
+            return _input_rejected(
+                f"store {magenta(self.store_id)} keeps no files on this machine, so pynixd builds nothing into it, "
+                "and it runs no daemon: a build needs a remote builder"
+            )
         if session is not None:
             refusal = local_builder.rejection(request.drv_path, request.derivation, session)
             # With no daemon, no build hook takes what pynixd refuses.
@@ -1009,18 +1014,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             if refusal is not None and not (
                 self.mode.has_daemon and await anyio.to_thread.run_sync(local_builder.hands_off, session)
             ):
-                return BuildDerivationResponse(
-                    result=BuildResult(
-                        status=int(BuildResultStatus.INPUT_REJECTED),
-                        error_msg=refusal,
-                        times_built=0,
-                        is_non_deterministic=0,
-                        start_time=0,
-                        stop_time=0,
-                        built_outputs={},
-                        built_outputs_by_name={},
-                    )
-                )
+                return _input_rejected(refusal)
             if refusal is not None:
                 # `execute` counts the fallthrough of an owned op that answers `None`.
                 self._left_to_the_daemon(request, "a build only the daemon's builders can run", count=False)
@@ -1087,7 +1081,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         self, request: BuildDerivationRequest, options: SetOptionsRequest | None
     ) -> BuildSettings | None:
         """The store's settings under the session's, or `None` when pynixd builds nothing here."""
-        if self.routes.get(BuildDerivationRequest.op) is not OpRoute.pynixd or not self.engine.writable:
+        if not self.builds_here:
             return None
         # `builtin:fetchurl` sends `nixVersion` in its User-Agent.
         if request.derivation.builder == "builtin:fetchurl" and self._nix_version is None:
@@ -1689,7 +1683,11 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     @property
     def builds_here(self) -> bool:
         """Whether pynixd's own builder builds into this store (`_session_build_settings`)."""
-        return self.routes.get(BuildDerivationRequest.op) is OpRoute.pynixd and self.engine.writable
+        return (
+            isinstance(self, LocalBuildStore)
+            and self.routes.get(BuildDerivationRequest.op) is OpRoute.pynixd
+            and self.engine.writable
+        )
 
     @property
     def keeps_provenance(self) -> bool:
@@ -1773,6 +1771,21 @@ class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuild
 class BucketDBStore(LocalDBStore):
     """pynixd's store whose NARs and narinfos are in a bucket (nixidae/nixidae#1845): no file on this machine, so no
     logs, verify, optimise or builds here yet."""
+
+
+def _input_rejected(reason: str) -> BuildDerivationResponse:
+    return BuildDerivationResponse(
+        result=BuildResult(
+            status=int(BuildResultStatus.INPUT_REJECTED),
+            error_msg=reason,
+            times_built=0,
+            is_non_deterministic=0,
+            start_time=0,
+            stop_time=0,
+            built_outputs={},
+            built_outputs_by_name={},
+        )
+    )
 
 
 def write_router(store: Store) -> WriteRouter:
