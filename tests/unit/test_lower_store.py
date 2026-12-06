@@ -48,6 +48,8 @@ CONFIG: dict[str, Any] = {
 FARM_INPUT = StorePath(path=f"/nix/store/{'1' * 32}-farm-input")
 OWN_INPUT = StorePath(path=f"/nix/store/{'2' * 32}-own-input")
 OUTPUT = StorePath(path=f"/nix/store/{'3' * 32}-output")
+FARM_DRV = StorePath(path=f"/nix/store/{'6' * 32}-farm.drv")
+FARM_DRV_TEXT = 'Derive([("out","","","")],[],[],"x86_64-linux","/bin/sh",[],[("name","farm")])'
 
 
 async def _config() -> dict[str, Any]:
@@ -79,7 +81,8 @@ async def _filled(layout: StoreLayout, paths: list[ValidPathInfo], config: dict[
         engine = StoreEngine(layout, writes=True, read_config=_config, on_change=lambda _: None, name="fill")
         async with await LocalStoreDB.open(layout) as engine.db:
             for info in paths:
-                layout.real_path(info.path).write_text(info.path.name)
+                text = FARM_DRV_TEXT if info.path == FARM_DRV else info.path.name
+                layout.real_path(info.path).write_text(text)
             await engine.register_valid_paths(paths)
     finally:
         os.close(big_lock)
@@ -109,7 +112,8 @@ async def _pod_store(
 ) -> AsyncIterator[LowerStoreEngine]:
     """A pod's store over a farm. The farm has no realisation table unless *farm_config* turns CA on."""
     lower_root, upper_root = tmp_path / "farm", tmp_path / "build"
-    await _filled(StoreLayout.chroot(lower_root), [_info(FARM_INPUT, set())], farm_config or {}, farm_nix)
+    farm_paths = [_info(FARM_INPUT, set()), _info(FARM_DRV, set())]
+    await _filled(StoreLayout.chroot(lower_root), farm_paths, farm_config or {}, farm_nix)
     _freeze(lower_root)
     lower = StoreLayout.chroot(lower_root).as_read_only(immutable=True)
     layout = StoreLayout.chroot(upper_root).with_lower(lower)
@@ -146,6 +150,19 @@ async def test_a_farm_path_keeps_its_files_in_the_farm_after_an_output_refers_to
         # A collection of the pod's store frees nothing of the farm's.
         assert await engine.delete_store_path(FARM_INPUT.name) == 0
         assert (farm / FARM_INPUT.name).exists()
+
+
+async def test_a_farm_derivation_reads_from_the_farm_and_an_own_path_is_deleted(tmp_path: Path) -> None:
+    async with _pod_store(tmp_path) as engine:
+        build = engine.layout.real_store_dir
+        assert not build.joinpath(FARM_DRV.name).exists()
+        drv = await engine.read_derivation(str(FARM_DRV))
+        assert drv is not None
+        assert drv.env["name"] == "farm"
+
+        build.joinpath(OWN_INPUT.name).write_text("own")
+        assert await engine.delete_store_path(OWN_INPUT.name) > 0
+        assert not build.joinpath(OWN_INPUT.name).exists()
 
 
 async def test_a_farm_without_realisations_answers_none_and_takes_the_pods(tmp_path: Path) -> None:
