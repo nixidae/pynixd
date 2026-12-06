@@ -1,0 +1,90 @@
+"""A build placed on a build pod builder runs in a pod of its own, and a pod's own faults count no store failure.
+
+`Executor.run` sends the build to the pod path; each test reads only what
+`run` leaves on the build, the queue and the copies (`store/build_pods.py`).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from nix_daemon_protocol.ids import StoreId
+from pynixd.build_queue import BuildQueue, QueuedBuild
+from pynixd.serde import BuildResultStatus, StorePath
+from pynixd.store.build_pods import PodDisrupted, PodUnplaced
+from tests._conftest.execution import FakeLocal, FakePods, Streamed, answering, fake_executor, queued
+from tests._conftest.placement import FakeStore
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from pynixd.connection import ClientConn
+
+OUTPUT = "/nix/store/00000000000000000000000000000001-out"
+OTHER = "/nix/store/00000000000000000000000000000002-other"
+PODS = StoreId("pods")
+
+
+class _Holding(FakeLocal):
+    """The local store, which holds every path a pod added."""
+
+    async def query_valid_paths(
+        self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
+    ) -> set[StorePath]:
+        del substitute, logs
+        return set(paths)
+
+
+async def _run(pods: FakePods, stream: Streamed | None = None) -> QueuedBuild:
+    queue = BuildQueue()
+    build = await queued(queue, outputs={"out": OUTPUT})
+    store = FakeStore(PODS)
+    executor = fake_executor(queue, {PODS: store}, local=_Holding(), stream=stream, pods={PODS: pods})
+    await executor.run(build, store)
+    return build
+
+
+@pytest.mark.anyio
+async def test_a_pod_no_node_took_marks_the_build_and_counts_a_failure() -> None:
+    """The next pod of the build asks for less (`size_pod`'s *unplaced*)."""
+    build = await _run(FakePods(PODS, raises=PodUnplaced("build pod x: Unschedulable")))
+
+    assert build.pod_unplaced
+    assert build.store_failures == {PODS: 1}
+    assert not build.answer.done()
+
+
+@pytest.mark.anyio
+async def test_a_disrupted_pod_queues_the_build_again_with_no_failure() -> None:
+    build = await _run(FakePods(PODS, raises=PodDisrupted("build pod x: preempted")))
+
+    assert build.retries == 1
+    assert build.store_failures == {}
+    assert not build.pod_unplaced
+    assert not build.answer.done()
+
+
+@pytest.mark.anyio
+async def test_a_pod_that_realises_another_path_fails_and_nothing_is_pulled() -> None:
+    """`checked_result` reads the pod's answer before anything is held or pulled."""
+    stream = Streamed()
+
+    build = await _run(FakePods(PODS, answering(BuildResultStatus.BUILT, realised=OTHER)), stream)
+
+    result = build.answer.result().result
+    assert result.status == BuildResultStatus.MISC_FAILURE
+    assert f"realised out as {OTHER}, not {OUTPUT}" in str(result.error_msg)
+    assert stream.calls == []
+
+
+@pytest.mark.anyio
+async def test_the_pull_from_a_pod_takes_its_outputs_alone() -> None:
+    """A pod's grant let it add only its outputs, so the pull is confined to them."""
+    stream = Streamed()
+
+    build = await _run(FakePods(PODS), stream)
+
+    assert build.answer.result().result.status == BuildResultStatus.BUILT
+    assert [call.only for call in stream.calls] == [frozenset({StorePath(OUTPUT)})]

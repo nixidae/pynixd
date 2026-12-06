@@ -53,6 +53,7 @@ from .serde import (
 )
 from .session import detached
 from .store import DaemonStore, LocalDBStore, ScheduledStore
+from .store.build_pods import BuildPodStore
 from .store.local_db import write_router
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
@@ -226,6 +227,7 @@ class Scheduler:
             talks=lambda builder: builder.store,
             here=local if isinstance(local, LocalDBStore) else None,
             sandbox_at=self._sandbox_at,
+            pods=lambda builder: builder.store if isinstance(builder.store, BuildPodStore) else None,
             stores=lambda: self.stores,
             settings=self.ranker.settings,
             trigger=self.trigger,

@@ -10,9 +10,8 @@ were signed, so only the builds it placed elsewhere failed.
 from __future__ import annotations
 
 import base64
-import contextlib
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 import nacl.signing
 import pytest
@@ -23,7 +22,6 @@ from pynixd.build_job import CENTRAL_SECONDS
 from pynixd.build_queue import BuildQueue
 from pynixd.daemon_extensions.sign_path_info import SignPathInfoRequest, SignPathInfoResponse
 from pynixd.handlers._import import sign_admins_paths
-from pynixd.provisioning.kubernetes import BuildPodWatch
 from pynixd.serde import (
     BuildDerivationResponse,
     BuildResult,
@@ -38,21 +36,18 @@ from pynixd.serde import (
 from pynixd.serde.auth import Role
 from pynixd.session import NO_SESSION, Session, current, entered
 from pynixd.signer import Signer
-from pynixd.store.build_pods import PodAttempt, PodTimes
 from pynixd_store.signing import PublicKey, check_signatures
-from tests._conftest.execution import FakeLocal, FakeSandbox, Streamed, fake_executor, queued
+from tests._conftest.execution import FakeLocal, FakePods, FakeSandbox, Streamed, fake_executor, queued
 from tests._conftest.placement import FakeStore
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable
+    from collections.abc import Iterable
     from pathlib import Path
 
     from nix_daemon_protocol.logs import LogMessage
-    from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.connection import ClientConn, Connection
     from pynixd.serde.context import RequestContext
     from pynixd.signer import SigningDaemon
-    from pynixd.store.build_pods import BuildPodStore
 
 OUTPUT = "/nix/store/00000000000000000000000000000001-out"
 BUILDER = StoreId("sg1-n1")
@@ -100,26 +95,6 @@ class TestTheExecutor:
         assert sandbox.signed == []
 
 
-class _PodStore:
-    """A build pod store whose pod registers at once: a builder central pulls the outputs from."""
-
-    store_id = StoreId("pods")
-    spec = SimpleNamespace(pod_cores=1, cpu_share=1.0, pod_memory_bytes=None, farm=None)
-
-    async def pick_template(self) -> str:
-        return "template"
-
-    @contextlib.asynccontextmanager
-    async def attempt(self, *_args: object, **_kwargs: object) -> AsyncIterator[PodAttempt]:
-        pod = FakeStore(StoreId("pods/pynixd-build-0"))
-
-        async def built(_request: WireRequest) -> BuildDerivationResponse:
-            return BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT))
-
-        pod.conn.answer = built
-        yield PodAttempt("pynixd-build-0", cast("Any", pod), BuildPodWatch("pynixd"), PodTimes(asked=0.0))
-
-
 class _Holding(FakeLocal):
     """The local store, which holds every path a pod added."""
 
@@ -136,9 +111,9 @@ async def test_the_executor_signs_the_outputs_of_a_build_pod() -> None:
     queue = BuildQueue()
     build = await queued(queue, outputs={"out": OUTPUT})
     sandbox = FakeSandbox()
-    executor = fake_executor(queue, {}, local=_Holding(), here=sandbox, stream=Streamed())
+    executor = fake_executor(queue, {}, local=_Holding(), here=sandbox, stream=Streamed(), pods={PODS: FakePods(PODS)})
 
-    await executor.build_in_pod(build, cast("BuildPodStore", _PodStore()), FakeStore(PODS))
+    await executor.run(build, FakeStore(PODS))
 
     assert sandbox.signed == [{StorePath(OUTPUT)}]
 
@@ -148,7 +123,9 @@ async def test_the_client_reads_the_pods_seconds_before_the_build_completes(monk
     """sg1, 2026-12-04: central posted the line after completing the build, so no client log held it."""
     queue = BuildQueue()
     build = await queued(queue, outputs={"out": OUTPUT})
-    executor = fake_executor(queue, {}, local=_Holding(), here=FakeSandbox(), stream=Streamed())
+    executor = fake_executor(
+        queue, {}, local=_Holding(), here=FakeSandbox(), stream=Streamed(), pods={PODS: FakePods(PODS)}
+    )
     posted: list[tuple[str, bool]] = []
     post = build.post_log_and_fanout
 
@@ -158,7 +135,7 @@ async def test_the_client_reads_the_pods_seconds_before_the_build_completes(monk
 
     monkeypatch.setattr(build, "post_log_and_fanout", recording)
 
-    await executor.build_in_pod(build, cast("BuildPodStore", _PodStore()), FakeStore(PODS))
+    await executor.run(build, FakeStore(PODS))
 
     seconds = [done for text, done in posted if text.startswith(CENTRAL_SECONDS)]
     assert seconds == [False], posted

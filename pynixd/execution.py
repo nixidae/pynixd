@@ -52,7 +52,6 @@ from .store.base import get_current_system
 from .store.build_pods import (
     FARM_ROOT_NAME,
     RUNNER_ROOT_NAME,
-    BuildPodStore,
     PodAttempt,
     PodDisrupted,
     PodUnplaced,
@@ -83,8 +82,10 @@ if TYPE_CHECKING:
 
     from .build_queue import BuildQueue, QueuedBuild
     from .builders import RemoteBuild
-    from .config import StoreRankingSettings
+    from .config import BuildPodStoreSpec, StoreRankingSettings
     from .placement_trace import PlacementTrace
+    from .pod_size import PodSize
+    from .provisioning.kubernetes import RunnerPod
     from .serde import BuildDerivationRequest, BuildResult
 
 log = structlog.get_logger(__name__)
@@ -257,6 +258,29 @@ class Sandbox(Answers, Protocol):
         on_log: Callable[[LogMessage], Awaitable[None]],
         /,
     ) -> str | None: ...
+
+
+class Pods(Named, Protocol):
+    """A builder whose every build is a Kubernetes pod of its own (`store/build_pods.py`)."""
+
+    @property
+    def spec(self) -> BuildPodStoreSpec: ...
+    @property
+    def template_paths(self) -> Mapping[str, frozenset[str]]: ...
+    @property
+    def runners(self) -> Mapping[str, RunnerPod | None]: ...
+
+    async def pick_template(self) -> str: ...
+    def attempt(
+        self,
+        request: BuildDerivationRequest,
+        farm_root: str | None = None,
+        depth: int = 0,
+        template: str | None = None,
+        runner_root: str | None = None,
+        size: PodSize | None = None,
+        traceparent: str = "",
+    ) -> AbstractAsyncContextManager[PodAttempt]: ...
 
 
 class Streams[E](Protocol):
@@ -564,6 +588,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         talks: Callable[[S], T],
         here: H | None,
         sandbox_at: Callable[[StoreId], H | None],
+        pods: Callable[[S], Pods | None],
         stores: Callable[[], Mapping[StoreId, S]],
         settings: StoreRankingSettings,
         trigger: Callable[[], None],
@@ -586,6 +611,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         self._talks = talks
         self.here = here
         self._sandbox_at = sandbox_at
+        self._pods = pods
+        """The pods a builder builds in, or `None` for a builder that is one machine."""
         self._stores = stores
         self.settings = settings
         self.trigger = trigger
@@ -653,9 +680,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
                 if not store.runs_daemon:
                     await self._fail_unbuildable(build, _cannot_build_there(build, store.store_id, settings))
                     return
-            target = self._talks(store)
-            if isinstance(target, BuildPodStore):
-                build_resp, completed = await self.build_in_pod(build, target, store)
+            if (pods := self._pods(store)) is not None:
+                build_resp, completed = await self.build_in_pod(build, pods, store)
                 if build_resp is not None and not completed:
                     await self.queue.complete(build.build_id, build_resp)
                     self.trigger()
@@ -677,7 +703,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
                     with anyio.CancelScope(shield=True), anyio.move_on_after(_ROOTS_CLOSE_SECONDS):
                         await roots.close()
                 return
-            build_resp, completed = await self._build_remote(build, target, store)
+            build_resp, completed = await self._build_remote(build, self._talks(store), store)
 
         except Exception as e:
             # Decided by the leaves: a task group on the way wraps a
@@ -717,7 +743,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         """Build *build* on *target* over the daemon protocol, then decide what its answer means.
 
         *charged* is the store a failure counts against and the build is said to run on: *target* itself, or the
-        `BuildPodStore` whose pod *target* is. *check* reads the response before anything is held or pulled.
+        builder whose pod *target* is. *check* reads the response before anything is held or pulled.
         *confined*: *target* adds its outputs alone, and a path they refer to that the local store lacks fails
         the pull. *before_complete* runs once the outputs are in, while the client's log still takes lines.
         Answers the response that is still to complete, and whether it completed here.
@@ -833,7 +859,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         self.trigger()
 
     async def _farm_root(
-        self, build: QueuedBuild, store: BuildPodStore, template: str, held: contextlib.AsyncExitStack
+        self, build: QueuedBuild, store: Pods, template: str, held: contextlib.AsyncExitStack
     ) -> tuple[str | None, str | None]:
         """The path the `/nix` of *template*'s pod is a farm of (`BuildPodFarmSpec`), and for a runner template
         the path its runner's store is made of; both rooted until *held* closes.
@@ -864,7 +890,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         return root, runner_root
 
     async def build_in_pod(
-        self, build: QueuedBuild, store: BuildPodStore, charged: S
+        self, build: QueuedBuild, store: Pods, charged: S
     ) -> tuple[BuildDerivationResponse | None, bool]:
         """A pod of its own builds it, as a reverse builder that takes this build alone (`store/build_pods.py`).
 

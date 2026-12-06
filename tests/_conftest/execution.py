@@ -6,14 +6,16 @@ a member execution reads. nixidae/nixidae#1246.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
-from nix_daemon_protocol.ids import LOCAL_STORE_ID
+from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd.builders import RemoteBuild
-from pynixd.config import PlacementTraceSettings, StoreRankingSettings
+from pynixd.config import BuildPodStoreSpec, PlacementTraceSettings, StoreRankingSettings
 from pynixd.execution import Executor
 from pynixd.placement_trace import PlacementTrace
+from pynixd.provisioning.kubernetes import BuildPodWatch
 from pynixd.serde import (
     BasicDerivation,
     BuildDerivationRequest,
@@ -25,25 +27,27 @@ from pynixd.serde import (
     DrvOutput,
     Realisation,
 )
+from pynixd.store.build_pods import PodAttempt, PodTimes
 from pynixd_store.builder.settings import BuildSettings, NotBuiltHere
 from pynixd_store.store_path import StorePath
 from tests._conftest.placement import FakeConn as FakeConn, FakeStore
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 
     import anyio
     from anyio.abc import TaskGroup
 
     from nix_daemon_protocol.drv_output import DrvOutput
-    from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.build_queue import BuildQueue, QueuedBuild
     from pynixd.connection import ClientConn
-    from pynixd.execution import Answers, BuildConn, Builder, Sandbox, Streams, Talks
+    from pynixd.execution import Answers, BuildConn, Builder, Pods, Sandbox, Streams, Talks
+    from pynixd.pod_size import PodSize
+    from pynixd.provisioning.kubernetes import RunnerPod
     from pynixd.serde import SetOptionsRequest
     from pynixd_store.build_stats import BuildObservation, DerivationIdentity
 
@@ -183,6 +187,47 @@ class FakeSandbox:
         self.signed.append(set(out_paths))
 
 
+class FakePods:
+    """A build pod builder whose pod registers at once and answers *answer*, or whose attempt raises *raises*."""
+
+    def __init__(
+        self,
+        store_id: StoreId,
+        answer: Callable[[WireRequest], Awaitable[Any]] | None = None,
+        *,
+        raises: Exception | None = None,
+    ) -> None:
+        self.store_id = store_id
+        self.spec = BuildPodStoreSpec(templates=["template"], central_host="10.0.0.1")
+        self.template_paths: dict[str, frozenset[str]] = {}
+        self.runners: dict[str, RunnerPod | None] = {}
+        self.answer = answer or answering(BuildResultStatus.BUILT)
+        self.raises = raises
+        self.pods: list[FakeStore] = []
+
+    async def pick_template(self) -> str:
+        return "template"
+
+    @contextlib.asynccontextmanager
+    async def attempt(
+        self,
+        request: BuildDerivationRequest,
+        farm_root: str | None = None,
+        depth: int = 0,
+        template: str | None = None,
+        runner_root: str | None = None,
+        size: PodSize | None = None,
+        traceparent: str = "",
+    ) -> AsyncIterator[PodAttempt]:
+        del request, farm_root, depth, template, runner_root, size, traceparent
+        if self.raises is not None:
+            raise self.raises
+        pod = FakeStore(StoreId(f"{self.store_id}/pynixd-build-0"))
+        pod.conn.answer = self.answer
+        self.pods.append(pod)
+        yield PodAttempt("pynixd-build-0", cast("Any", pod), BuildPodWatch("pynixd"), PodTimes(asked=0.0))
+
+
 type End = FakeStore | FakeLocal | FakeSandbox
 
 
@@ -192,6 +237,7 @@ class Transfer:
     dst: End
     paths: frozenset[StorePath]
     substitute: bool
+    only: frozenset[StorePath] | None = None
 
 
 class Streamed:
@@ -217,8 +263,8 @@ class Streamed:
         substitute: bool = False,
         only: frozenset[StorePath] | None = None,
     ) -> int:
-        del cancel_event, peer_store_id, direction, only
-        self.calls.append(Transfer(src, dst, frozenset(paths), substitute))
+        del cancel_event, peer_store_id, direction
+        self.calls.append(Transfer(src, dst, frozenset(paths), substitute, only))
         if self.before is not None:
             self.before()
         if self.events is not None:
@@ -242,10 +288,10 @@ class Logs:
 
 
 def _conforms(
-    store: FakeStore, local: FakeLocal, conn: FakeConn, streamed: Streamed, sandbox: FakeSandbox
-) -> tuple[Builder, Talks, Answers, BuildConn, Streams[End], Sandbox]:
+    store: FakeStore, local: FakeLocal, conn: FakeConn, streamed: Streamed, sandbox: FakeSandbox, pods: FakePods
+) -> tuple[Builder, Talks, Answers, BuildConn, Streams[End], Sandbox, Pods]:
     """Never called. A fake that lacks a member fails `checks.types` here, and the error names the member."""
-    return store, store, local, conn, streamed, sandbox
+    return store, store, local, conn, streamed, sandbox, pods
 
 
 def starts_in(tg: TaskGroup) -> Callable[..., bool]:
@@ -320,6 +366,7 @@ def fake_executor(
     local: FakeLocal | None = None,
     here: FakeSandbox | None = None,
     sandboxes: Mapping[StoreId, FakeSandbox] | None = None,
+    pods: Mapping[StoreId, Pods] | None = None,
     settings: StoreRankingSettings | None = None,
     trigger: Triggers | None = None,
     stream: Streamed | None = None,
@@ -339,6 +386,7 @@ def fake_executor(
         talks=lambda store: store,
         here=here,
         sandbox_at=lambda store_id: (sandboxes or {}).get(store_id),
+        pods=lambda store: (pods or {}).get(store.store_id),
         stores=lambda: stores,
         settings=settings or StoreRankingSettings(),
         trigger=trigger or Triggers(),
