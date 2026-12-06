@@ -132,7 +132,8 @@ async def _drain_around_a_loop(drain_inside: bool) -> tuple[int, int]:
                 finished += 1
             await anyio.lowlevel.checkpoint()
 
-    async with server._background.running():
+    # The two groups `Server._run` enters: the singleton loops have their own.
+    async with server._background.running(), server._singleton_loops.running():
         if not drain_inside:
             release.set()
         server._spawn_singleton(loop)

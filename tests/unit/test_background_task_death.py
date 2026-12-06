@@ -88,6 +88,38 @@ async def test_a_loop_cancelled_at_close_is_not_a_failure() -> None:
     assert not [entry for entry in logs if entry["event"] == "background_task_failed"]
 
 
+class _Database:
+    """What `Server.close` closes: records when, so a test sees what ended before it."""
+
+    def __init__(self, order: list[str]) -> None:
+        self.order = order
+
+    async def close(self) -> None:
+        self.order.append("database closed")
+
+
+@pytest.mark.anyio
+async def test_close_stops_the_singleton_loops_before_the_database() -> None:
+    """GC, the cold tier and liveness read the database. `Server.close` closed it while the cold uploader still
+    refilled from it: "Cannot operate on a closed database." nixidae/nixidae#1859."""
+    order: list[str] = []
+    started = anyio.Event()
+
+    async def reads_the_database() -> None:
+        started.set()
+        try:
+            await anyio.sleep_forever()
+        finally:
+            order.append("loop ended")
+
+    async with _server() as server:
+        server.ctx.db = _Database(order)  # type: ignore[assignment]  # records the close; MockStore has no database
+        server._spawn_singleton(reads_the_database)
+        with anyio.fail_after(5):
+            await started.wait()
+    assert order == ["loop ended", "database closed"]
+
+
 @pytest.mark.anyio
 async def test_spawn_outside_async_with_refuses() -> None:
     with pytest.raises(RuntimeError, match="async with"):

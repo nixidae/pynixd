@@ -308,6 +308,9 @@ class Server:
         self._started = False
         self._done_event = anyio.Event()
         self._background = Background("Server")
+        self._singleton_loops = Background("Server singletons")
+        """The singleton loops' own group: `close` ends them before the database, which they read; the store hosts
+        in `_background` close after it. nixidae/nixidae#1859."""
         self._running: contextlib.AbstractAsyncContextManager[Server] | None = None
         self._store_hosts: dict[StoreId, _StoreHost] = {}
         self._inherited = inherited
@@ -583,7 +586,7 @@ class Server:
 
     def _spawn_singleton(self, fn: Callable[..., Awaitable[object]], *args: object) -> None:
         """`_spawn`, for a loop that a drain stops: GC, the cold tier, liveness."""
-        self._singletons.append(self._background.spawn(fn, *args))
+        self._singletons.append(self._singleton_loops.spawn(fn, *args))
 
     @contextlib.asynccontextmanager
     async def _singleton_pass(self) -> AsyncIterator[None]:
@@ -1052,7 +1055,7 @@ class Server:
     @contextlib.asynccontextmanager
     async def _run(self) -> AsyncIterator[Server]:
         """The server's lifetime: its background loops live in this task group."""
-        async with self._background.running():
+        async with self._background.running(), self._singleton_loops.running():
             try:
                 await self.start()
                 yield self
@@ -1393,6 +1396,8 @@ class Server:
         # The builds first: one that unwinds may still read its store or write its record.
         if self.ctx.scheduler:
             await self.ctx.scheduler.close()
+        # Then GC, the cold tier and liveness, which read the database and the stores.
+        await self._singleton_loops.aclose()
 
         if self.ctx.db:
             await self.ctx.db.close()
