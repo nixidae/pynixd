@@ -15,11 +15,11 @@ import anyio.to_thread
 
 from nix_daemon_protocol.protocol import Verbosity
 
-from . import add, build_log, collect, optimise as hard_links, verify
+from . import add, build_log, collect, nar_fs, optimise as hard_links, verify
 from .drv_parser import read_drv_file
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
     from pathlib import Path
 
     from nix_daemon_protocol.store_path import StorePath
@@ -34,6 +34,10 @@ class Content(Protocol):
 
     def attach(self, engine: StoreEngine) -> None:
         """Bind the content to the engine whose catalog it reads."""
+        ...
+
+    def nar(self, path: StorePath | str) -> AsyncGenerator[bytes]:
+        """The NAR of valid *path* (`Store::narFromPath`)."""
         ...
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
@@ -71,12 +75,24 @@ class Content(Protocol):
         ...
 
 
-class DiskContent:
-    """A store directory on this machine, as Nix's `LocalStore` keeps it."""
+async def dump_tree(tree: Path) -> AsyncGenerator[bytes]:
+    """The NAR of the files at *tree* (`Store::narFromPath`, `store-api.cc:385`).
 
-    def __init__(self, layout: StoreLayout) -> None:
-        self.layout = layout
-        self._engine: StoreEngine | None = None
+    Each piece is read on a worker thread, one hop per piece of about 64 KiB. A thread that fed a queue would
+    need a task group across the `yield`, which an async generator cannot hold.
+    """
+    pieces = nar_fs.dump_path(tree)
+    try:
+        while (piece := await anyio.to_thread.run_sync(next, pieces, None)) is not None:
+            yield piece
+    finally:
+        pieces.close()
+
+
+class Attached:
+    """A part that reads the catalog through the engine it is attached to."""
+
+    _engine: StoreEngine | None = None
 
     def attach(self, engine: StoreEngine) -> None:
         self._engine = engine
@@ -87,9 +103,19 @@ class DiskContent:
             raise RuntimeError("the content is attached to no engine")
         return self._engine
 
+
+class DiskContent(Attached):
+    """A store directory on this machine, as Nix's `LocalStore` keeps it."""
+
+    def __init__(self, layout: StoreLayout) -> None:
+        self.layout = layout
+
     def tree(self, path: StorePath | str) -> Path:
         """Where the files of *path* are in this store's own directory."""
         return self.layout.real_path(path)
+
+    def nar(self, path: StorePath | str) -> AsyncGenerator[bytes]:
+        return dump_tree(self.tree(path))
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         return await read_drv_file(drv_path, self.layout)

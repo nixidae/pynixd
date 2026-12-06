@@ -35,11 +35,12 @@ from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 
-from . import optimise, register
+from . import build_log, optimise as hard_links, register
 from .add import IGNORED_ACLS, AddError, check_import_signatures
 from .bucket_nar_tables import BucketNar
 from .builder.refscan import RefScanner
-from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
+from .content import Attached
+from .content_address import ContentAddress, Method, content_addressed_path, new_hash
 from .drv_parser import parse_store_drv
 from .engine import StoreEngine
 from .errors import BucketFault as BucketFault, PynixdError
@@ -78,7 +79,7 @@ class StoredFile:
 
 
 class NarBucket(Protocol):
-    """The binary cache a `BucketEngine` keeps its NARs and narinfos in. Each method raises `BucketFault`."""
+    """The binary cache a `BucketContent` keeps its NARs and narinfos in. Each method raises `BucketFault`."""
 
     @property
     def compression(self) -> str:
@@ -110,6 +111,126 @@ class NarBucket(Protocol):
         ...
 
 
+class BucketContent(Attached):
+    """The NARs of a store, in a bucket: the catalog's `PynixdBucketNar` names each path's object.
+
+    A read takes no narinfo request. No file is on this machine but the build logs, which stay in the log
+    directory.
+    """
+
+    def __init__(self, layout: StoreLayout, bucket: NarBucket, *, name: str) -> None:
+        self.layout = layout
+        self.bucket = bucket
+        self._name = name
+        #: Path locks and object locks; their keys never collide, as a store path starts with `/`.
+        self.locks = PathLocks()
+
+    async def stored(self, path: str) -> BucketNar | None:
+        """The row of *path* when it names a stored object; `None` for no row, or for an add not yet stored."""
+        nar = await self.engine.db.bucket_nar.find(path)
+        return nar if nar is not None and nar.file_hash is not None else None
+
+    async def nar(self, path: StorePath | str) -> AsyncGenerator[bytes]:
+        """The NAR of valid *path*, from the object its row names."""
+        nar = await self.stored(str(path))
+        if nar is None:
+            raise BucketFault(f"store {self._name} names no NAR object for '{magenta(path)}'")
+        async with contextlib.aclosing(self.bucket.stream_object(nar.url, nar.compression)) as pieces:
+            async for piece in pieces:
+                yield piece
+
+    async def read_derivation(self, drv_path: str) -> Derivation | None:
+        """`Store::readDerivation` from the NAR object, or `None` when the store holds none for *drv_path*."""
+        nar = await self.stored(drv_path)
+        if nar is None:
+            return None
+        async with Pieces(self.bucket.stream_object(nar.url, nar.compression)) as source:
+            raw = await _regular_file(source)
+        if raw is None:
+            return None
+        return await parse_store_drv(drv_path, raw, str(self.layout.store_dir))
+
+    async def contents_good(self, path: str, expected: bytes) -> bool:
+        """`Worker::pathContentsGood` (`worker.cc:553`): the object's NAR, hashed again as it streams."""
+        nar = await self.stored(path)
+        if nar is None:
+            return False
+        if expected == bytes(32):
+            return True
+        sha256 = hashlib.sha256()
+        try:
+            async with contextlib.aclosing(self.bucket.stream_object(nar.url, nar.compression)) as pieces:
+                async for piece in pieces:
+                    sha256.update(piece)
+        except BucketFault:
+            log.warning("bucket_nar_unreadable", path=path, url=nar.url, exc_info=True)
+            return False
+        return sha256.digest() == expected
+
+    async def entries(self) -> list[str]:
+        """The base name of each valid path, and of each row an add or a delete left: the collector's walk."""
+        engine = self.engine
+        names = {path.name for path in await engine.query_all_valid_paths()}
+        names.update(path.rsplit("/", 1)[-1] for path, _url in await engine.db.bucket_nar.unfinished())
+        return sorted(names)
+
+    async def remove(self, base_name: str) -> int:
+        """`LocalStore::deleteStorePath` (`local-store.cc:408`) in the bucket: the narinfo, then the NAR object.
+
+        The object goes only when no other row names it. The row goes last, so a delete that stops part way
+        leaves a row whose path is not valid, which the next collection or `recover` finishes. A narinfo never
+        names a NAR object that is gone. It answers the object's file size when it goes.
+        """
+        path = f"{self.layout.store_dir}/{base_name}"
+        async with self.locks.hold(path):
+            # The collector may name the row of an add that held the lock, and that made the path valid since.
+            if await self.engine.is_valid_path_uncached(path):
+                return 0
+            return await self.remove_locked(path)
+
+    async def remove_locked(self, path: str) -> int:
+        """`remove` of *path*, whose lock the caller holds and which is not valid."""
+        db = self.engine.db
+        nar = await db.bucket_nar.find(path)
+        if nar is None:
+            return 0
+        await self.bucket.delete_file(f"{path.rsplit('/', 1)[-1][:32]}.narinfo")
+        async with self.locks.hold(nar.url):
+            freed = 0
+            if not await db.bucket_nar.sharers(nar.url, path):
+                await self.bucket.delete_file(nar.url)
+                freed = nar.file_size or 0
+            await db.bucket_nar.forget(path)
+        return freed
+
+    async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
+        await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
+
+    async def recover(self, since: int) -> tuple[list[str], list[str]]:
+        """Finish each add and delete that stopped part way, before the store serves.
+
+        No path's NAR needs hashing again: an object commits whole, after its check, and a path is valid only
+        after that. A row whose path is not valid goes with its narinfo, and with its object when no other row
+        names it. It answers the removed paths, and keeps none.
+        """
+        del since
+        removed: list[str] = []
+        for path, _url in await self.engine.db.bucket_nar.unfinished():
+            await self.remove(path.rsplit("/", 1)[-1])
+            removed.append(path)
+        return removed, []
+
+    async def optimise(
+        self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None
+    ) -> hard_links.OptimiseStats:
+        """No file to hard-link: two paths with one NAR share one object already."""
+        del hold, report
+        return hard_links.OptimiseStats()
+
+    async def collected(self, report: Report) -> None:
+        del report
+
+
 class BucketEngine(StoreEngine):
     """The operations of a store over a bucket, with Nix's names."""
 
@@ -126,37 +247,27 @@ class BucketEngine(StoreEngine):
         name: str,
         roots: RootWriter | None = None,
     ) -> None:
-        super().__init__(layout, writes=writes, read_config=read_config, on_change=on_change, name=name, roots=roots)
-        self.bucket = bucket
-        #: Path locks and object locks; their keys never collide, as a store path starts with `/`.
-        self.locks = PathLocks()
+        self.bucket_content = BucketContent(layout, bucket, name=name)
+        super().__init__(
+            layout,
+            writes=writes,
+            read_config=read_config,
+            on_change=on_change,
+            name=name,
+            roots=roots,
+            content=self.bucket_content,
+        )
+
+    @property
+    def bucket(self) -> NarBucket:
+        return self.bucket_content.bucket
+
+    @property
+    def locks(self) -> PathLocks:
+        return self.bucket_content.locks
 
     def files_of(self, path: StorePath | str) -> Path:
         raise NoFiles(f"store {self._name} keeps '{magenta(path)}' in a bucket: it has no files on this machine")
-
-    async def _stored(self, path: str) -> BucketNar | None:
-        nar = await self.db.bucket_nar.find(path)
-        return nar if nar is not None and nar.file_hash is not None else None
-
-    async def nar_pieces(self, path: StorePath | str) -> AsyncGenerator[bytes]:
-        """The NAR of valid *path*, from the object its row names, with no narinfo request."""
-        nar = await self._stored(str(path))
-        if nar is None:
-            raise BucketFault(f"store {self._name} names no NAR object for '{magenta(path)}'")
-        async with contextlib.aclosing(self.bucket.stream_object(nar.url, nar.compression)) as pieces:
-            async for piece in pieces:
-                yield piece
-
-    async def read_derivation(self, drv_path: str) -> Derivation | None:
-        """`Store::readDerivation` from the NAR object, or `None` when the store holds none for *drv_path*."""
-        nar = await self._stored(drv_path)
-        if nar is None:
-            return None
-        async with Pieces(self.bucket.stream_object(nar.url, nar.compression)) as source:
-            raw = await _regular_file(source)
-        if raw is None:
-            return None
-        return await parse_store_drv(drv_path, raw, str(self.layout.store_dir))
 
     async def add_to_store(
         self,
@@ -189,7 +300,7 @@ class BucketEngine(StoreEngine):
             await self._check_references(info)
             if not valid and await self.db.bucket_nar.find(path) is not None:
                 # An add or a delete of this path stopped part way: it is finished first.
-                await self._delete_locked(path)
+                await self.bucket_content.remove_locked(path)
             await self._add(self.bucket.sign(info), source, report, repairs=valid)
 
     async def _check_references(self, info: ValidPathInfo) -> None:
@@ -276,80 +387,6 @@ class BucketEngine(StoreEngine):
         finally:
             with anyio.CancelScope(shield=True):
                 await roots.close()
-
-    async def contents_good(self, path: str) -> bool:
-        """`Worker::pathContentsGood` (`worker.cc:553`): the object's NAR, hashed again as it streams."""
-        info = await self.query_path_info(path)
-        nar = await self._stored(path)
-        if info is None or nar is None:
-            return False
-        expected = parse_any_sha256(str(info.info.nar_hash))
-        if expected == bytes(32):
-            return True
-        sha256 = hashlib.sha256()
-        try:
-            async with contextlib.aclosing(self.bucket.stream_object(nar.url, nar.compression)) as pieces:
-                async for piece in pieces:
-                    sha256.update(piece)
-        except BucketFault:
-            log.warning("bucket_nar_unreadable", path=path, url=nar.url, exc_info=True)
-            return False
-        return sha256.digest() == expected
-
-    async def store_dir_entries(self) -> list[str]:
-        """The base name of each valid path, and of each row an add or a delete left: the collector's walk."""
-        names = {path.name for path in await self.query_all_valid_paths()}
-        names.update(path.rsplit("/", 1)[-1] for path, _url in await self.db.bucket_nar.unfinished())
-        return sorted(names)
-
-    async def delete_store_path(self, base_name: str) -> int:
-        """`LocalStore::deleteStorePath` (`local-store.cc:408`) in the bucket: the narinfo, then the NAR object.
-
-        The object goes only when no other row names it. The row goes last, so a delete that stops part way
-        leaves a row whose path is not valid, which the next collection or `check_after_unclean_stop` finishes.
-        A narinfo never names a NAR object that is gone. It answers the object's file size when it goes.
-        """
-        path = f"{self.layout.store_dir}/{base_name}"
-        async with self.locks.hold(path):
-            # The collector may name the row of an add that held the lock, and that made the path valid since.
-            if await self.is_valid_path_uncached(path):
-                return 0
-            return await self._delete_locked(path)
-
-    async def _delete_locked(self, path: str) -> int:
-        """`delete_store_path` of *path*, whose lock the caller holds and which is not valid."""
-        nar = await self.db.bucket_nar.find(path)
-        if nar is None:
-            return 0
-        await self.bucket.delete_file(f"{path.rsplit('/', 1)[-1][:32]}.narinfo")
-        async with self.locks.hold(nar.url):
-            freed = 0
-            if not await self.db.bucket_nar.sharers(nar.url, path):
-                await self.bucket.delete_file(nar.url)
-                freed = nar.file_size or 0
-            await self.db.bucket_nar.forget(path)
-        return freed
-
-    async def check_after_unclean_stop(self, since: int) -> tuple[list[str], list[str]]:
-        """Finish each add and delete that stopped part way, before the store serves.
-
-        No path's NAR needs hashing again: an object commits whole, after its check, and a path is valid only
-        after that. A row whose path is not valid goes with its narinfo, and with its object when no other row
-        names it. It answers the removed paths, and keeps none.
-        """
-        del since
-        removed: list[str] = []
-        for path, _url in await self.db.bucket_nar.unfinished():
-            await self.delete_store_path(path.rsplit("/", 1)[-1])
-            removed.append(path)
-        return removed, []
-
-    async def optimise_store(
-        self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None
-    ) -> optimise.OptimiseStats:
-        """No file to hard-link: two paths with one NAR share one object already."""
-        del hold, report
-        return optimise.OptimiseStats()
 
     async def verify_store(self, *, check_contents: bool, report: Report, repair: Repair | None = None) -> bool:
         raise NoFiles(f"store {self._name} has no store directory to verify: its NARs are in a bucket")

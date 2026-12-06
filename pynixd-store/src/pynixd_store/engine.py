@@ -9,6 +9,7 @@ above it (a path that changed) come in as callables.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from typing import TYPE_CHECKING
 
@@ -22,7 +23,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from . import add, collect, nar_fs, optimise, register, roots, verify
 from .active_builds import ActiveBuilds
 from .collector import Collection
-from .content import DiskContent
+from .content import DiskContent, dump_tree
 from .content_address import parse_any_sha256
 from .hintfmt import WARNING_PREFIX, magenta, show_error
 from .liveness import unlink_stale_auto_roots, walk_roots
@@ -162,17 +163,14 @@ class StoreEngine:
         return self.layout.real_path(path)
 
     async def nar_pieces(self, path: StorePath | str) -> AsyncGenerator[bytes]:
-        """The NAR of valid *path*, dumped from `files_of` (`Store::narFromPath`, `store-api.cc:385`).
-
-        Each piece is read on a worker thread, one hop per piece of about 64 KiB. A thread that fed a queue would
-        need a task group across the `yield`, which an async generator cannot hold.
-        """
-        pieces = nar_fs.dump_path(self.files_of(path))
-        try:
-            while (piece := await anyio.to_thread.run_sync(next, pieces, None)) is not None:
+        """The NAR of valid *path* (`Store::narFromPath`, `store-api.cc:385`): the lower store's files, or the content's."""
+        if self.lower is not None and self.lower.holds_files_of(path):
+            pieces = dump_tree(self.lower.files_of(path))
+        else:
+            pieces = self.content.nar(path)
+        async with contextlib.aclosing(pieces):
+            async for piece in pieces:
                 yield piece
-        finally:
-            pieces.close()
 
     async def is_valid_path_uncached(self, path: str) -> bool:
         """`isValidPathUncached` (`local-overlay-store.cc:143` over a lower store): the table, never the cache."""

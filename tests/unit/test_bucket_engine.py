@@ -310,7 +310,7 @@ async def test_a_collection_deletes_every_dead_path_from_the_bucket(tmp_path: Pa
 async def test_an_add_that_stops_leaves_nothing_after_the_sweep(tmp_path: Path, fail: str) -> None:
     nar = _nar(b"half way\n")
     async with _lab(tmp_path) as (engine, cache):
-        engine.bucket = _Failing(cache, fail)
+        engine.bucket_content.bucket = _Failing(cache, fail)
         with pytest.raises(BucketFault, match="on purpose"):
             await _add(engine, await _info(HELLO, nar), nar)
         assert not await engine.is_valid_path(HELLO)
@@ -330,7 +330,7 @@ async def test_a_delete_that_stops_is_finished_by_the_sweep(tmp_path: Path) -> N
     nar = _nar(b"half deleted\n")
     async with _lab(tmp_path) as (engine, cache):
         await _add(engine, await _info(HELLO, nar), nar)
-        engine.bucket = _Failing(cache, "delete_nar")
+        engine.bucket_content.bucket = _Failing(cache, "delete_nar")
         await engine.db.nix.invalidate_path(HELLO)
         with pytest.raises(BucketFault, match="on purpose"):
             await engine.delete_store_path(StorePath(path=HELLO).name)
