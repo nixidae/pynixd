@@ -22,8 +22,9 @@ from pynixd_store.store_path import StorePath
 
 from . import metrics
 from .build_result import result_succeeded
-from .exceptions import BackendError, BuilderGone, error_text
+from .exceptions import BackendError, BuilderGone, InfrastructureError, error_text
 from .execution import (
+    ROOTS_CLOSE_SECONDS,
     RemoteOutcome,
     add_temp_roots,
     keeps_build_log,
@@ -36,25 +37,24 @@ from .execution import (
     without_error_prefix,
 )
 from .placement import ms_since
+from .pod_size import size_pod
+from .store.build_pods import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_references, farm_text, runner_references
+from .store.local_db import LocalDBStore
 from .tracing import Phase
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
-    from contextlib import AbstractAsyncContextManager
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
     from nix_daemon_protocol.aliases import StorePathSet
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
 
     from .build_queue import QueuedBuild
-    from .config import BuildPodStoreSpec
     from .execution import Answers, BuildConn, Named, Streams, Talks
     from .monitor import ResourceMonitor
-    from .pod_size import PodSize
     from .pressure import BuildLimit
-    from .provisioning.kubernetes import RunnerPod
     from .psi import CpuUtil
-    from .serde import BuildDerivationRequest, BuildDerivationResponse, SetOptionsRequest
+    from .serde import BuildDerivationResponse, SetOptionsRequest
     from .store.base import Store
     from .store.build_pods import BuildPodStore, PodAttempt, PodTimes
     from .store.scheduled import ScheduledStore
@@ -181,34 +181,69 @@ class PodBuilder(Builder):
         super().__init__(pods, builds_into)
         self.pods = pods
 
-    @property
-    def spec(self) -> BuildPodStoreSpec:
-        return self.pods.spec
+    @contextlib.asynccontextmanager
+    async def pod_for(self, build: QueuedBuild, local: Named) -> AsyncIterator[PodAttempt]:
+        """A pod of its own for *build*, sized for it, once it registered at central (`BuildPodStore.attempt`).
 
-    @property
-    def template_paths(self) -> Mapping[str, frozenset[str]]:
-        return self.pods.template_paths
-
-    @property
-    def runners(self) -> Mapping[str, RunnerPod | None]:
-        return self.pods.runners
-
-    async def pick_template(self) -> str:
-        return await self.pods.pick_template()
-
-    def attempt(
-        self,
-        request: BuildDerivationRequest,
-        farm_root: str | None = None,
-        depth: int = 0,
-        template: str | None = None,
-        runner_root: str | None = None,
-        size: PodSize | None = None,
-        traceparent: str = "",
-    ) -> AbstractAsyncContextManager[PodAttempt]:
-        return self.pods.attempt(
-            request, farm_root, depth, template, runner_root=runner_root, size=size, traceparent=traceparent
+        The farm of the pod, if its template takes one, is rooted in *local* until the attempt ends. The fixed
+        cost is learned when the attempt ends without an error.
+        """
+        spec = self.pods.spec
+        size = size_pod(
+            cores=spec.pod_cores,
+            memory_bytes=spec.pod_memory_bytes,
+            model=build.memory_model,
+            cores_used=build.cores_used,
+            ceilings=(build.options.build_cores if build.options is not None else None, build.cores_ceiling),
+            unplaced=build.pod_unplaced,
+            cpu_share=spec.cpu_share,
         )
+        build.cores_cap, build.expected_peak_bytes = size.cores, size.memory_bytes
+        async with contextlib.AsyncExitStack() as held:
+            template = await self.pods.pick_template()
+            farm_root, runner_root = await self._farm_root(build, local, template, held)
+            async with self.pods.attempt(
+                build.request,
+                farm_root,
+                build.depth,
+                template,
+                runner_root=runner_root,
+                size=size,
+                traceparent=build.trace.traceparent(),
+            ) as attempt:
+                yield attempt
+            self.learn_fixed(attempt.times)
+
+    async def _farm_root(
+        self, build: QueuedBuild, local: Named, template: str, held: contextlib.AsyncExitStack
+    ) -> tuple[str | None, str | None]:
+        """The path the `/nix` of *template*'s pod is a farm of (`BuildPodFarmSpec`), and for a runner template
+        the path its runner's store is made of; both rooted until *held* closes.
+
+        A node realises them from *local* while the pod waits for its volume, so they must outlive the build.
+        """
+        if self.pods.spec.farm is None:
+            return None, None
+        if not isinstance(local, LocalDBStore):
+            raise InfrastructureError(f"{self.store_id}: a build pod's farm needs a local store pynixd runs")
+        references = farm_references(build.request, self.pods.template_paths[template])
+        runner_root = None
+        if (runner := self.pods.runners.get(template)) is not None:
+            wanted = runner_references(build.request, runner.shell)
+            runner_root = await local.add_text_to_store(RUNNER_ROOT_NAME, farm_text(wanted), wanted)
+            # The farm holds it, so the node realises it with the farm, and it is a store path of the volume.
+            references |= {runner_root}
+        root = await local.add_text_to_store(FARM_ROOT_NAME, farm_text(references), references)
+        roots = local.engine.temp_roots()
+
+        async def release() -> None:
+            with anyio.CancelScope(shield=True), anyio.move_on_after(ROOTS_CLOSE_SECONDS):
+                await roots.close()
+
+        held.push_async_callback(release)
+        await roots.add(StorePath(root))
+        log.info("build_pod_farm", build_id=build.build_id, root=root, paths=len(references), runner_root=runner_root)
+        return root, runner_root
 
     def learn_fixed(self, times: PodTimes) -> None:
         """Move the fixed cost, which the placement adds to each build here, toward this pod's."""

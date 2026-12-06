@@ -477,7 +477,7 @@ keeps its records.
 | `handlers/_import.py:87` | the instance `Signer`, then `isinstance(store, SignatureStore)` | not signed, no error |
 | `substitute_paths.py:52`, `goals/engine.py:363` | substituters and builders | — |
 | `nar_from_path.py:70-74`, `nar_reader.py:103,140,160`, `local_db.py:1956` | inside `RoutedStore` | — |
-| `pod_build.py:73`, `scheduler.py:184,212`, `instance.py:1098`, `execution.py:889` | `SandboxBuilder` | no sandbox builder |
+| `pod_build.py:73`, `scheduler.py:184,212`, `instance.py:1098`, `PodBuilder._farm_root` (`builders.py`) | `SandboxBuilder` | no sandbox builder |
 | `instance.py:1263` | REAPI, a front over `StoreService` | — |
 | `goals/engine.py:305` | AutoGC | no AutoGC |
 
@@ -675,7 +675,7 @@ suite prove that.
    - Step 2's three sites slipped: `http_server.py:598` moved here;
      `goals/engine.py:127` waits for 9b, because `Store.query_closure` goes
      through `execute`, which marks the paths and probes the daemon;
-     `execution.py:889` (the farm root) waits for step 7.
+     the farm root (`PodBuilder._farm_root`, `builders.py`) waits for step 7.
 6. **Builders.** The `Builder` interface. `RemoteBuilder` wraps today's
    daemon stores, `PodBuilder` replaces `BuildPodStore`, the scheduler holds
    builders, and `ScheduledStore`'s placement members move to them.
@@ -750,7 +750,7 @@ are as built; what they did not remove moved to the step that takes it.
 | 2 | — | — | — |
 | 5 | 2: `handlers/_import.py:87`, `http_server.py:598` | 1: `http_server.py` | 4: `sign_pulled`, `sign_added`, `sign_paths`, `_substitutable_path_infos` |
 | 6 | — | 6: output mapping | 2: active builds |
-| 7 | 6: `recursive.py:287`, `instance.py:1098`, `pod_build.py:73`, `scheduler.py:184`, `:212`, `execution.py:889` | 2: `scheduler.py` | 29: the sandbox builder's table |
+| 7 | 6: `recursive.py:287`, `instance.py:1098`, `pod_build.py:73`, `scheduler.py:184`, `:212`, `PodBuilder._farm_root` (`builders.py`) | 2: `scheduler.py` | 29: the sandbox builder's table |
 | 9b | 2: `goals/engine.py:127`, `instance.py:1263` | 5: `goals/engine.py`, REAPI (4) | 33: the engine family (32), `__init__` |
 | 9c | 10: `substitute_paths.py:52`, `goals/engine.py:363`, `nar_from_path.py:70`, `:71`, `:74`, `nar_reader.py:103`, `:140`, `:160`, `local_db.py:1956`, `instance.py:1126` | 8: `nar_from_path.py` (2), `nar_reader.py` (2), `config.py`, the local store in `context.py`, `proxy.py`, `instance.py` | 37: the routes (23), the daemon half (8), the three substitutable delegates, `op_sign_path_info`, `trust_policy`, `keeps_provenance` |
 | 10 | 2: `gc.py:834`, `goals/engine.py:305` | 5: `gc.py` (4), `cold_tier.py` | 2: `_free_space`, `_auto_collect` |

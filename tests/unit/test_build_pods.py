@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import pytest
 
@@ -16,6 +17,7 @@ from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd.build_job import CENTRAL_SECONDS, CentralPart, read_seconds, seconds_line
+from pynixd.build_queue import BuildQueue
 from pynixd.builders import PodBuilder
 from pynixd.config import (
     BuildPodFarmSpec,
@@ -60,6 +62,7 @@ from pynixd.provisioning.kubernetes import (
 from pynixd.serde import BasicDerivation
 from pynixd.store.build_pods import (
     BuildPodStore,
+    PodAttempt,
     PodTimes,
     checked_result,
     farm_references,
@@ -69,6 +72,10 @@ from pynixd.store.build_pods import (
 from pynixd.store.scheduled import ProbeState
 from pynixd_store.builder.runner import LAUNCHER_ANNOTATION, SANDBOX_ANNOTATION, SHELL_ANNOTATION, invocation
 from pynixd_store.memory_model import MemoryModel
+from tests._conftest.execution import FakeLocal, queued
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 OUT = "/nix/store/00000000000000000000000000000004-x"
 REALISED = "/nix/store/00000000000000000000000000000005-x"
@@ -362,6 +369,64 @@ def test_the_ranking_takes_the_fixed_cost_a_builder_learned() -> None:
     assert store_setup_seconds(builder, ranking) == 1.0
     builder.learn_fixed(PodTimes(asked=0.0, registered=5.0))
     assert store_setup_seconds(builder, ranking) == 5.0
+
+
+class TestPodFor:
+    """`PodBuilder.pod_for`: the pod of one build, from the size to the end of its attempt."""
+
+    @staticmethod
+    def _builder(monkeypatch: pytest.MonkeyPatch, asked: list[dict[str, Any]]) -> PodBuilder:
+        builder = _pod_builder()
+
+        async def pick_template() -> str:
+            return "picked"
+
+        @contextlib.asynccontextmanager
+        async def attempt(request: BuildDerivationRequest, *args: Any, **kwargs: Any) -> AsyncIterator[PodAttempt]:
+            asked.append({"request": request, "args": args, **kwargs})
+            pod = cast("Any", object())
+            yield PodAttempt("pynixd-build-0", pod, BuildPodWatch("pynixd"), PodTimes(asked=0.0, registered=2.0))
+
+        monkeypatch.setattr(builder.pods, "pick_template", pick_template)
+        monkeypatch.setattr(builder.pods, "attempt", attempt)
+        return builder
+
+    @pytest.mark.anyio
+    async def test_asks_the_picked_template_for_a_pod_sized_for_the_build(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[dict[str, Any]] = []
+        builder = self._builder(monkeypatch, asked)
+        build = await queued(BuildQueue())
+
+        async with builder.pod_for(build, FakeLocal()):
+            pass
+
+        [one] = asked
+        assert one["request"] is build.request
+        farm_root, depth, template = one["args"]
+        assert (farm_root, depth, template) == (None, build.depth, "picked")
+        assert one["size"].cores == build.cores_cap
+        assert one["runner_root"] is None
+
+    @pytest.mark.anyio
+    async def test_learns_the_fixed_cost_once_the_attempt_ends(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        builder = self._builder(monkeypatch, [])
+
+        async with builder.pod_for(await queued(BuildQueue()), FakeLocal()):
+            assert builder.setup_seconds is None
+
+        assert builder.setup_seconds == 2.0
+
+    @pytest.mark.anyio
+    async def test_learns_nothing_from_an_attempt_that_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        builder = self._builder(monkeypatch, [])
+
+        with pytest.raises(InfrastructureError):
+            async with builder.pod_for(await queued(BuildQueue()), FakeLocal()):
+                raise InfrastructureError("the pod's connection broke")
+
+        assert builder.setup_seconds is None
 
 
 def test_a_build_pod_takes_the_priority_class_of_its_depth() -> None:

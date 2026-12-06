@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd.builders import RemoteBuild
-from pynixd.config import BuildPodStoreSpec, PlacementTraceSettings, StoreRankingSettings
+from pynixd.config import PlacementTraceSettings, StoreRankingSettings
 from pynixd.execution import Executor
 from pynixd.placement_trace import PlacementTrace
 from pynixd.provisioning.kubernetes import BuildPodWatch
@@ -45,9 +45,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.build_queue import BuildQueue, QueuedBuild
     from pynixd.connection import ClientConn
-    from pynixd.execution import Answers, BuildConn, Builder, Pods, Sandbox, Streams, Talks
-    from pynixd.pod_size import PodSize
-    from pynixd.provisioning.kubernetes import RunnerPod
+    from pynixd.execution import Answers, BuildConn, Builder, Named, Pods, Sandbox, Streams, Talks
     from pynixd.serde import SetOptionsRequest
     from pynixd_store.build_stats import BuildObservation, DerivationIdentity
 
@@ -188,7 +186,7 @@ class FakeSandbox:
 
 
 class FakePods:
-    """A build pod builder whose pod registers at once and answers *answer*, or whose attempt raises *raises*."""
+    """A pod builder whose pod registers at once and answers *answer*, or whose attempt raises *raises*."""
 
     def __init__(
         self,
@@ -198,40 +196,19 @@ class FakePods:
         raises: Exception | None = None,
     ) -> None:
         self.store_id = store_id
-        self.spec = BuildPodStoreSpec(templates=["template"], central_host="10.0.0.1")
-        self.template_paths: dict[str, frozenset[str]] = {}
-        self.runners: dict[str, RunnerPod | None] = {}
         self.answer = answer or answering(BuildResultStatus.BUILT)
         self.raises = raises
         self.pods: list[FakeStore] = []
-        self.learned: list[PodTimes] = []
-
-    async def pick_template(self) -> str:
-        return "template"
-
-    def learn_fixed(self, times: PodTimes) -> None:
-        self.learned.append(times)
 
     @contextlib.asynccontextmanager
-    async def attempt(
-        self,
-        request: BuildDerivationRequest,
-        farm_root: str | None = None,
-        depth: int = 0,
-        template: str | None = None,
-        runner_root: str | None = None,
-        size: PodSize | None = None,
-        traceparent: str = "",
-    ) -> AsyncIterator[PodAttempt]:
-        del request, farm_root, depth, template, runner_root, size, traceparent
+    async def pod_for(self, build: QueuedBuild, local: Named) -> AsyncIterator[PodAttempt]:
+        del build, local
         if self.raises is not None:
             raise self.raises
         pod = FakeStore(StoreId(f"{self.store_id}/pynixd-build-0"))
         pod.conn.answer = self.answer
         self.pods.append(pod)
-        yield PodAttempt(
-            "pynixd-build-0", cast("Any", pod), BuildPodWatch("pynixd"), PodTimes(asked=0.0, registered=2.0)
-        )
+        yield PodAttempt("pynixd-build-0", cast("Any", pod), BuildPodWatch("pynixd"), PodTimes(asked=0.0))
 
 
 type End = FakeStore | FakeLocal | FakeSandbox

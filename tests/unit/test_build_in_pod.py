@@ -57,24 +57,6 @@ async def test_a_pod_no_node_took_marks_the_build_and_counts_a_failure() -> None
 
 
 @pytest.mark.anyio
-async def test_a_pod_teaches_its_builder_its_fixed_cost_once_the_attempt_ends() -> None:
-    pods = FakePods(PODS)
-
-    await _run(pods)
-
-    assert [times.fixed() for times in pods.learned] == [2.0]
-
-
-@pytest.mark.anyio
-async def test_a_pod_no_node_took_teaches_nothing() -> None:
-    pods = FakePods(PODS, raises=PodUnplaced("build pod x: Unschedulable"))
-
-    await _run(pods)
-
-    assert pods.learned == []
-
-
-@pytest.mark.anyio
 async def test_a_disrupted_pod_queues_the_build_again_with_no_failure() -> None:
     build = await _run(FakePods(PODS, raises=PodDisrupted("build pod x: preempted")))
 

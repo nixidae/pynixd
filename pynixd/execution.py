@@ -8,7 +8,6 @@ phase. nixidae/nixidae#1246.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import functools
 import json
@@ -37,7 +36,6 @@ from .build_job import CENTRAL_SECONDS, seconds_line
 from .build_result import failure, result_succeeded
 from .exceptions import BackendError, BuilderGone, InfrastructureError, StoreRefuses, error_text, leaves
 from .placement import client_forbids_local, ms_since
-from .pod_size import size_pod
 from .serde import (
     AddTempRootRequest,
     AddTempRootsRequest,
@@ -50,18 +48,11 @@ from .serde import (
 )
 from .store.base import get_current_system
 from .store.build_pods import (
-    FARM_ROOT_NAME,
-    RUNNER_ROOT_NAME,
     PodAttempt,
     PodDisrupted,
-    PodTimes,
     PodUnplaced,
     checked_result,
-    farm_references,
-    farm_text,
-    runner_references,
 )
-from .store.local_db import LocalDBStore
 from .system_features import effective_required_features
 from .tracing import Phase
 from .trust import warning_text
@@ -83,15 +74,13 @@ if TYPE_CHECKING:
 
     from .build_queue import BuildQueue, QueuedBuild
     from .builders import RemoteBuild
-    from .config import BuildPodStoreSpec, StoreRankingSettings
+    from .config import StoreRankingSettings
     from .placement_trace import PlacementTrace
-    from .pod_size import PodSize
-    from .provisioning.kubernetes import RunnerPod
     from .serde import BuildDerivationRequest, BuildResult
 
 log = structlog.get_logger(__name__)
 
-_ROOTS_CLOSE_SECONDS = 10.0
+ROOTS_CLOSE_SECONDS = 10.0
 """The bound on releasing a build's roots on a store with no daemon, under a shield."""
 COMING_BUILDER_WAITS = 2
 """How many stores a build may fail on and still wait for a builder that has not registered yet.
@@ -262,27 +251,9 @@ class Sandbox(Answers, Protocol):
 
 
 class Pods(Named, Protocol):
-    """A builder whose every build is a Kubernetes pod of its own (`store/build_pods.py`)."""
+    """A builder whose every build is a Kubernetes pod of its own (`PodBuilder`)."""
 
-    @property
-    def spec(self) -> BuildPodStoreSpec: ...
-    @property
-    def template_paths(self) -> Mapping[str, frozenset[str]]: ...
-    @property
-    def runners(self) -> Mapping[str, RunnerPod | None]: ...
-
-    async def pick_template(self) -> str: ...
-    def attempt(
-        self,
-        request: BuildDerivationRequest,
-        farm_root: str | None = None,
-        depth: int = 0,
-        template: str | None = None,
-        runner_root: str | None = None,
-        size: PodSize | None = None,
-        traceparent: str = "",
-    ) -> AbstractAsyncContextManager[PodAttempt]: ...
-    def learn_fixed(self, times: PodTimes, /) -> None: ...
+    def pod_for(self, build: QueuedBuild, local: Named, /) -> AbstractAsyncContextManager[PodAttempt]: ...
 
 
 class Streams[E](Protocol):
@@ -676,7 +647,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
                         )
                         await self.build_in_sandbox(build, store, here, settings)
                     finally:
-                        with anyio.CancelScope(shield=True), anyio.move_on_after(_ROOTS_CLOSE_SECONDS):
+                        with anyio.CancelScope(shield=True), anyio.move_on_after(ROOTS_CLOSE_SECONDS):
                             await roots.close()
                     return
                 if not store.runs_daemon:
@@ -702,7 +673,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
                         await self.send_inputs(build, other, roots)
                     await self.build_in_sandbox(build, store, other, settings, roots)
                 finally:
-                    with anyio.CancelScope(shield=True), anyio.move_on_after(_ROOTS_CLOSE_SECONDS):
+                    with anyio.CancelScope(shield=True), anyio.move_on_after(ROOTS_CLOSE_SECONDS):
                         await roots.close()
                 return
             build_resp, completed = await self._build_remote(build, self._talks(store), store)
@@ -860,87 +831,32 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         await self.queue.complete(build.build_id, resp)
         self.trigger()
 
-    async def _farm_root(
-        self, build: QueuedBuild, store: Pods, template: str, held: contextlib.AsyncExitStack
-    ) -> tuple[str | None, str | None]:
-        """The path the `/nix` of *template*'s pod is a farm of (`BuildPodFarmSpec`), and for a runner template
-        the path its runner's store is made of; both rooted until *held* closes.
-
-        A node realises them from this store while the pod waits for its volume, so they must outlive the build.
-        """
-        if store.spec.farm is None:
-            return None, None
-        if not isinstance(self.local, LocalDBStore):
-            raise InfrastructureError(f"{store.store_id}: a build pod's farm needs a local store pynixd runs")
-        references = farm_references(build.request, store.template_paths[template])
-        runner_root = None
-        if (runner := store.runners.get(template)) is not None:
-            wanted = runner_references(build.request, runner.shell)
-            runner_root = await self.local.add_text_to_store(RUNNER_ROOT_NAME, farm_text(wanted), wanted)
-            # The farm holds it, so the node realises it with the farm, and it is a store path of the volume.
-            references |= {runner_root}
-        root = await self.local.add_text_to_store(FARM_ROOT_NAME, farm_text(references), references)
-        roots = self.local.engine.temp_roots()
-
-        async def release() -> None:
-            with anyio.CancelScope(shield=True), anyio.move_on_after(_ROOTS_CLOSE_SECONDS):
-                await roots.close()
-
-        held.push_async_callback(release)
-        await roots.add(StorePath(root))
-        log.info("build_pod_farm", build_id=build.build_id, root=root, paths=len(references), runner_root=runner_root)
-        return root, runner_root
-
     async def build_in_pod(
         self, build: QueuedBuild, store: Pods, charged: S
     ) -> tuple[BuildDerivationResponse | None, bool]:
-        """A pod of its own builds it, as a reverse builder that takes this build alone (`store/build_pods.py`).
+        """A pod of its own builds it, as a reverse builder that takes this build alone (`PodBuilder.pod_for`).
 
-        The pod registers with a token for this attempt, and the build then takes the path of any remote build
-        (`_build_remote`), charged to *store*. A pod that Kubernetes takes for another goes back to the queue,
-        with no failure counted.
+        The build takes the path of any remote build (`_build_remote`) inside the attempt, charged to
+        *charged*, so it completes before the pod is deleted. A pod that Kubernetes takes for another goes back
+        to the queue, with no failure counted.
         """
-        size = size_pod(
-            cores=store.spec.pod_cores,
-            memory_bytes=store.spec.pod_memory_bytes,
-            model=build.memory_model,
-            cores_used=build.cores_used,
-            ceilings=(build.options.build_cores if build.options is not None else None, build.cores_ceiling),
-            unplaced=build.pod_unplaced,
-            cpu_share=store.spec.cpu_share,
-        )
-        build.cores_cap, build.expected_peak_bytes = size.cores, size.memory_bytes
         attempt: PodAttempt | None = None
         try:
-            async with contextlib.AsyncExitStack() as held:
-                template = await store.pick_template()
-                farm_root, runner_root = await self._farm_root(build, store, template, held)
-                async with store.attempt(
-                    build.request,
-                    farm_root,
-                    build.depth,
-                    template,
-                    runner_root=runner_root,
-                    size=size,
-                    traceparent=build.trace.traceparent(),
-                ) as attempt:
-                    times = attempt.times
+            async with store.pod_for(build, self.local) as attempt:
+                times = attempt.times
 
-                    async def report_times() -> None:
-                        times.ended = time.monotonic()
-                        await build.post_log_and_fanout(
-                            LogNext(text=seconds_line(CENTRAL_SECONDS, times.parts()) + "\n")
-                        )
+                async def report_times() -> None:
+                    times.ended = time.monotonic()
+                    await build.post_log_and_fanout(LogNext(text=seconds_line(CENTRAL_SECONDS, times.parts()) + "\n"))
 
-                    result = await self._build_remote(
-                        build,
-                        cast("T", attempt.store),
-                        charged,
-                        check=functools.partial(checked_result, build.request),
-                        confined=True,
-                        before_complete=report_times,
-                    )
-                store.learn_fixed(attempt.times)
+                result = await self._build_remote(
+                    build,
+                    cast("T", attempt.store),
+                    charged,
+                    check=functools.partial(checked_result, build.request),
+                    confined=True,
+                    before_complete=report_times,
+                )
         except PodUnplaced:
             build.pod_unplaced = True
             raise
