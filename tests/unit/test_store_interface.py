@@ -186,12 +186,6 @@ async def test_query_closure_sizes_reads_each_size_from_the_closure() -> None:
     assert request.paths == {HELLO}
 
 
-async def test_a_store_has_no_external_builders() -> None:
-    assert await Store.external_builder_systems(_store(WireStore(QueryPathInfoResponse.fast(valid=False))), None) == (
-        frozenset()
-    )
-
-
 class NativeStore:
     """A store with no daemon that adds one path at a time, as a binary cache does."""
 

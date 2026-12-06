@@ -25,7 +25,6 @@ from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import collect, unclean
 from pynixd_store.autogc import AutoGC, free_space
 from pynixd_store.bucket_engine import BucketEngine
-from pynixd_store.builder.settings import BuildSettings
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions
@@ -57,7 +56,7 @@ from .base import Store, marking
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .no_daemon import NoDaemonStore
-from .sandbox_builder import PostBuildHook, SandboxBuilder, build_overrides, input_rejected
+from .sandbox_builder import PostBuildHook, SandboxBuilder, input_rejected
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
 if TYPE_CHECKING:
@@ -843,11 +842,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             f"store {magenta(self.store_id)} keeps no files on this machine, so pynixd builds nothing into it, "
             "and it runs no daemon: a build needs a remote builder"
         )
-
-    async def external_builder_systems(self, options: SetOptionsRequest | None) -> frozenset[str]:
-        """The systems this store's external builders take under the session's settings, the daemon's or pynixd's."""
-        settings = BuildSettings.from_nix_config(await self.engine.nix_config(), build_overrides(options))
-        return frozenset().union(*(builder.systems for builder in settings.external_builders))
 
     async def contents_good(self, path: str) -> bool:
         """`Worker::pathContentsGood` (`worker.cc:553`) without its cache and its lines."""

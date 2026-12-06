@@ -531,8 +531,9 @@ class Scheduler:
             queued.memory_model = memory
         if queued is not None and queued.cores_used is None:
             queued.cores_used = cores_used
-        if queued is not None:
-            queued.external_systems |= await self.local_store.external_builder_systems(options)
+        sandbox = self.local_store.sandbox_builder if isinstance(self.local_store, LocalDBStore) else None
+        if queued is not None and sandbox is not None:
+            queued.external_systems |= await sandbox.external_builder_systems(options)
         t_enqueue = time.monotonic()
         self.trigger()
 

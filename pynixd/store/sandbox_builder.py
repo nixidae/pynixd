@@ -193,6 +193,11 @@ class SandboxBuilder:
             await self.target.engine.nix_config(), build_overrides(options), nix_version=self._nix_version or ""
         )
 
+    async def external_builder_systems(self, options: SetOptionsRequest | None) -> frozenset[str]:
+        """The systems the target's external builders take under the session's settings, the daemon's or pynixd's."""
+        settings = BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(options))
+        return frozenset().union(*(builder.systems for builder in settings.external_builders))
+
     @property
     def builds_here(self) -> bool:
         """Whether this sandbox builds at all: op 36 of the target takes pynixd's route, and the target is writable."""
