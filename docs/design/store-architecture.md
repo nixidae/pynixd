@@ -753,6 +753,62 @@ suite prove that.
 7. **The sandbox builder.** `SandboxBuilder` takes `build_here` and the
    rest of its table from `LocalDBStore`, which declares `LocalBuildStore`.
    The recursive server takes the job's service.
+   As built:
+   - `pynixd/store/sandbox_builder.py`: `SandboxBuilder(target, spec, hook)`
+     holds the VMs, the action server, the settings override, the usage
+     sample interval and the Nix version. It answers `build_derivation`,
+     `local_build_settings`, `build_here`, the probe, the proven feature
+     matrix's input, `builds_here` and `external_builder_systems`. Only a
+     `DiskDBStore` makes one; `Store.sandbox_builder` is `None` on every
+     other store.
+   - `PostBuildHook` is its own class, and every `LocalDBStore` has one. A
+     bucket store builds nothing here and still runs its hook after a build
+     elsewhere. The executor takes it as `post_build_hook=`.
+   - A bucket store answered op 36 as if it kept files here, and registered
+     outputs it had no NAR for (nixidae/nixidae#1864). With no sandbox and
+     no daemon, op 36 now fails with the reason.
+   - The executor sends a sandbox build through one dispatch:
+     `sandbox(builder)` is the sandbox for that builder, or `None`. The
+     order is a pod builder, then the sandbox, then the remote sequence. A
+     build the sandbox refuses goes to the store's daemon, else it fails.
+     `Scheduler._sandbox_of` gives the local store its own sandbox, and
+     another local store its sandbox only when it runs no daemon. A test
+     that put the local sandbox before a pod builder is gone: the local
+     builder is never a pod builder.
+   - **Deviates:** op 36 with no scheduler still falls through to the
+     store's daemon when the sandbox answers `None`. That is the daemon half
+     of the routes, and goes with step 9c.
+   - The recursive server takes the job's service. A queued build carries
+     the service the first client asked for (`QueuedBuild.service`), and an
+     op 36 with no queue reads it from its session (`Session.service`). A
+     build that no front asked for, such as the probe, serves the
+     instance's (`service.served`). Each recursive build gets its own
+     server, over that service and the engine the sandbox builds into.
+     `Forward` is a `Builds`, and a build pod sets `PynixdContext.builds`
+     to it: its builds go to central, and QueryMissing stays with its
+     goals.
+   - **Deviates:** the sandbox holds a `RecursiveNix`, which holds the
+     instance's context: the session of each recursive server needs it. The
+     builder holds no service.
+   - The six sites of this step read `sandbox_builder` and
+     `post_build_hook`, which every `Store` has. A pod builder gets the
+     local sandbox for its farm root from the scheduler.
+   - Test gaps: `SandboxBuilder._vm_for` on darwin runs on no runner here.
+     A flake under host load: `test_reverse_proof`, an SSH authentication
+     that stalled for 10 s; it passed three runs out of three alone. Two
+     load timeouts, `test_nixft_eval_store[14-nix-daemon]` and
+     `test_gc_cold_tier[foreign-key]`, passed three out of three alone.
+   - A race that this step did not make: pynixd drops the daemon connection
+     on its own git-hashing refusal, so
+     `test_a_git_address_without_git_hashing_is_refused[daemon]` fails in
+     about one run of five (nixidae/nixidae#1865).
+   - The Kubernetes provisioning suite fails the same phases with the same
+     errors as on step 6 and on main, with the skipped phases run by hand:
+     `pod-recursive` (nixidae/nixidae#1860), `pod-evicted`,
+     `sandbox-probe`, `pod-throughput` and `sibling`. `pod-farm` and the
+     other 13 pass. In `pod-recursive`, the pod builds the recursive
+     derivation through its sandbox's server, and central refuses the
+     pod's add, as on main.
 8. **Parts.** `StoreEngine` becomes the implementation base over `Content`
    and `Lower`: `DiskContent`, `OverlayContent` and `Lower` from today's
    engine subclasses, `BucketContent` from `BucketEngine`. **Changes
