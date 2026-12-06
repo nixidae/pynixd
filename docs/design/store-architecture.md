@@ -746,8 +746,10 @@ suite prove that.
    - The Kubernetes provisioning suite fails the same phases with the same
      errors on this step and on main (6e659fa2), with the phases a failure
      skips run by hand on both: `pod-recursive` (nixidae/nixidae#1860),
-     `pod-farm` (nixidae/nixidae#1863), `pod-evicted`, `sandbox-probe`,
-     `pod-throughput` and `sibling`. The other 13 pass on both.
+     `pod-farm`, `pod-evicted`, `sandbox-probe`, `pod-throughput` and
+     `sibling`. The other 13 pass on both. `pod-farm` failed on its own
+     reads (nixidae/nixidae#1863); fixed, it passes by hand on this step,
+     which covers the farm root that `PodBuilder` took.
 7. **The sandbox builder.** `SandboxBuilder` takes `build_here` and the
    rest of its table from `LocalDBStore`, which declares `LocalBuildStore`.
    The recursive server takes the job's service.
