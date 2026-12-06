@@ -1,0 +1,164 @@
+"""Where a store's bytes are: the part of an engine store that holds the files (`docs/design/store-architecture.md`).
+
+The engine (`StoreEngine`) runs add, register, GC and verify; a content answers where each path's bytes are.
+A content reads the catalog through the engine it is attached to, at the time of each call: the engine's owner
+replaces `engine.db` at start, after the content exists.
+"""
+
+from __future__ import annotations
+
+import os
+from functools import partial
+from typing import TYPE_CHECKING, Protocol
+
+import anyio.to_thread
+
+from nix_daemon_protocol.protocol import Verbosity
+
+from . import add, build_log, collect, optimise as hard_links, verify
+from .drv_parser import read_drv_file
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable
+    from pathlib import Path
+
+    from nix_daemon_protocol.store_path import StorePath
+
+    from .drv_parser import Derivation
+    from .engine import Report, StoreEngine
+    from .store_layout import StoreLayout
+
+
+class Content(Protocol):
+    """Where a store's bytes are, and how each path's bytes are read, checked and removed."""
+
+    def attach(self, engine: StoreEngine) -> None:
+        """Bind the content to the engine whose catalog it reads."""
+        ...
+
+    async def read_derivation(self, drv_path: str) -> Derivation | None:
+        """The parsed `.drv` of *drv_path*, or `None` when the content holds none."""
+        ...
+
+    async def contents_good(self, path: str, expected: bytes) -> bool:
+        """Whether *path*'s bytes are there and hash to *expected*; a null *expected* is good when they are there."""
+        ...
+
+    async def entries(self) -> list[str]:
+        """The names the collector's walk reads (`gc.cc:829`)."""
+        ...
+
+    async def remove(self, base_name: str) -> int:
+        """Delete the bytes of one name; the bytes freed (`LocalStore::deleteStorePath`)."""
+        ...
+
+    async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
+        """Keep *drv*'s build log (`LocalStore::addBuildLog`)."""
+        ...
+
+    async def recover(self, since: int) -> tuple[list[str], list[str]]:
+        """Repair what a stop part way through a write left, before the store serves: the removed and the kept."""
+        ...
+
+    async def optimise(
+        self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None
+    ) -> hard_links.OptimiseStats:
+        """Share the bytes that two paths hold alike (`LocalStore::optimiseStore`)."""
+        ...
+
+
+class DiskContent:
+    """A store directory on this machine, as Nix's `LocalStore` keeps it."""
+
+    def __init__(self, layout: StoreLayout) -> None:
+        self.layout = layout
+        self._engine: StoreEngine | None = None
+
+    def attach(self, engine: StoreEngine) -> None:
+        self._engine = engine
+
+    @property
+    def engine(self) -> StoreEngine:
+        if self._engine is None:
+            raise RuntimeError("the content is attached to no engine")
+        return self._engine
+
+    def tree(self, path: StorePath | str) -> Path:
+        """Where the files of *path* are in this store's own directory."""
+        return self.layout.real_path(path)
+
+    async def read_derivation(self, drv_path: str) -> Derivation | None:
+        return await read_drv_file(drv_path, self.layout)
+
+    async def contents_good(self, path: str, expected: bytes) -> bool:
+        real = self.layout.real_path(path)
+        if not await anyio.to_thread.run_sync(os.path.lexists, real):
+            return False
+        if expected == bytes(32):
+            return True
+        current, _ = await anyio.to_thread.run_sync(verify.nar_hash_and_size, real)
+        return bytes.fromhex(current) == expected
+
+    async def entries(self) -> list[str]:
+        return await anyio.to_thread.run_sync(
+            collect.store_dir_entries, self.layout.real_store_dir, self.layout.links_dir.name
+        )
+
+    async def remove(self, base_name: str) -> int:
+        return await anyio.to_thread.run_sync(collect.delete_path, self.layout.real_store_dir / base_name)
+
+    async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
+        await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
+
+    async def recover(self, since: int) -> tuple[list[str], list[str]]:
+        """Hash again each path registered at or after *since*; a damaged one loses its row and its files.
+
+        Nothing else holds a path yet. The newest go first, so a damaged referrer is gone before the path it
+        refers to is judged. A damaged path that a valid path still refers to stays, as in `verify_store`:
+        removing it would break that path's closure.
+        """
+        engine = self.engine
+        removed: list[str] = []
+        kept: list[str] = []
+        for path in await engine.db.nix.paths_registered_since(since):
+            if await engine.contents_good(path):
+                continue
+            referrers = {referrer.path for referrer in await engine.query_referrers(path)} - {path}
+            if referrers:
+                kept.append(path)
+                continue
+            await engine.invalidate_path(path)
+            await anyio.to_thread.run_sync(add.delete_path, self.layout.real_path(path))
+            removed.append(path)
+        return removed, kept
+
+    async def optimise(
+        self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None
+    ) -> hard_links.OptimiseStats:
+        """Hard-link identical files of every valid path into `.links` (`optimise-store.cc`)."""
+        engine = self.engine
+        real_store_dir, links_dir = self.layout.real_store_dir, self.layout.links_dir
+        # `LocalStore`'s constructor makes `.links`; a bare chroot store has none yet.
+        await anyio.to_thread.run_sync(lambda: links_dir.mkdir(parents=True, exist_ok=True))
+        stats = hard_links.OptimiseStats()
+        inode_hash = await anyio.to_thread.run_sync(hard_links.load_inode_hash, links_dir)
+        for path in await engine.query_all_valid_paths():
+            await hold(path.path)
+            if not await engine.is_valid_path_uncached(path.path):
+                continue  # a collector took the path before the hold landed
+            await anyio.to_thread.run_sync(
+                partial(
+                    hard_links.optimise_path,
+                    real_store_dir / path.name,
+                    inode_hash,
+                    real_store_dir=real_store_dir,
+                    links_dir=links_dir,
+                    stats=stats,
+                )
+            )
+        if report is not None:
+            await report(
+                Verbosity.INFO,
+                f"{hard_links.render_size(stats.bytes_freed)} freed by hard-linking {stats.files_linked} files",
+            )
+        return stats

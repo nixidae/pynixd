@@ -10,7 +10,6 @@ above it (a path that changed) come in as callables.
 from __future__ import annotations
 
 import os
-from functools import partial
 from typing import TYPE_CHECKING
 
 import anyio.to_thread
@@ -20,11 +19,11 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
-from . import add, build_log, collect, nar_fs, optimise, register, roots, verify
+from . import add, collect, nar_fs, optimise, register, roots, verify
 from .active_builds import ActiveBuilds
 from .collector import Collection
+from .content import DiskContent
 from .content_address import parse_any_sha256
-from .drv_parser import read_drv_file
 from .hintfmt import WARNING_PREFIX, magenta, show_error
 from .liveness import unlink_stale_auto_roots, walk_roots
 from .local_store_db import LocalStoreDB
@@ -38,6 +37,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
 
+    from .content import Content
     from .content_address import Method
     from .drv_parser import Derivation
     from .local_store_db import SyncReader
@@ -81,8 +81,12 @@ class StoreEngine:
         on_change: Callable[[StorePath], None],
         name: str,
         roots: RootWriter | None = None,
+        content: Content | None = None,
     ) -> None:
         self.layout = layout
+        #: Where the store's bytes are; a store directory on this machine unless the owner passes another.
+        self.content: Content = content if content is not None else DiskContent(layout)
+        self.content.attach(self)
         #: The thread that writes the store's temporary roots; its owner runs it (`LocalHost`).
         self.roots = roots if roots is not None else RootWriter(layout.state_dir)
         #: Whether pynixd itself may change the store (`LocalSocketStoreSpec.pynixd_writes`).
@@ -181,8 +185,8 @@ class StoreEngine:
         return await self.db.nix.path_info(path)
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
-        """`Store::readDerivation`: the parsed `.drv` file, or `None` when it is not on disk."""
-        return await read_drv_file(drv_path, self.layout)
+        """`Store::readDerivation`: the parsed `.drv` file, or `None` when the content holds none."""
+        return await self.content.read_derivation(drv_path)
 
     async def is_valid_path(self, path: str, *, reader: SyncReader | None = None) -> bool:
         """`isValidPathUncached`, through a session's *reader* when it can answer."""
@@ -212,13 +216,11 @@ class StoreEngine:
 
     async def store_dir_entries(self) -> list[str]:
         """The names in the store directory, as the collector's walk reads them (`gc.cc:829`)."""
-        return await anyio.to_thread.run_sync(
-            collect.store_dir_entries, self.layout.real_store_dir, self.layout.links_dir.name
-        )
+        return await self.content.entries()
 
     async def delete_store_path(self, base_name: str) -> int:
         """`LocalStore::deleteStorePath` (`local-store.cc:408`): delete one name of the store directory; the bytes freed."""
-        return await anyio.to_thread.run_sync(collect.delete_path, self.layout.real_store_dir / base_name)
+        return await self.content.remove(base_name)
 
     async def query_valid_derivers(self, path: str) -> set[StorePath]:
         """`LocalStore::queryValidDerivers`: the valid derivations that name *path* as an output."""
@@ -489,7 +491,7 @@ class StoreEngine:
         the file system, and the router gates the route. *log* may come in pieces, which the worker thread reads
         and compresses one at a time.
         """
-        await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
+        await self.content.put_log(drv, log)
 
     async def optimise_store(
         self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None
@@ -506,31 +508,7 @@ class StoreEngine:
             raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd optimises no store")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store")
-        real_store_dir, links_dir = self.layout.real_store_dir, self.layout.links_dir
-        # `LocalStore`'s constructor makes `.links`; a bare chroot store has none yet.
-        await anyio.to_thread.run_sync(lambda: links_dir.mkdir(parents=True, exist_ok=True))
-        stats = optimise.OptimiseStats()
-        inode_hash = await anyio.to_thread.run_sync(optimise.load_inode_hash, links_dir)
-        for path in await self.query_all_valid_paths():
-            await hold(path.path)
-            if not await self.is_valid_path_uncached(path.path):
-                continue  # a collector took the path before the hold landed
-            await anyio.to_thread.run_sync(
-                partial(
-                    optimise.optimise_path,
-                    real_store_dir / path.name,
-                    inode_hash,
-                    real_store_dir=real_store_dir,
-                    links_dir=links_dir,
-                    stats=stats,
-                )
-            )
-        if report is not None:
-            await report(
-                Verbosity.INFO,
-                f"{optimise.render_size(stats.bytes_freed)} freed by hard-linking {stats.files_linked} files",
-            )
-        return stats
+        return await self.content.optimise(hold=hold, report=report)
 
     async def contents_good(self, path: str) -> bool:
         """`Worker::pathContentsGood` (`worker.cc:553`) without its cache and its lines.
@@ -540,35 +518,11 @@ class StoreEngine:
         info = await self.query_path_info(path)
         if info is None:
             return False
-        real = self.layout.real_path(path)
-        if not await anyio.to_thread.run_sync(os.path.lexists, real):
-            return False
-        expected = parse_any_sha256(str(info.info.nar_hash))
-        if expected == bytes(32):
-            return True
-        current, _ = await anyio.to_thread.run_sync(verify.nar_hash_and_size, real)
-        return bytes.fromhex(current) == expected
+        return await self.content.contents_good(path, parse_any_sha256(str(info.info.nar_hash)))
 
     async def check_after_unclean_stop(self, since: int) -> tuple[list[str], list[str]]:
-        """Hash again each path registered at or after *since*; a damaged one loses its row and its files.
-
-        Before the store serves: nothing else holds a path. The newest go first, so a damaged referrer is gone
-        before the path it refers to is judged. A damaged path that a valid path still refers to stays, as in
-        `verify_store`: removing it would break that path's closure. It answers the removed and the kept.
-        """
-        removed: list[str] = []
-        kept: list[str] = []
-        for path in await self.db.nix.paths_registered_since(since):
-            if await self.contents_good(path):
-                continue
-            referrers = {referrer.path for referrer in await self.query_referrers(path)} - {path}
-            if referrers:
-                kept.append(path)
-                continue
-            await self._invalidate_path(path)
-            await anyio.to_thread.run_sync(add.delete_path, self.layout.real_path(path))
-            removed.append(path)
-        return removed, kept
+        """Repair what a stop part way through a write left (`Content.recover`): the removed and the kept paths."""
+        return await self.content.recover(since)
 
     async def verify_store(self, *, check_contents: bool, report: Report, repair: Repair | None = None) -> bool:
         """`LocalStore::verifyStore` (`local-store.cc:1380`): cross-check the database and the store directory.
@@ -679,7 +633,7 @@ class StoreEngine:
                 can_invalidate = False
         if can_invalidate:
             await report(Verbosity.INFO, f"path '{key}' disappeared, removing from database...")
-            await self._invalidate_path(key)
+            await self.invalidate_path(key)
             return errors
         await report(Verbosity.ERROR, f"path '{key}' disappeared, but it still has valid referrers!")
         if repair is None:
@@ -713,7 +667,8 @@ class StoreEngine:
                     errors = True
         return errors
 
-    async def _invalidate_path(self, path: str) -> None:
+    async def invalidate_path(self, path: str) -> None:
+        """Remove *path*'s row, and tell the cache above the engine."""
         await self.db.nix.invalidate_path(path)
         self._on_change(StorePath(path=path))
 
