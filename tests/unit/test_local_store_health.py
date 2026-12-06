@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.allocator import score_store
+from pynixd.builders import Builder
 from pynixd.config import LocalSocketStoreSpec, PressureSettings, StoreRankingSettings
 from pynixd.monitor import DummyResourceMonitor
 from pynixd.psi import CpuUtil, MemInfo, SystemHealth
@@ -42,7 +43,9 @@ def test_an_idle_local_store_earns_cpu_idle_points(tmp_path: Path) -> None:
     """Without the CPU figure the local store got 0 of 100 points and fell under `min_schedule_score`."""
     store = _store(tmp_path, SystemHealth(cpu_util=CpuUtil(utilization=10.0, cores=16.0, throttled_pct=0.0)))
 
-    terms = score_store(store, StoreRankingSettings(), in_flight=0, assigned_this_pass=0, transfer_seconds=None)
+    terms = score_store(
+        Builder(store, store), StoreRankingSettings(), in_flight=0, assigned_this_pass=0, transfer_seconds=None
+    )
 
     assert terms.cpu_idle_points == 90.0
     assert terms.passed

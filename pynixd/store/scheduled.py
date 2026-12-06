@@ -135,8 +135,6 @@ class ScheduledStore(Store):
         self.monitor: ResourceMonitor | None = None
         self.consecutive_failures: int = 0
         self.cooldown_until: float = 0.0
-        self.disk_full_until: float = 0.0
-        """Until when a build failed here for want of disk; read when no disk sample is known."""
         self.disk_floor_bytes: int = 0
         """The `min-free` of this store's Nix, when pynixd knows it; each disk sample of its host carries it."""
         self.build_cores: int | None = None
@@ -148,7 +146,6 @@ class ScheduledStore(Store):
         self._features: set[str] = set()
         self.probe_state: ProbeState = ProbeState.NOT_PROBED
         self._probe_event: anyio.Event = anyio.Event()
-        self.draining: bool = False
         self._on_reconnect: Callable[[], Awaitable[None]] | None = None
         """Called after a reconnect; the instance sets it. A store with no connection never calls it."""
 

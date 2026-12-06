@@ -34,6 +34,10 @@ class Builder:
         self.store = store
         """The store this builder talks to now; a reconnect replaces it."""
         self.builds_into = builds_into
+        self.draining = False
+        """No new build goes here: a drain before removal, or a single-use machine after its build."""
+        self.disk_full_until = 0.0
+        """Until when a build failed here for want of disk; read when no disk sample is known."""
 
     def __repr__(self) -> str:
         return f"Builder({self.store_id!r})"
@@ -107,22 +111,6 @@ class Builder:
     @property
     def in_flight(self) -> int:
         return self.store.in_flight
-
-    @property
-    def draining(self) -> bool:
-        return self.store.draining
-
-    @draining.setter
-    def draining(self, value: bool) -> None:
-        self.store.draining = value
-
-    @property
-    def disk_full_until(self) -> float:
-        return self.store.disk_full_until
-
-    @disk_full_until.setter
-    def disk_full_until(self, value: float) -> None:
-        self.store.disk_full_until = value
 
     def supports_derivation(self, system: str, features: set[str] | None = None) -> bool:
         return self.store.supports_derivation(system, features)

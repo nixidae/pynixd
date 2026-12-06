@@ -55,13 +55,35 @@ def test_a_reconnect_keeps_the_builder_and_swaps_its_store() -> None:
     assert builder.store is again
 
 
+def test_a_reconnect_keeps_what_the_scheduler_decided_and_reads_the_new_machine() -> None:
+    """A drain and a disk-full hold are the scheduler's and outlive the connection; what the machine says is new.
+
+    The reverse spec comes from the new registration (`reverse_server.py`), so its features may differ.
+    """
+    scheduler, stores = _scheduler()
+    builder = scheduler.stores[REMOTE]
+    builder.draining = True
+    builder.disk_full_until = 100.0
+    again = stores[REMOTE] = MockStore(REMOTE, feature_matrix={"aarch64-linux": {"kvm"}})
+    again.mandatory_features = frozenset({"kvm"})
+    assert scheduler.stores[REMOTE] is builder
+    assert builder.draining
+    assert builder.disk_full_until == 100.0
+    assert builder.feature_matrix == {"aarch64-linux": {"kvm"}}
+    assert builder.mandatory_features == {"kvm"}
+    assert not builder.supports_derivation("x86_64-linux", {"kvm"})
+    assert builder.supports_derivation("aarch64-linux", {"kvm"})
+
+
 def test_a_removed_store_drops_its_builder() -> None:
     scheduler, stores = _scheduler()
     builder = scheduler.stores[REMOTE]
+    builder.draining = True
     del stores[REMOTE]
     assert REMOTE not in scheduler.stores
     stores[REMOTE] = _store(REMOTE)
     assert scheduler.stores[REMOTE] is not builder
+    assert not scheduler.stores[REMOTE].draining
 
 
 def test_the_allocator_ranks_the_builder_the_scheduler_holds() -> None:
