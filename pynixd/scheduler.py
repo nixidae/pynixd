@@ -15,16 +15,20 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import random
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import anyio
 import structlog
 
+from nix_daemon_protocol.query_active_builds import QueryActiveBuildsRequest, QueryActiveBuildsResponse
+from pynixd_store import active_builds
 from pynixd_store.build_stats import (
     identity_of,
 )
+from pynixd_store.hintfmt import magenta
 
 from . import metrics, state
 from .ahead import Ahead, AheadKind
@@ -35,7 +39,7 @@ from .allocator import (
 from .build_queue import BuildQueue, QueuedBuild
 from .builders import Builder
 from .command_options import PynixdOption
-from .exceptions import error_text
+from .exceptions import PynixdError, error_text
 from .execution import Executor
 from .placement import (
     Placer,
@@ -47,7 +51,7 @@ from .placement_trace import PlacementTrace
 from .serde import (
     BuildDerivationResponse,
 )
-from .store import LocalDBStore, ScheduledStore
+from .store import DaemonStore, LocalDBStore, ScheduledStore
 from .store.local_db import write_router
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
@@ -61,6 +65,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.derived_path import DerivedPath
     from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
     from nix_daemon_protocol.store_path import StorePath
+    from pynixd_store.active_builds import ActiveBuilds
 
     from .answer import Answer
     from .connection import ClientConn
@@ -118,6 +123,22 @@ def running_builds(builds: Sequence[QueuedBuild]) -> dict[StoreId, int]:
         if build.is_building and build.assigned_store_id and build.build_id not in waiting:
             counts[build.assigned_store_id] = counts.get(build.assigned_store_id, 0) + 1
     return counts
+
+
+class _AsksDaemon(Protocol):
+    async def call(self, request: QueryActiveBuildsRequest) -> QueryActiveBuildsResponse: ...
+
+
+async def merged_active_builds(
+    registry: ActiveBuilds, daemon: _AsksDaemon | None, request: QueryActiveBuildsRequest
+) -> QueryActiveBuildsResponse:
+    """The builds of pynixd's builder in *registry*, then those of *daemon*, a daemon that names the feature."""
+    builds = await anyio.to_thread.run_sync(active_builds.query, registry.snapshot())
+    if daemon is not None:
+        theirs = await daemon.call(request)
+        builds += json.loads(theirs.builds)
+    # `nlohmann::json::dump` writes no spaces (`daemon.cc:1118`).
+    return QueryActiveBuildsResponse(builds=json.dumps(builds, separators=(",", ":")))
 
 
 class Scheduler:
@@ -227,6 +248,30 @@ class Scheduler:
         if builder is None or builder.store is not store:
             builder = self._builders[store.store_id] = Builder(store, builds_into)
         return builder
+
+    @property
+    def answers_active_builds(self) -> bool:
+        """Whether op 48 sees every build that runs here: pynixd's own builder's, and a daemon's that names it."""
+        local = self.local_store
+        if not isinstance(local, LocalDBStore):
+            return local.answers_active_builds
+        daemon = local.daemon_client
+        return local.builds_here or (isinstance(daemon, DaemonStore) and daemon.answers_active_builds)
+
+    async def query_active_builds(self, request: QueryActiveBuildsRequest) -> QueryActiveBuildsResponse:
+        """QueryActiveBuilds (op 48): the builds of pynixd's builder, and those of a daemon that names the feature.
+
+        A daemon without it never gets the request: upstream Nix closes the connection on an op it does not know.
+        """
+        local = self.local_store
+        if not self.answers_active_builds:
+            raise PynixdError(f"Querying active builds not supported by store '{magenta(local.store_id)}'")
+        if not isinstance(local, LocalDBStore):
+            response: QueryActiveBuildsResponse = await local.call(request)
+            return response
+        daemon = local.daemon_client
+        answers = isinstance(daemon, DaemonStore) and daemon.answers_active_builds
+        return await merged_active_builds(local.engine.active_builds, daemon if answers else None, request)
 
     def forget_store(self, store_id: StoreId) -> None:
         """Drop the builder of a store that left; the next store under *store_id* starts with a new one."""

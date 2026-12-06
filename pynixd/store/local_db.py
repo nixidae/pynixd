@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
-import json
 import os
 import time
 import types
@@ -28,7 +27,7 @@ from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
-from pynixd_store import active_builds, collect, unclean
+from pynixd_store import collect, unclean
 from pynixd_store.autogc import AutoGC, free_space
 from pynixd_store.bucket_engine import BucketEngine
 from pynixd_store.builder import capabilities, hooks, local as local_builder
@@ -339,9 +338,8 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
     #: Batch operations that the engine answers. They take no route: upstream
     #: Nix has no such operation, and the daemon's fallback for each asks one
-    #: path at a time. Ops 48 and 50 are Determinate Nix's; the rest are pynixd's own.
+    #: path at a time. Op 50 is Determinate Nix's; the rest are pynixd's own. The scheduler answers op 48.
     EXTENDED: ClassVar[dict[int, str]] = {
-        48: "op_query_active_builds",
         50: "op_query_path_infos",
         104: "op_query_closure",
         105: "op_query_closure_with_info",
@@ -1694,32 +1692,12 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         return self.routes.get(BuildDerivationRequest.op) is OpRoute.pynixd and self.engine.writable
 
     @property
-    def answers_active_builds(self) -> bool:
-        return self.builds_here or self._daemon.answers_active_builds
-
-    @property
     def keeps_provenance(self) -> bool:
         """Both writers and the fast reads keep it: the database, when pynixd reads one, and the daemon, when one runs."""
         db = self.engine.db
         if db.active and not db.sql.nix.provenance:
             return False
         return self._daemon.keeps_provenance if self.mode.has_daemon else db.active
-
-    async def op_query_active_builds(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryActiveBuilds (op 48): the builds of pynixd's builder, and those of a daemon that names the feature.
-
-        A daemon without it never gets the request: upstream Nix closes the connection on an op it does not know.
-        """
-        from pynixd.serde import QueryActiveBuildsResponse
-
-        if not self.answers_active_builds:
-            raise PynixdError(f"Querying active builds not supported by store '{magenta(self.store_id)}'")
-        builds = await anyio.to_thread.run_sync(active_builds.query, self.engine.active_builds.snapshot())
-        if self._daemon.answers_active_builds:
-            theirs = await self._daemon.call(request, suppress_last=suppress_last)
-            builds += json.loads(theirs.builds)
-        # `nlohmann::json::dump` writes no spaces (`daemon.cc:1118`).
-        return QueryActiveBuildsResponse(builds=json.dumps(builds, separators=(",", ":")))
 
     async def op_query_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathInfos: the engine's database, never the path-info cache (`own_query_path_info` says why)."""

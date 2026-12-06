@@ -20,8 +20,8 @@ from nix_daemon_protocol.query_active_builds import QueryActiveBuildsRequest, Qu
 from pynixd import wire
 from pynixd.proxy import DaemonProxy
 from pynixd.recursive import RestrictedError, RestrictedProxy
+from pynixd.scheduler import merged_active_builds
 from pynixd.store.daemon import DaemonStore
-from pynixd.store.local_db import LocalDBStore
 from pynixd_store import active_builds
 from pynixd_store.active_builds import ActiveBuild, ActiveBuilds
 from pynixd_store.builder.restriction import RestrictionContext
@@ -88,12 +88,12 @@ def test_a_cgroup_gives_cpu_time_and_mapped_memory(tmp_path: Path) -> None:
 
 def _named(*, answers: bool) -> set[str]:
     proxy = SimpleNamespace(
-        stores={}, pynixd_features=frozenset(), local_store=SimpleNamespace(answers_active_builds=answers)
+        stores={}, pynixd_features=frozenset(), scheduler=SimpleNamespace(answers_active_builds=answers)
     )
     return DaemonProxy.server_features(cast("DaemonProxy", proxy), frozenset())
 
 
-def test_pynixd_names_query_active_builds_only_when_its_store_sees_every_build() -> None:
+def test_pynixd_names_query_active_builds_only_when_its_scheduler_sees_every_build() -> None:
     """Op 48 has no fallback: a store that cannot see the builds would answer an empty list while they run."""
     assert wire.FEATURE_QUERY_ACTIVE_BUILDS in _named(answers=True)
     assert wire.FEATURE_QUERY_ACTIVE_BUILDS not in _named(answers=False)
@@ -144,12 +144,9 @@ async def test_the_local_store_answers_its_own_builds_and_those_of_a_daemon_that
     theirs = [{"type": "build", "derivation": "11111111111111111111111111111111-theirs.drv"}]
     for answers, expected in ((True, [DRV, *(build["derivation"] for build in theirs)]), (False, [DRV])):
         daemon, calls = _daemon(theirs, answers=answers)
-        store = SimpleNamespace(
-            answers_active_builds=True, engine=SimpleNamespace(active_builds=registry), _daemon=daemon, store_id="l"
-        )
         with registry.running(ActiveBuild(GONE_PID, os.getuid(), None, 1700000000, DRV)):
-            response = await LocalDBStore.op_query_active_builds(
-                cast("LocalDBStore", store), QueryActiveBuildsRequest()
+            response = await merged_active_builds(
+                registry, cast("DaemonStore", daemon) if answers else None, QueryActiveBuildsRequest()
             )
 
         assert [build["derivation"] for build in json.loads(response.builds)] == expected

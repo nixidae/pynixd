@@ -20,6 +20,7 @@ from nix_daemon_protocol.add_to_store_scanning import AddToStoreScanningRequest
 from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from nix_daemon_protocol.logs import TraceLine
+from nix_daemon_protocol.query_active_builds import QueryActiveBuildsRequest
 from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsRequest
 from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest
 from nix_daemon_protocol.store_path import StorePath
@@ -452,7 +453,7 @@ class DaemonProxy:
         # `SetOptionsHandler` reads the client's set by name; nothing forwards it as sent.
         our_features.add(wire.FEATURE_SET_OPTIONS_BY_NAME)
         # Op 48 has no fallback: a store whose builds pynixd cannot see would answer an empty list while they run.
-        if self.local_store.answers_active_builds:
+        if self.scheduler is not None and self.scheduler.answers_active_builds:
             our_features.add(wire.FEATURE_QUERY_ACTIVE_BUILDS)
 
         # Only build-capable stores contribute scheduling capabilities.
@@ -646,6 +647,9 @@ class DaemonProxy:
                 return await build.query_missing(request, client=self.client)
             finally:
                 self.request_id = None
+
+        if isinstance(request, QueryActiveBuildsRequest) and self.scheduler is not None:
+            return await self.scheduler.query_active_builds(request)
 
         if isinstance(request, EnsurePathRequest) and await self._pynixd_substitutes():
             return await ensure_path(self.goal_engine, request, self.client, self.add_temp_roots)

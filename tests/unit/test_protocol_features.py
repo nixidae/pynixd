@@ -162,17 +162,13 @@ def test_pynixd_always_names_query_path_infos() -> None:
     The engine answers it in one query. `DaemonStore.op_query_path_infos` forwards it to a daemon that names
     `queryPathInfos` (`daemon.cc:935` of Determinate v3.24.0), and asks one path at a time of any other.
     """
-    proxy = SimpleNamespace(
-        stores={}, pynixd_features=frozenset(), local_store=SimpleNamespace(answers_active_builds=False)
-    )
+    proxy = SimpleNamespace(stores={}, pynixd_features=frozenset(), scheduler=None)
     assert ndp.FEATURE_QUERY_PATH_INFOS in DaemonProxy.server_features(cast("DaemonProxy", proxy), frozenset())
 
 
 def test_pynixd_always_names_versioned_add_to_store_multiple() -> None:
     """pynixd reads op 44's stream itself, and writes each backend's in the shape that backend named."""
-    proxy = SimpleNamespace(
-        stores={}, pynixd_features=frozenset(), local_store=SimpleNamespace(answers_active_builds=False)
-    )
+    proxy = SimpleNamespace(stores={}, pynixd_features=frozenset(), scheduler=None)
     named = DaemonProxy.server_features(cast("DaemonProxy", proxy), frozenset())
     assert ndp.FEATURE_VERSIONED_ADD_TO_STORE_MULTIPLE in named
 

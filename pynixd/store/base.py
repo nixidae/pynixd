@@ -195,11 +195,6 @@ class Store(ABC):
         return frozenset()
 
     @property
-    def answers_active_builds(self) -> bool:
-        """Whether this store answers `QueryActiveBuilds` (op 48) with every build it runs."""
-        return False
-
-    @property
     def keeps_provenance(self) -> bool:
         """Whether each path this store adds keeps the provenance its client sent, and each path info carries it back."""
         return False
