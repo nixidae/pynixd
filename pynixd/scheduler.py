@@ -222,14 +222,17 @@ class Scheduler:
             self._watch(builder.store)
 
     def builder_for(self, store: ScheduledStore, builds_into: Store) -> Builder:
-        """The builder under *store*'s id, made on first sight; a new store object under a known id swaps in."""
+        """The builder of *store*, made on first sight; another store object under a known id is another builder."""
         builder = self._builders.get(store.store_id)
-        if builder is None:
+        if builder is None or builder.store is not store:
             builder = self._builders[store.store_id] = Builder(store, builds_into)
-        elif builder.store is not store:
-            builder.store = store
-            builder.builds_into = builds_into
         return builder
+
+    def forget_store(self, store_id: StoreId) -> None:
+        """Drop the builder of a store that left; the next store under *store_id* starts with a new one."""
+        if self.local_builder is None or store_id != self.local_builder.store_id:
+            self._builders.pop(store_id, None)
+        self.allocator.discard_store(store_id)
 
     def _start_failures(self) -> dict[StoreId, StartFailure[Builder]]:
         return {

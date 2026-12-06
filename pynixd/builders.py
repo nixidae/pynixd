@@ -1,9 +1,9 @@
 """Builders: what the scheduler places a build on (`docs/design/store-architecture.md`, "Builders").
 
-A builder has one identity for its whole life. A reverse builder that dials
-in again comes back as a new store object under the same id
-(`instance.py`, `_host_store`); its builder stays, and only the store it
-talks to changes.
+A builder lives as long as its store serves. A reverse builder that dials
+in again is removed and added again (`reverse_server.py`), so it gets a new
+builder: the removal drains the old one, and that drain must not reach the
+new machine.
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ class Builder:
     def __init__(self, store: ScheduledStore, builds_into: Store) -> None:
         self.store_id: StoreId = store.store_id
         self.store = store
-        """The store this builder talks to now; a reconnect replaces it."""
         self.builds_into = builds_into
         self.draining = False
         """No new build goes here: a drain before removal, or a single-use machine after its build."""

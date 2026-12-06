@@ -46,33 +46,15 @@ def test_the_executor_knows_the_local_builder_by_identity() -> None:
     assert scheduler.executor.local_builder is scheduler.stores[LOCAL_STORE_ID]
 
 
-def test_a_reconnect_keeps_the_builder_and_swaps_its_store() -> None:
-    """A reverse builder that dials in again is a new store object under the same id (`instance.py`)."""
-    scheduler, stores = _scheduler()
-    builder = scheduler.stores[REMOTE]
-    again = stores[REMOTE] = _store(REMOTE)
-    assert scheduler.stores[REMOTE] is builder
-    assert builder.store is again
-
-
-def test_a_reconnect_keeps_what_the_scheduler_decided_and_reads_the_new_machine() -> None:
-    """A drain and a disk-full hold are the scheduler's and outlive the connection; what the machine says is new.
-
-    The reverse spec comes from the new registration (`reverse_server.py`), so its features may differ.
-    """
+def test_another_store_object_under_an_id_is_another_builder() -> None:
+    """The scheduler never hands a builder's drain or disk-full hold to a store it was not decided for."""
     scheduler, stores = _scheduler()
     builder = scheduler.stores[REMOTE]
     builder.draining = True
-    builder.disk_full_until = 100.0
-    again = stores[REMOTE] = MockStore(REMOTE, feature_matrix={"aarch64-linux": {"kvm"}})
-    again.mandatory_features = frozenset({"kvm"})
-    assert scheduler.stores[REMOTE] is builder
-    assert builder.draining
-    assert builder.disk_full_until == 100.0
-    assert builder.feature_matrix == {"aarch64-linux": {"kvm"}}
-    assert builder.mandatory_features == {"kvm"}
-    assert not builder.supports_derivation("x86_64-linux", {"kvm"})
-    assert builder.supports_derivation("aarch64-linux", {"kvm"})
+    again = stores[REMOTE] = _store(REMOTE)
+    assert scheduler.stores[REMOTE] is not builder
+    assert scheduler.stores[REMOTE].store is again
+    assert not scheduler.stores[REMOTE].draining
 
 
 def test_a_removed_store_drops_its_builder() -> None:
@@ -84,6 +66,23 @@ def test_a_removed_store_drops_its_builder() -> None:
     stores[REMOTE] = _store(REMOTE)
     assert scheduler.stores[REMOTE] is not builder
     assert not scheduler.stores[REMOTE].draining
+
+
+async def test_a_store_removed_and_added_again_gets_a_new_builder_that_takes_builds() -> None:
+    """A reverse builder that dials in again is removed, then added (`reverse_server.py`); the drain is the old one's.
+
+    No placement pass reads `stores` between the two, so only the removal itself can drop the builder.
+    """
+    scheduler, stores = _scheduler()
+    old = scheduler.stores[REMOTE]
+    await scheduler.drain_store(REMOTE, drain_timeout=0)
+    del stores[REMOTE]
+    scheduler.forget_store(REMOTE)
+    again = stores[REMOTE] = _store(REMOTE)
+    scheduler.on_store_added(again)
+    builder = scheduler.allocator.stores[REMOTE]
+    assert builder is not old
+    assert not builder.draining
 
 
 def test_the_allocator_ranks_the_builder_the_scheduler_holds() -> None:

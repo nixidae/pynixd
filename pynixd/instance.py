@@ -421,6 +421,8 @@ class Server:
             # builds, which failed on its unopened task group and hid this error (nixidae/nixidae#1572).
             if self.ctx._stores.get(store.store_id) is store:
                 del self.ctx._stores[store.store_id]
+                if self.ctx.scheduler is not None:
+                    self.ctx.scheduler.forget_store(store.store_id)
             self.ctx.failed_starts[store.store_id] = StartFailure(store, error_text(exc))
             if self.ctx.scheduler is not None:
                 self.ctx.scheduler.substitution_queue.note_failed_start(store)
@@ -494,7 +496,7 @@ class Server:
 
         store = self.ctx._stores.pop(store_id, None)
         if store is not None and self.scheduler:
-            self.scheduler.allocator.discard_store(store_id)
+            self.scheduler.forget_store(store_id)
         return store
 
     async def remove_store(self, store_id: StoreId, drain_timeout: float = 300.0, *, missing_ok: bool = False) -> None:
