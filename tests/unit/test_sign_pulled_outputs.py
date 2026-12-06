@@ -64,8 +64,11 @@ async def _collect(store: FakeStore, stores: dict[StoreId, FakeStore]) -> FakeSa
     build = await queued(queue, outputs={"out": OUTPUT})
     sandbox = FakeSandbox()
     executor = fake_executor(queue, stores, here=sandbox, stream=Streamed())
-    await executor.collect_outputs(
-        build, store, BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT)), charged=store
+    await executor.keep_outputs(
+        build,
+        BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT)),
+        charged=store,
+        source=store.store_id,
     )
     return sandbox
 

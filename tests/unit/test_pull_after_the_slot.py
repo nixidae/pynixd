@@ -49,6 +49,6 @@ async def test_the_slot_goes_back_before_the_pull_and_the_roots_after_it() -> No
         "hold",
         "slot given back",
         "pull",
-        "trigger",
         "transfer given back",
+        "trigger",
     ]

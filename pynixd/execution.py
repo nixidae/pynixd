@@ -579,6 +579,15 @@ async def add_temp_roots(conn: BuildConn, paths: StorePathSet) -> None:
         await conn.call(AddTempRootRequest(path=path), raise_on_error=True)
 
 
+@dataclasses.dataclass(slots=True)
+class RemoteOutcome:
+    """What a build on a builder answered, the log the local store keeps, and why its pull failed, if it did."""
+
+    response: BuildDerivationResponse
+    log_file: bytes | None
+    pull_error: Exception | None = None
+
+
 class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
     """Runs a build on the builder the placer chose, and moves it on when the machine fails.
 
@@ -651,7 +660,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         Phases:
         1. `prepare_build`: strip features, hold and send the inputs
         2. `_execute`: call the builder over its build connection
-        3. `collect_outputs`: pull the outputs, register realisations, record stats
+        3. the pull of the outputs, then `keep_outputs`: record stats, sign, say where the outputs came from
         """
         build.assigned_store_id = store.store_id
         # The decision is the use-event for the closure: queue the
@@ -754,7 +763,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         confined: bool = False,
         before_complete: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[BuildDerivationResponse | None, bool]:
-        """Build *build* on *target* over the daemon protocol: its inputs there, the build, its outputs back.
+        """Build *build* on *target* over the daemon protocol, then decide what its answer means.
 
         *charged* is the store a failure counts against and the build is said to run on: *target* itself, or the
         `BuildPodStore` whose pod *target* is. *check* reads the response before anything is held or pulled.
@@ -762,12 +771,68 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         the pull. *before_complete* runs once the outputs are in, while the client's log still takes lines.
         Answers the response that is still to complete, and whether it completed here.
         """
-        build_resp: BuildDerivationResponse | None = None
-        completed = False
+        options = builder_options(build.options, charged, self.local_builder, build.cores_cap)
+        outcome = await self._remote_sequence(build, target, charged, options, check, confined=confined)
+        resp = outcome.response
+        await self._record_kill(build, resp)
+        succeeded = result_succeeded(resp.result)
+        if not succeeded:
+            if (cores := fewer_cores_on_a_daemon(resp, ran_with(build, target))) is not None:
+                await self.retry_with_fewer_cores(build, charged, resp, cores)
+                return None, False
+            if (fault := self.retryable_elsewhere(build, charged, resp)) is not None:
+                await self.retry_elsewhere(build, charged, resp, fault)
+                return None, False
+        if charged is not self.local_builder:
+            await self.keep_log(build, outcome.log_file)
+            if not succeeded and (warning := kept_on_the_builder(build)):
+                await build.post_log_and_fanout(LogNext(text=warning))
+        if not succeeded:
+            return resp, False
+        # The outputs first, and the completion after. It ran the other way
+        # round and logged a collection failure on the server, so a client
+        # held a successful BuildResult and then asked the local store for a
+        # path that is not there. The error it got named the missing path,
+        # never the copy that failed. Issue #12.
+        try:
+            await self.keep_outputs(build, resp, charged=charged, source=target.store_id, pull_error=outcome.pull_error)
+        except Exception as e:
+            log.exception("output_pull_failed", build_id=build.build_id, store_id=charged.store_id)
+            reason = f"built on {charged.store_id}, but pynixd could not collect the outputs: {e}"
+            await build.post_log_and_fanout(LogNext(text=f"pynixd: {reason}\n"))
+            await self.queue.fail(build.build_id, reason)
+            self.trigger()
+            return None, False
+        resp = await self.post_build_hook_here(build, charged, resp)
+        await self.record_the_build_trace(build, resp)
+        if before_complete is not None:
+            await before_complete()
+        await self.queue.complete(build.build_id, resp)
+        self.trigger()
+        return resp, True
+
+    async def _remote_sequence(
+        self,
+        build: QueuedBuild,
+        target: T,
+        charged: Named,
+        options: SetOptionsRequest | None,
+        check: Callable[[BuildDerivationResponse], BuildDerivationResponse] | None,
+        *,
+        confined: bool,
+    ) -> RemoteOutcome:
+        """The inputs on *target*, the build, and on success the outputs back; measured in `build.observation`.
+
+        The build connection's daemon worker roots the inputs and the outputs. Before it ends, a transfer
+        connection roots the outputs again (`_hold_outputs`) and holds them until the pull ends. The build
+        connection goes back before the pull, so the slot takes the next build while this one pulls: a pull took
+        92 s against a build of 40 s for t3code, with the slot idle for all of it. nixidae/nixidae#1075.
+
+        A failed pull is in the outcome, not raised: the build succeeded, and the caller decides.
+        """
         async with contextlib.AsyncExitStack() as held:
-            async with target.build_conn(
-                builder_options(build.options, charged, self.local_builder, build.cores_cap)
-            ) as conn:
+            async with target.build_conn(options) as conn:
+                # After the connection, so the wait for a slot counts as queued.
                 observation = build.observation = BuildObservation(
                     store_id=str(charged.store_id),
                     status=-1,
@@ -780,10 +845,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
                 observation.inputs_ms = ms_since(inputs_started)
                 await say_where_it_builds(build, charged)
                 with build.trace.phase(Phase.BUILD):
-                    build_resp, log_file = await self._execute(build, target, charged, conn)
+                    resp, log_file = await self._execute(build, target, options, conn)
                 if check is not None:
-                    build_resp = check(build_resp)
-                await self._record_kill(build, build_resp)
+                    resp = check(resp)
                 if build.started_at is not None:
                     observation.build_ms = ms_since(build.started_at)
                 # Every success, not `BUILT` alone. A builder that already
@@ -791,49 +855,21 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
                 # store still lacks them. A dynamic derivation's produced
                 # `.drv` then failed with "derivation not found" on each run
                 # until the builder collected it. nixidae/nixidae#998.
-                if result_succeeded(build_resp.result):
-                    await self._hold_outputs(held, build, target, build_resp)
-                elif (cores := fewer_cores_on_a_daemon(build_resp, ran_with(build, target))) is not None:
-                    await self.retry_with_fewer_cores(build, charged, build_resp, cores)
-                    build_resp = None
-                elif (fault := self.retryable_elsewhere(build, charged, build_resp)) is not None:
-                    await self.retry_elsewhere(build, charged, build_resp, fault)
-                    build_resp = None
-                if build_resp is not None and charged is not self.local_builder:
-                    await self.keep_log(build, log_file)
-                    if not result_succeeded(build_resp.result) and (warning := kept_on_the_builder(build)):
-                        await build.post_log_and_fanout(LogNext(text=warning))
-            # The build connection goes back before the pull, so the slot
-            # takes the next build while this one pulls. A pull took 92 s
-            # against a build of 40 s for t3code, with the slot idle for
-            # all of it. nixidae/nixidae#1075.
-            if build_resp is not None and result_succeeded(build_resp.result):
-                # The outputs first, and the completion after. It ran the
-                # other way round and logged a collection failure on the
-                # server, so a client held a successful BuildResult and
-                # then asked the local store for a path that is not there.
-                # The error it got named the missing path, never the copy
-                # that failed. Issue #12.
-                try:
-                    with build.trace.phase(Phase.OUTPUTS):
-                        await self.collect_outputs(build, target, build_resp, charged=charged, confined=confined)
-                except Exception as e:
-                    log.exception("output_pull_failed", build_id=build.build_id, store_id=charged.store_id)
-                    reason = f"built on {charged.store_id}, but pynixd could not collect the outputs: {e}"
-                    await build.post_log_and_fanout(LogNext(text=f"pynixd: {reason}\n"))
-                    await self.queue.fail(build.build_id, reason)
-                    self.trigger()
-                    return None, False
-
-                build_resp = await self.post_build_hook_here(build, charged, build_resp)
-                await self.record_the_build_trace(build, build_resp)
-                if before_complete is not None:
-                    await before_complete()
-                await self.queue.complete(build.build_id, build_resp)
-                completed = True
-                self.trigger()
-
-        return build_resp, completed
+                if not result_succeeded(resp.result):
+                    return RemoteOutcome(resp, log_file)
+                await self._hold_outputs(held, build, target, resp)
+            paths = output_paths(build, resp)
+            log.info("pulling_paths", store_id=target.store_id, count=len(paths))
+            pull_started = time.monotonic()
+            try:
+                with build.trace.phase(Phase.OUTPUTS):
+                    observation.pull_bytes = await self._pull_with_retries(
+                        build, target, paths, frozenset(paths) if confined else None
+                    )
+            except Exception as e:
+                return RemoteOutcome(resp, log_file, pull_error=e)
+            observation.pull_ms = ms_since(pull_started)
+        return RemoteOutcome(resp, log_file)
 
     async def _fail_unbuildable(self, build: QueuedBuild, message: str) -> None:
         log.info("build_unbuildable", build_id=build.build_id, error=message)
@@ -1024,7 +1060,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         log.debug("build_inputs_sent", build_id=build.build_id, store_id=to.store_id, bytes=sent)
 
     async def _execute(
-        self, build: QueuedBuild, store: T, charged: S, conn: BuildConn
+        self, build: QueuedBuild, store: T, options: SetOptionsRequest | None, conn: BuildConn
     ) -> tuple[BuildDerivationResponse, bytes | None]:
         """Call the backend daemon; return the response and the text of the log the local store keeps.
 
@@ -1043,7 +1079,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
             build.request,
             sink=clock,
             traceparent=clock.traceparent,
-            options=builder_options(build.options, charged, self.local_builder, build.cores_cap),
+            options=options,
         )
         try:
             resp: BuildDerivationResponse = await self._while_the_builder_answers(build, store, call)
@@ -1200,30 +1236,26 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
             except BackendError as e:
                 log.warning("build_trace_not_recorded", build_id=build.build_id, error=error_text(e))
 
-    async def collect_outputs(
-        self, build: QueuedBuild, store: T, resp: BuildDerivationResponse, *, charged: S, confined: bool = False
+    async def keep_outputs(
+        self,
+        build: QueuedBuild,
+        resp: BuildDerivationResponse,
+        *,
+        charged: S,
+        source: StoreId,
+        pull_error: Exception | None = None,
     ) -> None:
-        """Pull outputs back to local store, register realisations, record stats.
+        """Record what a successful build on *source* cost, then sign its pulled outputs and say where they came from.
 
-        Runs after a successful build execution. *charged* and *confined*: as `_build_remote`'s.
+        *pull_error* is why the pull failed, raised here once the record holds the rest. *charged*: as
+        `_build_remote`'s.
         """
-        if not result_succeeded(resp.result):
-            return
-
+        # After the pull, so the record holds the pull's cost, and before
+        # the pull's error, so a failed pull keeps the rest. Issue #12.
+        await self._record_observation(build, resp)
+        if pull_error is not None:
+            raise pull_error
         all_output_paths = output_paths(build, resp)
-        log.info("pulling_paths", store_id=store.store_id, count=len(all_output_paths))
-
-        # The record after the pull, so it holds the pull's cost, and in
-        # `finally`, so a failed pull keeps the rest. Issue #12.
-        pull_started = time.monotonic()
-        try:
-            only = frozenset(all_output_paths) if confined else None
-            pulled = await self._pull_with_retries(build, store, all_output_paths, only)
-            if build.observation is not None:
-                build.observation.pull_ms = ms_since(pull_started)
-                build.observation.pull_bytes = pulled
-        finally:
-            await self._record_observation(build, resp)
         # The outputs alone: the pull brings their closure, which pynixd did
         # not build. A client's own builder signs nothing with pynixd's key.
         signer = self._signer()
@@ -1232,7 +1264,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
         # After the pull, and not before it: `_ensure_opaque` answers success
         # for a path named here, and a failed pull left nothing local to serve.
         for path in all_output_paths:
-            self.output_locations[str(path)] = store.store_id
+            self.output_locations[str(path)] = source
 
     async def _pull_with_retries(
         self, build: QueuedBuild, store: T, paths: StorePathSet, only: frozenset[StorePath] | None = None
