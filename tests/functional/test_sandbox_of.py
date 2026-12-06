@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
-from pynixd.config import PynixdSettings
+from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, PynixdSettings
 from pynixd.context import PynixdContext
 from pynixd.scheduler import Scheduler
 from pynixd.store import LocalDBStore
@@ -38,3 +38,18 @@ async def test_the_scheduler_gives_a_sandbox_to_the_local_store_and_to_one_with_
     assert scheduler._sandbox_of(scheduler.local_builder) is local.sandbox_builder
     assert scheduler._sandbox_of(scheduler.stores[NO_DAEMON]) is no_daemon.sandbox_builder
     assert scheduler._sandbox_of(scheduler.stores[DAEMON]) is None
+
+
+async def test_a_bucket_local_store_builds_nothing_and_runs_the_post_build_hook(tmp_path: Path) -> None:
+    """A bucket keeps no files here, so nothing builds into it; a build elsewhere still runs the local hook."""
+    spec = LocalSocketStoreSpec(
+        store_id=LOCAL_STORE_ID,
+        store_path=tmp_path / "bucket",
+        daemon=False,
+        pynixd_writes=True,
+        bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=tmp_path / "cache.sec"),
+    )
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: LocalDBStore(spec)})
+    scheduler = Scheduler(ctx)
+    assert scheduler.local_builder is None
+    assert scheduler.executor.local_sandbox is not None
