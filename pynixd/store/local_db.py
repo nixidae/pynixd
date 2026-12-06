@@ -593,6 +593,12 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         """SignPathInfo (op 107) on the daemon. With no daemon the instance `Signer` signs (nixidae/nixidae#1742)."""
         return await self._daemon.op_sign_path_info(request, suppress_last=suppress_last, conn=conn)
 
+    async def query_path_from_nar_hash(self, nar_hash: str) -> StorePath | None:
+        """`NarHashIndex`: the database's index, or `None` when pynixd reads no database."""
+        if not self.engine.db.active:
+            return None
+        return await self.engine.query_path_from_nar_hash(nar_hash)
+
     async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None:
         """`SignatureStore`: AddSignatures (op 37) on the route the router picks."""
         await self.router.add_signatures(str(path), sigs)

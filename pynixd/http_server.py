@@ -43,14 +43,15 @@ from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
 
 from . import metrics
-from .store.local_db import LocalDBStore, write_router
+from .store.abilities import NarHashIndex
+from .store.local_db import write_router
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
     from typing import Any
 
     from .health import HealthReport
-    from .store import LocalStore
+    from .store.base import Store
     from .substitution_queue import SubstitutionQueue
 
 log = structlog.get_logger(__name__)
@@ -143,7 +144,7 @@ class PynixdHttpServer:
 
     def __init__(
         self,
-        local_store: LocalStore | LocalDBStore,
+        local_store: Store,
         *,
         enable_cache: bool = True,
         enable_metrics: bool = True,
@@ -595,9 +596,8 @@ class PynixdHttpServer:
         """Resolve a store hash or NAR hash to a full store path."""
         if (
             len(hash_part) == 64
-            and isinstance(self.store, LocalDBStore)
-            and self.store.db.active
-            and (found := await self.store.engine.query_path_from_nar_hash(hash_part)) is not None
+            and isinstance(self.store, NarHashIndex)
+            and (found := await self.store.query_path_from_nar_hash(hash_part)) is not None
         ):
             return found
 

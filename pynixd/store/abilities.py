@@ -165,6 +165,10 @@ class NarHashIndex(Ability):
 
     operation_name = "Finding a path by its NAR hash"
 
+    @abstractmethod
+    async def query_path_from_nar_hash(self, nar_hash: str) -> StorePath | None:
+        """A valid path whose NAR has this base-16 SHA-256 hash, or `None`: none, or no index to ask."""
+
 
 class LocalBuildStore(LocalFSStore, WritableStore):
     """A sandbox build writes its outputs in place here: Nix's `LocalBuildStoreConfig` (`local-store.hh:36`)."""
