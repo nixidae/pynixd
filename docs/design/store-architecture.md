@@ -681,7 +681,7 @@ suite prove that.
    builders, and `ScheduledStore`'s placement members move to them.
    `builds_into`; `build(job)` owns the copies and the root hand-off; the
    job carries its session snapshot (step 1) and its service (step 5).
-   As built, first part (`build(job)` and `PodBuilder` follow):
+   As built, first part:
    - `pynixd/builders.py`: `Builder(store, builds_into)`. The scheduler
      keeps one for each store id (`builder_for`) and drops it where the
      store leaves (`forget_store`, from `_forget_store` and a failed start).
@@ -689,15 +689,16 @@ suite prove that.
      builders. The executor tells the builder a build is charged to from
      the store it talks to (`Executor[S, T, ...]`, `talks=`), so the checks
      "is this the local builder" compare builders.
-   - A builder holds what the scheduler and the executor decide: the drain
-     and the disk-full hold. Every other placement member is read from the
-     store, with the step that takes it: the build limit and the pressure
-     (the store's monitor moves the limit on each sample, and `pynixd
-     state` shows the limit of a store no scheduler watches), the breaker
+   - A builder holds what the scheduler and the executor decide: the drain,
+     the disk-full hold and `setup_seconds`. Every other placement member
+     is read from the store, with the step that takes it: the build limit
+     and the pressure (the store's monitor moves the limit on each sample,
+     and `pynixd state` shows the limit of a store no scheduler watches),
+     the breaker
      (`record_failure`, called on connect), the feature matrix and
      `supports_derivation` (`None` means "not probed, accept a build with no
-     features"; the local half goes with step 7), the members set once from
-     the spec, and `setup_seconds` (PodBuilder).
+     features"; the local half goes with step 7), and the members set once
+     from the spec.
    - **Deviates:** a reverse builder does not keep its identity. A reconnect
      is a removal, then an add (`reverse_server.py`), and the removal drains
      the builder; a builder kept under the id handed that drain to the new
@@ -712,6 +713,41 @@ suite prove that.
    - `Scheduler.answers_active_builds` and `query_active_builds` answer op
      48; the proxy sends it there and names the feature from it.
      `DaemonStore.answers_active_builds` stays: it reads the handshake.
+
+   As built, second part:
+   - `builders.RemoteBuild` runs a build on a machine that speaks the daemon
+     protocol: the inputs and the build on one build connection, the
+     outputs held on a transfer connection, then the pull. It answers a
+     `RemoteOutcome`; a pull that failed is data in it, and the executor
+     fails the build with it. The executor keeps what the answer means: the
+     records, the retries, the log, the signing, the post-build hook, the
+     build trace and the completion.
+   - **Deviates:** `RemoteBuild.build` takes its target and the builder it
+     charges as arguments, and the scheduler makes one for every builder. A
+     pod's store and the local builder's daemon run the same sequence. The
+     design ties the sequence to one builder object.
+   - The order moves in two places. The transfer connection closes when the
+     pull ends, before the completion. A retry and the kept build log run
+     after the build slot is given back, not while it is held.
+   - A build runs under no client's session (`detached()`), as it serves
+     every client that joins it. The job carries no service: no remote build
+     needs one, and the recursive server takes it with step 7.
+   - `PodBuilder` is the builder of a `BuildPodStore`. `pod_for` sizes the
+     pod, picks the template, roots the farm and opens the attempt; the
+     builder learns the fixed cost of its pods (`setup_seconds`). The
+     executor runs the build inside the attempt, so it completes before the
+     pod is deleted.
+   - **Deviates:** `BuildPodStore` stays, as the store the spec makes.
+     Placement reads its build limit, breaker and feature matrix, the server
+     arms and sweeps it, and it answers the placement's `QueryValidPaths`.
+     It goes when those members move to builders.
+   - Test gap: `test_records_where_the_output_is` passes when the pull is
+     skipped after a success other than `Built`. Four other tests fail then.
+   - The Kubernetes provisioning suite fails the same phases with the same
+     errors on this step and on main (6e659fa2), with the phases a failure
+     skips run by hand on both: `pod-recursive` (nixidae/nixidae#1860),
+     `pod-farm` (nixidae/nixidae#1863), `pod-evicted`, `sandbox-probe`,
+     `pod-throughput` and `sibling`. The other 13 pass on both.
 7. **The sandbox builder.** `SandboxBuilder` takes `build_here` and the
    rest of its table from `LocalDBStore`, which declares `LocalBuildStore`.
    The recursive server takes the job's service.
