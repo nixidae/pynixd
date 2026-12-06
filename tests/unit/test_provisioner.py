@@ -588,7 +588,7 @@ async def test_a_short_build_takes_a_running_machine_of_the_pool_as_one_candidat
     await world.want("1", seconds=600)
     await world.provisioner.step()
     store_id = await _join(world)
-    world.scheduler.stores[PODS].score_penalty = 1000
+    world.scheduler.stores[PODS].store.score_penalty = 1000
     build = await world.want("2", seconds=60)
     assert placed[build.build_id] == store_id
 
@@ -602,7 +602,7 @@ async def test_a_short_build_takes_a_free_slot_of_the_pool_before_the_pods(
     await world.provisioner.step()
     world.now += 30
     store_id = await _join(world)
-    machine = world.scheduler.stores[store_id]
+    machine = world.scheduler.stores[store_id].store
     machine.build_limit = BuildLimit(str(store_id), 2, machine.pressure_settings)
     await world.scheduler.schedule()
     second = await world.want("2", seconds=20)
@@ -620,7 +620,7 @@ async def test_a_machine_the_ranking_drops_claims_no_short_build(
     await world.provisioner.step()
     world.now += 30
     store_id = await _join(world)
-    machine = world.scheduler.stores[store_id]
+    machine = world.scheduler.stores[store_id].store
     machine.build_limit = BuildLimit(str(store_id), 2, machine.pressure_settings)
     await world.scheduler.schedule()
     machine.score_penalty = 1000
@@ -732,7 +732,7 @@ def _ahead(world: _World, count: int, kind: AheadKind = ARM_AHEAD) -> None:
 
 
 def _pods_take(world: _World, builds: int) -> None:
-    pods = world.scheduler.stores[PODS]
+    pods = world.scheduler.stores[PODS].store
     pods.build_limit = BuildLimit(str(PODS), builds, pods.pressure_settings)
 
 

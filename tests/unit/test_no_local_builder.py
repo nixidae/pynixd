@@ -6,6 +6,7 @@ and remote builders over ssh-ng. `docs/design/store-interface.md`, "Capabilities
 
 from __future__ import annotations
 
+import functools
 from types import SimpleNamespace
 from typing import cast
 
@@ -99,6 +100,11 @@ def test_the_scheduler_places_nothing_on_a_store_with_no_builder() -> None:
     local = FakeStore(LOCAL_STORE_ID)
     local.local_builder = None
     remote = FakeStore(REMOTE)
-    scheduler = SimpleNamespace(ctx=SimpleNamespace(stores={LOCAL_STORE_ID: local, REMOTE: remote}))
+    scheduler = SimpleNamespace(
+        ctx=SimpleNamespace(stores={LOCAL_STORE_ID: local, REMOTE: remote}), _builders={}, local_builder=None
+    )
+    scheduler.builder_for = functools.partial(Scheduler.builder_for, cast("Scheduler", scheduler))
 
-    assert Scheduler.stores.__get__(cast("Scheduler", scheduler)) == {REMOTE: remote}
+    builders = Scheduler.stores.__get__(cast("Scheduler", scheduler))
+    assert builders.keys() == {REMOTE}
+    assert builders[REMOTE].store is remote

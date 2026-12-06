@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.build_queue import BuildQueue, QueuedBuild
     from pynixd.connection import ClientConn
-    from pynixd.execution import Answers, BuildConn, Builder, Sandbox, Streams
+    from pynixd.execution import Answers, BuildConn, Builder, Sandbox, Streams, Talks
     from pynixd.serde import SetOptionsRequest
     from pynixd_store.build_stats import BuildObservation, DerivationIdentity
 
@@ -242,9 +242,9 @@ class Logs:
 
 def _conforms(
     store: FakeStore, local: FakeLocal, conn: FakeConn, streamed: Streamed, sandbox: FakeSandbox
-) -> tuple[Builder, Answers, BuildConn, Streams[End], Sandbox]:
+) -> tuple[Builder, Talks, Answers, BuildConn, Streams[End], Sandbox]:
     """Never called. A fake that lacks a member fails `checks.types` here, and the error names the member."""
-    return store, local, conn, streamed, sandbox
+    return store, store, local, conn, streamed, sandbox
 
 
 def starts_in(tg: TaskGroup) -> Callable[..., bool]:
@@ -327,12 +327,13 @@ def fake_executor(
     silent_build_probe: float = 600.0,
     handshake_timeout: float = 60.0,
     builder_may_come: Callable[[QueuedBuild, set[str]], bool] = lambda _build, _features: False,
-) -> Executor[FakeStore, FakeLocal, FakeSandbox]:
+) -> Executor[FakeStore, FakeStore, FakeLocal, FakeSandbox]:
     """An executor over fake stores. The local builder is `stores["local"]`, or a fresh one."""
     return Executor(
         queue=queue,
         local=local or FakeLocal(),
         local_builder=stores.get(LOCAL_STORE_ID) or FakeStore(LOCAL_STORE_ID),
+        talks=lambda store: store,
         here=here,
         sandbox_at=lambda store_id: (sandboxes or {}).get(store_id),
         current=lambda store_id: stores.get(store_id),

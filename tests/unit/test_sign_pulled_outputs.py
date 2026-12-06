@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 
 OUTPUT = "/nix/store/00000000000000000000000000000001-out"
 BUILDER = StoreId("sg1-n1")
+PODS = StoreId("pods")
 
 
 async def _collect(store: FakeStore, stores: dict[StoreId, FakeStore]) -> FakeSandbox:
@@ -64,7 +65,7 @@ async def _collect(store: FakeStore, stores: dict[StoreId, FakeStore]) -> FakeSa
     sandbox = FakeSandbox()
     executor = fake_executor(queue, stores, here=sandbox, stream=Streamed())
     await executor.collect_outputs(
-        build, store, BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT))
+        build, store, BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT)), charged=store
     )
     return sandbox
 
@@ -134,7 +135,7 @@ async def test_the_executor_signs_the_outputs_of_a_build_pod() -> None:
     sandbox = FakeSandbox()
     executor = fake_executor(queue, {}, local=_Holding(), here=sandbox, stream=Streamed())
 
-    await executor.build_in_pod(build, cast("BuildPodStore", _PodStore()))
+    await executor.build_in_pod(build, cast("BuildPodStore", _PodStore()), FakeStore(PODS))
 
     assert sandbox.signed == [{StorePath(OUTPUT)}]
 
@@ -154,7 +155,7 @@ async def test_the_client_reads_the_pods_seconds_before_the_build_completes(monk
 
     monkeypatch.setattr(build, "post_log_and_fanout", recording)
 
-    await executor.build_in_pod(build, cast("BuildPodStore", _PodStore()))
+    await executor.build_in_pod(build, cast("BuildPodStore", _PodStore()), FakeStore(PODS))
 
     seconds = [done for text, done in posted if text.startswith(CENTRAL_SECONDS)]
     assert seconds == [False], posted

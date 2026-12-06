@@ -126,7 +126,7 @@ async def test_a_refused_path_the_check_did_not_call_valid_is_not_healed(monkeyp
         await _copy(monkeypatch, [_refusal(NIX)])
 
 
-def _holder() -> Executor[FakeStore, FakeLocal, FakeSandbox]:
+def _holder() -> Executor[FakeStore, FakeStore, FakeLocal, FakeSandbox]:
     return fake_executor(BuildQueue(), {}, local=FakeLocal([_info(INPUT), _info(BOEHM)]))
 
 

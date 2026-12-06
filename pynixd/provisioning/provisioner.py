@@ -57,9 +57,9 @@ if TYPE_CHECKING:
     from pynixd_store.provisioning_tables import InstanceRow, ProvisioningTables
 
     from ..build_queue import QueuedBuild
+    from ..builders import Builder
     from ..config import ProvisioningPoolSettings, ProvisioningSettings
     from ..scheduler import Scheduler
-    from ..store.scheduled import ScheduledStore
     from .provider import Machine, Provider
 
 log = structlog.get_logger(__name__)
@@ -417,9 +417,8 @@ class Provisioner:
 
     def _used(self, store_id: StoreId) -> bool:
         """Whether the scheduler stopped a single-use builder taking builds (`Scheduler.single_use`)."""
-        held = self._scheduler.ctx.stores.get(store_id)
-        store = None if held is None else held.local_builder
-        return store is not None and self._scheduler.single_use(store) and store.draining
+        builder = self._scheduler.stores.get(store_id)
+        return builder is not None and self._scheduler.single_use(builder) and builder.draining
 
     def _until_next(self, held: list[Held], now: float) -> float:
         pools = {pool.name: pool for pool in self.pools}
@@ -549,7 +548,7 @@ class Provisioner:
             pool=row.pool,
         )
 
-    def _joined_store(self, store: ScheduledStore) -> None:
+    def _joined_store(self, store: Builder) -> None:
         if store.pool is not None:
             self.proved(store.pool, store.store_id, store.feature_matrix)
 

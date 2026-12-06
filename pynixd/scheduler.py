@@ -33,6 +33,7 @@ from .allocator import (
     TelemetryStoreRanker,
 )
 from .build_queue import BuildQueue, QueuedBuild
+from .builders import Builder
 from .command_options import PynixdOption
 from .exceptions import error_text
 from .execution import Executor
@@ -71,6 +72,7 @@ if TYPE_CHECKING:
         BuildMode,
         SetOptionsRequest,
     )
+    from .store.base import Store
     from .store.local_daemon import LocalStore
 
 log = structlog.get_logger(__name__)
@@ -131,9 +133,14 @@ class Scheduler:
         metrics.watch_waiting(lambda: state.pending_reasons(self))
         self.substitution_queue = SubstitutionQueue(ctx)
         self.local_store = ctx.local_store
-        self.local_builder: ScheduledStore | None = self.local_store.local_builder
+        local_builder = self.local_store.local_builder
+        self.local_builder: Builder | None = None if local_builder is None else Builder(local_builder, self.local_store)
         """The builder that builds into the local store, or `None`: builds go to other stores; `local_store`
         answers its reads."""
+        self._builders: dict[StoreId, Builder] = {}
+        """One builder for each id, for its whole life: a store that reconnects swaps in under the same builder."""
+        if self.local_builder is not None:
+            self._builders[self.local_builder.store_id] = self.local_builder
         self._dynamic_feature_matrix: dict[str, set[str]] = {}
 
         self.ranker = TelemetryStoreRanker(ctx.settings.ranking)
@@ -152,12 +159,12 @@ class Scheduler:
         """Called after each pass: a provisioner reads what it left waiting."""
         self.launchable: Callable[[QueuedBuild], bool] = lambda _build: False
         """Whether a provisioning pool may launch a machine for a build; a provisioner sets it."""
-        self.single_use: Callable[[ScheduledStore], bool] = lambda _store: False
+        self.single_use: Callable[[Builder], bool] = lambda _builder: False
         """Whether a store takes one build and then no more: a single-use pool's builder; a provisioner sets it."""
         self.claim: Callable[[QueuedBuild, float | None, Mapping[str, int], Set[str]], str | None] = lambda *_: None
         """The pool whose machine a build waits for, from its expected seconds and each pool's builds and claims;
         a provisioner sets it (`Provisioner.claim`)."""
-        self.pool_store_added: Callable[[ScheduledStore], None] = lambda _store: None
+        self.pool_store_added: Callable[[Builder], None] = lambda _builder: None
         """Told each store of a provisioning pool as it joins, before the pass that may place on it."""
         self.ahead = Ahead()
         """The builds goals will run once their inputs exist (`expect`); a provisioner counts them."""
@@ -172,7 +179,7 @@ class Scheduler:
             self.trace,
         )
         self.estimator.substitutes.on_learned = self.trigger
-        self.placer: Placer[ScheduledStore] = Placer(
+        self.placer: Placer[Builder] = Placer(
             queue=self.queue,
             local=self.local_builder,
             local_id=self.local_store.store_id,
@@ -189,10 +196,11 @@ class Scheduler:
             start_failures=self._start_failures,
         )
         local = self.local_store
-        self.executor: Executor[ScheduledStore, LocalStore | LocalDBStore, LocalDBStore] = Executor(
+        self.executor: Executor[Builder, ScheduledStore, LocalStore | LocalDBStore, LocalDBStore] = Executor(
             queue=self.queue,
             local=local,
             local_builder=self.local_builder,
+            talks=lambda builder: builder.store,
             here=local if isinstance(local, LocalDBStore) else None,
             sandbox_at=self._sandbox_at,
             current=self._current,
@@ -210,12 +218,22 @@ class Scheduler:
             ca_derivations=lambda: "ca-derivations" in ctx.trust.experimental_features,
             builder_may_come=self.placer.builder_may_come,
         )
-        for client in [*self.stores.values(), *([] if self.local_builder is None else [self.local_builder])]:
-            self._watch(client)
+        for builder in [*self.stores.values(), *([] if self.local_builder is None else [self.local_builder])]:
+            self._watch(builder.store)
 
-    def _start_failures(self) -> dict[StoreId, StartFailure[ScheduledStore]]:
+    def builder_for(self, store: ScheduledStore, builds_into: Store) -> Builder:
+        """The builder under *store*'s id, made on first sight; a new store object under a known id swaps in."""
+        builder = self._builders.get(store.store_id)
+        if builder is None:
+            builder = self._builders[store.store_id] = Builder(store, builds_into)
+        elif builder.store is not store:
+            builder.store = store
+            builder.builds_into = builds_into
+        return builder
+
+    def _start_failures(self) -> dict[StoreId, StartFailure[Builder]]:
         return {
-            store_id: StartFailure(client, failure.error)
+            store_id: StartFailure(Builder(client, failure.store), failure.error)
             for store_id, failure in self.ctx.failed_starts.items()
             if (client := failure.store.local_builder) is not None and not client.no_schedule
         }
@@ -241,12 +259,17 @@ class Scheduler:
         return self.placer.no_candidate
 
     @property
-    def stores(self) -> dict[StoreId, ScheduledStore]:
-        return {
-            store_id: client
+    def stores(self) -> dict[StoreId, Builder]:
+        """The builders of the stores that serve now, by id; a builder whose store is gone is dropped."""
+        builders = {
+            store_id: self.builder_for(client, store)
             for store_id, store in self.ctx.stores.items()
             if (client := store.local_builder) is not None and not client.no_schedule
         }
+        for store_id in self._builders.keys() - builders.keys():
+            if self.local_builder is None or store_id != self.local_builder.store_id:
+                del self._builders[store_id]
+        return builders
 
     @property
     def dynamic_feature_matrix(self) -> dict[str, set[str]]:
@@ -293,21 +316,24 @@ class Scheduler:
         to queue even after the store is removed.
         """
         log.info("store_added_to_scheduler", store_id=store.store_id, dynamic=dynamic)
+        held = self.ctx.stores.get(store.store_id)
+        builder = self.builder_for(store, store if held is None else held)
         if not store.no_schedule:
-            self.allocator.add_store(store)
+            self.allocator.add_store(builder)
             self._watch(store)
         if dynamic and store.feature_matrix:
             self.add_dynamic_features(store.feature_matrix)
         if store.pool is not None:
-            self.pool_store_added(store)
+            self.pool_store_added(builder)
         self.trigger()
 
     async def drain_store(self, store_id: StoreId, drain_timeout: float = 300.0) -> None:
         """Gracefully drain and stop using a store for new builds."""
         held = self.ctx.stores.get(store_id)
-        store = None if held is None else held.local_builder
-        if store is None:
+        client = None if held is None else held.local_builder
+        if held is None or client is None:
             return
+        store = self.builder_for(client, held)
 
         log.info(
             "draining_store_in_scheduler",
@@ -461,7 +487,7 @@ class Scheduler:
                 self.estimator.substitutes.task_group = None
                 tg.cancel_scope.cancel()
 
-    def _spawn_worker(self, build: QueuedBuild, store: ScheduledStore) -> None:
+    def _spawn_worker(self, build: QueuedBuild, store: Builder) -> None:
         workers = self._workers
         if workers is None:
             raise RuntimeError("builds run only inside Scheduler.workers")
@@ -472,7 +498,7 @@ class Scheduler:
         build.worker = scope
         workers.start_soon(self._run_worker, build, store, scope)
 
-    async def _run_worker(self, build: QueuedBuild, store: ScheduledStore, scope: anyio.CancelScope) -> None:
+    async def _run_worker(self, build: QueuedBuild, store: Builder, scope: anyio.CancelScope) -> None:
         # One crashed build must not cancel its siblings in the group.
         try:
             # A cancel from before the start lands at the first await only,

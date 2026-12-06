@@ -138,11 +138,14 @@ def machine_fault(result: BuildResult) -> str | None:
     return next((words for words in _MACHINE_FAULTS if words in message), None)
 
 
-class Reads(Protocol):
-    """A store, as execution reads it: through the plain methods of `Store`."""
-
+class Named(Protocol):
     @property
     def store_id(self) -> StoreId: ...
+
+
+class Reads(Named, Protocol):
+    """A store, as execution reads it: through the plain methods of `Store`."""
+
     async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]: ...
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]: ...
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None: ...
@@ -175,8 +178,19 @@ class BuildConn(Protocol):
     ) -> Any: ...
 
 
-class Builder(Reads, Protocol):
-    """What execution reads of a store that builds."""
+class Talks(Reads, Protocol):
+    """The store a builder talks to: its build and transfer connections."""
+
+    @property
+    def cores(self) -> int | None: ...
+
+    def build_conn(self, options: SetOptionsRequest | None = None, /) -> AbstractAsyncContextManager[BuildConn]: ...
+    def transfer_conn(self) -> AbstractAsyncContextManager[BuildConn]: ...
+    async def answer_handshake(self) -> None: ...
+
+
+class Builder(Named, Protocol):
+    """What execution reads of a builder (`pynixd/builders.py`)."""
 
     @property
     def session_only(self) -> bool: ...
@@ -192,9 +206,6 @@ class Builder(Reads, Protocol):
     disk_full_until: float
 
     def supports_derivation(self, system: str, features: set[str], /) -> bool: ...
-    def build_conn(self, options: SetOptionsRequest | None = None, /) -> AbstractAsyncContextManager[BuildConn]: ...
-    def transfer_conn(self) -> AbstractAsyncContextManager[BuildConn]: ...
-    async def answer_handshake(self) -> None: ...
 
 
 class Marks(Protocol):
@@ -438,7 +449,7 @@ def marked_raised(resp: BuildDerivationResponse) -> BuildDerivationResponse:
 
 
 def builder_options(
-    options: SetOptionsRequest | None, store: Reads, local_builder: Reads | None, cores_cap: int | None = None
+    options: SetOptionsRequest | None, builder: object, local_builder: object, cores_cap: int | None = None
 ) -> SetOptionsRequest | None:
     """The client's options, with `max-jobs = 1` for a builder, as the hook sends them (`build-remote.cc:97`).
 
@@ -449,7 +460,7 @@ def builder_options(
         base = options or _client_defaults()
         cores = cores_cap if base.build_cores == 0 else min(base.build_cores, cores_cap)
         options = base.model_copy(update={"build_cores": cores})
-    if options is None or store is local_builder:
+    if options is None or builder is local_builder:
         return options
     return options.model_copy(update={"max_build_jobs": 1})
 
@@ -516,7 +527,7 @@ def capped(settings: BuildSettings, cores_cap: int | None) -> BuildSettings:
     return dataclasses.replace(settings, build_cores=cores_cap)
 
 
-def ran_with(build: QueuedBuild, store: Builder) -> int | None:
+def ran_with(build: QueuedBuild, store: Talks) -> int | None:
     """The cores the last attempt of *build* had on *store*: the cap, the client's `cores`, or the store's own."""
     if build.cores_cap is not None:
         return build.cores_cap
@@ -537,7 +548,7 @@ def build_decision_seeds(drv_path: str, input_srcs: Iterable[str]) -> set[str]:
     return {drv_path, *input_srcs}
 
 
-async def say_where_it_builds(build: QueuedBuild, store: Reads) -> None:
+async def say_where_it_builds(build: QueuedBuild, store: Named) -> None:
     """Name the backend, but only when the backend is not the local one.
 
     Nix writes `building '<drv>'...` for a local build, and `building
@@ -568,12 +579,13 @@ async def add_temp_roots(conn: BuildConn, paths: StorePathSet) -> None:
         await conn.call(AddTempRootRequest(path=path), raise_on_error=True)
 
 
-class Executor[S: Builder, L: Answers, H: Sandbox]:
-    """Runs a build on the store the placer chose, and moves it on when the machine fails.
+class Executor[S: Builder, T: Talks, L: Answers, H: Sandbox]:
+    """Runs a build on the builder the placer chose, and moves it on when the machine fails.
 
-    *S* is a store that builds, *L* the local store, and *H* a local store
-    that pynixd's own builder builds into. *here* is the local store as such
-    a store, or `None` when a daemon builds for it.
+    *S* is a builder, *T* the store a builder talks to (`talks`), *L* the
+    local store, and *H* a local store that pynixd's own builder builds
+    into. *here* is the local store as such a store, or `None` when a daemon
+    builds for it.
     """
 
     def __init__(
@@ -582,14 +594,15 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         queue: BuildQueue,
         local: L,
         local_builder: S | None,
+        talks: Callable[[S], T],
         here: H | None,
         sandbox_at: Callable[[StoreId], H | None],
-        current: Callable[[StoreId], S | None],
+        current: Callable[[StoreId], T | None],
         stores: Callable[[], Mapping[StoreId, S]],
         settings: StoreRankingSettings,
         trigger: Callable[[], None],
         strip_handled_features: Callable[[QueuedBuild], None],
-        stream: Streams[S | L | H],
+        stream: Streams[T | L | H],
         marks: Callable[[], Marks | None],
         records: Callable[[], Records | None],
         signer: Callable[[], OutputSigner | None],
@@ -607,6 +620,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         self.local_id = local.store_id
         self.local_builder = local_builder
         """The builder that builds into the local store, or `None`; `local` answers its reads."""
+        self._talks = talks
         self.here = here
         self._sandbox_at = sandbox_at
         self._current = current
@@ -679,8 +693,9 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                 if not store.runs_daemon:
                     await self._fail_unbuildable(build, _cannot_build_there(build, store.store_id, settings))
                     return
-            if isinstance(store, BuildPodStore):
-                build_resp, completed = await self.build_in_pod(build, store)
+            target = self._talks(store)
+            if isinstance(target, BuildPodStore):
+                build_resp, completed = await self.build_in_pod(build, target, store)
                 if build_resp is not None and not completed:
                     await self.queue.complete(build.build_id, build_resp)
                     self.trigger()
@@ -702,7 +717,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                     with anyio.CancelScope(shield=True), anyio.move_on_after(_ROOTS_CLOSE_SECONDS):
                         await roots.close()
                 return
-            build_resp, completed = await self._build_remote(build, store, store)
+            build_resp, completed = await self._build_remote(build, target, store)
 
         except Exception as e:
             # Decided by the leaves: a task group on the way wraps a
@@ -732,7 +747,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
     async def _build_remote(
         self,
         build: QueuedBuild,
-        target: S,
+        target: T,
         charged: S,
         check: Callable[[BuildDerivationResponse], BuildDerivationResponse] | None = None,
         *,
@@ -751,7 +766,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         completed = False
         async with contextlib.AsyncExitStack() as held:
             async with target.build_conn(
-                builder_options(build.options, target, self.local_builder, build.cores_cap)
+                builder_options(build.options, charged, self.local_builder, build.cores_cap)
             ) as conn:
                 observation = build.observation = BuildObservation(
                     store_id=str(charged.store_id),
@@ -765,7 +780,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                 observation.inputs_ms = ms_since(inputs_started)
                 await say_where_it_builds(build, charged)
                 with build.trace.phase(Phase.BUILD):
-                    build_resp, log_file = await self._execute(build, target, conn)
+                    build_resp, log_file = await self._execute(build, target, charged, conn)
                 if check is not None:
                     build_resp = check(build_resp)
                 await self._record_kill(build, build_resp)
@@ -784,7 +799,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                 elif (fault := self.retryable_elsewhere(build, charged, build_resp)) is not None:
                     await self.retry_elsewhere(build, charged, build_resp, fault)
                     build_resp = None
-                if build_resp is not None and target is not self.local_builder:
+                if build_resp is not None and charged is not self.local_builder:
                     await self.keep_log(build, log_file)
                     if not result_succeeded(build_resp.result) and (warning := kept_on_the_builder(build)):
                         await build.post_log_and_fanout(LogNext(text=warning))
@@ -801,7 +816,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                 # that failed. Issue #12.
                 try:
                     with build.trace.phase(Phase.OUTPUTS):
-                        await self.collect_outputs(build, target, build_resp, confined=confined)
+                        await self.collect_outputs(build, target, build_resp, charged=charged, confined=confined)
                 except Exception as e:
                     log.exception("output_pull_failed", build_id=build.build_id, store_id=charged.store_id)
                     reason = f"built on {charged.store_id}, but pynixd could not collect the outputs: {e}"
@@ -810,7 +825,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                     self.trigger()
                     return None, False
 
-                build_resp = await self.post_build_hook_here(build, target, build_resp)
+                build_resp = await self.post_build_hook_here(build, charged, build_resp)
                 await self.record_the_build_trace(build, build_resp)
                 if before_complete is not None:
                     await before_complete()
@@ -922,7 +937,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         return root, runner_root
 
     async def build_in_pod(
-        self, build: QueuedBuild, store: BuildPodStore
+        self, build: QueuedBuild, store: BuildPodStore, charged: S
     ) -> tuple[BuildDerivationResponse | None, bool]:
         """A pod of its own builds it, as a reverse builder that takes this build alone (`store/build_pods.py`).
 
@@ -964,8 +979,8 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
 
                     result = await self._build_remote(
                         build,
-                        cast("S", attempt.store),
-                        cast("S", store),
+                        cast("T", attempt.store),
+                        charged,
                         check=functools.partial(checked_result, build.request),
                         confined=True,
                         before_complete=report_times,
@@ -1009,7 +1024,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         log.debug("build_inputs_sent", build_id=build.build_id, store_id=to.store_id, bytes=sent)
 
     async def _execute(
-        self, build: QueuedBuild, store: S, conn: BuildConn
+        self, build: QueuedBuild, store: T, charged: S, conn: BuildConn
     ) -> tuple[BuildDerivationResponse, bytes | None]:
         """Call the backend daemon; return the response and the text of the log the local store keeps.
 
@@ -1028,7 +1043,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             build.request,
             sink=clock,
             traceparent=clock.traceparent,
-            options=builder_options(build.options, store, self.local_builder, build.cores_cap),
+            options=builder_options(build.options, charged, self.local_builder, build.cores_cap),
         )
         try:
             resp: BuildDerivationResponse = await self._while_the_builder_answers(build, store, call)
@@ -1053,7 +1068,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         log.debug("build_executed", build_id=build.build_id, status=resp.result.status, error_msg=resp.result.error_msg)
         return resp, None if clock.log_file is None else bytes(clock.log_file)
 
-    async def _while_the_builder_answers[T](self, build: QueuedBuild, store: S, call: Callable[[], Awaitable[T]]) -> T:
+    async def _while_the_builder_answers[R](self, build: QueuedBuild, store: T, call: Callable[[], Awaitable[R]]) -> R:
         """*call*, or `BuilderGone` once *build* is silent and *store* does not answer a fresh handshake.
 
         NIX-DEVIATION (#27): `Worker::waitForInput` at `worker.cc:499-501`
@@ -1066,7 +1081,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         it, measure a build moved off a builder that would have finished it.
         """
         gone: list[str] = []
-        result: list[T] = []
+        result: list[R] = []
         try:
             async with anyio.create_task_group() as tg:
 
@@ -1089,7 +1104,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             )
         return result[0]
 
-    async def _watch_silence(self, build: QueuedBuild, store: S, scope: anyio.CancelScope, gone: list[str]) -> None:
+    async def _watch_silence(self, build: QueuedBuild, store: T, scope: anyio.CancelScope, gone: list[str]) -> None:
         """Ask *store* for a handshake each time *build* is silent for `silent_build_probe`; cancel *scope* when it fails."""
         answered_at = time.monotonic()
         while True:
@@ -1136,7 +1151,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             log.warning("build_log_not_kept", build_id=build.build_id, exc_info=True)
 
     async def _hold_outputs(
-        self, held: contextlib.AsyncExitStack, build: QueuedBuild, store: S, resp: BuildDerivationResponse
+        self, held: contextlib.AsyncExitStack, build: QueuedBuild, store: T, resp: BuildDerivationResponse
     ) -> None:
         """Root the outputs on the builder for the pull, past the build connection.
 
@@ -1186,11 +1201,11 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
                 log.warning("build_trace_not_recorded", build_id=build.build_id, error=error_text(e))
 
     async def collect_outputs(
-        self, build: QueuedBuild, store: S, resp: BuildDerivationResponse, *, confined: bool = False
+        self, build: QueuedBuild, store: T, resp: BuildDerivationResponse, *, charged: S, confined: bool = False
     ) -> None:
         """Pull outputs back to local store, register realisations, record stats.
 
-        Runs after a successful build execution. *confined*: as `_build_remote`'s.
+        Runs after a successful build execution. *charged* and *confined*: as `_build_remote`'s.
         """
         if not result_succeeded(resp.result):
             return
@@ -1212,7 +1227,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         # The outputs alone: the pull brings their closure, which pynixd did
         # not build. A client's own builder signs nothing with pynixd's key.
         signer = self._signer()
-        if signer is not None and store is not self.local_builder and not store.session_only:
+        if signer is not None and charged is not self.local_builder and not charged.session_only:
             await signer.sign_pulled(all_output_paths)
         # After the pull, and not before it: `_ensure_opaque` answers success
         # for a path named here, and a failed pull left nothing local to serve.
@@ -1220,7 +1235,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             self.output_locations[str(path)] = store.store_id
 
     async def _pull_with_retries(
-        self, build: QueuedBuild, store: S, paths: StorePathSet, only: frozenset[StorePath] | None = None
+        self, build: QueuedBuild, store: T, paths: StorePathSet, only: frozenset[StorePath] | None = None
     ) -> int:
         """The pull, tried again when it fails: the build succeeded, and one dropped stream is no reason to fail it.
 
@@ -1404,7 +1419,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
         build.reset_for_retry(store.store_id, error or fault, elsewhere=True)
         self.trigger()
 
-    async def prepare_build(self, build: QueuedBuild, store: S, conn: BuildConn) -> int:
+    async def prepare_build(self, build: QueuedBuild, store: T, conn: BuildConn) -> int:
         """Hold the inputs on the builder and send what it lacks; answer the NAR bytes sent.
 
         All operations that must happen before the build request is sent
@@ -1458,7 +1473,7 @@ class Executor[S: Builder, L: Answers, H: Sandbox]:
             known = {info.path: info.info.nar_size for info in closure}
         await add_temp_roots(conn, inputs | known.keys())
 
-    async def _pull_outputs(self, store: S, paths: StorePathSet, only: frozenset[StorePath] | None = None) -> int:
+    async def _pull_outputs(self, store: T, paths: StorePathSet, only: frozenset[StorePath] | None = None) -> int:
         """Bring the outputs of a backend build into the local store, answering the NAR bytes moved.
 
         The local store has to hold the paths, and a record of where they came

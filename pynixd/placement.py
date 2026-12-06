@@ -61,9 +61,9 @@ if TYPE_CHECKING:
     from pynixd_store.instance_state import InstanceState
 
     from .build_queue import BuildQueue, QueuedBuild
+    from .builders import Builder
     from .config import StoreRankingSettings
     from .placement_trace import PlacementTrace
-    from .store import ScheduledStore
     from .store.base import Store
 
 log = structlog.get_logger(__name__)
@@ -178,7 +178,12 @@ def client_forbids_local(queue: BuildQueue, build: QueuedBuild) -> bool:
     return build.options is not None and int(build.options.max_build_jobs) == 0
 
 
-def store_setup_seconds(store: ScheduledStore, settings: StoreRankingSettings) -> float:
+class SetsUp(Protocol):
+    @property
+    def setup_seconds(self) -> float | None: ...
+
+
+def store_setup_seconds(store: SetsUp, settings: StoreRankingSettings) -> float:
     """What a build on *store* costs beyond its run and transfers: the store's measured figure, else the setting."""
     return settings.remote_setup_seconds if store.setup_seconds is None else store.setup_seconds
 
@@ -244,7 +249,7 @@ class TransferEstimator:
         self,
         local_store: Store,
         records: Callable[[], InstanceState | None],
-        stores: Callable[[], Mapping[StoreId, ScheduledStore]],
+        stores: Callable[[], Mapping[StoreId, Builder]],
         answers: Mapping[StoreId, AnswersValidity],
         settings: StoreRankingSettings,
         trace: PlacementTrace,
@@ -300,11 +305,11 @@ class TransferEstimator:
                 return None, None
             return await db.expected_build_ms_on(identity, str(store_id))
 
-        async def measure(store: ScheduledStore) -> None:
+        async def measure(store: Builder) -> None:
             expected = await db.expected_bytes(identity, str(store.store_id), local_id=str(local_id))
             link = await self._link(store.store_id)
             generation = self.substitutes.generation(store.store_id)
-            inputs = await missing_input_bytes(store, self.answers, sizes, self.substitutes)
+            inputs = await missing_input_bytes(store.store, self.answers, sizes, self.substitutes)
             if inputs is None or inputs.settled:
                 build.substitutes_pending.pop(store.store_id, None)
             else:

@@ -29,7 +29,7 @@ async def _collect(
     build = await queued(queue, outputs={"out": OUTPUT})
     executor = fake_executor(queue, stores, stream=stream, output_locations=located)
     response = BuildDerivationResponse(result=BuildResult(status=BuildResultStatus.BUILT))
-    await executor.collect_outputs(build, store, response)
+    await executor.collect_outputs(build, store, response, charged=store)
 
 
 class TestAPullThatFails:
