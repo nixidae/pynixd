@@ -681,6 +681,37 @@ suite prove that.
    builders, and `ScheduledStore`'s placement members move to them.
    `builds_into`; `build(job)` owns the copies and the root hand-off; the
    job carries its session snapshot (step 1) and its service (step 5).
+   As built, first part (`build(job)` and `PodBuilder` follow):
+   - `pynixd/builders.py`: `Builder(store, builds_into)`. The scheduler
+     keeps one for each store id (`builder_for`) and drops it where the
+     store leaves (`forget_store`, from `_forget_store` and a failed start).
+     The placer, the allocator, the estimator and the provisioner hold
+     builders. The executor tells the builder a build is charged to from
+     the store it talks to (`Executor[S, T, ...]`, `talks=`), so the checks
+     "is this the local builder" compare builders.
+   - A builder holds what the scheduler and the executor decide: the drain
+     and the disk-full hold. Every other placement member is read from the
+     store, with the step that takes it: the build limit and the pressure
+     (the store's monitor moves the limit on each sample, and `pynixd
+     state` shows the limit of a store no scheduler watches), the breaker
+     (`record_failure`, called on connect), the feature matrix and
+     `supports_derivation` (`None` means "not probed, accept a build with no
+     features"; the local half goes with step 7), the members set once from
+     the spec, and `setup_seconds` (PodBuilder).
+   - **Deviates:** a reverse builder does not keep its identity. A reconnect
+     is a removal, then an add (`reverse_server.py`), and the removal drains
+     the builder; a builder kept under the id handed that drain to the new
+     machine, which took no build. Another store object under a known id is
+     another builder. Keeping the identity needs the reverse server to tell
+     a reconnect from a removal.
+   - The output map names a store id. `PynixdContext.store_for_output_path`
+     answers the store under it when the store has a builder: the store
+     that builder builds into. `Store.output_source` goes; the six
+     annotations are `Store`. NarFromPath streams through the store's
+     daemon client, or the local store itself.
+   - `Scheduler.answers_active_builds` and `query_active_builds` answer op
+     48; the proxy sends it there and names the feature from it.
+     `DaemonStore.answers_active_builds` stays: it reads the handshake.
 7. **The sandbox builder.** `SandboxBuilder` takes `build_here` and the
    rest of its table from `LocalDBStore`, which declares `LocalBuildStore`.
    The recursive server takes the job's service.
