@@ -35,6 +35,12 @@ let
     doCheck = false;
   };
 
+  # A cancelled create_connection(sock=...) closed an fd twice (nixidae/nixidae#1858).
+  uvloopPatches = [ ./nix/uvloop-detach-on-cancel.patch ];
+  uvloop = pkgs.python3Packages.uvloop.overridePythonAttrs (old: {
+    patches = (old.patches or [ ]) ++ uvloopPatches;
+  });
+
   daemon-protocol = pkgs.python3Packages.callPackage ./nix/nix-daemon-protocol.nix {
     pythonBuilder = pkgs.python3Packages.buildPythonPackage;
   };
@@ -245,6 +251,7 @@ let
       kr8s
       httpx
       httpcore
+      uvloop
       ;
   };
 
@@ -436,6 +443,11 @@ let
         ./nix/reapi/python
       ];
       overlay = pySelf: _pyPrev: {
+        uvloop = ps.liftNixpkgsPackage nanopynix.lib.pythonSet.python (
+          nanopynix.lib.pythonSet.python.pkgs.uvloop.overridePythonAttrs (old: {
+            patches = (old.patches or [ ]) ++ uvloopPatches;
+          })
+        );
         pynixd = pySelf.callPackage (own "pynixd" ./.) { };
         nix-daemon-protocol = pySelf.callPackage (own "nix-daemon-protocol" ./nix-daemon-protocol) { };
         pynixd-store = pySelf.callPackage (own "pynixd-store" ./pynixd-store) { };
