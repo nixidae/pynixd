@@ -62,7 +62,7 @@ from .serde import (
 from .serde.auth import Role
 from .serde.context import ReadContext, RequestContext as RequestContext, WriteContext
 from .serde.protocol import OptTrusted, Verbosity
-from .service import Goals, StoreService
+from .service import StoreService, served
 from .session import Session, entered
 from .store.abilities import Ability, IndexedStore, Unsupported, WritableStore, require
 from .tracing import NO_OP_TRACE, OpTrace, SessionIdentity
@@ -198,7 +198,7 @@ class DaemonProxy:
         state` reads it to say what each client waits on. Issue #92."""
         self.w = client_w
         self.client = ClientConn(w=self.w)
-        self.session = Session(client=self.client)
+        self.session = Session(client=self.client, serves=lambda: self.service)
         """What each operation of this client runs under: `op_loop` enters it around the dispatch."""
         self._client_traceparent = ""
         """What the client sent under `open-telemetry`. `client.traceparent` is the operation span's, when it has one."""
@@ -264,8 +264,8 @@ class DaemonProxy:
 
     @property
     def service(self) -> StoreService:
-        """What this front serves: the local store, built for through the goals."""
-        return StoreService(self.local_store, Goals(self.ctx))
+        """What this front serves: the instance's service (`service.served`)."""
+        return served(self.ctx)
 
     @property
     def goal_engine(self) -> GoalEngine:

@@ -50,12 +50,14 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
     from nix_daemon_protocol.logs import LogMessage
-    from pynixd_store.builder.restriction import ActionServer, RecursiveServer
+    from pynixd_store.builder.restriction import ActionServer
     from pynixd_store.builder.spec import AwsCredentials
     from pynixd_store.builder.usage import BuildUsage
 
     from ..config import LocalSocketStoreSpec
+    from ..recursive import RecursiveNix
     from ..serde import SetOptionsRequest, StorePath
+    from ..service import StoreService
     from .local_db import DiskDBStore, LocalDBStore
 
 log = structlog.get_logger(__name__)
@@ -77,9 +79,9 @@ class SandboxBuilder:
         self.hook = hook
         self._nix_version_command = (spec.nix_bin, spec.environment)
         self._nix_version: str | None = None
-        #: What a recursive-nix build's builder talks to; the instance sets it at start, and without it the daemon
-        #: builds those.
-        self.recursive_server: RecursiveServer | None = None
+        #: Serves a recursive-nix build's builder over its job's service; the instance sets it at start, and without
+        #: it the daemon builds those. It holds the instance's context, which each server's session needs.
+        self.recursive: RecursiveNix | None = None
         #: What a `reapi` build's builder talks to, when the instance serves the Remote Execution API.
         self.action_server: ActionServer | None = None
         #: Settings that win over the session's: a build pod builds with what central planned its runner with.
@@ -112,6 +114,7 @@ class SandboxBuilder:
         """pynixd's sandbox builds it (`docs/design/builder.md`), or `None` and the daemon does."""
         target = self.target
         client = current().client
+        service = current().service
         options = client.options if client is not None else None
         session = await self.session_build_settings(request, options)
         if session is not None:
@@ -135,7 +138,7 @@ class SandboxBuilder:
                 await client.send(message)
 
         verbosity = options.verbosity if options is not None else Verbosity.INFO
-        return await self.build_here(request, settings, send, verbosity)
+        return await self.build_here(request, settings, send, verbosity, service)
 
     def _vm_for(
         self, drv: BasicDerivation, settings: BuildSettings
@@ -213,7 +216,7 @@ class SandboxBuilder:
         """The shape of pynixd's sandbox here: a recursive builder needs the server the instance gives the builder."""
         return capabilities.Sandbox(
             "pynixd's sandbox",
-            builder_server=self.recursive_server is not None,
+            builder_server=self.recursive is not None,
             action_server=self.action_server is not None,
         )
 
@@ -330,12 +333,18 @@ class SandboxBuilder:
         settings: BuildSettings,
         on_log: Callable[[LogMessage], Awaitable[None]],
         verbosity: int,
+        service: StoreService | None,
     ) -> BuildDerivationResponse:
         """Build *request* in pynixd's sandbox and register its outputs in the target store.
 
         *on_log* gets Nix's `actBuild` activity (`BuildActivity`). *verbosity*
-        is the client's, which a builder's `@nix` message must pass.
+        is the client's, which a builder's `@nix` message must pass. A recursive-nix build's nested builds go
+        through *service*, the service of the build's job; a build no front asked for (`None`) serves the
+        instance's.
         """
+        recursive = None
+        if self.recursive is not None:
+            recursive = self.recursive.server(service if service is not None else self.recursive.instance_service)
         drv_path = str(request.drv_path)
         realised = await self._realised(request)
         checking = request.build_mode == BuildMode.CHECK
@@ -356,7 +365,7 @@ class SandboxBuilder:
                     realised=realised,
                     check=checking,
                     repair=repairing,
-                    recursive=self.recursive_server,
+                    recursive=recursive,
                     actions=self.action_server,
                     vm=self._vm_for(request.derivation, settings),
                     on_usage=used.append,
@@ -493,7 +502,7 @@ class SandboxBuilder:
                 try:
                     for path in request.derivation.output_paths().values():
                         await roots.add(path)
-                    resp = await self.build_here(request, settings, keep, Verbosity.INFO)
+                    resp = await self.build_here(request, settings, keep, Verbosity.INFO, None)
                 finally:
                     with anyio.CancelScope(shield=True), anyio.move_on_after(_PROBE_SECONDS):
                         await roots.close()

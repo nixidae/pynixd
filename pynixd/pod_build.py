@@ -29,19 +29,20 @@ from .build_job import JOB_NAME, KEY_NAME, Job
 from .cli.base import load_settings, setup_logging
 from .config import LocalSocketStoreSpec, ReverseInitiatorSettings, SSHSubprocessStoreSpec
 from .instance import Server
-from .recursive import restricted_server
+from .recursive import RecursiveNix
 from .reverse_client import ReverseInitiator
-from .service import Forward
+from .service import Forward, Goals
 from .store.daemon import DaemonStore
 from .store.local_db import LocalDBStore
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from pynixd_store.builder.restriction import RecursiveServer
     from pynixd_store.builder.settings import BuildSettings
 
     from .config import PynixdSettings
+    from .context import PynixdContext
+    from .store.abilities import BuildingStore
 
 log = structlog.get_logger(__name__)
 
@@ -80,7 +81,7 @@ async def build_pod(job_dir: Path) -> int:
             central = server.ctx.stores[CENTRAL]
             if not isinstance(central, DaemonStore):
                 raise SystemExit("pynixd build-pod: central is not a daemon store")
-            recursive = restricted_server(server.ctx, forward=Forward(local, central))
+            recursive = nest(server.ctx, local, central)
         arm(local, job, recursive)
         initiator = ReverseInitiator(server.ctx, ReverseInitiatorSettings(max_jobs=1), ticket=job.ticket)
         await initiator.serve_once()
@@ -88,12 +89,18 @@ async def build_pod(job_dir: Path) -> int:
     return 0
 
 
-def arm(local: LocalDBStore, job: Job, recursive: RecursiveServer | None) -> None:
-    """The pod's sandbox builds with what central planned, and sends a nested build to *recursive*."""
+def nest(ctx: PynixdContext, local: LocalDBStore, central: BuildingStore) -> RecursiveNix:
+    """The pod's service forwards its builds to *central*, and a recursive-nix build's nested builds with them."""
+    ctx.builds = Forward(local, central, Goals(ctx))
+    return RecursiveNix(ctx)
+
+
+def arm(local: LocalDBStore, job: Job, recursive: RecursiveNix | None) -> None:
+    """The pod's sandbox builds with what central planned, and serves a recursive-nix build with *recursive*."""
     sandbox = local.sandbox_builder
     if sandbox is None:
         raise SystemExit(f"pynixd build-pod: store {local.store_id} keeps no files here, so it has no sandbox")
-    sandbox.recursive_server = recursive
+    sandbox.recursive = recursive
     sandbox.settings_override = planned(job)
 
 

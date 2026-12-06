@@ -53,7 +53,7 @@ from .provisioning.kubernetes import KubernetesProvider, OwnerPod
 from .provisioning.nomac import NomacProvider
 from .provisioning.provisioner import Provisioner
 from .provisioning.vivarium import VivariumProvider
-from .recursive import restricted_server
+from .recursive import RecursiveNix
 from .scheduler import Scheduler
 from .serde.protocol import PynixdGCAction
 from .session_builders import SessionBuilders
@@ -1124,7 +1124,7 @@ class Server:
 
         if isinstance(local_store, LocalDBStore) and local_store.sandbox_builder is not None:
             # Before the start: its probe advertises a recursive feature only with the server.
-            local_store.sandbox_builder.recursive_server = restricted_server(self.ctx)
+            local_store.sandbox_builder.recursive = RecursiveNix(self.ctx)
         await self._background.start(self._host_store, local_store, False, None, True)
 
         self.ctx.trust = await local_store.trust_policy()

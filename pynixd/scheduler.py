@@ -51,6 +51,7 @@ from .placement_trace import PlacementTrace
 from .serde import (
     BuildDerivationResponse,
 )
+from .service import served
 from .session import detached
 from .store import DaemonStore, LocalDBStore, ScheduledStore
 from .store.build_pods import BuildPodStore
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
         BuildMode,
         SetOptionsRequest,
     )
+    from .service import StoreService
     from .store.base import Store
     from .store.local_daemon import LocalStore
     from .store.sandbox_builder import SandboxBuilder
@@ -492,10 +494,12 @@ class Scheduler:
         delegated: bool = False,
         askers: Sequence[ClientConn] = (),
         slot_of: StorePath | None = None,
+        service: StoreService | None = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         """Add a build to the queue and trigger the scheduler. *askers* go to `BuildQueue.enqueue`.
 
-        *slot_of* is the derivation of a running build that waits for this one (`QueuedBuild.slot_of`).
+        *slot_of* is the derivation of a running build that waits for this one (`QueuedBuild.slot_of`). *service* is
+        what the build builds for (`QueuedBuild.service`); `None` is the instance's.
         """
         t0 = time.monotonic()
         hint = None
@@ -525,6 +529,8 @@ class Scheduler:
         queued = self.queue.by_id.get(res[0])
         if queued is not None and slot_of is not None:
             queued.slot_of = slot_of
+        if queued is not None and queued.service is None:
+            queued.service = service if service is not None else served(self.ctx)
         if queued is not None:
             nest(queued, self.queue.by_id.values(), askers)
         if queued is not None and queued.memory_model is None:

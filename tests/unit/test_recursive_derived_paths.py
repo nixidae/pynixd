@@ -7,18 +7,28 @@ the path as `DerivedPath::to_string` prints it, `^` between the levels (`restric
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
 from nix_daemon_protocol.build_paths import BuildPathsRequest
+from nix_daemon_protocol.build_paths_with_results import BuildPathsWithResultsRequest, BuildPathsWithResultsResponse
 from nix_daemon_protocol.build_result import BuildMode
 from nix_daemon_protocol.derived_path import DerivedPath
 from nix_daemon_protocol.query_missing import QueryMissingRequest, QueryMissingResponse
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
 from pynixd.recursive import RestrictedError, RestrictedProxy
+from pynixd.serde.auth import Role
+from pynixd.service import StoreService
 from pynixd_store.builder.restriction import RestrictionContext
 from pynixd_store.hintfmt import magenta
+
+if TYPE_CHECKING:
+    from pynixd.connection import ClientConn
+    from pynixd.service import BuildRequest
+    from pynixd.store.base import Store
+    from pynixd_store.engine import StoreEngine
 
 KNOWN = StorePath(f"/nix/store/{'0' * 32}-known.drv")
 UNKNOWN = StorePath(f"/nix/store/{'1' * 32}-unknown.drv")
@@ -60,3 +70,62 @@ async def test_query_missing_asks_for_what_the_build_knows_and_names_the_root_of
     (asked,) = proxy.asked
     assert isinstance(asked, QueryMissingRequest)
     assert asked.derived_paths == {known}
+
+
+class _Builds:
+    """The service's builds: each request answers BuildPathsWithResults with no results, and records it."""
+
+    def __init__(self) -> None:
+        self.asked: list[WireRequest] = []
+
+    def request(self) -> BuildRequest:
+        return cast("BuildRequest", self)
+
+    @property
+    def request_id(self) -> None:
+        return None
+
+    async def build_paths_with_results(
+        self, request: BuildPathsWithResultsRequest, client: object = None, hold: object = None
+    ) -> BuildPathsWithResultsResponse:
+        del client, hold
+        self.asked.append(request)
+        return BuildPathsWithResultsResponse(results=[])
+
+
+class _NoClosure:
+    async def query_closure(self, paths: list[str]) -> list[StorePath]:
+        del paths
+        return []
+
+
+class _Serving(RestrictedProxy):
+    """A restricted proxy over *service*, with no session: the base's dispatch runs, the store behind it does not."""
+
+    def __init__(self, service: StoreService) -> None:
+        self._service = service
+        self.restriction = RestrictionContext(
+            {KNOWN}, None, lambda path: Path("/nix/store") / path.name, submitting=False
+        )
+        self.role = Role.USER
+        self.client = cast("ClientConn", None)
+        self.request_id = None
+        self._adding = None
+
+    @property
+    def _engine(self) -> StoreEngine:
+        return cast("StoreEngine", _NoClosure())
+
+
+async def test_a_nested_build_goes_through_the_service_of_the_build_s_job() -> None:
+    """A build pod's nested build reaches central through the pod's `Forward`; a central build's, the goals."""
+    builds = _Builds()
+    nested = DerivedPath(f"{KNOWN}!out")
+
+    await _Serving(StoreService(cast("Store", object()), builds)).execute(
+        BuildPathsRequest(derived_paths=[nested], build_mode=BuildMode.NORMAL)
+    )
+
+    (asked,) = builds.asked
+    assert isinstance(asked, BuildPathsWithResultsRequest)
+    assert asked.derived_paths == [nested]

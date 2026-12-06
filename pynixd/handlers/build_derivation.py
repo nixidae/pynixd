@@ -78,6 +78,7 @@ class BuildDerivationHandler(Handler):
                 options=options,
                 delegated=delegated,
                 askers=() if ctx.proxy.client is None else (ctx.proxy.client,),
+                service=ctx.proxy.service,
             )
         except DelegationLoopError as exc:
             # A `BackendError` on the delegating side, which retries elsewhere.

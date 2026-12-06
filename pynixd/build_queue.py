@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from .connection import ClientConn
     from .placement_trace import PlacementDecision
     from .serde import BuildDerivationRequest, SetOptionsRequest
+    from .service import StoreService
 log = structlog.get_logger(__name__)
 
 MAX_STORE_RETRIES = 3
@@ -132,6 +133,9 @@ class QueuedBuild:
         """
         self.answer = answer
         self.expected_duration = expected_duration
+        self.service: StoreService | None = None
+        """What the build builds for: a recursive-nix build's nested builds go through it. The first client to ask
+        decides, as for `options`; `None` serves no recursive build."""
         self.memory_model: MemoryModel | None = None
         """The derivation's peak memory as a function of its cores, from its history and its kills."""
         self.cores_used: float | None = None

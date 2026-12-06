@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from .placement import StartFailure
     from .provisioning.provisioner import Provisioner
     from .scheduler import Scheduler
+    from .service import Builds
     from .session_builders import SessionBuilders
     from .signer import Signer
     from .store.base import Store
@@ -81,6 +82,8 @@ class PynixdContext:
     """The instance's `secret-key-files` (`docs/design/store-architecture.md`, "StoreService"); `Server.start` sets
     it over a local store pynixd writes, and it stays `None` over a daemon alone."""
     scheduler: Scheduler | None = None
+    builds: Builds | None = None
+    """What builds for the fronts' service (`service.served`); `None` is the goals. A build pod forwards to central."""
     session_builders: SessionBuilders | None = None
     """The stores of trusted clients' `builders`; `Server` sets it."""
     provisioner: Provisioner | None = None

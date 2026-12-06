@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from .config import StoreRankingSettings
     from .placement_trace import PlacementTrace
     from .serde import BuildDerivationRequest, BuildResult
+    from .service import StoreService
 
 log = structlog.get_logger(__name__)
 
@@ -245,6 +246,7 @@ class Sandbox[X: SandboxTarget](Protocol):
         settings: BuildSettings,
         on_log: Callable[[LogMessage], Awaitable[None]],
         verbosity: int,
+        service: StoreService | None,
         /,
     ) -> BuildDerivationResponse: ...
 
@@ -806,7 +808,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         verbosity = build.options.verbosity if build.options is not None else Verbosity.INFO
         try:
             with build.trace.phase(Phase.BUILD):
-                resp = without_error_prefix(await sandbox.build_here(build.request, settings, keep, verbosity))
+                resp = without_error_prefix(
+                    await sandbox.build_here(build.request, settings, keep, verbosity, build.service)
+                )
         except Exception as e:
             # pynixd's own builder raised: a bug, or this machine (a full disk). Either way not a
             # lost connection, so the same store gets no second try; another store may.

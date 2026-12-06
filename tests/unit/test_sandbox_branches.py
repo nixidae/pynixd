@@ -8,6 +8,8 @@ takes what the sandbox refuses. A pod builder comes before any sandbox; the loca
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, cast
+
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.serde import BuildDerivationRequest, BuildDerivationResponse, BuildResult, BuildResultStatus
@@ -23,6 +25,9 @@ from tests._conftest.execution import (
     sandbox_settings,
 )
 from tests._conftest.placement import FakeStore
+
+if TYPE_CHECKING:
+    from pynixd.service import StoreService
 
 OTHER = StoreId("other")
 INPUT = "/nix/store/" + "1" * 32 + "-input"
@@ -48,6 +53,19 @@ def _asked_to_build(store: FakeStore) -> bool:
 
 def _status(build: QueuedBuild) -> int:
     return build.answer.result().result.status
+
+
+async def test_the_sandbox_builds_with_the_service_of_the_build_s_job() -> None:
+    """A recursive-nix build's nested builds go through what the job builds for, not through the builder's own."""
+    store = FakeStore(LOCAL_STORE_ID)
+    sandbox = _building()
+    queue = BuildQueue()
+    build = await _build(queue)
+    service = cast("StoreService", object())
+    build.service = service
+    await fake_executor(queue, {LOCAL_STORE_ID: store}, here=sandbox).run(build, store)
+    assert _status(build) == BuildResultStatus.BUILT
+    assert sandbox.services == [service]
 
 
 async def test_the_local_store_builds_in_place_and_pulls_nothing() -> None:

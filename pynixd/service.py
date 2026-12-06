@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from nix_daemon_protocol.build_paths_with_results import BuildPathsWithResultsResponse
+from nix_daemon_protocol.build_paths import BuildPathsResponse
+from nix_daemon_protocol.build_paths_with_results import BuildPathsWithResultsRequest, BuildPathsWithResultsResponse
 from pynixd_store.store_path import StorePath
 
 from .build_result import result_succeeded
-from .goals.engine import GoalEngine
+from .exceptions import BackendError
+from .goals.engine import GoalEngine, _build_failure_message
 from .store.transfer import stream_paths_store_to_store
 
 if TYPE_CHECKING:
@@ -19,13 +21,7 @@ if TYPE_CHECKING:
 
     from .connection import ClientConn
     from .context import PynixdContext
-    from .serde import (
-        BuildPathsRequest,
-        BuildPathsResponse,
-        BuildPathsWithResultsRequest,
-        QueryMissingRequest,
-        QueryMissingResponse,
-    )
+    from .serde import BuildPathsRequest, QueryMissingRequest, QueryMissingResponse
     from .store.abilities import BuildingStore
     from .store.base import Store
 
@@ -81,9 +77,14 @@ class Forward:
     nixidae/nixidae#1560.
     """
 
-    def __init__(self, served: Store, daemon: BuildingStore) -> None:
+    def __init__(self, served: Store, daemon: BuildingStore, missing: Builds) -> None:
         self.served = served
         self.daemon = daemon
+        self.missing = missing
+        """What answers QueryMissing: the served store's goals, which hold the derivations."""
+
+    def request(self) -> Forwarded:
+        return Forwarded(self, self.missing.request())
 
     async def build_paths_with_results(self, request: BuildPathsWithResultsRequest) -> BuildPathsWithResultsResponse:
         """BuildPathsWithResults (op 46) on the daemon, between the two copies."""
@@ -103,9 +104,48 @@ class Forward:
         return results
 
 
+class Forwarded:
+    """One request of `Forward`: the builds go to the daemon, QueryMissing stays with *missing*."""
+
+    def __init__(self, forward: Forward, missing: BuildRequest) -> None:
+        self._forward = forward
+        self._missing = missing
+
+    @property
+    def request_id(self) -> RequestId | None:
+        return self._missing.request_id
+
+    async def build_paths_with_results(
+        self, request: BuildPathsWithResultsRequest, client: ClientConn | None = None, hold: Hold | None = None
+    ) -> BuildPathsWithResultsResponse:
+        return await self._forward.build_paths_with_results(request)
+
+    async def build_paths(
+        self, request: BuildPathsRequest, client: ClientConn | None = None, hold: Hold | None = None
+    ) -> BuildPathsResponse:
+        """`Store::buildPaths`: the results of op 46, and the first failure thrown."""
+        results = await self.build_paths_with_results(
+            BuildPathsWithResultsRequest(derived_paths=request.derived_paths, build_mode=request.build_mode)
+        )
+        failed = [item for item in results.results if not result_succeeded(item.result)]
+        if failed:
+            raise BackendError(_build_failure_message(failed))
+        return BuildPathsResponse(value=1)
+
+    async def query_missing(
+        self, request: QueryMissingRequest, client: ClientConn | None = None
+    ) -> QueryMissingResponse:
+        return await self._missing.query_missing(request, client)
+
+
 @dataclass(frozen=True, slots=True)
 class StoreService:
     """The store a front serves, and what builds for it."""
 
     store: Store
     builds: Builds
+
+
+def served(ctx: PynixdContext) -> StoreService:
+    """What the instance's fronts serve: the local store, built for by `PynixdContext.builds` or the goals."""
+    return StoreService(ctx.local_store, ctx.builds if ctx.builds is not None else Goals(ctx))

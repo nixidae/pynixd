@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from pynixd.connection import ClientConn
     from pynixd.execution import Answers, BuildConn, Builder, Named, Pods, Sandbox, SandboxTarget, Streams, Talks
     from pynixd.serde import SetOptionsRequest
+    from pynixd.service import StoreService
     from pynixd_store.build_stats import BuildObservation, DerivationIdentity
 
 
@@ -128,6 +129,8 @@ class FakeSandbox:
     roots: FakeRoots = field(default_factory=FakeRoots)
     hooks: list[set[StorePath]] = field(default_factory=list)
     signed: list[set[StorePath]] = field(default_factory=list)
+    services: list[StoreService | None] = field(default_factory=list)
+    """The service each build went with."""
 
     @property
     def engine(self) -> FakeEngine:
@@ -166,8 +169,10 @@ class FakeSandbox:
         settings: BuildSettings,
         on_log: Callable[[LogMessage], Awaitable[None]],
         verbosity: int,
+        service: StoreService | None,
     ) -> BuildDerivationResponse:
         del request, settings, verbosity
+        self.services.append(service)
         if self.build is None:
             raise AssertionError("the sandbox was not asked to build")
         if self.during is not None:

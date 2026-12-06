@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     import anyio
 
     from .connection import ClientConn
+    from .service import StoreService
 
 
 @dataclass(eq=False)
@@ -29,6 +30,13 @@ class Session:
 
     client: ClientConn | None = None
     """The client's connection, or `None` for work that serves no client."""
+    serves: Callable[[], StoreService] | None = None
+    """What the client's front serves, read when asked: a client may connect before the local store is up."""
+
+    @property
+    def service(self) -> StoreService | None:
+        """What a BuildDerivation with no queue builds for; `None` when no front serves the session."""
+        return self.serves() if self.serves is not None else None
 
 
 NO_SESSION = Session()
