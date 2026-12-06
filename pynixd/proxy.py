@@ -745,7 +745,7 @@ class DaemonProxy:
         queue = scheduler.substitution_queue if scheduler is not None else None
         return await pynixd_substitutes(self.local_store, self.client, queue)
 
-    def store_for_output_path(self, path: str) -> DaemonStore | LocalDBStore | None:
+    def store_for_output_path(self, path: str) -> Store | None:
         """Look up the store that produced a given output path."""
         return self.ctx.store_for_output_path(path)
 

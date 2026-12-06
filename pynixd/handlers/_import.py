@@ -20,8 +20,7 @@ if TYPE_CHECKING:
     from pynixd_store.store_path import StorePath
 
     from ..serde.context import RequestContext
-    from ..store.daemon import DaemonStore
-    from ..store.local_db import LocalDBStore
+    from ..store.base import Store
 
 logger = structlog.get_logger(__name__)
 
@@ -47,7 +46,7 @@ async def pull_backend_references(ctx: RequestContext, references: Iterable[Stor
     Any client may cause a pull, as any client may already read these paths
     through `NarFromPath`.
     """
-    by_store: dict[str, tuple[DaemonStore | LocalDBStore, set[StorePath]]] = {}
+    by_store: dict[str, tuple[Store, set[StorePath]]] = {}
     for ref in references:
         if str(ref) in sent or (store := ctx.proxy.store_for_output_path(str(ref))) is None:
             continue

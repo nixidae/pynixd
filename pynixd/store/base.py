@@ -59,8 +59,6 @@ if TYPE_CHECKING:
     from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoResponse
     from ..serde import DrvOutput, Realisation, SetOptionsRequest
     from ..state_models import ExperimentRow
-    from .daemon import DaemonStore
-    from .local_db import LocalDBStore
     from .scheduled import ScheduledStore
 
 
@@ -246,12 +244,6 @@ class Store(ABC):
     def local_builder(self) -> ScheduledStore | None:
         """The builder that builds into this store, or `None`: the scheduler then builds on other stores only."""
         return self.daemon_client
-
-    @property
-    def output_source(self) -> DaemonStore | LocalDBStore | None:
-        """The store that answers for and streams what this store built, or `None`: an HTTP binary cache builds
-        nothing."""
-        return None
 
     async def trust_policy(self) -> TrustPolicy:
         """Who may use this store and who is trusted. Nix's defaults here;

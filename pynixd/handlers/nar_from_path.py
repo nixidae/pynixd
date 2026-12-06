@@ -23,9 +23,21 @@ from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
+    from ..store.base import Store
     from ..store.scheduled import ScheduledStore
 
 logger = structlog.get_logger(__name__)
+
+
+def _streams_for(store: Store | None) -> ScheduledStore | LocalDBStore | None:
+    """The store that streams the NAR of a path *store* holds.
+
+    A local store answers from its database and its disk: its daemon client may be a `NoDaemonStore`, which
+    answers nothing of its own (nixidae/nixidae#1356).
+    """
+    if store is None or isinstance(store, LocalDBStore):
+        return store
+    return store.daemon_client
 
 
 class NarFromPathHandler(Handler):
@@ -46,7 +58,7 @@ class NarFromPathHandler(Handler):
         with detached():
             info_resp = await store.execute(QueryPathInfoRequest(path=req.path))
         if (not info_resp.valid or info_resp.info is None) and (
-            mapped_store := ctx.proxy.store_for_output_path(str(req.path))
+            mapped_store := _streams_for(ctx.proxy.store_for_output_path(str(req.path)))
         ) is not None:
             store = mapped_store
             with detached():

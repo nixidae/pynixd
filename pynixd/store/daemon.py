@@ -248,10 +248,6 @@ class DaemonStore(
     def local_builder(self) -> DaemonStore:
         return self
 
-    @property
-    def output_source(self) -> DaemonStore:
-        return self
-
     # ── Connection pool ─────────────────────────────────────────────
 
     @property

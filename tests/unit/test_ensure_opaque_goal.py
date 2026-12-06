@@ -193,11 +193,11 @@ async def test_a_backend_that_left_the_fleet_is_not_a_location() -> None:
     assert ctx.store_for_output_path(_OUTPUT) is None
 
 
-def test_the_lookup_ignores_a_store_that_does_not_speak_the_wire() -> None:
-    """Only a store that serves what it built (`Store.output_source`) can serve a mapped read, so only one
-    counts: an HTTP binary cache builds nothing."""
+def test_the_lookup_ignores_a_store_with_no_builder() -> None:
+    """Only a store a builder builds into (`Builder.builds_into`) holds a mapped output, so only one counts: an
+    HTTP binary cache that took a gone builder's id has no builder."""
     ctx = _context(
-        {StoreId("cache"): cast("Store", SimpleNamespace(output_source=None))},
+        {StoreId("cache"): cast("Store", SimpleNamespace(local_builder=None))},
         {_OUTPUT: StoreId("cache")},
     )
     assert ctx.store_for_output_path(_OUTPUT) is None

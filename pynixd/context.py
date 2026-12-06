@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     from .session_builders import SessionBuilders
     from .signer import Signer
     from .store.base import Store
-    from .store.daemon import DaemonStore
     from .store.local_daemon import LocalStore
     from .store.local_db import LocalDBStore
 
@@ -113,8 +112,8 @@ class PynixdContext:
     or it reports a path that pynixd can serve as missing.
     """
 
-    def store_for_output_path(self, path: str) -> DaemonStore | LocalDBStore | None:
-        """The backend that holds *path*, or `None` when no backend does.
+    def store_for_output_path(self, path: str) -> Store | None:
+        """The store a builder built *path* into (`Builder.builds_into`), or `None` when no backend holds it.
 
         `None` means only that this map does not know the path. The local
         store may still hold it, and the caller asks the local store itself.
@@ -128,7 +127,9 @@ class PynixdContext:
         if store_id is None:
             return None
         store = self._stores.get(store_id)
-        return None if store is None else store.output_source
+        # A store with no builder builds nothing, so a mapping to its id is another store's: an HTTP binary cache
+        # that took the id of a builder that left.
+        return None if store is None or store.local_builder is None else store
 
     async def backend_holds(self, paths: set[StorePath]) -> set[StorePath]:
         """Those of *paths* the backend `output_locations` names for each still holds.
@@ -137,7 +138,7 @@ class PynixdContext:
         the path made `IsValidPath` say "valid" while `QueryPathInfo` said "not valid" (nixidae/nixidae#1381),
         and a goal read success and failed on the first read (nixidae/nixidae#1382).
         """
-        by_store: dict[int, tuple[DaemonStore | LocalDBStore, set[StorePath]]] = {}
+        by_store: dict[int, tuple[Store, set[StorePath]]] = {}
         for path in paths:
             store = self.store_for_output_path(str(path))
             if store is not None:
@@ -163,7 +164,7 @@ class PynixdContext:
                 self.forget_output(str(path), store)
         return held
 
-    def forget_output(self, path: str, store: DaemonStore | LocalDBStore) -> None:
+    def forget_output(self, path: str, store: Store) -> None:
         # Only this store's mapping: a build elsewhere may have remapped the
         # path while the read waited.
         if self.output_locations.get(path) != store.store_id:
