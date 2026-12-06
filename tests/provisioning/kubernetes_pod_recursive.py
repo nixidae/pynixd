@@ -8,7 +8,7 @@ build directory both containers share.
     names it (`build_grant.py`). Without that, central refused it (measured).
   - nested: the builder instantiates a derivation and realises it. The pod
     sends the build to central, which builds it as for any untrusted client,
-    and copies the output back (`RestrictedProxy.builds_at`).
+    and copies the output back (`service.Forward`).
   - floating: a floating content-addressed output, whose path the grant
     cannot name before the build; central takes the path by its address and
     the realisation by the output's name (`checked_result`).

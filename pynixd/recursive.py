@@ -71,7 +71,6 @@ from .handlers.nar_from_path import NarFromPathHandler
 from .proxy import BUILDER_ONLY_OPS, DaemonProxy
 from .serde.auth import Role
 from .store import LocalDBStore
-from .store.transfer import stream_paths_store_to_store
 from .unix_socket import as_link
 from .wire import FramedReader, UnixNixReader, UnixNixWriter
 
@@ -87,7 +86,7 @@ if TYPE_CHECKING:
     from pynixd_store.engine import StoreEngine
 
     from .context import PynixdContext
-    from .store.daemon import DaemonStore
+    from .service import Forward
     from .wire import NixReader, NixWriter
 
 log = structlog.get_logger(__name__)
@@ -138,13 +137,15 @@ class RestrictedProxy(DaemonProxy):
         ctx: PynixdContext,
         restriction: RestrictionContext,
         *,
-        builds_at: DaemonStore | None = None,
+        forward: Forward | None = None,
     ):
         # `processConnection` watches no hangup in recursive mode (`daemon.cc:1016`).
         super().__init__(reader, writer, ctx, role=Role.USER, username="recursive-nix", transport="recursive")
         self.restriction = restriction
-        self.builds_at = builds_at
-        """Where a nested build runs, when not in this store: a build pod's central (nixidae/nixidae#1560)."""
+        self.forward = forward
+        """Where a nested build runs, when not in this store: a build pod's central (nixidae/nixidae#1560).
+
+        Only the build goes there: a QueryMissing stays on this store's goals, which hold the derivations."""
         self._adding: list[str] | None = None
 
     pynixd_features = frozenset()
@@ -429,28 +430,10 @@ class RestrictedProxy(DaemonProxy):
         return BuildPathsResponse(value=1)
 
     async def _build_next(self, request: BuildPathsWithResultsRequest) -> WireResponse:
-        """The build of the store behind the restriction, or of `builds_at`, which gets the derivations first.
-
-        A build pod's key may add only its own outputs and content-addressed paths, so whatever the pod built
-        for another derivation never reaches central. Central builds it instead, as for any untrusted client,
-        and the pod copies the outputs back, so the builder sees them in this store.
-        """
-        if self.builds_at is None:
+        """The build of the store behind the restriction, or of `forward`."""
+        if self.forward is None:
             return await self._next(request)
-        drvs = {derived.base_store_path() for derived in request.derived_paths}
-        await stream_paths_store_to_store(self.local_store, self.builds_at, drvs)
-        results = await self.builds_at.execute(request)
-        if not isinstance(results, BuildPathsWithResultsResponse):
-            raise TypeError(f"BuildPathsWithResults answered {type(results).__name__}")
-        built = {
-            StorePath(str(realised.out_path)).with_store_prefix()
-            for keyed in results.results
-            if result_succeeded(keyed.result)
-            for realised in keyed.result.realised_outputs().values()
-            if realised.out_path is not None
-        }
-        await stream_paths_store_to_store(self.builds_at, self.local_store, built)
-        return results
+        return await self.forward.build_paths_with_results(request)
 
     async def _missing(self, request: QueryMissingRequest) -> WireResponse:
         """`queryMissing` (`restricted-store.cc:283`): an unknown path is unknown, and the rest is asked."""
@@ -477,8 +460,8 @@ class RestrictedProxy(DaemonProxy):
         return await self._next(request)
 
 
-def restricted_server(ctx: PynixdContext, *, builds_at: DaemonStore | None = None) -> RecursiveServer:
-    """The `RecursiveServer` pynixd's sandbox hands each recursive-nix build; *builds_at* runs its nested builds."""
+def restricted_server(ctx: PynixdContext, *, forward: Forward | None = None) -> RecursiveServer:
+    """The `RecursiveServer` pynixd's sandbox hands each recursive-nix build; *forward* runs its nested builds."""
 
     @contextlib.asynccontextmanager
     async def serve(listener: socket.socket, restriction: RestrictionContext) -> AsyncIterator[None]:
@@ -490,7 +473,7 @@ def restricted_server(ctx: PynixdContext, *, builds_at: DaemonStore | None = Non
                     UnixNixWriter(link, identifier="recursive"),
                     ctx,
                     restriction,
-                    builds_at=builds_at,
+                    forward=forward,
                 )
                 await proxy.run()
             except Exception:

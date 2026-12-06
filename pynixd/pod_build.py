@@ -31,6 +31,7 @@ from .config import LocalSocketStoreSpec, ReverseInitiatorSettings, SSHSubproces
 from .instance import Server
 from .recursive import restricted_server
 from .reverse_client import ReverseInitiator
+from .service import Forward
 from .store.daemon import DaemonStore
 from .store.local_db import LocalDBStore
 
@@ -78,7 +79,7 @@ async def build_pod(job_dir: Path) -> int:
             central = server.ctx.stores[CENTRAL]
             if not isinstance(central, DaemonStore):
                 raise SystemExit("pynixd build-pod: central is not a daemon store")
-            local.recursive_server = restricted_server(server.ctx, builds_at=central)
+            local.recursive_server = restricted_server(server.ctx, forward=Forward(local, central))
         local.settings_override = planned(job)
         initiator = ReverseInitiator(server.ctx, ReverseInitiatorSettings(max_jobs=1), ticket=job.ticket)
         await initiator.serve_once()
