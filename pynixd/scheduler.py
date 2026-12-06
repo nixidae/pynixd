@@ -37,7 +37,7 @@ from .allocator import (
     TelemetryStoreRanker,
 )
 from .build_queue import BuildQueue, QueuedBuild
-from .builders import Builder
+from .builders import Builder, RemoteBuild
 from .command_options import PynixdOption
 from .exceptions import PynixdError, error_text
 from .execution import Executor
@@ -217,6 +217,7 @@ class Scheduler:
             start_failures=self._start_failures,
         )
         local = self.local_store
+        stream = functools.partial(stream_paths_store_to_store, flights=Flights())
         self.executor: Executor[Builder, ScheduledStore, LocalStore | LocalDBStore, LocalDBStore] = Executor(
             queue=self.queue,
             local=local,
@@ -224,12 +225,16 @@ class Scheduler:
             talks=lambda builder: builder.store,
             here=local if isinstance(local, LocalDBStore) else None,
             sandbox_at=self._sandbox_at,
-            current=self._current,
             stores=lambda: self.stores,
             settings=self.ranker.settings,
             trigger=self.trigger,
-            strip_handled_features=self.allocator.strip_handled_features,
-            stream=functools.partial(stream_paths_store_to_store, flights=Flights()),
+            stream=stream,
+            remote=RemoteBuild(
+                local=local,
+                stream=stream,
+                current=self._current,
+                strip_handled_features=self.allocator.strip_handled_features,
+            ),
             marks=lambda: local.db,
             records=lambda: ctx.instance_state,
             signer=lambda: ctx.signer,

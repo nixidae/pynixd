@@ -133,7 +133,7 @@ def _holder() -> Executor[FakeStore, FakeStore, FakeLocal, FakeSandbox]:
 @pytest.mark.anyio
 async def test_the_input_closure_is_rooted_in_one_call_when_the_builder_negotiated_it() -> None:
     conn = FakeConn(frozenset({FEATURE_ADD_TEMP_ROOTS}))
-    await _holder().hold_inputs_on(conn, {StorePath(path=INPUT)})
+    await _holder().remote.hold_inputs_on(conn, {StorePath(path=INPUT)})
 
     assert len(conn.calls) == 1
     request = conn.calls[0]
@@ -144,7 +144,7 @@ async def test_the_input_closure_is_rooted_in_one_call_when_the_builder_negotiat
 @pytest.mark.anyio
 async def test_an_older_builder_gets_one_add_temp_root_per_path() -> None:
     conn = FakeConn(frozenset())
-    await _holder().hold_inputs_on(conn, {StorePath(path=INPUT)})
+    await _holder().remote.hold_inputs_on(conn, {StorePath(path=INPUT)})
 
     assert all(isinstance(r, AddTempRootRequest) for r in conn.calls)
     assert {str(cast("AddTempRootRequest", r).path) for r in conn.calls} == {INPUT, BOEHM}
@@ -165,6 +165,6 @@ async def test_the_roots_are_held_before_the_builder_is_asked_what_it_has() -> N
     build = await queued(queue, input_srcs=[INPUT])
     executor = fake_executor(queue, {store.store_id: store}, local=FakeLocal([_info(INPUT)]), stream=Streamed(events))
 
-    await executor.prepare_build(build, store, FakeConn(events=events))
+    await executor.remote.prepare_build(build, store, FakeConn(events=events))
 
     assert events == ["hold", "check", "copy"]

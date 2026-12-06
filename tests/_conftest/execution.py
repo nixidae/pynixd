@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
+from pynixd.builders import RemoteBuild
 from pynixd.config import PlacementTraceSettings, StoreRankingSettings
 from pynixd.execution import Executor
 from pynixd.placement_trace import PlacementTrace
@@ -329,19 +330,28 @@ def fake_executor(
     builder_may_come: Callable[[QueuedBuild, set[str]], bool] = lambda _build, _features: False,
 ) -> Executor[FakeStore, FakeStore, FakeLocal, FakeSandbox]:
     """An executor over fake stores. The local builder is `stores["local"]`, or a fresh one."""
+    local = local or FakeLocal()
+    streamed = stream or Streamed()
     return Executor(
         queue=queue,
-        local=local or FakeLocal(),
+        local=local,
         local_builder=stores.get(LOCAL_STORE_ID) or FakeStore(LOCAL_STORE_ID),
         talks=lambda store: store,
         here=here,
         sandbox_at=lambda store_id: (sandboxes or {}).get(store_id),
-        current=lambda store_id: stores.get(store_id),
         stores=lambda: stores,
         settings=settings or StoreRankingSettings(),
         trigger=trigger or Triggers(),
-        strip_handled_features=lambda _build: None,
-        stream=stream or Streamed(),  # type: ignore[arg-type]  # zuban-bug: a union type argument fails a callable Protocol; mypy accepts the call
+        stream=streamed,  # type: ignore[arg-type]  # zuban-bug: a union type argument fails a callable Protocol; mypy accepts the call
+        remote=RemoteBuild(
+            local=local,
+            stream=streamed,  # type: ignore[arg-type]  # zuban-bug: as above
+            current=lambda store_id: stores.get(store_id),
+            strip_handled_features=lambda _build: None,
+            pull_backoff=0.0,
+            silent_build_probe=silent_build_probe,
+            handshake_timeout=handshake_timeout,
+        ),
         marks=lambda: None,
         records=lambda: None if here is None else here.db,
         signer=lambda: here,
@@ -349,9 +359,6 @@ def fake_executor(
         output_locations={} if output_locations is None else output_locations,
         builder_may_come=builder_may_come,
         trace=PlacementTrace(None, PlacementTraceSettings()),
-        pull_backoff=0.0,
-        silent_build_probe=silent_build_probe,
-        handshake_timeout=handshake_timeout,
     )
 
 

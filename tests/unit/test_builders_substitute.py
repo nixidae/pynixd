@@ -31,7 +31,7 @@ async def _prepare(store: FakeStore) -> Streamed:
     queue = BuildQueue()
     streamed = Streamed()
     build = await queued(queue, input_srcs=[INPUT])
-    await fake_executor(queue, {SG2: store}, stream=streamed).prepare_build(build, store, FakeConn())
+    await fake_executor(queue, {SG2: store}, stream=streamed).remote.prepare_build(build, store, FakeConn())
     return streamed
 
 
