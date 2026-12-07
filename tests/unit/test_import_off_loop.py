@@ -22,7 +22,7 @@ from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 from pynixd_store import add
-from pynixd_store.add import AddError, add_dump, add_nar
+from pynixd_store.add import AddError, add_dump
 from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
@@ -106,13 +106,13 @@ async def _unread() -> AsyncIterator[bytes]:
     yield b""  # an async generator, so the raise waits for the first read
 
 
-async def test_add_nar_makes_no_file_call_on_the_loop(tmp_path: Path) -> None:
+async def test_add_to_store_makes_no_file_call_on_the_loop(tmp_path: Path) -> None:
     nar = _tree(tmp_path / "src")
     path = PATH
     info = _info(nar)
     async with _engine(tmp_path / "root") as engine:
         with LoopFileCalls() as loop:
-            await add_nar(engine, info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
+            await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
         assert await engine.is_valid_path_uncached(str(path))
     assert loop.calls == []
 
@@ -135,7 +135,7 @@ async def test_imports_of_one_path_past_the_thread_limit_finish(tmp_path: Path) 
         limiter.total_tokens = before
 
     async def upload() -> None:
-        await add_nar(engine, info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
+        await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
 
     try:
         async with _engine(tmp_path / "root") as engine, anyio.create_task_group() as outer:

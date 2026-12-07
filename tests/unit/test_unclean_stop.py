@@ -13,7 +13,6 @@ import pytest
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store import unclean
-from pynixd_store.add import add_nar
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.source import Pieces
 from tests.unit.test_import_off_loop import PATH, _engine, _info, _pieces, _tree
@@ -29,7 +28,7 @@ REFERRER = StorePath(path=f"/nix/store/{'2' * 32}-referrer")
 
 
 async def _add(engine: StoreEngine, info: ValidPathInfo, nar: bytes) -> None:
-    await add_nar(engine, info, Pieces(_pieces(nar)), repair=False)
+    await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False)
 
 
 def _referrer(at: Path) -> tuple[ValidPathInfo, bytes]:

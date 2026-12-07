@@ -8,6 +8,8 @@ replaces `engine.db` at start, after the content exists.
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
@@ -19,14 +21,35 @@ from . import add, build_log, collect, nar_fs, optimise as hard_links, verify
 from .drv_parser import read_drv_file
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
+    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
     from nix_daemon_protocol.store_path import StorePath
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
     from .drv_parser import Derivation
     from .engine import Report, StoreEngine
+    from .register import DrvReader
+    from .source import Source
     from .store_layout import StoreLayout
+
+
+@dataclass(frozen=True, slots=True)
+class PutOptions:
+    """A session's overrides of how files are placed; `None` reads the store's setting. A bucket has no files."""
+
+    ignored_acls: frozenset[str] = add.IGNORED_ACLS
+    auto_optimise: bool | None = None
+    fsync: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Placed:
+    """What a `put` stored: the info to register, and how registration reads a `.drv` it stored (`None`: on disk)."""
+
+    info: ValidPathInfo
+    read: DrvReader | None = None
 
 
 class Content(Protocol):
@@ -34,6 +57,24 @@ class Content(Protocol):
 
     def attach(self, engine: StoreEngine) -> None:
         """Bind the content to the engine whose catalog it reads."""
+        ...
+
+    def hold(self, path: str) -> AbstractAsyncContextManager[None]:
+        """*path*'s lock, which an add and a delete of the path take in turn."""
+        ...
+
+    def put(
+        self, info: ValidPathInfo, source: Source, *, repair: bool, valid: bool, options: PutOptions, tree: Path | None
+    ) -> AbstractAsyncContextManager[Placed]:
+        """Store and check *info*'s bytes from *source*, or from the files at *tree*, under `hold`.
+
+        *valid* is the engine's answer under the lock: the add repairs a valid path. The engine registers the
+        path in the body. A body that raises leaves no bytes that a later add or the sweep cannot remove.
+        """
+        ...
+
+    async def publish(self, info: ValidPathInfo) -> None:
+        """Show *info* to the content's own readers, after its registration is ready and before it commits."""
         ...
 
     def nar(self, path: StorePath | str) -> AsyncGenerator[bytes]:
@@ -116,6 +157,37 @@ class DiskContent(Attached):
 
     def nar(self, path: StorePath | str) -> AsyncGenerator[bytes]:
         return dump_tree(self.tree(path))
+
+    @asynccontextmanager
+    async def hold(self, path: str) -> AsyncIterator[None]:
+        """Nix's lock file beside the path. A body that raises keeps the file; Nix's `PathLocks` does the same."""
+        lock = add.PathLock(self.layout.real_path(path))
+        await lock.acquire_async()
+        done = False
+        try:
+            yield
+            done = True
+        finally:
+            await add.release_locks([lock], delete=done)
+
+    @asynccontextmanager
+    async def put(
+        self, info: ValidPathInfo, source: Source, *, repair: bool, valid: bool, options: PutOptions, tree: Path | None
+    ) -> AsyncIterator[Placed]:
+        """Restore the NAR, or copy *tree*, to a temporary, check it, and rename it into place (`add.one_unit`)."""
+        del valid
+        engine = self.engine
+        real = self.layout.real_path(info.path)
+        stage = add.tree_stage(tree) if tree is not None else add.nar_stage(source)
+        async with add.one_unit(engine, {str(info.path): real}):
+            placement = await add.placement_for(
+                engine, options.ignored_acls, repair, options.auto_optimise, options.fsync
+            )
+            await add.stage_into_place(engine, info, real, stage, placement)
+            yield Placed(info)
+
+    async def publish(self, info: ValidPathInfo) -> None:
+        del info
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         return await read_drv_file(drv_path, self.layout)

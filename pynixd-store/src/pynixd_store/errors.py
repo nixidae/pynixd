@@ -20,5 +20,9 @@ class PynixdError(Exception):
         return self
 
 
+class NoFiles(PynixdError):
+    """A store holds no files on this machine, such as one over a bucket: what needs them has to go another way."""
+
+
 class BucketFault(PynixdError):
     """A bucket refused a request, did not answer, or lost an object (`bucket_engine.NarBucket`)."""

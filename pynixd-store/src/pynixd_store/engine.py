@@ -14,6 +14,7 @@ import os
 from typing import TYPE_CHECKING
 
 import anyio.to_thread
+import structlog
 
 from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.signature import Signature
@@ -23,8 +24,9 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from . import add, collect, nar_fs, optimise, register, roots, verify
 from .active_builds import ActiveBuilds
 from .collector import Collection
-from .content import DiskContent, dump_tree
+from .content import DiskContent, PutOptions, dump_tree
 from .content_address import parse_any_sha256
+from .errors import NoFiles
 from .hintfmt import WARNING_PREFIX, magenta, show_error
 from .liveness import unlink_stale_auto_roots, walk_roots
 from .local_store_db import LocalStoreDB
@@ -48,6 +50,8 @@ if TYPE_CHECKING:
 
     Report = Callable[[Verbosity, str], Awaitable[None]]
     Repair = Callable[[str], Awaitable[None]]
+
+log = structlog.get_logger(__name__)
 
 
 def hashes_self_reference_positions(nix_version: str) -> bool:
@@ -439,22 +443,51 @@ class StoreEngine:
         auto_optimise: bool | None = None,
         fsync: bool | None = None,
         report: Report | None = None,
+        tree: Path | None = None,
     ) -> None:
-        """`LocalStore::addToStore` (`local-store.cc:1046`) after the signature check.
+        """`LocalStore::addToStore` (`local-store.cc:1046`) after the signature check, for a path the caller roots.
 
-        *auto_optimise* and *fsync* are the session's overrides; `None` reads the store's setting. *report* gets
-        each warning Nix prints while it registers the path.
+        It reads the NAR from *source*, or nothing when the path is valid, or nothing when *tree* gives the
+        files. What is left is the caller's: the rest of the frames (`FramedSource`, `daemon.cc:946`), or the
+        rest of a `Bounded` path (`EnsureRead::finish`, `daemon.cc:564`). *auto_optimise* and *fsync* are the
+        session's overrides; `None` reads the store's setting. *report* gets each warning Nix prints while it
+        registers the path.
         """
-        await add.add_nar(
-            self,
-            info,
-            source,
-            repair=repair,
-            ignored_acls=ignored_acls,
-            auto_optimise=auto_optimise,
-            fsync=fsync,
-            report=report,
-        )
+        path = str(info.path)
+        try:
+            self.layout.real_path(info.path)
+        except ValueError as error:
+            raise add.AddError(str(error)) from error
+        if not repair and await self.is_valid_path_uncached(path):
+            return
+        async with self.content.hold(path):
+            valid = await self.is_valid_path_uncached(path)
+            if valid and not repair:
+                return
+            options = PutOptions(ignored_acls, auto_optimise, fsync)
+            await self._put_held(info, source, repair=repair, valid=valid, options=options, report=report, tree=tree)
+
+    async def _put_held(
+        self,
+        info: ValidPathInfo,
+        source: Source,
+        *,
+        repair: bool,
+        valid: bool,
+        options: PutOptions,
+        report: Report | None,
+        tree: Path | None = None,
+    ) -> None:
+        """The add under the path's lock: the bytes, the checks of registration, the publish, then the rows.
+
+        Only the rows' commit is shielded: a publish to a bucket stays cancellable.
+        """
+        async with self.content.put(info, source, repair=repair, valid=valid, options=options, tree=tree) as placed:
+            await self._register_lower_first([placed.info])
+            registrations = await self.prepare_registrations([placed.info], report, placed.read)
+            await self.content.publish(placed.info)
+            with anyio.CancelScope(shield=True):
+                await self._register(registrations)
 
     async def import_nar(
         self,
@@ -465,8 +498,32 @@ class StoreEngine:
         repair: bool = False,
         tree: Path | None = None,
     ) -> None:
-        """`addToStore` for pynixd's own callers, with its own temporary root; *tree* as `add.import_nar`."""
-        await add.import_nar(self, info, source, dont_check_sigs=dont_check_sigs, repair=repair, tree=tree)
+        """AddToStoreNar for pynixd's own callers: the substitution queue and the HTTP cache's upload.
+
+        *tree* is the path's files in a store on this machine: they are copied by the kernel
+        (`add.tree_stage`), and *source* is not read. A store with no files refuses it.
+
+        No client session holds the path, so the import holds its own temporary
+        root, as the daemon worker of a transfer connection did.
+        """
+        if tree is not None and not self.keeps_files:
+            raise NoFiles(f"store {self._name} takes no tree of files for '{magenta(info.path)}': only a NAR")
+        settings = await self.settings()
+        if not dont_check_sigs and settings.require_sigs:
+            warnings: list[str] = []
+            try:
+                add.check_import_signatures(self, info, settings, {}, warnings)
+            finally:
+                for warning in warnings:
+                    log.warning("import_signature_warning", path=str(info.path), warning=warning)
+        roots = self.temp_roots()
+        try:
+            if not await roots.add(info.path):
+                raise add.AddError(f"pynixd cannot write a temporary root for '{magenta(info.path)}'")
+            await self.add_to_store(info, source, repair=repair, ignored_acls=settings.ignored_acls, tree=tree)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await roots.close()
 
     async def add_to_store_from_dump(
         self,
@@ -515,13 +572,19 @@ class StoreEngine:
         Over a lower store (`local-overlay-store.cc:189`), a path the lower store holds and this one does not
         takes the lower info first, so the request updates that row.
         """
-        if self.lower is not None:
-            infos = list(infos)
-            _upper, rest = await self._split(str(info.path) for info in infos)
-            held = sorted(str(path) for path in await self.lower.engine.query_valid_paths(rest))
-            if held:
-                await self._register(await self.prepare_registrations(await self.lower.engine.query_path_infos(held)))
+        infos = list(infos)
+        await self._register_lower_first(infos)
         await self._register(await self.prepare_registrations(infos, report, read))
+
+    async def _register_lower_first(self, infos: list[ValidPathInfo]) -> None:
+        """Copy up the lower store's info of each of *infos* it holds and this store does not, shielded."""
+        if self.lower is None:
+            return
+        _upper, rest = await self._split(str(info.path) for info in infos)
+        held = sorted(str(path) for path in await self.lower.engine.query_valid_paths(rest))
+        if held:
+            with anyio.CancelScope(shield=True):
+                await self._register(await self.prepare_registrations(await self.lower.engine.query_path_infos(held)))
 
     async def prepare_registrations(
         self, infos: Iterable[ValidPathInfo], report: Report | None = None, read: register.DrvReader | None = None

@@ -94,7 +94,7 @@ class ImportSettings:
     auto_optimise_store: bool = False
     fsync_store_paths: bool = False
     fsync_metadata: bool = True
-    """A store that keeps its rows durable keeps the files under them durable too (`_placement`)."""
+    """A store that keeps its rows durable keeps the files under them durable too (`placement_for`)."""
     sync_before_registering: bool = False
     nar_buffer_size: int = 32 * 1024 * 1024
     ignored_acls: frozenset[str] = IGNORED_ACLS
@@ -515,110 +515,7 @@ def tree_stage(tree: Path) -> Stage:
     return stage
 
 
-async def add_nar(
-    engine: StoreEngine,
-    info: ValidPathInfo,
-    source: Source,
-    *,
-    repair: bool,
-    ignored_acls: frozenset[str] = IGNORED_ACLS,
-    auto_optimise: bool | None = None,
-    fsync: bool | None = None,
-    report: Report | None = None,
-) -> None:
-    """`LocalStore::addToStore` after the signature check, for a path the client has temp-rooted.
-
-    It reads the NAR from *source*, or nothing when the path is valid. What
-    is left is the caller's: the rest of the frames (`FramedSource`,
-    `daemon.cc:946`), or the rest of a `Bounded` path (`EnsureRead::finish`,
-    `daemon.cc:564`).
-    """
-    await add_staged(
-        engine,
-        info,
-        nar_stage(source),
-        repair=repair,
-        ignored_acls=ignored_acls,
-        auto_optimise=auto_optimise,
-        fsync=fsync,
-        report=report,
-    )
-
-
-async def add_staged(
-    engine: StoreEngine,
-    info: ValidPathInfo,
-    stage: Stage,
-    *,
-    repair: bool,
-    ignored_acls: frozenset[str] = IGNORED_ACLS,
-    auto_optimise: bool | None = None,
-    fsync: bool | None = None,
-    report: Report | None = None,
-) -> None:
-    """`add_nar` with the files made by *stage*: the NAR hash, size and address checks are the same."""
-    path = str(info.path)
-    try:
-        real = engine.layout.real_path(info.path)
-    except ValueError as error:
-        raise AddError(str(error)) from error
-    if not repair and await engine.is_valid_path_uncached(path):
-        return
-    lock = PathLock(real)
-    await lock.acquire_async()
-    delete_lock = False
-    try:
-        if not repair and await engine.is_valid_path_uncached(path):
-            delete_lock = True
-            return
-        async with one_unit(engine, {path: real}):
-            await _stage_into_place(
-                engine, info, real, stage, await _placement(engine, ignored_acls, repair, auto_optimise, fsync)
-            )
-            with anyio.CancelScope(shield=True):
-                await engine.register_valid_paths([info], report)
-        delete_lock = True
-    finally:
-        await release_locks([lock], delete=delete_lock)
-
-
-async def import_nar(
-    engine: StoreEngine,
-    info: ValidPathInfo,
-    source: Source,
-    *,
-    dont_check_sigs: bool,
-    repair: bool = False,
-    tree: Path | None = None,
-) -> None:
-    """AddToStoreNar for pynixd's own callers: the substitution queue and the HTTP cache's upload.
-
-    *tree* is the path's files in a store on this machine: they are copied by the kernel
-    (`tree_stage`), and *source* is not read.
-
-    No client session holds the path, so the import holds its own temporary
-    root, as the daemon worker of a transfer connection did.
-    """
-    stage = tree_stage(tree) if tree is not None else nar_stage(source)
-    settings = await engine.settings()
-    if not dont_check_sigs and settings.require_sigs:
-        warnings: list[str] = []
-        try:
-            check_import_signatures(engine, info, settings, {}, warnings)
-        finally:
-            for warning in warnings:
-                log.warning("import_signature_warning", path=str(info.path), warning=warning)
-    roots = engine.temp_roots()
-    try:
-        if not await roots.add(info.path):
-            raise AddError(f"pynixd cannot write a temporary root for '{magenta(info.path)}'")
-        await add_staged(engine, info, stage, repair=repair, ignored_acls=settings.ignored_acls)
-    finally:
-        with anyio.CancelScope(shield=True):
-            await roots.close()
-
-
-async def _stage_into_place(
+async def stage_into_place(
     engine: StoreEngine,
     info: ValidPathInfo,
     real: Path,
@@ -733,7 +630,7 @@ async def add_dump(
         delete_lock = False
         try:
             if repair or not await engine.is_valid_path_uncached(path):
-                placement = await _placement(engine, ignored_acls, repair, auto_optimise, fsync)
+                placement = await placement_for(engine, ignored_acls, repair, auto_optimise, fsync)
                 async with one_unit(engine, {path: real}):
                     await anyio.to_thread.run_sync(_move_into_place, staged, real, placement)
                     # A NAR dump hashed with SHA-256 is the NAR hash already (`local-store.cc:1304`).
@@ -861,7 +758,7 @@ async def add_placed(
         # Not cancellable, as in `add_dump`.
         await anyio.to_thread.run_sync(lock_all)
         taken = {str(path) for path in await engine.query_valid_paths(wanted)}
-        placement = await _placement(engine, IGNORED_ACLS, False, None, None)
+        placement = await placement_for(engine, IGNORED_ACLS, False, None, None)
 
         placing = [path for path in wanted if path not in taken]
 
@@ -949,7 +846,7 @@ def _remove_orphans(orphans: list[Path]) -> None:
             log.warning("orphan_not_removed", path=str(files), error=str(error))
 
 
-async def _placement(
+async def placement_for(
     engine: StoreEngine, ignored_acls: frozenset[str], repair: bool, auto_optimise: bool | None, fsync: bool | None
 ) -> Placement:
     """`auto-optimise-store` and `fsync-store-paths`: each the session's override, else the store's setting.

@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import tempfile
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Final, Protocol
 
@@ -36,14 +37,14 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 
 from . import build_log, optimise as hard_links, register
-from .add import IGNORED_ACLS, AddError, check_import_signatures
+from .add import IGNORED_ACLS, AddError
 from .bucket_nar_tables import BucketNar
 from .builder.refscan import RefScanner
-from .content import Attached
+from .content import Attached, Placed
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash
 from .drv_parser import parse_store_drv
 from .engine import StoreEngine
-from .errors import BucketFault as BucketFault, PynixdError
+from .errors import BucketFault as BucketFault, NoFiles as NoFiles
 from .hintfmt import magenta
 from .nar_check import CheckedSource, NarCheck, check_source
 from .nar_parse import Contents, NarParser, Regular
@@ -52,11 +53,13 @@ from .source import Pieces, Prefixed
 from .text_add import regular_framing
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping
+    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
     from typing import Any
 
     from .add import PlacedFile
+    from .content import PutOptions
     from .drv_parser import Derivation
     from .engine import Repair, Report
     from .source import Source
@@ -64,10 +67,6 @@ if TYPE_CHECKING:
     from .temp_roots import RootWriter
 
 log = structlog.get_logger(__name__)
-
-
-class NoFiles(PynixdError):
-    """A bucket store holds no files on this machine: what needs them has to go another way."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +202,84 @@ class BucketContent(Attached):
             await db.bucket_nar.forget(path)
         return freed
 
+    def hold(self, path: str) -> AbstractAsyncContextManager[None]:
+        """*path*'s lock in this process: one pynixd writes a bucket."""
+        return self.locks.hold(path)
+
+    @asynccontextmanager
+    async def put(
+        self, info: ValidPathInfo, source: Source, *, repair: bool, valid: bool, options: PutOptions, tree: Path | None
+    ) -> AsyncIterator[Placed]:
+        """The NAR object, checked as it streams, under its row; the shape of `add.stage_into_place`.
+
+        The references are checked first, as no byte goes to the bucket for a path registration would refuse.
+        With *valid* the add repairs: the row keeps naming the object it has until the new one is stored, so
+        reads go on, and a refused repair leaves the path as it was. The object the row named before goes after
+        the body, when no other row names it. The ACLs, optimisation and fsync of a store with files do not apply.
+        """
+        del repair, options
+        if tree is not None:
+            raise NoFiles(f"store {self._name} takes no tree of files for '{magenta(info.path)}': only a NAR")
+        engine = self.engine
+        db = engine.db
+        path = str(info.path)
+        await self._check_references(info)
+        if not valid and await db.bucket_nar.find(path) is not None:
+            # An add or a delete of this path stopped part way: it is finished first.
+            await self.remove_locked(path)
+        info = self.bucket.sign(info)
+        url = self.bucket.nar_object(info)
+        positions = engine.hashes_self_reference_positions
+        old = await db.bucket_nar.find(path) if valid else None
+        async with self.locks.hold(url):
+            if not valid:
+                await db.bucket_nar.intend(path, url, self.bucket.compression)
+            present = None if valid else await db.bucket_nar.stored_at(url)
+            reader: CheckedSource | None = None
+            try:
+                if present is not None and present.file_hash is not None and present.file_size is not None:
+                    # Another path holds the object: its stream is still read and checked, as a disk add reads it.
+                    checked = await check_source(info, source, positions=positions)
+                    nar = present
+                else:
+                    # A repair puts the object again even when it is there: the object may be what is damaged.
+                    reader = CheckedSource(source, NarCheck(info, positions=positions), info.info.nar_size)
+                    stored = await self.bucket.put_nar(url, reader, size=info.info.nar_size)
+                    if reader.checked is None:
+                        raise RuntimeError(f"store {self._name} stored {path} without reading its whole NAR")
+                    checked = reader.checked
+                    nar = BucketNar(url, self.bucket.compression, stored.file_hash, stored.file_size)
+            except BaseException:
+                # A stream refused before its last byte committed no object, so the row goes. Past that byte the
+                # object may be in the bucket: the row stays for the sweep, which counts the object's sharers.
+                if not valid and (reader is None or reader.checked is None):
+                    with anyio.CancelScope(shield=True):
+                        await db.bucket_nar.forget(path)
+                raise
+            await db.bucket_nar.stored(path, nar)
+            added = {path: checked.drv} if checked.drv is not None else {}
+            yield Placed(info, register.with_added(added, str(self.layout.store_dir), engine.read_derivation))
+        if old is not None and old.url != url:
+            async with self.locks.hold(old.url):
+                if not await db.bucket_nar.sharers(old.url, path):
+                    await self.bucket.delete_file(old.url)
+
+    async def _check_references(self, info: ValidPathInfo) -> None:
+        """Each reference but the path itself is valid. Registration refuses it in the same words, but later."""
+        path = str(info.path)
+        references = sorted({str(ref) for ref in info.info.references} - {path}, key=lambda p: p.rsplit("/", 1)[-1])
+        valid = {str(ref) for ref in await self.engine.query_valid_paths(references)}
+        for reference in references:
+            if reference not in valid:
+                raise register.RegistrationError(f"path '{magenta(reference)}' is not valid")
+
+    async def publish(self, info: ValidPathInfo) -> None:
+        """The narinfo of *info*, naming the object its row names."""
+        nar = await self.stored(str(info.path))
+        if nar is None:
+            raise BucketFault(f"store {self._name} names no NAR object for '{magenta(info.path)}'")
+        await self.bucket.publish_narinfo(info, nar)
+
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
 
@@ -268,125 +345,6 @@ class BucketEngine(StoreEngine):
 
     def files_of(self, path: StorePath | str) -> Path:
         raise NoFiles(f"store {self._name} keeps '{magenta(path)}' in a bucket: it has no files on this machine")
-
-    async def add_to_store(
-        self,
-        info: ValidPathInfo,
-        source: Source,
-        *,
-        repair: bool,
-        ignored_acls: frozenset[str] = IGNORED_ACLS,
-        auto_optimise: bool | None = None,
-        fsync: bool | None = None,
-        report: Report | None = None,
-    ) -> None:
-        """`LocalStore::addToStore` (`local-store.cc:1046`) into the bucket: the shape of `add.add_staged`.
-
-        A valid path reads nothing of *source*, unless *repair*. The ACLs, optimisation and fsync of a store
-        with files do not apply.
-        """
-        del ignored_acls, auto_optimise, fsync
-        path = str(info.path)
-        try:
-            self.layout.real_path(info.path)
-        except ValueError as error:
-            raise AddError(str(error)) from error
-        if not repair and await self.is_valid_path_uncached(path):
-            return
-        async with self.locks.hold(path):
-            valid = await self.is_valid_path_uncached(path)
-            if valid and not repair:
-                return
-            await self._check_references(info)
-            if not valid and await self.db.bucket_nar.find(path) is not None:
-                # An add or a delete of this path stopped part way: it is finished first.
-                await self.bucket_content.remove_locked(path)
-            await self._add(self.bucket.sign(info), source, report, repairs=valid)
-
-    async def _check_references(self, info: ValidPathInfo) -> None:
-        """Each reference but the path itself is valid, before any byte goes to the bucket.
-
-        Registration would refuse it in the same words, but only after the narinfo is out.
-        """
-        path = str(info.path)
-        references = sorted({str(ref) for ref in info.info.references} - {path}, key=lambda p: p.rsplit("/", 1)[-1])
-        valid = {str(ref) for ref in await self.query_valid_paths(references)}
-        for reference in references:
-            if reference not in valid:
-                raise register.RegistrationError(f"path '{magenta(reference)}' is not valid")
-
-    async def _add(self, info: ValidPathInfo, source: Source, report: Report | None, *, repairs: bool) -> None:
-        """Store *info*'s NAR and register it. With *repairs* the path is valid: its row keeps naming the object it
-        has until the new one is stored, so reads go on, and a refused repair leaves the path as it was."""
-        path = str(info.path)
-        url = self.bucket.nar_object(info)
-        positions = self.hashes_self_reference_positions
-        old = await self.db.bucket_nar.find(path) if repairs else None
-        async with self.locks.hold(url):
-            if not repairs:
-                await self.db.bucket_nar.intend(path, url, self.bucket.compression)
-            present = None if repairs else await self.db.bucket_nar.stored_at(url)
-            reader: CheckedSource | None = None
-            try:
-                if present is not None and present.file_hash is not None and present.file_size is not None:
-                    # Another path holds the object: its stream is still read and checked, as `add_nar` reads it.
-                    checked = await check_source(info, source, positions=positions)
-                    nar = present
-                else:
-                    # A repair puts the object again even when it is there: the object may be what is damaged.
-                    reader = CheckedSource(source, NarCheck(info, positions=positions), info.info.nar_size)
-                    stored = await self.bucket.put_nar(url, reader, size=info.info.nar_size)
-                    if reader.checked is None:
-                        raise RuntimeError(f"store {self._name} stored {path} without reading its whole NAR")
-                    checked = reader.checked
-                    nar = BucketNar(url, self.bucket.compression, stored.file_hash, stored.file_size)
-            except BaseException:
-                # A stream refused before its last byte committed no object, so the row goes. Past that byte the
-                # object may be in the bucket: the row stays for the sweep, which counts the object's sharers.
-                if not repairs and (reader is None or reader.checked is None):
-                    with anyio.CancelScope(shield=True):
-                        await self.db.bucket_nar.forget(path)
-                raise
-            await self.db.bucket_nar.stored(path, nar)
-            added = {path: checked.drv} if checked.drv is not None else {}
-            read = register.with_added(added, str(self.layout.store_dir), self.read_derivation)
-            registrations = await self.prepare_registrations([info], report, read)
-            await self.bucket.publish_narinfo(info, nar)
-            with anyio.CancelScope(shield=True):
-                await self._register(registrations)
-        if old is not None and old.url != url:
-            async with self.locks.hold(old.url):
-                if not await self.db.bucket_nar.sharers(old.url, path):
-                    await self.bucket.delete_file(old.url)
-
-    async def import_nar(
-        self,
-        info: ValidPathInfo,
-        source: Source,
-        *,
-        dont_check_sigs: bool,
-        repair: bool = False,
-        tree: Path | None = None,
-    ) -> None:
-        """`add.import_nar` into the bucket: the signature check, then the add under a temporary root of its own."""
-        if tree is not None:
-            raise NoFiles(f"store {self._name} takes no tree of files for '{magenta(info.path)}': only a NAR")
-        settings = await self.settings()
-        if not dont_check_sigs and settings.require_sigs:
-            warnings: list[str] = []
-            try:
-                check_import_signatures(self, info, settings, {}, warnings)
-            finally:
-                for warning in warnings:
-                    log.warning("import_signature_warning", path=str(info.path), warning=warning)
-        roots = self.temp_roots()
-        try:
-            if not await roots.add(info.path):
-                raise AddError(f"pynixd cannot write a temporary root for '{magenta(info.path)}'")
-            await self.add_to_store(info, source, repair=repair)
-        finally:
-            with anyio.CancelScope(shield=True):
-                await roots.close()
 
     async def verify_store(self, *, check_contents: bool, report: Report, repair: Repair | None = None) -> bool:
         raise NoFiles(f"store {self._name} has no store directory to verify: its NARs are in a bucket")

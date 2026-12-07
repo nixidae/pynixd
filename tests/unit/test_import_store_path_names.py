@@ -21,7 +21,7 @@ from nix_daemon_protocol.context import ReadContext
 from nix_daemon_protocol.io import BytesReader
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
-from pynixd_store.add import AddError, add_nar
+from pynixd_store.add import AddError
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
@@ -91,7 +91,7 @@ async def _import(tmp_path: Path, path: str) -> Path:
         (store / "kept").write_text("")
         (store.parent / "kept").write_text("")
         try:
-            await add_nar(engine, info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
+            await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
         finally:
             assert (store / "kept").exists()
             assert (store.parent / "kept").exists()

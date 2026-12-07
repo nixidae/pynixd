@@ -4,7 +4,7 @@ A store with no files on disk still checks every add (nixidae/nixidae#1843). `Na
 arrive and answers what the on-disk add answers: the NAR grammar, the NAR hash and size, and the content
 address, in Nix's words and order. It also keeps a `.drv` file's bytes, which registration parses.
 
-The on-disk add (`add._stage_into_place`) raises the same refusals through `refuse_nar` and `refuse_ca`.
+The on-disk add (`add.stage_into_place`) raises the same refusals through `refuse_nar` and `refuse_ca`.
 """
 
 from __future__ import annotations
@@ -338,8 +338,8 @@ class CheckedSource:
 async def check_source(info: ValidPathInfo, source: Source, *, positions: bool) -> NarChecked:
     """*info*'s NAR read from *source* and checked, with nothing written; no byte past the NAR's end is read.
 
-    A store that holds the NAR object already still reads the stream a client sends, and refuses it as `add_nar`
-    would (nixidae/nixidae#1843).
+    A store that holds the NAR object already still reads the stream a client sends, and refuses it as the
+    add to a store directory would (nixidae/nixidae#1843).
     """
     reader = CheckedSource(source, NarCheck(info, positions=positions), info.info.nar_size)
     while reader.checked is None:

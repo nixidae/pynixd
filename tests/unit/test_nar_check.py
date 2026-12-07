@@ -1,6 +1,6 @@
 """`NarCheck` gives the verdict the on-disk add gives, from the NAR's bytes alone. nixidae/nixidae#1843.
 
-Each NAR goes through `add_nar`, which restores it and hashes the files, and through `NarCheck`, which sees no
+Each NAR goes through `StoreEngine.add_to_store`, which restores it and hashes the files, and through `NarCheck`, which sees no
 file. Both must accept it, or refuse it in the same words. That also holds the stream to be the dump of its
 restore, which the NAR address hash over the stream assumes.
 """
@@ -27,7 +27,7 @@ from nix_daemon_protocol.store_dir_config import content_addressed_path
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.nar import NarDirectory, NarDirectoryEntry, NarNode, NarRegular, NarSymlink, write_nar
 from pynixd_store import nar_check
-from pynixd_store.add import AddError, add_nar, content_hash
+from pynixd_store.add import AddError, content_hash
 from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
@@ -101,7 +101,7 @@ async def _pieces(data: bytes) -> AsyncIterator[bytes]:
 async def _on_disk(tmp_path: Path, info: ValidPathInfo, nar: bytes, *, positions: bool) -> str | None:
     async with _engine(tmp_path / "root", positions=positions) as engine:
         try:
-            await add_nar(engine, info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
+            await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
         except AddError as error:
             return ANSI.sub("", str(error))
     return None

@@ -24,6 +24,7 @@ from pynixd.nar import NarRegular, write_nar
 from pynixd_store.add import AddError
 from pynixd_store.bucket_engine import BucketEngine, NoFiles, StoredFile
 from pynixd_store.collect import GCOptions, GCSettings
+from pynixd_store.content import PutOptions
 from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
@@ -460,7 +461,14 @@ async def test_a_delete_that_waited_on_an_add_leaves_the_path_it_made_valid(tmp_
             tg.start_soon(delete)
             await anyio.wait_all_tasks_blocked()
             await engine.db.bucket_nar.forget(HELLO)
-            await engine._add(engine.bucket.sign(await _info(HELLO, nar)), Pieces(_pieces(nar)), None, repairs=False)  # noqa: SLF001 -- the add under the lock this test holds
+            await engine._put_held(  # noqa: SLF001 -- the add under the lock this test holds
+                await _info(HELLO, nar),
+                Pieces(_pieces(nar)),
+                repair=False,
+                valid=False,
+                options=PutOptions(),
+                report=None,
+            )
         assert freed == [0]
         assert await _read(engine, HELLO) == nar
         assert await cache.get_narinfo(StorePath(path=HELLO)) is not None
