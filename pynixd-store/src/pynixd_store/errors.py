@@ -30,3 +30,7 @@ class BucketFault(PynixdError):
 
 class BucketObjectGone(BucketFault):
     """The bucket answered that an object is not there: an answer about the object, not a fault of the bucket."""
+
+
+class BucketObjectDamaged(BucketFault):
+    """The bucket served an object whose bytes do not decode: an answer about the object, not a fault of the bucket."""

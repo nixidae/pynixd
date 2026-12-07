@@ -40,6 +40,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.bucket_content import StoredFile
 from pynixd_store.build_trace import parse_build_trace_value
 from pynixd_store.drv_parser import drv_bytes
+from pynixd_store.errors import BucketObjectDamaged
 from pynixd_store.nar_info import COMPRESSIONS as COMPRESSIONS, parse_nar_info
 from pynixd_store.signing import PublicKey, SecretKey, nar_hash_for_a_fingerprint, sign_path_info
 from pynixd_store.source import Pieces
@@ -668,6 +669,11 @@ class _BrotliReader:
         self._raw.close()
 
 
+_DAMAGED: Final = (lzma.LZMAError, zstd.ZstdError, brotli.error, gzip.BadGzipFile, EOFError)
+"""What a codec raises for bytes that do not decode, or that end early. Not bz2's or lz4's: they raise `OSError` and
+`RuntimeError`, which also mean a read that failed."""
+
+
 async def pull(codec: _Codec) -> AsyncGenerator[bytes]:
     """Each piece of *codec*, read on a worker thread, and close it after.
 
@@ -680,6 +686,8 @@ async def pull(codec: _Codec) -> AsyncGenerator[bytes]:
     try:
         while piece := await anyio.to_thread.run_sync(codec.read, NAR_PIECE):
             yield piece
+    except _DAMAGED as ex:
+        raise BucketObjectDamaged(str(ex)) from ex
     finally:
         codec.close()
 

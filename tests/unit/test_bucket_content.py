@@ -31,6 +31,7 @@ from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
 from pynixd_store.errors import BucketFault, BucketObjectGone
+from pynixd_store.hintfmt import magenta
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.register import RegistrationError
@@ -412,6 +413,19 @@ async def test_verify_finds_a_modified_object(tmp_path: Path) -> None:
         errors, lines = await _verify(engine, check_contents=True)
         assert errors
         assert any(line.startswith(f"path '{HELLO}' was modified! expected hash") for line in lines)
+        assert await engine.is_valid_path_uncached(HELLO)
+
+
+async def test_verify_reports_an_object_it_cannot_decode_and_goes_on(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        stored = await _two_paths(engine)
+        (cache.path / stored.url).write_bytes(b"not xz at all")  # noqa: ASYNC240 -- test setup
+        errors, lines = await _verify(engine, check_contents=True)
+        assert errors
+        assert [line for line in lines if line.startswith("error:")] == [
+            f"error: store bucket cannot decode '{stored.url}' of '{magenta(HELLO)}': it is damaged"
+        ]
+        assert f"checking contents of '{TWIN}'" in lines
         assert await engine.is_valid_path_uncached(HELLO)
 
 

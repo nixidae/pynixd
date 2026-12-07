@@ -27,7 +27,7 @@ from .active_builds import ActiveBuilds
 from .collector import Collection
 from .content import DiskContent, PutOptions, dump_tree
 from .content_address import parse_any_sha256
-from .errors import BucketObjectGone, NoFiles
+from .errors import BucketObjectDamaged, BucketObjectGone, NoFiles
 from .framed_dump import add_framed_dump
 from .hintfmt import WARNING_PREFIX, magenta, show_error
 from .liveness import unlink_stale_auto_roots, walk_roots
@@ -889,7 +889,7 @@ class StoreEngine:
                     continue
                 await report(Verbosity.TALKATIVE, f"checking contents of '{key}'")
                 current_hex, current_size = await self.content.hash_of(key)
-            except (OSError, BucketObjectGone) as exc:
+            except (OSError, BucketObjectGone, BucketObjectDamaged) as exc:
                 # Nix logs its own `Error` here (`logError`); an OSError's text
                 # is not Nix's, so only the level and the prefix match.
                 if await self.is_valid_path_uncached(key):

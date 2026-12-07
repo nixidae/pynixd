@@ -35,7 +35,7 @@ from . import build_log, optimise as hard_links, register
 from .bucket_nar_tables import BucketNar
 from .content import Attached, Placed
 from .drv_parser import parse_store_drv
-from .errors import BucketFault as BucketFault, BucketObjectGone, NoFiles as NoFiles
+from .errors import BucketFault as BucketFault, BucketObjectDamaged, BucketObjectGone, NoFiles as NoFiles
 from .hintfmt import magenta
 from .nar_check import CheckedSource, NarCheck, check_source
 from .nar_parse import Contents, NarParser, Regular
@@ -328,7 +328,12 @@ class BucketContent(Attached):
         nar = await self.stored(path)
         if nar is None:
             raise BucketObjectGone(f"store {self._name} names no NAR object for '{magenta(path)}'")
-        digest, size = await self._hash(nar)
+        try:
+            digest, size = await self._hash(nar)
+        except BucketObjectDamaged as ex:
+            raise BucketObjectDamaged(
+                f"store {self._name} cannot decode '{nar.url}' of '{magenta(path)}': it is damaged"
+            ) from ex
         return digest.hex(), size
 
     async def lost(self, path: str, invalidate: Callable[[], Awaitable[None]]) -> None:
