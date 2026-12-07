@@ -63,6 +63,7 @@ from .psi import ReclaimSample
 from .session import current
 from .store.abilities import IndexedStore, require
 from .store.base import unmarked
+from .store.engine_store import EngineStore, engine_store_of
 from .store.local_db import LocalDBStore
 
 if TYPE_CHECKING:
@@ -829,8 +830,8 @@ class Collector:
             return [path for path in paths if path in valid]
 
         await local.probe()
-        if isinstance(local, LocalDBStore) and local.router.engine_collects():
-            return self._answered(await self._delete_on_engine(local, batch, physical, say), lines)
+        if (engine_store := engine_store_of(local)) is not None and engine_store.router.engine_collects():
+            return self._answered(await self._delete_on_engine(engine_store, batch, physical, say), lines)
 
         async def delete(conn: Connection, group: list[str]) -> CollectGarbageResponse:
             request = _request(GCAction.DELETE_SPECIFIC, {StorePath(path) for path in group})
@@ -937,7 +938,7 @@ class Collector:
 
     async def _delete_on_engine(
         self,
-        local: LocalDBStore,
+        local: EngineStore,
         batch: list[str],
         physical: int | None,
         say: Callable[[str], Awaitable[None]],

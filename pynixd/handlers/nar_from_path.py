@@ -17,6 +17,7 @@ from ..op_routes import OpRoute
 from ..serde import QueryPathInfoRequest
 from ..serde.context import ReadContext, WriteContext
 from ..session import detached
+from ..store.engine_store import EngineStore, engine_store_of, route_of
 from ..store.local_db import LocalDBStore
 from ..store.nar_reader import NarShadow
 from ._base import Handler, read_request
@@ -82,11 +83,12 @@ class NarFromPathHandler(Handler):
             path_counter=metrics.NAR_SERVE_PATHS,
             duration=metrics.NAR_SERVE_DURATION,
         )
-        route = store.nar_route if isinstance(store, LocalDBStore) else OpRoute.daemon
-        if isinstance(store, LocalDBStore) and route is OpRoute.pynixd:
-            await self._dump(ctx, store, req, meter)
+        engine_store = engine_store_of(store)
+        route = route_of(store, NarFromPathRequest.op) if engine_store is not None else OpRoute.daemon
+        if engine_store is not None and route is OpRoute.pynixd:
+            await self._dump(ctx, engine_store, req, meter)
             return
-        shadow = NarShadow(store, req.path) if isinstance(store, LocalDBStore) and route is OpRoute.shadow else None
+        shadow = NarShadow(engine_store, req.path) if engine_store is not None and route is OpRoute.shadow else None
 
         # 3. Forward request to daemon (serde), stream NAR to client
         failure: Exception | None = None
@@ -140,7 +142,7 @@ class NarFromPathHandler(Handler):
         return
 
     async def _dump(
-        self, ctx: RequestContext, store: LocalDBStore, req: NarFromPathRequest, meter: metrics.TransferMeter
+        self, ctx: RequestContext, store: EngineStore, req: NarFromPathRequest, meter: metrics.TransferMeter
     ) -> None:
         """`STDERR_LAST`, then the NAR dumped from the store's files, as `daemon.cc:966` sends them.
 

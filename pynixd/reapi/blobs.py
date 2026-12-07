@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
     from reapi_proto import remote_execution_pb2 as re_pb2
 
-    from ..store.local_db import LocalDBStore
+    from ..store.engine_store import EngineStore
     from .hold import Hold
 
 log = structlog.get_logger(__name__)
@@ -130,7 +130,7 @@ class _Adding:
 class Blobs:
     """The blobs of one local store. The methods that are not coroutines block."""
 
-    def __init__(self, store: LocalDBStore, hold: Hold) -> None:
+    def __init__(self, store: EngineStore, hold: Hold) -> None:
         self._store = store
         self._hold = hold
         self._temp: TempDir | None = None

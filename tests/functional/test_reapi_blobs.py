@@ -44,7 +44,7 @@ async def _blobs(root: Path, linger: float = 3600.0) -> AsyncIterator[tuple[Loca
     stores: dict[StoreId, Store] = {StoreId("local"): store}
     async with Server(stores=stores, ssh_port=None, http_port=None):
         hold = Hold(store.engine.temp_roots, linger)
-        blobs = Blobs(store, hold)
+        blobs = Blobs(store.engine_store, hold)
         await anyio.to_thread.run_sync(blobs.open)
         try:
             yield store, blobs, hold

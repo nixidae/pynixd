@@ -37,7 +37,7 @@ async def _shadow(root: Path, theirs: bytes, *, present: bool = True) -> None:
         (root / "nix" / "store").mkdir(parents=True)
         (root / "nix" / "store" / NAME).write_bytes(b"hello")  # noqa: ASYNC240 -- test setup
     store = LocalDBStore(LocalSocketStoreSpec(store_id=STORE, store_path=root))
-    shadow = NarShadow(store, StorePath(path=f"/nix/store/{NAME}"))
+    shadow = NarShadow(store.engine_store, StorePath(path=f"/nix/store/{NAME}"))
     await shadow.dump()
     shadow.theirs.update(theirs)
     shadow.compare(len(theirs))

@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 
     from ..config import ReapiSettings
     from ..scheduler import Scheduler
-    from ..store.local_db import LocalDBStore
+    from ..store.engine_store import EngineStore
 
 log = structlog.get_logger(__name__)
 
@@ -549,7 +549,7 @@ class _Session:
 @contextlib.asynccontextmanager
 async def _session(
     settings: ReapiSettings,
-    store: LocalDBStore,
+    store: EngineStore,
     scheduler: Scheduler,
     allowed: frozenset[StorePath] | None = None,
     slot_of: StorePath | None = None,
@@ -594,7 +594,7 @@ async def _session(
             await anyio.to_thread.run_sync(blobs.close)
 
 
-async def serve(settings: ReapiSettings, path: Path, store: LocalDBStore, scheduler: Scheduler) -> None:
+async def serve(settings: ReapiSettings, path: Path, store: EngineStore, scheduler: Scheduler) -> None:
     """Serve any client on the socket *path* until cancelled. The local store is open and pynixd writes it."""
     async with _session(settings, store, scheduler) as session:
         at = anyio.Path(path)
@@ -609,7 +609,7 @@ async def serve(settings: ReapiSettings, path: Path, store: LocalDBStore, schedu
                 await at.unlink(missing_ok=True)
 
 
-def action_server(settings: ReapiSettings, store: LocalDBStore, scheduler: Scheduler) -> ActionServer:
+def action_server(settings: ReapiSettings, store: EngineStore, scheduler: Scheduler) -> ActionServer:
     """Serves each build that requires `reapi` on a socket of its own, bounded by its inputs."""
 
     @contextlib.asynccontextmanager

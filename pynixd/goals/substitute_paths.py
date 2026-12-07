@@ -26,7 +26,7 @@ from ..build_result import result_succeeded
 from ..exceptions import BackendError
 from ..op_routes import OpRoute
 from ..session import detached
-from ..store.local_db import LocalDBStore
+from ..store.engine_store import route_of
 from ..trust import warning_text
 from .query_missing import daemon_substitutes
 
@@ -50,7 +50,7 @@ async def pynixd_substitutes(store: Store, client: ClientConn | None, queue: Sub
     The route of EnsurePath must be `pynixd`, and pynixd's backends must
     stand for every substituter the client can reach (`daemon_substitutes`).
     """
-    if not isinstance(store, LocalDBStore) or store.routes.get(ENSURE_PATH_OP) is not OpRoute.pynixd:
+    if route_of(store, ENSURE_PATH_OP) is not OpRoute.pynixd:
         return False
     return queue is not None and not await daemon_substitutes(client, queue)
 

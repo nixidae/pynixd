@@ -32,7 +32,7 @@ from ..serde import (
     QueryMissingResponse,
     QueryValidPathsRequest,
 )
-from ..store.local_db import LocalDBStore
+from ..store.engine_store import EngineStore, engine_store_of, route_of
 from ..tracing import NO_OP_TRACE
 from .build_derivation import BuildDerivationGoal
 from .ensure import EnsureDerivedPathGoal
@@ -121,15 +121,15 @@ class GoalEngine:
         self.hold: Hold | None = None
         """Roots what each goal makes, for the client of a build request."""
 
-    def _local_db(self) -> LocalDBStore:
-        store = self.ctx.local_store
-        if not isinstance(store, LocalDBStore):
+    def _engine_store(self) -> EngineStore:
+        engine_store = engine_store_of(self.ctx.local_store)
+        if engine_store is None:
             raise TypeError("a repair through the goals needs pynixd's own local store")
-        return store
+        return engine_store
 
     async def closure(self, paths: Iterable[str]) -> set[StorePath]:
         """`computeFSClosure` of *paths* in the local store."""
-        return {StorePath(str(p)) for p in await self._local_db().engine.query_closure(sorted(paths))}
+        return {StorePath(str(p)) for p in await self._engine_store().engine.query_closure(sorted(paths))}
 
     async def contents_good(self, path: StorePath, say: Callable[[int, str], Awaitable[None]]) -> bool:
         """`Worker::pathContentsGood` (`worker.cc:553`): once per path and request, with its two lines."""
@@ -137,7 +137,7 @@ class GoalEngine:
         if known is not None:
             return known
         await say(Verbosity.INFO, f"checking path '{path}'...")
-        good = self._contents[str(path)] = await self._local_db().contents_good(str(path))
+        good = self._contents[str(path)] = await self._engine_store().contents_good(str(path))
         if not good:
             await say(Verbosity.ERROR, f"path '{path}' is corrupted or missing!")
         return good
@@ -301,8 +301,8 @@ class GoalEngine:
         op_trace.annotate("pynixd.derived_paths", len(request.derived_paths))
         async with self.running():
             local = self.ctx.local_store
-            if isinstance(local, LocalDBStore):
-                self.goal_group.spawn(local.router.auto_gc_while_building, session=session.current())
+            if (engine_store := engine_store_of(local)) is not None:
+                self.goal_group.spawn(engine_store.router.auto_gc_while_building, session=session.current())
             self.hold = hold
             try:
                 with op_trace.stage("goals"):
@@ -358,10 +358,8 @@ class GoalEngine:
     async def repairs_here(self, client: ClientConn | None) -> bool:
         """Whether pynixd's goals repair for *client*: its own store builds, and its own substituters answer."""
         store = self.ctx.local_store
-        return (
-            isinstance(store, LocalDBStore)
-            and store.routes.get(BuildDerivationRequest.op) is OpRoute.pynixd
-            and not await daemon_substitutes(client, self.substitution_queue)
+        return route_of(store, BuildDerivationRequest.op) is OpRoute.pynixd and not await daemon_substitutes(
+            client, self.substitution_queue
         )
 
     async def repair_path(self, path: StorePath, client: ClientConn | None) -> None:
@@ -383,7 +381,7 @@ class GoalEngine:
                         await substitute.unsubscribe(client)
                 if attempt.found and result_succeeded(attempt.result.result):
                     return
-                engine = self._local_db().engine
+                engine = self._engine_store().engine
                 info = await engine.query_path_info(str(path))
                 deriver = str(info.info.deriver) if info is not None else ""
                 if not deriver or not await engine.is_valid_path_uncached(deriver):

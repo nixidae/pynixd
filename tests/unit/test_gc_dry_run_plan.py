@@ -30,6 +30,7 @@ from pynixd.daemon_extensions import (
 )
 from pynixd.gc import Collector
 from pynixd.store.abilities import IndexedStore
+from tests._conftest.not_routed import NotRouted
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
 from tests.unit.test_gc_execute_permit import _weighed
 
@@ -39,7 +40,7 @@ B = "/nix/store/11111111111111111111111111111111-b"
 
 @dataclass
 @IndexedStore.register
-class FakeLocal:
+class FakeLocal(NotRouted):
     """A local store with one droppable path and a target above usage."""
 
     query_closure = closure_over_execute

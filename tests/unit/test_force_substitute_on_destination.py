@@ -27,9 +27,10 @@ from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.proxy import DaemonProxy
 from pynixd.serde import QueryValidPathsRequest, QueryValidPathsResponse, StorePath
 from pynixd.store.local_db import LocalDBStore
+from tests._conftest.not_routed import NotRouted
 
 
-class _RecordingStore:
+class _RecordingStore(NotRouted):
     """A local store that answers empty and keeps what it was asked."""
 
     def __init__(self) -> None:

@@ -38,7 +38,7 @@ from pynixd.serde import (
     QueryValidPathsRequest,
     StorePath,
 )
-from pynixd.store.local_db import _path_field_names, referenced_paths
+from pynixd.store.marks import _path_field_names, referenced_paths
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.sqlite_db import SqliteBackend

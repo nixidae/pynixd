@@ -22,6 +22,7 @@ from .. import metrics
 from ..exceptions import BackendError
 from ..op_routes import OpRoute
 from ..wire import _CHUNK_SIZE
+from .engine_store import EngineStore, engine_store_of
 from .local_db import LocalDBStore
 
 if TYPE_CHECKING:
@@ -46,7 +47,7 @@ class NarShadow:
     as `error` and touches nothing else.
     """
 
-    def __init__(self, store: LocalDBStore, path: StorePath) -> None:
+    def __init__(self, store: EngineStore, path: StorePath) -> None:
         self.store = store
         self.path = path
         self.theirs = hashlib.sha256()
@@ -100,7 +101,8 @@ class NarReader:
     """
 
     def __init__(self, store: ScheduledStore | LocalDBStore, route: OpRoute = OpRoute.daemon) -> None:
-        if route is not OpRoute.daemon and not isinstance(store, LocalDBStore):
+        self._engine_store = engine_store_of(store)
+        if route is not OpRoute.daemon and self._engine_store is None:
             raise TypeError(f"store {store.store_id} has no files to read on the {route} route")
         self.store = store
         self.route = route
@@ -137,10 +139,10 @@ class NarReader:
                 yield piece
 
     async def _dump(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
-        if not isinstance(self.store, LocalDBStore):
+        if self._engine_store is None:
             raise TypeError(f"store {self.store.store_id} has no files to dump")
         size = 0
-        async with contextlib.aclosing(self.store.nar_pieces(path)) as pieces:
+        async with contextlib.aclosing(self._engine_store.nar_pieces(path)) as pieces:
             async for piece in pieces:
                 size += len(piece)
                 if size > nar_size:
@@ -157,8 +159,8 @@ class NarReader:
         if conn is None:
             raise RuntimeError("NarReader.read outside `async with`")
         shadow = None
-        if self.route is OpRoute.shadow and isinstance(self.store, LocalDBStore):
-            shadow = NarShadow(self.store, path)
+        if self.route is OpRoute.shadow and self._engine_store is not None:
+            shadow = NarShadow(self._engine_store, path)
         finished = False
         try:
             await conn.send_request(NarFromPathRequest(path=path))

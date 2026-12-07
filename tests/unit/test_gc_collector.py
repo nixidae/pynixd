@@ -32,6 +32,7 @@ from pynixd.daemon_extensions import (
 from pynixd.exceptions import BackendError
 from pynixd.gc import Collector
 from pynixd.store.abilities import IndexedStore
+from tests._conftest.not_routed import NotRouted
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
 
 HELLO = "/nix/store/00000000000000000000000000000000-hello"
@@ -98,7 +99,7 @@ class FakeConn:
 
 @dataclass
 @IndexedStore.register
-class FakeLocal:
+class FakeLocal(NotRouted):
     """The local store: it answers from `REFERENCES` and records the deletes."""
 
     query_closure = closure_over_execute

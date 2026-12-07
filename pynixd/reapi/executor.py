@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from pynixd_store.add import FlatFile, PlacedFile
 
     from ..scheduler import Scheduler
-    from ..store.local_db import LocalDBStore
+    from ..store.engine_store import EngineStore
     from .hold import Hold
 
 log = structlog.get_logger(__name__)
@@ -126,7 +126,7 @@ class Executor:
         *,
         blobs: Blobs,
         hold: Hold,
-        store: LocalDBStore,
+        store: EngineStore,
         scheduler: Scheduler,
         runner: str,
         platform: str,

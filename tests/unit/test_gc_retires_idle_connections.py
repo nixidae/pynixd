@@ -49,6 +49,7 @@ from pynixd.store.base import Store
 from pynixd.store.daemon import DaemonStore
 from pynixd.wire import BytesReader, BytesWriter
 from pynixd_store.store_path import StorePath
+from tests._conftest.not_routed import NotRouted
 
 VERSION = 0x126
 
@@ -95,7 +96,7 @@ async def test_a_store_that_pools_nothing_answers_zero() -> None:
 
 
 @PolicyGcStore.register
-class FakeStore:
+class FakeStore(NotRouted):
     """A local store that counts what the handler asked it, and in what order."""
 
     def __init__(self) -> None:

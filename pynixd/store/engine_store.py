@@ -87,6 +87,7 @@ class EngineStore(Store):
         super().__init__(spec)
         #: Who answers, and whether the storage may change (`pynixd/store_mode.py`).
         self.mode = spec.mode
+        self.routes = routes
         self.host: LocalStore | NoDaemonStore = (LocalStore if self.mode.has_daemon else NoDaemonStore)(spec)
         # One cache: an engine write forgets the entry that a daemon answer reads.
         self.path_info_cache = self.host.path_info_cache
@@ -853,3 +854,15 @@ class EngineStore(Store):
         with anyio.CancelScope(shield=True):
             while self._big_locks:
                 await anyio.to_thread.run_sync(os.close, self._big_locks.pop())
+
+
+def engine_store_of(store: Store | None) -> EngineStore | None:
+    """The engine store that answers for *store*: the store itself, the one a routed store holds, or `None`."""
+    if isinstance(store, EngineStore):
+        return store
+    return None if store is None else store.engine_store
+
+
+def route_of(store: Store, op: int) -> OpRoute:
+    """Who answers *op* on *store*: its route, or the daemon where pynixd has no answer there."""
+    return store.routes.get(op, OpRoute.daemon)

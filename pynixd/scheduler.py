@@ -55,6 +55,7 @@ from .service import served
 from .session import detached
 from .store import DaemonStore, LocalDBStore, ScheduledStore
 from .store.build_pods import BuildPodStore
+from .store.engine_store import engine_store_of
 from .store.local_db import write_router
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
@@ -268,10 +269,13 @@ class Scheduler:
     def answers_active_builds(self) -> bool:
         """Whether op 48 sees every build that runs here: pynixd's own builder's, and a daemon's that names it."""
         local = self.local_store
-        if not isinstance(local, LocalDBStore):
+        if isinstance(local, DaemonStore):
             return local.answers_active_builds
-        daemon = local.daemon_client
-        sandbox = local.sandbox_builder
+        engine_store = engine_store_of(local)
+        if engine_store is None:
+            return False
+        daemon = engine_store.host
+        sandbox = engine_store.sandbox_builder
         return (sandbox is not None and sandbox.builds_here) or (
             isinstance(daemon, DaemonStore) and daemon.answers_active_builds
         )
@@ -284,12 +288,15 @@ class Scheduler:
         local = self.local_store
         if not self.answers_active_builds:
             raise PynixdError(f"Querying active builds not supported by store '{magenta(local.store_id)}'")
-        if not isinstance(local, LocalDBStore):
+        if isinstance(local, DaemonStore):
             response: QueryActiveBuildsResponse = await local.call(request)
             return response
-        daemon = local.daemon_client
+        engine_store = engine_store_of(local)
+        if engine_store is None:
+            raise RuntimeError("answers_active_builds names a local store with neither a daemon nor an engine")
+        daemon = engine_store.host
         answers = isinstance(daemon, DaemonStore) and daemon.answers_active_builds
-        return await merged_active_builds(local.engine.active_builds, daemon if answers else None, request)
+        return await merged_active_builds(engine_store.engine.active_builds, daemon if answers else None, request)
 
     def forget_store(self, store_id: StoreId) -> None:
         """Drop the builder of a store that left; the next store under *store_id* starts with a new one."""
