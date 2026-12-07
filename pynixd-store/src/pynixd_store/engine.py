@@ -672,7 +672,7 @@ class StoreEngine:
             self._on_change(StorePath(path=path))
             return True
 
-        if not await self.content.signed(path, merge):
+        if not await self.content.signed(path, sigs, merge):
             raise register.RegistrationError(
                 f"cannot add signatures to '{magenta(path)}': it is not a valid store path"
             )

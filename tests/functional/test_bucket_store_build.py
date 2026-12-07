@@ -145,6 +145,33 @@ async def test_a_bucket_store_refuses_what_it_cannot_do_in_nix_words(tmp_path: P
     assert verified == 0
 
 
+async def test_a_signature_the_bucket_refuses_fails_the_client_and_goes_at_the_next_signing(tmp_path: Path) -> None:
+    """`nix store sign` sends AddSignatures (op 37). A narinfo the cache refuses fails that client, after `startWork`.
+
+    The daemon answers the next client, and the next signing writes the narinfo with the signature.
+    """
+    other = tmp_path / "other.sec"
+    other.write_text(await _nix("key", "generate-secret", "--key-name", "other"))  # noqa: ASYNC240 -- test setup
+    source = tmp_path / "signed.txt"
+    source.write_text("signed in the bucket\n")  # noqa: ASYNC240 -- test setup
+    cache = tmp_path / "cache"
+    async with _bucket_server(tmp_path) as uri:
+        path = await _nix("store", "add", "--store", uri, str(source))
+        narinfo = cache / f"{StorePath(path=path).hash_part()}.narinfo"
+        sign = [str(NIX_BIN), "store", "sign", "--store", uri, "--key-file", str(other), path]
+        cache.chmod(0o555)  # noqa: ASYNC240 -- test setup
+        try:
+            refused, _stdout, stderr, _both = await run_subproc(sign, verbose=False, expected_retcode=None)
+        finally:
+            cache.chmod(0o755)  # noqa: ASYNC240 -- test setup
+        await _nix("store", "info", "--store", uri)
+        unsigned = narinfo.read_text()  # noqa: ASYNC240 -- test check
+        await _nix(*sign[1:])
+        signed = narinfo.read_text()  # noqa: ASYNC240 -- test check
+    assert (refused != 0, "Permission denied" in stderr) == (True, True), stderr
+    assert ("other:" in unsigned, "other:" in signed) == (False, True)
+
+
 async def test_a_build_log_a_client_sends_goes_to_the_bucket(tmp_path: Path) -> None:
     """`nix store copy-log` sends AddBuildLog (op 45, `store-copy-log.cc:32`); the log lands as the cache's `log/<drv>`.
 

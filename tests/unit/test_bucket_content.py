@@ -168,7 +168,8 @@ async def test_added_signatures_reach_the_narinfo(tmp_path: Path) -> None:
         assert await _signers(cache) == {"bucket-test", "other"}
 
 
-async def test_a_narinfo_that_fails_to_go_keeps_the_row_and_goes_at_the_next_signing(tmp_path: Path) -> None:
+async def test_a_narinfo_that_fails_to_go_changes_nothing_and_goes_at_the_next_signing(tmp_path: Path) -> None:
+    """`nix store sign` sends only a signature the path info lacks (`sigs.cc:137`): a row that took it stays stale."""
     nar = _nar(b"hello from the bucket\n")
     async with _lab(tmp_path) as (engine, cache):
         await _add(engine, await _info(HELLO, nar), nar)
@@ -178,7 +179,7 @@ async def test_a_narinfo_that_fails_to_go_keeps_the_row_and_goes_at_the_next_sig
             await engine.add_signatures(HELLO, {sig})
         registered = await engine.query_path_info(HELLO)
         assert registered is not None
-        assert sig in registered.info.sigs
+        assert sig not in registered.info.sigs
         assert await _signers(cache) == {"bucket-test"}
         await engine.add_signatures(HELLO, {sig})
         assert await _signers(cache) == {"bucket-test", "other"}

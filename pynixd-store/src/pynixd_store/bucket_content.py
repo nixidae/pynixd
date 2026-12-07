@@ -47,6 +47,8 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
+    from nix_daemon_protocol.signature import Signature
+
     from .content import PutOptions
     from .drv_parser import Derivation
     from .engine import Report
@@ -284,20 +286,21 @@ class BucketContent(Attached):
             raise BucketFault(f"store {self._name} names no NAR object for '{magenta(info.path)}'")
         await self.bucket.publish_narinfo(info, nar)
 
-    async def signed(self, path: str, merge: Callable[[], Awaitable[bool]]) -> bool:
-        """The merge, then the narinfo again, under the path's lock: a client of the cache sees the new signatures.
+    async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
+        """The narinfo with the merged signatures, then the merge, under the path's lock.
 
-        The row commits first. A narinfo that fails to go raises `BucketFault`, and the next signing or a repair
-        puts it again; until then the bucket holds the older, smaller set of signatures.
+        Not the row first: `nix store sign` sends only a signature the path info lacks (`sigs.cc:137`), so a row
+        that holds a signature the narinfo lacks is never sent again. A narinfo that fails to go raises
+        `BucketFault` and changes nothing. A merge that fails after it leaves a signature in the narinfo alone,
+        and the next narinfo of the path drops it.
         """
         async with self.hold(path):
-            if not await merge():
-                return False
             info = await self.engine.db.nix.path_info(path)
             if info is None:
-                raise BucketFault(f"store {self._name} lost '{magenta(path)}' while it signed it")
-            await self.publish(info)
-            return True
+                return False
+            merged = info.info.model_copy(update={"sigs": info.info.sigs | set(sigs)})
+            await self.publish(info.model_copy(update={"info": merged}))
+            return await merge()
 
     async def present(self) -> set[str]:
         """The base names of the valid paths whose object the bucket holds now, one question per object.

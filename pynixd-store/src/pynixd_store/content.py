@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
+    from nix_daemon_protocol.signature import Signature
     from nix_daemon_protocol.store_path import StorePath
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
@@ -80,8 +81,8 @@ class Content(Protocol):
         """Show *info* to the content's own readers, after its registration is ready and before it commits."""
         ...
 
-    async def signed(self, path: str, merge: Callable[[], Awaitable[bool]]) -> bool:
-        """Run *merge*, which commits new signatures of *path*; `False` for no valid path.
+    async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
+        """Run *merge*, which commits *sigs* into the signatures of *path*; `False` for no valid path.
 
         A content whose readers see the signatures shows them the merged info.
         """
@@ -220,9 +221,9 @@ class DiskContent(Attached):
     async def publish(self, info: ValidPathInfo) -> None:
         del info
 
-    async def signed(self, path: str, merge: Callable[[], Awaitable[bool]]) -> bool:
+    async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
         """The merge alone: Nix's `addSignatures` takes no path lock (`local-store.cc:1583`)."""
-        del path
+        del path, sigs
         return await merge()
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
