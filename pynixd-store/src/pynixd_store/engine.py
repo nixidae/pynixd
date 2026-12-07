@@ -27,6 +27,7 @@ from .collector import Collection
 from .content import DiskContent, PutOptions, dump_tree
 from .content_address import parse_any_sha256
 from .errors import NoFiles
+from .framed_dump import add_framed_dump
 from .hintfmt import WARNING_PREFIX, magenta, show_error
 from .liveness import unlink_stale_auto_roots, walk_roots
 from .local_store_db import LocalStoreDB
@@ -75,9 +76,6 @@ async def _release_gc_lock(gc_lock: int) -> None:
 class StoreEngine:
     """The operations of a local store that pynixd runs itself, with Nix's names."""
 
-    #: Whether the store's paths are files on this machine; a store whose NARs are in a bucket has none.
-    keeps_files = True
-
     def __init__(
         self,
         layout: StoreLayout,
@@ -111,6 +109,16 @@ class StoreEngine:
         self.hashes_self_reference_positions = True
         #: The builds of pynixd's own builder that run now (`QueryActiveBuilds`, op 48).
         self.active_builds = ActiveBuilds()
+
+    @property
+    def name(self) -> str:
+        """The store's name in a message."""
+        return self._name
+
+    @property
+    def keeps_files(self) -> bool:
+        """Whether the store's paths are files on this machine; a store whose NARs are in a bucket has none."""
+        return self.content.keeps_files
 
     @property
     def db(self) -> LocalStoreDB:
@@ -542,7 +550,24 @@ class StoreEngine:
         fsync: bool | None = None,
         report: Report | None = None,
     ) -> str:
-        """`LocalStore::addToStoreFromDump` (`local-store.cc:1151`); *scan* is `filterReferences`."""
+        """`LocalStore::addToStoreFromDump` (`local-store.cc:1151`); *scan* is `filterReferences`.
+
+        A content with no files takes the dump as a NAR (`framed_dump`).
+        """
+        if not self.keeps_files:
+            return await add_framed_dump(
+                self,
+                name,
+                method,
+                algo,
+                references,
+                source,
+                root=root,
+                repair=repair,
+                provenance=provenance,
+                scan=scan,
+                report=report,
+            )
         return await add.add_dump(
             self,
             name,

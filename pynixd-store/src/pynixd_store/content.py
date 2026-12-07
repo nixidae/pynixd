@@ -55,6 +55,9 @@ class Placed:
 class Content(Protocol):
     """Where a store's bytes are, and how each path's bytes are read, checked and removed."""
 
+    #: Whether each path's bytes are files on this machine.
+    keeps_files: bool
+
     def attach(self, engine: StoreEngine) -> None:
         """Bind the content to the engine whose catalog it reads."""
         ...
@@ -147,6 +150,8 @@ class Attached:
 
 class DiskContent(Attached):
     """A store directory on this machine, as Nix's `LocalStore` keeps it."""
+
+    keeps_files = True
 
     def __init__(self, layout: StoreLayout) -> None:
         self.layout = layout

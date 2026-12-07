@@ -20,28 +20,20 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import IO, TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import anyio
 import anyio.to_thread
 import structlog
 
-from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
-from nix_daemon_protocol.nar_hash import NARHash
-from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
-from nix_daemon_protocol.wire_time import Time
 
 from . import build_log, optimise as hard_links, register
-from .add import IGNORED_ACLS, AddError
 from .bucket_nar_tables import BucketNar
-from .builder.refscan import RefScanner
 from .content import Attached, Placed
-from .content_address import ContentAddress, Method, content_addressed_path, new_hash
 from .drv_parser import parse_store_drv
 from .engine import StoreEngine
 from .errors import BucketFault as BucketFault, NoFiles as NoFiles
@@ -49,8 +41,7 @@ from .hintfmt import magenta
 from .nar_check import CheckedSource, NarCheck, check_source
 from .nar_parse import Contents, NarParser, Regular
 from .path_locks import PathLocks
-from .source import Pieces, Prefixed
-from .text_add import regular_framing
+from .source import Pieces
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping
@@ -116,6 +107,8 @@ class BucketContent(Attached):
     A read takes no narinfo request. No file is on this machine but the build logs, which stay in the log
     directory.
     """
+
+    keeps_files = False
 
     def __init__(self, layout: StoreLayout, bucket: NarBucket, *, name: str) -> None:
         self.layout = layout
@@ -311,8 +304,6 @@ class BucketContent(Attached):
 class BucketEngine(StoreEngine):
     """The operations of a store over a bucket, with Nix's names."""
 
-    keeps_files = False
-
     def __init__(
         self,
         layout: StoreLayout,
@@ -351,134 +342,6 @@ class BucketEngine(StoreEngine):
 
     async def add_placed(self, files: Iterable[PlacedFile]) -> None:
         raise NoFiles(f"store {self._name} takes no placed files: only a NAR")
-
-    async def add_to_store_from_dump(
-        self,
-        name: str,
-        method: Method,
-        algo: str,
-        references: frozenset[str],
-        source: Source,
-        *,
-        root: Callable[[str], Awaitable[None]],
-        repair: bool = False,
-        provenance: str = "",
-        ignored_acls: frozenset[str] = IGNORED_ACLS,
-        scan: bool = False,
-        auto_optimise: bool | None = None,
-        fsync: bool | None = None,
-        report: Report | None = None,
-    ) -> str:
-        """`LocalStore::addToStoreFromDump` (`local-store.cc:1151`) into the bucket: the shape of `add.add_dump`.
-
-        The dump is spooled and hashed as it comes, in memory up to `nar-buffer-size`. A flat or text dump is one
-        file, so its NAR is the dump inside a regular file's framing; a NAR dump is its own NAR. The NAR then goes
-        through `add_to_store`, which checks it as any added NAR. *scan* keeps the *references* whose hash part the
-        dump names: the framing holds no run of nix32 characters, so the dump scans as its NAR does.
-        """
-        del ignored_acls, auto_optimise, fsync
-        if method is Method.GIT:
-            raise NoFiles(f"store {self._name} takes no Git dump: add '{name}' as a NAR")
-        settings = await self.settings()
-        spool = _Spool(algo, references if scan else frozenset(), settings.nar_buffer_size)
-        try:
-            while chunk := await source.read(_DUMP_READ):
-                await anyio.to_thread.run_sync(spool.write, chunk)
-            if scan:
-                references = spool.found
-            ca = ContentAddress(method, algo, spool.hasher.digest())
-            try:
-                path = content_addressed_path(ca, name, references, str(self.layout.store_dir))
-            except ValueError as error:
-                raise AddError(str(error)) from error
-            await root(path)
-            if not repair and await self.is_valid_path_uncached(path):
-                return path
-            framed = method in (Method.FLAT, Method.TEXT)
-            head, tail = regular_framing(spool.size) if framed else (b"", b"")
-            nar_size = len(head) + spool.size + len(tail)
-            nar_hash = await anyio.to_thread.run_sync(spool.nar_hash, head, tail)
-            info = ValidPathInfo(
-                path=StorePath(path=path),
-                info=UnkeyedValidPathInfo(
-                    nar_hash=NARHash(hash=nar_hash.hex()),
-                    references={StorePath(path=ref) for ref in references},
-                    registration_time=Time(ts=0),
-                    nar_size=nar_size,
-                    ultimate=False,
-                    sigs=set(),
-                    ca=WireContentAddress(value=ca.render()),
-                    provenance=provenance,
-                ),
-            )
-            await self.add_to_store(info, spool.source(head, tail), repair=repair, report=report)
-            return path
-        finally:
-            spool.close()
-
-
-_DUMP_READ: Final = 64 * 1024
-
-
-class _Spool:
-    """A dump as it comes: hashed with *algo*, scanned for *candidates*, kept in memory up to *in_memory* bytes."""
-
-    def __init__(self, algo: str, candidates: frozenset[str], in_memory: int) -> None:
-        self.hasher = new_hash(algo)
-        self._by_hash = {path.rsplit("/", 1)[-1][:32]: path for path in candidates}
-        self._scanner = RefScanner(self._by_hash)
-        self._file = tempfile.SpooledTemporaryFile(max_size=in_memory)  # noqa: SIM115 -- closed by `close`
-        self.size = 0
-
-    def write(self, chunk: bytes) -> None:
-        self.hasher.update(chunk)
-        self._scanner.feed(chunk)
-        self._file.write(chunk)
-        self.size += len(chunk)
-
-    @property
-    def found(self) -> frozenset[str]:
-        """The candidates whose hash part the dump names."""
-        return frozenset(self._by_hash[h] for h in self._scanner.seen)
-
-    def nar_hash(self, head: bytes, tail: bytes) -> bytes:
-        """The SHA-256 of the NAR: *head*, the dump, *tail*."""
-        sha256 = hashlib.sha256(head)
-        self._file.seek(0)
-        while piece := self._file.read(_DUMP_READ):
-            sha256.update(piece)
-        sha256.update(tail)
-        return sha256.digest()
-
-    def source(self, head: bytes, tail: bytes) -> Source:
-        """The NAR as a source: *head*, the dump read back from the start, *tail*."""
-        self._file.seek(0)
-        return Prefixed(head, _Suffixed(self._file, tail))
-
-    def close(self) -> None:
-        self._file.close()
-
-
-class _Suffixed:
-    """A spooled file read on a worker thread, then *tail*."""
-
-    def __init__(self, file: IO[bytes], tail: bytes) -> None:
-        self._file = file
-        self._tail = tail
-
-    async def read(self, n: int) -> bytes:
-        data = await anyio.to_thread.run_sync(self._file.read, n)
-        if data:
-            return data
-        data, self._tail = self._tail[:n], self._tail[n:]
-        return data
-
-    async def skip(self, n: int) -> None:
-        while n:
-            data = await self.read(n)
-            if not data:
-                raise EOFError(f"the source ended, {n} more bytes to skip")
-            n -= len(data)
 
 
 async def _regular_file(source: Source) -> bytes | None:
