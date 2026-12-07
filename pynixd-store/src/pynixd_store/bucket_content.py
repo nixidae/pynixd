@@ -269,6 +269,21 @@ class BucketContent(Attached):
             raise BucketFault(f"store {self._name} names no NAR object for '{magenta(info.path)}'")
         await self.bucket.publish_narinfo(info, nar)
 
+    async def signed(self, path: str, merge: Callable[[], Awaitable[bool]]) -> bool:
+        """The merge, then the narinfo again, under the path's lock: a client of the cache sees the new signatures.
+
+        The row commits first. A narinfo that fails to go raises `BucketFault`, and the next signing or a repair
+        puts it again; until then the bucket holds the older, smaller set of signatures.
+        """
+        async with self.hold(path):
+            if not await merge():
+                return False
+            info = await self.engine.db.nix.path_info(path)
+            if info is None:
+                raise BucketFault(f"store {self._name} lost '{magenta(path)}' while it signed it")
+            await self.publish(info)
+            return True
+
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
 

@@ -18,6 +18,7 @@ import pytest
 from nix_daemon_protocol.context import ReadContext
 from nix_daemon_protocol.io import BytesReader
 from nix_daemon_protocol.protocol import GCAction, Verbosity
+from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.nar import NarRegular, write_nar
@@ -32,7 +33,7 @@ from pynixd_store.errors import BucketFault
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.register import RegistrationError
-from pynixd_store.signing import SecretKey
+from pynixd_store.signing import SecretKey, sign_path_info
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import StorePath
@@ -144,6 +145,49 @@ async def test_an_added_path_is_valid_and_its_nar_reads_back(tmp_path: Path) -> 
         assert registered is not None
         assert registered.info.sigs == narinfo.valid_path_info.info.sigs
         assert {str(sig).split(":")[0] for sig in registered.info.sigs} == {"bucket-test"}
+
+
+async def _signers(cache: LocalBinaryCacheStore) -> set[str]:
+    narinfo = await cache.get_narinfo(StorePath(path=HELLO))
+    assert narinfo is not None
+    return {str(sig).split(":")[0] for sig in narinfo.valid_path_info.info.sigs}
+
+
+async def _other_signature(engine: StoreEngine) -> Signature:
+    info = await engine.query_path_info(HELLO)
+    assert info is not None
+    return Signature(sign_path_info(SecretKey.generate("other"), info))
+
+
+async def test_added_signatures_reach_the_narinfo(tmp_path: Path) -> None:
+    nar = _nar(b"hello from the bucket\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        await engine.add_signatures(HELLO, {await _other_signature(engine)})
+        assert await _signers(cache) == {"bucket-test", "other"}
+
+
+async def test_a_narinfo_that_fails_to_go_keeps_the_row_and_goes_at_the_next_signing(tmp_path: Path) -> None:
+    nar = _nar(b"hello from the bucket\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        sig = await _other_signature(engine)
+        _content(engine).bucket = _Failing(cache, "publish_narinfo")
+        with pytest.raises(BucketFault):
+            await engine.add_signatures(HELLO, {sig})
+        registered = await engine.query_path_info(HELLO)
+        assert registered is not None
+        assert sig in registered.info.sigs
+        assert await _signers(cache) == {"bucket-test"}
+        await engine.add_signatures(HELLO, {sig})
+        assert await _signers(cache) == {"bucket-test", "other"}
+
+
+async def test_signing_an_invalid_path_publishes_nothing(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        with pytest.raises(RegistrationError):
+            await engine.add_signatures(HELLO, {Signature("other:" + "A" * 88)})
+        assert await cache.get_narinfo(StorePath(path=HELLO)) is None
 
 
 async def test_a_valid_path_reads_nothing_of_the_source(tmp_path: Path) -> None:

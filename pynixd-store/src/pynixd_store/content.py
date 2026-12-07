@@ -80,6 +80,13 @@ class Content(Protocol):
         """Show *info* to the content's own readers, after its registration is ready and before it commits."""
         ...
 
+    async def signed(self, path: str, merge: Callable[[], Awaitable[bool]]) -> bool:
+        """Run *merge*, which commits new signatures of *path*; `False` for no valid path.
+
+        A content whose readers see the signatures shows them the merged info.
+        """
+        ...
+
     def nar(self, path: StorePath | str) -> AsyncGenerator[bytes]:
         """The NAR of valid *path* (`Store::narFromPath`)."""
         ...
@@ -193,6 +200,11 @@ class DiskContent(Attached):
 
     async def publish(self, info: ValidPathInfo) -> None:
         del info
+
+    async def signed(self, path: str, merge: Callable[[], Awaitable[bool]]) -> bool:
+        """The merge alone: Nix's `addSignatures` takes no path lock (`local-store.cc:1583`)."""
+        del path
+        return await merge()
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         return await read_drv_file(drv_path, self.layout)

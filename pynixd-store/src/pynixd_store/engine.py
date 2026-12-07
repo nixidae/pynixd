@@ -662,11 +662,18 @@ class StoreEngine:
             raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd signs no path")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
-        if not await self.db.nix.add_signatures(path, sigs):
+        sigs = list(sigs)
+
+        async def merge() -> bool:
+            if not await self.db.nix.add_signatures(path, sigs):
+                return False
+            self._on_change(StorePath(path=path))
+            return True
+
+        if not await self.content.signed(path, merge):
             raise register.RegistrationError(
                 f"cannot add signatures to '{magenta(path)}': it is not a valid store path"
             )
-        self._on_change(StorePath(path=path))
 
     async def register_drv_output(
         self, drv: str, output_name: str, out_path: str, sigs: Iterable[Signature], *, by_path: bool
