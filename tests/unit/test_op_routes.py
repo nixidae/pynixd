@@ -190,4 +190,4 @@ class TestTheRoutes:
     async def test_a_route_set_by_hand_needs_the_database(self, tmp_path: Path) -> None:
         store, _ = _store(tmp_path, QueryPathInfo=OpRoute.pynixd)
         with pytest.raises(RuntimeError, match="QueryPathInfo need the store database"):
-            store._refuse_routes_without_a_database()
+            store.engine_store._refuse_routes_without_a_database()

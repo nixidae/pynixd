@@ -9,7 +9,6 @@ import structlog
 from pydantic import BaseModel
 
 from nix_daemon_protocol.nar_from_path import NarFromPathRequest
-from nix_daemon_protocol.operations import STANDARD_OPERATIONS
 from nix_daemon_protocol.signature import Signature
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
@@ -62,8 +61,6 @@ if TYPE_CHECKING:
     from ..trust import TrustPolicy
 
 log = structlog.get_logger(__name__)
-
-_OP_NAMES = {op.code: op.name for op in STANDARD_OPERATIONS}
 
 #: The most of one value a shadow mismatch logs: `QueryAllValidPaths` answers the whole store.
 _LOGGED_CHARACTERS = 2000
@@ -131,7 +128,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         self.configured_routes = table.configured
         self.routes = table.routes
         #: pynixd's own local store (`docs/design/store-engine.md`): the engine, its lifetime and its writer.
-        self.engine_store: EngineStore = EngineStore(spec, self.routes)
+        self.engine_store: EngineStore = EngineStore(spec, table)
         self._daemon = self.engine_store.host
         # One cache: an engine write forgets the entry that a daemon answer reads.
         self.path_info_cache = self._daemon.path_info_cache
@@ -288,22 +285,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         """From SQLite alone: a placement asks once per build, and needs no info but the size."""
         return await self.engine_store.query_closure_sizes(paths)
 
-    def _refuse_routes_without_a_database(self) -> None:
-        """A route set by hand to an answer that reads SQLite needs SQLite.
-
-        A default route falls through instead, and the fall-through counter
-        shows it. A route set by hand says the operator wants pynixd's answer,
-        so a store that cannot give one says so at start.
-        """
-        if self.db.active:
-            return
-        asked = sorted(_OP_NAMES[op] for op, route in self.configured_routes.items() if route is not OpRoute.daemon)
-        if asked:
-            raise RuntimeError(
-                f"op_routes: {', '.join(asked)} need the store database, and pynixd cannot read it: "
-                f"{self.engine_store.refuses_a_database() or 'the database did not open'}"
-            )
-
     @contextlib.asynccontextmanager
     async def _run(self) -> AsyncIterator[None]:
         """The engine store's lifetime, which holds the daemon client's, holds this store's."""
@@ -311,14 +292,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             yield
 
     async def start(self, sync_paths: bool = True) -> None:
-        """Check the routes against the database that the engine store opened, and probe pynixd's own builder."""
-        self._refuse_routes_without_a_database()
-        if (
-            isinstance(self._daemon, NoDaemonStore)
-            and self._daemon.probes_own_builder
-            and self.sandbox_builder is not None
-        ):
-            self._daemon.feature_matrix = await self.sandbox_builder.probe()
+        """Nothing of its own: the engine store checks its routes and probes pynixd's own builder as it starts."""
 
     async def close(self) -> None:
         """Nothing of its own: the engine store closes the engine, and then the daemon client."""

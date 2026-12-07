@@ -1,10 +1,10 @@
 """The NARs of one store, read on the route of NarFromPath (op 38).
 
-`pynixd` dumps the store's files (`LocalDBStore.nar_pieces`). `daemon` reads
+`pynixd` dumps the store's files (`EngineStore.nar_pieces`). `daemon` reads
 the daemon's NAR over one transfer connection. `shadow` reads the daemon's,
 dumps the files beside it, and compares the two (`NarShadow`); the reader
 gets the daemon's bytes whatever the comparison says. The store picks the
-route (`LocalDBStore.read_nar`); every other store reads on the daemon route.
+route (`EngineStore.read_nar`, `LocalDBStore.read_nar`); every other store reads on the daemon route.
 """
 
 from __future__ import annotations
@@ -100,7 +100,7 @@ class NarReader:
     `Content-Length`, a frame of path info). A dump of another size raises.
     """
 
-    def __init__(self, store: ScheduledStore | LocalDBStore, route: OpRoute = OpRoute.daemon) -> None:
+    def __init__(self, store: ScheduledStore | LocalDBStore | EngineStore, route: OpRoute = OpRoute.daemon) -> None:
         self._engine_store = engine_store_of(store)
         if route is not OpRoute.daemon and self._engine_store is None:
             raise TypeError(f"store {store.store_id} has no files to read on the {route} route")

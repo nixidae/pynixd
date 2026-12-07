@@ -17,6 +17,8 @@ import anyio.to_thread
 import structlog
 
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
+from nix_daemon_protocol.nar_from_path import NarFromPathRequest
+from nix_daemon_protocol.operations import STANDARD_OPERATIONS
 from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
@@ -35,7 +37,7 @@ from pynixd_store.overlay import OverlayContent, check_mount
 from pynixd_store.source import Pieces
 
 from .. import metrics, store as store_package, substitutable
-from ..op_routes import OpRoute, Owned
+from ..op_routes import OpRoute, Owned, Routes
 from ..serde import StorePath
 from ..session import current, detached
 from ..write_router import Dump, Write, WriteClient, WriteRouter
@@ -48,6 +50,7 @@ from .sandbox_builder import input_rejected
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterable, Mapping, Set as AbstractSet
+    from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.signature import Signature
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -60,12 +63,15 @@ if TYPE_CHECKING:
 
     from ..config import LocalSocketStoreSpec
     from ..connection import Connection
+    from ..serde import SetOptionsRequest
+    from ..session_options import DaemonHeader
     from ..substitution_queue import SubstitutionQueue
     from ..trust import TrustPolicy
 
 log = structlog.get_logger(__name__)
 
 _HASH_PART_LENGTH = 32  # `StorePath::HashLen`
+_OP_NAMES = {op.code: op.name for op in STANDARD_OPERATIONS}
 
 
 async def _auto_gc_report(level: Verbosity, text: str) -> None:
@@ -82,15 +88,23 @@ class EngineStore(Store):
     Nix version that the host learns as it starts.
     """
 
-    def __init__(self, spec: LocalSocketStoreSpec, routes: Mapping[int, OpRoute]) -> None:
+    def __init__(self, spec: LocalSocketStoreSpec, table: Routes) -> None:
         super().__init__(spec)
         #: Who answers, and whether the storage may change (`pynixd/store_mode.py`).
         self.mode = spec.mode
-        self.routes = routes
+        self.routes = table.routes
+        self.configured_routes = table.configured
         self.host: LocalStore | NoDaemonStore = (LocalStore if self.mode.has_daemon else NoDaemonStore)(spec)
         # One cache: an engine write forgets the entry that a daemon answer reads.
         self.path_info_cache = self.host.path_info_cache
         self.layout = self.host.layout
+        self.settings = self.host.settings
+        # The substituter list reads `nix_config` with `getattr`, because it takes any store.
+        # The collector reads `gc_allow_execute` the same way, and a missing one denies.
+        self.nix_config = spec.nix_config
+        self.gc_max_age = spec.gc_max_age
+        self.gc_target_usage = spec.gc_target_usage
+        self.gc_allow_execute = spec.gc_allow_execute
         self._postgres = spec.postgres
         #: The binary cache that holds the NARs of a bucket store (`LocalSocketStoreSpec.bucket`).
         self.bucket = spec.bucket.to_store(f"{self.store_id}-bucket") if spec.bucket is not None else None
@@ -139,7 +153,7 @@ class EngineStore(Store):
         self._marker_lock: anyio.Lock | None = None
         #: Who writes: the engine or the daemon (`write_router.py`).
         self.router = WriteRouter(
-            routes,
+            self.routes,
             self.engine,
             DaemonWrites(self.host),
             str(self.store_id),
@@ -161,12 +175,110 @@ class EngineStore(Store):
             report=_auto_gc_report,
         )
 
+    # ── The host ───────────────────────────────────────────────────
+
+    @property
+    def daemon_client(self) -> LocalStore | NoDaemonStore:
+        return self.host
+
+    @property
+    def local_builder(self) -> LocalStore | NoDaemonStore | None:
+        """The daemon, or pynixd's own builder when the mode runs none; none for a store with no files here."""
+        return None if self.bucket is not None else self.host
+
     @property
     def features(self) -> AbstractSet[str]:
         return self.host.features
 
+    @property
+    def feature_matrix(self) -> dict[str, set[str]]:
+        return self.host.feature_matrix
+
+    @property
+    def proven_feature_matrix(self) -> dict[str, set[str]] | None:
+        """`SandboxBuilder.probe`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved."""
+        if self._probes_own_builder():
+            return self.host.feature_matrix
+        return None
+
+    def _probes_own_builder(self) -> bool:
+        return (
+            isinstance(self.host, NoDaemonStore) and self.host.probes_own_builder and self.sandbox_builder is not None
+        )
+
+    @property
+    def is_healthy(self) -> bool:
+        return self.host.is_healthy
+
+    @property
+    def in_flight(self) -> int:
+        return self.host.in_flight
+
+    @property
+    def version(self) -> int:
+        return self.host.version
+
+    @property
+    def keeps_provenance(self) -> bool:
+        """Both writers and the fast reads keep it: the database, when pynixd reads one, and the daemon, when one runs."""
+        db = self.engine.db
+        if db.active and not db.sql.nix.provenance:
+            return False
+        return self.host.keeps_provenance if self.mode.has_daemon else db.active
+
     async def trust_policy(self) -> TrustPolicy:
         return await self.host.trust_policy()
+
+    async def daemon_header(self) -> DaemonHeader:
+        return await self.host.daemon_header()
+
+    async def read_nix_config(self) -> dict[str, Any]:
+        return await self.host.read_nix_config()
+
+    async def probe(self) -> None:
+        await self.host.probe()
+
+    def transfer_conn(self, options: SetOptionsRequest | None = None) -> AbstractAsyncContextManager[Connection]:
+        return self.host.transfer_conn(options)
+
+    async def retire_idle_connections(self) -> int:
+        return await self.host.retire_idle_connections()
+
+    async def op_sign_path_info(self, request: Any, suppress_last: bool = False, conn: Connection | None = None) -> Any:
+        """SignPathInfo (op 107) on the host. With no daemon the instance `Signer` signs (nixidae/nixidae#1742)."""
+        return await self.host.op_sign_path_info(request, suppress_last=suppress_last, conn=conn)
+
+    # The five operations `Store` declares abstract. `execute` never reaches
+    # them: it gives the host every operation the engine does not answer.
+
+    async def op_is_valid_path(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self.host.op_is_valid_path(request, suppress_last=suppress_last)
+
+    async def op_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self.host.op_query_path_info(request, suppress_last=suppress_last)
+
+    async def op_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self.host.op_query_path_from_hash_part(request, suppress_last=suppress_last)
+
+    async def op_query_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self.host.op_query_valid_paths(request, suppress_last=suppress_last)
+
+    async def op_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
+        return await self.host.op_nar_from_path(request, suppress_last=suppress_last)
+
+    @property
+    def nar_route(self) -> OpRoute:
+        """The route of NarFromPath (op 38): the store's files, its daemon, or both compared."""
+        return route_of(self, NarFromPathRequest.op)
+
+    async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
+        """The NAR of *path* on the route of op 38 (`NarReader`)."""
+        # Imported here: `nar_reader` imports this module.
+        from .nar_reader import NarReader  # noqa: PLC0415 -- the import cycle above
+
+        async with NarReader(self, self.nar_route) as nars, contextlib.aclosing(nars.read(path, nar_size)) as chunks:
+            async for chunk in chunks:
+                yield chunk
 
     @property
     def root_writer(self) -> RootWriter:
@@ -811,6 +923,26 @@ class EngineStore(Store):
             self._marker_lock = anyio.Lock()
             self._background.spawn(self._heartbeat)
         self.db.start(self._background)
+        self._refuse_routes_without_a_database()
+        sandbox = self.sandbox_builder
+        if sandbox is not None and self._probes_own_builder():
+            self.host.feature_matrix = await sandbox.probe()
+
+    def _refuse_routes_without_a_database(self) -> None:
+        """A route set by hand to an answer that reads SQLite needs SQLite.
+
+        A default route falls through instead, and the fall-through counter
+        shows it. A route set by hand says the operator wants pynixd's answer,
+        so a store that cannot give one says so at start.
+        """
+        if self.db.active:
+            return
+        asked = sorted(_OP_NAMES[op] for op, route in self.configured_routes.items() if route is not OpRoute.daemon)
+        if asked:
+            raise RuntimeError(
+                f"op_routes: {', '.join(asked)} need the store database, and pynixd cannot read it: "
+                f"{self.refuses_a_database() or 'the database did not open'}"
+            )
 
     async def _check_unclean_stop(self) -> None:
         """After a run with no clean stop, the paths it registered last are hashed again (`pynixd_store.unclean`)."""
