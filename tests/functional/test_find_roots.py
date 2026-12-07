@@ -67,7 +67,7 @@ async def test_pynixd_answers_what_the_daemon_answers(tmp_path: Path) -> None:
     async with _pynixd(store_path) as server:
         local = server.ctx.local_store
         assert isinstance(local, LocalDBStore)
-        ours = await local.own_find_roots(FindRootsRequest())
+        ours = await local.engine_store.own_find_roots(FindRootsRequest())
         theirs = await local.call(FindRootsRequest())
 
     assert ours is not None
@@ -87,6 +87,6 @@ async def test_a_stale_auto_link_goes(tmp_path: Path) -> None:
     async with _pynixd(store_path) as server:
         local = server.ctx.local_store
         assert isinstance(local, LocalDBStore)
-        await local.own_find_roots(FindRootsRequest())
+        await local.engine_store.own_find_roots(FindRootsRequest())
 
     assert not (auto / "stale").is_symlink()

@@ -146,7 +146,7 @@ class TestTheAnswer:
         store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=True))
         with live_temp_root(state, "4242", f"/nix/store/{C}\x00".encode()):
             async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
-                answer = await store.own_find_roots(FindRootsRequest())
+                answer = await store.engine_store.own_find_roots(FindRootsRequest())
         assert {(entry.link, entry.target) for entry in answer.roots} == {
             (str(state / "gcroots" / "valid"), f"/nix/store/{A}"),
             ("{temp:4242}", f"/nix/store/{C}"),
@@ -164,7 +164,7 @@ class TestTheAnswer:
         spec = LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=True, pynixd_writes=writes)
         store = LocalDBStore(spec)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
-            answer = await store.own_find_roots(FindRootsRequest())
+            answer = await store.engine_store.own_find_roots(FindRootsRequest())
         assert answer.roots == []
         assert (state / "gcroots" / "auto" / "stale").is_symlink() is not writes
         assert (state / "temproots" / "99").exists() is not writes
@@ -175,4 +175,4 @@ class TestTheAnswer:
         """The system daemon runs as root and sees processes an unprivileged pynixd cannot."""
         monkeypatch.setattr("os.geteuid", lambda: 1000)
         store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=False))
-        assert await store.own_find_roots(FindRootsRequest()) is None
+        assert await store.engine_store.own_find_roots(FindRootsRequest()) is None

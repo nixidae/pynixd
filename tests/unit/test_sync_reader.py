@@ -144,8 +144,8 @@ class TestTheStoreUsesTheSessionReader:
             client = Client()
             try:
                 with entered(Session(client=cast("Any", client))):
-                    held = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=HELLO)))
-                    gone = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=GONE)))
+                    held = await store.engine_store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=HELLO)))
+                    gone = await store.engine_store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=GONE)))
             finally:
                 if client.sync_reader is not None:
                     client.sync_reader.close()
@@ -159,8 +159,8 @@ class TestTheStoreUsesTheSessionReader:
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             store = _store(db, tmp_path)
 
-            held = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=HELLO)))
-            gone = await store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=GONE)))
+            held = await store.engine_store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=HELLO)))
+            gone = await store.engine_store.own_is_valid_path(IsValidPathRequest(path=StorePath(path=GONE)))
 
             assert held.valid is True
             assert gone.valid is False
@@ -256,8 +256,10 @@ class TestTheStoreUsesTheReaderForPathInfo:
             client = Client()
             try:
                 with entered(Session(client=cast("Any", client))):
-                    held = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
-                    gone = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)))
+                    held = await store.engine_store.own_query_path_info(
+                        QueryPathInfoRequest(path=StorePath(path=HELLO))
+                    )
+                    gone = await store.engine_store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)))
             finally:
                 if client.sync_reader is not None:
                     client.sync_reader.close()
@@ -277,11 +279,11 @@ class TestTheStoreUsesTheReaderForPathInfo:
         _store_db_with_info(tmp_path)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             store = _store(db, tmp_path)
-            held = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
+            held = await store.engine_store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
             store.path_info_cache[GONE] = ValidPathInfo(path=StorePath(path=GONE), info=held.info)
 
-            single = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)))
-            batch = await store.op_query_path_infos(QueryPathInfosRequest(paths={StorePath(path=GONE)}))
+            single = await store.engine_store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)))
+            batch = await store.engine_store.op_query_path_infos(QueryPathInfosRequest(paths={StorePath(path=GONE)}))
 
             assert single.valid is False
             assert batch.infos == []
@@ -298,11 +300,13 @@ class TestTheStoreUsesTheReaderForPathInfo:
             client = Client()
             try:
                 with entered(Session(client=cast("Any", client))):
-                    via_reader = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
+                    via_reader = await store.engine_store.own_query_path_info(
+                        QueryPathInfoRequest(path=StorePath(path=HELLO))
+                    )
             finally:
                 if client.sync_reader is not None:
                     client.sync_reader.close()
-            via_pool = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
+            via_pool = await store.engine_store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
 
             assert via_reader.model_dump() == via_pool.model_dump()
 
@@ -312,8 +316,8 @@ class TestTheStoreUsesTheReaderForPathInfo:
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
             store = _store(db, tmp_path)
 
-            held = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
-            gone = await store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)))
+            held = await store.engine_store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=HELLO)))
+            gone = await store.engine_store.own_query_path_info(QueryPathInfoRequest(path=StorePath(path=GONE)))
 
             assert held.valid is True
             assert {str(r) for r in held.info.references} == {LIBC}

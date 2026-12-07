@@ -10,13 +10,16 @@ import contextlib
 import functools
 import os
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import anyio
 import anyio.to_thread
 import structlog
 
+from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.protocol import GCAction, Verbosity
+from nix_daemon_protocol.realisation import Realisation
+from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import collect, unclean
 from pynixd_store.autogc import AutoGC, free_space
 from pynixd_store.bucket_content import BucketContent
@@ -24,14 +27,17 @@ from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
 from pynixd_store.errors import PynixdError
+from pynixd_store.hintfmt import magenta, missing_feature
 from pynixd_store.local_store_db import LocalStoreDB
-from pynixd_store.lower import LowerKind
+from pynixd_store.lower import LowerKind, LowerPathNeedsSync
 from pynixd_store.nix_config import nix_environment, read_nix_config
 from pynixd_store.overlay import OverlayContent, check_mount
 from pynixd_store.source import Pieces
 
-from .. import store as store_package
+from .. import store as store_package, substitutable
 from ..exceptions import OpNotImplementedError
+from ..op_routes import OpRoute, Owned
+from ..serde import StorePath
 from ..session import current, detached
 from ..write_router import Dump, Write, WriteClient, WriteRouter
 from .abilities import Unsupported
@@ -39,6 +45,7 @@ from .base import Store
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .no_daemon import NoDaemonStore
+from .sandbox_builder import input_rejected
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterable, Mapping, Set as AbstractSet
@@ -54,10 +61,12 @@ if TYPE_CHECKING:
 
     from ..config import LocalSocketStoreSpec
     from ..connection import Connection
-    from ..op_routes import OpRoute
-    from ..serde import StorePath
+    from ..substitution_queue import SubstitutionQueue
+    from ..trust import TrustPolicy
 
 log = structlog.get_logger(__name__)
+
+_HASH_PART_LENGTH = 32  # `StorePath::HashLen`
 
 
 async def _auto_gc_report(level: Verbosity, text: str) -> None:
@@ -121,6 +130,9 @@ class EngineStore(Store):
                 content=content,
                 lower=lower,
             )
+        self.managed = self.host.managed
+        #: The scheduler's race over the substituters; the instance sets it at start.
+        self.substitution_queue: SubstitutionQueue | None = None
         #: Each layer's big lock (`open_local_store`), held shared while a store with no daemon is open.
         self._big_locks: list[int] = []
         #: Held for each write of `unclean.MARKER`; `None` while this store keeps no marker.
@@ -148,6 +160,13 @@ class EngineStore(Store):
             settings=await self.engine.gc_settings(overrides),
             report=_auto_gc_report,
         )
+
+    @property
+    def features(self) -> AbstractSet[str]:
+        return self.host.features
+
+    async def trust_policy(self) -> TrustPolicy:
+        return await self.host.trust_policy()
 
     @property
     def root_writer(self) -> RootWriter:
@@ -316,6 +335,373 @@ class EngineStore(Store):
         Only a store with `pynixd_writes` on may call this (`StoreEngine.register_valid_paths`).
         """
         await self.engine.register_valid_paths(infos)
+
+    # ── The wire answers ───────────────────────────────────────────
+
+    #: pynixd's answer to each operation it can answer, by op code.
+    OWNED: ClassVar[dict[int, Owned]] = {
+        1: Owned("own_is_valid_path", default=OpRoute.pynixd),
+        6: Owned("own_query_referrers", default=OpRoute.pynixd),
+        14: Owned("own_find_roots", default=OpRoute.pynixd, unordered=frozenset({"roots"})),
+        23: Owned("own_query_all_valid_paths", default=OpRoute.pynixd),
+        26: Owned("own_query_path_info", default=OpRoute.pynixd),
+        29: Owned("own_query_path_from_hash_part", default=OpRoute.pynixd),
+        31: Owned("own_query_valid_paths", default=OpRoute.pynixd),
+        # The daemon in a deployment: the shadow reads every NAR twice. The test stores run it in shadow.
+        38: Owned("own_nar_from_path"),
+        # It writes through the route of AddToStoreNar; `writes` keeps it off the shadow and off by default.
+        10: Owned("own_ensure_path", writes=True),
+        7: Owned("own_add_to_store", writes=True),
+        39: Owned("own_add_to_store_nar", writes=True),
+        44: Owned("own_add_multiple_to_store", writes=True),
+        12: Owned("own_add_indirect_root", writes=True),
+        37: Owned("own_add_signatures", writes=True),
+        47: Owned("own_add_perm_root", writes=True),
+        32: Owned("own_query_substitutable_paths", default=OpRoute.pynixd),
+        21: Owned("own_query_substitutable_path_info"),
+        30: Owned("own_query_substitutable_path_infos"),
+        33: Owned("own_query_valid_derivers", default=OpRoute.pynixd),
+        41: Owned("own_query_derivation_output_map", default=OpRoute.pynixd),
+        42: Owned("own_register_drv_output", writes=True),
+        45: Owned("own_add_build_log", writes=True),
+        34: Owned("own_optimise_store", writes=True),
+        35: Owned("own_verify_store", writes=True),
+        20: Owned("own_collect_garbage", writes=True),
+        43: Owned("own_query_realisation", default=OpRoute.pynixd),
+        # The scheduler calls the sandbox builder's `local_build_settings` and `build_here` itself.
+        36: Owned("own_build_derivation", writes=True),
+    }
+
+    #: Batch operations that the engine answers. They take no route: upstream
+    #: Nix has no such operation, and the daemon's fallback for each asks one
+    #: path at a time. Op 50 is Determinate Nix's; the rest are pynixd's own. The scheduler answers op 48.
+    EXTENDED: ClassVar[dict[int, str]] = {
+        50: "op_query_path_infos",
+        104: "op_query_closure",
+        105: "op_query_closure_with_info",
+        106: "op_query_derivation_output_map_batch",
+    }
+
+    async def own_answer(self, owned: Owned, request: WireRequest, suppress_last: bool) -> Any:
+        """pynixd's answer, or `None` where it has none and the daemon answers."""
+        if not self.db.active:
+            return None
+        method = getattr(self, owned.method)
+        try:
+            return await method(request, suppress_last=suppress_last)
+        except LowerPathNeedsSync:
+            return None
+
+    async def own_ensure_path(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: `DaemonProxy._substitute` runs the goals on this route (`goals/substitute_paths.py`).
+
+        It stays None: the goal engine sends EnsurePath here to reach the
+        daemon's substituters (`EnsureDerivedPathGoal._try_substitute_upstream`).
+        """
+        return None
+
+    async def own_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: a NAR is a stream, which `NarFromPathHandler` takes from `nar_pieces` on this route."""
+        return None
+
+    async def own_add_to_store(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: the dump follows the request, and `AddToStoreHandler` adds it with `store/add.py`."""
+        return None
+
+    async def own_add_to_store_nar(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: the NAR follows the request, and `AddToStoreNarHandler` imports it with `store/add.py`."""
+        return None
+
+    async def own_add_multiple_to_store(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: the paths follow the request, and `AddMultipleToStoreHandler` imports each with `store/add.py`."""
+        return None
+
+    async def own_add_indirect_root(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: `AddIndirectRootHandler` adds the root through the write router."""
+        return None
+
+    async def own_add_signatures(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: `AddSignaturesHandler` merges the signatures through the write router."""
+        return None
+
+    async def own_add_perm_root(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: `AddPermRootHandler` adds the root through the write router, with the session's temporary root."""
+        return None
+
+    async def own_add_build_log(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: `AddBuildLogHandler` records the log through the write router, after the framed body."""
+        return None
+
+    async def own_optimise_store(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: `OptimiseStoreHandler` deduplicates the store through the write router, holding each path."""
+        return None
+
+    async def own_verify_store(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: `VerifyStoreHandler` verifies the store through the write router, under the GC read lock."""
+        return None
+
+    async def own_collect_garbage(self, request: Any, suppress_last: bool = False) -> Any:
+        """None: `CollectGarbageHandler` collects through the write router, under the GC write lock."""
+        return None
+
+    async def own_build_derivation(self, request: Any, suppress_last: bool = False) -> Any:
+        """pynixd's sandbox builds it (`SandboxBuilder.build_derivation`), or `None` and the daemon does.
+
+        The scheduler refuses what no store builds when it places it; op 36 here has no scheduler.
+        """
+        if self.sandbox_builder is not None:
+            return await self.sandbox_builder.build_derivation(request)
+        if self.mode.has_daemon:
+            return None
+        return input_rejected(
+            f"store {magenta(self.store_id)} keeps no files on this machine, so pynixd builds nothing into it, "
+            "and it runs no daemon: a build needs a remote builder"
+        )
+
+    async def own_is_valid_path(self, request: Any, suppress_last: bool = False) -> Any:
+        """IsValidPath, from the engine store."""
+        from pynixd.serde import IsValidPathResponse
+
+        return IsValidPathResponse.fast(valid=await self.is_valid_path(request.path))
+
+    async def own_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryPathInfo, from the engine store's database (`EngineStore.query_path_info` says why not the cache)."""
+        from pynixd.serde import QueryPathInfoResponse
+
+        info = await self.query_path_info(request.path)
+        if info is None:
+            return QueryPathInfoResponse.fast(valid=False)
+        return QueryPathInfoResponse.fast(valid=True, info=info.info)
+
+    async def own_query_all_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryAllValidPaths, from the engine."""
+        from pynixd.serde import QueryAllValidPathsResponse
+
+        return QueryAllValidPathsResponse(paths=await self.query_all_valid_paths())
+
+    async def own_query_referrers(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryReferrers (`daemon.cc:397`), from the engine."""
+        from nix_daemon_protocol.query_referrers import QueryReferrersResponse
+
+        return QueryReferrersResponse.fast(paths=await self.query_referrers(request.path))
+
+    async def own_query_valid_derivers(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryValidDerivers (`daemon.cc:398`), from the engine."""
+        from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversResponse
+
+        return QueryValidDeriversResponse.fast(paths=await self.query_valid_derivers(request.path))
+
+    async def own_query_realisation(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryRealisation: the build trace of one derivation output, in both wire shapes.
+
+        The table and its key follow the shape this store's daemon reads, the
+        way `query_realisation` of `DaemonStore` turns the request. Without
+        `ca-derivations` there is none to read: `Store::queryRealisation` answers
+        nothing (`store-api.cc:657`).
+        """
+        from nix_daemon_protocol.query_realisation import QueryRealisationResponse
+
+        from .daemon import answer_in_both_shapes
+
+        if "ca-derivations" not in (await self.trust_policy()).experimental_features:
+            return QueryRealisationResponse()
+        if self.host.query_this_store_cannot_key(request):
+            return QueryRealisationResponse()
+        shaped = await self.host.request_in_the_shape_this_store_reads(request)
+        by_path = FEATURE_REALISATION_WITH_PATH in self.features
+        if by_path:
+            keyed = shaped.keyed_drv_output
+            found = await self.engine.query_realisation(keyed.drv_path.name, keyed.output_name, by_path=True)
+        else:
+            drv_output = shaped.drv_output
+            found = await self.engine.query_realisation(drv_output.drv_hash, drv_output.output_name, by_path=False)
+        if found is None:
+            return QueryRealisationResponse()
+        out_path, signatures = found
+        if by_path:
+            response = QueryRealisationResponse(
+                present=1, realisation=UnkeyedRealisation(out_path=out_path, signatures=set(signatures))
+            )
+        else:
+            response = QueryRealisationResponse(
+                realisations=[Realisation(id=shaped.drv_output, out_path=out_path, signatures=signatures)]
+            )
+        return answer_in_both_shapes(response, request)
+
+    async def own_register_drv_output(self, request: Any, suppress_last: bool = False) -> Any:
+        """RegisterDrvOutput: record one build-trace entry, as `LocalStore::registerDrvOutput` does.
+
+        The table and its key follow the shape this store's daemon reads, the
+        way `register_drv_output` of `DaemonStore` turns the request. Without
+        `ca-derivations` it refuses as `registerDrvOutput` does (`local-store.cc:656`).
+        This op runs through `execute` on both the client wire and the scheduler's
+        own registration (`goals/ensure.py`).
+        """
+        from nix_daemon_protocol.register_drv_output import RegisterDrvOutputResponse
+
+        if "ca-derivations" not in (await self.trust_policy()).experimental_features:
+            raise PynixdError(missing_feature("ca-derivations"))
+        shaped = await self.host.request_in_the_shape_this_store_reads(request)
+        by_path = FEATURE_REALISATION_WITH_PATH in self.features
+        if by_path:
+            keyed, unkeyed = shaped.keyed_drv_output, shaped.unkeyed_realisation
+            drv_key, output_name, out_path, sigs = (
+                keyed.drv_path.name,
+                keyed.output_name,
+                str(unkeyed.out_path),
+                unkeyed.signatures,
+            )
+        else:
+            realisation = shaped.realisation
+            drv_key, output_name, out_path, sigs = (
+                realisation.id.drv_hash,
+                realisation.id.output_name,
+                str(realisation.out_path),
+                realisation.signatures,
+            )
+        await self.engine.register_drv_output(drv_key, output_name, out_path, sigs, by_path=by_path)
+        return RegisterDrvOutputResponse()
+
+    # The route of ops 32, 21 and 30 names these methods (`OWNED`), and the shadow compares them, until 9c.
+    async def own_query_substitutable_paths(self, request: Any, suppress_last: bool = False) -> Any:
+        """QuerySubstitutablePaths over the goals' queue (`substitutable.substitutable_paths`)."""
+        return await substitutable.substitutable_paths(self.substitution_queue, request)
+
+    async def own_query_substitutable_path_info(self, request: Any, suppress_last: bool = False) -> Any:
+        """QuerySubstitutablePathInfo over the goals' queue (`substitutable.substitutable_path_info`)."""
+        return await substitutable.substitutable_path_info(self.substitution_queue, request)
+
+    async def own_query_substitutable_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
+        """QuerySubstitutablePathInfos over the goals' queue (`substitutable.substitutable_path_infos`)."""
+        return await substitutable.substitutable_path_infos(self.substitution_queue, request)
+
+    async def own_find_roots(self, request: Any, suppress_last: bool = False) -> Any:
+        """FindRoots: every root and the links that name it, uncensored (`gc.cc:319`).
+
+        The handler censors for an untrusted client. Nix walks the roots in
+        the daemon, so the walk sees what the daemon's user sees. A managed
+        daemon is pynixd's own child, and root sees everything; any other
+        daemon may see more than pynixd, and it answers instead.
+        """
+
+        from nix_daemon_protocol.find_roots import FindRootsEntry, FindRootsResponse
+
+        if not self.managed and os.geteuid() != 0:
+            return None
+        roots = await self.find_roots()
+        return FindRootsResponse.fast(roots=[FindRootsEntry(link=link, target=path) for link, path in roots])
+
+    async def own_query_derivation_output_map(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryDerivationOutputMap: the outputs of a derivation (`store-api.cc:467`).
+
+        `DerivationOutputs` holds the outputs whose path is known statically.
+        With `ca-derivations`, each output of the derivation then takes its
+        realisation, and an output with none and no row maps to the empty
+        path (`outputs-query.cc:119`). Nix master keys the realisation by the
+        derivation path; Nix 2.34 by the hash of each output
+        (`staticOutputHashes`, `store-api.cc:406` of 2.34).
+
+        A derivation that is not valid gets Nix's refusal of `queryValidPathId`
+        (`local-store.cc:900`), with or without a daemon. One whose file pynixd
+        cannot read, or whose hashes the closure cannot give, goes to the daemon.
+        """
+        from nix_daemon_protocol.query_derivation_output_map import QueryDerivationOutputMapResponse
+        from pynixd_store.drv_hash import output_hashes
+
+        items = await self.engine.query_static_derivation_outputs(str(request.path))
+        if items is None:
+            raise PynixdError(f"path '{magenta(str(request.path))}' is not valid")
+        if "ca-derivations" not in (await self.trust_policy()).experimental_features:
+            return QueryDerivationOutputMapResponse.fast(items=items)
+
+        parsed = await self.read_derivation(request.path)
+        if parsed is None:
+            return None
+        by_path = FEATURE_REALISATION_WITH_PATH in self.features
+        if by_path:
+            keys = {output.output_name: request.path.name for output in parsed.outputs}
+        else:
+            hashes = await output_hashes(parsed, self.read_derivation)
+            if hashes is None:
+                return None
+            keys = {name: f"sha256:{digest}" for name, digest in hashes.items()}
+        for name, drv in keys.items():
+            found = await self.engine.query_realisation(drv, name, by_path=by_path)
+            if found is not None:
+                items[name] = found[0]
+            else:
+                items.setdefault(name, StorePath())
+        return QueryDerivationOutputMapResponse.fast(items=items)
+
+    async def own_query_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryValidPaths — fast-path via SQLite."""
+        if request.substitute:
+            # The daemon substitutes before it queries: `daemon.cc:377` runs
+            # `substitutePaths` ahead of `queryValidPaths`, so a missing path
+            # its substituters hold comes back valid. SQLite holds no
+            # substituter, so answering from it would call such a path
+            # invalid. Yield to the wire instead, where the daemon does the
+            # fetching. This also carries the flag the deployment forces
+            # (`force_substitute_on_destination`): without it, forcing would
+            # answer from the mirror and substitute nothing. Issue #54.
+            return None  # fall through
+        from pynixd.serde import QueryValidPathsResponse
+
+        return QueryValidPathsResponse(paths=await self.query_valid_paths(request.paths))
+
+    async def own_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryPathFromHashPart: the valid path whose hash part this is (`local-store.cc:958`).
+
+        A miss is the empty path. A hash part of another length goes to the
+        daemon, which refuses it with Nix's own error.
+        """
+        from pynixd.serde import QueryPathFromHashPartResponse
+
+        if len(request.path) != _HASH_PART_LENGTH:
+            return None
+        found = await self.query_path_from_hash_part(str(request.path))
+        return QueryPathFromHashPartResponse.fast(value=found)
+
+    async def op_query_closure(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryClosure, from the engine."""
+        from pynixd.serde import QueryClosureResponse
+
+        return QueryClosureResponse(paths=await self.query_closure(request.paths))
+
+    async def op_query_closure_with_info(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryClosureWithInfo, from the engine."""
+        from pynixd.serde import QueryClosureWithInfoResponse
+
+        if not request.paths:
+            return QueryClosureWithInfoResponse(infos=[])
+        return QueryClosureWithInfoResponse(infos=await self.query_closure_with_info(request.paths))
+
+    async def op_query_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryPathInfos: the engine's database, never the path-info cache (`own_query_path_info` says why)."""
+        from pynixd.serde import QueryPathInfosResponse
+
+        return QueryPathInfosResponse(infos=await self.query_path_infos(request.paths))
+
+    async def op_query_derivation_output_map_batch(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryDerivationOutputMapBatch: the engine's static outputs, else the outputs of the parsed derivation."""
+        from pynixd.daemon_extensions.query_derivation_output_map_batch import DerivationOutputMapBatchResponse
+
+        if not request.drv_paths:
+            return DerivationOutputMapBatchResponse(outputs={})
+        result = await self.engine.query_derivation_output_maps(str(p) for p in request.drv_paths)
+        for drv_path in request.drv_paths:
+            sp = StorePath(path=str(drv_path))
+            if sp in result:
+                continue
+            try:
+                parsed = await self.read_derivation(drv_path)
+                if parsed is None:
+                    continue
+                result[sp] = dict(parsed.output_paths().items())
+            except FileNotFoundError:
+                pass
+
+        return DerivationOutputMapBatchResponse(outputs=result)
 
     # The wire of an engine store: `LocalDBStore` routes each operation, and sends the daemon's to the host.
 

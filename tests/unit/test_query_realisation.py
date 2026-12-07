@@ -73,7 +73,7 @@ async def _ask(
     store.daemon_client._trust_policy = TrustPolicy(experimental_features=features)
     store.daemon_client._features = {FEATURE_REALISATION_WITH_PATH} if reads_paths else set()
     async with await LocalStoreDB.open(StoreLayout.chroot(root)) as store.engine.db:
-        answer: QueryRealisationResponse | None = await store.own_query_realisation(request)
+        answer: QueryRealisationResponse | None = await store.engine_store.own_query_realisation(request)
     return answer
 
 

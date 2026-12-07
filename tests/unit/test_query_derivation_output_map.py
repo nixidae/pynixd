@@ -97,9 +97,9 @@ async def _ask(
     async def read_derivation(_path: StorePath | str) -> Any:
         return parsed
 
-    store.read_derivation = read_derivation  # type: ignore[method-assign, assignment]  # a stand-in that holds only the output names
+    store.engine_store.read_derivation = read_derivation  # type: ignore[method-assign, assignment]  # a stand-in that holds only the output names
     async with await LocalStoreDB.open(StoreLayout.chroot(root)) as store.engine.db:
-        answer: QueryDerivationOutputMapResponse | None = await store.own_query_derivation_output_map(
+        answer: QueryDerivationOutputMapResponse | None = await store.engine_store.own_query_derivation_output_map(
             QueryDerivationOutputMapRequest(path=StorePath(path=drv))
         )
     return None if answer is None else {name: str(path) for name, path in answer.items.items()}

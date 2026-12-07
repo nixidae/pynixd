@@ -65,7 +65,7 @@ async def _ask(store: LocalDBStore, client: Any = None) -> set[StorePath] | None
     request = QuerySubstitutablePathsRequest(paths={HELD, SLOW, MISSING})
     with anyio.fail_after(5):
         with entered(Session(client=client)):
-            answer = await store.own_query_substitutable_paths(request)
+            answer = await store.engine_store.own_query_substitutable_paths(request)
     return None if answer is None else set(answer.paths)
 
 
