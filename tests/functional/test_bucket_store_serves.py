@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,20 +17,33 @@ from typing import TYPE_CHECKING
 
 import asyncssh
 
+from nix_daemon_protocol.add_temp_root import AddTempRootRequest
 from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.ensure_path import EnsurePathRequest
+from nix_daemon_protocol.find_roots import FindRootsRequest
 from nix_daemon_protocol.ids import StoreId
+from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.query_active_builds import QueryActiveBuildsRequest
+from nix_daemon_protocol.query_all_valid_paths import QueryAllValidPathsRequest
+from nix_daemon_protocol.query_derivation_output_map import QueryDerivationOutputMapRequest
 from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartRequest
+from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
+from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
+from nix_daemon_protocol.query_referrers import QueryReferrersRequest
+from nix_daemon_protocol.query_substitutable_path_info import QuerySubstitutablePathInfoRequest
 from nix_daemon_protocol.query_substitutable_path_infos import QuerySubstitutablePathInfosRequest
 from nix_daemon_protocol.query_substitutable_paths import QuerySubstitutablePathsRequest
+from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec, PynixdSettings
 from pynixd.connection import Connection
 from pynixd.daemon_extensions import PynixdGCAction
-from pynixd.exceptions import BackendError
+from pynixd.daemon_extensions.query_closure import QueryClosureRequest
+from pynixd.daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
+from pynixd.daemon_extensions.query_derivation_output_map_batch import QueryDerivationOutputMapBatchRequest
+from pynixd.exceptions import BackendError, NoDaemonError
 from pynixd.gc import Collector
 from pynixd.store import LocalDBStore
 from pynixd.unix_socket import open_unix_connection
@@ -42,7 +56,8 @@ from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 from tests.functional.test_gc_max_age import MAX_AGE, STALE_AGE, _backdate, _freeze_tracker
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
+    from typing import Any
 
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.nix_config import NixConfig
@@ -283,3 +298,113 @@ async def test_a_bucket_store_refuses_as_a_store_with_no_daemon(tmp_path: Path) 
     prefix = "pynixd: store local runs no Nix daemon, and pynixd has no answer of its own to "
     assert substitute.paths == set(), substitute  # type: ignore[attr-defined]  # a response
     assert short == f"{prefix}QueryPathFromHashPartRequest"
+
+
+def _named(value: object, names: dict[str, str]) -> object:
+    """*value* with each store path in *names* replaced by its name, and each set sorted."""
+    if isinstance(value, StorePath):
+        return names.get(str(value), str(value))
+    if isinstance(value, str):
+        value = re.sub(r"\x1b\[[0-9;]*m", "", value)
+        for path, name in names.items():
+            value = value.replace(path, name).replace(Path(path).name, name)
+        return value
+    if isinstance(value, (set, frozenset, list)):
+        named = [_named(item, names) for item in value]
+        return named if isinstance(value, list) else sorted(named, key=repr)
+    if isinstance(value, dict):
+        return {_named(key, names): _named(item, names) for key, item in value.items()}
+    return value
+
+
+async def test_a_bucket_store_answers_each_query_op(tmp_path: Path) -> None:
+    """Each query op a client sends a bucket store, and its answer: the engine's, a refusal, or a default.
+
+    `wire_adapter` answers QueryValidDerivers and AddTempRoot with Nix's base defaults, so this table holds what
+    a bucket store answers to both before it is served through the adapter.
+    """
+    source = f"local?root={tmp_path / 'source'}"
+    leaf = await _nix("build", "--store", source, "--impure", "--no-link", "--print-out-paths", "--expr", LEAF)
+    drv = await _nix("eval", "--store", source, "--impure", "--raw", "--expr", f"({LEAF}).drvPath")
+    async with _bucket(tmp_path) as bucket:
+        held = StorePath(path=await _text(tmp_path, bucket.uri, "held"))
+        absent = StorePath(path=f"{Path(str(held)).parent}/{'0' * 32}-absent")
+        await _nix("copy", "--no-check-sigs", "--from", source, "--to", bucket.uri, leaf, drv)
+        built, derivation = StorePath(path=leaf), StorePath(path=drv)
+        names = {str(held): "HELD", str(absent): "ABSENT", leaf: "LEAF", drv: "DRV"}
+        cases: dict[str, tuple[WireRequest, Callable[[Any], object]]] = {
+            "1 held": (IsValidPathRequest(path=held), lambda r: r.valid),
+            "1 absent": (IsValidPathRequest(path=absent), lambda r: r.valid),
+            "6": (QueryReferrersRequest(path=held), lambda r: r.paths),
+            "11": (AddTempRootRequest(path=held), lambda r: r.value),
+            "14": (FindRootsRequest(), lambda r: type(r).__name__),
+            "21": (QuerySubstitutablePathInfoRequest(path=held), lambda r: r.found),
+            "23": (QueryAllValidPathsRequest(), lambda r: r.paths),
+            "26 held": (QueryPathInfoRequest(path=held), lambda r: (r.valid, r.info.nar_size > 0)),
+            "26 absent": (QueryPathInfoRequest(path=absent), lambda r: r.valid),
+            "29 held": (QueryPathFromHashPartRequest(path=held.hash_part()), lambda r: r.value),
+            "29 absent": (QueryPathFromHashPartRequest(path=absent.hash_part()), lambda r: r.value),
+            "31": (QueryValidPathsRequest(paths={held, absent}, substitute=0), lambda r: r.paths),
+            "33 held": (QueryValidDeriversRequest(path=held), lambda r: r.paths),
+            "33 built": (QueryValidDeriversRequest(path=built), lambda r: r.paths),
+            "41 drv": (QueryDerivationOutputMapRequest(path=derivation), lambda r: r.items),
+            "41 held": (QueryDerivationOutputMapRequest(path=held), lambda r: r.items),
+            "41 absent": (QueryDerivationOutputMapRequest(path=absent), lambda r: r.items),
+            "50": (QueryPathInfosRequest(paths={held, absent}), lambda r: [info.path for info in r.infos]),
+            "104": (QueryClosureRequest(paths={held}), lambda r: r.paths),
+            "105": (QueryClosureWithInfoRequest(paths={held}), lambda r: [info.path for info in r.infos]),
+            "106 drv": (QueryDerivationOutputMapBatchRequest(drv_paths={derivation}), lambda r: r.outputs),
+            "106 held": (QueryDerivationOutputMapBatchRequest(drv_paths={held, derivation}), lambda r: r.outputs),
+        }
+        answers: dict[str, object] = {}
+        for case, (request, shape) in cases.items():
+            answer = await bucket.call(request)
+            answers[case] = _named(answer if isinstance(answer, str) else shape(answer), names)
+        await _nix("store", "info", "--store", bucket.uri)
+    assert answers == {
+        "1 held": True,
+        "1 absent": False,
+        "6": [],
+        "11": 1,
+        "14": "FindRootsResponse",
+        "21": False,
+        "23": ["DRV", "HELD", "LEAF"],
+        "26 held": (True, True),
+        "26 absent": False,
+        "29 held": "HELD",
+        "29 absent": None,
+        "31": ["HELD"],
+        "33 held": [],
+        "33 built": ["DRV"],
+        "41 drv": {"out": "LEAF"},
+        "41 held": "error parsing derivation 'HELD': store path 'HELD' is not a valid derivation path",
+        "41 absent": "path 'ABSENT' is not valid",
+        "50": ["HELD"],
+        "104": ["HELD"],
+        "105": ["HELD"],
+        "106 drv": {"DRV": {"out": "LEAF"}},
+        "106 held": "error parsing derivation 'HELD': store path 'HELD' is not a valid derivation path",
+    }
+
+
+async def test_a_bucket_store_s_execute_refuses_what_a_handler_answers(tmp_path: Path) -> None:
+    """The store's own `execute`, where pynixd calls it with no handler in front: temporary roots are the
+    handler's, and the store refuses them; derivers are the engine's."""
+    source = f"local?root={tmp_path / 'source'}"
+    leaf = await _nix("build", "--store", source, "--impure", "--no-link", "--print-out-paths", "--expr", LEAF)
+    drv = await _nix("eval", "--store", source, "--impure", "--raw", "--expr", f"({LEAF}).drvPath")
+    async with _bucket(tmp_path) as bucket:
+        await _nix("copy", "--no-check-sigs", "--from", source, "--to", bucket.uri, leaf, drv)
+        store = bucket.server.ctx.local_store
+        answers: dict[str, object] = {}
+        for case, request in {
+            "11": AddTempRootRequest(path=StorePath(path=leaf)),
+            "33": QueryValidDeriversRequest(path=StorePath(path=leaf)),
+        }.items():
+            try:
+                answers[case] = await store.execute(request)
+            except NoDaemonError as error:
+                answers[case] = str(error)
+    prefix = "pynixd: store local runs no Nix daemon, and pynixd has no answer of its own to "
+    assert answers["11"] == f"{prefix}AddTempRootRequest", answers
+    assert {str(path) for path in answers["33"].paths} == {drv}, answers  # type: ignore[attr-defined]  # a response
