@@ -828,10 +828,8 @@ suite prove that.
    - **Deviates:** no `put_dump`. Each content says `keeps_files`; the
      engine adds a dump with `add.add_dump` when the content keeps files,
      and frames it as a NAR otherwise (`framed_dump.py`).
-   - **Deviates:** no `LocalContent` protocol. `optimise` is on `Content`;
-     `BucketDBStore` does not declare `OptimiseStore`, so `require` refuses
-     it in Nix's words before the engine. `read_file` is
-     `read_derivation`.
+   - **Deviates:** no `LocalContent` protocol. `optimise` is on `Content`.
+     `read_file` is `read_derivation`.
    - **Deviates:** `Lower` is a part with two kinds, an overlay's lower
      store (opened read-only) and a build pod's farm, not a
      `LocalEngineStore`. It wraps the lower store's own engine at the four
@@ -858,15 +856,25 @@ suite prove that.
      line and verify goes on. It has no link pass and prints nothing for
      it. Verify prints "disappeared, removing" before `lost` checks again
      under the lock, which keeps a path whose object came back.
-   - A read-only bucket store refuses optimise, as every read-only store
-     does. Before, it answered empty statistics.
+   - An object whose bytes do not decode is an error line for its path, and
+     verify goes on (`BucketObjectDamaged`). An object that ends early reads
+     as damaged; so does one cut short by a dropped connection.
+   - `--repair` on a bucket path runs `Store::repairPath`: substitute, else
+     build the deriver. A path with neither answers Nix's "cannot repair
+     path".
+   - A client never reaches the bucket's optimise: `BucketDBStore` does not
+     declare `OptimiseStore`, so `require` refuses it in Nix's words. On the
+     engine, a read-only bucket store refuses optimise, as every read-only
+     store does; before, it answered empty statistics.
    - A store with no files refuses a tree of files with "keeps no files on
      this machine", in place of naming the bucket.
-   - Flakes under host load, each green alone: the zygote timeout (three
-     out of three), and the fake goal of
-     `test_keep_going_and_max_jobs::test_the_answer_keeps_the_order_of_the_request`,
-     which lacks the field a slow goal reads (nixidae/nixidae#1812).
-     nixidae/nixidae#1865 as in step 7.
+   - Flakes under host load: the zygote timeout and
+     `test_temp_root_waits_for_collector::test_a_root_waits_while_a_dying_collector_holds_the_lock`,
+     each green three times out of three alone. The fake goal of
+     `test_keep_going_and_max_jobs::test_the_answer_keeps_the_order_of_the_request`
+     lacks the field a slow goal reads (nixidae/nixidae#1812, open); the
+     test and the goal code are the same as on main, and no run alone was
+     made. nixidae/nixidae#1865 as in step 7.
    - The Kubernetes provisioning suite fails the same five phases as step
      7 and main after the `Lower` commit, which the build pod's farm uses.
 9. **The split**, three landings, smallest first:
