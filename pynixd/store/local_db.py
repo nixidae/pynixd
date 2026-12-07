@@ -24,7 +24,7 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import collect, unclean
 from pynixd_store.autogc import AutoGC, free_space
-from pynixd_store.bucket_engine import BucketEngine
+from pynixd_store.bucket_content import BucketContent
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
@@ -301,14 +301,14 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
             return read_nix_config(spec.nix_bin, nix_environment(self.layout, spec.environment))
 
         if self.bucket is not None:
-            self.engine: StoreEngine = BucketEngine(
+            self.engine: StoreEngine = StoreEngine(
                 self.layout,
-                bucket=self.bucket,
                 writes=self.mode.pynixd_writes,
                 read_config=read_config,
                 on_change=self.forget_path_info,
                 name=str(self.store_id),
                 roots=self._daemon.root_writer,
+                content=BucketContent(self.layout, self.bucket, name=str(self.store_id)),
             )
         else:
             lower = None

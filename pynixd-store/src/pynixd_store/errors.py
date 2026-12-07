@@ -25,4 +25,4 @@ class NoFiles(PynixdError):
 
 
 class BucketFault(PynixdError):
-    """A bucket refused a request, did not answer, or lost an object (`bucket_engine.NarBucket`)."""
+    """A bucket refused a request, did not answer, or lost an object (`bucket_content.NarBucket`)."""

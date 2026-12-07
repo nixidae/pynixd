@@ -1,4 +1,4 @@
-"""A store whose NARs are in a bucket: the add, the read and the `.drv` read of `BucketEngine`. nixidae/nixidae#1845.
+"""A store whose NARs are in a bucket: the add, the read and the `.drv` read of an engine over `BucketContent`. nixidae/nixidae#1845.
 
 The bucket is a `file://` binary cache, the transport with no server. What it holds after an add is checked as a
 cache: the NAR object, the narinfo and its signature.
@@ -22,7 +22,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.nar import NarRegular, write_nar
 from pynixd_store.add import AddError
-from pynixd_store.bucket_engine import BucketEngine, NoFiles, StoredFile
+from pynixd_store.bucket_content import BucketContent, NoFiles, StoredFile
 from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.content import PutOptions
 from pynixd_store.content_address import Method
@@ -67,7 +67,7 @@ async def _config() -> dict[str, Any]:
 
 
 @asynccontextmanager
-async def _lab(tmp_path: Path) -> AsyncIterator[tuple[BucketEngine, LocalBinaryCacheStore]]:
+async def _lab(tmp_path: Path) -> AsyncIterator[tuple[StoreEngine, LocalBinaryCacheStore]]:
     key = tmp_path / "cache.sec"
     key.write_text(SecretKey.generate("bucket-test").to_string())  # noqa: ASYNC240 -- test setup
     cache = LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key).to_store("bucket")
@@ -75,13 +75,23 @@ async def _lab(tmp_path: Path) -> AsyncIterator[tuple[BucketEngine, LocalBinaryC
     layout = StoreLayout.chroot(tmp_path / "root")
     big_lock = await anyio.to_thread.run_sync(open_local_store, layout, {}, "2.35.0")
     try:
-        engine = BucketEngine(
-            layout, bucket=cache, writes=True, read_config=_config, on_change=lambda _: None, name="bucket"
+        engine = StoreEngine(
+            layout,
+            writes=True,
+            read_config=_config,
+            on_change=lambda _: None,
+            name="bucket",
+            content=BucketContent(layout, cache, name="bucket"),
         )
         async with await LocalStoreDB.open(layout) as engine.db:
             yield engine, cache
     finally:
         os.close(big_lock)
+
+
+def _content(engine: StoreEngine) -> BucketContent:
+    assert isinstance(engine.content, BucketContent)
+    return engine.content
 
 
 def _nar(contents: bytes) -> bytes:
@@ -106,11 +116,11 @@ async def _pieces(data: bytes) -> AsyncIterator[bytes]:
     yield data
 
 
-async def _add(engine: BucketEngine, info: ValidPathInfo, nar: bytes) -> None:
+async def _add(engine: StoreEngine, info: ValidPathInfo, nar: bytes) -> None:
     await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False)
 
 
-async def _read(engine: BucketEngine, path: str) -> bytes:
+async def _read(engine: StoreEngine, path: str) -> bytes:
     return b"".join([piece async for piece in engine.nar_pieces(path)])
 
 
@@ -311,7 +321,7 @@ async def test_a_collection_deletes_every_dead_path_from_the_bucket(tmp_path: Pa
 async def test_an_add_that_stops_leaves_nothing_after_the_sweep(tmp_path: Path, fail: str) -> None:
     nar = _nar(b"half way\n")
     async with _lab(tmp_path) as (engine, cache):
-        engine.bucket_content.bucket = _Failing(cache, fail)
+        _content(engine).bucket = _Failing(cache, fail)
         with pytest.raises(BucketFault, match="on purpose"):
             await _add(engine, await _info(HELLO, nar), nar)
         assert not await engine.is_valid_path(HELLO)
@@ -331,7 +341,7 @@ async def test_a_delete_that_stops_is_finished_by_the_sweep(tmp_path: Path) -> N
     nar = _nar(b"half deleted\n")
     async with _lab(tmp_path) as (engine, cache):
         await _add(engine, await _info(HELLO, nar), nar)
-        engine.bucket_content.bucket = _Failing(cache, "delete_nar")
+        _content(engine).bucket = _Failing(cache, "delete_nar")
         await engine.db.nix.invalidate_path(HELLO)
         with pytest.raises(BucketFault, match="on purpose"):
             await engine.delete_store_path(StorePath(path=HELLO).name)
@@ -455,7 +465,7 @@ async def test_a_delete_that_waited_on_an_add_leaves_the_path_it_made_valid(tmp_
         async def delete() -> None:
             freed.append(await engine.delete_store_path(StorePath(path=HELLO).name))
 
-        async with anyio.create_task_group() as tg, engine.locks.hold(HELLO):
+        async with anyio.create_task_group() as tg, _content(engine).locks.hold(HELLO):
             # The collector named the row of an add in flight; its delete waits on the path lock the add holds.
             await engine.db.bucket_nar.intend(HELLO, "nar/unused.nar.xz", "xz")
             tg.start_soon(delete)

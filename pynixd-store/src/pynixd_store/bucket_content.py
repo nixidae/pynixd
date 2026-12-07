@@ -35,7 +35,6 @@ from . import build_log, optimise as hard_links, register
 from .bucket_nar_tables import BucketNar
 from .content import Attached, Placed
 from .drv_parser import parse_store_drv
-from .engine import StoreEngine
 from .errors import BucketFault as BucketFault, NoFiles as NoFiles
 from .hintfmt import magenta
 from .nar_check import CheckedSource, NarCheck, check_source
@@ -44,18 +43,15 @@ from .path_locks import PathLocks
 from .source import Pieces
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
-    from typing import Any
 
-    from .add import PlacedFile
     from .content import PutOptions
     from .drv_parser import Derivation
-    from .engine import Repair, Report
+    from .engine import Report
     from .source import Source
     from .store_layout import StoreLayout
-    from .temp_roots import RootWriter
 
 log = structlog.get_logger(__name__)
 
@@ -299,49 +295,6 @@ class BucketContent(Attached):
 
     async def collected(self, report: Report) -> None:
         del report
-
-
-class BucketEngine(StoreEngine):
-    """The operations of a store over a bucket, with Nix's names."""
-
-    def __init__(
-        self,
-        layout: StoreLayout,
-        *,
-        bucket: NarBucket,
-        writes: bool,
-        read_config: Callable[[], Awaitable[Mapping[str, Any]]],
-        on_change: Callable[[StorePath], None],
-        name: str,
-        roots: RootWriter | None = None,
-    ) -> None:
-        self.bucket_content = BucketContent(layout, bucket, name=name)
-        super().__init__(
-            layout,
-            writes=writes,
-            read_config=read_config,
-            on_change=on_change,
-            name=name,
-            roots=roots,
-            content=self.bucket_content,
-        )
-
-    @property
-    def bucket(self) -> NarBucket:
-        return self.bucket_content.bucket
-
-    @property
-    def locks(self) -> PathLocks:
-        return self.bucket_content.locks
-
-    def files_of(self, path: StorePath | str) -> Path:
-        raise NoFiles(f"store {self._name} keeps '{magenta(path)}' in a bucket: it has no files on this machine")
-
-    async def verify_store(self, *, check_contents: bool, report: Report, repair: Repair | None = None) -> bool:
-        raise NoFiles(f"store {self._name} has no store directory to verify: its NARs are in a bucket")
-
-    async def add_placed(self, files: Iterable[PlacedFile]) -> None:
-        raise NoFiles(f"store {self._name} takes no placed files: only a NAR")
 
 
 async def _regular_file(source: Source) -> bytes | None:

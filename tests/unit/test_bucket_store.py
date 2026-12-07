@@ -12,7 +12,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, OverlaySpec
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore
 from pynixd.store.local_db import LocalDBStore
-from pynixd_store.bucket_engine import BucketEngine
+from pynixd_store.bucket_content import BucketContent
 
 CACHE = LocalBinaryCacheSpec(path=Path("/cache"), secret_key=Path("/cache.sec"))
 
@@ -40,11 +40,12 @@ def test_a_bucket_store_refuses_what_needs_files_or_unsigned_writes(update: dict
         _spec(**update)
 
 
-def test_a_bucket_store_runs_the_bucket_engine_and_builds_nothing() -> None:
+def test_a_bucket_store_keeps_its_nars_in_the_bucket_and_builds_nothing() -> None:
     store = LocalDBStore(_spec())
-    assert isinstance(store.engine, BucketEngine)
+    assert isinstance(store.engine.content, BucketContent)
+    assert not store.engine.keeps_files
     assert isinstance(store.bucket, LocalBinaryCacheStore)
-    assert store.engine.bucket is store.bucket
+    assert store.engine.content.bucket is store.bucket
     assert store.local_builder is None
     assert store.proven_feature_matrix is None
     # `min-free` would measure this machine's disk and collect paths in the bucket.
@@ -53,7 +54,8 @@ def test_a_bucket_store_runs_the_bucket_engine_and_builds_nothing() -> None:
 
 def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
     store = LocalDBStore(_spec(bucket=None))
-    assert not isinstance(store.engine, BucketEngine)
+    assert not isinstance(store.engine.content, BucketContent)
+    assert store.engine.keeps_files
     assert store.bucket is None
     assert store.local_builder is not None
     assert store.router.new_auto_gc is not None

@@ -37,7 +37,7 @@ import zstandard as zstd
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
-from pynixd_store.bucket_engine import StoredFile
+from pynixd_store.bucket_content import StoredFile
 from pynixd_store.build_trace import parse_build_trace_value
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.nar_info import COMPRESSIONS as COMPRESSIONS, parse_nar_info
@@ -477,7 +477,7 @@ class BinaryCacheStore(Store):
         return nar_object(info, self.compression)
 
     async def put_nar(self, url: str, source: Source, *, size: int) -> StoredFile:
-        """Put the NAR of *size* bytes that *source* gives as file *url*, unchecked: a `BucketEngine` checks it."""
+        """Put the NAR of *size* bytes that *source* gives as file *url*, unchecked: a `BucketContent` checks it."""
         self._refuse_writes()
         digest = await self._put_nar(url, source, size=size, compression=self.compression)
         return StoredFile(file_hash=digest.nix32, file_size=digest.size)

@@ -170,6 +170,8 @@ class StoreEngine:
 
         A write goes to `layout.real_path`, always this store's own directory.
         """
+        if not self.keeps_files:
+            raise NoFiles(f"store {self._name} keeps no files on this machine, so '{magenta(path)}' has none here")
         if self.lower is not None and self.lower.holds_files_of(path):
             return self.lower.files_of(path)
         return self.layout.real_path(path)
@@ -635,6 +637,8 @@ class StoreEngine:
 
     async def add_placed(self, files: Iterable[add.PlacedFile]) -> None:
         """Make the staged *files* valid, in one registration. The caller roots them."""
+        if not self.keeps_files:
+            raise NoFiles(f"store {self._name} keeps no files on this machine, so it takes no placed files: only a NAR")
         await add.add_placed(self, files, self._register)
 
     async def _register(self, registrations: list[register.Registration]) -> None:
@@ -742,6 +746,8 @@ class StoreEngine:
         `RepairError`; with it, a modified link goes, and a lost or modified
         path is repaired.
         """
+        if not self.keeps_files:
+            raise NoFiles(f"store {self._name} keeps no files on this machine, so it has no store directory to verify")
         if not self.writes:
             raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd verifies no store")
         if not self.writable:

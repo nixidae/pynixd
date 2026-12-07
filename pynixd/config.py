@@ -637,12 +637,12 @@ class LocalSocketStoreSpec(StoreSpecBase):
         Experiment(
             replaces="a store holds the files of each path it calls valid, on this machine",
             issue=1845,
-            tests=("tests/unit/test_bucket_engine.py", "tests/unit/test_bucket_store.py"),
+            tests=("tests/unit/test_bucket_content.py", "tests/unit/test_bucket_store.py"),
         ),
     ] = None
     """A binary cache that holds the NAR and the narinfo of each path, and no file on this machine.
 
-    The store database stays the authority: it names each path's NAR object (`pynixd_store.bucket_engine`).
+    The store database stays the authority: it names each path's NAR object (`pynixd_store.bucket_content`).
     The cache must write, so it names a `secret_key`, and pynixd signs each narinfo with it. The store needs
     `daemon = false` and builds nothing itself: a build runs on a remote builder. One pynixd writes a bucket.
     """
