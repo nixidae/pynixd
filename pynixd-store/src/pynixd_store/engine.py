@@ -759,14 +759,13 @@ class StoreEngine:
             raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd verifies no store")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
-        real_store_dir = self.layout.real_store_dir
         await report(Verbosity.INFO, "reading the Nix store...")
         gc_lock = await anyio.to_thread.run_sync(verify.open_gc_lock, self.layout.state_dir)
         try:
             if not await anyio.to_thread.run_sync(verify.try_gc_lock_shared, gc_lock):
                 await report(Verbosity.INFO, "waiting for the big garbage collector lock...")
                 await anyio.to_thread.run_sync(verify.wait_gc_lock_shared, gc_lock)
-            in_dir = await anyio.to_thread.run_sync(verify.scan_store_dir, real_store_dir)
+            in_dir = await self.content.present()
             await report(Verbosity.INFO, "checking path existence...")
             done: set[str] = set()
             valid: set[str] = set()
@@ -774,8 +773,8 @@ class StoreEngine:
             for path in await self.query_all_valid_paths():
                 errors = await self._verify_path(path, in_dir, done, valid, report, repair) or errors
             if check_contents:
-                errors = await self._check_link_hashes(report, repair=repair is not None) or errors
-                errors = await self._check_store_hashes(real_store_dir, valid, report, repair) or errors
+                errors = await self.content.check_links(report, repair=repair is not None) or errors
+                errors = await self._check_store_hashes(valid, report, repair) or errors
             return errors
         finally:
             await _release_gc_lock(gc_lock)
@@ -868,36 +867,12 @@ class StoreEngine:
             return True
         return errors
 
-    async def _check_link_hashes(self, report: Report, *, repair: bool = False) -> bool:
-        """The link-hash pass of `verifyStore` (`local-store.cc:1394`): a modified `.links` entry is an error.
-
-        With *repair* the entry goes instead, and that is no error.
-        """
-        await report(Verbosity.INFO, "checking link hashes...")
-        links_dir = self.layout.links_dir
-        errors = False
-        for name in await anyio.to_thread.run_sync(verify.list_links, links_dir):
-            await report(Verbosity.TALKATIVE, f'checking contents of "{name}"')
-            got = await anyio.to_thread.run_sync(verify.link_hash, links_dir / name)
-            if got != name:
-                await report(
-                    Verbosity.ERROR, f"link \"{links_dir / name}\" was modified! expected hash {name}, got '{got}'"
-                )
-                if repair:
-                    await anyio.to_thread.run_sync(verify.unlink_if_exists, links_dir / name)
-                    await report(Verbosity.INFO, f'removed link "{links_dir / name}"')
-                else:
-                    errors = True
-        return errors
-
     async def invalidate_path(self, path: str) -> None:
         """Remove *path*'s row, and tell the cache above the engine."""
         await self.db.nix.invalidate_path(path)
         self._on_change(StorePath(path=path))
 
-    async def _check_store_hashes(
-        self, real_store_dir: Path, valid: set[str], report: Report, repair: Repair | None = None
-    ) -> bool:
+    async def _check_store_hashes(self, valid: set[str], report: Report, repair: Repair | None = None) -> bool:
         """The store-hash pass of `verifyStore` (`local-store.cc:1415`): a modified path is an error.
 
         A path whose hash matches gets a missing hash or a zero size filled in,
@@ -907,16 +882,13 @@ class StoreEngine:
         errors = False
         # `StorePathSet` order: by base name.
         for key in sorted(valid, key=lambda p: p.rsplit("/", 1)[-1]):
-            name = StorePath(path=key).name
             try:
                 info = await self.query_path_info(key)
                 if info is None:
                     errors = True
                     continue
                 await report(Verbosity.TALKATIVE, f"checking contents of '{key}'")
-                current_hex, current_size = await anyio.to_thread.run_sync(
-                    verify.nar_hash_and_size, real_store_dir / name
-                )
+                current_hex, current_size = await self.content.hash_of(key)
             except OSError as exc:
                 # Nix logs its own `Error` here (`logError`); an OSError's text
                 # is not Nix's, so only the level and the prefix match.

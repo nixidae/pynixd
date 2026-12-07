@@ -103,6 +103,18 @@ class Content(Protocol):
         """The names the collector's walk reads (`gc.cc:829`)."""
         ...
 
+    async def present(self) -> set[str]:
+        """The base names whose bytes are there now, for `verifyStore`'s existence pass (`local-store.cc:1388`)."""
+        ...
+
+    async def check_links(self, report: Report, *, repair: bool) -> bool:
+        """The link-hash pass of `verifyStore` (`local-store.cc:1394`); whether it found an error."""
+        ...
+
+    async def hash_of(self, path: str) -> tuple[str, int]:
+        """The SHA-256 of *path*'s NAR as hex, and its size, read again from the bytes; `OSError` when they are lost."""
+        ...
+
     async def remove(self, base_name: str) -> int:
         """Delete the bytes of one name; the bytes freed (`LocalStore::deleteStorePath`)."""
         ...
@@ -225,6 +237,34 @@ class DiskContent(Attached):
 
     async def remove(self, base_name: str) -> int:
         return await anyio.to_thread.run_sync(collect.delete_path, self.layout.real_store_dir / base_name)
+
+    async def present(self) -> set[str]:
+        return await anyio.to_thread.run_sync(verify.scan_store_dir, self.layout.real_store_dir)
+
+    async def check_links(self, report: Report, *, repair: bool) -> bool:
+        """The link-hash pass of `verifyStore` (`local-store.cc:1394`): a modified `.links` entry is an error.
+
+        With *repair* the entry goes instead, and that is no error.
+        """
+        await report(Verbosity.INFO, "checking link hashes...")
+        links_dir = self.layout.links_dir
+        errors = False
+        for name in await anyio.to_thread.run_sync(verify.list_links, links_dir):
+            await report(Verbosity.TALKATIVE, f'checking contents of "{name}"')
+            got = await anyio.to_thread.run_sync(verify.link_hash, links_dir / name)
+            if got != name:
+                await report(
+                    Verbosity.ERROR, f"link \"{links_dir / name}\" was modified! expected hash {name}, got '{got}'"
+                )
+                if repair:
+                    await anyio.to_thread.run_sync(verify.unlink_if_exists, links_dir / name)
+                    await report(Verbosity.INFO, f'removed link "{links_dir / name}"')
+                else:
+                    errors = True
+        return errors
+
+    async def hash_of(self, path: str) -> tuple[str, int]:
+        return await anyio.to_thread.run_sync(verify.nar_hash_and_size, self.tree(path))
 
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)

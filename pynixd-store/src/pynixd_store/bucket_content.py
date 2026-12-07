@@ -288,6 +288,15 @@ class BucketContent(Attached):
             await self.publish(info)
             return True
 
+    async def present(self) -> set[str]:
+        raise NoFiles(f"store {self._name} has no store directory to verify: its NARs are in a bucket")
+
+    async def check_links(self, report: Report, *, repair: bool) -> bool:
+        raise NoFiles(f"store {self._name} has no links directory: its NARs are in a bucket")
+
+    async def hash_of(self, path: str) -> tuple[str, int]:
+        raise NoFiles(f"store {self._name} hashes no NAR for '{magenta(path)}' in verify")
+
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         """The log in the bucket, where a client of the cache reads it; no file on this machine.
 
