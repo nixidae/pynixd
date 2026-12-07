@@ -46,6 +46,7 @@ from pynixd.daemon_extensions.query_derivation_output_map_batch import QueryDeri
 from pynixd.exceptions import BackendError, PynixdError
 from pynixd.gc import Collector
 from pynixd.store import LocalDBStore
+from pynixd.store.base import unmarked
 from pynixd.store.engine_store import engine_store_of
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
@@ -57,7 +58,7 @@ from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 from tests.functional.test_gc_max_age import MAX_AGE, STALE_AGE, _backdate, _freeze_tracker
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
     from typing import Any
 
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -427,8 +428,54 @@ async def test_a_bucket_store_s_execute_refuses_what_a_handler_answers(tmp_path:
                     answers[case] = answer.model_dump(exclude={"logs"})
     answers = by_target["served"]
     prefix = "pynixd: store local runs no Nix daemon, and pynixd has no answer of its own to "
+    assert answers["1"] == {"valid": True}, answers
+    assert answers["26"] == {"valid": False, "info": None}, answers
+    assert answers["41"] == {"items": {"out": Path(leaf).name}}, answers
+    assert [info["path"] for info in answers["50"]["infos"]] == [Path(leaf).name], answers  # type: ignore[index]  # a dump
+    held_error = str(answers["106 held"])
+    assert held_error.startswith("error parsing derivation"), answers
+    assert held_error.endswith("is not a valid derivation path"), answers
     assert answers["11"] == f"{prefix}AddTempRootRequest", answers
     assert answers["29 short"] == f"{prefix}QueryPathFromHashPartRequest", answers
     assert answers["31 substitute"] == f"{prefix}QueryValidPathsRequest", answers
     assert answers["33"] == {"paths": {Path(drv).name}}, answers
     assert by_target["engine"] == answers
+
+
+async def test_a_bucket_store_marks_the_paths_its_own_reads_name(tmp_path: Path) -> None:
+    """pynixd's own reads of a bucket store mark the paths they name, as a client's do, for pynixd's collector.
+
+    `unmarked()` and `mark=False` keep the collector's and the planner's own queries out of the marks."""
+    source = f"local?root={tmp_path / 'source'}"
+    leaf = await _nix("build", "--store", source, "--impure", "--no-link", "--print-out-paths", "--expr", LEAF)
+    built = StorePath(path=leaf)
+    async with _bucket(tmp_path) as bucket:
+        await _nix("copy", "--no-check-sigs", "--from", source, "--to", bucket.uri, leaf)
+        store = bucket.server.ctx.local_store
+        db = store.db
+        assert db is not None
+        marked: list[set[str]] = []
+        db.mark_paths = lambda paths, kind="runtime": marked.append({str(path) for path in paths})  # type: ignore[method-assign]  # a recorder
+        reads: dict[str, Callable[[], Awaitable[object]]] = {
+            "is_valid_path": lambda: store.is_valid_path(built),
+            "query_path_info": lambda: store.query_path_info(built),
+            "query_valid_paths": lambda: store.query_valid_paths([built]),
+            "query_closure": lambda: store.query_closure([built]),
+            "query_closure_with_info": lambda: store.query_closure_with_info([built]),
+        }
+        seen: dict[str, list[set[str]]] = {}
+        for name, read in reads.items():
+            marked.clear()
+            await read()
+            seen[name] = list(marked)
+            marked.clear()
+            with unmarked():
+                await read()
+            seen[f"{name} unmarked"] = list(marked)
+        marked.clear()
+        await store.execute(IsValidPathRequest(path=built), mark=False)
+        seen["execute mark=False"] = list(marked)
+    for name in reads:
+        assert seen[name] == [{leaf}], (name, seen)
+        assert seen[f"{name} unmarked"] == [], (name, seen)
+    assert seen["execute mark=False"] == [], seen

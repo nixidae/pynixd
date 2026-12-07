@@ -10,8 +10,11 @@ from pydantic import ValidationError
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, OverlaySpec
+from pynixd.exceptions import NoDaemonError
+from pynixd.store.engine_store import engine_store_of
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore
 from pynixd.store.local_db import LocalDBStore
+from pynixd.store.no_daemon import NoDaemonStore
 from pynixd_store.bucket_content import BucketContent
 
 CACHE = LocalBinaryCacheSpec(path=Path("/cache"), secret_key=Path("/cache.sec"))
@@ -50,6 +53,51 @@ def test_a_bucket_store_keeps_its_nars_in_the_bucket_and_builds_nothing() -> Non
     assert store.proven_feature_matrix is None
     # `min-free` would measure this machine's disk and collect paths in the bucket.
     assert store.router.new_auto_gc is None
+
+
+async def test_a_bucket_store_answers_for_its_host_and_its_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a bucket store reads from its spec and asks its host, where `Store` has a default that would answer
+    in its place with no error."""
+    spec = _spec(gc_max_age=3600, gc_allow_execute=True)
+    store = LocalDBStore(spec)
+    engine_store = engine_store_of(store)
+    assert engine_store is not None
+    host = engine_store.host
+    assert isinstance(host, NoDaemonStore)
+    assert store.settings is host.settings
+    assert (store.nix_config, store.gc_max_age, store.gc_target_usage, store.gc_allow_execute) == (
+        spec.nix_config,
+        3600,
+        None,
+        True,
+    )
+    assert store.post_build_hook is not None
+    assert store.post_build_hook.target is store
+    assert store.daemon_client is host
+    assert store.local_builder is None
+    assert store.sandbox_builder is None
+    assert store.features == host.features
+    host.feature_matrix = {"x86_64-linux": {"kvm"}}
+    host.version = 1234
+    assert (store.feature_matrix, store.version) == ({"x86_64-linux": {"kvm"}}, 1234)
+    monkeypatch.setattr(type(host), "is_healthy", property(lambda _: False))
+    monkeypatch.setattr(type(host), "in_flight", property(lambda _: 7))
+    assert (store.is_healthy, store.in_flight) == (False, 7)
+    header, config = object(), {"from": "host"}
+
+    async def header_of() -> object:
+        return header
+
+    async def config_of() -> dict[str, str]:
+        return config
+
+    monkeypatch.setattr(host, "daemon_header", header_of)
+    monkeypatch.setattr(host, "read_nix_config", config_of)
+    assert await store.daemon_header() is header
+    assert await store.read_nix_config() is config
+    with pytest.raises(NoDaemonError):
+        async with store.transfer_conn():
+            pass
 
 
 def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
