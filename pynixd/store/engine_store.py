@@ -39,7 +39,6 @@ from ..op_routes import OpRoute, Owned
 from ..serde import StorePath
 from ..session import current, detached
 from ..write_router import Dump, Write, WriteClient, WriteRouter
-from .abilities import Unsupported
 from .base import Store, marking
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
@@ -198,37 +197,10 @@ class EngineStore(Store):
         reader = client.sync_reader if client is not None else None
         return reader if reader is not None and reader.db_path == self.db.db_path else None
 
-    async def is_valid_path(self, path: StorePath) -> bool:
-        """`isValidPath`. The session's synchronous reader answers when it can: it skips the `aiosqlite` thread
-        hop, which is most of the cost, and one build asks once for each derivation of its closure."""
-        return await self.engine.is_valid_path(str(path), reader=self._session_reader())
-
-    async def query_path_info(self, path: StorePath) -> ValidPathInfo | None:
-        """`queryPathInfo`: the engine's database, never the path-info cache.
-
-        Another process writes the same database: the host's daemon on a node
-        that shares the host's `/nix`, and its collector deletes paths this
-        process never hears of. A cached entry then answers valid for up to
-        300 s for a path that is gone (nixkube's `ciStoreServer` guest test,
-        2026-11-28). The session reader answers in microseconds, so the cache
-        buys nothing here.
-        """
-        return await self.engine.query_path_info(str(path), reader=self._session_reader())
-
     async def query_path_infos(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
         """The info of each of *paths* the store holds: the database, never the path-info cache."""
         names = [str(path) for path in paths]
         return await self.engine.query_path_infos(names) if names else []
-
-    async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]:
-        """`queryValidPaths` without substitution: the engine holds no substituter, the goals do."""
-        if substitute:
-            raise Unsupported(f"store {self.store_id} substitutes nothing itself: the goals substitute")
-        return await self.engine.query_valid_paths(str(path) for path in paths)
-
-    async def query_path_from_hash_part(self, hash_part: str) -> StorePath | None:
-        """`queryPathFromHashPart` (`local-store.cc:958`)."""
-        return await self.engine.query_path_from_hash_part(hash_part)
 
     async def query_all_valid_paths(self) -> set[StorePath]:
         """`queryAllValidPaths`."""
@@ -241,12 +213,6 @@ class EngineStore(Store):
     async def query_valid_derivers(self, path: StorePath) -> set[StorePath]:
         """`queryValidDerivers`."""
         return await self.engine.query_valid_derivers(str(path))
-
-    async def query_closure(self, paths: Iterable[StorePath]) -> set[StorePath]:
-        return await self.engine.query_closure(str(path) for path in paths)
-
-    async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
-        return await self.engine.query_closure_with_info(str(path) for path in paths)
 
     async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
         """From the database alone: a placement asks once per build, and needs no info but the size."""
@@ -460,16 +426,27 @@ class EngineStore(Store):
         )
 
     async def own_is_valid_path(self, request: Any, suppress_last: bool = False) -> Any:
-        """IsValidPath, from the engine store."""
+        """IsValidPath, from the engine. The session's synchronous reader answers when it can: it skips the
+        `aiosqlite` thread hop, which is most of the cost, and one build asks once for each derivation of its closure."""
         from pynixd.serde import IsValidPathResponse
 
-        return IsValidPathResponse.fast(valid=await self.is_valid_path(request.path))
+        return IsValidPathResponse.fast(
+            valid=await self.engine.is_valid_path(str(request.path), reader=self._session_reader())
+        )
 
     async def own_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryPathInfo, from the engine store's database (`EngineStore.query_path_info` says why not the cache)."""
+        """QueryPathInfo: the engine's database, never the path-info cache.
+
+        Another process writes the same database: the host's daemon on a node
+        that shares the host's `/nix`, and its collector deletes paths this
+        process never hears of. A cached entry then answers valid for up to
+        300 s for a path that is gone (nixkube's `ciStoreServer` guest test,
+        2026-11-28). The session reader answers in microseconds, so the cache
+        buys nothing here.
+        """
         from pynixd.serde import QueryPathInfoResponse
 
-        info = await self.query_path_info(request.path)
+        info = await self.engine.query_path_info(str(request.path), reader=self._session_reader())
         if info is None:
             return QueryPathInfoResponse.fast(valid=False)
         return QueryPathInfoResponse.fast(valid=True, info=info.info)
@@ -648,7 +625,7 @@ class EngineStore(Store):
             return None  # fall through
         from pynixd.serde import QueryValidPathsResponse
 
-        return QueryValidPathsResponse(paths=await self.query_valid_paths(request.paths))
+        return QueryValidPathsResponse(paths=await self.engine.query_valid_paths(str(path) for path in request.paths))
 
     async def own_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathFromHashPart: the valid path whose hash part this is (`local-store.cc:958`).
@@ -660,14 +637,14 @@ class EngineStore(Store):
 
         if len(request.path) != _HASH_PART_LENGTH:
             return None
-        found = await self.query_path_from_hash_part(str(request.path))
+        found = await self.engine.query_path_from_hash_part(str(request.path))
         return QueryPathFromHashPartResponse.fast(value=found)
 
     async def op_query_closure(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryClosure, from the engine."""
         from pynixd.serde import QueryClosureResponse
 
-        return QueryClosureResponse(paths=await self.query_closure(request.paths))
+        return QueryClosureResponse(paths=await self.engine.query_closure(str(path) for path in request.paths))
 
     async def op_query_closure_with_info(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryClosureWithInfo, from the engine."""
@@ -675,7 +652,9 @@ class EngineStore(Store):
 
         if not request.paths:
             return QueryClosureWithInfoResponse(infos=[])
-        return QueryClosureWithInfoResponse(infos=await self.query_closure_with_info(request.paths))
+        return QueryClosureWithInfoResponse(
+            infos=await self.engine.query_closure_with_info(str(path) for path in request.paths)
+        )
 
     async def op_query_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathInfos: the engine's database, never the path-info cache (`own_query_path_info` says why)."""
