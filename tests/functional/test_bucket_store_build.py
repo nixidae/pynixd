@@ -6,8 +6,11 @@ builder, gives it the input's output from the bucket, and keeps each output in t
 
 from __future__ import annotations
 
+import os
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import asyncssh
 
@@ -20,6 +23,9 @@ from pynixd_store.store_path import StorePath
 from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 GRAPH = (
     'let dep = derivation { name = "bucket-dep"; system = builtins.currentSystem; builder = "/bin/sh"; '
@@ -100,13 +106,11 @@ async def test_a_bucket_store_builds_on_a_builder_and_keeps_the_references(tmp_p
     assert not any((central / "nix" / "store").glob("*-*"))
 
 
-async def test_a_bucket_store_refuses_what_it_cannot_do_in_nix_words(tmp_path: Path) -> None:
-    """A store with no files of its own optimises nothing: `require<T>`'s text (`store-cast.hh`). It verifies.
-
-    The refusal comes after `startWork`, so the daemon stays up and answers the next client.
-    """
+@asynccontextmanager
+async def _bucket_server(tmp_path: Path) -> AsyncIterator[str]:
+    """A bucket store with its cache at `tmp_path / "cache"`, served on a socket; its store URI."""
     key = tmp_path / "bucket.sec"
-    key.write_text(await _nix("key", "generate-secret", "--key-name", "bucket-refusal"))  # noqa: ASYNC240 -- test setup
+    key.write_text(await _nix("key", "generate-secret", "--key-name", "bucket-test"))  # noqa: ASYNC240 -- test setup
     store = LocalDBStore(
         make_test_spec(
             store_id="local",
@@ -121,13 +125,41 @@ async def test_a_bucket_store_refuses_what_it_cannot_do_in_nix_words(tmp_path: P
     with tempfile.TemporaryDirectory(prefix="pynixd-bucket-") as directory:
         sock = Path(directory) / "sock"
         async with Server(stores={StoreId("local"): store}, unix_path=sock, ssh_port=None, http_port=None):
-            uri = f"unix://{sock}"
-            command = [str(NIX_BIN), "store", "optimise", "--store", uri]
-            rc, _stdout, stderr, _both = await run_subproc(command, verbose=False, expected_retcode=None)
-            refused = (rc != 0, "Optimising the store not supported by store 'local'" in stderr)
-            # `_nix` asserts the exit code: the daemon still answers after the refusal.
-            await _nix("store", "info", "--store", uri)
-            verify = [str(NIX_BIN.with_name("nix-store")), "--verify", "--check-contents", "--store", uri]
-            verified, _stdout, _stderr, _both = await run_subproc(verify, verbose=False, expected_retcode=None)
+            yield f"unix://{sock}"
+
+
+async def test_a_bucket_store_refuses_what_it_cannot_do_in_nix_words(tmp_path: Path) -> None:
+    """A store with no files of its own optimises nothing: `require<T>`'s text (`store-cast.hh`). It verifies.
+
+    The refusal comes after `startWork`, so the daemon stays up and answers the next client.
+    """
+    async with _bucket_server(tmp_path) as uri:
+        command = [str(NIX_BIN), "store", "optimise", "--store", uri]
+        rc, _stdout, stderr, _both = await run_subproc(command, verbose=False, expected_retcode=None)
+        refused = (rc != 0, "Optimising the store not supported by store 'local'" in stderr)
+        # `_nix` asserts the exit code: the daemon still answers after the refusal.
+        await _nix("store", "info", "--store", uri)
+        verify = [str(NIX_BIN.with_name("nix-store")), "--verify", "--check-contents", "--store", uri]
+        verified, _stdout, _stderr, _both = await run_subproc(verify, verbose=False, expected_retcode=None)
     assert refused == (True, True)
     assert verified == 0
+
+
+async def test_a_build_log_a_client_sends_goes_to_the_bucket(tmp_path: Path) -> None:
+    """`nix store copy-log` sends AddBuildLog (op 45, `store-copy-log.cc:32`); the log lands as the cache's `log/<drv>`.
+
+    `nix log` reads a cache's log there (`BinaryCacheStore::getBuildLogExact`).
+    """
+    marker = f"bucket-log-{os.getpid()}"
+    expr = (
+        'derivation { name = "bucket-log"; system = builtins.currentSystem; builder = "/bin/sh"; '
+        f'args = [ "-c" "echo {marker}; echo x > $out" ]; }}'
+    )
+    source = f"local?root={tmp_path / 'src'}"
+    out = await _nix("build", "--impure", "--store", source, "--expr", expr, "--no-link", "--print-out-paths")
+    async with _bucket_server(tmp_path) as uri:
+        await _nix("store", "copy-log", "--from", source, "--to", uri, out.strip())
+    logs = list((tmp_path / "cache" / "log").iterdir())  # noqa: ASYNC240 -- test check
+    assert [log.name.endswith("-bucket-log.drv") for log in logs] == [True]
+    assert marker.encode() in logs[0].read_bytes()  # noqa: ASYNC240 -- test check
+    assert not any((tmp_path / "central").rglob("*.bz2"))

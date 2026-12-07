@@ -58,7 +58,7 @@ DATABASE = {WritableStore, IndexedStore, BuildingStore, GcStore, PolicyGcStore, 
 
 DECLARED: dict[type[Store], set[type[Ability]]] = {
     DiskDBStore: DATABASE | {LogStore, VerifyStore, OptimiseStore, LocalFSStore, LocalBuildStore},
-    BucketDBStore: DATABASE | {VerifyStore},
+    BucketDBStore: DATABASE | {LogStore, VerifyStore},
     DaemonStore: {
         WritableStore,
         IndexedStore,
@@ -129,8 +129,8 @@ def test_require_refuses_in_nix_words() -> None:
     """`store-cast.hh`: "%s not supported by store '%s'", the ability's `operationName` and the store's URI."""
     store = bare(BucketDBStore, store_id="bucket")
     with pytest.raises(Unsupported) as refused:
-        require(store, LogStore)
-    assert str(refused.value) == "Build log storage and retrieval not supported by store 'bucket'"
+        require(store, OptimiseStore)
+    assert str(refused.value) == "Optimising the store not supported by store 'bucket'"
 
 
 def test_each_ability_names_its_own_refusal() -> None:
