@@ -537,6 +537,21 @@ method that raises "cannot".
   compares NAR hashes.
 - **Configuration** stays as it is. A new shape, with stores, builders and
   substituters as separate sections, is possible and not needed.
+- **Storage and indexing compose** (2026-12-07). A catalog and a content
+  are separate parts, and a store is put together from them. The daemon
+  store holds an `EngineStore` as its index; it does not inherit one. Later
+  parts must fit without a new class tree: a content-defined chunk store
+  (as snix's castore), and a BitTorrent v2 substituter that also serves
+  store paths to a swarm.
+- **One writer per indexed bucket** (2026-12-07, a known limit). An
+  `EngineStore` over a bucket is the only writer to that bucket; its
+  catalog is the authority. It must survive objects that disappear (an
+  object store that loses data): verify finds them, and the catalog drops
+  the path. It never shares the bucket with another owner.
+- **High availability is leader and follower** (2026-12-07, future work,
+  nixidae/nixidae#1407). Two instances share one catalog only in that mode:
+  the follower forwards each connection to the leader and takes over when
+  the leader dies. Nothing in the stores assumes a second writer.
 
 Parity is a measurement, not a decision: a front that writes every byte
 from a method's answer copies each Nix defect itself, as daemonless needs
