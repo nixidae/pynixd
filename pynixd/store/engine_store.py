@@ -34,16 +34,16 @@ from pynixd_store.nix_config import nix_environment, read_nix_config
 from pynixd_store.overlay import OverlayContent, check_mount
 from pynixd_store.source import Pieces
 
-from .. import store as store_package, substitutable
-from ..exceptions import OpNotImplementedError
+from .. import metrics, store as store_package, substitutable
 from ..op_routes import OpRoute, Owned
 from ..serde import StorePath
 from ..session import current, detached
 from ..write_router import Dump, Write, WriteClient, WriteRouter
 from .abilities import Unsupported
-from .base import Store
+from .base import Store, marking
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
+from .marks import referenced_paths
 from .no_daemon import NoDaemonStore
 from .sandbox_builder import input_rejected
 
@@ -704,7 +704,7 @@ class EngineStore(Store):
 
         return DerivationOutputMapBatchResponse(outputs=result)
 
-    # The wire of an engine store: `LocalDBStore` routes each operation, and sends the daemon's to the host.
+    # The wire of an engine store: the host's.
 
     async def create_conn(self) -> Connection:
         return await self.host.create_conn()
@@ -720,9 +720,38 @@ class EngineStore(Store):
             request, suppress_last=suppress_last, raise_on_error=raise_on_error, skip_probe=skip_probe
         )
 
-    async def execute(self, request: WireRequest, suppress_last: bool = False, skip_probe: bool = False) -> Any:
-        """Not served: `LocalDBStore.execute` routes each operation to the engine or to the daemon."""
-        raise OpNotImplementedError(f"{type(self).__name__} does not serve {type(request).__name__}")
+    async def execute(
+        self,
+        request: WireRequest,
+        suppress_last: bool = False,
+        skip_probe: bool = False,
+        mark: bool = True,
+    ) -> Any:
+        """Note the paths of *request*, then answer it: the engine's answer on the `pynixd` route, else the host's.
+
+        A routed store (`LocalDBStore`) sends this its batch operations and those on the `pynixd` route, with
+        `mark=False`, as it marked already. `mark` is `LocalDBStore.execute`'s. Nix's base defaults
+        (`wire_adapter`) never answer here: the engine answers derivers, and the host refuses a temporary root.
+        """
+        if mark and marking():
+            self.db.mark_paths(referenced_paths(request))
+        host = self.host
+        if (extended := self.EXTENDED.get(request.op)) is not None:
+            if not skip_probe:
+                await host.probe()
+            if answer := await getattr(self, extended)(request, suppress_last=suppress_last):
+                return answer
+            return await host.call(request, suppress_last=suppress_last)
+        owned = self.OWNED.get(request.op)
+        if owned is None or route_of(self, request.op) is not OpRoute.pynixd:
+            return await host.execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
+        if not skip_probe:
+            await host.probe()
+        answer = await self.own_answer(owned, request, suppress_last)
+        if answer is not None:
+            return answer
+        metrics.OP_FALLTHROUGH.labels(store_id=self.store_id, op=request.name).inc()
+        return await host.execute(request, suppress_last=suppress_last, skip_probe=True)
 
     # ── The lifetime ───────────────────────────────────────────────
 

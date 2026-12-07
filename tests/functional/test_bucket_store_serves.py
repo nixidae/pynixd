@@ -43,9 +43,10 @@ from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.daemon_extensions.query_closure import QueryClosureRequest
 from pynixd.daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
 from pynixd.daemon_extensions.query_derivation_output_map_batch import QueryDerivationOutputMapBatchRequest
-from pynixd.exceptions import BackendError, NoDaemonError
+from pynixd.exceptions import BackendError, PynixdError
 from pynixd.gc import Collector
 from pynixd.store import LocalDBStore
+from pynixd.store.engine_store import engine_store_of
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests._conftest.client_options import set_options
@@ -389,22 +390,45 @@ async def test_a_bucket_store_answers_each_query_op(tmp_path: Path) -> None:
 
 async def test_a_bucket_store_s_execute_refuses_what_a_handler_answers(tmp_path: Path) -> None:
     """The store's own `execute`, where pynixd calls it with no handler in front: temporary roots are the
-    handler's, and the store refuses them; derivers are the engine's."""
+    handler's, and the store refuses them; derivers are the engine's.
+
+    The engine store answers each request alone as the served store does, which a bucket store served as its
+    engine store needs."""
     source = f"local?root={tmp_path / 'source'}"
     leaf = await _nix("build", "--store", source, "--impure", "--no-link", "--print-out-paths", "--expr", LEAF)
     drv = await _nix("eval", "--store", source, "--impure", "--raw", "--expr", f"({LEAF}).drvPath")
+    built, derivation = StorePath(path=leaf), StorePath(path=drv)
+    absent = StorePath(path=f"{Path(leaf).parent}/{'0' * 32}-absent")
+    requests: dict[str, WireRequest] = {
+        "1": IsValidPathRequest(path=built),
+        "11": AddTempRootRequest(path=built),
+        "26": QueryPathInfoRequest(path=absent),
+        "29 short": QueryPathFromHashPartRequest(path="tooshort"),
+        "31 substitute": QueryValidPathsRequest(paths={built, absent}, substitute=1),
+        "33": QueryValidDeriversRequest(path=built),
+        "41": QueryDerivationOutputMapRequest(path=derivation),
+        "50": QueryPathInfosRequest(paths={built, absent}),
+        "106 held": QueryDerivationOutputMapBatchRequest(drv_paths={built, derivation}),
+    }
+    by_target: dict[str, dict[str, object]] = {}
     async with _bucket(tmp_path) as bucket:
         await _nix("copy", "--no-check-sigs", "--from", source, "--to", bucket.uri, leaf, drv)
         store = bucket.server.ctx.local_store
-        answers: dict[str, object] = {}
-        for case, request in {
-            "11": AddTempRootRequest(path=StorePath(path=leaf)),
-            "33": QueryValidDeriversRequest(path=StorePath(path=leaf)),
-        }.items():
-            try:
-                answers[case] = await store.execute(request)
-            except NoDaemonError as error:
-                answers[case] = str(error)
+        engine_store = engine_store_of(store)
+        assert engine_store is not None
+        for target_name, target in (("served", store), ("engine", engine_store)):
+            answers = by_target[target_name] = {}
+            for case, request in requests.items():
+                try:
+                    answer = await target.execute(request)
+                except PynixdError as error:
+                    answers[case] = re.sub(r"\x1b\[[0-9;]*m", "", str(error))
+                else:
+                    answers[case] = answer.model_dump(exclude={"logs"})
+    answers = by_target["served"]
     prefix = "pynixd: store local runs no Nix daemon, and pynixd has no answer of its own to "
     assert answers["11"] == f"{prefix}AddTempRootRequest", answers
-    assert {str(path) for path in answers["33"].paths} == {drv}, answers  # type: ignore[attr-defined]  # a response
+    assert answers["29 short"] == f"{prefix}QueryPathFromHashPartRequest", answers
+    assert answers["31 substitute"] == f"{prefix}QueryValidPathsRequest", answers
+    assert answers["33"] == {"paths": {Path(drv).name}}, answers
+    assert by_target["engine"] == answers

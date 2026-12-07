@@ -30,7 +30,7 @@ from .abilities import (
     VerifyStore,
 )
 from .base import Store, marking
-from .engine_store import EngineStore, engine_store_of
+from .engine_store import EngineStore, engine_store_of, route_of
 from .local_daemon import LocalStore
 from .marks import referenced_paths
 from .no_daemon import NoDaemonStore
@@ -355,24 +355,14 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         if mark and marking():
             self.db.mark_paths(referenced_paths(request))
         daemon = self._daemon
-        if (extended := EngineStore.EXTENDED.get(request.op)) is not None:
-            if not skip_probe:
-                await daemon.probe()
-            if answer := await getattr(self.engine_store, extended)(request, suppress_last=suppress_last):
-                return answer
-            return await daemon.call(request, suppress_last=suppress_last)
         owned = EngineStore.OWNED.get(request.op)
-        route = self.routes.get(request.op, OpRoute.daemon)
+        route = route_of(self, request.op)
+        if request.op in EngineStore.EXTENDED or (owned is not None and route is OpRoute.pynixd):
+            return await self.engine_store.execute(
+                request, suppress_last=suppress_last, skip_probe=skip_probe, mark=False
+            )
         if owned is None or route is OpRoute.daemon:
             return await daemon.execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
-        if route is OpRoute.pynixd:
-            if not skip_probe:
-                await daemon.probe()
-            answer = await self.engine_store.own_answer(owned, request, suppress_last)
-            if answer is not None:
-                return answer
-            metrics.OP_FALLTHROUGH.labels(store_id=self.store_id, op=request.name).inc()
-            return await daemon.execute(request, suppress_last=suppress_last, skip_probe=True)
         theirs = await daemon.execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
         await self._shadow(owned, request, theirs)
         return theirs
