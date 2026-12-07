@@ -50,8 +50,9 @@ if TYPE_CHECKING:
     from .source import Source
     from .store_layout import StoreLayout
 
-    Report = Callable[[Verbosity, str], Awaitable[None]]
-    Repair = Callable[[str], Awaitable[None]]
+    # Explicit: `framed_dump` and this module import each other, and a bare assignment read first is a variable.
+    type Report = Callable[[Verbosity, str], Awaitable[None]]
+    type Repair = Callable[[str], Awaitable[None]]
 
 log = structlog.get_logger(__name__)
 
