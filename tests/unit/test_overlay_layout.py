@@ -79,7 +79,7 @@ def test_a_relocated_store_takes_no_overlay() -> None:
 
 def test_an_overlay_store_reads_the_lower_store_too() -> None:
     store = LocalDBStore(_spec())
-    assert store._refuses_a_database() is None
+    assert store.engine_store.refuses_a_database() is None
     assert isinstance(store.engine.content, OverlayContent)
     assert store.engine.lower is not None
     assert store.engine.lower.kind is LowerKind.OVERLAY

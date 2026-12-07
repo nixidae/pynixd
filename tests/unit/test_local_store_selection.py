@@ -87,15 +87,15 @@ class TestOverlayRefusal:
 
     def test_an_overlay_store_is_refused(self) -> None:
         store = self._store(["--store", "local-overlay://?lower-store=/nix/lower"])
-        refusal = store._refuses_a_database()
+        refusal = store.engine_store.refuses_a_database()
         assert refusal is not None
         assert "local-overlay" in refusal
 
     def test_a_plain_store_is_not_refused(self) -> None:
-        assert self._store([])._refuses_a_database() is None
+        assert self._store([]).engine_store.refuses_a_database() is None
 
     def test_an_unrelated_argument_is_not_refused(self) -> None:
-        assert self._store(["--option", "cores", "4"])._refuses_a_database() is None
+        assert self._store(["--option", "cores", "4"]).engine_store.refuses_a_database() is None
 
 
 @pytest.mark.anyio
