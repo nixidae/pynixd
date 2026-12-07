@@ -112,7 +112,14 @@ class Content(Protocol):
         ...
 
     async def hash_of(self, path: str) -> tuple[str, int]:
-        """The SHA-256 of *path*'s NAR as hex, and its size, read again from the bytes; `OSError` when they are lost."""
+        """The SHA-256 of *path*'s NAR as hex, and its size, read again from the bytes.
+
+        `OSError` or `BucketObjectGone` when the bytes are lost: verify reports it and goes on.
+        """
+        ...
+
+    async def lost(self, path: str, invalidate: Callable[[], Awaitable[None]]) -> None:
+        """Retire *path*, whose bytes verify did not find: *invalidate* drops its row."""
         ...
 
     async def remove(self, base_name: str) -> int:
@@ -265,6 +272,10 @@ class DiskContent(Attached):
 
     async def hash_of(self, path: str) -> tuple[str, int]:
         return await anyio.to_thread.run_sync(verify.nar_hash_and_size, self.tree(path))
+
+    async def lost(self, path: str, invalidate: Callable[[], Awaitable[None]]) -> None:
+        del path
+        await invalidate()
 
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)

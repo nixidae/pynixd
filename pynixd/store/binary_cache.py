@@ -494,6 +494,10 @@ class BinaryCacheStore(Store):
         )
         await self._put_file(f"{info.path.hash_part()}.narinfo", text.encode(), content_type=NARINFO_TYPE)
 
+    async def has_file(self, name: str) -> bool:
+        """Whether the cache has file *name* now; `CacheFault` when it cannot say."""
+        return await self._has_file(name)
+
     async def put_log(self, drv: str, log: bytes) -> None:
         """Put *drv*'s build log as `log/<drv>`, uncompressed: Nix's `log-compression` defaults to none."""
         self._refuse_writes()

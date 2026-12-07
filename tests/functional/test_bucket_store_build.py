@@ -101,7 +101,7 @@ async def test_a_bucket_store_builds_on_a_builder_and_keeps_the_references(tmp_p
 
 
 async def test_a_bucket_store_refuses_what_it_cannot_do_in_nix_words(tmp_path: Path) -> None:
-    """A store with no files of its own optimises and verifies nothing: `require<T>`'s text (`store-cast.hh`).
+    """A store with no files of its own optimises nothing: `require<T>`'s text (`store-cast.hh`). It verifies.
 
     The refusal comes after `startWork`, so the daemon stays up and answers the next client.
     """
@@ -122,13 +122,12 @@ async def test_a_bucket_store_refuses_what_it_cannot_do_in_nix_words(tmp_path: P
         sock = Path(directory) / "sock"
         async with Server(stores={StoreId("local"): store}, unix_path=sock, ssh_port=None, http_port=None):
             uri = f"unix://{sock}"
-            refused: dict[str, tuple[bool, bool]] = {}
-            for name, command, ability in (
-                ("optimise", [str(NIX_BIN), "store", "optimise", "--store", uri], "Optimising the store"),
-                ("verify", [str(NIX_BIN.with_name("nix-store")), "--verify", "--store", uri], "Verifying the store"),
-            ):
-                rc, _stdout, stderr, _both = await run_subproc(command, verbose=False, expected_retcode=None)
-                refused[name] = (rc != 0, f"{ability} not supported by store 'local'" in stderr)
-            # `_nix` asserts the exit code: the daemon still answers after both refusals.
+            command = [str(NIX_BIN), "store", "optimise", "--store", uri]
+            rc, _stdout, stderr, _both = await run_subproc(command, verbose=False, expected_retcode=None)
+            refused = (rc != 0, "Optimising the store not supported by store 'local'" in stderr)
+            # `_nix` asserts the exit code: the daemon still answers after the refusal.
             await _nix("store", "info", "--store", uri)
-    assert refused == {"optimise": (True, True), "verify": (True, True)}
+            verify = [str(NIX_BIN.with_name("nix-store")), "--verify", "--check-contents", "--store", uri]
+            verified, _stdout, _stderr, _both = await run_subproc(verify, verbose=False, expected_retcode=None)
+    assert refused == (True, True)
+    assert verified == 0

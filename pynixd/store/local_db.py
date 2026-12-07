@@ -1207,9 +1207,9 @@ class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuild
 
 
 @final
-class BucketDBStore(LocalDBStore):
+class BucketDBStore(LocalDBStore, VerifyStore):
     """pynixd's store whose NARs and narinfos are in a bucket (nixidae/nixidae#1845): no file on this machine, so no
-    logs, verify, optimise or builds here yet."""
+    logs, optimise or builds here yet. Verify checks the bucket's objects against the database."""
 
 
 def write_router(store: Store) -> WriteRouter:

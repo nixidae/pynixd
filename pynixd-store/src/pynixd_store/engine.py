@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from functools import partial
 from typing import TYPE_CHECKING
 
 import anyio.to_thread
@@ -26,7 +27,7 @@ from .active_builds import ActiveBuilds
 from .collector import Collection
 from .content import DiskContent, PutOptions, dump_tree
 from .content_address import parse_any_sha256
-from .errors import NoFiles
+from .errors import BucketObjectGone, NoFiles
 from .framed_dump import add_framed_dump
 from .hintfmt import WARNING_PREFIX, magenta, show_error
 from .liveness import unlink_stale_auto_roots, walk_roots
@@ -753,8 +754,6 @@ class StoreEngine:
         `RepairError`; with it, a modified link goes, and a lost or modified
         path is repaired.
         """
-        if not self.keeps_files:
-            raise NoFiles(f"store {self._name} keeps no files on this machine, so it has no store directory to verify")
         if not self.writes:
             raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd verifies no store")
         if not self.writable:
@@ -855,7 +854,7 @@ class StoreEngine:
                 can_invalidate = False
         if can_invalidate:
             await report(Verbosity.INFO, f"path '{key}' disappeared, removing from database...")
-            await self.invalidate_path(key)
+            await self.content.lost(key, partial(self.invalidate_path, key))
             return errors
         await report(Verbosity.ERROR, f"path '{key}' disappeared, but it still has valid referrers!")
         if repair is None:
@@ -889,7 +888,7 @@ class StoreEngine:
                     continue
                 await report(Verbosity.TALKATIVE, f"checking contents of '{key}'")
                 current_hex, current_size = await self.content.hash_of(key)
-            except OSError as exc:
+            except (OSError, BucketObjectGone) as exc:
                 # Nix logs its own `Error` here (`logError`); an OSError's text
                 # is not Nix's, so only the level and the prefix match.
                 if await self.is_valid_path_uncached(key):

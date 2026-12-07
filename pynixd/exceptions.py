@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.exceptions import DaemonProtocolError
-from pynixd_store.errors import BucketFault, PynixdError as PynixdError
+from pynixd_store.errors import BucketFault, BucketObjectGone, PynixdError as PynixdError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -58,7 +58,7 @@ def error_traces(ex: BaseException) -> tuple[str, ...]:
     return ()
 
 
-class NarGone(BucketFault):
+class NarGone(BucketObjectGone):
     """A narinfo names a NAR the cache no longer serves: Nix's `SubstituteGone`."""
 
 

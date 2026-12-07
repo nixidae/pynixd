@@ -35,7 +35,7 @@ from . import build_log, optimise as hard_links, register
 from .bucket_nar_tables import BucketNar
 from .content import Attached, Placed
 from .drv_parser import parse_store_drv
-from .errors import BucketFault as BucketFault, NoFiles as NoFiles
+from .errors import BucketFault as BucketFault, BucketObjectGone, NoFiles as NoFiles
 from .hintfmt import magenta
 from .nar_check import CheckedSource, NarCheck, check_source
 from .nar_parse import Contents, NarParser, Regular
@@ -96,6 +96,10 @@ class NarBucket(Protocol):
         """Delete object *name*; one that is gone already is no error."""
         ...
 
+    async def has_file(self, name: str) -> bool:
+        """Whether object *name* is there now; `BucketFault` when the bucket cannot say."""
+        ...
+
     async def put_log(self, drv: str, log: bytes) -> None:
         """Put *log* as `log/<drv>`, which `nix log` reads of a cache (`BinaryCacheStore::addBuildLog`)."""
         ...
@@ -149,15 +153,22 @@ class BucketContent(Attached):
             return False
         if expected == bytes(32):
             return True
-        sha256 = hashlib.sha256()
         try:
-            async with contextlib.aclosing(self.bucket.stream_object(nar.url, nar.compression)) as pieces:
-                async for piece in pieces:
-                    sha256.update(piece)
+            digest, _size = await self._hash(nar)
         except BucketFault:
             log.warning("bucket_nar_unreadable", path=path, url=nar.url, exc_info=True)
             return False
-        return sha256.digest() == expected
+        return digest == expected
+
+    async def _hash(self, nar: BucketNar) -> tuple[bytes, int]:
+        """The SHA-256 of the NAR in object *nar*, hashed as it streams, and its size."""
+        sha256 = hashlib.sha256()
+        size = 0
+        async with contextlib.aclosing(self.bucket.stream_object(nar.url, nar.compression)) as pieces:
+            async for piece in pieces:
+                sha256.update(piece)
+                size += len(piece)
+        return sha256.digest(), size
 
     async def entries(self) -> list[str]:
         """The base name of each valid path, and of each row an add or a delete left: the collector's walk."""
@@ -289,13 +300,45 @@ class BucketContent(Attached):
             return True
 
     async def present(self) -> set[str]:
-        raise NoFiles(f"store {self._name} has no store directory to verify: its NARs are in a bucket")
+        """The base names of the valid paths whose object the bucket holds now, one question per object.
+
+        A fault raises, and verify stops: the database is the only catalog, so a path read as lost is removed.
+        """
+        found: dict[str, bool] = {}
+        names: set[str] = set()
+        for path in await self.engine.query_all_valid_paths():
+            nar = await self.stored(path.path)
+            if nar is None:
+                continue
+            if nar.url not in found:
+                found[nar.url] = await self.bucket.has_file(nar.url)
+            if found[nar.url]:
+                names.add(path.name)
+        return names
 
     async def check_links(self, report: Report, *, repair: bool) -> bool:
-        raise NoFiles(f"store {self._name} has no links directory: its NARs are in a bucket")
+        """No pass: a bucket shares an object between paths by its row, with no `.links` entry to check."""
+        del report, repair
+        return False
 
     async def hash_of(self, path: str) -> tuple[str, int]:
-        raise NoFiles(f"store {self._name} hashes no NAR for '{magenta(path)}' in verify")
+        nar = await self.stored(path)
+        if nar is None:
+            raise BucketObjectGone(f"store {self._name} names no NAR object for '{magenta(path)}'")
+        digest, size = await self._hash(nar)
+        return digest.hex(), size
+
+    async def lost(self, path: str, invalidate: Callable[[], Awaitable[None]]) -> None:
+        """The row, then the narinfo, and the object when no other row names it, under the path's lock.
+
+        An add that put the object back since the existence pass keeps the path.
+        """
+        async with self.hold(path):
+            nar = await self.stored(path)
+            if nar is not None and await self.bucket.has_file(nar.url):
+                return
+            await invalidate()
+            await self.remove_locked(path)
 
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         """The log in the bucket, where a client of the cache reads it; no file on this machine.

@@ -30,7 +30,7 @@ from pynixd_store.content import PutOptions
 from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
-from pynixd_store.errors import BucketFault
+from pynixd_store.errors import BucketFault, BucketObjectGone
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.register import RegistrationError
@@ -320,6 +320,10 @@ class _Failing:
     def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
         return self._cache.stream_object(url, compression)
 
+    async def has_file(self, name: str) -> bool:
+        self._maybe("has_file")
+        return await self._cache.has_file(name)
+
     async def put_log(self, drv: str, log: bytes) -> None:
         self._maybe("put_log")
         await self._cache.put_log(drv, log)
@@ -339,6 +343,83 @@ def _objects(cache: LocalBinaryCacheStore) -> list[str]:
 
 async def _say_nothing(_level: Verbosity, _text: str) -> None:
     pass
+
+
+async def _verify(engine: StoreEngine, *, check_contents: bool) -> tuple[bool, list[str]]:
+    lines: list[str] = []
+
+    async def report(_level: Verbosity, text: str) -> None:
+        lines.append(text)
+
+    return await engine.verify_store(check_contents=check_contents, report=report), lines
+
+
+async def _two_paths(engine: StoreEngine) -> BucketNar:
+    """HELLO and TWIN, each with an object of its own; the row of HELLO."""
+    for path, contents in ((HELLO, b"hello\n"), (TWIN, b"twin\n")):
+        nar = _nar(contents)
+        await _add(engine, await _info(path, nar), nar)
+    stored = await engine.db.bucket_nar.find(HELLO)
+    assert stored is not None
+    return stored
+
+
+async def test_verify_finds_a_whole_bucket_whole(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, _cache):
+        await _two_paths(engine)
+        errors, lines = await _verify(engine, check_contents=True)
+        assert not errors
+        assert lines == [
+            "reading the Nix store...",
+            "checking path existence...",
+            "checking store hashes...",
+            f"checking contents of '{HELLO}'",
+            f"checking contents of '{TWIN}'",
+        ]
+
+
+async def test_verify_retires_a_path_whose_object_is_gone(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        stored = await _two_paths(engine)
+        (cache.path / stored.url).unlink()  # noqa: ASYNC240 -- test setup
+        errors, lines = await _verify(engine, check_contents=False)
+        assert not errors
+        assert f"path '{HELLO}' disappeared, removing from database..." in lines
+        assert not await engine.is_valid_path_uncached(HELLO)
+        assert await engine.db.bucket_nar.find(HELLO) is None
+        # A client of the cache is not sent to the NAR that went.
+        assert await cache.get_narinfo(StorePath(path=HELLO)) is None
+        assert await engine.is_valid_path_uncached(TWIN)
+        assert await cache.get_narinfo(StorePath(path=TWIN)) is not None
+
+
+async def test_a_bucket_that_cannot_answer_stops_verify_and_keeps_every_path(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        await _two_paths(engine)
+        _content(engine).bucket = _Failing(cache, "has_file")
+        with pytest.raises(BucketFault):
+            await _verify(engine, check_contents=False)
+        for path in (HELLO, TWIN):
+            assert await engine.is_valid_path_uncached(path)
+            assert await cache.get_narinfo(StorePath(path=path)) is not None
+
+
+async def test_verify_finds_a_modified_object(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        stored = await _two_paths(engine)
+        (cache.path / stored.url).write_bytes(lzma.compress(_nar(b"damaged!!!\n"), format=lzma.FORMAT_XZ))  # noqa: ASYNC240 -- test setup
+        errors, lines = await _verify(engine, check_contents=True)
+        assert errors
+        assert any(line.startswith(f"path '{HELLO}' was modified! expected hash") for line in lines)
+        assert await engine.is_valid_path_uncached(HELLO)
+
+
+async def test_a_lost_object_is_an_answer_and_not_a_fault(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        stored = await _two_paths(engine)
+        (cache.path / stored.url).unlink()  # noqa: ASYNC240 -- test setup
+        with pytest.raises(BucketObjectGone):
+            await _content(engine).hash_of(HELLO)
 
 
 async def test_a_shared_object_goes_with_its_last_path(tmp_path: Path) -> None:

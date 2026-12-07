@@ -58,7 +58,7 @@ DATABASE = {WritableStore, IndexedStore, BuildingStore, GcStore, PolicyGcStore, 
 
 DECLARED: dict[type[Store], set[type[Ability]]] = {
     DiskDBStore: DATABASE | {LogStore, VerifyStore, OptimiseStore, LocalFSStore, LocalBuildStore},
-    BucketDBStore: DATABASE,
+    BucketDBStore: DATABASE | {VerifyStore},
     DaemonStore: {
         WritableStore,
         IndexedStore,
