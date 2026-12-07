@@ -815,6 +815,60 @@ suite prove that.
    answers**, with User's decision: the bucket keeps build logs, verifies,
    and republishes the narinfo on `add_signatures`. Functional tests on the
    directory and moto buckets.
+   As built:
+   - `StoreEngine(content, lower)` in `pynixd_store`: `content.py`
+     (`Content`, `DiskContent`), `overlay.py` (`OverlayContent`),
+     `bucket_content.py` (`BucketContent`), `lower.py` (`Lower`).
+     `BucketEngine`, `LayeredEngine`, `OverlayEngine` and `LowerStoreEngine`
+     are gone. The engine keeps its Nix-named methods; callers move in
+     step 9.
+   - `add_to_store` is one algorithm: the content's path lock, validity
+     again under it, then `Content.put`. Only the commit of the rows is
+     shielded, so a disk add's registration checks are cancellable now.
+   - **Deviates:** no `put_dump`. Each content says `keeps_files`; the
+     engine adds a dump with `add.add_dump` when the content keeps files,
+     and frames it as a NAR otherwise (`framed_dump.py`).
+   - **Deviates:** no `LocalContent` protocol. `optimise` is on `Content`;
+     `BucketDBStore` does not declare `OptimiseStore`, so `require` refuses
+     it in Nix's words before the engine. `read_file` is
+     `read_derivation`.
+   - **Deviates:** `Lower` is a part with two kinds, an overlay's lower
+     store (opened read-only) and a build pod's farm, not a
+     `LocalEngineStore`. It wraps the lower store's own engine at the four
+     points.
+   - `Content` has hooks the table does not name: `hold` (the path lock),
+     `signed` (the merge of `add_signatures`), `present`, `check_links`,
+     `hash_of` and `lost` (verify), and `collected` (the overlay remounts
+     after a collection).
+   - The bucket republishes the narinfo on `add_signatures` under the
+     path's lock, and writes it **before** the row commits: `nix store
+     sign` sends only a signature the path info lacks (`sigs.cc:137`), so a
+     row that took a signature the narinfo refused is never sent again. A
+     refused narinfo fails the client after `startWork` and changes
+     nothing.
+   - The bucket keeps a build log as `log/<drv>`, where `nix log` reads a
+     cache's log. A second log of one derivation replaces the first, as
+     `BinaryCacheStore::addBuildLog` does; a disk store keeps the first, as
+     `LocalStore::addBuildLog` does. `BucketDBStore` declares `LogStore`.
+   - The bucket verifies (`BucketDBStore` declares `VerifyStore`). It asks
+     the bucket for each object once. A bucket that cannot answer stops
+     verify and keeps every path: the database is the only catalog. A path
+     whose object is lost loses its row, its narinfo, and its object when
+     no row shares it. With `--check-contents`, a lost object is an error
+     line and verify goes on. It has no link pass and prints nothing for
+     it. Verify prints "disappeared, removing" before `lost` checks again
+     under the lock, which keeps a path whose object came back.
+   - A read-only bucket store refuses optimise, as every read-only store
+     does. Before, it answered empty statistics.
+   - A store with no files refuses a tree of files with "keeps no files on
+     this machine", in place of naming the bucket.
+   - Flakes under host load, each green alone: the zygote timeout (three
+     out of three), and the fake goal of
+     `test_keep_going_and_max_jobs::test_the_answer_keeps_the_order_of_the_request`,
+     which lacks the field a slow goal reads (nixidae/nixidae#1812).
+     nixidae/nixidae#1865 as in step 7.
+   - The Kubernetes provisioning suite fails the same five phases as step
+     7 and main after the `Lower` commit, which the build pod's farm uses.
 9. **The split**, three landings, smallest first:
    - **9a. The bucket** is served as `EngineStore`, not `LocalDBStore`
      (after 2, 5 and 8). It proves P3 before the builder moves.

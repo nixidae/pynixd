@@ -47,6 +47,15 @@ Locks per store path held in the process (`PathLocks`, `pynixd-store/src/pynixd_
 ### Bucket Store
 A local store whose NARs and narinfos are in a binary cache, with no file on this machine (`LocalSocketStoreSpec.bucket`, `BucketContent` in `pynixd-store/src/pynixd_store/bucket_content.py`). The store database is the authority: `PynixdBucketNar` names each path's NAR object, so a read takes no narinfo request. Two paths with one NAR share one object, which goes with its last path. The bucket is a cache any Nix reads, signed by the store's key. One pynixd writes a bucket.
 
+### Content
+The part of a `StoreEngine` that says where a store's bytes are (`Content`, `pynixd-store/src/pynixd_store/content.py`). The engine runs Nix's algorithms (add, register, collect, verify) and calls its content for the bytes: put, read, remove, hash, keep a build log. `DiskContent` keeps a tree in the store directory; `OverlayContent` (`overlay.py`) keeps the upper layer of an OverlayFS mount; `BucketContent` keeps NAR objects in a binary cache and keeps no file on this machine (`keeps_files` is false).
+
+### Lower
+The part of a `StoreEngine` for a read-only store under it, as Nix's `LocalOverlayStore` holds `lowerStore` (`Lower`, `pynixd-store/src/pynixd_store/lower.py`). It has two kinds: an overlay's lower store, and a build pod's farm. The engine consults it for validity (a miss copies the lower closure up), files, delete and realisations.
+
+### Framed Dump
+A dump that a store with no files takes as a NAR (`pynixd-store/src/pynixd_store/framed_dump.py`). The engine spools and hashes the dump. A flat or text dump is one file, so its NAR is the dump inside a regular file's framing; a NAR dump is its own NAR. The engine then adds that NAR as any other add. A disk store writes the dump as a tree instead (`add.add_dump`).
+
 ### DAG (Directed Acyclic Graph)
 The dependency graph of derivations. `pynixd`'s scheduler is "DAG-aware," meaning it understands the order in which builds must execute based on their dependencies.
 
