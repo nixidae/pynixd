@@ -21,26 +21,35 @@ from pynixd_store import collect, unclean
 from pynixd_store.autogc import AutoGC, free_space
 from pynixd_store.bucket_content import BucketContent
 from pynixd_store.create_store import check_read_only_store, open_local_store
+from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
 from pynixd_store.errors import PynixdError
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.lower import LowerKind
 from pynixd_store.nix_config import nix_environment, read_nix_config
 from pynixd_store.overlay import OverlayContent, check_mount
+from pynixd_store.source import Pieces
 
 from .. import store as store_package
 from ..exceptions import OpNotImplementedError
-from ..write_router import WriteRouter
+from ..session import current, detached
+from ..write_router import Dump, Write, WriteClient, WriteRouter
+from .abilities import Unsupported
 from .base import Store
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .no_daemon import NoDaemonStore
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterable, Mapping, Set as AbstractSet
 
+    from nix_daemon_protocol.signature import Signature
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
+    from pynixd_store.add import ImportSettings
     from pynixd_store.drv_parser import Derivation
+    from pynixd_store.local_store_db import SyncReader
+    from pynixd_store.source import Source
     from pynixd_store.temp_roots import RootWriter
 
     from ..config import LocalSocketStoreSpec
@@ -156,6 +165,157 @@ class EngineStore(Store):
         if parsed is not None or not self.mode.has_daemon:
             return parsed
         return await self.host.read_derivation(drv_store_path)
+
+    # ── Nix's store methods, over the engine ─────────────────────────
+
+    def _session_reader(self) -> SyncReader | None:
+        """The session's synchronous reader when it reads this store's database, else `None`.
+
+        A session opens its reader on the local store. A backend that answers for that session, a path
+        `ctx.output_locations` maps to it, reads its own database through the pool (nixidae/nixidae#1358).
+        """
+        client = current().client
+        reader = client.sync_reader if client is not None else None
+        return reader if reader is not None and reader.db_path == self.db.db_path else None
+
+    async def is_valid_path(self, path: StorePath) -> bool:
+        """`isValidPath`. The session's synchronous reader answers when it can: it skips the `aiosqlite` thread
+        hop, which is most of the cost, and one build asks once for each derivation of its closure."""
+        return await self.engine.is_valid_path(str(path), reader=self._session_reader())
+
+    async def query_path_info(self, path: StorePath) -> ValidPathInfo | None:
+        """`queryPathInfo`: the engine's database, never the path-info cache.
+
+        Another process writes the same database: the host's daemon on a node
+        that shares the host's `/nix`, and its collector deletes paths this
+        process never hears of. A cached entry then answers valid for up to
+        300 s for a path that is gone (nixkube's `ciStoreServer` guest test,
+        2026-11-28). The session reader answers in microseconds, so the cache
+        buys nothing here.
+        """
+        return await self.engine.query_path_info(str(path), reader=self._session_reader())
+
+    async def query_path_infos(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
+        """The info of each of *paths* the store holds: the database, never the path-info cache."""
+        names = [str(path) for path in paths]
+        return await self.engine.query_path_infos(names) if names else []
+
+    async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]:
+        """`queryValidPaths` without substitution: the engine holds no substituter, the goals do."""
+        if substitute:
+            raise Unsupported(f"store {self.store_id} substitutes nothing itself: the goals substitute")
+        return await self.engine.query_valid_paths(str(path) for path in paths)
+
+    async def query_path_from_hash_part(self, hash_part: str) -> StorePath | None:
+        """`queryPathFromHashPart` (`local-store.cc:958`)."""
+        return await self.engine.query_path_from_hash_part(hash_part)
+
+    async def query_all_valid_paths(self) -> set[StorePath]:
+        """`queryAllValidPaths`."""
+        return await self.engine.query_all_valid_paths()
+
+    async def query_referrers(self, path: StorePath) -> set[StorePath]:
+        """`queryReferrers`."""
+        return await self.engine.query_referrers(str(path))
+
+    async def query_valid_derivers(self, path: StorePath) -> set[StorePath]:
+        """`queryValidDerivers`."""
+        return await self.engine.query_valid_derivers(str(path))
+
+    async def query_closure(self, paths: Iterable[StorePath]) -> set[StorePath]:
+        return await self.engine.query_closure(str(path) for path in paths)
+
+    async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
+        return await self.engine.query_closure_with_info(str(path) for path in paths)
+
+    async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
+        """From the database alone: a placement asks once per build, and needs no info but the size."""
+        return await self.engine.query_closure_sizes([str(path) for path in paths])
+
+    async def query_path_from_nar_hash(self, nar_hash: str) -> StorePath | None:
+        """The database's index, or `None` when pynixd reads no database."""
+        if not self.engine.db.active:
+            return None
+        return await self.engine.query_path_from_nar_hash(nar_hash)
+
+    async def find_roots(self) -> list[tuple[str, str]]:
+        """`findRoots`, uncensored (`gc.cc:319`): each link and the path it names.
+
+        As on the daemon route (`find_roots` of `DaemonStore`), the host's idle
+        pooled workers go first: each holds a temporary root for each path it
+        took, which no client holds. Nix tidies in the walk; pynixd only with `pynixd_writes`.
+        """
+        await self.host.retire_idle_connections()
+        return await self.engine.find_roots(tidy=self.mode.pynixd_writes)
+
+    async def contents_good(self, path: str) -> bool:
+        """`Worker::pathContentsGood` (`worker.cc:553`) without its cache and its lines."""
+        return await self.engine.contents_good(path)
+
+    async def import_settings(self) -> ImportSettings:
+        """What `addToStore` reads of this store's Nix settings. Read once, as the daemon reads them."""
+        return await self.engine.settings()
+
+    async def nar_pieces(self, path: StorePath) -> AsyncGenerator[bytes]:
+        """The NAR of *path*, as the engine holds it (`StoreEngine.nar_pieces`)."""
+        async with contextlib.aclosing(self.engine.nar_pieces(path)) as pieces:
+            async for piece in pieces:
+                yield piece
+
+    # ── Writes, through the router ─────────────────────────────────
+
+    async def add_to_store(
+        self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
+    ) -> None:
+        """Op 39 on the route the router picks: the engine or the daemon."""
+        write = Write(op="AddToStoreNar", repair=repair, info=info)
+        with detached():
+            await self.router.add_to_store(write, source, dont_check_sigs=dont_check_sigs, client=WriteClient())
+
+    async def add_multiple_to_store(
+        self,
+        count: int,
+        paths: AsyncIterator[tuple[ValidPathInfo, Source]],
+        *,
+        repair: bool = False,
+        dont_check_sigs: bool = False,
+    ) -> None:
+        """Op 44 on the route the router picks: the engine, the daemon, or the engine with the daemon per path."""
+        write = Write(op="AddMultipleToStore", repair=repair)
+        with detached():
+            await self.router.add_multiple_to_store(
+                write, count, paths, dont_check_sigs=dont_check_sigs, client=WriteClient()
+            )
+
+    async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
+        """`Store::addTextToStore`: an AddToStore of `text:sha256`, on that op's route."""
+
+        async def body() -> AsyncIterator[bytes]:
+            yield drv_bytes(text)
+
+        async def unsigned(info: ValidPathInfo, conn: Connection | None) -> ValidPathInfo:
+            return info
+
+        with detached():
+            async with Pieces(body()) as source:
+                info = await self.router.add_to_store_from_dump(
+                    Write(op="AddToStore", dump=Dump(name, "text:sha256", frozenset(references))),
+                    source,
+                    client=WriteClient(),
+                    sign=unsigned,
+                )
+        return str(info.path)
+
+    async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None:
+        """AddSignatures (op 37) on the route the router picks."""
+        await self.router.add_signatures(str(path), sigs)
+
+    async def register_valid_paths(self, infos: Iterable[ValidPathInfo]) -> None:
+        """Make *infos* valid in Nix's own tables, as `LocalStore::registerValidPaths` does.
+
+        Only a store with `pynixd_writes` on may call this (`StoreEngine.register_valid_paths`).
+        """
+        await self.engine.register_valid_paths(infos)
 
     # The wire of an engine store: `LocalDBStore` routes each operation, and sends the daemon's to the host.
 
