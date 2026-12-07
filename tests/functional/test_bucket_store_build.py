@@ -6,6 +6,7 @@ builder, gives it the input's output from the bucket, and keeps each output in t
 
 from __future__ import annotations
 
+import lzma
 import os
 import tempfile
 from contextlib import asynccontextmanager
@@ -17,6 +18,7 @@ import asyncssh
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec, SSHSubprocessStoreSpec
+from pynixd.nar import NarRegular, write_nar
 from pynixd.op_routes import OpRoute
 from pynixd.store import LocalDBStore, SSHSubprocessStore
 from pynixd_store.store_path import StorePath
@@ -170,6 +172,36 @@ async def test_a_signature_the_bucket_refuses_fails_the_client_and_goes_at_the_n
         signed = narinfo.read_text()  # noqa: ASYNC240 -- test check
     assert (refused != 0, "Permission denied" in stderr) == (True, True), stderr
     assert ("other:" in unsigned, "other:" in signed) == (False, True)
+
+
+async def test_a_bucket_store_verifies_a_path_and_cannot_repair_it_alone(tmp_path: Path) -> None:
+    """Verify walks a real path, finds its object modified, and repair has nothing to repair it from.
+
+    `Store::repairPath` (`entry-points.cc:118`) substitutes the path, else builds its deriver. An added path has
+    neither, so Nix's text comes back (`cannot repair path`), and the daemon answers the next client.
+    """
+    source = tmp_path / "verified.txt"
+    source.write_text("verified in the bucket\n")  # noqa: ASYNC240 -- test setup
+    cache = tmp_path / "cache"
+    verify = [str(NIX_BIN.with_name("nix-store")), "--verify", "--check-contents"]
+    async with _bucket_server(tmp_path) as uri:
+        path = await _nix("store", "add", "--store", uri, str(source))
+        whole, _stdout, whole_err, _both = await run_subproc(
+            [*verify, "--store", uri], verbose=False, expected_retcode=None
+        )
+        narinfo = (cache / f"{StorePath(path=path).hash_part()}.narinfo").read_text()  # noqa: ASYNC240 -- test setup
+        url = next(line.split(": ", 1)[1] for line in narinfo.splitlines() if line.startswith("URL: "))
+        damaged = lzma.compress(write_nar(NarRegular(b"modified\n")), format=lzma.FORMAT_XZ)
+        (cache / url).write_bytes(damaged)  # noqa: ASYNC240 -- test setup
+        found, _stdout, found_err, _both = await run_subproc(
+            [*verify, "--store", uri], verbose=False, expected_retcode=None
+        )
+        repair = [*verify, "--repair", "--store", uri]
+        repaired, _stdout, repair_err, _both = await run_subproc(repair, verbose=False, expected_retcode=None)
+        await _nix("store", "info", "--store", uri)
+    assert whole == 0, whole_err
+    assert (found != 0, f"path '{path}' was modified!" in found_err) == (True, True), found_err
+    assert (repaired != 0, f"cannot repair path '{path}'" in repair_err) == (True, True), repair_err
 
 
 async def test_a_build_log_a_client_sends_goes_to_the_bucket(tmp_path: Path) -> None:

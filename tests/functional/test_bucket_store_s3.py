@@ -99,6 +99,18 @@ async def test_a_bucket_store_on_s3(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                         await store.engine.add_to_store(wrong, Pieces(_bytes(nar)), repair=False)
                 assert {name async for name in cache.bucket.names()} == stored
                 assert len([name for name in stored if name.startswith("nar/")]) == 2
+                other = tmp_path / "other.sec"
+                other.write_text(await _nix("key", "generate-secret", "--key-name", "other"))  # noqa: ASYNC240 -- test setup
+                uri = f"unix://{sock}"
+                sign = [str(NIX_BIN), "store", "sign", "--store", uri, "--key-file", str(other), small]
+                signed, _stdout, sign_err, _both = await run_subproc(sign, verbose=False, expected_retcode=None)
+                assert signed == 0, sign_err
+                narinfo = await cache._get_file(f"{StorePath(path=small).hash_part()}.narinfo")  # noqa: SLF001 -- what a cache client reads
+                assert narinfo is not None
+                assert "Sig: other:" in narinfo
+                verify = [str(NIX_BIN.with_name("nix-store")), "--verify", "--check-contents", "--store", uri]
+                verified, _stdout, verify_err, _both = await run_subproc(verify, verbose=False, expected_retcode=None)
+                assert verified == 0, verify_err
                 results = await store.engine.collect_garbage(
                     GCOptions(GCAction.DELETE_DEAD), settings=GCSettings(), report=_say_nothing
                 )
