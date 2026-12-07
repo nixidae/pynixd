@@ -24,6 +24,7 @@ from pynixd.config import LocalBinaryCacheSpec
 from pynixd.nar import NarRegular, write_nar
 from pynixd_store.add import AddError
 from pynixd_store.bucket_content import BucketContent, NoFiles, StoredFile
+from pynixd_store.build_log import BuildLogError, log_path
 from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.content import PutOptions
 from pynixd_store.content_address import Method
@@ -190,6 +191,18 @@ async def test_signing_an_invalid_path_publishes_nothing(tmp_path: Path) -> None
         assert await cache.get_narinfo(StorePath(path=HELLO)) is None
 
 
+async def test_a_build_log_goes_to_the_bucket_and_not_to_the_disk(tmp_path: Path) -> None:
+    drv = "00000000000000000000000000000003-hello.drv"
+    async with _lab(tmp_path) as (engine, cache):
+        await engine.add_build_log(drv, [b"building\n", b"done\n"])
+        assert (cache.path / "log" / drv).read_bytes() == b"building\ndone\n"  # noqa: ASYNC240 -- test check
+        await engine.add_build_log(drv, b"again\n")
+        assert (cache.path / "log" / drv).read_bytes() == b"again\n"  # noqa: ASYNC240 -- test check
+        assert not log_path(engine.layout.log_dir, drv).exists()  # noqa: ASYNC240 -- test check
+        with pytest.raises(BuildLogError):
+            await engine.add_build_log("not-a-derivation", b"x")
+
+
 async def test_a_valid_path_reads_nothing_of_the_source(tmp_path: Path) -> None:
     nar = _nar(b"once\n")
     async with _lab(tmp_path) as (engine, _cache):
@@ -306,6 +319,10 @@ class _Failing:
 
     def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
         return self._cache.stream_object(url, compression)
+
+    async def put_log(self, drv: str, log: bytes) -> None:
+        self._maybe("put_log")
+        await self._cache.put_log(drv, log)
 
     async def delete_file(self, name: str) -> None:
         if name.startswith("nar/"):

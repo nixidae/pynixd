@@ -25,6 +25,12 @@ class BuildLogError(PynixdError):
     """The name is not a derivation's base name, as `addBuildLog` asserts."""
 
 
+def check_drv_base_name(drv_base_name: str) -> None:
+    """Refuse a name that is not a derivation's base name, as `addBuildLog` asserts."""
+    if "/" in drv_base_name or not drv_base_name.endswith(".drv"):
+        raise BuildLogError(f"not a derivation's base name: '{drv_base_name}'")
+
+
 def log_path(log_dir: Path, drv_base_name: str) -> Path:
     """`<logDir>/drvs/<name[:2]>/<name[2:]>.bz2` (`local-store.cc:1652`).
 
@@ -41,8 +47,7 @@ def add_build_log(log_dir: Path, drv_base_name: str, log: bytes | Iterable[bytes
     A log in pieces is compressed a piece at a time, so a large log is never
     a second copy in memory.
     """
-    if "/" in drv_base_name or not drv_base_name.endswith(".drv"):
-        raise BuildLogError(f"not a derivation's base name: '{drv_base_name}'")
+    check_drv_base_name(drv_base_name)
     destination = log_path(log_dir, drv_base_name)
     if destination.exists():
         return

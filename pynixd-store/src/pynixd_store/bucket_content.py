@@ -96,6 +96,10 @@ class NarBucket(Protocol):
         """Delete object *name*; one that is gone already is no error."""
         ...
 
+    async def put_log(self, drv: str, log: bytes) -> None:
+        """Put *log* as `log/<drv>`, which `nix log` reads of a cache (`BinaryCacheStore::addBuildLog`)."""
+        ...
+
 
 class BucketContent(Attached):
     """The NARs of a store, in a bucket: the catalog's `PynixdBucketNar` names each path's object.
@@ -285,7 +289,13 @@ class BucketContent(Attached):
             return True
 
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
-        await anyio.to_thread.run_sync(build_log.add_build_log, self.layout.log_dir, drv, log)
+        """The log in the bucket, where a client of the cache reads it; no file on this machine.
+
+        A second log of one derivation replaces the first, as `BinaryCacheStore::addBuildLog`
+        (`binary-cache-store.cc:753`) does; `LocalStore::addBuildLog` (`local-store.cc:1645`) keeps the first.
+        """
+        build_log.check_drv_base_name(drv)
+        await self.bucket.put_log(drv, log if isinstance(log, bytes) else b"".join(log))
 
     async def recover(self, since: int) -> tuple[list[str], list[str]]:
         """Finish each add and delete that stopped part way, before the store serves.

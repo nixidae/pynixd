@@ -25,7 +25,7 @@ from abc import abstractmethod
 from collections import deque
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, NoReturn, Protocol
+from typing import TYPE_CHECKING, Any, Final, NoReturn, Protocol
 
 import anyio
 import anyio.to_thread
@@ -73,6 +73,9 @@ log = structlog.get_logger(__name__)
 
 NAR_PIECE = 1024 * 1024
 """The most one `read` of a codec returns."""
+
+LOG_TYPE: Final = "text/plain; charset=utf-8"
+"""The content type of a build log, as `BinaryCacheStore::addBuildLog` (`binary-cache-store.cc:760`) puts it."""
 
 
 @dataclass(frozen=True)
@@ -490,6 +493,11 @@ class BinaryCacheStore(Store):
             info, url=nar.url, compression=nar.compression, file_hash=nar.file_hash, file_size=nar.file_size
         )
         await self._put_file(f"{info.path.hash_part()}.narinfo", text.encode(), content_type=NARINFO_TYPE)
+
+    async def put_log(self, drv: str, log: bytes) -> None:
+        """Put *drv*'s build log as `log/<drv>`, uncompressed: Nix's `log-compression` defaults to none."""
+        self._refuse_writes()
+        await self._put_file(f"log/{drv}", log, content_type=LOG_TYPE)
 
     async def delete_file(self, name: str) -> None:
         """Delete file *name* of a writable cache; a file that is gone is no error."""
