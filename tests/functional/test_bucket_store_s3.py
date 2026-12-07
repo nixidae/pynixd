@@ -20,7 +20,8 @@ from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd import Server
 from pynixd.config import S3BinaryCacheSpec
-from pynixd.store import LocalDBStore, S3BinaryCacheStore
+from pynixd.store import S3BinaryCacheStore
+from pynixd.store.bucket_store import BucketStore
 from pynixd.store.s3_upload import MIN_PART
 from pynixd_store.add import AddError
 from pynixd_store.collect import GCOptions, GCSettings
@@ -66,7 +67,7 @@ async def test_a_bucket_store_on_s3(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             multipart_chunk_size=MIN_PART,
             key_write_interval=0,
         )
-        store = LocalDBStore(
+        store = BucketStore(
             make_test_spec(
                 store_id="local",
                 store_path=tmp_path / "central",
@@ -127,7 +128,7 @@ async def test_a_build_log_goes_to_the_s3_bucket(tmp_path: Path, monkeypatch: py
         bucket = S3BinaryCacheSpec(
             bucket="cache", endpoint=server.endpoint, region="us-east-1", addressing_style="path", secret_key=key
         )
-        store = LocalDBStore(
+        store = BucketStore(
             make_test_spec(
                 store_id="local", store_path=tmp_path / "central", no_probe=True, daemon=False, bucket=bucket
             )

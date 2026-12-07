@@ -16,7 +16,7 @@ import anyio.to_thread
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec
-from pynixd.store import LocalDBStore
+from pynixd.store.bucket_store import BucketStore
 from pynixd_store.bucket_content import BucketContent
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.store_path import StorePath
@@ -55,7 +55,7 @@ async def test_nix_writes_into_the_bucket_and_reads_it_back_as_a_cache(tmp_path:
         op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
         bucket=LocalBinaryCacheSpec(path=cache, secret_key=key),
     )
-    store = LocalDBStore(spec)
+    store = BucketStore(spec)
     assert isinstance(store.engine.content, BucketContent)
     # Not `tmp_path`: a unix socket path holds at most 107 bytes.
     with tempfile.TemporaryDirectory(prefix="pynixd-bucket-") as directory:

@@ -21,6 +21,7 @@ from pynixd.config import LocalBinaryCacheSpec, SSHSubprocessStoreSpec
 from pynixd.nar import NarRegular, write_nar
 from pynixd.op_routes import OpRoute
 from pynixd.store import LocalDBStore, SSHSubprocessStore
+from pynixd.store.bucket_store import BucketStore
 from pynixd_store.store_path import StorePath
 from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.nix_config import for_test_store
@@ -72,7 +73,7 @@ async def test_a_bucket_store_builds_on_a_builder_and_keeps_the_references(tmp_p
             )
         )
         central = tmp_path / "central"
-        store = LocalDBStore(
+        store = BucketStore(
             make_test_spec(
                 store_id="local",
                 store_path=central,
@@ -113,7 +114,7 @@ async def _bucket_server(tmp_path: Path) -> AsyncIterator[str]:
     """A bucket store with its cache at `tmp_path / "cache"`, served on a socket; its store URI."""
     key = tmp_path / "bucket.sec"
     key.write_text(await _nix("key", "generate-secret", "--key-name", "bucket-test"))  # noqa: ASYNC240 -- test setup
-    store = LocalDBStore(
+    store = BucketStore(
         make_test_spec(
             store_id="local",
             store_path=tmp_path / "central",

@@ -1,6 +1,6 @@
 """What a bucket store answers today, held before the store classes move. nixidae/nixidae#1855, step 9a.
 
-Each test pins one place where pynixd asks whether the local store is a `LocalDBStore`: NarFromPath over
+Each test pins one place where pynixd serves a bucket store as its engine store: NarFromPath over
 ssh-ng and HTTP, the substitutable queries and EnsurePath, active builds, the collector, the signer, a
 realisation, and the refusals a bucket store words as a store with no daemon.
 """
@@ -45,8 +45,8 @@ from pynixd.daemon_extensions.query_closure_with_info import QueryClosureWithInf
 from pynixd.daemon_extensions.query_derivation_output_map_batch import QueryDerivationOutputMapBatchRequest
 from pynixd.exceptions import BackendError, PynixdError
 from pynixd.gc import Collector
-from pynixd.store import LocalDBStore
 from pynixd.store.base import unmarked
+from pynixd.store.bucket_store import BucketStore
 from pynixd.store.engine_store import engine_store_of
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
@@ -155,7 +155,7 @@ async def _bucket(
     with tempfile.TemporaryDirectory(prefix="pynixd-bucket-") as directory:
         socket = Path(directory) / "sock"
         async with Server(
-            stores={StoreId("local"): LocalDBStore(spec)},
+            stores={StoreId("local"): BucketStore(spec)},
             unix_path=socket,
             ssh_port=0,
             ssh_host_key=host_key_path,

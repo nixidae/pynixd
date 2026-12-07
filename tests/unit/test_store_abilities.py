@@ -28,10 +28,11 @@ from pynixd.store.abilities import (
 )
 from pynixd.store.base import Store
 from pynixd.store.binary_cache import BinaryCacheStore
+from pynixd.store.bucket_store import BucketStore
 from pynixd.store.daemon import DaemonStore
 from pynixd.store.gha_cache import GhaCacheStore, WritableGhaCacheStore
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore, WritableLocalBinaryCacheStore
-from pynixd.store.local_db import BucketDBStore, DiskDBStore
+from pynixd.store.local_db import DiskDBStore
 from pynixd.store.local_store_substituter import LocalStoreSubstituter
 from pynixd.store.s3_binary_cache import S3BinaryCacheStore, WritableS3BinaryCacheStore
 from tests._conftest.bare_store import bare
@@ -54,11 +55,11 @@ ABILITIES: frozenset[type[Ability]] = frozenset(
 )
 
 DATABASE = {WritableStore, IndexedStore, BuildingStore, GcStore, PolicyGcStore, SignatureStore, NarHashIndex}
-"""What both database stores have. `BuildingStore` stays until the substituters leave `LocalDBStore` (step 3)."""
+"""What both database stores have. `BuildingStore` stays until `DaemonSubstitution` takes EnsurePath and QueryMissing (step 9c)."""
 
 DECLARED: dict[type[Store], set[type[Ability]]] = {
     DiskDBStore: DATABASE | {LogStore, VerifyStore, OptimiseStore, LocalFSStore, LocalBuildStore},
-    BucketDBStore: DATABASE | {LogStore, VerifyStore},
+    BucketStore: DATABASE | {LogStore, VerifyStore},
     DaemonStore: {
         WritableStore,
         IndexedStore,
@@ -111,7 +112,7 @@ def test_every_store_a_spec_builds_implements_its_abilities() -> None:
         if getattr(cls, "__final__", False) or not any(sub in classes for sub in cls.__subclasses__())
     }
     built -= ABILITIES
-    assert {DiskDBStore, BucketDBStore, WritableS3BinaryCacheStore, LocalStoreSubstituter} <= built
+    assert {DiskDBStore, BucketStore, WritableS3BinaryCacheStore, LocalStoreSubstituter} <= built
     assert {cls.__name__: sorted(cls.__abstractmethods__) for cls in built if cls.__abstractmethods__} == {}
 
 
@@ -127,7 +128,7 @@ def test_require_answers_the_store_it_was_given() -> None:
 
 def test_require_refuses_in_nix_words() -> None:
     """`store-cast.hh`: "%s not supported by store '%s'", the ability's `operationName` and the store's URI."""
-    store = bare(BucketDBStore, store_id="bucket")
+    store = bare(BucketStore, store_id="bucket")
     with pytest.raises(Unsupported) as refused:
         require(store, OptimiseStore)
     assert str(refused.value) == "Optimising the store not supported by store 'bucket'"

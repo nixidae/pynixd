@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from ..recursive import RecursiveNix
     from ..serde import SetOptionsRequest, StorePath
     from ..service import StoreService
+    from .engine_store import EngineStore
     from .local_db import DiskDBStore, LocalDBStore
 
 log = structlog.get_logger(__name__)
@@ -520,7 +521,7 @@ class SandboxBuilder:
 class PostBuildHook:
     """Nix's post-build hook for one local store, *target*: after a build here, and after one on another store."""
 
-    def __init__(self, target: LocalDBStore, spec: LocalSocketStoreSpec) -> None:
+    def __init__(self, target: LocalDBStore | EngineStore, spec: LocalSocketStoreSpec) -> None:
         self.target = target
         self._nix_command = (spec.nix_bin, spec.environment)
 

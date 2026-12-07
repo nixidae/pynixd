@@ -61,6 +61,7 @@ from .signer import Signer
 from .state import upstream_in_flight
 from .store import LocalDBStore, LocalStore, Store, preload as preload_stores
 from .store.abilities import SignatureStore
+from .store.bucket_store import BucketStore
 from .store.build_pods import BuildPodStore
 from .store.engine_store import engine_store_of
 from .store_url import reference_key, substituter_spec
@@ -365,7 +366,7 @@ class Server:
             )
 
     @property
-    def local_store(self) -> LocalStore | LocalDBStore:
+    def local_store(self) -> LocalStore | LocalDBStore | BucketStore:
         """The primary local Nix daemon store."""
         return self.ctx.local_store
 

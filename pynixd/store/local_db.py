@@ -108,14 +108,12 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     """
 
     def __new__(cls, spec: LocalSocketStoreSpec) -> LocalDBStore:
-        """The class the spec names, as `pathlib.Path()` gives a `PosixPath`: `BucketDBStore` for a `bucket`, else
-        `DiskDBStore`. Each declares exactly the abilities its storage has."""
-        target: type[LocalDBStore] = cls
-        if cls is LocalDBStore:
-            target = BucketDBStore if spec.bucket is not None else DiskDBStore
-        return object.__new__(target)
+        """`DiskDBStore`, as `pathlib.Path()` gives a `PosixPath`: it declares exactly the abilities its storage has."""
+        _refuse_a_bucket(spec)
+        return object.__new__(DiskDBStore if cls is LocalDBStore else cls)
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
+        _refuse_a_bucket(spec)
         super().__init__(spec)
         #: Who answers, and whether the storage may change (`pynixd/store_mode.py`).
         self.mode = spec.mode
@@ -141,8 +139,6 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         self.gc_max_age = spec.gc_max_age
         self.gc_target_usage = spec.gc_target_usage
         self.gc_allow_execute = spec.gc_allow_execute
-        #: The binary cache that holds the NARs of a bucket store (`LocalSocketStoreSpec.bucket`).
-        self.bucket = self.engine_store.bucket
         self.engine: StoreEngine = self.engine_store.engine
         #: Who writes: the engine or the daemon (`write_router.py`).
         self.router: WriteRouter = self.engine_store.router
@@ -166,9 +162,9 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         return self._daemon
 
     @property
-    def local_builder(self) -> LocalStore | NoDaemonStore | None:
-        """The daemon, or pynixd's own builder when the mode runs none; none for a store with no files here."""
-        return None if self.bucket is not None else self._daemon
+    def local_builder(self) -> LocalStore | NoDaemonStore:
+        """The daemon, or pynixd's own builder when the mode runs none."""
+        return self._daemon
 
     @property
     def features(self) -> AbstractSet[str]:
@@ -443,10 +439,9 @@ class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuild
         return self.engine.files_of(path)
 
 
-@final
-class BucketDBStore(LocalDBStore, LogStore, VerifyStore):
-    """pynixd's store whose NARs and narinfos are in a bucket (nixidae/nixidae#1845): no file on this machine, so no
-    optimise or builds here yet. Build logs go to the bucket; verify checks its objects against the database."""
+def _refuse_a_bucket(spec: LocalSocketStoreSpec) -> None:
+    if spec.bucket is not None:
+        raise TypeError(f"store {spec.store_id} keeps its paths in a bucket: `local_store_for` builds a `BucketStore`")
 
 
 def write_router(store: Store) -> WriteRouter:

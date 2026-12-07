@@ -13,6 +13,7 @@ from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, PynixdSett
 from pynixd.context import PynixdContext
 from pynixd.scheduler import Scheduler
 from pynixd.store import LocalDBStore
+from pynixd.store.bucket_store import BucketStore
 from tests.conftest import make_test_spec
 
 if TYPE_CHECKING:
@@ -49,7 +50,7 @@ async def test_a_bucket_local_store_builds_nothing_and_runs_the_post_build_hook(
         pynixd_writes=True,
         bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=tmp_path / "cache.sec"),
     )
-    store = LocalDBStore(spec)
+    store = BucketStore(spec)
     ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
     scheduler = Scheduler(ctx)
     assert scheduler.local_builder is None

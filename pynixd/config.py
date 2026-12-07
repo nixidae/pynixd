@@ -69,6 +69,7 @@ if TYPE_CHECKING:
         SSHSubprocessStore,
         Store,
     )
+    from .store.bucket_store import BucketStore
     from .store.build_pods import BuildPodStore
     from .substituters import CacheSubstituter, Substituter
 
@@ -962,14 +963,14 @@ class LocalSocketStoreSpec(StoreSpecBase):
             )
         )
 
-    def to_store(self, store_id: str) -> LocalStore | LocalDBStore:
-        """Build a ``LocalStore`` or ``LocalDBStore`` from this spec."""
+    def to_store(self, store_id: str) -> LocalStore | LocalDBStore | BucketStore:
+        """Build a ``LocalStore``, a ``LocalDBStore`` or a ``BucketStore`` from this spec."""
+        from .store.bucket_store import local_store_for
         from .store.local_daemon import LocalStore
-        from .store.local_db import LocalDBStore
 
         spec = self.model_copy(update={"store_id": StoreId(store_id)})
         if spec.mode.reads_database:
-            return LocalDBStore(spec)
+            return local_store_for(spec)
         return LocalStore(spec)
 
 

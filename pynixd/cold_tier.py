@@ -27,6 +27,7 @@ from . import metrics
 from .cold_queue import Lane, Stage, UploadQueue
 from .exceptions import BackendError, CacheFault, PathGone
 from .store.base import unmarked
+from .store.bucket_store import BucketStore
 from .store.local_db import LocalDBStore
 from .store.s3_binary_cache import S3BinaryCacheStore
 from .store.s3_upload import Uploaded
@@ -64,7 +65,9 @@ class ClosureUpload:
 
 
 class ColdTier:
-    def __init__(self, cold: S3BinaryCacheStore, stable: list[Store], local: LocalStore | LocalDBStore) -> None:
+    def __init__(
+        self, cold: S3BinaryCacheStore, stable: list[Store], local: LocalStore | LocalDBStore | BucketStore
+    ) -> None:
         self.cold = cold
         self.stable = stable
         self.local = local

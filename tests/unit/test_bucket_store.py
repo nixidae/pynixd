@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, OverlaySpec
 from pynixd.exceptions import NoDaemonError
+from pynixd.store.bucket_store import BucketStore
 from pynixd.store.engine_store import engine_store_of
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore
 from pynixd.store.local_db import LocalDBStore
@@ -44,7 +45,7 @@ def test_a_bucket_store_refuses_what_needs_files_or_unsigned_writes(update: dict
 
 
 def test_a_bucket_store_keeps_its_nars_in_the_bucket_and_builds_nothing() -> None:
-    store = LocalDBStore(_spec())
+    store = BucketStore(_spec())
     assert isinstance(store.engine.content, BucketContent)
     assert not store.engine.keeps_files
     assert isinstance(store.bucket, LocalBinaryCacheStore)
@@ -59,7 +60,7 @@ async def test_a_bucket_store_answers_for_its_host_and_its_spec(monkeypatch: pyt
     """What a bucket store reads from its spec and asks its host, where `Store` has a default that would answer
     in its place with no error."""
     spec = _spec(gc_max_age=3600, gc_allow_execute=True)
-    store = LocalDBStore(spec)
+    store = BucketStore(spec)
     engine_store = engine_store_of(store)
     assert engine_store is not None
     host = engine_store.host
@@ -104,6 +105,6 @@ def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
     store = LocalDBStore(_spec(bucket=None))
     assert not isinstance(store.engine.content, BucketContent)
     assert store.engine.keeps_files
-    assert store.bucket is None
+    assert store.engine_store.bucket is None
     assert store.local_builder is not None
     assert store.router.new_auto_gc is not None

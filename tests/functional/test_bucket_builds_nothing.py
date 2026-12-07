@@ -1,6 +1,6 @@
 """A bucket store builds nothing itself: a `BuildDerivation` that reaches it with no scheduler is refused.
 
-The bucket holds no file on this machine (`BucketDBStore`), and it runs no daemon. A session in `proxy` mode, as
+The bucket holds no file on this machine (`BucketStore`), and it runs no daemon. A session in `proxy` mode, as
 a reverse builder serves, sends `BuildDerivation` to the store and no scheduler.
 """
 
@@ -12,8 +12,9 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import ExternalUnixStoreSpec, LocalBinaryCacheSpec, ScheduleMode
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus, DerivationOutput
-from pynixd.store import ExternalUnixStore, LocalDBStore
+from pynixd.store import ExternalUnixStore
 from pynixd.store.base import get_current_system
+from pynixd.store.bucket_store import BucketStore
 from pynixd_store.store_path import StorePath
 from tests._conftest.config import TEST_OP_ROUTES
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -45,7 +46,7 @@ async def test_a_bucket_store_runs_no_build(tmp_path: Path) -> None:
     )
     key.write_text(secret.strip())  # noqa: ASYNC240 -- test setup
     root = tmp_path / "central"
-    store = LocalDBStore(
+    store = BucketStore(
         make_test_spec(
             store_id="local",
             store_path=root,
