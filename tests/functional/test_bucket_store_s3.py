@@ -104,3 +104,30 @@ async def test_a_bucket_store_on_s3(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                 )
                 assert results.paths == {small, big}
                 assert {name async for name in cache.bucket.names()} == {"nix-cache-info"}
+
+
+async def test_a_build_log_goes_to_the_s3_bucket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The log is the object `log/<drv>`, which `BinaryCacheStore::getBuildLogExact` reads; a second log replaces it."""
+    drv = f"{'4' * 32}-hello.drv"
+    key = tmp_path / "bucket.sec"
+    key.write_text(await _nix("key", "generate-secret", "--key-name", "bucket-s3"))  # noqa: ASYNC240 -- test setup
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache", buckets=("cache",)) as server:
+        bucket = S3BinaryCacheSpec(
+            bucket="cache", endpoint=server.endpoint, region="us-east-1", addressing_style="path", secret_key=key
+        )
+        store = LocalDBStore(
+            make_test_spec(
+                store_id="local", store_path=tmp_path / "central", no_probe=True, daemon=False, bucket=bucket
+            )
+        )
+        cache = store.bucket
+        assert isinstance(cache, S3BinaryCacheStore)
+        async with store:
+            await store.engine.add_build_log(drv, [b"building\n", b"done\n"])
+            first = await cache._get_file(f"log/{drv}")  # noqa: SLF001 -- the reader `nix log` goes through
+            await store.engine.add_build_log(drv, b"again\n")
+            second = await cache._get_file(f"log/{drv}")  # noqa: SLF001 -- the reader `nix log` goes through
+            names = {name async for name in cache.bucket.names()}
+    assert (first, second) == ("building\ndone\n", "again\n")
+    assert names == {"nix-cache-info", f"log/{drv}"}
+    assert not any((tmp_path / "central").rglob("*.bz2"))
