@@ -41,7 +41,6 @@ from pynixd.serde import (
 )
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
-from pynixd.store.local_db import DiskDBStore
 from tests._conftest.config import make_test_spec
 from tests.differential.conftest import DifferentialRoots
 from tests.differential.corpus import CA_CORPUS, CORPUS, Case
@@ -165,7 +164,6 @@ async def _build_with_pynixd_fleet(
     builder_root: Path,
     drv_path: str,
     case: Case,
-    builder_class: type[LocalStore | DiskDBStore] = DiskDBStore,
 ) -> Any:
     """Realise *drv_path* through pynixd, with the build placed on a second store.
 
@@ -174,12 +172,6 @@ async def _build_with_pynixd_fleet(
     to place the work on `builder`. The outputs are then somebody's job to
     bring back, and whose job that is, and whether the result matches what Nix
     would have produced, is the question this arm asks.
-
-    `builder_class` chooses what kind of backend the fleet holds, and the
-    choice decides which reassembly path runs.
-    `Scheduler._direct_import_localdb_outputs` returns at its first line unless
-    *both* stores are a `LocalDBStore`, so a plain `LocalStore` backend takes
-    the other path -- the one every backend that is not a local daemon takes.
     """
     extra_env = _nix_config_env(case)
     local_spec = make_test_spec(
@@ -198,7 +190,7 @@ async def _build_with_pynixd_fleet(
     async with Server(
         stores={
             StoreId("local"): local_store_for(local_spec),
-            StoreId("builder"): builder_class(builder_spec),
+            StoreId("builder"): local_store_for(builder_spec),
         },
         ssh_port=0,
         http_port=0,

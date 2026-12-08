@@ -16,7 +16,8 @@ import anyio
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.serde import StorePath
-from pynixd.store import LocalDBStore, Store, local_store_for
+from pynixd.store import Store, local_store_for
+from pynixd.store.engine_store import engine_store_of
 from tests.conftest import NIX_BIN, make_test_spec
 
 if TYPE_CHECKING:
@@ -52,8 +53,8 @@ async def test_pynixd_dumps_what_nix_dumps(tmp_path: Path) -> None:
 
     nix_dump = await _nix("store", "dump-path", "--store", str(store_path), added)
     async with _pynixd(store_path) as server:
-        local = server.ctx.local_store
-        assert isinstance(local, LocalDBStore)
-        ours = b"".join([piece async for piece in local.nar_pieces(StorePath(path=added))])
+        engine_store = engine_store_of(server.ctx.local_store)
+        assert engine_store is not None
+        ours = b"".join([piece async for piece in engine_store.nar_pieces(StorePath(path=added))])
 
     assert ours == nix_dump
