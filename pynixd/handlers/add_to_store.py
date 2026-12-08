@@ -51,7 +51,7 @@ class AddToStoreHandler(Handler):
             if not (on and ctx.role >= Role.ADMIN):
                 return info
             if signer is not None:
-                return await signer.sign_info(info, conn)
+                return await signer.sign_info(info)
             signed = await ctx.proxy.local_store.op_sign_path_info(SignPathInfoRequest(info=info), conn=conn)
             signed_info: ValidPathInfo = signed.info
             return signed_info

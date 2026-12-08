@@ -147,7 +147,7 @@ def _adopt_store_dir(local_store: Store) -> None:
 def _signer(local_store: Store) -> Signer | None:
     """The instance `Signer` over a local store pynixd writes; `None` over a daemon alone, which signs nothing.
 
-    The keys are the local store's `secret-key-files`. With a daemon, the daemon signs an AddToStore (op 7).
+    The keys are the local store's `secret-key-files`.
     """
     engine_store = engine_store_of(local_store)
     if engine_store is None or not isinstance(local_store, SignatureStore):
@@ -161,7 +161,6 @@ def _signer(local_store: Store) -> Signer | None:
         local_store,
         key_files,
         sign_added_paths=engine_store.host.settings.sign_added_paths,
-        daemon=engine_store.host if engine_store.mode.has_daemon else None,
     )
 
 

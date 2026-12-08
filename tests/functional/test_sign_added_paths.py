@@ -133,6 +133,16 @@ async def test_a_store_with_no_daemon_signs_an_admin_s_add_itself(tmp_path: Path
     assert [sig.split(":", 1)[0] for sig in sigs] == [KEY_NAME], sigs
 
 
+async def test_with_a_daemon_pynixd_signs_an_admin_s_add_with_its_own_key(tmp_path: Path) -> None:
+    """AddToStore (op 7) takes the daemon's route here, and a plain Nix daemon has no SignPathInfo (op 107).
+
+    pynixd's keys sign the path, and AddSignatures records it.
+    """
+    sigs = await _copied(tmp_path, sign_added_paths=True, via="drv")
+
+    assert [sig.split(":", 1)[0] for sig in sigs] == [KEY_NAME], sigs
+
+
 # A path already valid and unsigned, sent again. sg1, 2026-11-28: `nixkube-env`
 # came in by an add that did not sign, `nix copy` skips a valid path, and the
 # nodes refused it. `ekn kubeapply` (`storecheck.resend_unsigned`) sends it

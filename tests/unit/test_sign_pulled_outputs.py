@@ -20,7 +20,6 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from nix_daemon_protocol.signature import Signature
 from pynixd.build_job import CENTRAL_SECONDS
 from pynixd.build_queue import BuildQueue
-from pynixd.daemon_extensions.sign_path_info import SignPathInfoRequest, SignPathInfoResponse
 from pynixd.handlers._import import sign_admins_paths
 from pynixd.serde import (
     BuildDerivationResponse,
@@ -45,9 +44,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nix_daemon_protocol.logs import LogMessage
-    from pynixd.connection import ClientConn, Connection
+    from pynixd.connection import ClientConn
     from pynixd.serde.context import RequestContext
-    from pynixd.signer import SigningDaemon
 
 OUTPUT = "/nix/store/00000000000000000000000000000001-out"
 BUILDER = StoreId("sg1-n1")
@@ -169,7 +167,7 @@ def _info(path: str) -> ValidPathInfo:
 class _Store:
     """A store that answers from a dict and records signatures, and the instance `Signer` over it."""
 
-    def __init__(self, key_files: Iterable[Path], valid: Iterable[str], *, daemon: SigningDaemon | None = None) -> None:
+    def __init__(self, key_files: Iterable[Path], valid: Iterable[str]) -> None:
         self.infos = {path: _info(path) for path in valid}
         self.added: dict[str, set[Signature]] = {}
         self.read_under: list[Session] = []
@@ -178,7 +176,7 @@ class _Store:
         async def key_files_() -> tuple[str, ...]:
             return files
 
-        self.store = Signer(self, key_files_, sign_added_paths=True, daemon=daemon)
+        self.store = Signer(self, key_files_, sign_added_paths=True)
 
     async def query_path_info(self, path: StorePath) -> ValidPathInfo | None:
         self.read_under.append(current())
@@ -242,7 +240,7 @@ async def test_the_signer_reads_a_path_s_info_outside_the_client_s_session(tmp_p
 
     with entered(Session()):
         await store.store.sign_added({OUTPUT: None})
-        await store.store.sign_info(_info(OUTPUT), None)
+        await store.store.sign_info(_info(OUTPUT))
 
     assert store.read_under == [NO_SESSION] * 3
 
@@ -319,43 +317,14 @@ class _Instance:
         self.signer = signer
 
 
-class _Daemon:
-    """A daemon that signs AddToStore with its own keys: records the request and the connection."""
-
-    def __init__(self) -> None:
-        self.asked: list[tuple[SignPathInfoRequest, object]] = []
-
-    async def op_sign_path_info(
-        self, request: SignPathInfoRequest, suppress_last: bool = False, conn: Connection | None = None
-    ) -> SignPathInfoResponse:
-        del suppress_last
-        self.asked.append((request, conn))
-        signed = request.info.model_copy(deep=True)
-        signed.info.sigs = {Signature("daemon:sig")}
-        return SignPathInfoResponse(info=signed)
-
-
 class TestSignInfo:
-    """AddToStore (op 7): the daemon signs when there is one, else the instance's keys (nixidae/nixidae#1742)."""
+    """AddToStore (op 7): the instance's keys sign, on either route (nixidae/nixidae#1742)."""
 
     @pytest.mark.anyio
-    async def test_signs_with_the_instance_keys_without_a_daemon(self, tmp_path: Path) -> None:
+    async def test_signs_with_the_instance_keys(self, tmp_path: Path) -> None:
         file, public = _key(tmp_path, "pynixd-a")
         store = _Store([file], [OUTPUT])
 
-        signed = await store.store.sign_info(_info(OUTPUT), None)
+        signed = await store.store.sign_info(_info(OUTPUT))
 
         assert check_signatures(signed, {"pynixd-a": public}, "/nix/store") == 1
-
-    @pytest.mark.anyio
-    async def test_the_daemon_signs_on_the_connection_the_add_held(self, tmp_path: Path) -> None:
-        file, _public = _key(tmp_path, "pynixd-a")
-        daemon = _Daemon()
-        store = _Store([file], [OUTPUT], daemon=daemon)
-        conn = cast("Connection", object())
-
-        signed = await store.store.sign_info(_info(OUTPUT), conn)
-
-        assert signed.info.sigs == {Signature("daemon:sig")}
-        assert [held for _request, held in daemon.asked] == [conn]
-        assert store.added == {}

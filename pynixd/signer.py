@@ -12,7 +12,6 @@ from pynixd_store.errors import PynixdError
 from pynixd_store.signing import hash_keyed_realisation_fingerprint, read_secret_keys, sign_path_info
 from pynixd_store.store_path import StorePath
 
-from .daemon_extensions.sign_path_info import SignPathInfoRequest, SignPathInfoResponse
 from .session import detached
 
 if TYPE_CHECKING:
@@ -22,7 +21,6 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
-    from .connection import Connection
 
 log = structlog.get_logger(__name__)
 
@@ -32,14 +30,6 @@ class SignedStore(Protocol):
 
     async def query_path_info(self, path: StorePath) -> ValidPathInfo | None: ...
     async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None: ...
-
-
-class SigningDaemon(Protocol):
-    """A daemon that signs with its own keys: pynixd's SignPathInfo (op 107)."""
-
-    async def op_sign_path_info(
-        self, request: SignPathInfoRequest, suppress_last: bool = False, conn: Connection | None = None
-    ) -> SignPathInfoResponse: ...
 
 
 class Signer:
@@ -56,14 +46,11 @@ class Signer:
         key_files: Callable[[], Awaitable[Iterable[str]]],
         *,
         sign_added_paths: bool,
-        daemon: SigningDaemon | None = None,
     ) -> None:
         self.store = store
         self._key_files = key_files
         self.sign_added_paths = sign_added_paths
         """Whether what an admin adds is signed (`PynixdSettings.sign_added_paths`)."""
-        self.daemon = daemon
-        """The daemon that signs an AddToStore (op 7) on its own connection, or `None`: these keys sign it."""
 
     async def sign(
         self, paths: Iterable[StorePath | str], *, expected: Mapping[str, UnkeyedValidPathInfo | None] | None = None
@@ -148,15 +135,12 @@ class Signer:
         if self.sign_added_paths:
             await self.sign(sent.keys(), expected=sent)
 
-    async def sign_info(self, info: ValidPathInfo, conn: Connection | None) -> ValidPathInfo:
-        """Sign what an AddToStore (op 7) added, and answer the signed info.
+    async def sign_info(self, info: ValidPathInfo) -> ValidPathInfo:
+        """Sign what an AddToStore (op 7) added with these keys, and answer the signed info.
 
-        The daemon signs when there is one, over *conn* when the add held one. Else these keys sign.
-        nixidae/nixidae#1742.
+        These keys sign on the daemon's route too: a plain Nix daemon has no SignPathInfo (op 107), and
+        `DaemonStore.op_sign_path_info` holds no key of its own (nixidae/nixidae#1742).
         """
-        if self.daemon is not None:
-            response = await self.daemon.op_sign_path_info(SignPathInfoRequest(info=info), conn=conn)
-            return response.info
         await self.sign([info.path])
         signed = await self._info(info.path)
         if signed is None:
