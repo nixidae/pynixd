@@ -1870,8 +1870,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         client = next((c for c in self._watchers if c.options is not None), None)
         if not await daemon_substitutes(client, self.engine.substitution_queue):
             return None
-        local = self.engine.ctx.local_store
-        daemon = DaemonSubstitution(local, local)
+        daemon = DaemonSubstitution.of(self.engine.ctx.local_store)
+        if daemon is None:
+            return None
         wire_path = StorePath(path=str(path))
         try:
             with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout), serving(client):

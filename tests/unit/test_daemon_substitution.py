@@ -6,9 +6,14 @@ for a path no backend reaches, so neither call is a client's use of the path: ne
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from nix_daemon_protocol.ids import StoreId
+from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec
+from pynixd.store import local_store_for
 from pynixd.store.base import marking
+from pynixd.store.local_daemon import LocalStore
 from pynixd.substituters import DaemonSubstitution
 from pynixd_store.store_path import StorePath
 
@@ -66,3 +71,21 @@ async def test_the_plan_is_the_daemons_and_marks_nothing() -> None:
 
     assert await route.plan(["target"]) == "plan"  # type: ignore[list-item, comparison-overlap]  # a fake target and answer
     assert daemon.calls == [("query_missing", ["target"], False)]
+
+
+def _spec(**update: Any) -> LocalSocketStoreSpec:
+    fields = {"store_id": StoreId("local"), "store_path": Path("/s"), "daemon": False, "pynixd_writes": True}
+    return LocalSocketStoreSpec(**{**fields, **update})
+
+
+def test_the_daemon_of_a_store_that_runs_one_substitutes_and_no_other() -> None:
+    """A routed store's daemon client, never the routed store: its routes would send EnsurePath to the engine."""
+    routed = local_store_for(_spec(daemon=True))
+    substitution = DaemonSubstitution.of(routed)
+    assert substitution is not None
+    assert substitution.daemon is routed.daemon_client
+    assert isinstance(substitution.daemon, LocalStore)
+    assert substitution.served is routed
+    assert DaemonSubstitution.of(local_store_for(_spec())) is None
+    bucket = LocalBinaryCacheSpec(path=Path("/cache"), secret_key=Path("/cache.sec"))
+    assert DaemonSubstitution.of(local_store_for(_spec(bucket=bucket))) is None

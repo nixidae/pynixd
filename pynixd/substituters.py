@@ -23,6 +23,7 @@ from pynixd_store.url import display_url
 from .config import BinaryCacheSpecBase
 from .cooldown import Cooldown
 from .exceptions import CacheUnopened, StoreDirMismatch
+from .store.abilities import BuildingStore
 from .store.base import unmarked
 from .store_url import reference_key, substituter_spec
 
@@ -39,7 +40,6 @@ if TYPE_CHECKING:
 
     from .config import PynixdSettings
     from .store import Store
-    from .store.abilities import BuildingStore
     from .store.binary_cache import BinaryCacheStore
 
 log = structlog.get_logger(__name__)
@@ -149,6 +149,17 @@ class DaemonSubstitution:
     def __init__(self, daemon: BuildingStore, served: Store) -> None:
         self.daemon = daemon
         self.served = served
+
+    @classmethod
+    def of(cls, served: Store) -> DaemonSubstitution | None:
+        """The daemon of *served* as a substituter, or `None` when *served* runs no daemon.
+
+        It talks to the daemon itself: a routed store's EnsurePath and QueryMissing reach the daemon on every route.
+        """
+        daemon = served.daemon_client
+        if not isinstance(daemon, BuildingStore):
+            return None
+        return cls(daemon, served)
 
     async def ensure_path(self, path: StorePath) -> None:
         """Ask the daemon's substituters for *path*; EnsurePath's error raises, and a miss is one.

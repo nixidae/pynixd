@@ -28,6 +28,7 @@ from pynixd.serde import (
     IsValidPathResponse,
     SetOptionsRequest,
 )
+from pynixd.store.abilities import BuildingStore
 from pynixd_store.store_path import StorePath
 from tests._conftest.client_options import set_options
 from tests._conftest.wire_answers import ensure_over_execute, valid_path_over_execute
@@ -56,6 +57,11 @@ class FakeLocalStore:
         self.requests: list[Any] = []
         self.valid: set[str] = set()
 
+    @property
+    def daemon_client(self) -> FakeLocalStore:
+        """A daemon store is its own daemon client, as `DaemonStore` is."""
+        return self
+
     async def execute(self, request: Any, **kwargs: Any) -> Any:
         self.requests.append((type(request).__name__, kwargs.get("client") is not None))
         if isinstance(request, EnsurePathRequest):
@@ -66,6 +72,10 @@ class FakeLocalStore:
         if isinstance(request, IsValidPathRequest):
             return IsValidPathResponse(valid=str(request.path) in self.valid)
         raise AssertionError(f"unexpected request {type(request).__name__}")
+
+
+# `DaemonSubstitution.of` asks for the ability; the fake has its two methods, over `execute`.
+BuildingStore.register(FakeLocalStore)
 
 
 def _goal(store: FakeLocalStore, client: ClientConn | None) -> EnsureDerivedPathGoal:
