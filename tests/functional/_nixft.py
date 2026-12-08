@@ -1,8 +1,8 @@
-"""Three stores for a port of a Nix functional script that skips on `needLocalStore`.
+"""Two stores for a port of a Nix functional script that skips on `needLocalStore`.
 
 Nix runs such a script only against a store the client opens itself, so that arm is the reference. The
-others are pynixd with nix-daemon behind it, and pynixd with no daemon. Each arm keeps its store in
-`<root>/store`, so a store path is the same in every arm, and in a store that an earlier step filled.
+other is pynixd. Each arm keeps its store in `<root>/store`, so a store path is the same in every arm, and
+in a store that an earlier step filled.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.op_routes import OpRoute
 from pynixd.store import local_store_for
 from tests._conftest.helpers import rmtree_robust
 from tests.conftest import make_test_spec
@@ -31,7 +30,6 @@ if TYPE_CHECKING:
 
 class Arm(StrEnum):
     local = "local"
-    daemon = "daemon"
     pynixd = "pynixd"
 
 
@@ -54,7 +52,7 @@ async def arm_store(
     read_only: bool = False,
     immutable: bool = False,
 ) -> AsyncIterator[ArmStore]:
-    """*arm*'s store in *root*, configured by *nix_config*: the client's own, or pynixd's and its daemon's.
+    """*arm*'s store in *root*, configured by *nix_config*: the client's own, or pynixd's.
 
     *server_lines* go in front of the servers' `NIX_CONFIG`, which `NixConfig` writes with `extra-` settings
     that add to the guest's `nix.conf` and cannot replace it. *read_only* and *immutable* serve the store as
@@ -66,17 +64,14 @@ async def arm_store(
         yield ArmStore("local", env, nix_config)
         return
     socket = root / f"{arm}{'-ro' if read_only else ''}.sock"
-    # The daemon's socket is not in the state directory, which a step may make read-only (`read-only-store.sh:41`).
-    modes: dict[str, Any] = {"socket_path": root / f"{arm}-nix.sock"}  # spec fields, typed by `LocalSocketStoreSpec`
+    modes: dict[str, Any] = {}  # spec fields, typed by `LocalSocketStoreSpec`
     if read_only:
-        modes |= {"read_only": True, "immutable": immutable, "pynixd_writes": arm is not Arm.daemon}
+        modes |= {"read_only": True, "immutable": immutable}
     spec = make_test_spec(
         store_id="local",
         store_path=root / arm,
         no_probe=True,
         nix_config=nix_config,
-        daemon=arm is Arm.daemon,
-        op_routes={"BuildDerivation": OpRoute.daemon if arm is Arm.daemon else OpRoute.pynixd},
         store_dir=store,
         state_dir=state,
         log_dir=logs,

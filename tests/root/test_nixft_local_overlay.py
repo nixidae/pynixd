@@ -25,8 +25,8 @@ from tests.root._overlay import Stores, mounted, overlay_arm, overlay_volume, re
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="an OverlayFS mount needs root")
 
 MOUNTED_INCORRECTLY = re.compile(r"overlay filesystem .* mounted incorrectly")
-#: The local and daemon arms hold Nix to itself, the reference the pynixd arm answers to, so they run in the
-#: extended set (nixidae/nixidae#1247): they took about two thirds of this file's 160-180 s in the standard run.
+#: The local arm holds Nix to itself, the reference the pynixd arm answers to, so it runs in the
+#: extended set (nixidae/nixidae#1247).
 ARMS = [arm if arm is Arm.pynixd else pytest.param(arm, marks=pytest.mark.extended) for arm in Arm]
 
 
@@ -94,7 +94,6 @@ async def test_an_overlay_mounted_elsewhere_is_refused(tmp_path: Path, arm: Arm,
     ("arm", "refused"),
     [
         (Arm.local, True),
-        pytest.param(Arm.daemon, True, marks=pytest.mark.skip(reason="nix-daemon checks the mount as Nix does")),
         (Arm.pynixd, False),
     ],
 )
@@ -432,7 +431,7 @@ async def test_verify_repairs_from_a_local_store_substituter(tmp_path: Path, arm
 
 
 @pytest.mark.parametrize(
-    "arm", [Arm.local, Arm.daemon, pytest.param(Arm.pynixd, marks=pytest.mark.skip(reason="this arm runs no daemon"))]
+    "arm", [Arm.local, pytest.param(Arm.pynixd, marks=pytest.mark.skip(reason="pynixd does not open this store"))]
 )
 async def test_nix_daemon_repairs_from_a_substituter_pynixd_does_not_open(tmp_path: Path, arm: Arm) -> None:
     """`verify-inner.sh:66` to `:69` with a setting pynixd does not read: the client's options reach nix-daemon."""

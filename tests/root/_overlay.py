@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import OverlaySpec
-from pynixd.op_routes import OpRoute
 from tests.conftest import make_test_spec, run_subproc
 from tests.functional._nixft import Arm, ArmStore
 
@@ -105,7 +104,7 @@ async def overlay_arm(
 
     *remount_hook* is `remount-hook`: in the URL on the local arm, as `delete-duplicate-inner.sh:30` puts it.
 
-    The local arm's client opens the `local-overlay://` URL itself. The two pynixd arms serve a chroot store
+    The local arm's client opens the `local-overlay://` URL itself. The pynixd arm serves a chroot store
     at the merged directory whose spec names the overlay, and the client reaches it over `unix://`.
     """
     nix_config = nix_config.model_copy(
@@ -125,8 +124,6 @@ async def overlay_arm(
         overlay=OverlaySpec(
             lower_store=lower or stores.lower, upper_layer=upper or stores.upper, remount_hook=remount_hook
         ),
-        daemon=arm is Arm.daemon,
-        op_routes={"BuildDerivation": OpRoute.daemon if arm is Arm.daemon else OpRoute.pynixd},
     )
     async with Server(
         stores={StoreId("local"): spec.to_store("local")}, unix_path=socket, ssh_port=None, http_port=None

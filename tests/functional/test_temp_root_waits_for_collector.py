@@ -44,7 +44,7 @@ async def test_a_root_waits_while_a_dying_collector_holds_the_lock(tmp_path: Pat
     os.mkfifo(after_lock)
     config = for_test_store(substituters=())
     (tmp_path / "simple.txt").write_text("held by a temporary root\n")
-    async with arm_store(tmp_path, Arm.daemon, config) as store:
+    async with arm_store(tmp_path, Arm.pynixd, config) as store:
         _rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "store", "add-path", "--store", store.url, tmp_path / "simple.txt"],
             env=dict(store.env),
@@ -65,8 +65,8 @@ async def test_a_root_waits_while_a_dying_collector_holds_the_lock(tmp_path: Pat
         )
         writer = await anyio.to_thread.run_sync(_open_writer, after_lock, abandon_on_cancel=True)
         try:
-            # `arm_store` serves the daemon arm on `<root>/daemon.sock`.
-            link = await open_unix_connection(tmp_path / f"{Arm.daemon}.sock")
+            # `arm_store` serves the pynixd arm on `<root>/pynixd.sock`.
+            link = await open_unix_connection(tmp_path / f"{Arm.pynixd}.sock")
             conn = Connection(UnixNixReader(link, identifier="test"), UnixNixWriter(link, identifier="test"), "test")
             await conn.connect()
             answered = anyio.Event()
