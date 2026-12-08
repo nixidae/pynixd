@@ -1125,10 +1125,14 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         found no realisation, and `nix-build.cc:730` and `built-path.cc:122`
         both stop the program with an assertion.
 
-        Nix makes the same correction. `DerivationGoal` builds the resolved
+        Nix 2.34 makes the same correction. `DerivationGoal` builds the resolved
         derivation and then re-registers each output under the hash of the
-        original one, at `derivation-goal.cc:193-236`. The signatures go,
-        because a signature covers the id. Issue nixidae/nixidae#221.
+        original one, signed again with the store's keys, because a signature
+        covers the id (`derivation-goal.cc:235` of 2.34). Nix 2.35 keys a
+        realisation by the derivation it builds and registers none under the
+        original (`derivation-goal.cc:217`): its client resolves the derivation
+        itself, and `record_the_build_trace` registers the resolved one.
+        Issues nixidae/nixidae#221 and nixidae/nixidae#1892.
 
         This goal makes the correction, and the build goal does not, because
         this goal is the one that holds the original derivation. Issue nixidae/nixidae#223
@@ -1200,8 +1204,23 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # discards the connection as dirty, and the temporary roots it held
         # stay in the file. `main:impure-derivations` of the functional suite
         # is where the store comparison saw pynixd registering two of them.
-        if not parsed.is_impure and (changed or parsed.needs_realisations):
-            await self._register_realisations(answer.values())
+        local = self.engine.ctx.local_store
+        if (
+            not parsed.is_impure
+            and (changed or parsed.needs_realisations)
+            and FEATURE_REALISATION_WITH_PATH not in local.features
+        ):
+            signer = self.engine.ctx.signer
+            client = next((c for c in self._watchers if c.options is not None), None)
+            named = (
+                None if client is None or client.options is None else client.options.overrides.get("secret-key-files")
+            )
+            registered = (
+                answer.values()
+                if signer is None
+                else await signer.sign_realisations(answer.values(), None if named is None else named.split())
+            )
+            await self._register_realisations(registered)
         if changed:
             result.result = result.result.model_copy(update={"built_outputs": answer})
         return result

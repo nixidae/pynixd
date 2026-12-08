@@ -240,6 +240,8 @@ class _Ctx:
     def __init__(self, local_store: FakeLocalStore) -> None:
         self.local_store = local_store
         self.trust = SimpleNamespace(experimental_features=frozenset({"ca-derivations"}))
+        # No `secret-key-files`: a realisation registers unsigned.
+        self.signer = None
 
 
 def _outputs(result: BuildResult) -> dict[str, Realisation]:

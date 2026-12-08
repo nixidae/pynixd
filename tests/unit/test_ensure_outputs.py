@@ -89,6 +89,8 @@ class FakeLocalStore:
     """A store that holds the derivation, and the outputs it is told to hold."""
 
     is_valid_path = valid_path_over_execute
+    # Hash-keyed realisations, as Nix 2.34's store keeps them.
+    features: frozenset[str] = frozenset()
 
     def __init__(self, valid: frozenset[str] = frozenset()) -> None:
         self.layout = StoreLayout.chroot(None)
@@ -125,6 +127,7 @@ class FakeBuildGoal(goal_fakes.FakeBuildGoal):
 class FakeContext:
     def __init__(self, valid: frozenset[str] = frozenset()) -> None:
         self.local_store = FakeLocalStore(valid=valid)
+        self.signer = None
 
 
 class FakeEngine(FakeGoalEngine):

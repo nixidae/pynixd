@@ -9,7 +9,7 @@ import structlog
 
 from nix_daemon_protocol.signature import Signature
 from pynixd_store.errors import PynixdError
-from pynixd_store.signing import read_secret_keys, sign_path_info
+from pynixd_store.signing import hash_keyed_realisation_fingerprint, read_secret_keys, sign_path_info
 from pynixd_store.store_path import StorePath
 
 from .daemon_extensions.sign_path_info import SignPathInfoRequest, SignPathInfoResponse
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
 
     from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
+    from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
     from .connection import Connection
@@ -86,6 +87,27 @@ class Signer:
                 log.warning("sign_skipped_other_content", path=str(path))
                 continue
             await self.store.add_signatures(info.path, {Signature(sign_path_info(key, info)) for key in keys})
+
+    async def sign_realisations(
+        self, realisations: Iterable[Realisation], key_files: Iterable[str] | None = None
+    ) -> list[Realisation]:
+        """Each hash-keyed realisation with a signature of each key: Nix 2.34's `signRealisation`.
+
+        It signs with the worker's `secret-key-files`, which a trusted client's override replaces: *key_files*.
+        """
+        files = await self._key_files() if key_files is None else key_files
+        keys = await anyio.to_thread.run_sync(read_secret_keys, files)
+        signed = []
+        for realisation in realisations:
+            if realisation.out_path is None:
+                signed.append(realisation)
+                continue
+            fingerprint = hash_keyed_realisation_fingerprint(
+                realisation.id.drv_hash, realisation.id.output_name, StorePath(str(realisation.out_path)).name
+            )
+            signatures = [*realisation.signatures, *(Signature(key.sign_fingerprint(fingerprint)) for key in keys)]
+            signed.append(realisation.model_copy(update={"signatures": signatures}))
+        return signed
 
     async def _info(self, path: StorePath | str) -> ValidPathInfo | None:
         """The stored info of *path*: pynixd's own lookup, which the client neither sees nor configures."""
