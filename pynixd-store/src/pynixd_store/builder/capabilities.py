@@ -35,6 +35,11 @@ BUILT_FEATURES: Final[frozenset[str]] = frozenset({"kvm", "uid-range"})
 
 A build for every other feature cost a store with no daemon a median of 21 s at
 start: 6 systems by 6 features, 42 builds (nixidae/nixidae#1541).
+
+NIX-DEFECT (#23): `getDefaultSystemFeatures` (`globals.cc:225`) advertises `uid-range` on every Linux machine,
+and nix.conf's `system-features` is taken as is. A build user with fewer than 65536 ids then fails the build in
+`setupBuildChroot` (`chroot.cc:52`), after the scheduler chose the machine. pynixd advertises `uid-range` only
+when the probe built it, so the client reads `missing system features` instead. Lillecarl/nix#448.
 """
 
 SWITCHES: Final[Mapping[str, str]] = MappingProxyType(

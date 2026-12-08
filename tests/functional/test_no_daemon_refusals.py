@@ -40,7 +40,7 @@ def _builtin(name: str, builtin: str, attrs: str) -> str:
 CASES: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
     # `makeDerivationBuilder` (`derivation-builder.cc:1760`).
     "no-chroot": (_drv("refused-no-chroot", "__noChroot = true;"), {"sandbox": "true"}, ()),
-    # `makeDerivationBuilder` (`derivation-builder.cc:1797`).
+    # `makeDerivationBuilder` (`derivation-builder.cc:1800`) on a real store; a chroot store sandboxes anyway.
     "uid-range-unsandboxed": (
         _drv("refused-uid-range", 'requiredSystemFeatures = [ "uid-range" ];'),
         {"sandbox": "false", "system_features": ["uid-range"]},
@@ -171,6 +171,13 @@ async def test_a_build_nix_refuses_fails_in_nix_words_with_no_daemon(tmp_path: P
     here = await _refused(tmp_path, OpRoute.pynixd, case)
 
     assert there[0] != 0, there
+    if case in UNPROVEN:
+        # The `NIX-DEFECT` at `BUILT_FEATURES`: Nix advertises the feature and its builder fails.
+        assert there[1] == [f"error: {UNPROVEN[case]}"], there
+        assert here[0] == there[0], here
+        assert here[1][1:3] == ["       Reason: missing system features", "       Required features: {uid-range}"]
+        assert "uid-range" not in here[1][3], here
+        return
     assert here == there
     if case in RAW_DAEMON:
         # Both arms ask pynixd's QueryMissing, so the reference is what a raw nix-daemon 2.35.3 printed.
@@ -190,6 +197,13 @@ async def test_a_build_nix_runs_builds_with_no_daemon(tmp_path: Path, case: str)
     assert there[0] == 0, there
     assert here == there
 
+
+UNPROVEN = {
+    # A chroot store always sandboxes, so both reach `setupBuildChroot` (`chroot.cc:52`).
+    "uid-range-unsandboxed": "feature 'uid-range' requires the setting 'auto-allocate-uids' to be enabled",
+    "uid-range-no-users": "feature 'uid-range' requires the setting 'auto-allocate-uids' to be enabled",
+}
+"""What Nix's builder says of a feature pynixd's probe did not prove: pynixd refuses at placement."""
 
 RAW_DAEMON = {
     "export-odd": "odd number of tokens in 'exportReferencesGraph': 'a'",
