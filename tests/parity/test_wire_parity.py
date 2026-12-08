@@ -267,9 +267,9 @@ def _config(work: Path, root: Path) -> Path:
                         "probe": False,
                         "pynixd_writes": True,
                         "op_routes": {
-                            "NarFromPath": "shadow",
-                            "QuerySubstitutablePathInfo": "shadow",
-                            "QuerySubstitutablePathInfos": "shadow",
+                            "NarFromPath": "daemon",
+                            "QuerySubstitutablePathInfo": "daemon",
+                            "QuerySubstitutablePathInfos": "daemon",
                             "AddToStore": "pynixd",
                             "AddToStoreNar": "pynixd",
                             "AddMultipleToStore": "pynixd",

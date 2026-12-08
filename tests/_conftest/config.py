@@ -38,9 +38,6 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 TEST_OP_ROUTES: dict[str, OpRoute] = {
-    "NarFromPath": OpRoute.shadow,
-    "QuerySubstitutablePathInfo": OpRoute.shadow,
-    "QuerySubstitutablePathInfos": OpRoute.shadow,
     "AddToStore": OpRoute.pynixd,
     "AddToStoreNar": OpRoute.pynixd,
     "AddMultipleToStore": OpRoute.pynixd,
@@ -56,8 +53,7 @@ TEST_OP_ROUTES: dict[str, OpRoute] = {
 }
 """Answers on trial: in every test store, and on the daemon in a deployment.
 
-An answer that writes has no shadow, so it takes the `pynixd` route here, in a
-store with `pynixd_writes` on. `nix/functional-tests/make-shim.sh` and
+Each takes the `pynixd` route here, in a store with `pynixd_writes` on. `nix/functional-tests/make-shim.sh` and
 `tests/parity/test_wire_parity.py` write the same routes into their
 configurations."""
 
@@ -172,7 +168,7 @@ def make_test_spec(
     """Create a LocalSocketStoreSpec with test defaults.
 
     A test store runs no daemon. An explicit `daemon`, an op the caller
-    routes to the daemon or its shadow, or `managed=False` keeps one. A bare
+    routes to the daemon, or `managed=False` keeps one. A bare
     daemon client (`LocalStore`) passes `daemon=True`: it has no answer of its
     own. An unmanaged store is a daemon that someone else runs.
     """
@@ -206,8 +202,8 @@ def make_test_spec(
     nix_bin = str(kwargs.pop("nix_bin", NIX_BIN))
     # A test store is the test's own, so pynixd may write it, as a deployment may not by default.
     kwargs.setdefault("pynixd_writes", True)
-    # The answers still on trial run in shadow here, and on the daemon in a deployment.
-    # A store without its database has no answer of pynixd's to shadow.
+    # The answers still on trial run in pynixd here, and on the daemon in a deployment.
+    # A store without its database has no answer of pynixd's.
     if kwargs.get("use_db", True):
         trial = {op: route for op, route in TEST_OP_ROUTES.items() if kwargs["pynixd_writes"] or op not in _WRITES}
         if kwargs["pynixd_writes"] and not asks_the_daemon:

@@ -2,12 +2,9 @@
 
 nixidae/nixidae#1155 moves the store's work into pynixd one operation at a
 time, and `docs/design/daemonless.md` lists the operations. An operation that
-pynixd can answer has three routes:
+pynixd can answer has two routes:
 
 - `daemon`: the daemon answers, and pynixd's answer is not computed.
-- `shadow`: the daemon answers. pynixd computes its own answer too, compares
-  the two and counts the outcome (`pynixd_op_shadow_total`). Only for an
-  answer that writes nothing, because both sides run.
 - `pynixd`: pynixd answers. A case it cannot answer still goes to the daemon,
   and `pynixd_op_fallthrough_total` counts each one. The operation is pynixd's
   alone when that counter stays at zero under real traffic.
@@ -36,7 +33,6 @@ _OP_NAMES = {op.code: op.name for op in STANDARD_OPERATIONS}
 
 class OpRoute(StrEnum):
     daemon = "daemon"
-    shadow = "shadow"
     pynixd = "pynixd"
 
 
@@ -45,14 +41,10 @@ class Owned:
     """pynixd's answer to one operation: the store method, and its default route."""
 
     method: str
-    #: The route when the config names none. A new answer starts at `daemon`,
-    #: and moves to `pynixd` once shadow traffic shows it agrees.
+    #: The route when the config names none and a daemon runs.
     default: OpRoute = OpRoute.daemon
-    #: An answer that writes cannot run beside the daemon's, so it has no shadow.
+    #: Only a route set by hand, with `pynixd_writes` on, sends it to pynixd while a daemon runs.
     writes: bool = False
-    #: List fields of the response whose order Nix leaves unspecified. The
-    #: shadow sorts them before it compares: `FindRoots` walks an unordered map.
-    unordered: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -78,8 +70,6 @@ def routes_for(
         answer = owned.get(op)
         if answer is None:
             raise ValueError(f"op_routes: pynixd has no answer to {_OP_NAMES[op]}; its route is daemon")
-        if route is OpRoute.shadow and answer.writes:
-            raise ValueError(f"op_routes: {_OP_NAMES[op]} writes, so it cannot run beside the daemon in shadow")
         if answer.writes and not pynixd_writes:
             raise ValueError(f"op_routes: {_OP_NAMES[op]} writes the store, and pynixd_writes is off")
     routes = {

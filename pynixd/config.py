@@ -713,7 +713,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             tests=("tests/unit/test_op_routes.py",),
         ),
     ] = Field(default_factory=dict)
-    """The route of each named operation: `daemon`, `shadow` or `pynixd`.
+    """The route of each named operation: `daemon` or `pynixd`.
 
     Keyed by the operation's name, `QueryReferrers`. An operation left out
     takes the default its answer declares; `pynixd/op_routes.py` says what

@@ -98,7 +98,7 @@ from internal callers.
 | --- | --- |
 | probe, `skip_probe` | inside `DaemonStore.execute`, unchanged; a plain method runs it as today's internal calls do |
 | `mark`, the access marks | a context variable: `with unmarked():` around the collector's queries; `LocalDBStore.execute` reads it. Not a parameter, because only one class marks |
-| routes, the shadow, the fall-through metric | inside `LocalDBStore.execute` and its router, unchanged |
+| routes, the fall-through metric | inside `LocalDBStore.execute` and its router, unchanged |
 | a client's log stream | `logs=` on the methods that substitute or build (`query_valid_paths`, `ensure_path`, `query_missing`); the 10.4 GB rule holds because nothing buffers |
 | `suppress_last`, the injected `StderrNext` | the handlers; an internal call has no client |
 | an error | the default method raises the daemon's `LogError`. Today `call` defaults to `raise_on_error=False`, so the step that moves a caller checks what that caller did with an error |

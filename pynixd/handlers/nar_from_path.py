@@ -18,7 +18,6 @@ from ..serde import QueryPathInfoRequest
 from ..serde.context import ReadContext, WriteContext
 from ..session import detached
 from ..store.engine_store import EngineStore, engine_store_of, route_of
-from ..store.nar_reader import NarShadow
 from ..store.routed_store import RoutedStore
 from ._base import Handler, read_request
 
@@ -88,13 +87,10 @@ class NarFromPathHandler(Handler):
         if engine_store is not None and route is OpRoute.pynixd:
             await self._dump(ctx, engine_store, req, meter)
             return
-        shadow = NarShadow(engine_store, req.path) if engine_store is not None and route is OpRoute.shadow else None
 
         # 3. Forward request to daemon (serde), stream NAR to client
         failure: Exception | None = None
         async with anyio.create_task_group() as tg, store.transfer_conn() as conn:
-            if shadow is not None and nar_size > 0:
-                tg.start_soon(shadow.dump)
             await conn.send_request(req)
             await conn.w.drain()
 
@@ -119,13 +115,11 @@ class NarFromPathHandler(Handler):
                         ctx.proxy.w,
                         nar_size,
                         on_bytes=meter.on_bytes,
-                        on_chunk=shadow.theirs.update if shadow is not None else None,
                     )
                 else:
                     # No nar_size to count against, and the parse reports no
                     # lengths, so these bytes stay off the byte counter. The
                     # path and the duration still count in `finish` below.
-                    # The shadow needs the size, so it sits this one out.
                     await wire.stream_parse_nar(conn.r, ctx.proxy.w)
             except Exception as exc:
                 # Raised outside the group, which would wrap it in an ExceptionGroup.
@@ -136,8 +130,6 @@ class NarFromPathHandler(Handler):
 
         await ctx.proxy.w.drain()
         meter.finish()
-        if shadow is not None and nar_size > 0:
-            shadow.compare(nar_size)
         logger.debug("responded_op")
         return
 

@@ -35,7 +35,7 @@ def _spec(**update: Any) -> LocalSocketStoreSpec:
         ({"use_db": False}, "daemon = false needs use_db"),
         ({"pynixd_writes": False}, "daemon = false needs pynixd_writes"),
         ({"managed": False}, "daemon = false needs a store pynixd manages"),
-        ({"op_routes": {"NarFromPath": "shadow"}}, "every route is pynixd, not for NarFromPath"),
+        ({"op_routes": {"NarFromPath": "daemon"}}, "every route is pynixd, not for NarFromPath"),
     ],
 )
 def test_a_store_with_no_daemon_refuses_what_needs_one(update: dict[str, Any], message: str) -> None:

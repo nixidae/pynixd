@@ -49,8 +49,7 @@ names the operation.
     and why.
   `local_store_for` (`pynixd/store/served.py`) builds the store pynixd serves: `BucketStore` and
   `LocalEngineStore` are engine stores, and `RoutedStore` (`pynixd/store/routed_store.py`) holds one beside the
-  daemon. `pynixd/op_routes.py` gives each operation of a `RoutedStore` a route: `daemon`, `shadow` (both
-  answer, and the two answers are compared), or `pynixd`.
+  daemon. `pynixd/op_routes.py` gives each operation of a `RoutedStore` a route: `daemon` or `pynixd`.
 - `DaemonStore` (`pynixd/store/daemon.py`) is a store over the wire protocol: `LocalStore`, `ExternalUnixStore`,
   the SSH stores `SSHSubprocessStore` and `SSHSocketStore`, and `ReverseStore`. `ConnectionPool`
   (`pynixd/store/pool.py`) holds their connections.

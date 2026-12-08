@@ -48,7 +48,7 @@ some cases and sends the rest to the daemon.
 | 43 QueryRealisation | owned (SQLite: `Realisations` by hash, or `BuildTraceV3` by path; both wire shapes). Without `ca-derivations` it answers none, as `Store::queryRealisation` does (`store-api.cc:657`) | none | — |
 | 14 FindRoots | owned (the walk of `liveness.py`, validity from SQLite), censored by the handler | a daemon pynixd did not start, while pynixd is not root: that daemon may see more of `/proc` | — |
 | 32 QuerySubstitutablePaths | owned: the scheduler's race over pynixd's substituter backends (a `NIX-DEVIATION`): HTTP caches, `s3://` caches (`S3BinaryCacheStore`), `unix://` stores, `file://` caches pynixd can read (`LocalBinaryCacheStore`), and `ssh-ng://` stores (`SSHSubprocessStore`), which read OpenSSH's config files as Nix's `ssh` does: `IdentityFile`, the known hosts files, `HostName`, `User` and `Port`. A client's `substituters` replaces the daemon's list, and each one gets a backend on first use (`pynixd/substituters.py`). With no daemon, a backend whose start fails is left out while a cooldown runs, and starts again after it (a `NIX-DEVIATION`) | a substituter, the client's or the daemon's, that no backend stands for: `ssh://` (Nix's legacy SSH store), an `s3://` URL with `versionId` or a parameter pynixd does not read, a `file://` directory pynixd cannot read, a `unix://` store pynixd does not run. Where a daemon runs, an `ssh-ng://` substituter whose start fails | — |
-| 21, 30 QuerySubstitutablePathInfo(s) | on trial: the daemon in a deployment, shadow in every test store; route `pynixd` answers what the highest-priority backend holding each path knows (`misc.cc:90`), from the same race | as op 32, and a path named with a content address | — |
+| 21, 30 QuerySubstitutablePathInfo(s) | on trial: the daemon in a deployment, `pynixd` in every test store; route `pynixd` answers what the highest-priority backend holding each path knows (`misc.cc:90`), from the same race | as op 32, and a path named with a content address | — |
 | 40 QueryMissing | owned by the goal engine: validity from SQLite, availability from the race; a content-addressed output's path from the realisation the first substituter holds (`misc.cc:250`, `.doi` files of a binary cache) | as op 32: it then asks op 30 of the daemon | — |
 
 ### Writes to the store
@@ -79,7 +79,7 @@ store directory, as `verifyStore` does. `collect_garbage`
 | 11, 49 AddTempRoot(s) | owned where pynixd can write `temproots`; else the daemon (a `NIX-DEVIATION`) | run where pynixd owns the state directory |
 | 12 AddIndirectRoot | on trial: the daemon in a deployment; route `pynixd` links `gcroots/auto/<SHA-1 of the path>` to the client's path (`pynixd_store/roots.py`) | — |
 | 47 AddPermRoot | on trial: the daemon in a deployment; route `pynixd` takes the session's temporary root, links the root to the store path, then adds the indirect root. It refuses a root in the store and a file that is not a link into the store, with Nix's messages | — |
-| 38 NarFromPath | on trial: the daemon in a deployment; shadow in every test store, where the client gets the daemon's NAR, compared with `nar_fs.dump_path` of the store's files by SHA-256 and size; route `pynixd` streams the dump. pynixd's own reads (the HTTP cache, a copy out of the store, a substitution from a local store) take the same route through `NarReader` (`pynixd/store/nar_reader.py`); a dump of another size than the path info's fails | — |
+| 38 NarFromPath | on trial: the daemon in a deployment, `pynixd` in every test store; route `pynixd` streams `nar_fs.dump_path` of the store's files. pynixd's own reads (the HTTP cache, a copy out of the store, a substitution from a local store) take the same route through `NarReader` (`pynixd/store/nar_reader.py`); a dump of another size than the path info's fails | — |
 
 ### Builds and substitution
 
@@ -147,19 +147,16 @@ holds the current list.
 
 ## The switch
 
-`op_routes` on a local store gives each operation one of three routes:
-`daemon`, `shadow` or `pynixd` (`pynixd/op_routes.py`). An answer pynixd
-gains enters `LocalDBStore.OWNED` at `daemon`, runs in `shadow` against real
-traffic, and moves to `pynixd` when `pynixd_op_shadow_total` shows no
-mismatch. `pynixd_op_fallthrough_total` then shows what of it still reaches
-the daemon. An answer that writes has no shadow.
+`op_routes` on a local store that runs a daemon gives each operation one of
+two routes: `daemon` or `pynixd` (`pynixd/op_routes.py`).
+`pynixd_op_fallthrough_total` shows what of a `pynixd` answer still reaches
+the daemon. A store with no daemon answers every operation itself.
 
 An answer on trial defaults to `daemon`, so a deployment keeps working as it
-did. The test stores route it to `shadow` (`TEST_OP_ROUTES` in
+did. The test stores route it to `pynixd` (`TEST_OP_ROUTES` in
 `tests/_conftest/config.py`, and the parity and functional-suite shim
-configurations), and a shadow mismatch or error fails the functional suite
-(`tests/functional/conftest.py`). It moves to `pynixd` when the suites
-have shown it agrees.
+configurations). nixidae/nixidae#1889 compares pynixd's answers with a Nix
+daemon's.
 
 Writes are opt-in twice. `pynixd_writes` on the store spec is off by default,
 and with it off a route to `pynixd` for an answer that writes refuses to
@@ -169,7 +166,7 @@ tidies as Nix does (a stale `gcroots/auto` link, a dead process's temporary
 roots file) only with it on; its answer is the same either way.
 
 ```json
-{"stores": {"local": {"type": "local-socket", "op_routes": {"QueryReferrers": "shadow"}}}}
+{"stores": {"local": {"type": "local-socket", "op_routes": {"QueryReferrers": "daemon"}}}}
 ```
 
 The switch covers the operations that pass through `LocalDBStore.execute`.

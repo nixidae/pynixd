@@ -9,7 +9,6 @@ import contextlib
 from typing import TYPE_CHECKING, Any, final
 
 import structlog
-from pydantic import BaseModel
 
 from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 from nix_daemon_protocol.signature import Signature
@@ -17,8 +16,7 @@ from pynixd_store.engine import StoreEngine
 from pynixd_store.gc import GarbagePlanner
 from pynixd_store.local_store_db import LocalStoreDB
 
-from .. import metrics
-from ..op_routes import OpRoute, Owned, routes_for
+from ..op_routes import OpRoute, routes_for
 from ..serde import (
     StorePath,
 )
@@ -64,29 +62,6 @@ if TYPE_CHECKING:
     from ..trust import TrustPolicy
 
 log = structlog.get_logger(__name__)
-
-#: The most of one value a shadow mismatch logs: `QueryAllValidPaths` answers the whole store.
-_LOGGED_CHARACTERS = 2000
-
-
-def _value(response: Any, unordered: frozenset[str] = frozenset()) -> Any:
-    """What an answer says, without the log messages that came with it.
-
-    The fields in *unordered* are sorted, because their order says nothing.
-    """
-    if isinstance(response, BaseModel):
-        dumped = response.model_dump(exclude={"logs"})
-        for name in unordered & dumped.keys():
-            dumped[name] = sorted(dumped[name], key=repr)
-        return dumped
-    return response
-
-
-def _bounded(value: Any) -> str:
-    text = repr(value)
-    if len(text) <= _LOGGED_CHARACTERS:
-        return text
-    return f"{text[:_LOGGED_CHARACTERS]}... ({len(text)} characters)"
 
 
 @final
@@ -345,42 +320,7 @@ class RoutedStore(
             return await self.engine_store.execute(
                 request, suppress_last=suppress_last, skip_probe=skip_probe, mark=False
             )
-        if owned is None or route is OpRoute.daemon:
-            return await daemon.execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
-        theirs = await daemon.execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
-        await self._shadow(owned, request, theirs)
-        return theirs
-
-    async def _shadow(self, owned: Owned, request: WireRequest, theirs: Any) -> None:
-        """Compute pynixd's answer beside the daemon's, and count how they compare.
-
-        The daemon's answer is the one the client gets, whatever happens here.
-        The logs are left out of the comparison: pynixd notes its own answers
-        there (`"pynixd: IsValidPath (SQLite hit)"`). A match logs nothing,
-        because `IsValidPath` comes once for each derivation of a closure.
-        """
-        counter = metrics.OP_SHADOW
-        try:
-            ours = await self.engine_store.own_answer(owned, request, suppress_last=True)
-        except Exception:
-            log.warning("op_shadow_error", op=request.name, exc_info=True)
-            counter.labels(store_id=self.store_id, op=request.name, outcome="error").inc()
-            return
-        if ours is None:
-            counter.labels(store_id=self.store_id, op=request.name, outcome="declined").inc()
-            return
-        mine, its = _value(ours, owned.unordered), _value(theirs, owned.unordered)
-        if mine == its:
-            counter.labels(store_id=self.store_id, op=request.name, outcome="match").inc()
-            return
-        counter.labels(store_id=self.store_id, op=request.name, outcome="mismatch").inc()
-        log.warning(
-            "op_shadow_mismatch",
-            op=request.name,
-            request=_bounded(request.model_dump(exclude={"logs"})),
-            pynixd=_bounded(mine),
-            daemon=_bounded(its),
-        )
+        return await daemon.execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
 
     async def contents_good(self, path: str) -> bool:
         return await self.engine_store.contents_good(path)

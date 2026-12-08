@@ -418,14 +418,13 @@ class EngineStore(Store):
     OWNED: ClassVar[dict[int, Owned]] = {
         1: Owned("own_is_valid_path", default=OpRoute.pynixd),
         6: Owned("own_query_referrers", default=OpRoute.pynixd),
-        14: Owned("own_find_roots", default=OpRoute.pynixd, unordered=frozenset({"roots"})),
+        14: Owned("own_find_roots", default=OpRoute.pynixd),
         23: Owned("own_query_all_valid_paths", default=OpRoute.pynixd),
         26: Owned("own_query_path_info", default=OpRoute.pynixd),
         29: Owned("own_query_path_from_hash_part", default=OpRoute.pynixd),
         31: Owned("own_query_valid_paths", default=OpRoute.pynixd),
-        # The daemon in a deployment: the shadow reads every NAR twice. The test stores run it in shadow.
         38: Owned("own_nar_from_path"),
-        # It writes through the route of AddToStoreNar; `writes` keeps it off the shadow and off by default.
+        # It writes through the route of AddToStoreNar.
         10: Owned("own_ensure_path", writes=True),
         7: Owned("own_add_to_store", writes=True),
         39: Owned("own_add_to_store_nar", writes=True),
@@ -649,7 +648,7 @@ class EngineStore(Store):
         await self.engine.register_drv_output(drv_key, output_name, out_path, sigs, by_path=by_path)
         return RegisterDrvOutputResponse()
 
-    # The route of ops 32, 21 and 30 names these methods (`OWNED`), and the shadow compares them, until 9c.
+    # The route of ops 32, 21 and 30 names these methods (`OWNED`).
     async def own_query_substitutable_paths(self, request: Any, suppress_last: bool = False) -> Any:
         """QuerySubstitutablePaths over the goals' queue (`substitutable.substitutable_paths`)."""
         return await substitutable.substitutable_paths(self.substitution_queue, request)

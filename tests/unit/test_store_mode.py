@@ -54,7 +54,7 @@ def test_the_default_spec_of_the_machine_s_store_reads_and_leaves_writes_to_its_
 
 
 def test_a_route_off_pynixd_keeps_the_daemon() -> None:
-    spec = {"store_id": "s", "store_path": "/tmp/s", "op_routes": {"QueryReferrers": "shadow"}}
+    spec = {"store_id": "s", "store_path": "/tmp/s", "op_routes": {"QueryReferrers": "daemon"}}
     assert LocalSocketStoreSpec.model_validate(spec).mode == StoreMode(Answers.DAEMON_WRITES)
 
 

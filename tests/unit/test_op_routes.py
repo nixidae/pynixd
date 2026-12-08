@@ -1,4 +1,4 @@
-"""The route of each operation of the local store: daemon, shadow or pynixd.
+"""The route of each operation of the local store: daemon or pynixd.
 
 nixidae/nixidae#1155 moves operations from the daemon into pynixd one at a
 time. The route says who answers, so an answer moves with a setting and
@@ -84,11 +84,6 @@ class TestTheConfig:
         with pytest.raises(ValueError, match="no answer to BuildPaths"):
             _store(tmp_path, BuildPaths=OpRoute.pynixd)
 
-    def test_an_answer_that_writes_has_no_shadow(self) -> None:
-        writes = {37: Owned("own_add_signatures", writes=True)}
-        with pytest.raises(ValueError, match="cannot run beside the daemon"):
-            routes_for(writes, {"AddSignatures": OpRoute.shadow}, has_daemon=True, pynixd_writes=True)
-
     def test_the_machine_s_store_leaves_writes_to_its_daemon(self) -> None:
         assert LocalSocketStoreSpec().mode.pynixd_writes is False
 
@@ -108,8 +103,8 @@ class TestTheConfig:
         """A route set by hand reaches the store; it validates against the engine store's answers."""
         with pytest.raises(ValueError, match="pynixd_writes is off"):
             _store(tmp_path, AddSignatures=OpRoute.pynixd)
-        store, _ = _store(tmp_path, IsValidPath=OpRoute.shadow)
-        assert (store.routes[1], store.configured_routes) == (OpRoute.shadow, {1: OpRoute.shadow})
+        store, _ = _store(tmp_path, IsValidPath=OpRoute.daemon)
+        assert (store.routes[1], store.configured_routes) == (OpRoute.daemon, {1: OpRoute.daemon})
 
     def test_the_defaults_keep_the_routes_of_before(self, tmp_path: Path) -> None:
         """The SQLite answers pynixd gives, and nothing more."""
@@ -153,26 +148,6 @@ class TestTheRoutes:
             answer = await store.execute(IsValidPathRequest(path=StorePath(path=HELLO)), skip_probe=True)
         assert answer.valid is False
         assert len(asked) == 1
-
-    async def test_shadow_gives_the_daemons_answer_and_counts_a_mismatch(self, tmp_path: Path) -> None:
-        """The daemon of the test says invalid and the database says valid."""
-        _store_db(tmp_path)
-        store, asked = _store(tmp_path, IsValidPath=OpRoute.shadow)
-        before = _count("pynixd_op_shadow_total", op="IsValidPath", outcome="mismatch")
-        async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
-            answer = await store.execute(IsValidPathRequest(path=StorePath(path=HELLO)), skip_probe=True)
-        assert answer.valid is False
-        assert len(asked) == 1
-        assert _count("pynixd_op_shadow_total", op="IsValidPath", outcome="mismatch") == before + 1
-
-    async def test_shadow_counts_a_match(self, tmp_path: Path) -> None:
-        _store_db(tmp_path)
-        store, _ = _store(tmp_path, IsValidPath=OpRoute.shadow)
-        gone = StorePath(path="/nix/store/00000000000000000000000000000003-gone")
-        before = _count("pynixd_op_shadow_total", op="IsValidPath", outcome="match")
-        async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
-            await store.execute(IsValidPathRequest(path=gone), skip_probe=True)
-        assert _count("pynixd_op_shadow_total", op="IsValidPath", outcome="match") == before + 1
 
     async def test_an_inactive_database_falls_through_and_counts_it(self, tmp_path: Path) -> None:
         """A store whose database pynixd cannot read: an overlay store, or no database.

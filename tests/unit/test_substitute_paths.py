@@ -223,10 +223,6 @@ class TestWhoSubstitutes:
                 )
             )
 
-    def test_the_route_has_no_shadow(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="cannot run beside the daemon"):
-            _local(tmp_path, EnsurePath=OpRoute.shadow)
-
 
 class _ValidStore:
     """Holds `HELD` alone."""

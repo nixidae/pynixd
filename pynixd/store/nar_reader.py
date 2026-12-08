@@ -1,24 +1,17 @@
 """The NARs of one store, read on the route of NarFromPath (op 38).
 
 `pynixd` dumps the store's files (`EngineStore.nar_pieces`). `daemon` reads
-the daemon's NAR over one transfer connection. `shadow` reads the daemon's,
-dumps the files beside it, and compares the two (`NarShadow`); the reader
-gets the daemon's bytes whatever the comparison says. The store picks the
+the daemon's NAR over one transfer connection. The store picks the
 route (`EngineStore.read_nar`, `RoutedStore.read_nar`); every other store reads on the daemon route.
 """
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 from typing import TYPE_CHECKING, Self
-
-import anyio
-import structlog
 
 from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 
-from .. import metrics
 from ..exceptions import BackendError
 from ..op_routes import OpRoute
 from ..wire import _CHUNK_SIZE
@@ -35,53 +28,7 @@ if TYPE_CHECKING:
     from ..connection import Connection
     from .scheduled import ScheduledStore
 
-log = structlog.get_logger(__name__)
-
 NAR_FROM_PATH_OP = NarFromPathRequest.op
-
-
-class NarShadow:
-    """pynixd's dump of a path, beside the daemon's NAR of it, compared by SHA-256 and size.
-
-    The dump reads the same files at the same time. A failure in it counts
-    as `error` and touches nothing else.
-    """
-
-    def __init__(self, store: EngineStore, path: StorePath) -> None:
-        self.store = store
-        self.path = path
-        self.theirs = hashlib.sha256()
-        self.ours = hashlib.sha256()
-        self.our_size = 0
-        self.error: Exception | None = None
-        self.done = anyio.Event()
-
-    async def dump(self) -> None:
-        try:
-            async with contextlib.aclosing(self.store.nar_pieces(self.path)) as pieces:
-                async for piece in pieces:
-                    self.ours.update(piece)
-                    self.our_size += len(piece)
-        except Exception as exc:
-            self.error = exc
-        self.done.set()
-
-    def compare(self, their_size: int) -> None:
-        if self.error is not None or not self.done.is_set():
-            log.warning("op_shadow_error", op="NarFromPath", path=str(self.path), error=repr(self.error))
-            metrics.OP_SHADOW.labels(store_id=self.store.store_id, op="NarFromPath", outcome="error").inc()
-            return
-        same = self.our_size == their_size and self.ours.digest() == self.theirs.digest()
-        outcome = "match" if same else "mismatch"
-        metrics.OP_SHADOW.labels(store_id=self.store.store_id, op="NarFromPath", outcome=outcome).inc()
-        if not same:
-            log.warning(
-                "op_shadow_mismatch",
-                op="NarFromPath",
-                path=str(self.path),
-                pynixd=(self.our_size, self.ours.hexdigest()),
-                daemon=(their_size, self.theirs.hexdigest()),
-            )
 
 
 class NarReader:
@@ -91,10 +38,6 @@ class NarReader:
     reader. A read left unfinished marks that connection dirty, and the
     pool closes it.
     The pynixd route opens no connection.
-
-    The shadow route dumps a path once the daemon's last NAR byte is read, not
-    beside it as `NarFromPathHandler` does: the substitution queue reads
-    inside an async generator, which cannot hold a task group across `yield`.
 
     *nar_size* is the size the consumer already promised its reader (a
     `Content-Length`, a frame of path info). A dump of another size raises.
@@ -158,9 +101,6 @@ class NarReader:
         conn = self._conn
         if conn is None:
             raise RuntimeError("NarReader.read outside `async with`")
-        shadow = None
-        if self.route is OpRoute.shadow and self._engine_store is not None:
-            shadow = NarShadow(self._engine_store, path)
         finished = False
         try:
             await conn.send_request(NarFromPathRequest(path=path))
@@ -172,12 +112,6 @@ class NarReader:
                 remaining -= len(chunk)
                 # Before the yield: a consumer that has its bytes closes this generator there.
                 finished = remaining == 0
-                if shadow is not None:
-                    shadow.theirs.update(chunk)
-                    if finished:
-                        # Before the last yield too: a consumer that reads by size closes this generator there.
-                        await shadow.dump()
-                        shadow.compare(nar_size)
                 yield chunk
         finally:
             if not finished:
