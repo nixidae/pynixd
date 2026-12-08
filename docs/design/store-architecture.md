@@ -949,22 +949,35 @@ suite prove that.
        missed, the differential fleet's default argument.
      - An engine store is its own `engine_store`; on `BucketStore` the
        attribute was `None`, and only `engine_store_of` gave the store.
-     - Not moved, with the step that takes each: the goals' `closure`
-       (`goals/engine.py`) reads the engine, as a plain `query_closure`
-       through `execute` marks; with a daemon the local store is a
-       `LocalDBStore` until 9c. The REAPI site asks `engine_store_of`,
-       which answers for both.
+     - The two sites of this step's row ask `engine_store_of` since 9a,
+       which answers for every local store, and the five annotations name
+       `EngineStore`. The goals' `closure` (`goals/engine.py`) reads the
+       engine, not the store: a plain `query_closure` through `execute`
+       marks its paths and probes the host.
+     - `LocalDBStore` always has a daemon now. Its host is a `LocalStore`,
+       and its proven feature matrix and provenance ask the engine store.
+       It keeps 46 members, most of them delegates, until 9c.
      - `WireBuilds` stays on both engine stores until 9c, as `DaemonSubstitution`
-       asks no ability. A store with no daemon reaches it only for a
-       substituter of a kind pynixd has no backend for; the host's
-       `NoDaemonError` is not one of the errors the goals catch there. The
-       nixft `pynixd` arm takes `file://` and HTTP caches, which pynixd
-       answers itself.
+       asks no ability. A store with no daemon reaches it when a client
+       names a substituter that no backend covers, or names one and the
+       instance has no substitution queue (`daemon_substitutes`); the
+       host's `NoDaemonError` is not one of the errors the goals catch
+       there. The nixft `pynixd` arm takes `file://` and HTTP caches, which
+       pynixd answers itself.
      - A unit test pins what the store answers for its host, its spec and
        its sandbox, on the class before and after. With the sandbox
-       removed, 20 tests fail. The Kubernetes provisioning suite, which
-       runs with no daemon, fails the same five phases with the same errors
-       as 9a.
+       removed, 20 tests fail. The Kubernetes provisioning suite fails the
+       same five phases with the same errors as 9a; its build pods with a
+       farm run with no daemon, so it serves a `LocalEngineStore` with a
+       `Lower`.
+     - The guest suite with `PYNIXD_NO_DAEMON=1` gives every test store no
+       daemon, so each is a `LocalEngineStore`. Against the commit before
+       9b, it found two tests that built or read the old class, now fixed.
+       It then fails what it failed before 9b, and the drip test of
+       `test_upstream_faults.py`, which passed 3 of 3 times alone.
+     - The switch test (`internal.tests.switch`) passes all 13 phases, the
+       three that move a running machine to pynixd with no daemon among
+       them.
      - Flakes under host load: nixidae/nixidae#1865 as in step 7, and two
        dynamic-derivation tests that saw the feature disabled once
        (nixidae/nixidae#1887); each passed 3 of 3 times alone.
@@ -987,7 +1000,7 @@ annotations and the 108 methods of `LocalDBStore`. The rows of steps 2 and 5
 are as built; what they did not remove moved to the step that takes it.
 9a took its 39 methods from the rows of 9b, 9c and 10, and `_session_reader`,
 which step 1's row names, was still on `LocalDBStore` until 9a. The row of 9b
-is as built: its two sites and five annotations wait for 9c. The rows of 9c
+is as built: 9a took its two sites and five annotations. The rows of 9c
 and 10 keep the proposal's counts until their step recounts them, so the
 columns no longer sum, and the sum row is the proposal's.
 
@@ -999,7 +1012,7 @@ columns no longer sum, and the sum row is the proposal's.
 | 6 | — | 6: output mapping | 2: active builds |
 | 7 | 6: `recursive.py:287`, `instance.py:1098`, `pod_build.py:73`, `scheduler.py:184`, `:212`, `PodBuilder._farm_root` (`builders.py`) | 2: `scheduler.py` | 29: the sandbox builder's table |
 | 9a | — (17 sites ask `engine_store_of` and `route_of` until their own step) | — (the local store unions name `BucketStore`) | 39, to `EngineStore`: the wire answers (26 `own_*`, `own_answer`, the 4 batch ops), the lifetime (4), `_session_reader`, `_free_space`, `_auto_collect` |
-| 9b | — (`goals/engine.py:127` and the REAPI site wait for 9c) | — (the local store unions name `ServedLocalStore`) | 1: `__new__` (the engine family went in 9a) |
+| 9b | — (both ask `engine_store_of` since 9a) | — (they name `EngineStore` since 9a) | 1: `__new__`; 46 stay, most of them delegates, until 9c |
 | 9c | 10: `substitute_paths.py:52`, `goals/engine.py:363`, `nar_from_path.py:70`, `:71`, `:74`, `nar_reader.py:103`, `:140`, `:160`, `local_db.py:1956`, `instance.py:1126` | 8: `nar_from_path.py` (2), `nar_reader.py` (2), `config.py`, the local store in `context.py`, `proxy.py`, `instance.py` | 37: the routes (23), the daemon half (8), the three substitutable delegates, `op_sign_path_info`, `trust_policy`, `keeps_provenance` |
 | 10 | 2: `gc.py:834`, `goals/engine.py:305` | 5: `gc.py` (4), `cold_tier.py` | 2: `_free_space`, `_auto_collect` |
 | sum | 22 | 27 | 108 |
