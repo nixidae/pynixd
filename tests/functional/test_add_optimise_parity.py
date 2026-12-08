@@ -17,6 +17,7 @@ from pynixd import Server
 from pynixd.op_routes import OpRoute
 from pynixd.store import local_store_for
 from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import nix_daemon
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -44,6 +45,10 @@ async def _serve(base: Path, route: OpRoute) -> AsyncIterator[tuple[str, Path]]:
         nix_config=for_test_store(substituters=()),
         op_routes=dict.fromkeys(ADDS, route),
     )
+    if route is OpRoute.daemon:
+        async with nix_daemon(spec) as daemon_socket:
+            yield f"unix://{daemon_socket}?root={root}", root
+        return
     async with Server(
         stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
     ):

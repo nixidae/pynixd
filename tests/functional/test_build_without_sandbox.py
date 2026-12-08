@@ -28,6 +28,7 @@ from tests._conftest.helpers import rmtree_robust
 from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.postgres import store_rows
+from tests._conftest.reference_daemon import nix_daemon
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -97,6 +98,11 @@ async def _serve(
         **spec_args,
     )
     env = {"NIX_STORE_DIR": str(store), "NIX_STATE_DIR": str(base / "client"), "NIX_LOG_DIR": str(logs)}
+    if route is OpRoute.daemon:
+        # The reference is a plain Nix daemon, whatever *routes* sends to pynixd on the other arm.
+        async with nix_daemon(spec) as daemon_socket:
+            yield [str(nix_bin), "--store", f"unix://{daemon_socket}", "--impure"], env, state
+        return
     async with Server(stores={StoreId("local"): local_store_for(spec)}, unix_path=path, ssh_port=None, http_port=None):
         yield [str(nix_bin), "--store", f"unix://{path}", "--impure"], env, state
 

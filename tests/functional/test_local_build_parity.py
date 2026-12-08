@@ -180,8 +180,8 @@ async def _serve(
         # The file holds the settings now: the store puts `nix_config` into the daemon's NIX_CONFIG.
         spec.nix_config = None
     if route is OpRoute.daemon:
-        async with nix_daemon(spec) as url:
-            yield url, root
+        async with nix_daemon(spec) as daemon_socket:
+            yield f"unix://{daemon_socket}?root={root}", root
         return
     async with Server(
         stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None

@@ -9,6 +9,7 @@ with itself everywhere but the build.
 from __future__ import annotations
 
 import contextlib
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pynixd.store.local_daemon import LocalStore
@@ -20,7 +21,10 @@ if TYPE_CHECKING:
 
 
 @contextlib.asynccontextmanager
-async def nix_daemon(spec: LocalSocketStoreSpec) -> AsyncIterator[str]:
-    """Run a Nix daemon over the store of *spec* until the block ends; the client's URL of it."""
+async def nix_daemon(spec: LocalSocketStoreSpec) -> AsyncIterator[Path]:
+    """Run a Nix daemon over the store of *spec* until the block ends; its socket.
+
+    The caller names the store: `?root=` for a chroot store, nothing for a `NIX_STORE_DIR` one.
+    """
     async with LocalStore(spec.model_copy(update={"daemon": True, "use_db": False, "op_routes": {}})) as store:
-        yield f"unix://{store.socket_path}?root={spec.store_path}"
+        yield Path(store.socket_path)

@@ -27,6 +27,7 @@ from pynixd.store import ExternalUnixStore, local_store_for
 from pynixd.store.base import get_current_system
 from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import nix_daemon
 from tests.conftest import make_test_spec
 
 if TYPE_CHECKING:
@@ -81,6 +82,15 @@ async def _client(
         op_routes={"BuildDerivation": route},
         **pinned,
     )
+    if route is OpRoute.daemon:
+        async with (
+            nix_daemon(spec) as daemon_socket,
+            ExternalUnixStore(
+                ExternalUnixStoreSpec(store_id=StoreId("client"), socket_path=daemon_socket, store_path=root)
+            ) as c,
+        ):
+            yield c
+        return
     async with (
         Server(
             stores={StoreId("local"): local_store_for(spec)},
