@@ -12,7 +12,7 @@ from ..op_routes import routes_for
 from .abilities import LogStore, NarHashIndex, PolicyGcStore, SignatureStore, VerifyStore
 from .engine_store import EngineStore
 from .sandbox_builder import PostBuildHook
-from .wire_methods import WireBuilds, WireIndex, WireWrites
+from .wire_methods import WireIndex, WireWrites
 
 if TYPE_CHECKING:
     from ..config import LocalSocketStoreSpec
@@ -23,7 +23,6 @@ class BucketStore(
     EngineStore,
     WireWrites,
     WireIndex,
-    WireBuilds,
     PolicyGcStore,
     SignatureStore,
     NarHashIndex,
@@ -32,9 +31,6 @@ class BucketStore(
 ):
     """A bucket store (nixidae/nixidae#1845): no optimise and no builds here. Build logs go to the bucket, and
     verify checks its objects against the database.
-
-    `WireBuilds` is a stage, as on `LocalDBStore`: the goals send EnsurePath and QueryMissing through `execute`,
-    and the host refuses them, until `DaemonSubstitution` takes them (step 9c).
     """
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:

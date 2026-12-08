@@ -33,7 +33,7 @@ from .engine_store import EngineStore, engine_store_of, route_of
 from .local_daemon import LocalStore
 from .marks import referenced_paths
 from .sandbox_builder import PostBuildHook, SandboxBuilder
-from .wire_methods import WireBuilds, WireIndex, WireWrites
+from .wire_methods import WireIndex, WireWrites
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -85,11 +85,10 @@ def _bounded(value: Any) -> str:
     return f"{text[:_LOGGED_CHARACTERS]}... ({len(text)} characters)"
 
 
-class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureStore, NarHashIndex):
+class LocalDBStore(WireWrites, WireIndex, PolicyGcStore, SignatureStore, NarHashIndex):
     """pynixd's local store: the engine, the managed daemon, and the router between them.
 
-    `WireBuilds` is a stage: the goals send EnsurePath and QueryMissing here to reach the daemon, until
-    `DaemonSubstitution` takes them (`docs/design/store-architecture.md`, step 3).
+    The goals reach the daemon's substituters through its daemon client (`DaemonSubstitution.of`).
 
     The daemon client (`LocalStore`) builds, and answers every operation the
     engine does not. The scheduler builds on it through `daemon_client`.

@@ -20,7 +20,7 @@ from .abilities import (
 )
 from .engine_store import EngineStore
 from .sandbox_builder import PostBuildHook, SandboxBuilder
-from .wire_methods import WireBuilds, WireIndex, WireWrites
+from .wire_methods import WireIndex, WireWrites
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,7 +34,6 @@ class LocalEngineStore(
     EngineStore,
     WireWrites,
     WireIndex,
-    WireBuilds,
     PolicyGcStore,
     SignatureStore,
     NarHashIndex,
@@ -47,9 +46,6 @@ class LocalEngineStore(
 
     A read-only one declares the same: it refuses at its first write, as Nix's `local?read-only=true` does
     (`test_nixft_read_only_store.py` holds the text).
-
-    `WireBuilds` is a stage, as on `BucketStore`: the goals send EnsurePath and QueryMissing through `execute`, and
-    the host refuses them, until `DaemonSubstitution` takes them (step 9c).
     """
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:

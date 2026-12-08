@@ -55,8 +55,8 @@ ABILITIES: frozenset[type[Ability]] = frozenset(
     }
 )
 
-DATABASE = {WritableStore, IndexedStore, BuildingStore, GcStore, PolicyGcStore, SignatureStore, NarHashIndex}
-"""What every database store has. `BuildingStore` stays until `DaemonSubstitution` takes EnsurePath and QueryMissing (step 9c)."""
+DATABASE = {WritableStore, IndexedStore, GcStore, PolicyGcStore, SignatureStore, NarHashIndex}
+"""What every database store has. None builds for its client: a daemon does, through `DaemonSubstitution`."""
 
 DECLARED: dict[type[Store], set[type[Ability]]] = {
     DiskDBStore: DATABASE | {LogStore, VerifyStore, OptimiseStore, LocalFSStore, LocalBuildStore},
