@@ -19,7 +19,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store.routed_store import RoutedStore
 from pynixd.store.served import ServedLocalStore
 from pynixd_store.local_store_db import LocalStoreDB, resolve_db_path
 from pynixd_store.store_layout import StoreLayout
@@ -29,7 +29,7 @@ def test_the_implicit_local_store_uses_the_database() -> None:
     """The default. `use_db` defaults to true, so the daemon gets a fast path."""
     stores = PynixdSettings(unix_path=None).to_stores()
     local = stores[StoreId("local")]
-    assert isinstance(local, LocalDBStore), (
+    assert isinstance(local, RoutedStore), (
         f"the implicit local store is a {type(local).__name__}, so `pynixd daemon` "
         f"runs without the SQLite fast paths that `use_db` promises"
     )
@@ -51,7 +51,7 @@ def test_a_configured_local_store_still_uses_the_database() -> None:
         unix_path=None,
         stores={"local": LocalSocketStoreSpec()},
     )
-    assert isinstance(settings.to_stores()[StoreId("local")], LocalDBStore)
+    assert isinstance(settings.to_stores()[StoreId("local")], RoutedStore)
 
 
 def test_both_construction_paths_agree() -> None:
@@ -105,7 +105,7 @@ async def test_a_store_root_pynixd_cannot_write_yields_an_inactive_instance() ->
     """What makes "on by default" safe, and what this test found broken.
 
     `open` must never raise. A store whose database pynixd cannot read gets
-    an inactive instance, every fast path of `LocalDBStore` returns `None`
+    an inactive instance, every fast path of `RoutedStore` returns `None`
     for that, and `DaemonStore.execute` falls through to the wire.
 
     `resolve_db_path` used to `mkdir(parents=True)` the database directory and

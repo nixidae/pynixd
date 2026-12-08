@@ -598,7 +598,7 @@ class RemoteBuild[T: Talks, L: Answers]:
 
         One route, over the wire, for every backend. A second route copied the
         store directory and then the SQLite rows of the builder database
-        straight into the local one, when both ends were a `LocalDBStore`.
+        straight into the local one, when both ends were a `RoutedStore`.
         Issue nixidae/nixidae#197 removed it, and it was wrong in four ways:
 
         - No NAR was written and no hash was checked, so a truncated copy

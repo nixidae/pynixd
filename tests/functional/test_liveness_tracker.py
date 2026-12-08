@@ -17,7 +17,7 @@ from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.protocol import GCAction
 from pynixd import Server
-from pynixd.store import LocalDBStore, Store, local_store_for
+from pynixd.store import RoutedStore, Store, local_store_for
 from pynixd_store.liveness import RootsTracker
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -61,7 +61,7 @@ async def test_tracker_matches_nix(tmp_path: Path) -> None:
 
     async with _pynixd(store_path) as server:
         local = server.ctx.local_store
-        assert isinstance(local, LocalDBStore)
+        assert isinstance(local, RoutedStore)
         tracker = RootsTracker(
             state_dir=state_dir,
             store_dir="/nix/store",

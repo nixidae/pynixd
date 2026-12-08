@@ -196,7 +196,7 @@ class LocalStoreDB:
 
         Three callers want this and each built it by hand: no database file,
         a database that would not open, and a store this class must not read
-        at all (`LocalDBStore._refuses_a_database`).
+        at all (`RoutedStore._refuses_a_database`).
         """
         return cls(
             db_path=None,
@@ -292,7 +292,7 @@ class LocalStoreDB:
         """Open the Nix store database. Returns an instance (possibly with no DB).
 
         This never raises. A store whose database pynixd cannot read gets an
-        inactive instance, every fast path of `LocalDBStore` declines, and
+        inactive instance, every fast path of `RoutedStore` declines, and
         `DaemonStore.execute` uses the wire. That is what lets `use_db` default
         to true.
 
@@ -722,7 +722,7 @@ def resolve_db_path(layout: StoreLayout) -> Path | None:
     `nix/var/nix/db/` created inside it by a function named "resolve".
 
     The directory is still created, because a managed daemon writes its
-    database there and `LocalDBStore.start` calls `ensure_daemon` first, so
+    database there and `RoutedStore.start` calls `ensure_daemon` first, so
     the usual case is a directory that already exists. A failure to create it
     now means the fast paths are off, and nothing more.
     """

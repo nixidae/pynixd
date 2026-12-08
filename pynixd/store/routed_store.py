@@ -1,4 +1,7 @@
-"""LocalDBStore — LocalStore with SQLite database for fast-path queries."""
+"""RoutedStore: pynixd's disk store with a Nix daemon, and the routes between the engine and the daemon.
+
+`docs/design/store-architecture.md`, step 9c.
+"""
 
 from __future__ import annotations
 
@@ -85,8 +88,23 @@ def _bounded(value: Any) -> str:
     return f"{text[:_LOGGED_CHARACTERS]}... ({len(text)} characters)"
 
 
-class LocalDBStore(WireWrites, WireIndex, PolicyGcStore, SignatureStore, NarHashIndex):
-    """pynixd's local store: the engine, the managed daemon, and the router between them.
+@final
+class RoutedStore(
+    WireWrites,
+    WireIndex,
+    PolicyGcStore,
+    SignatureStore,
+    NarHashIndex,
+    LogStore,
+    VerifyStore,
+    OptimiseStore,
+    LocalBuildStore,
+):
+    """pynixd's disk store with a daemon: an engine store, the managed daemon, and the routes between them.
+
+    Its paths are files on this machine: a chroot, an overlay, a lower store, or `/`. A read-only one declares the
+    same abilities: it refuses at its first write, as Nix's `local?read-only=true` does
+    (`test_nixft_read_only_store.py` holds the text).
 
     The goals reach the daemon's substituters through its daemon client (`DaemonSubstitution.of`).
 
@@ -106,8 +124,6 @@ class LocalDBStore(WireWrites, WireIndex, PolicyGcStore, SignatureStore, NarHash
     """
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
-        if type(self) is LocalDBStore:
-            raise TypeError(f"store {spec.store_id}: `local_store_for` builds the class that declares its abilities")
         _refuse_unrouted(spec)
         super().__init__(spec)
         #: Who answers, and whether the storage may change (`pynixd/store_mode.py`).
@@ -142,7 +158,9 @@ class LocalDBStore(WireWrites, WireIndex, PolicyGcStore, SignatureStore, NarHash
         self.router: WriteRouter = self.engine_store.router
         #: Nix's post-build hook, after a build into this store here or elsewhere.
         self.post_build_hook: PostBuildHook = PostBuildHook(self, spec)
-        self.sandbox_builder = None
+        self.sandbox_builder: SandboxBuilder = SandboxBuilder(self, spec, self.post_build_hook)
+        # Op 36 is the engine store's answer, and it builds in this sandbox.
+        self.engine_store.sandbox_builder = self.sandbox_builder
 
     @property
     def substitution_queue(self) -> SubstitutionQueue | None:
@@ -406,21 +424,6 @@ class LocalDBStore(WireWrites, WireIndex, PolicyGcStore, SignatureStore, NarHash
     @property
     def keeps_provenance(self) -> bool:
         return self.engine_store.keeps_provenance
-
-
-@final
-class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuildStore):
-    """pynixd's store whose paths are files on this machine: a chroot, an overlay, a lower store, or `/`.
-
-    A read-only one declares the same: it refuses at its first write, as Nix's `local?read-only=true` does
-    (`test_nixft_read_only_store.py` holds the text).
-    """
-
-    def __init__(self, spec: LocalSocketStoreSpec) -> None:
-        super().__init__(spec)
-        self.sandbox_builder = SandboxBuilder(self, spec, self.post_build_hook)
-        # Op 36 is the engine store's answer, and it builds in this sandbox.
-        self.engine_store.sandbox_builder = self.sandbox_builder
 
     def files_of(self, path: StorePath) -> Path:
         return self.engine.files_of(path)

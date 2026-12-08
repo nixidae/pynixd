@@ -78,7 +78,7 @@ def unmarked() -> Iterator[None]:
     """The store calls in this block record no access marks.
 
     The collector weighs dead candidates with ordinary queries, and a mark
-    would freshen exactly the paths the pass judges. Only `LocalDBStore`
+    would freshen exactly the paths the pass judges. Only a store with an engine
     marks, so this is a context and not a parameter of every method.
     """
     token = _UNMARKED.set(True)
@@ -218,7 +218,7 @@ class Store(ABC):
 
     @property
     def db(self) -> LocalStoreDB | None:
-        """The store's own database, which pynixd reads directly. Only `LocalDBStore` has one."""
+        """The store's own database, which pynixd reads directly. Only a store with an engine has one."""
         return None
 
     @property
@@ -391,7 +391,7 @@ class Store(ABC):
         client = self.daemon_client
         if client is None:
             raise TypeError(f"store {self.store_id} cannot stream NARs")
-        # Imported here: `nar_reader` imports `local_db`, which imports this module.
+        # Imported here: `nar_reader` imports `routed_store`, which imports this module.
         from .nar_reader import NarReader  # noqa: PLC0415 -- the import cycle above
 
         # Closed inside the block: an unfinished read marks its connection dirty in the generator's

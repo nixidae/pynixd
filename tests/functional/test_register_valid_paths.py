@@ -28,7 +28,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 from pynixd import Server
 from pynixd.serde import QueryPathInfoRequest, StorePath
-from pynixd.store import LocalDBStore, LocalStore, Store, local_store_for
+from pynixd.store import LocalStore, RoutedStore, Store, local_store_for
 from pynixd.store.served import ServedLocalStore
 from pynixd_store.drv_parser import parse_drv
 from pynixd_store.hintfmt import magenta
@@ -302,7 +302,7 @@ async def test_a_pooled_worker_sees_a_registration_at_once(tmp_path: Path) -> No
     stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, ssh_port=None, http_port=None) as server:
         local = server.ctx.local_store
-        assert isinstance(local, LocalDBStore)
+        assert isinstance(local, RoutedStore)
         assert (await local.execute(asked, skip_probe=True)).valid is False
         daemon = local.daemon_client
         assert isinstance(daemon, LocalStore)

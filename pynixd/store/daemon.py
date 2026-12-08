@@ -429,7 +429,7 @@ class DaemonStore(
     ) -> Any:
         """Execute an operation, dispatching to a registered executor or falling back to call().
 
-        `mark` is accepted and ignored here: only `LocalDBStore` records
+        `mark` is accepted and ignored here: only a store with an engine records
         reference observations, so planning queries pass `mark=False`
         uniformly instead of branching on the store class. Issue #65.
         """

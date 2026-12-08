@@ -7,7 +7,7 @@ refreshing it on every reference turns stock `nix-collect-garbage
 None of it ran. `mark_path` and `mark_paths` had no caller in any project of
 this repository, so `pending_references` was always empty,
 `flush_references` returned at its first line, and the background task woke
-every five seconds to do nothing at all. `LocalDBStore.execute` is the caller
+every five seconds to do nothing at all. `RoutedStore.execute` is the caller
 that was missing.
 
 `PynixdPathAccess` is the second half. `registrationTime` says "when this
@@ -182,7 +182,7 @@ class TestTheFieldFilter:
 
         A mapping that holds paths is uncounted twice over, on purpose and
         in both places. If either side ever learns to scan mappings, this
-        fails, and the other side and the contract in `local_db.py` change
+        fails, and the other side and the contract in `routed_store.py` change
         with it.
         """
         only_a_map = _Shapes(path=StorePath(path=""), paths_by_name={"hello": StorePath(path=HELLO)})

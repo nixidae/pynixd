@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from nix_daemon_protocol.find_roots import FindRootsRequest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import LocalDBStore, Store, local_store_for
+from pynixd.store import RoutedStore, Store, local_store_for
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -66,7 +66,7 @@ async def test_pynixd_answers_what_the_daemon_answers(tmp_path: Path) -> None:
 
     async with _pynixd(store_path) as server:
         local = server.ctx.local_store
-        assert isinstance(local, LocalDBStore)
+        assert isinstance(local, RoutedStore)
         ours = await local.engine_store.own_find_roots(FindRootsRequest())
         theirs = await local.call(FindRootsRequest())
 
@@ -86,7 +86,7 @@ async def test_a_stale_auto_link_goes(tmp_path: Path) -> None:
 
     async with _pynixd(store_path) as server:
         local = server.ctx.local_store
-        assert isinstance(local, LocalDBStore)
+        assert isinstance(local, RoutedStore)
         await local.engine_store.own_find_roots(FindRootsRequest())
 
     assert not (auto / "stale").is_symlink()

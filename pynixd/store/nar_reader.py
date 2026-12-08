@@ -4,7 +4,7 @@
 the daemon's NAR over one transfer connection. `shadow` reads the daemon's,
 dumps the files beside it, and compares the two (`NarShadow`); the reader
 gets the daemon's bytes whatever the comparison says. The store picks the
-route (`EngineStore.read_nar`, `LocalDBStore.read_nar`); every other store reads on the daemon route.
+route (`EngineStore.read_nar`, `RoutedStore.read_nar`); every other store reads on the daemon route.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from ..exceptions import BackendError
 from ..op_routes import OpRoute
 from ..wire import _CHUNK_SIZE
 from .engine_store import EngineStore, engine_store_of
-from .local_db import LocalDBStore
+from .routed_store import RoutedStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -100,7 +100,7 @@ class NarReader:
     `Content-Length`, a frame of path info). A dump of another size raises.
     """
 
-    def __init__(self, store: ScheduledStore | LocalDBStore | EngineStore, route: OpRoute = OpRoute.daemon) -> None:
+    def __init__(self, store: ScheduledStore | RoutedStore | EngineStore, route: OpRoute = OpRoute.daemon) -> None:
         self._engine_store = engine_store_of(store)
         if route is not OpRoute.daemon and self._engine_store is None:
             raise TypeError(f"store {store.store_id} has no files to read on the {route} route")

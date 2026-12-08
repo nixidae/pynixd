@@ -963,7 +963,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
         )
 
     def to_store(self, store_id: str) -> LocalStore | ServedLocalStore:
-        """Build a ``LocalStore``, a ``LocalDBStore`` or a ``BucketStore`` from this spec."""
+        """Build a ``LocalStore``, a ``RoutedStore`` or a ``BucketStore`` from this spec."""
         from .store.local_daemon import LocalStore
         from .store.served import local_store_for
 
@@ -2326,7 +2326,7 @@ class PynixdSettings(BaseSettings):
     # it is a dict update, and the benchmark reads it.
     metrics_enabled: bool = True
 
-    # Sign what an admin adds. pynixd's own store (`LocalDBStore`) signs
+    # Sign what an admin adds. pynixd's own store (`RoutedStore`) signs
     # AddToStoreNar and AddMultipleToStore with its `secret-key-files`;
     # another store signs `AddToStore` alone, by relay (`SignPathInfo`) or by
     # decomposing (local sign, then `AddSignatures`). An AddToStore dump is
@@ -2398,13 +2398,13 @@ class PynixdSettings(BaseSettings):
             # like a configured one. This line read `LocalStore(spec)`, which
             # ignored the option and hardcoded the answer. `use_db` defaults to
             # true, and a configured `stores.local` already reached the loop
-            # above and got a `LocalDBStore` -- so the SQLite fast paths were
+            # above and got a `RoutedStore` -- so the SQLite fast paths were
             # on for anyone who wrote the store out and off for everyone who
             # did not, including every deployment of `pynixd daemon`.
             #
             # `LocalStoreDB.open` degrades on its own when it cannot open the
             # database: it returns an inactive instance, every fast path of
-            # `LocalDBStore` returns `None` for that, and `DaemonStore.execute`
+            # `RoutedStore` returns `None` for that, and `DaemonStore.execute`
             # falls through to the wire. So "on by default" costs a store that
             # cannot read the database nothing but one warning.
             stores[LOCAL_STORE_ID] = spec.to_store(store_id=str(LOCAL_STORE_ID))

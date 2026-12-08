@@ -12,7 +12,7 @@ from ..daemon_extensions.sign_path_info import SignPathInfoRequest
 from ..exceptions import ClosingError
 from ..serde import AddToStoreRequest
 from ..serde.auth import Role
-from ..store.local_db import write_router
+from ..store.routed_store import write_router
 from ..wire import FramedReader
 from ..write_router import Dump, Write
 from ._base import Handler, read_request

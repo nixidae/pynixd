@@ -56,7 +56,7 @@ from .session import detached
 from .store import DaemonStore, ScheduledStore
 from .store.build_pods import BuildPodStore
 from .store.engine_store import engine_store_of
-from .store.local_db import write_router
+from .store.routed_store import write_router
 from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
@@ -85,8 +85,8 @@ if TYPE_CHECKING:
     from .service import StoreService
     from .store.base import Store
     from .store.local_daemon import LocalStore
-    from .store.local_db import DiskDBStore
     from .store.local_engine_store import LocalEngineStore
+    from .store.routed_store import RoutedStore
     from .store.sandbox_builder import SandboxBuilder
 
 log = structlog.get_logger(__name__)
@@ -228,7 +228,7 @@ class Scheduler:
         local = self.local_store
         stream = functools.partial(stream_paths_store_to_store, flights=Flights())
         self.executor: Executor[
-            Builder, ScheduledStore, LocalStore | ServedLocalStore, DiskDBStore | LocalEngineStore
+            Builder, ScheduledStore, LocalStore | ServedLocalStore, RoutedStore | LocalEngineStore
         ] = Executor(
             queue=self.queue,
             local=local,

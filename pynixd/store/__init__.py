@@ -36,10 +36,10 @@ if TYPE_CHECKING:
     from .local import LocalSocketStore as LocalSocketStore
     from .local_binary_cache import LocalBinaryCacheStore as LocalBinaryCacheStore
     from .local_daemon import LocalStore as LocalStore
-    from .local_db import LocalDBStore as LocalDBStore
     from .local_store_substituter import LocalStoreSubstituter as LocalStoreSubstituter
     from .postgres import open_postgres_db as open_postgres_db
     from .reverse import ReverseStore as ReverseStore
+    from .routed_store import RoutedStore as RoutedStore
     from .s3_binary_cache import (
         S3BinaryCacheStore as S3BinaryCacheStore,
         resolve_aws_credentials as resolve_aws_credentials,
@@ -61,7 +61,7 @@ ORIGIN: dict[str, str] = {
     "GhaCacheStore": "gha_cache",
     "HTTPBinaryCacheStore": "http_binary_cache",
     "LocalBinaryCacheStore": "local_binary_cache",
-    "LocalDBStore": "local_db",
+    "RoutedStore": "routed_store",
     "LocalSocketStore": "local",
     "LocalStore": "local_daemon",
     "LocalStoreSubstituter": "local_store_substituter",
@@ -86,12 +86,12 @@ __all__ = [
     "GhaCacheStore",
     "HTTPBinaryCacheStore",
     "LocalBinaryCacheStore",
-    "LocalDBStore",
     "LocalSocketStore",
     "LocalStore",
     "LocalStoreSubstituter",
     "ProbeState",
     "ReverseStore",
+    "RoutedStore",
     "S3BinaryCacheStore",
     "SSHSocketStore",
     "SSHSubprocessStore",

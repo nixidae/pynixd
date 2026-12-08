@@ -8,7 +8,7 @@ from ..exceptions import ClosingError
 from ..serde import AddPermRootRequest
 from ..serde.auth import Role
 from ..store.abilities import GcStore, require
-from ..store.local_db import write_router
+from ..store.routed_store import write_router
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:

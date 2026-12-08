@@ -1,7 +1,7 @@
 """`fsync-metadata` sets `pragma synchronous` (`local-store.cc:536`) on the database the engine holds.
 
 A store with no daemon reads its settings before it opens its database
-(`LocalDBStore.start`), so the database set later takes them too.
+(`RoutedStore.start`), so the database set later takes them too.
 """
 
 from __future__ import annotations

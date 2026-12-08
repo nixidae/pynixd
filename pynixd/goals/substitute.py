@@ -19,7 +19,7 @@ from ..activity import fields, next_activity_id
 from ..serde import BuildResultStatus
 from ..session import detached
 from ..store.base import unmarked
-from ..store.local_db import write_router
+from ..store.routed_store import write_router
 from ..trust import warning_text
 from ..write_router import Signatures
 from .goal import ExecutionGoal

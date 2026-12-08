@@ -39,16 +39,18 @@ names the operation.
 
 `Store` (`pynixd/store/base.py`) is the interface every store implements.
 
-- `LocalDBStore` (`pynixd/store/local_db.py`) is the store pynixd serves. It holds three parts:
+- `EngineStore` (`pynixd/store/engine_store.py`) is pynixd's own store. It holds three parts:
   - `StoreEngine` (`pynixd-store/src/pynixd_store/engine.py`): the database, the files, the locks and Nix's
     algorithms. It imports nothing of `pynixd`.
-  - The daemon side, chosen by the store's mode (`StoreMode`, `pynixd/store_mode.py`): `LocalStore`
+  - The host, chosen by the store's mode (`StoreMode`, `pynixd/store_mode.py`): `LocalStore`
     (`pynixd/store/local_daemon.py`), the client of the daemon, or `NoDaemonStore` (`pynixd/store/no_daemon.py`)
     in the `daemonless` mode, which starts nothing and refuses what only a daemon answers.
   - `WriteRouter` (`pynixd/write_router.py`): the one place that chooses who writes, the engine or the daemon,
     and why.
-  `pynixd/op_routes.py` gives each operation a route: `daemon`, `shadow` (both answer, and the two answers are
-  compared), or `pynixd`.
+  `local_store_for` (`pynixd/store/served.py`) builds the store pynixd serves: `BucketStore` and
+  `LocalEngineStore` are engine stores, and `RoutedStore` (`pynixd/store/routed_store.py`) holds one beside the
+  daemon. `pynixd/op_routes.py` gives each operation of a `RoutedStore` a route: `daemon`, `shadow` (both
+  answer, and the two answers are compared), or `pynixd`.
 - `DaemonStore` (`pynixd/store/daemon.py`) is a store over the wire protocol: `LocalStore`, `ExternalUnixStore`,
   the SSH stores `SSHSubprocessStore` and `SSHSocketStore`, and `ReverseStore`. `ConnectionPool`
   (`pynixd/store/pool.py`) holds their connections.
@@ -72,7 +74,7 @@ A `BuildPaths` or `BuildPathsWithResults` from a client goes through these stage
    `pynixd/placement_trace.py` records each decision.
 4. **Execution.** `pynixd/execution.py` gives the build its inputs on the chosen store, sends `BuildDerivation`,
    and brings the outputs back.
-5. **The build itself.** On the local store, `LocalDBStore` builds with
+5. **The build itself.** On the local store, its `SandboxBuilder` builds with
    `pynixd-store/src/pynixd_store/builder/local.py`, or gives the build to its daemon. The local builder runs
    the sandbox helper `pynixd-store/src/pynixd_store/builder/child.py`, or an external builder through it. A
    `BuildSite` (`pynixd-store/src/pynixd_store/builder/site.py`) runs the helper: `HostSite` on the host's

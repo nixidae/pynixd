@@ -26,7 +26,7 @@ from .serde import StorePath
 from .session import NO_SESSION, SharedGroup, detached
 from .store import is_binary_cache
 from .store.abilities import LocalFSStore
-from .store.local_db import write_router
+from .store.routed_store import write_router
 from .store_url import is_own_cache, reference_key
 from .substituters import ClientSubstituters, Substituter
 

@@ -18,8 +18,8 @@ from ..serde import QueryPathInfoRequest
 from ..serde.context import ReadContext, WriteContext
 from ..session import detached
 from ..store.engine_store import EngineStore, engine_store_of, route_of
-from ..store.local_db import LocalDBStore
 from ..store.nar_reader import NarShadow
+from ..store.routed_store import RoutedStore
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:
@@ -30,13 +30,13 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-def _streams_for(store: Store | None) -> ScheduledStore | LocalDBStore | EngineStore | None:
+def _streams_for(store: Store | None) -> ScheduledStore | RoutedStore | EngineStore | None:
     """The store that streams the NAR of a path *store* holds.
 
     A local store answers from its database and its disk: its daemon client may be a `NoDaemonStore`, which
     answers nothing of its own (nixidae/nixidae#1356).
     """
-    if store is None or isinstance(store, (LocalDBStore, EngineStore)):
+    if store is None or isinstance(store, (RoutedStore, EngineStore)):
         return store
     return store.daemon_client
 
@@ -55,7 +55,7 @@ class NarFromPathHandler(Handler):
     async def serve(self, ctx: RequestContext, req: NarFromPathRequest) -> None:
         """Stream the NAR of the decoded *req*."""
         # 2. Query path info to determine nar_size
-        store: ScheduledStore | LocalDBStore | EngineStore = ctx.proxy.local_store
+        store: ScheduledStore | RoutedStore | EngineStore = ctx.proxy.local_store
         with detached():
             info_resp = await store.execute(QueryPathInfoRequest(path=req.path))
         if (not info_resp.valid or info_resp.info is None) and (

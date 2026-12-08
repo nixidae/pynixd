@@ -443,7 +443,7 @@ async def test_a_client_fetches_a_backend_built_output_through_pynixd(
     backend-resident output as valid once that backend confirms it. The local store
     holding nothing is the design: pynixd records where an output is and serves
     it from there, and `Scheduler._direct_import_localdb_outputs` is an
-    optimisation for the one case where both stores are a `LocalDBStore`.
+    optimisation for the one case where both stores are a `RoutedStore`.
 
     So the builder here is a plain `LocalStore`, which is the path every
     backend that is not a local daemon takes, and the client is a real `nix`

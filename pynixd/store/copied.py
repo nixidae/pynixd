@@ -1,6 +1,6 @@
 """A path info as the store that receives a copy registers it.
 
-Not in `transfer.py`: that module imports `LocalDBStore` (through
+Not in `transfer.py`: that module imports `RoutedStore` (through
 `NarReader`), which imports the write router, which imports this.
 """
 

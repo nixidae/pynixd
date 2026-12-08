@@ -32,9 +32,9 @@ from pynixd.store.bucket_store import BucketStore
 from pynixd.store.daemon import DaemonStore
 from pynixd.store.gha_cache import GhaCacheStore, WritableGhaCacheStore
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore, WritableLocalBinaryCacheStore
-from pynixd.store.local_db import DiskDBStore
 from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd.store.local_store_substituter import LocalStoreSubstituter
+from pynixd.store.routed_store import RoutedStore
 from pynixd.store.s3_binary_cache import S3BinaryCacheStore, WritableS3BinaryCacheStore
 from tests._conftest.bare_store import bare
 
@@ -59,7 +59,7 @@ DATABASE = {WritableStore, IndexedStore, GcStore, PolicyGcStore, SignatureStore,
 """What every database store has. None builds for its client: a daemon does, through `DaemonSubstitution`."""
 
 DECLARED: dict[type[Store], set[type[Ability]]] = {
-    DiskDBStore: DATABASE | {LogStore, VerifyStore, OptimiseStore, LocalFSStore, LocalBuildStore},
+    RoutedStore: DATABASE | {LogStore, VerifyStore, OptimiseStore, LocalFSStore, LocalBuildStore},
     LocalEngineStore: DATABASE | {LogStore, VerifyStore, OptimiseStore, LocalFSStore, LocalBuildStore},
     BucketStore: DATABASE | {LogStore, VerifyStore},
     DaemonStore: {
@@ -114,7 +114,7 @@ def test_every_store_a_spec_builds_implements_its_abilities() -> None:
         if getattr(cls, "__final__", False) or not any(sub in classes for sub in cls.__subclasses__())
     }
     built -= ABILITIES
-    assert {DiskDBStore, BucketStore, LocalEngineStore, WritableS3BinaryCacheStore, LocalStoreSubstituter} <= built
+    assert {RoutedStore, BucketStore, LocalEngineStore, WritableS3BinaryCacheStore, LocalStoreSubstituter} <= built
     assert {cls.__name__: sorted(cls.__abstractmethods__) for cls in built if cls.__abstractmethods__} == {}
 
 
@@ -124,7 +124,7 @@ def test_a_cache_without_a_key_is_not_writable() -> None:
 
 
 def test_require_answers_the_store_it_was_given() -> None:
-    store = bare(DiskDBStore, store_id="local")
+    store = bare(RoutedStore, store_id="local")
     assert require(store, LogStore) is store
 
 

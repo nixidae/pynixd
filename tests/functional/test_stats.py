@@ -54,7 +54,7 @@ log = structlog.get_logger(__name__)
 class StatsTestStore(LocalStore):
     """A builder that simulates builds with specific durations.
 
-    A `LocalStore`, not a `LocalDBStore`: the scheduler builds on a store's
+    A `LocalStore`, not a `RoutedStore`: the scheduler builds on a store's
     daemon client, so a fake `build_conn` belongs on the client.
     """
 

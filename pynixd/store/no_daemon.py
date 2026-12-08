@@ -1,6 +1,6 @@
 """The daemon side of a daemonless local store: the store's facts, and no daemon (nixidae/nixidae#1155).
 
-`LocalDBStore` holds a `LocalStore` in a mode with a daemon and a `NoDaemonStore`
+`RoutedStore` holds a `LocalStore` in a mode with a daemon and a `NoDaemonStore`
 in the `daemonless` mode (`pynixd/store_mode.py`). Both are a `LocalHost`: the
 layout, the monitor, nix.conf and what the store builds. This one has no
 connection pool and no reconnect loop, and refuses every operation it would send

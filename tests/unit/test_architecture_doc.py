@@ -61,7 +61,7 @@ def unresolved(text: str, root: Path, classes: set[str], constants: set[str]) ->
 def test_the_scanner_found_the_doc_and_the_code() -> None:
     classes, constants = defined_names(ROOT)
     assert DOC.is_file()
-    assert {"LocalDBStore", "StoreEngine"} <= classes
+    assert {"RoutedStore", "StoreEngine"} <= classes
     assert "WIRE_REGISTRY" in constants
 
 

@@ -44,7 +44,7 @@ from pynixd_store.store_path import StorePath
 
 from . import metrics
 from .store.abilities import NarHashIndex
-from .store.local_db import write_router
+from .store.routed_store import write_router
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
