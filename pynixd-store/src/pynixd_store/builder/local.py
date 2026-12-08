@@ -254,9 +254,9 @@ def _chroot_refusal(
 def rejection(drv_path: StorePath, drv: BasicDerivation, settings: BuildSettings) -> str | None:
     """`reject` (`derivation-building-goal.cc:289`): why this store cannot build *drv*, in Nix's words, or `None`.
 
-    Each reason that applies adds its lines, in Nix's order. The hook comes first (`:620`), so a caller asks
-    `hands_off` before it answers with this. An external builder for the system takes the build before any
-    check (`derivation-building-goal.cc:343`), `max-jobs = 0` included.
+    Each reason that applies adds its lines, in Nix's order. pynixd runs no build hook (`:620`): its scheduler
+    places a build on a builder before the sandbox sees it. An external builder for the system takes the build
+    before any check (`derivation-building-goal.cc:343`), `max-jobs = 0` included.
     """
     if external_builder(drv, settings) is not None:
         return None
@@ -286,35 +286,6 @@ def rejection(drv_path: StorePath, drv: BasicDerivation, settings: BuildSettings
     if not reasons:
         return None
     return f"Cannot build '{magenta(drv_path)}'.{reasons}"
-
-
-def hands_off(settings: BuildSettings) -> bool:
-    """Whether the daemon would offer a build to a builder before it refused it.
-
-    The hook declines at once with no machines (`build-remote.cc:116`); `expandBuilderLines` (`machines.cc:98`)
-    skips a missing `@file` and throws on any other error, which pynixd counts as machines.
-    """
-    return bool(settings.build_hook) and bool(_builder_lines(settings.builders))
-
-
-def _builder_lines(builders: str) -> list[str]:
-    lines: list[str] = []
-    for line in builders.split("\n"):
-        for entry in line.split("#", 1)[0].split(";"):
-            entry = entry.strip()
-            if not entry:
-                continue
-            if not entry.startswith("@"):
-                lines.append(entry)
-                continue
-            try:
-                text = Path(entry[1:].strip()).read_text()
-            except FileNotFoundError:
-                continue
-            except OSError:
-                return [entry]
-            lines += _builder_lines(text)
-    return lines
 
 
 def _url_unsupported(url: str) -> str | None:

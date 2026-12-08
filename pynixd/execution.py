@@ -344,14 +344,6 @@ async def _hold(roots: Roots, paths: Iterable[StorePath], store_id: StoreId) -> 
             raise BackendError(f"pynixd: store {store_id} cannot hold '{path}' against its collector")
 
 
-def _cannot_build_there(build: QueuedBuild, store_id: StoreId, refusal: NotBuiltHere) -> str:
-    """A build pynixd's builder leaves to a daemon, on a store that runs none. No retry changes the answer."""
-    return (
-        f"pynixd cannot build '{build.request.drv_path}' in store {store_id}: {refusal.reason}, "
-        "and the store runs no Nix daemon to build it"
-    )
-
-
 def with_build_times(resp: BuildDerivationResponse, start: int, stop: int) -> BuildDerivationResponse:
     """*resp* with the times pynixd measured where a builder left Nix's zero.
 
@@ -563,7 +555,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     *S* is a builder, *T* the store a builder talks to (`talks`), *L* the
     local store, and *H* a local store that pynixd's own builder builds
     into. *sandbox* gives a builder's sandbox: the local store's, or that of
-    another local store that runs no daemon. *post_build_hook* is the local
+    another local store that runs no daemon. A builder with a sandbox builds
+    there or fails the build, never on a daemon. *post_build_hook* is the local
     store's, which runs after a build elsewhere.
     """
 
@@ -654,12 +647,11 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 return
             if (sandbox := self._sandbox(store)) is not None:
                 settings = await sandbox.local_build_settings(build.request, build.options)
-                if not isinstance(settings, NotBuiltHere):
+                if isinstance(settings, NotBuiltHere):
+                    await self._fail_unbuildable(build, settings.refusal(str(build.request.drv_path), store.store_id))
+                else:
                     await self.build_in_sandbox_holding(build, store, sandbox, capped(settings, build.cores_cap))
-                    return
-                if not store.runs_daemon:
-                    await self._fail_unbuildable(build, _cannot_build_there(build, store.store_id, settings))
-                    return
+                return
             build_resp, completed = await self._build_remote(build, self._talks(store), store)
 
         except Exception as e:

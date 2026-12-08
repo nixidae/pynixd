@@ -110,8 +110,8 @@ async def test_a_store_with_both_vms_sends_each_build_to_its_own(tmp_path: Path)
     assert darwin["contents"] not in {"", f"{os.uname().release}\n"}, darwin
 
 
-async def test_a_fixed_output_linux_build_is_left_to_the_daemon(tmp_path: Path) -> None:
-    """The build VM on a Mac has no network: pynixd does not take a fetch, and with no daemon nothing builds it."""
+async def test_a_fixed_output_linux_build_is_refused(tmp_path: Path) -> None:
+    """The build VM on a Mac has no network: pynixd refuses a fetch, and only a remote builder builds it."""
     extra = 'outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = "' + "0" * 52 + '";'
     seen = await _build(
         tmp_path,

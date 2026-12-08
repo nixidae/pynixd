@@ -37,7 +37,7 @@ from pynixd_store.hintfmt import magenta, show_error
 from pynixd_store.nix_config import nix_environment, read_nix_config_text, read_nix_version
 from pynixd_store.signing import hash_keyed_realisation_fingerprint, read_secret_keys, realisation_fingerprint
 
-from .. import metrics, store as store_package
+from .. import store as store_package
 from ..activity import BuildActivity, PostBuildHookActivity
 from ..connection import KEPT_FROM_THE_DAEMON
 from ..op_routes import OpRoute
@@ -82,7 +82,7 @@ class SandboxBuilder:
         self._nix_version_command = (spec.nix_bin, spec.environment)
         self._nix_version: str | None = None
         #: Serves a recursive-nix build's builder over its job's service; the instance sets it at start, and without
-        #: it the daemon builds those. It holds the instance's context, which each server's session needs.
+        #: it the sandbox refuses those. It holds the instance's context, which each server's session needs.
         self.recursive: RecursiveNix | None = None
         #: What a `reapi` build's builder talks to, when the instance serves the Remote Execution API.
         self.action_server: ActionServer | None = None
@@ -113,27 +113,22 @@ class SandboxBuilder:
         )
 
     async def build_derivation(self, request: BuildDerivationRequest) -> BuildDerivationResponse | None:
-        """pynixd's sandbox builds it (`docs/design/builder.md`), or `None` and the daemon does."""
-        target = self.target
+        """pynixd's sandbox builds it (`docs/design/builder.md`), or refuses it.
+
+        `None` when the sandbox builds nothing into this store: the route of op 36 is the daemon's.
+        """
         client = current().client
         service = current().service
         options = client.options if client is not None else None
         session = await self.session_build_settings(request, options)
-        if session is not None:
-            refusal = local_builder.rejection(request.drv_path, request.derivation, session)
-            # With no daemon, no build hook takes what pynixd refuses.
-            # `hands_off` reads an `@file` of `builders` from disk.
-            if refusal is not None and not (
-                target.mode.has_daemon and await anyio.to_thread.run_sync(local_builder.hands_off, session)
-            ):
-                return input_rejected(refusal)
-            if refusal is not None:
-                # `execute` counts the fallthrough of an owned op that answers `None`.
-                self._left_to_the_daemon(request, "a build only the daemon's builders can run", count=False)
-                return None
-        settings = await self.local_build_settings(request, options, count=False)
-        if isinstance(settings, NotBuiltHere):
+        if session is None:
             return None
+        refusal = local_builder.rejection(request.drv_path, request.derivation, session)
+        if refusal is not None:
+            return input_rejected(refusal)
+        settings = await self.local_build_settings(request, options)
+        if isinstance(settings, NotBuiltHere):
+            return input_rejected(settings.refusal(str(request.drv_path), self.target.store_id))
 
         async def send(message: LogMessage) -> None:
             if client is not None:
@@ -163,12 +158,11 @@ class SandboxBuilder:
         return self.darwin_build_vm
 
     async def local_build_settings(
-        self, request: BuildDerivationRequest, options: SetOptionsRequest | None, *, count: bool = True
+        self, request: BuildDerivationRequest, options: SetOptionsRequest | None
     ) -> BuildSettings | NotBuiltHere:
-        """The settings pynixd's sandbox builds *request* with, or why the daemon builds it.
+        """The settings pynixd's sandbox builds *request* with, or why it does not build it.
 
-        What `unsupported` or `_check_unsupported` names stays on the daemon. A repair of an output with no
-        known path builds it, as `checkPathValidity` finds it absent.
+        A repair of an output with no known path builds it, as `checkPathValidity` finds it absent.
         """
         settings = await self.session_build_settings(request, options)
         if settings is None:
@@ -188,7 +182,7 @@ class SandboxBuilder:
         )
         if reason is None:
             return settings if self.settings_override is None else self.settings_override(settings)
-        self._left_to_the_daemon(request, reason, count=count)
+        log.info("build_not_supported_here", drv=str(request.drv_path), reason=reason)
         return NotBuiltHere(reason)
 
     async def session_build_settings(
@@ -215,11 +209,6 @@ class SandboxBuilder:
         """Whether this sandbox builds at all: op 36 of the target takes pynixd's route, and the target is writable."""
         return self.target.routes.get(BuildDerivationRequest.op) is OpRoute.pynixd and self.target.engine.writable
 
-    def _left_to_the_daemon(self, request: BuildDerivationRequest, reason: str, *, count: bool) -> None:
-        log.info("build_left_to_the_daemon", drv=str(request.drv_path), reason=reason)
-        if count:
-            metrics.OP_FALLTHROUGH.labels(store_id=self.target.store_id, op=request.name).inc()
-
     @property
     def sandbox(self) -> capabilities.Sandbox:
         """The shape of pynixd's sandbox here: a recursive builder needs the server the instance gives the builder."""
@@ -230,18 +219,18 @@ class SandboxBuilder:
         )
 
     def _recursive_unsupported(self, request: BuildDerivationRequest) -> str | None:
-        """Why the sandbox's shape refuses *request*: a route, as a daemon may still build it."""
+        """Why the sandbox's shape refuses *request*, or `None`."""
         for feature in sorted(request.derivation.required_system_features):
             if (refused := capabilities.shape_refusal(feature, self.sandbox)) is not None:
                 return refused
         return None
 
     async def _check_unsupported(self, request: BuildDerivationRequest, settings: BuildSettings) -> str | None:
-        """Why the daemon checks *request*, or `None`; also `None` for a request that does not check.
+        """Why the sandbox does not check *request*, or `None`; also `None` for a request that does not check.
 
         `DerivationGoal` substitutes a missing output before it checks
         (`derivation-goal.cc:113`). pynixd's goals do that before they send a
-        check; an output that is still not valid here goes to the daemon.
+        check; an output that is still not valid here has nothing to compare.
         """
         if request.build_mode != BuildMode.CHECK:
             return None
@@ -275,9 +264,9 @@ class SandboxBuilder:
         return "ca-derivations" in (await self.target.trust_policy()).experimental_features
 
     async def _realisations_unsupported(self, request: BuildDerivationRequest) -> str | None:
-        """Why the daemon builds *request* for its realisations, or `None`.
+        """Why the sandbox does not build *request* for its realisations, or `None`.
 
-        Without `ca-derivations` the daemon refuses a floating output when it
+        Without `ca-derivations` Nix refuses a floating output when it
         reads the derivation, and without `impure-derivations` an impure one
         (`derivations.cc:325`).
         """
@@ -506,7 +495,7 @@ class SandboxBuilder:
                 rejected = local_builder.rejection(request.drv_path, request.derivation, session)
                 if rejected is not None:
                     return name, False, rejected
-                settings = await self.local_build_settings(request, None, count=False)
+                settings = await self.local_build_settings(request, None)
                 if isinstance(settings, NotBuiltHere):
                     return name, False, settings.reason
                 roots = self.target.engine.temp_roots()

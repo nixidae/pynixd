@@ -1,7 +1,8 @@
 """Which builders pynixd's own sandbox builds for: the local store's, and another local store's that runs no daemon.
 
-The local store's daemon takes what its sandbox refuses (`Executor.run`). Another local store's daemon takes every
-build, so the scheduler gives it no sandbox.
+The local store's sandbox takes every build on op 36's `pynixd` route, and refuses what it cannot build
+(`Executor.run`); on the `daemon` route the daemon builds. Another local store's daemon takes every build, so the
+scheduler gives it no sandbox.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, PynixdSettings
 from pynixd.context import PynixdContext
+from pynixd.op_routes import OpRoute
 from pynixd.scheduler import Scheduler
 from pynixd.store import local_store_for
 from pynixd.store.bucket_store import BucketStore
@@ -24,12 +26,14 @@ NO_DAEMON = StoreId("no-daemon")
 DAEMON = StoreId("daemon")
 
 
-def _store(store_id: StoreId, path: Path, *, daemon: bool) -> ServedLocalStore:
-    return local_store_for(make_test_spec(store_id=store_id, store_path=path / store_id, no_probe=True, daemon=daemon))
+def _store(store_id: StoreId, path: Path, *, daemon: bool, build_route: OpRoute | None = None) -> ServedLocalStore:
+    routes = {} if build_route is None else {"BuildDerivation": build_route}
+    spec = make_test_spec(store_id=store_id, store_path=path / store_id, no_probe=True, daemon=daemon, op_routes=routes)
+    return local_store_for(spec)
 
 
 async def test_the_scheduler_gives_a_sandbox_to_the_local_store_and_to_one_with_no_daemon(tmp_path: Path) -> None:
-    local = _store(LOCAL_STORE_ID, tmp_path, daemon=True)
+    local = _store(LOCAL_STORE_ID, tmp_path, daemon=True, build_route=OpRoute.pynixd)
     no_daemon = _store(NO_DAEMON, tmp_path, daemon=False)
     daemon = _store(DAEMON, tmp_path, daemon=True)
     ctx = PynixdContext(
@@ -40,6 +44,15 @@ async def test_the_scheduler_gives_a_sandbox_to_the_local_store_and_to_one_with_
     assert scheduler._sandbox_of(scheduler.local_builder) is local.sandbox_builder
     assert scheduler._sandbox_of(scheduler.stores[NO_DAEMON]) is no_daemon.sandbox_builder
     assert scheduler._sandbox_of(scheduler.stores[DAEMON]) is None
+
+
+async def test_on_the_daemon_route_the_local_store_has_no_sandbox(tmp_path: Path) -> None:
+    """The route of op 36 is the daemon's, so the daemon builds every build into the local store."""
+    local = _store(LOCAL_STORE_ID, tmp_path, daemon=True, build_route=OpRoute.daemon)
+    scheduler = Scheduler(PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: local}))
+    assert scheduler.local_builder is not None
+    assert local.sandbox_builder is not None
+    assert scheduler._sandbox_of(scheduler.local_builder) is None
 
 
 async def test_a_bucket_local_store_builds_nothing_and_runs_the_post_build_hook(tmp_path: Path) -> None:

@@ -128,7 +128,7 @@ does (`user-lock.cc:165`). pynixd locks `<nixStateDir>/userpool2/slot-<n>`,
 and the build's uid is `start-id + n * 65536`, with no account. In the
 sandbox the gid is that uid too; without the sandbox it is the group of
 `build-users-group`. Without the experimental feature, or with ids Nix
-asserts on, the build stays on the daemon.
+asserts on, pynixd refuses the build.
 
 A derivation that requires `uid-range` takes all 65536 ids of its slot, as
 Nix's chroot builder does (`linux-derivation-builder.cc:444`):
@@ -143,8 +143,8 @@ Nix's chroot builder does (`linux-derivation-builder.cc:444`):
   uid of the slot.
 
 Without the sandbox, without `auto-allocate-uids` as root, or without the
-experimental feature `cgroups`, Nix refuses the build, and pynixd leaves it to
-the daemon. A build VM maps no build user yet, so as root with build users a
+experimental feature `cgroups`, Nix refuses the build, and pynixd refuses it
+too. A build VM maps no build user yet, so as root with build users a
 build uses the namespaces.
 
 ## Without the sandbox
@@ -170,10 +170,9 @@ derivation, build without the chroot, as `makeDerivationBuilder` decides
   Nix gives it the top directory itself. The top directory holds the helper's
   job, which the build user can reach but not list or replace.
 
-The daemon builds the rest without the sandbox: a check, a repair, a build
-with an output that is valid already (Nix builds those at a fallback path and
-rewrites the hashes), `recursive-nix`, and `__noChroot` under `sandbox = true`,
-which Nix refuses.
+pynixd refuses what `unsupported` names (`pynixd cannot build ... in store
+...`), where Nix's daemon would build it, on op 36's `pynixd` route. On the
+`daemon` route the daemon builds every build.
 
 ## A build this store cannot run
 
@@ -182,9 +181,9 @@ A `BuildDerivation` that no scheduler places, as in a reverse builder's
 it lacks, or arrive with `max-jobs = 0`. Nix refuses it with InputRejected and
 names each reason that applies (`reject`, `derivation-building-goal.cc:289`);
 pynixd sends the same text (`rejection`). Nix first offers the build to its
-build hook, then to an external builder for the derivation's system. With a
-machine in `builders`, pynixd leaves the build to the daemon (`hands_off`).
-pynixd runs an external builder itself (`external_builder`), as Nix does,
+build hook, then to an external builder for the derivation's system. pynixd
+runs no build hook: its scheduler places a build on a machine of `builders`
+before the sandbox sees it, so the sandbox refuses what reaches it. pynixd runs an external builder itself (`external_builder`), as Nix does,
 before any of the checks above.
 
 The scheduler sends a builder the client's options with `max-jobs = 1`, as
@@ -400,6 +399,6 @@ have `darwin_build_vm` too; each build goes to the VM of its system.
   `sandbox-paths` are darwin's, so a Linux build gets Linux's default
   instead: `/bin/sh`, a static busybox.
 - No passt, which is Linux-only: pynixd does not take a fixed-output or
-  impure Linux build, and the store's daemon or a remote builder builds it.
+  impure Linux build, and a remote builder builds it.
 - Measured on an M-series Mac: the guest boots and runs a command in 0.13 s;
   a trivial build takes 0.8 s, the Nix client included.

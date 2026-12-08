@@ -48,9 +48,13 @@ class SandboxPath:
 
 @dataclass(frozen=True, slots=True)
 class NotBuiltHere:
-    """Why pynixd's builder leaves a build to the store's daemon."""
+    """Why pynixd's builder does not build a derivation into this store."""
 
     reason: str
+
+    def refusal(self, drv_path: str, store_id: str) -> str:
+        """The client's error: no retry and no other builder of this store changes the answer."""
+        return f"pynixd cannot build '{drv_path}' in store {store_id}: {self.reason}"
 
 
 @dataclass(frozen=True, slots=True)

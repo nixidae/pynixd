@@ -1,7 +1,7 @@
 """`external-builders`: Nix's setting, its selection before the platform check, and its set-up protocol.
 
 Nix's `tests/functional/external-builders.sh` builds a derivation for `x68_46-xunil` through one
-(`:21`); pynixd's builder runs it the same way when the store runs no daemon.
+(`:21`); pynixd's builder runs it the same way on op 36's `pynixd` route.
 `tests/functional/test_external_builder.py` compares a whole build with `nix-daemon`'s.
 """
 
@@ -17,7 +17,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from nix_daemon_protocol.store_path import StorePath
 from pynixd.build_queue import BuildQueue
 from pynixd.serde import BuildResultStatus
-from pynixd_store.builder.local import SetupMessages, external_builder, hands_off, rejection, unsupported
+from pynixd_store.builder.local import SetupMessages, external_builder, rejection, unsupported
 from pynixd_store.builder.settings import BuildSettings, ExternalBuilder
 from tests._conftest.execution import FakeSandbox, fake_executor, queued
 from tests._conftest.placement import FakeStore
@@ -69,7 +69,7 @@ def test_the_first_builder_for_the_system_is_chosen() -> None:
 
 def test_an_external_builder_takes_a_foreign_system_before_any_check() -> None:
     """`derivation-building-goal.cc:343` returns the capability before the platform, the features and
-    `max-jobs = 0` (`:352`); the hook alone comes first, so `hands_off` ignores an external builder."""
+    `max-jobs = 0` (`:352`)."""
     with_it = _settings({"external-builders": json.dumps([ENTRY]), "max-jobs": "0"})
     without = _settings({"max-jobs": "0"})
     assert unsupported(_drv(), with_it, store_dir="/nix/store", relocated=False) is None
@@ -79,7 +79,6 @@ def test_an_external_builder_takes_a_foreign_system_before_any_check() -> None:
     assert refused is not None
     assert "platform mismatch" in refused
     assert "local builds are disabled" in refused
-    assert not hands_off(with_it)
 
 
 def test_the_feature_comes_from_the_store_config() -> None:
@@ -106,10 +105,9 @@ def test_a_line_that_starts_with_1_is_a_set_up_error() -> None:
     assert not setup.done
 
 
-async def test_a_store_with_no_daemon_refuses_once_and_names_the_reason() -> None:
-    """A build pynixd's builder cannot run, on a store with no daemon, fails at once: no retry changes it."""
+async def test_a_build_the_sandbox_cannot_run_is_refused_once_and_names_the_reason() -> None:
+    """A build pynixd's builder cannot run fails at once: no retry and no daemon changes it."""
     store = FakeStore(LOCAL_STORE_ID)
-    store.runs_daemon = False
     queue = BuildQueue()
     build = await queued(queue)
     executor = fake_executor(queue, {LOCAL_STORE_ID: store}, here=FakeSandbox())
@@ -119,4 +117,4 @@ async def test_a_store_with_no_daemon_refuses_once_and_names_the_reason() -> Non
     result = build.answer.result().result
     assert result.status == BuildResultStatus.INPUT_REJECTED
     assert "the test's sandbox builds nothing" in str(result.error_msg)
-    assert "runs no Nix daemon to build it" in str(result.error_msg)
+    assert f"pynixd cannot build '{build.request.drv_path}' in store {LOCAL_STORE_ID}" in str(result.error_msg)

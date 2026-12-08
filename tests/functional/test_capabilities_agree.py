@@ -58,7 +58,7 @@ def _floating(request: BuildDerivationRequest) -> BuildDerivationRequest:
 
 
 def _took(response: BuildDerivationResponse | None) -> bool:
-    """Whether the sandbox built it: `None` leaves it to a daemon this store does not have."""
+    """Whether the sandbox built it, and did not refuse it."""
     return response is not None and response.result.status in ACCEPTED
 
 

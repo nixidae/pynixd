@@ -41,6 +41,7 @@ from .builders import Builder, PodBuilder, RemoteBuild
 from .command_options import PynixdOption
 from .exceptions import PynixdError, error_text
 from .execution import Executor
+from .op_routes import OpRoute
 from .placement import (
     Placer,
     StartFailure,
@@ -49,13 +50,14 @@ from .placement import (
 )
 from .placement_trace import PlacementTrace
 from .serde import (
+    BuildDerivationRequest,
     BuildDerivationResponse,
 )
 from .service import served
 from .session import detached
 from .store import DaemonStore, ScheduledStore
 from .store.build_pods import BuildPodStore
-from .store.engine_store import engine_store_of, write_router
+from .store.engine_store import engine_store_of, route_of, write_router
 from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
@@ -317,9 +319,12 @@ class Scheduler:
     def _sandbox_of(self, builder: Builder) -> SandboxBuilder | None:
         """pynixd's sandbox for *builder*: the local store's, or another local store's that runs no daemon.
 
-        The local store's daemon takes what its sandbox refuses. Another local store's daemon takes every build.
+        On op 36's `pynixd` route the local store's sandbox takes every build and refuses what it cannot build;
+        on the `daemon` route the daemon builds. Another local store's daemon takes every build.
         """
         if builder is self.local_builder:
+            if route_of(self.local_store, BuildDerivationRequest.op) is not OpRoute.pynixd:
+                return None
             return self.local_store.sandbox_builder
         store = self.ctx.stores.get(builder.store_id)
         if store is None or store is self.local_store or builder.runs_daemon:

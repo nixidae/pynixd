@@ -2,7 +2,8 @@
 
 A reverse builder serves its sessions in `proxy` mode, so a `BuildDerivation` there reaches the local store and
 no scheduler. With no `builders`, the hook declines at once (`build-remote.cc:116`) and the daemon refuses the
-build with every reason that applies. With `builders`, the hook may take it, and pynixd leaves it to the daemon.
+build with every reason that applies. With `builders`, the hook may take it. pynixd runs no hook: its scheduler
+places a build on a builder before the sandbox sees it.
 """
 
 from __future__ import annotations
@@ -10,6 +11,8 @@ from __future__ import annotations
 import contextlib
 import re
 from typing import TYPE_CHECKING, Any
+
+import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
@@ -156,22 +159,16 @@ async def test_max_jobs_zero_refuses_every_build_as_the_daemon_refuses_it(tmp_pa
     assert lines[3] == "Reason: platform mismatch", lines
 
 
-async def test_a_build_the_daemons_builders_may_take_is_left_to_the_daemon(tmp_path: Path) -> None:
-    """With a machine, the hook answers first: here it finds none of the right type and declines."""
+@pytest.mark.parametrize("daemon", [True, False], ids=["with-daemon", "no-daemon"])
+async def test_a_build_the_builders_may_take_is_refused_as_the_daemon_refuses_it(tmp_path: Path, daemon: bool) -> None:
+    """With a machine, Nix's hook answers first: here it finds none of the right type and declines.
+
+    pynixd runs no hook, and its route leaves no build to a daemon, whether the store runs one or not.
+    """
     before = fallthroughs("BuildDerivation")
-    here = await _answers(tmp_path, OpRoute.pynixd, "machine", daemon=True, builders=[A_MACHINE])
-    assert fallthroughs("BuildDerivation") == before + 3, "pynixd refused a build the daemon's builders could take"
+    here = await _answers(tmp_path, OpRoute.pynixd, f"machine-{daemon}", daemon=daemon, builders=[A_MACHINE])
+    assert fallthroughs("BuildDerivation") == before, "pynixd left a build to the daemon"
     there = await _answers(tmp_path, OpRoute.daemon, "machine", builders=[A_MACHINE])
 
     assert here == there
     assert all(status == BuildResultStatus.INPUT_REJECTED for status, _msg in here.values()), here
-
-
-async def test_with_no_daemon_a_build_its_builders_may_take_is_refused_as_the_daemon_refuses_it(tmp_path: Path) -> None:
-    """No daemon runs the build hook, so pynixd refuses what it leaves to one. nixidae/nixidae#1155."""
-    before = fallthroughs("BuildDerivation")
-    here = await _answers(tmp_path, OpRoute.pynixd, "machine-alone", daemon=False, builders=[A_MACHINE])
-    assert fallthroughs("BuildDerivation") == before, "pynixd left a build to a daemon it does not run"
-    there = await _answers(tmp_path, OpRoute.daemon, "machine", builders=[A_MACHINE])
-
-    assert here == there

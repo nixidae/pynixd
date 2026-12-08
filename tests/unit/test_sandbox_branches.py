@@ -1,8 +1,8 @@
 """Where `Executor.run` sends a build that pynixd's own sandbox may take.
 
 The local store builds in place: it holds the derivation and its outputs, and pulls nothing. Another local store
-with no daemon gets the inputs, holds them and the outputs, and gives the outputs back. A store that runs a daemon
-takes what the sandbox refuses. A pod builder comes before any sandbox; the local builder is never a pod builder
+with no daemon gets the inputs, holds them and the outputs, and gives the outputs back. What a sandbox refuses
+fails, whether or not its store runs a daemon. A pod builder comes before any sandbox; the local builder is never a pod builder
 (`Scheduler.builder_for`). Which builders get a sandbox at all: `tests/functional/test_sandbox_of.py`.
 """
 
@@ -82,14 +82,16 @@ async def test_the_local_store_builds_in_place_and_pulls_nothing() -> None:
     assert not _asked_to_build(store)
 
 
-async def test_the_local_store_s_daemon_takes_what_the_sandbox_refuses() -> None:
+async def test_what_the_local_sandbox_refuses_fails_though_the_store_runs_a_daemon() -> None:
     store = FakeStore(LOCAL_STORE_ID)
+    assert store.runs_daemon
     store.conn.answer = answering(BuildResultStatus.BUILT)
     queue = BuildQueue()
     build = await _build(queue, remote=True)
     await fake_executor(queue, {LOCAL_STORE_ID: store}, here=FakeSandbox()).run(build, store)
-    assert _asked_to_build(store)
-    assert _status(build) == BuildResultStatus.BUILT
+    assert not _asked_to_build(store)
+    assert _status(build) == BuildResultStatus.INPUT_REJECTED
+    assert build.retries == 0
 
 
 async def test_another_local_store_gets_the_inputs_holds_them_and_gives_the_outputs_back() -> None:
@@ -125,13 +127,13 @@ async def test_another_local_store_whose_sandbox_refuses_fails_the_build() -> No
     assert stream.calls == []
 
 
-async def test_another_local_store_that_runs_a_daemon_builds_through_it() -> None:
+async def test_a_builder_with_no_sandbox_builds_through_its_daemon() -> None:
+    """`Scheduler._sandbox_of` gives no sandbox to a store that runs a daemon, nor to the daemon's route."""
     store = FakeStore(OTHER)
     store.conn.answer = answering(BuildResultStatus.BUILT)
     queue = BuildQueue()
     build = await _build(queue, remote=True)
-    # `FakeSandbox` with no settings refuses, and with no `build` raises when asked.
-    await fake_executor(queue, {OTHER: store}, sandboxes={OTHER: FakeSandbox(store_id=OTHER)}).run(build, store)
+    await fake_executor(queue, {OTHER: store}).run(build, store)
     assert _asked_to_build(store)
     assert _status(build) == BuildResultStatus.BUILT
 
