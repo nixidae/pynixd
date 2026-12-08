@@ -112,15 +112,7 @@ class LocalHost(ScheduledStore):
         super().__init__(spec)
         if spec.mode.has_daemon is not self.runs_daemon:
             raise ValueError(f"{type(self).__name__} cannot serve a store whose mode is {spec.mode.answers}")
-        # A relocated store is always ours to start: `NIX_STORE_DIR` names a
-        # store that no daemon of the machine serves.
-        #
-        # `spec.managed` overrides that, because the inference reads a store at
-        # `/` as the store of the machine and a container can hold its own.
-        # See `LocalSocketStoreSpec.managed`.
-        self.managed = (
-            spec.managed if spec.managed is not None else (self.layout.relocated or self.store_path != Path("/"))
-        )
+        self.managed = spec.owned
         self.monitor_enabled = spec.monitor
         self.nix_config = spec.nix_config
         self.extra_env = spec.environment

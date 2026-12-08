@@ -22,6 +22,7 @@ def _store(tmp_path: Path, health: SystemHealth) -> LocalStore:
             store_id=StoreId("local"),
             store_path=tmp_path,
             socket_path=tmp_path / "daemon.socket",
+            daemon=True,
         ),
     )
     monitor = DummyResourceMonitor(PressureSettings(), store.on_pressure_sample)

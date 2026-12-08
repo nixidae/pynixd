@@ -720,35 +720,38 @@ class LocalSocketStoreSpec(StoreSpecBase):
     each route does. The store refuses to start on a route it cannot take.
     """
     pynixd_writes: Annotated[
-        bool,
+        bool | None,
         Experiment(
             replaces="the daemon makes every change to the store",
             issue=1155,
             tests=("tests/unit/test_write_router.py",),
         ),
-    ] = False
+    ] = None
     """Whether pynixd itself may change the store: its files, its database, its state directory.
 
     Off, every answer that writes goes to the daemon, whatever `op_routes`
     says, and a route to `pynixd` for one refuses to start. A read that
     tidies as Nix does (FindRoots unlinking a stale `gcroots/auto` link,
     reaping a dead process's temporary roots file) leaves that to the
-    daemon. The test suites turn it on; a deployment turns it on by hand.
+    daemon. `None` turns it on exactly when no daemon runs.
     """
     daemon: Annotated[
-        bool,
+        bool | None,
         Experiment(
             replaces="a Nix daemon under pynixd answers what pynixd does not",
             issue=1155,
             tests=("tests/unit/test_no_daemon_spec.py", "tests/functional/test_no_daemon_refusals.py"),
         ),
-    ] = True
+    ] = None
     """Whether a Nix daemon runs under pynixd for this store.
 
     Off, pynixd opens the store itself (`pynixd_store.create_store`), starts
     no daemon and connects to none, and every operation takes the `pynixd`
     route. A request that only the daemon can answer fails with an error that
     names it. It needs `use_db`, `pynixd_writes` and a store pynixd manages.
+    `None` is off for a store pynixd manages and reads the database of, and
+    on for the machine's own daemon, a store with no database, `pynixd_writes`
+    off, or a route in `op_routes` that is not `pynixd`.
     nixidae/nixidae#1155.
     """
     read_only: Annotated[
@@ -929,12 +932,32 @@ class LocalSocketStoreSpec(StoreSpecBase):
         return self
 
     @property
+    def owned(self) -> bool:
+        """Whether pynixd manages the store: `managed`, else a relocated store or a root other than `/`.
+
+        The inference reads a store at `/` as the machine's (`managed`).
+        """
+        if self.managed is not None:
+            return self.managed
+        return self.store_dir is not None or self.store_path != Path("/")
+
+    @property
+    def _asks_a_daemon(self) -> bool:
+        """`daemon` when the spec leaves it out: the machine's store, no database, writes off, or a route off pynixd."""
+        return (
+            not (self.use_db and self.owned)
+            or self.pynixd_writes is False
+            or any(route is not OpRoute.pynixd for route in self.op_routes.values())
+        )
+
+    @property
     def mode(self) -> StoreMode:
         """The mode the five flags name (`pynixd/store_mode.py`); `ValueError` when they name none."""
+        daemon = self.daemon if self.daemon is not None else self._asks_a_daemon
         return StoreMode.of(
             use_db=self.use_db,
-            daemon=self.daemon,
-            pynixd_writes=self.pynixd_writes,
+            daemon=daemon,
+            pynixd_writes=self.pynixd_writes if self.pynixd_writes is not None else not daemon,
             read_only=self.read_only,
             immutable=self.immutable,
         )

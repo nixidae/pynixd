@@ -35,6 +35,7 @@ def _store(tmp_path: Path) -> LocalStore:
             store_id=StoreId("local"),
             store_path=tmp_path,
             socket_path=tmp_path / "daemon.socket",
+            daemon=True,
         ),
     )
 

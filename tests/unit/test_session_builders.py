@@ -108,6 +108,7 @@ def test_mandatory_features_hold_back_other_builds(tmp_path: Path) -> None:
             store_id=StoreId("s"),
             store_path=tmp_path,
             socket_path=tmp_path / "d.socket",
+            daemon=True,
             systems={SYSTEM},
             system_features={"benchmark"},
             mandatory_features={"benchmark"},

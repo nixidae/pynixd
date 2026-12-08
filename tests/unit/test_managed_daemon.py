@@ -30,7 +30,7 @@ SYSTEM_SOCKET = Path("/nix/var/nix/daemon-socket/socket")
 
 
 def _store(**kwargs: object) -> LocalStore:
-    return LocalStore(LocalSocketStoreSpec(store_id=StoreId("local"), **kwargs))  # type: ignore[arg-type]
+    return LocalStore(LocalSocketStoreSpec(store_id=StoreId("local"), daemon=True, **kwargs))  # type: ignore[arg-type]
 
 
 def test_a_root_store_still_wants_the_system_daemon_by_default() -> None:

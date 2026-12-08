@@ -171,8 +171,8 @@ def make_test_spec(
 ) -> LocalSocketStoreSpec:
     """Create a LocalSocketStoreSpec with test defaults.
 
-    An explicit `daemon`, an op the caller routes to the daemon or its
-    shadow, or `managed=False` keeps `PYNIXD_NO_DAEMON` off the spec. A bare
+    A test store runs no daemon. An explicit `daemon`, an op the caller
+    routes to the daemon or its shadow, or `managed=False` keeps one. A bare
     daemon client (`LocalStore`) passes `daemon=True`: it has no answer of its
     own. An unmanaged store is a daemon that someone else runs.
     """
@@ -210,8 +210,7 @@ def make_test_spec(
     # A store without its database has no answer of pynixd's to shadow.
     if kwargs.get("use_db", True):
         trial = {op: route for op, route in TEST_OP_ROUTES.items() if kwargs["pynixd_writes"] or op not in _WRITES}
-        if os.environ.get("PYNIXD_NO_DAEMON") == "1" and kwargs["pynixd_writes"] and not asks_the_daemon:
-            # `PYNIXD_NO_DAEMON` in `tests/derivations/guest`: every store with no daemon, so each test that fails names a gap.
+        if kwargs["pynixd_writes"] and not asks_the_daemon:
             kwargs["daemon"] = False
         if kwargs.get("daemon") is False:
             # The caller's own routes stay, so one the store cannot take still refuses.

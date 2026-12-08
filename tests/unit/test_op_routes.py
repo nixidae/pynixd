@@ -47,7 +47,7 @@ def _store_db(root: Path) -> None:
 
 def _store(root: Path, **routes: OpRoute) -> tuple[ServedLocalStore, list[Any]]:
     """A store that never starts a daemon: its wire says every path is invalid."""
-    store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=root, op_routes=routes))
+    store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=root, op_routes=routes, daemon=True))
     asked: list[Any] = []
 
     async def call(
@@ -89,8 +89,8 @@ class TestTheConfig:
         with pytest.raises(ValueError, match="cannot run beside the daemon"):
             routes_for(writes, {"AddSignatures": OpRoute.shadow}, has_daemon=True, pynixd_writes=True)
 
-    def test_writes_are_off_unless_a_deployment_turns_them_on(self) -> None:
-        assert LocalSocketStoreSpec().pynixd_writes is False
+    def test_the_machine_s_store_leaves_writes_to_its_daemon(self) -> None:
+        assert LocalSocketStoreSpec().mode.pynixd_writes is False
 
     def test_a_route_to_an_answer_that_writes_needs_the_opt_in(self) -> None:
         writes = {37: Owned("own_add_signatures", default=OpRoute.pynixd, writes=True)}

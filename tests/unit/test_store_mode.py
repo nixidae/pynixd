@@ -42,10 +42,20 @@ def test_each_combination_has_its_mode_or_none(flags: tuple[bool, ...]) -> None:
         LocalSocketStoreSpec.model_validate({"store_id": "s", "store_path": "/tmp/s", **kwargs})
 
 
-def test_the_default_spec_reads_and_leaves_writes_to_the_daemon() -> None:
+def test_the_default_spec_of_a_store_pynixd_manages_runs_no_daemon() -> None:
     mode = LocalSocketStoreSpec.model_validate({"store_id": "s", "store_path": "/tmp/s"}).mode
+    assert mode == StoreMode(Answers.DAEMONLESS)
+    assert (mode.has_daemon, mode.reads_database, mode.pynixd_writes, mode.read_only) == (False, True, True, False)
+
+
+def test_the_default_spec_of_the_machine_s_store_reads_and_leaves_writes_to_its_daemon() -> None:
+    mode = LocalSocketStoreSpec.model_validate({"store_id": "s", "store_path": "/"}).mode
     assert mode == StoreMode(Answers.DAEMON_WRITES)
-    assert (mode.has_daemon, mode.reads_database, mode.pynixd_writes, mode.read_only) == (True, True, False, False)
+
+
+def test_a_route_off_pynixd_keeps_the_daemon() -> None:
+    spec = {"store_id": "s", "store_path": "/tmp/s", "op_routes": {"QueryReferrers": "shadow"}}
+    assert LocalSocketStoreSpec.model_validate(spec).mode == StoreMode(Answers.DAEMON_WRITES)
 
 
 @pytest.mark.parametrize(

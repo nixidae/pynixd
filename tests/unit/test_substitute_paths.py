@@ -180,7 +180,9 @@ class TestSubstitutePaths:
 
 def _local(root: Path, **routes: OpRoute) -> ServedLocalStore:
     return local_store_for(
-        LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root, op_routes=routes, pynixd_writes=True)
+        LocalSocketStoreSpec(
+            store_id=StoreId("local"), store_path=root, op_routes=routes, pynixd_writes=True, daemon=True
+        )
     )
 
 
@@ -214,7 +216,10 @@ class TestWhoSubstitutes:
         with pytest.raises(ValueError, match="writes the store"):
             local_store_for(
                 LocalSocketStoreSpec(
-                    store_id=StoreId("local"), store_path=tmp_path, op_routes={"EnsurePath": OpRoute.pynixd}
+                    store_id=StoreId("local"),
+                    store_path=tmp_path,
+                    op_routes={"EnsurePath": OpRoute.pynixd},
+                    daemon=True,
                 )
             )
 
