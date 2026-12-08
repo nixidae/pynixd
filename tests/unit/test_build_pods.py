@@ -567,9 +567,9 @@ async def test_the_placement_prices_a_copy_in_pod_at_its_whole_input_closure() -
     copy_in = BuildPodStoreSpec(templates=["buildpod"], central_host="10.0.0.1", systems={"x86_64-linux"})
     farm = copy_in.model_copy(update={"farm": BuildPodFarmSpec(volume="nix")})
 
-    assert await missing_input_bytes(copy_in.to_store("pods"), {}, sizes) == MissingInputs(1024, settled=True)
+    assert await missing_input_bytes(pods := copy_in.to_store("pods"), pods, sizes) == MissingInputs(1024, settled=True)
     # Central cannot see what a farm pod's node holds.
-    assert await missing_input_bytes(farm.to_store("farm"), {}, sizes) is None
+    assert await missing_input_bytes(farm_store := farm.to_store("farm"), farm_store, sizes) is None
 
 
 GPU_TAINT: Final = {"key": "sg1.ch.se.eu.org/gpu", "effect": "NoSchedule"}

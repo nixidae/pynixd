@@ -884,7 +884,7 @@ class TestTheMissingInputBytes:
     async def test_are_what_the_store_lacks(self) -> None:
         store = ValidityStore({"/nix/store/00000000000000000000000000000001-a"})
 
-        missing = await missing_input_bytes(store, {}, SIZES)
+        missing = await missing_input_bytes(store, store, SIZES)
 
         assert missing == MissingInputs(30 * MB, settled=True)
 
@@ -892,7 +892,7 @@ class TestTheMissingInputBytes:
     async def test_are_unknown_when_the_store_does_not_answer(self) -> None:
         store = ValidityStore(set(), broken=True)
 
-        assert await missing_input_bytes(store, {}, SIZES) is None
+        assert await missing_input_bytes(store, store, SIZES) is None
 
     @pytest.mark.anyio
     async def test_are_what_the_store_answers_and_not_its_daemon_client(self) -> None:
@@ -900,7 +900,7 @@ class TestTheMissingInputBytes:
         client = ValidityStore(set(), broken=True)
         store = ValidityStore({"/nix/store/00000000000000000000000000000002-b"})
 
-        missing = await missing_input_bytes(client, {REMOTE: store}, SIZES)
+        missing = await missing_input_bytes(client, store, SIZES)
 
         assert missing == MissingInputs(10 * MB, settled=True)
 
@@ -912,11 +912,11 @@ async def _learn(substitutes: Substitutes, store: ValidityStore, sizes: dict[Sto
     """Price once, let the background ask finish, and price again."""
     learned = anyio.Event()
     substitutes.on_learned = learned.set
-    first = await missing_input_bytes(store, {}, sizes, substitutes)
+    first = await missing_input_bytes(store, store, sizes, substitutes)
     assert first == MissingInputs(40 * MB, settled=False), "a path not yet asked about counts as sent"
     with anyio.fail_after(5):
         await learned.wait()
-    return await missing_input_bytes(store, {}, sizes, substitutes)
+    return await missing_input_bytes(store, store, sizes, substitutes)
 
 
 class TestAPathTheBuilderSubstitutes:
@@ -942,7 +942,7 @@ class TestAPathTheBuilderSubstitutes:
         async with anyio.create_task_group() as tg:
             substitutes.task_group = tg
             await _learn(substitutes, store, SIZES)
-            other_build = await missing_input_bytes(store, {}, SIZES, substitutes)
+            other_build = await missing_input_bytes(store, store, SIZES, substitutes)
 
         assert other_build == MissingInputs(30 * MB, settled=True)
         assert len(store.substitute_asks) == 1
@@ -953,8 +953,8 @@ class TestAPathTheBuilderSubstitutes:
         substitutes = Substitutes()
         async with anyio.create_task_group() as tg:
             substitutes.task_group = tg
-            first = await missing_input_bytes(store, {}, SIZES, substitutes)
-        again = await missing_input_bytes(store, {}, SIZES, substitutes)
+            first = await missing_input_bytes(store, store, SIZES, substitutes)
+        again = await missing_input_bytes(store, store, SIZES, substitutes)
 
         assert (first, again) == (MissingInputs(40 * MB, settled=False), MissingInputs(40 * MB, settled=False))
         assert len(store.substitute_asks) == 1, "a store that failed an ask is not asked again at once"
@@ -963,7 +963,7 @@ class TestAPathTheBuilderSubstitutes:
     async def test_is_not_asked_about_outside_the_scheduler(self) -> None:
         store = ValidityStore(set(), substitutable={A_PATH})
 
-        missing = await missing_input_bytes(store, {}, SIZES, Substitutes())
+        missing = await missing_input_bytes(store, store, SIZES, Substitutes())
 
         assert missing == MissingInputs(40 * MB, settled=False)
         assert store.substitute_asks == []

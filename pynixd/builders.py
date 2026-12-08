@@ -79,7 +79,9 @@ class Builder:
     """A machine the scheduler places builds on, and the store it talks to there.
 
     *builds_into* is where the outputs of a build here appear: the store
-    itself for a remote daemon, the served store for the local builder.
+    itself for a remote daemon, the served store for the local builder. It
+    also answers which paths the machine holds: a daemon client with no
+    daemon has no answer of its own.
     """
 
     def __init__(self, store: ScheduledStore, builds_into: Store) -> None:

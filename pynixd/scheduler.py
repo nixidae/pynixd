@@ -203,7 +203,6 @@ class Scheduler:
             self.local_store,
             lambda: ctx.instance_state,
             lambda: self.stores,
-            ctx.stores,
             self.ranker.settings,
             self.trace,
         )

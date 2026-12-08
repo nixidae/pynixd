@@ -209,7 +209,7 @@ class MissingInputs:
 
 async def missing_input_bytes(
     store: AnswersValidity,
-    answers: Mapping[StoreId, AnswersValidity],
+    answering: AnswersValidity,
     sizes: Mapping[StorePath, int],
     substitutes: Substitutes | None = None,
 ) -> MissingInputs | None:
@@ -222,11 +222,11 @@ async def missing_input_bytes(
     The transfer asks the store to substitute first, so a path its
     substituters hold is not sent (`Substitutes`).
     `None` when the store does not answer in time; the cost is then unknown.
-    The store in *answers* answers, not its daemon client: a store with no daemon reads its own database.
+    *answering* answers for *store*: the store a builder builds into (`Builder.builds_into`), not its daemon
+    client, which has no answer of its own when no daemon runs.
     """
     if not sizes:
         return MissingInputs(0, settled=True)
-    answering = answers.get(store.store_id, store)
     try:
         with anyio.fail_after(_MISSING_BYTES_TIMEOUT):
             valid = await answering.query_valid_paths(sizes)
@@ -250,7 +250,6 @@ class TransferEstimator:
         local_store: Store,
         records: Callable[[], InstanceState | None],
         stores: Callable[[], Mapping[StoreId, Builder]],
-        answers: Mapping[StoreId, AnswersValidity],
         settings: StoreRankingSettings,
         trace: PlacementTrace,
     ) -> None:
@@ -259,8 +258,6 @@ class TransferEstimator:
         """The instance's measurements, read on each call: the database opens after the scheduler exists."""
         self.stores = stores
         """The stores a build may go to, read on each call: a builder can join or leave between passes."""
-        self.answers = answers
-        """The store behind each daemon client; a store with no daemon reads its own database."""
         self.settings = settings
         self.trace = trace
         self._links: dict[StoreId, tuple[float, StoreLink]] = {}
@@ -309,7 +306,7 @@ class TransferEstimator:
             expected = await db.expected_bytes(identity, str(store.store_id), local_id=str(local_id))
             link = await self._link(store.store_id)
             generation = self.substitutes.generation(store.store_id)
-            inputs = await missing_input_bytes(store.store, self.answers, sizes, self.substitutes)
+            inputs = await missing_input_bytes(store.store, store.builds_into, sizes, self.substitutes)
             if inputs is None or inputs.settled:
                 build.substitutes_pending.pop(store.store_id, None)
             else:
