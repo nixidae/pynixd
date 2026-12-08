@@ -38,6 +38,7 @@ from tests._conftest.constants import _NO_PROBE_FEATURE_MATRIX
 from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.postgres import lane_processes, store_rows
+from tests._conftest.reference_daemon import nix_daemon
 from tests._conftest.sqlite import sqlite_backend
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -178,6 +179,10 @@ async def _serve(
         spec.extra_env["NIX_USER_CONF_FILES"] = str(conf)
         # The file holds the settings now: the store puts `nix_config` into the daemon's NIX_CONFIG.
         spec.nix_config = None
+    if route is OpRoute.daemon:
+        async with nix_daemon(spec) as url:
+            yield url, root
+        return
     async with Server(
         stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
     ):
@@ -2227,9 +2232,13 @@ async def test_a_post_build_hook_runs_as_the_daemon_runs_it(tmp_path: Path, inhe
 
     for name in POST_BUILD_CASES:
         assert here[name][:3] == there[name][:3], name
-        mine, theirs = set(here[name][3]), set(there[name][3])
-        assert (sorted(mine - theirs), sorted(theirs - mine)) == ([], []), name
-        assert here[name][3] == there[name][3], name
+        # The daemon dumps the client's `store` override, its own socket; pynixd keeps it from every build and
+        # dumps its own store (the NIX-DEFECT of `KEPT_FROM_THE_DAEMON`, Lillecarl/nix#412).
+        mine, theirs = ([line for line in dump[name][3] if not line.startswith("store = ")] for dump in (here, there))
+        assert (sorted(set(mine) - set(theirs)), sorted(set(theirs) - set(mine))) == ([], []), name
+        assert mine == theirs, name
+        if not inherited:
+            assert "store = local://<here>/store" in here[name][3], here[name][3]
     assert (here["record"], here["valid"]) == (there["record"], there["valid"])
     assert [here[name][0] for name in POST_BUILD_CASES] == [0, 0, 1], here
     assert len(here["record"]) == 3, here["record"]
