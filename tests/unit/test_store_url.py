@@ -220,18 +220,10 @@ def test_null_is_the_older_spelling_of_accept_any() -> None:
     assert spec.known_hosts == "accept-any"
 
 
-async def test_a_dead_host_leaves_the_client_op_to_the_daemon_where_one_runs() -> None:
-    """Nothing listens on port 1: the start fails, and the client op does not. Nix keeps the store (`remote-store.cc:35`)."""
-    substituters = ClientSubstituters(PynixdSettings())
-    async with substituters.running():
-        assert await substituters.resolve(["ssh-ng://127.0.0.1:1"], []) is None
-        assert substituters.substituters() == ()
-
-
-async def test_a_dead_host_is_skipped_and_cools_down_with_no_daemon() -> None:
-    """The NIX-DEVIATION of `ClientSubstituters._backend`: no daemon answers, so the op answers without the host."""
+async def test_a_dead_host_is_skipped_and_cools_down() -> None:
+    """The NIX-DEVIATION of `ClientSubstituters._backend`: the op answers without the host."""
     clock = [0.0]
-    substituters = ClientSubstituters(PynixdSettings(), now=lambda: clock[0], runs_daemon=lambda: False)
+    substituters = ClientSubstituters(PynixdSettings(), now=lambda: clock[0])
     url = "ssh-ng://127.0.0.1:1"
     async with substituters.running():
         with capture_logs() as logs:

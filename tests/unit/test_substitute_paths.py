@@ -187,8 +187,7 @@ def _local(root: Path, **routes: OpRoute) -> ServedLocalStore:
 
 
 class _Queue(ServesAsBackends):
-    def __init__(self, *uncovered: str) -> None:
-        self.uncovered = uncovered
+    pass
 
 
 class TestWhoSubstitutes:
@@ -202,15 +201,6 @@ class TestWhoSubstitutes:
     async def test_the_daemon_without_a_queue(self, tmp_path: Path) -> None:
         store = _local(tmp_path, EnsurePath=OpRoute.pynixd)
         assert not await pynixd_substitutes(store, _Client(), None)  # type: ignore[arg-type]  # fakes
-
-    async def test_the_daemon_for_a_client_that_names_a_substituter(self, tmp_path: Path) -> None:
-        store = _local(tmp_path, EnsurePath=OpRoute.pynixd)
-        client = _Client(substituters="file:///tmp/cache")
-        assert not await pynixd_substitutes(store, client, _Queue())  # type: ignore[arg-type]  # fakes
-
-    async def test_the_daemon_for_a_substituter_no_backend_stands_for(self, tmp_path: Path) -> None:
-        store = _local(tmp_path, EnsurePath=OpRoute.pynixd)
-        assert not await pynixd_substitutes(store, _Client(), _Queue("s3://cache"))  # type: ignore[arg-type]  # fakes
 
     def test_the_route_needs_pynixd_writes(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="writes the store"):

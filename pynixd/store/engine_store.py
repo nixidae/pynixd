@@ -468,11 +468,7 @@ class EngineStore(Store):
             return None
 
     async def own_ensure_path(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: `DaemonProxy._substitute` runs the goals on this route (`goals/substitute_paths.py`).
-
-        It stays None: the goal engine sends EnsurePath here to reach the
-        daemon's substituters (`EnsureDerivedPathGoal._try_substitute_upstream`).
-        """
+        """None: `DaemonProxy._substitute` runs the goals on this route (`goals/substitute_paths.py`)."""
         return None
 
     async def own_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:

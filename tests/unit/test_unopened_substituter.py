@@ -18,7 +18,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import anyio
-import pytest
 from aiohttp import web
 from structlog.testing import capture_logs
 
@@ -125,22 +124,19 @@ async def test_a_configured_cache_that_fails_to_open_is_absent_until_it_opens() 
         async with store:
             assert not store.opened
             assert store.cache_info["WantMassQuery"] == "0"
-            queue.note_daemon_substituters([dead])
-            assert queue.uncovered == ()
             assert await queue.substituters_for(None) == ()
             status[0] = 200
             with anyio.fail_after(5):
                 while not store.opened:
                     await anyio.sleep(0.01)
-            assert [substituter.store for substituter in await queue.substituters_for(None) or ()] == [store]
+            assert [substituter.store for substituter in await queue.substituters_for(None)] == [store]
             assert store.cache_info["Priority"] == "40"
     assert asked[0] == 500
     assert asked[-1] == 200
 
 
-@pytest.mark.parametrize("runs_daemon", [True, False], ids=["daemon", "daemonless"])
-async def test_a_configured_ssh_ng_store_that_fails_its_start_starts_again_with_no_daemon(runs_daemon: bool) -> None:
-    """Nothing listens on port 1. With no daemon, the daemon's list asks the URL again after a cooldown, nixidae/nixidae#1665."""
+async def test_a_configured_ssh_ng_store_that_fails_its_start_starts_again() -> None:
+    """Nothing listens on port 1. The store's own list asks the URL again after a cooldown, nixidae/nixidae#1665."""
     url = "ssh-ng://127.0.0.1:1"
     settings = PynixdSettings()
     failed = spec_for(url)
@@ -149,11 +145,10 @@ async def test_a_configured_ssh_ng_store_that_fails_its_start_starts_again_with_
         settings=settings,
         stores={},
         trust=SimpleNamespace(substituters=[url]),
-        local_store=SimpleNamespace(daemon_client=SimpleNamespace(runs_daemon=runs_daemon)),
     )
     queue = SubstitutionQueue(cast("PynixdContext", ctx))
     clock = [0.0]
-    queue.client_substituters = ClientSubstituters(settings, now=lambda: clock[0], runs_daemon=lambda: runs_daemon)
+    queue.client_substituters = ClientSubstituters(settings, now=lambda: clock[0])
     async with queue.running():
         queue.note_failed_start(failed.to_store("ssh-ng"))
         with capture_logs() as logs:
@@ -162,5 +157,5 @@ async def test_a_configured_ssh_ng_store_that_fails_its_start_starts_again_with_
             after = await queue.substituters_for(None)
     starts = [entry for entry in logs if entry["event"] == "client_substituter_start_failed"]
     assert (cooling, after) == ((), ())
-    assert queue.restarting == (() if runs_daemon else (url,))
-    assert len(starts) == (0 if runs_daemon else 1), "no start while the first cooldown runs"
+    assert queue.restarting == (url,)
+    assert len(starts) == 1, "no start while the first cooldown runs"

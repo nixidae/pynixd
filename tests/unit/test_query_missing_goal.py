@@ -70,7 +70,6 @@ class FakeLocalStore:
 
 
 class FakeSubstitutionQueue(ServesAsBackends):
-    uncovered: tuple[str, ...] = ()
     store_id = "fake-backend"
     priority = 1.0
 
@@ -100,7 +99,6 @@ class FakeSubstitutionQueue(ServesAsBackends):
 
 
 class BlockingSubstitutionQueue(ServesAsBackends):
-    uncovered: tuple[str, ...] = ()
     store_id = "fake-backend"
     priority = 1.0
 

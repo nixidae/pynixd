@@ -12,7 +12,6 @@ import structlog
 
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsAll, OutputsNames
-from nix_daemon_protocol.exceptions import DaemonProtocolError
 from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.single_derived_path import SingleDerivedPath
 from pynixd_store.drv_hash import output_hashes
@@ -27,23 +26,20 @@ from pynixd_store.hintfmt import (
 from pynixd_store.store_path import StorePath
 
 from ..build_result import result_succeeded
-from ..exceptions import BackendError
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
-    BuildPathsRequest,
     BuildResult,
     BuildResultStatus,
     DrvOutput,
     LogNext,
     Realisation,
 )
-from ..session import detached, serving
+from ..session import detached
 from ..store.base import unmarked
-from ..substituters import DaemonSubstitution
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
-from .query_missing import daemon_substitutes, substitutes_allowed
+from .query_missing import substitutes_allowed
 from .realisations import realisations_of, substitutable_realisations
 from .resolution import _nix_drv_name, resolve_derivation, resolve_dynamic_derivation, unparse_basic_derivation
 from .results import GoalResult, goal_failure, goal_success
@@ -938,7 +934,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         Nix keeps the cut-off by asking again under the resolved path.
         `derivation-goal.cc:199` reads `DrvOutput{pathResolved, wantedOutput}`
         for that reason. This is the same step: the resolved derivation is in
-        the store by now, so ask the daemon behind pynixd to realise **it**,
+        the store by now, so ask the substituters for **its** realisations,
         and read the answer under its path.
 
         `ca:issue-13247` measures it. The test copies the realisations of
@@ -970,38 +966,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             return local
 
         client = next((c for c in self._watchers if c.options is not None), None)
-        if not await daemon_substitutes(client, self.engine.substitution_queue):
-            outcome = await self._substitute_realisations(resolved, wanted, build_drv_path, client)
-            if isinstance(outcome, GoalResult):
-                return outcome
-            if not outcome:
-                return None
-            return await self._valid_realisations(resolved, wanted, build_drv_path)
-
-        # **Build the derived path, and do not spell it.** `^` is the syntax a
-        # person types, and `!` is what the wire carries. A hand-made string
-        # with `^` in it reaches the daemon as one store path, and it answers
-        # "name '...drv^first' contains illegal character '^'".
-        derived = DerivedPath.built(StorePath(str(build_drv_path)), OutputsNames(frozenset(wanted)))
-        log.debug("resolved_realise_asking", derived_path=str(derived), wanted=sorted(wanted))
-        try:
-            with serving(client):
-                await self.engine.ctx.local_store.execute(
-                    BuildPathsRequest(
-                        derived_paths=[derived],
-                        build_mode=self.build_mode,
-                    ),
-                    mark=False,
-                )
-        except (BackendError, DaemonProtocolError, OSError, EOFError) as ex:
-            # A miss is the ordinary answer for a derivation that the client
-            # must build. The build road is still there.
-            log.debug("resolved_realise_miss", drv_path=str(build_drv_path), reason=str(ex))
+        outcome = await self._substitute_realisations(resolved, wanted, build_drv_path, client)
+        if isinstance(outcome, GoalResult):
+            return outcome
+        if not outcome:
             return None
-
-        answer = await self._valid_realisations(resolved, wanted, build_drv_path)
-        log.debug("resolved_realise_answered", drv_path=str(build_drv_path), realised=answer is not None)
-        return answer
+        return await self._valid_realisations(resolved, wanted, build_drv_path)
 
     async def _valid_realisations(
         self, resolved: Derivation, wanted: set[str], build_drv_path: StorePath
@@ -1030,7 +1000,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         wanted: set[str],
         drv_path: StorePath,
     ) -> GoalResult | None:
-        """Let the daemon behind pynixd substitute a content-addressed output.
+        """Substitute a content-addressed output by its realisation.
 
         **A content-addressed output has no store path to substitute by.** The
         derivation names none, so `_try_substitute_known_outputs` has nothing
@@ -1042,22 +1012,14 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         built anyway, and a build makes **every** output, so
         `use-a-more-outputs^first` also produced `second`.
 
-        This is the road that was missing. `BuildPaths` for the derived path
-        goes to the daemon behind pynixd, with the option set of the client,
-        so that daemon applies `substituters`, `max-jobs` and
-        `require-sigs` and runs its own `DrvOutputSubstitutionGoal`.
-        `_try_substitute_upstream` takes the same decision for a path that is
-        already known. Issues nixidae/nixidae#226, nixidae/nixidae#234 and nixidae/nixidae#237.
+        This is the road that was missing: `_substitute_realisations` asks the
+        client's substituters for the realisation, as Nix's
+        `DrvOutputSubstitutionGoal` does. Issues nixidae/nixidae#226,
+        nixidae/nixidae#237 and nixidae/nixidae#1169.
 
-        It runs only for a derivation whose wanted outputs name no path. When
-        pynixd's backends cover every substituter of the client
-        (`daemon_substitutes`), `_substitute_realisations` does the same work
-        on them, and the daemon is not asked. nixidae/nixidae#1169.
-
-        **A failure here is not a failure of the goal.** The daemon answers an
-        error when no substituter holds the realisation, and that is the
-        ordinary answer for a derivation the client must build. The caller
-        goes on to the inputs and the build.
+        It runs only for a derivation whose wanted outputs name no path. No
+        realisation is the ordinary answer for a derivation the client must
+        build, and the caller goes on to the inputs and the build.
         """
         if not wanted or parsed.is_impure:
             return None
@@ -1065,52 +1027,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         if any(str(paths_of_drv.get(name, "")) for name in wanted):
             return None
         client = next((c for c in self._watchers if c.options is not None), None)
-        if not await daemon_substitutes(client, self.engine.substitution_queue):
-            outcome = await self._substitute_realisations(parsed, wanted, drv_path, client)
-            if isinstance(outcome, GoalResult):
-                return outcome
-            if not outcome:
-                return None
-            return await self._already_realised(parsed, wanted)
-
-        request = BuildPathsRequest(
-            derived_paths=[self.derived_path],
-            build_mode=self.build_mode,
-        )
-        # One line for each attempt, so a run can say whether the upstream
-        # call ran at all and which derived path it named. The query that
-        # follows reads `drv_path`, and the two must be the same derivation.
-        log.debug(
-            "upstream_realise_asking",
-            derived_path=str(self.derived_path),
-            drv_path=str(drv_path),
-            wanted=sorted(wanted),
-        )
-        try:
-            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout), serving(client):
-                await self.engine.ctx.local_store.execute(request, mark=False)
-        except TimeoutError as ex:
-            # A fetch that makes no progress for the whole import budget is
-            # dead, and the goal must not wait out a client with it: the build
-            # road is still there. Issue #79 measured a 25-minute silence here.
-            # Before the other errors: TimeoutError is an OSError, and a
-            # timeout is a stall to report, not a miss to whisper.
-            log.warning("upstream_substitute_timeout", path=str(self.derived_path), reason=str(ex))
+        outcome = await self._substitute_realisations(parsed, wanted, drv_path, client)
+        if isinstance(outcome, GoalResult):
+            return outcome
+        if not outcome:
             return None
-        except (BackendError, DaemonProtocolError, OSError, EOFError) as ex:
-            # An upstream miss is the normal answer for a derivation that the
-            # client must build, and a broken upstream connection must not end
-            # the goal either: the build road is still there. Issue nixidae/nixidae#234 holds
-            # what an escape from here costs.
-            log.debug("upstream_realise_miss", drv_path=str(drv_path), reason=str(ex))
-            return None
-
-        # The daemon holds the realisation now, so the ordinary reader finds
-        # it. This does not trust the answer of the daemon on its own: that
-        # method checks the path as well.
-        answer = await self._already_realised(parsed, wanted)
-        log.debug("upstream_realise_answered", drv_path=str(drv_path), realised=answer is not None)
-        return answer
+        return await self._already_realised(parsed, wanted)
 
     async def _record_under_the_resolved_one(
         self,
@@ -1836,66 +1758,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             with anyio.CancelScope(shield=True):
                 for client in watchers:
                     await substitute_goal.unsubscribe(client)
-        if attempt.found:
-            return attempt.result
-        return await self._try_substitute_upstream(path)
-
-    async def _try_substitute_upstream(self, path: StorePath) -> GoalResult | None:
-        """Ask the daemon behind pynixd to fetch *path* from its substituters.
-
-        **A client can name a substituter that pynixd has no store for.**
-        `--substituters file:///...` is one. pynixd substitutes from its own
-        backends, and it has no client for a binary cache of its own, so a
-        path in such a cache reached the build road. The daemon behind pynixd
-        speaks to every kind of substituter already.
-
-        `Store::ensurePath` makes a substitution goal and nothing else, so
-        this never starts a build. It runs only for a client that names a
-        substituter; `daemon_substitutes` in `goals/query_missing.py`
-        states that rule, and the same rule keeps the plan and the work in
-        agreement. Issue nixidae/nixidae#226.
-
-        **A failure here is not a failure of the goal.** `EnsurePath` answers
-        an error when no substituter holds the path, and that answer is the
-        normal one for a path that the client must build. The goal takes the
-        build road after it, so this catches the error and answers `None`.
-
-        **One goal serves many clients, and the first one with an option set
-        wins.** pynixd shares a goal between the clients that ask for the same
-        path, and each client has its own options. Nix has no such sharing, so
-        it has no answer to copy. The first watcher is the client that made
-        the goal, and `_run` of `goals/build_derivation.py` takes the same
-        rule for a build. Issue nixidae/nixidae#231 holds the question.
-        """
-        client = next((c for c in self._watchers if c.options is not None), None)
-        if not await daemon_substitutes(client, self.engine.substitution_queue):
-            return None
-        daemon = DaemonSubstitution.of(self.engine.ctx.local_store)
-        if daemon is None:
-            return None
-        wire_path = StorePath(path=str(path))
-        try:
-            with anyio.fail_after(self.engine.ctx.settings.substitution_import_timeout), serving(client):
-                await daemon.ensure_path(wire_path)
-        except TimeoutError as ex:
-            # A fetch that makes no progress for the whole import budget is
-            # dead, and the goal must not wait out a client with it: the build
-            # road is still there. Issue #79 measured a 25-minute silence here.
-            # Before the other errors: TimeoutError is an OSError, and a
-            # timeout is a stall to report, not a miss to whisper.
-            log.warning("upstream_substitute_timeout", path=str(path), reason=str(ex))
-            return None
-        except (BackendError, DaemonProtocolError) as ex:
-            log.debug("upstream_substitute_miss", path=str(path), reason=str(ex))
-            return None
-        if not await daemon.holds(wire_path):
-            return None
-        log.debug("substituted_through_the_local_daemon", path=str(path))
-        return GoalResult(
-            result=goal_success().result,
-            resolved_outputs={},
-            produced_paths={path},
-        )
+        return attempt.result if attempt.found else None
 
     async def subscribe_many(self, clients: list[ClientConn]) -> None:
         for client in clients:

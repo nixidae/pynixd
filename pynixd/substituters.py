@@ -23,8 +23,6 @@ from pynixd_store.url import display_url
 from .config import BinaryCacheSpecBase
 from .cooldown import Cooldown
 from .exceptions import CacheUnopened, StoreDirMismatch
-from .store.abilities import BuildingStore
-from .store.base import unmarked
 from .store_url import reference_key, substituter_spec
 
 if TYPE_CHECKING:
@@ -33,10 +31,7 @@ if TYPE_CHECKING:
 
     from anyio.abc import TaskStatus
 
-    from nix_daemon_protocol.derived_path import DerivedPath
-    from nix_daemon_protocol.query_missing import QueryMissingResponse
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
-    from pynixd_store.store_path import StorePath
 
     from .config import PynixdSettings
     from .store import Store
@@ -138,48 +133,6 @@ class CacheSubstituter(Substituter):
         return check_signatures(info, {key.name: key}, self._cache.store_dir) > 0
 
 
-class DaemonSubstitution:
-    """The host daemon as a substituter: it fetches into its own store, which holds the served store's files.
-
-    It reaches the substituters pynixd has no backend for (`--substituters file:///...`): the goals send it
-    EnsurePath, then read validity in the served store. The substitution twin of the host-daemon builder, with
-    the same invariant; it goes at daemonless (`docs/design/store-architecture.md`, "Substituters").
-    """
-
-    def __init__(self, daemon: BuildingStore, served: Store) -> None:
-        self.daemon = daemon
-        self.served = served
-
-    @classmethod
-    def of(cls, served: Store) -> DaemonSubstitution | None:
-        """The daemon of *served* as a substituter, or `None` when *served* runs no daemon.
-
-        It talks to the daemon itself: a routed store's EnsurePath and QueryMissing reach the daemon on every route.
-        """
-        daemon = served.daemon_client
-        if not isinstance(daemon, BuildingStore):
-            return None
-        return cls(daemon, served)
-
-    async def ensure_path(self, path: StorePath) -> None:
-        """Ask the daemon's substituters for *path*; EnsurePath's error raises, and a miss is one.
-
-        `Store::ensurePath` makes a substitution goal and nothing else, so this never starts a build.
-        """
-        with unmarked():
-            await self.daemon.ensure_path(path)
-
-    async def holds(self, path: StorePath) -> bool:
-        """Whether the served store has *path*: the daemon's fetch lands in its files."""
-        with unmarked():
-            return await self.served.is_valid_path(path)
-
-    async def plan(self, targets: Iterable[DerivedPath]) -> QueryMissingResponse:
-        """The daemon's `queryMissing` for *targets*, over the substituters it reaches."""
-        with unmarked():
-            return await self.daemon.query_missing(targets)
-
-
 class _StartFailed(Exception):
     """A backend whose start failed on a store with no daemon: it is left out while it cools down."""
 
@@ -198,12 +151,9 @@ class ClientSubstituters:
         settings: PynixdSettings,
         *,
         now: Callable[[], float] = time.monotonic,
-        runs_daemon: Callable[[], bool] = lambda: True,
     ) -> None:
-        """*runs_daemon* answers whether a Nix daemon takes the ops a backend cannot; it is asked at a failed start."""
         self._settings = settings
         self._now = now
-        self._runs_daemon = runs_daemon
         self._made: dict[object, Substituter] = {}
         self._dropped: set[object] = set()
         self._left_out: set[str] = set()
@@ -215,12 +165,10 @@ class ClientSubstituters:
         """Hold the backends open for the body of this block; outside it none is made."""
         return self._held.running()
 
-    async def resolve(self, urls: Sequence[str], configured: Iterable[Substituter]) -> tuple[Substituter, ...] | None:
-        """A backend for each of *urls*, in order, or `None` when one has none.
+    async def resolve(self, urls: Sequence[str], configured: Iterable[Substituter]) -> tuple[Substituter, ...]:
+        """A backend for each of *urls*, in order; a URL with no backend is left out.
 
-        *configured* is the daemon's list, opened or not. `None` sends the
-        question to the daemon, which reaches every kind of substituter. With
-        no daemon, a URL with no backend is left out, and the answer is never `None`.
+        *configured* is the store's own list, opened or not.
         """
         backends = {key: store for store in configured if (key := store.store.reference_key) is not None}
         resolved: list[Substituter] = []
@@ -235,10 +183,7 @@ class ClientSubstituters:
             except (StoreDirMismatch, CacheUnopened, _StartFailed):
                 continue
             if store is None:
-                if self._runs_daemon():
-                    log.debug("client_substituter_only_the_daemon_reaches", url=display_url(url))
-                    return None
-                # No daemon reaches it either. Nix drops a substituter it cannot open, with a warning
+                # Nix drops a substituter it cannot open, with a warning
                 # (`store-registration.cc:88`), and the op answers without it. Each op asks again, so it warns once.
                 if url not in self._left_out:
                     self._left_out.add(url)
@@ -292,13 +237,9 @@ class ClientSubstituters:
                 raise
             except Exception as e:
                 # Another store opens without a connection: `RemoteStore`'s pool connects on first use
-                # (`remote-store.cc:35`), so Nix keeps a dead ssh-ng host. The daemon answers for this one.
-                if self._runs_daemon():
-                    log.warning("client_substituter_start_failed", url=display_url(url), exc_info=True)
-                    return None
+                # (`remote-store.cc:35`), so Nix keeps a dead ssh-ng host.
                 # NIX-DEVIATION (#27): Nix keeps the dead store (`remote-store.cc:35`), and each op fails when it
-                # uses it. pynixd has no daemon here to answer for it, so `None` would fail every substituting op
-                # with `NoDaemonError`. It leaves the backend out for every client while a `Cooldown` runs, and
+                # uses it. pynixd leaves the backend out for every client while a `Cooldown` runs, and
                 # starts it again after: the op answers without that substituter. Measure how often a start
                 # succeeds on the first try after its cooldown to reverse it. nixidae/nixidae#1665.
                 cooldown = self._unopened.setdefault(key, Cooldown(now=self._now))

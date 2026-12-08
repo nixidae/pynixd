@@ -57,8 +57,6 @@ class Store:
 
 
 class Queue(ServesAsBackends):
-    uncovered: tuple[str, ...] = ()
-
     def __init__(self, known: dict[str, SubstitutionAvailability]) -> None:
         self.known = known
 

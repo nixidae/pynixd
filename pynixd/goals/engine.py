@@ -37,7 +37,7 @@ from ..tracing import NO_OP_TRACE
 from .build_derivation import BuildDerivationGoal
 from .ensure import EnsureDerivedPathGoal
 from .keys import BuildDerivationKey, EnsureDerivedPathKey, SubstitutePathKey, keys_for
-from .query_missing import QueryMissingPlanGoal, daemon_substitutes
+from .query_missing import QueryMissingPlanGoal
 from .requests import BuildPathsWithResultsGoal
 from .results import goal_failure, goal_success
 from .substitute import SubstituteAttempt, SubstitutePathGoal, substituter_fingerprint
@@ -357,9 +357,7 @@ class GoalEngine:
     async def repairs_here(self, client: ClientConn | None) -> bool:
         """Whether pynixd's goals repair for *client*: its own store builds, and its own substituters answer."""
         store = self.ctx.local_store
-        return route_of(store, BuildDerivationRequest.op) is OpRoute.pynixd and not await daemon_substitutes(
-            client, self.substitution_queue
-        )
+        return route_of(store, BuildDerivationRequest.op) is OpRoute.pynixd
 
     async def repair_path(self, path: StorePath, client: ClientConn | None) -> None:
         """`Store::repairPath` (`build/entry-points.cc:118`): substitute *path* with repair, else build its deriver.
@@ -556,14 +554,11 @@ class GoalEngine:
         return attempts
 
     async def substituter_ids_for(self, client: ClientConn | None) -> tuple[str, ...]:
-        """The ids of the backends that stand for *client*'s substituters; the daemon's list where only the daemon reaches them.
-
-        In that case the goals still ask pynixd's backends first, then the
-        daemon (`daemon_substitutes`).
-        """
+        """The ids of the backends that stand for *client*'s substituters."""
         queue = self.substitution_queue
-        stores = await queue.substituters_for(client) if queue is not None else None
-        return self.substituter_ids() if stores is None else tuple(str(store.store_id) for store in stores)
+        if queue is None:
+            return self.substituter_ids()
+        return tuple(str(store.store_id) for store in await queue.substituters_for(client))
 
     def substituter_ids(self) -> tuple[str, ...]:
         """Return the store IDs of all configured substituter stores (skipping local)."""

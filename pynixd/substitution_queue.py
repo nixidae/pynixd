@@ -27,7 +27,7 @@ from .session import NO_SESSION, SharedGroup, detached
 from .store import is_binary_cache
 from .store.abilities import LocalFSStore
 from .store.engine_store import write_router
-from .store_url import is_own_cache, reference_key
+from .store_url import reference_key
 from .substituters import ClientSubstituters, Substituter
 
 if TYPE_CHECKING:
@@ -229,26 +229,19 @@ class SubstitutionQueue:
             TTLCache(maxsize=settings.substitution_cache_maxsize, ttl=settings.substitution_negative_ttl),
         )
         """The path behind each hash `negative` holds, so a `.narinfo` request can find it."""
-        self.uncovered: tuple[str, ...] = ()
-        """The daemon's substituters that no backend stands for: `ssh://`, a `file://` cache pynixd cannot read."""
-        self.client_substituters = ClientSubstituters(settings, runs_daemon=self._runs_daemon)
+        self.client_substituters = ClientSubstituters(settings)
         self._configured: dict[StoreId, Substituter] = {}
         """The substituter of each configured backend, made once, so the lists compare them by identity."""
         self.restarting: tuple[str, ...] = ()
-        """The daemon's substituters whose configured backend failed its start, on a store with no daemon."""
-
-    def _runs_daemon(self) -> bool:
-        client = self.ctx.local_store.daemon_client
-        return client is None or client.runs_daemon
+        """The configured substituters whose backend failed its start."""
 
     def note_failed_start(self, store: Store) -> None:
-        """*store*, a configured backend, failed its start: with no daemon, its URLs start again after a cooldown.
+        """*store*, a configured backend, failed its start: its URLs start again after a cooldown.
 
-        The deviation of `ClientSubstituters._backend`: a daemon answers for a
-        backend that is not there, and on a store with none, the queries
-        answer without it until it starts.
+        The deviation of `ClientSubstituters._backend`: the queries answer
+        without it until it starts.
         """
-        if not store.no_schedule or store.reference_key is None or self._runs_daemon():
+        if not store.no_schedule or store.reference_key is None:
             return
         urls = [url for url in self.ctx.trust.substituters if reference_key(url) == store.reference_key]
         for url in urls:
@@ -256,31 +249,16 @@ class SubstitutionQueue:
             log.warning("substituter_restarts_later", store_id=store.store_id, url=display_url(url), retry_in=retry_in)
         self.restarting = (*self.restarting, *(url for url in urls if url not in self.restarting))
 
-    def note_daemon_substituters(self, substituters: Iterable[str]) -> None:
-        """Remember which of the daemon's *substituters* the backends do not stand for.
-
-        This pynixd's own cache needs no backend: pynixd answers for it.
-        """
-        keys = {substituter.store.reference_key for substituter in self.configured_substituters()}
-
-        def covered(url: str) -> bool:
-            return is_own_cache(url, self.ctx.settings) or ((key := reference_key(url)) is not None and key in keys)
-
-        self.uncovered = tuple(url for url in substituters if not covered(url))
-
     async def _opened(self) -> None:
         """Wait for the stores the server opens at its start, so a query in the first seconds misses none."""
         if self.stores_opened is not None:
             await self.stores_opened.wait()
 
-    async def substituters_for(self, client: ClientConn | None) -> tuple[Substituter, ...] | None:
-        """The backends that stand for the substituters *client* reaches, in its order; `None` when only the daemon reaches them.
+    async def substituters_for(self, client: ClientConn | None) -> tuple[Substituter, ...]:
+        """The backends that stand for the substituters *client* reaches, in its order.
 
-        A client's `substituters` replaces the daemon's list (`substituters.py`).
-        Without one, the daemon's list holds, and the daemon answers while a
-        backend is missing for any of it (`uncovered`). With no daemon, the
-        backends answer alone, and the answer is never `None`.
-        `use-substitutes` off leaves none (`worker.cc:32`).
+        A client's `substituters` replaces the store's own list (`substituters.py`).
+        A substituter with no backend is left out. `use-substitutes` off leaves none (`worker.cc:32`).
         """
         options = client.options if client is not None else None
         if options is not None and not options.use_substitutes:
@@ -289,16 +267,14 @@ class SubstitutionQueue:
         overrides = options.overrides if options is not None else {}
         named = overrides.get("substituters", overrides.get("binary-caches"))
         if named is None:
-            if self.uncovered and self._runs_daemon():
-                return None
             configured = tuple(self.substituters())
             if not self.restarting:
                 return configured
             restarted = await self.client_substituters.resolve(self.restarting, self.configured_substituters())
-            return (*configured, *(store for store in restarted or () if store not in configured))
+            return (*configured, *(store for store in restarted if store not in configured))
         resolved = await self.client_substituters.resolve(named.split(), self.configured_substituters())
         joining = tuple(store for store in self.substituters() if store.joins_every_client)
-        if resolved is None or not joining:
+        if not joining:
             return resolved
         return (*resolved, *(store for store in joining if store not in resolved))
 

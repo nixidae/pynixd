@@ -60,11 +60,10 @@ def _candidate(path: StorePath) -> SubstitutionCandidate:
 class _Queue(ServesAsBackends):
     """Holds `HELD` and `SLOW`; `SLOW` answers once every path was asked, so they are asked at once."""
 
-    def __init__(self, *uncovered: str) -> None:
+    def __init__(self) -> None:
         self.asked: list[StorePath] = []
         self.addresses: dict[StorePath, CA | None] = {}
         self.all_asked = anyio.Event()
-        self.uncovered = uncovered
         self.expected = 3
 
     async def get_substituter(
@@ -123,16 +122,6 @@ class TestQuerySubstitutablePathInfos:
         answer = await _infos(_store(tmp_path, queue), _client(), ca=address)
         assert [info.path for info in answer.infos] == [SLOW, HELD]
         assert queue.addresses == {HELD: None, SLOW: CA.parse(address), MISSING: None}
-
-    async def test_a_client_that_names_substituters_gets_the_daemon(self, tmp_path: Path) -> None:
-        queue = _Queue()
-        assert await _infos(_store(tmp_path, queue), _client(substituters="file:///tmp/cache")) is None
-        assert queue.asked == []
-
-    async def test_a_daemon_substituter_no_backend_stands_for_gets_the_daemon(self, tmp_path: Path) -> None:
-        queue = _Queue("file:///tmp/cache")
-        assert await _infos(_store(tmp_path, queue), _client()) is None
-        assert queue.asked == []
 
     async def test_no_queue_gets_the_daemon(self, tmp_path: Path) -> None:
         assert await _infos(_store(tmp_path, None), _client()) is None

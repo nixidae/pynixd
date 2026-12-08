@@ -31,17 +31,13 @@ def _client(*, use_substitutes: bool = True, **overrides: str) -> ClientConn:
     )
 
 
-def _queue(
-    stores: dict[Any, Store] | None = None, settings: PynixdSettings | None = None, *, runs_daemon: bool = True
-) -> SubstitutionQueue:
-    # A daemon runs by default: a backend whose start fails leaves the client to it.
-    daemon = SimpleNamespace(daemon_client=SimpleNamespace(runs_daemon=runs_daemon))
-    ctx = SimpleNamespace(settings=settings or PynixdSettings(), stores=stores or {}, local_store=daemon)
+def _queue(stores: dict[Any, Store] | None = None, settings: PynixdSettings | None = None) -> SubstitutionQueue:
+    ctx = SimpleNamespace(settings=settings or PynixdSettings(), stores=stores or {})
     return SubstitutionQueue(cast("PynixdContext", ctx))
 
 
-def _stores(substituters: tuple[Substituter, ...] | None) -> tuple[Store, ...] | None:
-    return None if substituters is None else tuple(substituter.store for substituter in substituters)
+def _stores(substituters: tuple[Substituter, ...]) -> tuple[Store, ...]:
+    return tuple(substituter.store for substituter in substituters)
 
 
 def _cache(root: Path) -> Path:
@@ -57,40 +53,23 @@ async def test_without_a_list_the_daemons_set_holds() -> None:
     assert _stores(await queue.substituters_for(_client())) == (daemon_cache,)
 
 
-async def test_an_uncovered_daemon_substituter_sends_a_client_without_a_list_to_the_daemon() -> None:
-    queue = _queue()
-    queue.note_daemon_substituters(["s3://bucket"])
-    assert await queue.substituters_for(_client()) is None
-
-
-async def test_with_no_daemon_an_uncovered_daemon_substituter_is_left_out() -> None:
-    daemon_cache = HTTPBinaryCacheSpec(url="https://cache.example/").to_store("http-cache.example")
-    queue = _queue({"http-cache.example": daemon_cache}, runs_daemon=False)
-    queue.note_daemon_substituters(["s3://bucket"])
-    assert _stores(await queue.substituters_for(_client())) == (daemon_cache,)
-
-
-async def test_with_no_daemon_a_named_substituter_with_no_backend_is_left_out(tmp_path: Path) -> None:
-    """A `file://` directory pynixd cannot read has no backend (`substituter_spec`), and no daemon reads it either."""
+async def test_a_named_substituter_with_no_backend_is_left_out(tmp_path: Path) -> None:
+    """A `file://` directory pynixd cannot read has no backend (`substituter_spec`)."""
     root = _cache(tmp_path / "cache")
     unreadable = tmp_path / "unreadable"
     unreadable.mkdir(mode=0)
     named = _client(substituters=f"file://{unreadable} file://{root}")
     try:
-        with_daemon = _queue()
-        async with with_daemon.running():
-            assert await with_daemon.substituters_for(named) is None
-        queue = _queue(runs_daemon=False)
+        queue = _queue()
         async with queue.running():
             stores = await queue.substituters_for(named)
     finally:
         unreadable.chmod(0o700)
-    assert stores is not None
     assert [cast("LocalBinaryCacheStore", substituter.store).path for substituter in stores] == [root]
 
 
 async def test_use_substitutes_off_leaves_none() -> None:
-    """`worker.cc:32`: no substituter at all, which the queue answers without the daemon."""
+    """`worker.cc:32`: no substituter at all."""
     assert await _queue().substituters_for(_client(use_substitutes=False, substituters="s3://bucket")) == ()
 
 
@@ -149,11 +128,14 @@ async def test_a_trusted_spelling_gets_a_backend_of_its_own(tmp_path: Path) -> N
         assert _stores(await queue.substituters_for(_client(substituters=f"file://{root}"))) == (daemon_cache,)
 
 
-async def test_a_named_substituter_with_no_backend_sends_the_client_to_the_daemon(tmp_path: Path) -> None:
+async def test_a_named_bucket_or_a_missing_directory_is_left_out(tmp_path: Path) -> None:
     root = _cache(tmp_path / "cache")
     queue = _queue()
-    assert await queue.substituters_for(_client(substituters=f"file://{root} s3://bucket")) is None
-    assert await queue.substituters_for(_client(substituters=f"file://{tmp_path}/missing")) is None
+    async with queue.running():
+        stores = await queue.substituters_for(_client(substituters=f"file://{root} s3://bucket"))
+        missing = await queue.substituters_for(_client(substituters=f"file://{tmp_path}/missing"))
+    assert [cast("LocalBinaryCacheStore", substituter.store).path for substituter in stores] == [root]
+    assert missing == ()
 
 
 async def test_a_named_cache_of_another_store_directory_is_dropped(tmp_path: Path) -> None:
@@ -171,9 +153,11 @@ async def test_a_named_cache_of_another_store_directory_is_dropped(tmp_path: Pat
     assert len(stores) == 1
 
 
-async def test_pynixds_own_cache_named_by_a_client_goes_to_the_daemon() -> None:
+async def test_pynixds_own_cache_named_by_a_client_needs_no_backend() -> None:
+    """The cache serves the store pynixd answers from, so every path in it is already valid there."""
     queue = _queue(settings=PynixdSettings(http_port=8080))
-    assert await queue.substituters_for(_client(substituters="http://127.0.0.1:8080")) is None
+    async with queue.running():
+        assert await queue.substituters_for(_client(substituters="http://127.0.0.1:8080")) == ()
 
 
 async def test_one_import_per_path_and_set(monkeypatch: Any) -> None:

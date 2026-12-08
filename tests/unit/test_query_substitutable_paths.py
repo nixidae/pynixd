@@ -4,8 +4,7 @@
 mass queries at once and takes the first hit; the answer is the paths it
 finds. A backend without `want-mass-query` is not asked (`store-api.cc:526`).
 Nix answers nothing
-without `substitute` (`store-api.cc:506`). A client that names substituters
-of its own gets the daemon's answer, because pynixd's backends are not those.
+without `substitute` (`store-api.cc:506`).
 """
 
 from __future__ import annotations
@@ -37,11 +36,10 @@ MISSING = StorePath(path="/nix/store/00000000000000000000000000000003-missing")
 class _Queue(ServesAsBackends):
     """Holds `HELD` and `SLOW`; `SLOW` answers late, so the paths are asked at once or the test times out."""
 
-    def __init__(self, *uncovered: str, want_mass_query: bool = True) -> None:
+    def __init__(self, *, want_mass_query: bool = True) -> None:
         self.want_mass_query = want_mass_query
         self.asked: list[StorePath] = []
         self.both_asked = anyio.Event()
-        self.uncovered = uncovered
 
     async def can_substitute(self, path: StorePath, stores: object = None) -> SubstitutionAvailability:
         self.asked.append(path)
@@ -85,17 +83,6 @@ class TestQuerySubstitutablePaths:
     async def test_without_substitute_nothing_is_substitutable(self, tmp_path: Path) -> None:
         queue = _Queue()
         assert await _ask(_store(tmp_path, queue), _client(use_substitutes=0)) == set()
-        assert queue.asked == []
-
-    async def test_a_client_that_names_substituters_gets_the_daemon(self, tmp_path: Path) -> None:
-        queue = _Queue()
-        client = _client(substituters="file:///tmp/cache")
-        assert await _ask(_store(tmp_path, queue), client) is None
-        assert queue.asked == []
-
-    async def test_a_daemon_substituter_no_backend_stands_for_gets_the_daemon(self, tmp_path: Path) -> None:
-        queue = _Queue("file:///tmp/cache")
-        assert await _ask(_store(tmp_path, queue), _client()) is None
         assert queue.asked == []
 
     async def test_no_queue_gets_the_daemon(self, tmp_path: Path) -> None:

@@ -1150,9 +1150,6 @@ class Server:
             self.ctx.scheduler.queue.on_built.append(self._hand_on_built_outputs)
             queue = self.ctx.scheduler.substitution_queue
             queue.set_import_slots(self.ctx.trust.max_substitution_jobs)
-            queue.note_daemon_substituters(self.ctx.trust.substituters)
-            if queue.uncovered:
-                log.info("substituters_only_the_daemon_reaches", substituters=queue.uncovered)
 
         if (engine_store := engine_store_of(local_store)) is not None and self.ctx.scheduler:
             engine_store.substitution_queue = self.ctx.scheduler.substitution_queue

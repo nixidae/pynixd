@@ -28,7 +28,6 @@ from ..op_routes import OpRoute
 from ..session import detached
 from ..store.engine_store import route_of
 from ..trust import warning_text
-from .query_missing import daemon_substitutes
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -45,14 +44,8 @@ ENSURE_PATH_OP = EnsurePathRequest.op
 
 
 async def pynixd_substitutes(store: Store, client: ClientConn | None, queue: SubstitutionQueue | None) -> bool:
-    """Whether pynixd, and not the daemon, substitutes into *store* for *client*.
-
-    The route of EnsurePath must be `pynixd`, and pynixd's backends must
-    stand for every substituter the client can reach (`daemon_substitutes`).
-    """
-    if route_of(store, ENSURE_PATH_OP) is not OpRoute.pynixd:
-        return False
-    return queue is not None and not await daemon_substitutes(client, queue)
+    """Whether pynixd, and not the daemon, substitutes into *store* for *client*: the route of EnsurePath is `pynixd`."""
+    return queue is not None and route_of(store, ENSURE_PATH_OP) is OpRoute.pynixd
 
 
 def no_substituter(path: object) -> str:

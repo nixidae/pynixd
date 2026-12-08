@@ -1,7 +1,6 @@
 """What the substituters hold: ops 32, 21 and 30 over the substitution queue, which the goals own.
 
-`None` from each is "the daemon answers": the client names a substituter no backend stands for, or the instance
-has no queue. `docs/design/store-architecture.md`, "StoreService".
+`None` from each is "the daemon answers": the instance has no queue. `docs/design/store-architecture.md`, "StoreService".
 """
 
 from __future__ import annotations
@@ -49,15 +48,12 @@ async def substitutable_paths(
 
     A client that names its own substituters is asked of backends for
     those (`SubstitutionQueue.substituters_for`). A substituter no backend
-    stands for, the client's or the daemon's, sends the question to the
-    daemon. Without `substitute`, nothing is substitutable
+    stands for is left out. Without `substitute`, nothing is substitutable
     (`store-api.cc:506`).
     """
     if queue is None:
         return None
     stores = await queue.substituters_for(current().client)
-    if stores is None:
-        return None
     massed = tuple(store for store in stores if store.store.want_mass_query)
     if not massed:
         return QuerySubstitutablePathsResponse.fast(paths=set())
@@ -129,8 +125,6 @@ async def _substitutable_path_infos(
     if queue is None:
         return None
     stores = await queue.substituters_for(current().client)
-    if stores is None:
-        return None
     if not stores:
         return []
 

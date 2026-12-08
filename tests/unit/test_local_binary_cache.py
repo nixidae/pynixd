@@ -169,27 +169,15 @@ def test_another_trust_is_another_store(tmp_path: Path) -> None:
     assert not added.spec.to_substituter(added).trusted
 
 
-def test_an_unreadable_directory_is_left_to_the_daemon(tmp_path: Path) -> None:
-    """pynixd may not run as the daemon's user. Its paths must not read as missing."""
+def test_an_unreadable_directory_gets_no_backend(tmp_path: Path) -> None:
+    """pynixd cannot read it, so no backend stands for it."""
     root = _cache(tmp_path / "cache")
     root.chmod(0)
     try:
         stores: dict[Any, Any] = {}
         assert _add_substituter_stores(stores, [f"file://{root}"], PynixdSettings()) == []
-        queue = SubstitutionQueue(cast("PynixdContext", SimpleNamespace(settings=PynixdSettings(), stores=stores)))
-        queue.note_daemon_substituters([f"file://{root}"])
-        assert queue.uncovered == (f"file://{root}",)
     finally:
         root.chmod(0o755)
-
-
-def test_a_directory_with_a_backend_is_covered(tmp_path: Path) -> None:
-    root = _cache(tmp_path / "cache")
-    stores: dict[Any, Any] = {}
-    _add_substituter_stores(stores, [f"file://{root}"], PynixdSettings())
-    queue = SubstitutionQueue(cast("PynixdContext", SimpleNamespace(settings=PynixdSettings(), stores=stores)))
-    queue.note_daemon_substituters([f"file://{root}", "file:///elsewhere"])
-    assert queue.uncovered == ("file:///elsewhere",)
 
 
 FILE_CA = ContentAddress(Method.FLAT, "sha256", hashlib.sha256(b"a fixed output").digest())

@@ -222,32 +222,30 @@ async def test_the_openssh_config_names_the_key_the_host_and_its_host_key(
 async def test_a_host_key_the_openssh_config_does_not_list_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A known hosts file that lists another key refuses the host; with no daemon the URL is skipped, not sent on."""
+    """A known hosts file that lists another key refuses the host, and the URL is skipped."""
     other = asyncssh.generate_private_key("ssh-ed25519")
     async with _source(tmp_path) as (source, host_key, _parent):
         wrong, right = tmp_path / "wrong", tmp_path / "right"
         wrong.mkdir()
         right.mkdir()
         monkeypatch.setattr(store_url, "SSH_NG_CONFIG_FILES", (str(_ssh_config(wrong, source.port, other)),))
-        substituters = ClientSubstituters(PynixdSettings(), runs_daemon=lambda: False)
+        substituters = ClientSubstituters(PynixdSettings())
         async with substituters.running():
             refused = await substituters.resolve([_CONFIGURED_URL], [])
             made_after_refusal = substituters.substituters()
             monkeypatch.setattr(store_url, "SSH_NG_CONFIG_FILES", (str(_ssh_config(right, source.port, host_key)),))
             accepted = await substituters.resolve([_CONFIGURED_URL], [])
     assert (refused, made_after_refusal) == ((), ())
-    assert accepted is not None
     assert [type(store.store) for store in accepted] == [SSHSubprocessStore]
 
 
 async def test_a_host_key_that_does_not_match_gets_no_backend(tmp_path: Path) -> None:
-    """The host refuses nothing; pynixd refuses the host. The daemon then answers for the URL."""
+    """The host refuses nothing; pynixd refuses the host, and the URL is skipped."""
     other = asyncssh.generate_private_key("ssh-ed25519")
     async with _source(tmp_path) as (source, host_key, _parent):
         substituters = ClientSubstituters(PynixdSettings())
         async with substituters.running():
-            assert await substituters.resolve([_url(source.port, other)], []) is None
+            assert await substituters.resolve([_url(source.port, other)], []) == ()
             assert substituters.substituters() == ()
             right = await substituters.resolve([_url(source.port, host_key)], [])
-            assert right is not None
             assert [type(store.store) for store in right] == [SSHSubprocessStore]

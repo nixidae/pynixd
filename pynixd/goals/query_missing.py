@@ -10,7 +10,6 @@ import structlog
 
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.derived_path import DerivedPath, OutputsNames
-from nix_daemon_protocol.exceptions import DaemonProtocolError
 from nix_daemon_protocol.single_derived_path import SingleDerivedPath
 from nix_daemon_protocol.store_dir import store_dir as current_store_dir
 from pynixd_store.builder.env import export_graph_error
@@ -18,17 +17,13 @@ from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 
-from ..exceptions import BackendError
 from ..serde import (
-    ContentAddress as WireAddress,
     LogNext,
     QueryMissingRequest,
     QueryMissingResponse,
-    QuerySubstitutablePathInfosRequest,
 )
-from ..session import detached, serving
+from ..session import detached
 from ..store.base import unmarked
-from ..substituters import DaemonSubstitution
 from ..substitution_queue import SubstitutionAvailability
 from .goal import ExecutionGoal
 from .realisations import realisations_of, substitutable_realisations
@@ -42,7 +37,6 @@ if TYPE_CHECKING:
     from pynixd_store.drv_parser import ChildMapNode, Derivation
 
     from ..connection import ClientConn
-    from ..substitution_queue import SubstitutionQueue
     from .engine import GoalEngine
 
 log = structlog.get_logger(__name__)
@@ -68,18 +62,6 @@ class QueryMissingPlan:
         self.nar_size += availability.nar_size or 0
 
 
-_SUBSTITUTER_OPTIONS = ("substituters", "extra-substituters", "trusted-substituters")
-"""The names that make a client ask for a substituter of its own choosing."""
-
-
-def client_names_a_substituter(client: ClientConn | None) -> bool:
-    """True when the option set of *client* names a substituter."""
-    options = client.options if client is not None else None
-    if options is None:
-        return False
-    return any(name in options.overrides for name in _SUBSTITUTER_OPTIONS)
-
-
 def substitutes_allowed(parsed: Derivation, client: ClientConn | None) -> bool:
     """`useSubstitutes && substitutesAllowed()` (`misc.cc:240`, `derivation-options.cc:373`)."""
     options = client.options if client is not None else None
@@ -89,19 +71,6 @@ def substitutes_allowed(parsed: Derivation, client: ClientConn | None) -> bool:
         return False
     always = options.overrides.get("always-allow-substitutes") == "true"
     return always or parsed.allow_substitutes
-
-
-async def daemon_substitutes(client: ClientConn | None, queue: SubstitutionQueue | None) -> bool:
-    """True when the daemon behind pynixd, and not pynixd's backends, answers a substitution question.
-
-    It does when a substituter the client reaches has no backend: one the
-    client names, or one of the daemon's own configuration
-    (`SubstitutionQueue.substituters_for`). Asked of the backends alone, a
-    path in that substituter reads as missing.
-    """
-    if queue is None:
-        return client_names_a_substituter(client)
-    return await queue.substituters_for(client) is None
 
 
 @dataclass
@@ -127,12 +96,6 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
     `Store::queryMissing` at `misc.cc:102` is what this answers. It walks the
     input derivations of each derivation that must be built, and it walks the
     references of each path that a substituter holds.
-
-    **The client can name a substituter that pynixd has no store for.**
-    `--substituters file:///...` is one, and so is any cache that the
-    configuration of pynixd does not list. The daemon behind pynixd speaks to
-    every kind of substituter already, so this asks that daemon rather than
-    building a second binary-cache client. Issue nixidae/nixidae#226.
     """
 
     engine: GoalEngine
@@ -318,8 +281,6 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         if realised is None and allowed:
             realised = await self._substitutable_paths(parsed, unnamed, drv_path)
         if realised is None:
-            if allowed and await self._substituter_holds_a_realisation(derived_path, walk):
-                return
             self._must_build(drv_path, parsed, walk)
             return
 
@@ -349,15 +310,12 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
 
         `misc.cc:240-265`: each output takes the first substituter that answers,
         and one output with no answer builds the derivation. The caller then
-        reads each path as it reads a path the derivation names. `None` also
-        for a client whose substituters only the daemon reaches.
+        reads each path as it reads a path the derivation names.
         """
         queue = self.engine.substitution_queue
         if queue is None:
             return None
         stores = await queue.substituters_for(self.client)
-        if stores is None:
-            return None
         local = self.engine.ctx.local_store
         found = (
             await substitutable_realisations(
@@ -371,61 +329,6 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
             for realisation in found.values()
             if realisation.out_path is not None
         }
-
-    async def _substituter_holds_a_realisation(self, derived_path: DerivedPath, walk: _Walk) -> bool:
-        """Ask the daemon behind pynixd whether a substituter can realise this.
-
-        **Nix asks the substituters for a realisation, and it asks them in the
-        plan.** `Store::queryMissing` at `misc.cc:250` loops over
-        `getDefaultSubstituters()` and calls `sub->queryRealisation({drvPath,
-        outputName})` for each wanted output. When every one answers,
-        `knownOutputPaths` becomes true again and the outputs take the
-        substitution road; when one does not, the derivation is
-        `mustBuildDrv`.
-
-        `_substitutable_paths` runs that loop over pynixd's backends. This
-        runs it on the daemon behind pynixd, for a client with a substituter
-        no backend stands for: `QueryMissing` upstream with the option set of
-        the client makes that daemon run the loop.
-
-        **The plan and the work have to give the same answer.**
-        `_try_realise_upstream` of `goals/ensure.py` now substitutes such an
-        output through the same daemon, and a plan that still said "will be
-        built" made pynixd announce a build that never happened.
-        `build-cache.sh:39` reads exactly that: it greps the output of
-        `nix build` for the absence of ` will be built:`. Issues nixidae/nixidae#226 and
-        nixidae/nixidae#237.
-
-        Answers True when the upstream plan does not name this derivation as
-        one to build, and it then merges what that plan says. Answers False
-        for a client whose substituters pynixd's backends cover, for an upstream error, and
-        for an upstream plan that agrees the derivation must be built.
-        """
-        if not await daemon_substitutes(self.client, self.engine.substitution_queue):
-            return False
-        daemon = DaemonSubstitution.of(self.engine.ctx.local_store)
-        if daemon is None:
-            return False
-        try:
-            with serving(self.client):
-                response = await daemon.plan([derived_path])
-        except (BackendError, DaemonProtocolError, OSError, EOFError) as ex:
-            # The plan is a question, and a question that fails is not a
-            # failure of the request. The build road stays open.
-            log.debug("upstream_plan_miss", derived_path=str(derived_path), reason=str(ex))
-            return False
-
-        drv_path = StorePath(path=str(derived_path.base_store_path()))
-        if drv_path in response.will_build:
-            return False
-        walk.plan.will_substitute.update(response.will_substitute)
-        walk.plan.unknown.update(response.unknown)
-        log.debug(
-            "upstream_plan_substitutes",
-            derived_path=str(derived_path),
-            will_substitute=len(response.will_substitute),
-        )
-        return True
 
     async def _realised_paths(
         self,
@@ -495,46 +398,5 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         scheduler = self.engine.ctx.scheduler
         if scheduler is not None:
             queue = scheduler.substitution_queue
-            stores = await queue.substituters_for(self.client)
-            availability = await queue.can_substitute(path, stores, ca=ca)
-            if availability.available or stores is not None:
-                return availability
-        return await self._can_substitute_upstream(path, ca)
-
-    async def _can_substitute_upstream(self, path: StorePath, ca: ContentAddress | None) -> SubstitutionAvailability:
-        """Ask the daemon behind pynixd, when the client named a substituter.
-
-        **This runs only when the client names one.** A client that names none
-        gets the behaviour of before, so pynixd asks its own backends and
-        nothing else. A round trip for every missing path, against every
-        substituter of the machine, is not a cost to pay for a client that did
-        not ask for it.
-
-        `ca:build-cache`, `ca:issue-13247` and `ca:new-build-cmd` pass
-        `--option substituters file:///...` and then read the plan: a build
-        there is a defect, because the cache holds every path. Issue nixidae/nixidae#226.
-
-        **The question is `QuerySubstitutablePathInfos`, and not
-        `QuerySubstitutablePaths`.** `Store::querySubstitutablePaths` at
-        `store-api.cc:517` skips each substituter whose `want-mass-query` is
-        off, and a `file://` cache has it off. `Store::queryMissing` asks the
-        other operation, which reads every substituter and also answers the
-        two sizes that the plan reports.
-        """
-        if not await daemon_substitutes(self.client, self.engine.substitution_queue):
-            return SubstitutionAvailability.unavailable()
-        wire_path = StorePath(path=str(path))
-        with serving(self.client):
-            response = await self.engine.ctx.local_store.execute(
-                QuerySubstitutablePathInfosRequest(paths={wire_path: WireAddress(ca.render() if ca else "")}),
-                mark=False,
-            )
-        info = next((one for one in response.infos if one.path == wire_path), None)
-        if info is None:
-            return SubstitutionAvailability.unavailable()
-        return SubstitutionAvailability(
-            available=True,
-            download_size=info.download_size,
-            nar_size=info.nar_size,
-            references=frozenset(str(reference) for reference in info.references),
-        )
+            return await queue.can_substitute(path, await queue.substituters_for(self.client), ca=ca)
+        return SubstitutionAvailability.unavailable()

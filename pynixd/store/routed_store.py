@@ -82,7 +82,6 @@ class RoutedStore(
     same abilities: it refuses at its first write, as Nix's `local?read-only=true` does
     (`test_nixft_read_only_store.py` holds the text).
 
-    The goals reach the daemon's substituters through its daemon client (`DaemonSubstitution.of`).
 
     The daemon client (`LocalStore`) builds, and answers every operation the
     engine does not. The scheduler builds on it through `daemon_client`.
