@@ -1,4 +1,4 @@
-"""The write router (`pynixd/write_router.py`): the op's route first, then the reason table in order."""
+"""The write router (`pynixd/write_router.py`): the op's route first, then the reason table refuses, in order."""
 
 from __future__ import annotations
 
@@ -65,8 +65,6 @@ class _Engine:
 
 
 class _Daemon:
-    runs = True
-
     def __init__(self) -> None:
         self.added: list[tuple[str, object]] = []
 
@@ -141,24 +139,8 @@ async def test_the_daemon_route_wins_and_counts_nothing() -> None:
     router = _router({39: OpRoute.daemon})
     write = Write(op="AddToStoreNar", info=_info())
     assert not await router.engine_takes(write)
-    assert await router.why_the_daemon(write) == "AddToStoreNar takes the daemon route"
+    assert await router.why_not_the_engine(write) == "AddToStoreNar takes the daemon route"
     assert _fallthroughs("AddToStoreNar") == before
-
-
-@pytest.mark.parametrize(
-    ("engine", "write", "reason"),
-    [
-        ({"writable": False}, Write(op="AddToStoreNar", repair=True), "not writable"),
-    ],
-)
-async def test_the_first_reason_sends_it_to_the_daemon(engine: dict[str, Any], write: Write, reason: str) -> None:
-    before = _fallthroughs(write.op)
-    router = _router(**engine)
-    why = await router.why_the_daemon(write)
-    assert why is not None
-    assert reason in why
-    assert not await router.engine_takes(write)
-    assert _fallthroughs(write.op) == before + 1
 
 
 @pytest.mark.parametrize(
@@ -173,13 +155,30 @@ async def test_the_first_reason_sends_it_to_the_daemon(engine: dict[str, Any], w
         ),
     ],
 )
-async def test_with_no_daemon_the_first_reason_refuses(engine: dict[str, Any], write: Write, refusal: str) -> None:
-    """`content-address.cc:17` and `experimental-features.cc:342`: Nix's own refusal of a Git address."""
+async def test_the_first_reason_refuses_though_a_daemon_runs(
+    engine: dict[str, Any], write: Write, refusal: str
+) -> None:
+    """On the `pynixd` route the engine takes a write or refuses it: the daemon beside it is never asked.
+
+    `content-address.cc:17` and `experimental-features.cc:342`: Nix's own refusal of a Git address.
+    """
+    before = _fallthroughs(write.op)
     daemon = _Daemon()
-    daemon.runs = False
     with pytest.raises(PynixdError) as raised:
         await _router(daemon=daemon, **engine).engine_takes(write)
     assert str(raised.value) == refusal
+    assert daemon.added == []
+    assert _fallthroughs(write.op) == before
+
+
+async def test_add_multiple_refuses_a_path_the_engine_cannot_write_and_asks_no_daemon() -> None:
+    daemon = _Daemon()
+    router = _router(daemon=daemon, writable=False)
+    with pytest.raises(PynixdError, match="the store database is not writable"):
+        await router.add_multiple_to_store(
+            Write(op="AddMultipleToStore"), 1, _paths(_info()), dont_check_sigs=True, client=WriteClient()
+        )
+    assert daemon.added == []
 
 
 async def test_pynixd_imports_follow_add_to_store_nar() -> None:
@@ -192,7 +191,7 @@ async def test_pynixd_imports_follow_add_to_store_nar() -> None:
 async def test_a_store_with_no_engine_sends_every_write_to_the_daemon() -> None:
     daemon = _Daemon()
     router = WriteRouter(NAR_OPS, None, daemon, STORE, lambda info: None)  # type: ignore[arg-type]  # a stand-in daemon
-    assert await router.why_the_daemon(pynixd_import(_info())) == "AddToStoreNar takes the daemon route"
+    assert await router.why_not_the_engine(pynixd_import(_info())) == "AddToStoreNar takes the daemon route"
     await router.import_nar(_info(), _Bytes(96), dont_check_sigs=True)
     assert daemon.added == [(str(_info().path), None)]
 

@@ -3,7 +3,7 @@
 A write states what is known before a byte of its body arrives (`Write`):
 a NAR or a dump has no replay, so the choice comes first. The op's route
 (`op_routes.py`) decides whether the engine may take it at all. `REASONS`
-then gives, in order, what still sends it to the daemon. The test stores, a
+then gives, in order, what the engine refuses on its route. The test stores, a
 deployment and an experiment differ only in the routes they load and the
 table the router holds. `docs/design/store-engine.md`.
 """
@@ -146,7 +146,7 @@ def pynixd_import(info: ValidPathInfo, *, repair: bool = False) -> Write:
 
 
 REASONS: tuple[Callable[[Write, Facts], str | None], ...] = (_database,)
-"""What sends a write the engine may take to the daemon, first match wins."""
+"""What the engine refuses of a write on the `pynixd` route, first match wins."""
 
 
 def first_reason(
@@ -251,8 +251,8 @@ class WriteRouter:
     def route(self, op: str) -> OpRoute:
         return self.routes.get(_OP_CODES[op], OpRoute.daemon)
 
-    async def why_the_daemon(self, write: Write) -> str | None:
-        """Why the daemon takes *write*, or `None` when the engine does."""
+    async def why_not_the_engine(self, write: Write) -> str | None:
+        """Why the engine does not take *write*: the daemon's route, or what it refuses; `None` when it takes it."""
         if self.engine is None or self.route(write.op) is not OpRoute.pynixd:
             return f"{write.op} takes the daemon route"
         facts = Facts(
@@ -261,23 +261,22 @@ class WriteRouter:
         return first_reason(write, facts, self.reasons)
 
     async def engine_takes(self, write: Write) -> bool:
-        """Whether the engine takes *write*. A write on the `pynixd` route that falls through is logged and counted."""
+        """Whether the engine takes *write*: on the `pynixd` route it takes it, or raises what it refuses."""
         if self.engine is None or self.route(write.op) is not OpRoute.pynixd:
             return False
-        # Nix's refusal either way. The daemon refuses it before it reads the body and closes, and under load the
-        # forward then reads a reset connection, not the error (nixidae/nixidae#1270).
-        refusal = nix_refusal(write, (await self.engine.settings()).experimental_features)
+        await self._refuse(write)
+        return True
+
+    async def _refuse(self, write: Write) -> None:
+        """Raise Nix's refusal of *write*, or the first of `REASONS`. A daemon running beside it changes nothing."""
+        # The daemon refuses Nix's case before it reads the body and closes, and under load a forward then reads a
+        # reset connection, not the error (nixidae/nixidae#1270).
+        refusal = nix_refusal(write, (await self._engine().settings()).experimental_features)
         if refusal is not None:
             raise PynixdError(refusal)
-        reason = await self.why_the_daemon(write)
-        if reason is None:
-            return True
-        if not self.daemon.runs:
+        reason = await self.why_not_the_engine(write)
+        if reason is not None:
             raise PynixdError(reason)
-        subject = str(write.info.path) if write.info is not None else write.dump.name if write.dump else None
-        log.info("write_fallthrough", op=write.op, subject=subject, reason=reason)
-        metrics.OP_FALLTHROUGH.labels(store_id=self.store_id, op=write.op).inc()
-        return False
 
     async def _valid_dump(
         self, write: Write, dump: Dump, source: Source, client: WriteClient
@@ -467,9 +466,8 @@ class WriteRouter:
         """AddMultipleToStore (op 44). Each NAR of *paths* is read to its end before the next path.
 
         On the engine route, the loop of `daemon.cc:505`: `addToStore` per
-        path, in stream order, and a path the engine does not take goes to the
-        daemon alone. The first error ends the op, and the paths before it
-        stay valid.
+        path, in stream order. The first error or refusal ends the op, and the
+        paths before it stay valid.
         """
         if not await self.engine_takes(write):
             async with contextlib.aclosing(_forward_metered(paths, client.metered)) as metered:
@@ -487,28 +485,17 @@ class WriteRouter:
             await checkpoint()
             # `daemon.cc:515`: for every client, not only an untrusted one.
             copied = as_copied(info)
-            if await self.engine_takes(replace(write, info=copied)):
-                # `daemon.cc:518`: each path is added with the op's repair flag.
-                await self._engine_add(
-                    copied,
-                    nar,
-                    settings,
-                    repair=write.repair,
-                    dont_check_sigs=dont_check_sigs,
-                    client=client,
-                    root=True,
-                )
-            else:
-                await client.root(str(copied.path))
-                try:
-                    await self.daemon.add_to_store(
-                        copied,
-                        nar,
-                        repair=write.repair,
-                        dont_check_sigs=dont_check_sigs,
-                    )
-                finally:
-                    engine.invalidate_path_info_cache_for(copied.path)
+            await self._refuse(replace(write, info=copied))
+            # `daemon.cc:518`: each path is added with the op's repair flag.
+            await self._engine_add(
+                copied,
+                nar,
+                settings,
+                repair=write.repair,
+                dont_check_sigs=dont_check_sigs,
+                client=client,
+                root=True,
+            )
             if meter.on_bytes is not None:
                 meter.on_bytes(copied.info.nar_size)
             meter.finish()

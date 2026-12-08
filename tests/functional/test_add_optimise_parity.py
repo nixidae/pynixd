@@ -28,7 +28,7 @@ ADDS = ("AddToStore", "AddToStoreNar", "AddMultipleToStore")
 
 
 def _fallthroughs() -> float:
-    """Writes the engine route sent to the daemon after all (`write_router.REASONS`)."""
+    """Adds counted as sent to the daemon from the `pynixd` route (`pynixd_op_fallthrough_total`)."""
     return sum(
         REGISTRY.get_sample_value("pynixd_op_fallthrough_total", {"store_id": "local", "op": op}) or 0.0 for op in ADDS
     )
