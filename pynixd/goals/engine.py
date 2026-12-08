@@ -300,9 +300,8 @@ class GoalEngine:
         op_trace = client.op_trace if client is not None else NO_OP_TRACE
         op_trace.annotate("pynixd.derived_paths", len(request.derived_paths))
         async with self.running():
-            local = self.ctx.local_store
-            if (engine_store := engine_store_of(local)) is not None:
-                self.goal_group.spawn(engine_store.router.auto_gc_while_building, session=session.current())
+            if (auto_gc := self.ctx.local_store.auto_gc) is not None:
+                self.goal_group.spawn(auto_gc.while_building, session=session.current())
             self.hold = hold
             try:
                 with op_trace.stage("goals"):

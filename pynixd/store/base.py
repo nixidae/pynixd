@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.signing import SecretKey
 
+    from ..auto_gc import AutoGcService
     from ..config import StoreSpecBase
     from ..connection import Connection
     from ..daemon_extensions.query_closure import QueryClosureResponse
@@ -129,6 +130,8 @@ class Store(ABC):
     """Nix's post-build hook of this store, which a build on another store runs too; every local store has one."""
     engine_store: EngineStore | None = None
     """The engine store that a routed store holds (`engine_store_of`); an engine store is its own."""
+    auto_gc: AutoGcService | None = None
+    """`min-free` collection (`auto_gc.py`), for a store whose paths are on this machine's disk."""
     routes: Mapping[int, OpRoute] = MappingProxyType({})
     """Who answers each operation pynixd can answer here (`op_routes.py`, `route_of`); one with none is the daemon's."""
 

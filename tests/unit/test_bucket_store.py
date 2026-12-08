@@ -56,7 +56,7 @@ def test_a_bucket_store_keeps_its_nars_in_the_bucket_and_builds_nothing() -> Non
     assert store.local_builder is None
     assert store.proven_feature_matrix is None
     # `min-free` would measure this machine's disk and collect paths in the bucket.
-    assert store.router.new_auto_gc is None
+    assert store.auto_gc is None
 
 
 async def test_a_bucket_store_answers_for_its_host_and_its_spec(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,4 +136,4 @@ def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
     assert store.engine.keeps_files
     assert store.engine_store.bucket is None
     assert store.local_builder is not None
-    assert store.router.new_auto_gc is not None
+    assert store.auto_gc is not None

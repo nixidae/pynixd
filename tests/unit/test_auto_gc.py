@@ -14,12 +14,11 @@ import anyio
 import pytest
 
 from nix_daemon_protocol.protocol import GCAction, Verbosity
+from pynixd.auto_gc import AutoGcService
 from pynixd.connection import ClientConn
-from pynixd.op_routes import OpRoute
 from pynixd.serde import SetOptionsRequest, TimeSpan
 from pynixd.session import Session, entered
 from pynixd.wire import BytesWriter
-from pynixd.write_router import WriteRouter
 from pynixd_store.autogc import FREE_SPACE_FILE, AutoGC, AutoGCSettings, bytes_to_free, free_space, parse_size
 from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.errors import PynixdError
@@ -238,15 +237,14 @@ def _session(overrides: dict[str, str]) -> ClientConn:
     return conn
 
 
-class _ConfigEngine:
-    async def nix_config(self) -> dict[str, object]:
-        return {}
+async def _no_config() -> dict[str, object]:
+    return {}
 
 
 GC_AUTO_FLAGS = {"min-free": "1024", "max-free": "2048", "min-free-check-interval": "1"}
 
 
-async def _imports(route: OpRoute, *sessions: ClientConn) -> list[int]:
+async def _imports(*sessions: ClientConn, collects: bool = True) -> list[int]:
     collected: list[int] = []
 
     async def collect(max_freed: int, overrides: Mapping[str, str]) -> None:
@@ -257,27 +255,25 @@ async def _imports(route: OpRoute, *sessions: ClientConn) -> list[int]:
         def spawn(fn: Callable[[], Awaitable[None]]) -> None:
             tg.start_soon(_awaited, fn)
 
-        router = WriteRouter(
-            {20: route},
-            _ConfigEngine(),  # type: ignore[arg-type]  # an engine that only reads the settings
-            None,  # type: ignore[arg-type]  # no daemon: nothing here writes
-            "auto-gc-test",
-            lambda info: None,
-            new_auto_gc=lambda: _auto_gc([100], collect, spawn, _Clock()),
+        service = AutoGcService(
+            _no_config,
+            lambda: _auto_gc([100], collect, spawn, _Clock()),
+            collects=lambda: collects,
+            builds=lambda: True,
         )
         with anyio.fail_after(10):
             for client in sessions:
                 with entered(Session(client=client)):
-                    await router.auto_gc_before_import()
-                    await router.auto_gc_before_import()
+                    await service.before_import()
+                    await service.before_import()
     return collected
 
 
 async def test_each_session_collects_once_as_each_nix_worker_does() -> None:
     """`gc-auto.sh:70-77`: two clients, so two collections, and one of three dead paths is left."""
-    assert await _imports(OpRoute.pynixd, _session(GC_AUTO_FLAGS), _session(GC_AUTO_FLAGS)) == [1948, 1948]
+    assert await _imports(_session(GC_AUTO_FLAGS), _session(GC_AUTO_FLAGS)) == [1948, 1948]
 
 
 async def test_no_auto_gc_while_the_daemon_collects_or_min_free_is_unset() -> None:
-    assert await _imports(OpRoute.daemon, _session(GC_AUTO_FLAGS)) == []
-    assert await _imports(OpRoute.pynixd, _session({})) == []
+    assert await _imports(_session(GC_AUTO_FLAGS), collects=False) == []
+    assert await _imports(_session({})) == []

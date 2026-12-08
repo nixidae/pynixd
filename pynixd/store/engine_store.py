@@ -19,11 +19,9 @@ import structlog
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 from nix_daemon_protocol.operations import STANDARD_OPERATIONS
-from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
-from pynixd_store import collect, unclean
-from pynixd_store.autogc import AutoGC, free_space
+from pynixd_store import unclean
 from pynixd_store.bucket_content import BucketContent
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.drv_parser import drv_bytes
@@ -37,6 +35,7 @@ from pynixd_store.overlay import OverlayContent, check_mount
 from pynixd_store.source import Pieces
 
 from .. import metrics, store as store_package, substitutable
+from ..auto_gc import AutoGcService
 from ..op_routes import OpRoute, Owned, Routes
 from ..serde import StorePath
 from ..session import current, detached
@@ -72,11 +71,6 @@ log = structlog.get_logger(__name__)
 
 _HASH_PART_LENGTH = 32  # `StorePath::HashLen`
 _OP_NAMES = {op.code: op.name for op in STANDARD_OPERATIONS}
-
-
-async def _auto_gc_report(level: Verbosity, text: str) -> None:
-    """An auto-GC has no client to tell: its lines go to the log."""
-    log.debug("auto_gc_line", level=level.name, text=text)
 
 
 class EngineStore(Store):
@@ -152,28 +146,26 @@ class EngineStore(Store):
         self._big_locks: list[int] = []
         #: Held for each write of `unclean.MARKER`; `None` while this store keeps no marker.
         self._marker_lock: anyio.Lock | None = None
+        # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
+        self.auto_gc = (
+            None
+            if self.bucket is not None
+            else AutoGcService.on_disk(
+                self.engine,
+                self.layout.real_store_dir,
+                self._background.spawn,
+                collects=lambda: self.router.engine_collects(),
+                builds=lambda: self.router.route("BuildDerivation") is OpRoute.pynixd,
+            )
+        )
         #: Who writes: the engine or the daemon (`write_router.py`).
-        self.router = WriteRouter(
+        self.router: WriteRouter = WriteRouter(
             self.routes,
             self.engine,
             DaemonWrites(self.host),
             str(self.store_id),
             self.add_path_info,
-            # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
-            new_auto_gc=None
-            if self.bucket is not None
-            else lambda: AutoGC(free=self._free_space, collect=self._auto_collect, spawn=self._background.spawn),
-        )
-
-    async def _free_space(self) -> int:
-        return await anyio.to_thread.run_sync(free_space, str(self.layout.real_store_dir))
-
-    async def _auto_collect(self, max_freed: int, overrides: Mapping[str, str]) -> None:
-        """The collection of `autoGC` (`gc.cc:1077`): the dead paths, until *max_freed* bytes are gone."""
-        await self.engine.collect_garbage(
-            collect.GCOptions(GCAction.DELETE_DEAD, max_freed=max_freed),
-            settings=await self.engine.gc_settings(overrides),
-            report=_auto_gc_report,
+            before_import=None if self.auto_gc is None else self.auto_gc.before_import,
         )
 
     # ── The host ───────────────────────────────────────────────────

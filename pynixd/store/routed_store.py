@@ -156,6 +156,7 @@ class RoutedStore(
         self.engine: StoreEngine = self.engine_store.engine
         #: Who writes: the engine or the daemon (`write_router.py`).
         self.router: WriteRouter = self.engine_store.router
+        self.auto_gc = self.engine_store.auto_gc
         #: Nix's post-build hook, after a build into this store here or elsewhere.
         self.post_build_hook: PostBuildHook = PostBuildHook(self, spec)
         self.sandbox_builder: SandboxBuilder = SandboxBuilder(self, spec, self.post_build_hook)
