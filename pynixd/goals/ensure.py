@@ -488,7 +488,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         remainder_goal = await self.engine.get_ensure_derived_path_goal(
             wrapped, self.build_mode, self.substituter_ids, keys=self.keys
         )
-        remainder_goal.note_a_parent()
+        # No `note_a_parent`: Nix's goals for the derivation made here carry `preserveFailure`
+        # (`derivation-trampoline-goal.cc:161`), so the client reads their failure once, from the request.
         await remainder_goal.subscribe_many(self._subscribers)
         result = await self.run_child(remainder_goal)
 

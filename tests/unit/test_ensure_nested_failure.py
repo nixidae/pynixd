@@ -21,8 +21,8 @@ import pytest
 from nix_daemon_protocol.derived_path import DerivedPath
 from pynixd.build_result import result_succeeded
 from pynixd.goals.ensure import EnsureDerivedPathGoal
-from pynixd.goals.results import GoalResult, goal_failure
-from pynixd.serde import BuildMode, BuildResultStatus
+from pynixd.goals.results import GoalResult, goal_failure, goal_success
+from pynixd.serde import BuildMode, BuildResultStatus, StorePath
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
@@ -75,6 +75,61 @@ async def test_the_message_names_the_derivation_that_never_arrived() -> None:
 
     assert not result_succeeded(result.result)
     assert str(result.result.error_msg) == f"failed to obtain derivation of '{PRODUCER}^out'"
+
+
+INNER = "/nix/store/00000000000000000000000000000002-inner.drv"
+
+
+class FakeProducerGoal(FakeOuterGoal):
+    """The goal that makes the derivation, and it succeeds."""
+
+    async def result(self) -> GoalResult:
+        made = goal_success(BuildResultStatus.BUILT)
+        made.resolved_outputs = {"out": StorePath(path=INNER)}
+        return made
+
+
+class FakeInnerGoal(FakeOuterGoal):
+    """The goal of the derivation the producer made, and its check fails."""
+
+    parents = 0
+
+    def note_a_parent(self) -> None:
+        self.parents += 1
+
+    async def result(self) -> GoalResult:
+        return goal_failure("may not be deterministic", BuildResultStatus.NOT_DETERMINISTIC)
+
+
+class FakeTwoStepEngine(FakeEngine):
+    def __init__(self) -> None:
+        self.inner = FakeInnerGoal()
+
+    async def get_ensure_derived_path_goal(
+        self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = ()
+    ) -> FakeOuterGoal:
+        del build_mode, substituter_ids
+        return self.inner if INNER in str(dp) else FakeProducerGoal()
+
+
+@pytest.mark.anyio
+async def test_the_failure_of_the_made_derivation_reaches_the_client_once() -> None:
+    """`derivation-trampoline-goal.cc:161` marks the goals of the made derivation `preserveFailure`.
+
+    `amDone` (`goal.cc:221`) then writes no `error:` block for them, and the request's error is the one the client
+    reads. A parent mark would make pynixd's inner goal write the block a second time.
+    """
+    engine = FakeTwoStepEngine()
+    goal = EnsureDerivedPathGoal(
+        engine=cast("GoalEngine", engine),
+        derived_path=DerivedPath(f"{PRODUCER}!out!out"),
+        build_mode=BuildMode.CHECK,
+        substituter_ids=(),
+    )
+    result = await result_of(goal)
+
+    assert result.result.status == BuildResultStatus.NOT_DETERMINISTIC
+    assert engine.inner.parents == 0
 
 
 @pytest.mark.anyio
