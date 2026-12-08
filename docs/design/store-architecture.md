@@ -985,6 +985,67 @@ suite prove that.
      DaemonStore)` and `ManagedDaemon`; the host daemon becomes a
      `RemoteBuilder` and `DaemonSubstitution` (after 3, 6 and 9b).
      `LocalDBStore` is gone.
+     As built:
+     - `RoutedStore` (`store/routed_store.py`) is a `@final` store with the
+       disk store's abilities. `local_store_for` builds it for a disk spec
+       with a daemon. `LocalDBStore` and `DiskDBStore` are gone; their body
+       is its body.
+     - **Deviates:** `RoutedStore` holds an `EngineStore` and the daemon
+       client, and is no subclass of `LocalEngineStore` or `DaemonStore`.
+       User chose composition in 9a. Its daemon half is eight one-line
+       forwards to the daemon client.
+     - `ManagedDaemon` (`store/managed_daemon.py`) runs the private `nix
+       daemon`: the spawn, the socket probe, the output forwarder, the stop
+       and the kill at exit. `LocalStore` holds one for a managed store and
+       talks to the socket. The machine's own daemon gets none.
+     - `DaemonSubstitution.of(served)` is the daemon client of the served
+       store, or `None` when it runs no daemon. It talks to the daemon
+       itself, not through the routes. No local store declares
+       `BuildingStore` now; `DaemonStore` keeps it.
+     - **Changes an answer:** with no daemon, a substituter that only a
+       daemon reaches is left out, with one warning, as Nix drops a
+       substituter it cannot open (`store-registration.cc:88`). Before, a
+       client that named an unreadable `file://` cache got "store local
+       runs no Nix daemon, and pynixd has no answer of its own to
+       QuerySubstitutablePathInfosRequest" on `nix build`, `--dry-run` and
+       `--repair`. The daemon route is the reference in
+       `test_no_daemon_substitution.py`.
+     - The host daemon is a builder since step 6: the scheduler holds
+       `Builder(local.local_builder, builds_into=local)`, and the sandbox
+       comes first through `_sandbox_of`. No `RemoteBuilder` class exists;
+       `RemoteBuild` runs its sequence.
+     - `write_router` moved to `store/engine_store.py`, beside
+       `engine_store_of`, which it asks.
+     - Stay, with the step that takes each:
+       - The NAR handler and `NarReader` ask `engine_store_of` and
+         `route_of` since 9a. Their annotations name `RoutedStore`,
+         because `Store` has no `transfer_conn`. They go with the routes
+         (11).
+       - `repairs_here` (`goals/engine.py`) and `pynixd_substitutes`
+         (`goals/substitute_paths.py`) ask `route_of` for op 36 and op 10.
+         A route decides there which builder repairs and who substitutes;
+         a change is a change of answers. They go with the routes (11).
+       - Op 36 with no scheduler still falls through to the daemon when
+         the sandbox answers `None` (step 7), and op 7 asks the daemon to
+         sign, with op 107 relayed to it (step 5). The daemon half (11).
+       - `trust_policy` and `keeps_provenance` forward to the daemon client
+         and the engine store. The instance takes `trust_policy` with the
+         daemon half (11).
+       - The three substitutable delegates are on `EngineStore` since 9a;
+         `RoutedStore` has none.
+     - Negative controls: every operation sent to the daemon in
+       `RoutedStore.execute` fails four tests of `test_op_routes.py`; the
+       shadow call removed fails two.
+     - The switch test passes all 13 phases. The Kubernetes provisioning
+       test fails the five phases it failed at 9b: `pod-recursive`
+       (nixidae/nixidae#1860), `pod-evicted`, `sandbox-probe`,
+       `pod-throughput` and `sibling`. The no-daemon lane
+       (`PYNIXD_NO_DAEMON=1`) fails 64 tests, all of them in its baseline of
+       66 at 9a. The other two pass since 9b's no-daemon run; their
+       cause is not proven.
+     - Flakes under host load (load average 229): the killer test of
+       `test_build_child.py` and the `local-http` case of
+       `test_nixft_binary_cache.py`; each passed 3 of 3 times alone.
 10. **GC services.** `PolicyGcStore`, PolicyGC and AutoGC out of `gc.py` and
     the write router (after 2 and 4).
 11. **Daemonless** (`daemonless.md`): when every route is `pynixd`, the
@@ -1000,8 +1061,9 @@ annotations and the 108 methods of `LocalDBStore`. The rows of steps 2 and 5
 are as built; what they did not remove moved to the step that takes it.
 9a took its 39 methods from the rows of 9b, 9c and 10, and `_session_reader`,
 which step 1's row names, was still on `LocalDBStore` until 9a. The row of 9b
-is as built: 9a took its two sites and five annotations. The rows of 9c
-and 10 keep the proposal's counts until their step recounts them, so the
+is as built: 9a took its two sites and five annotations. The row of 9c
+is as built. The row of 10 keeps the proposal's counts until its step
+recounts them, so the
 columns no longer sum, and the sum row is the proposal's.
 
 | step | sites | annotations | `LocalDBStore` methods |
@@ -1013,7 +1075,7 @@ columns no longer sum, and the sum row is the proposal's.
 | 7 | 6: `recursive.py:287`, `instance.py:1098`, `pod_build.py:73`, `scheduler.py:184`, `:212`, `PodBuilder._farm_root` (`builders.py`) | 2: `scheduler.py` | 29: the sandbox builder's table |
 | 9a | — (17 sites ask `engine_store_of` and `route_of` until their own step) | — (the local store unions name `BucketStore`) | 39, to `EngineStore`: the wire answers (26 `own_*`, `own_answer`, the 4 batch ops), the lifetime (4), `_session_reader`, `_free_space`, `_auto_collect` |
 | 9b | — (both ask `engine_store_of` since 9a) | — (they name `EngineStore` since 9a) | 1: `__new__`; 46 stay, most of them delegates, until 9c |
-| 9c | 10: `substitute_paths.py:52`, `goals/engine.py:363`, `nar_from_path.py:70`, `:71`, `:74`, `nar_reader.py:103`, `:140`, `:160`, `local_db.py:1956`, `instance.py:1126` | 8: `nar_from_path.py` (2), `nar_reader.py` (2), `config.py`, the local store in `context.py`, `proxy.py`, `instance.py` | 37: the routes (23), the daemon half (8), the three substitutable delegates, `op_sign_path_info`, `trust_policy`, `keeps_provenance` |
+| 9c | 1: `write_router`, to `engine_store.py`; the other 9 ask `engine_store_of` and `route_of` since 9a, and stay with the routes (11) | — (they name `RoutedStore` and `ServedLocalStore`) | the class: its 46 members are `RoutedStore`'s, which the design gives the routes (23) and the daemon half (8); the substitutable delegates left in 9a |
 | 10 | 2: `gc.py:834`, `goals/engine.py:305` | 5: `gc.py` (4), `cold_tier.py` | 2: `_free_space`, `_auto_collect` |
 | sum | 22 | 27 | 108 |
 
