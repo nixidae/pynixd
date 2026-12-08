@@ -17,7 +17,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.serde import BuildDerivationRequest, DerivationOutput
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd.store.base import get_current_system
 from pynixd.store.probe import ACCEPTED, probe_request
 from pynixd_store.builder.env import hash_placeholder
@@ -65,7 +65,7 @@ def _took(response: BuildDerivationResponse | None) -> bool:
 @pytest.mark.parametrize("switches", SWITCHES, ids=lambda s: "+".join(s) or "none")
 async def test_a_store_advertises_what_its_sandbox_takes(tmp_path: Path, switches: tuple[str, ...]) -> None:
     """`local` is the server's own store, which serves recursive builds. `other` has no server for a builder."""
-    stores = {StoreId(name): LocalDBStore(_spec(tmp_path, name, switches)) for name in ("local", "other")}
+    stores = {StoreId(name): local_store_for(_spec(tmp_path, name, switches)) for name in ("local", "other")}
     served: dict[StoreId, Store] = dict(stores)
     async with Server(stores=served, unix_path=tmp_path / "pynixd.sock", ssh_port=None, http_port=None) as server:
         if server.ctx.scheduler is not None and server.ctx.scheduler.stores_opened is not None:

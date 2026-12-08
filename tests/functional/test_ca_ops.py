@@ -12,7 +12,7 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import LocalDBStore, LocalSocketStore
+from pynixd.store import LocalSocketStore, local_store_for
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_ca_derivations, for_dynamic_derivations, host_daemon_substituters
 from tests.conftest import (
@@ -546,7 +546,7 @@ async def _writes_on_the_daemon(tmp_path: Path) -> AsyncIterator[str]:
     """A server whose local store sends its writes to the nix-daemon, as a deployment does by default."""
     store = tmp_path / "store"
     socket = tmp_path / "pynixd.sock"
-    local = LocalDBStore(
+    local = local_store_for(
         make_test_spec(
             store_id="local", store_path=store, nix_config=SESSION_NIX_CONFIG, no_probe=True, pynixd_writes=False
         )

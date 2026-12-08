@@ -17,7 +17,7 @@ from structlog.testing import capture_logs
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import PynixdSettings, ReverseAcceptorSettings, ReverseInitiatorSettings
-from pynixd.store import DaemonStore, LocalDBStore
+from pynixd.store import DaemonStore, local_store_for
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import make_test_spec
 from tests.functional.test_reverse_store import _controller_without_local_builds, _keypair
@@ -75,7 +75,7 @@ async def test_central_adopts_what_the_builder_proved(tmp_path: Path) -> None:
     async with Server(stores={StoreId("local"): ctrl_local}, settings=ctrl_settings) as controller:
         assert controller.reverse_acceptor is not None
         port = controller.reverse_acceptor.get_port()
-        builder_local = LocalDBStore(_builder_spec(tmp_path))
+        builder_local = local_store_for(_builder_spec(tmp_path))
         stores: dict[StoreId, Store] = {StoreId("local"): builder_local}
         async with Server(stores=stores, settings=_builder_settings(tmp_path, port, key, builder_id)):
             proof = builder_local.feature_matrix
@@ -104,7 +104,7 @@ async def test_a_builder_that_proved_nothing_is_not_admitted(tmp_path: Path, dec
             assert controller.reverse_acceptor is not None
             port = controller.reverse_acceptor.get_port()
             spec = _builder_spec(tmp_path, sandbox_paths=["/probe-missing=/nonexistent-probe-path"])
-            stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec)}
+            stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
             async with Server(stores=stores, settings=_builder_settings(tmp_path, port, key, builder_id, declared)):
                 with anyio.move_on_after(10) as waited:
                     while builder_id not in controller.stores and not any(

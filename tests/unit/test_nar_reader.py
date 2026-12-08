@@ -18,8 +18,9 @@ from pynixd.exceptions import BackendError
 from pynixd.nar import NarRegular, write_nar
 from pynixd.op_routes import OpRoute
 from pynixd.serde import StorePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd.store.nar_reader import NarReader
+from pynixd.store.served import ServedLocalStore
 from pynixd_store.source import Pieces
 
 if TYPE_CHECKING:
@@ -31,10 +32,10 @@ PATH = StorePath(path=f"/nix/store/{NAME}")
 NAR = write_nar(NarRegular(b"hello"))
 
 
-def _store(root: Path) -> LocalDBStore:
+def _store(root: Path) -> ServedLocalStore:
     (root / "nix" / "store").mkdir(parents=True)
     (root / "nix" / "store" / NAME).write_bytes(b"hello")
-    store = LocalDBStore(
+    store = local_store_for(
         LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=root, op_routes={"NarFromPath": OpRoute.pynixd})
     )
 
@@ -45,7 +46,7 @@ def _store(root: Path) -> LocalDBStore:
     return store
 
 
-async def _read(store: LocalDBStore, size: int) -> bytes:
+async def _read(store: ServedLocalStore, size: int) -> bytes:
     """The store's own read: it picks the route of op 38."""
     async with contextlib.aclosing(store.read_nar(PATH, size)) as pieces:
         return b"".join([piece async for piece in pieces])
@@ -90,7 +91,7 @@ async def test_a_daemon_connection_is_dirty_only_after_an_unfinished_read(
     tmp_path: Path, size: int, *, dirty: bool
 ) -> None:
     """The consumer stops at the last byte and closes the generator, as `Pieces` does."""
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=tmp_path))
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=tmp_path))
     conn = _Conn()
 
     @contextlib.asynccontextmanager
@@ -113,7 +114,7 @@ async def test_a_substitution_gives_back_a_connection_dirty_only_after_an_unfini
 
     The fake marks itself dirty on any exception, as `Connection.__aexit__` does, and records the flag at
     the moment the pool gets it back."""
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=tmp_path))
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=tmp_path))
     conn = _Conn()
     given_back: list[bool] = []
 

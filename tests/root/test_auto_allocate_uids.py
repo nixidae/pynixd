@@ -17,7 +17,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
@@ -64,7 +64,9 @@ async def _serve(
         nix_config=nix_config,
         op_routes={"BuildDerivation": route},
     )
-    async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None):
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    ):
         yield f"unix://{socket}?root={root}"
 
 

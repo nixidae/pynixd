@@ -17,7 +17,7 @@ from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.protocol import GCAction
 from pynixd import Server
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import LocalDBStore, Store, local_store_for
 from pynixd_store.liveness import RootsTracker
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -33,7 +33,7 @@ async def _pynixd(store_path: Path) -> AsyncIterator[Server]:
     """A server over the lab store. Its opening migrates pynixd's tables in."""
     # Nix's daemon gives the reference answer.
     spec = make_test_spec(store_id="local", store_path=store_path, no_probe=True, daemon=True)
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, ssh_port=None, http_port=None) as server:
         yield server
 

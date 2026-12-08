@@ -29,7 +29,8 @@ from pynixd import Server
 from pynixd.config import HTTPBinaryCacheSpec
 from pynixd.connection import Connection
 from pynixd.serde import IsValidPathRequest, StorePath
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
+from pynixd.store.served import ServedLocalStore
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from pynixd_store.nar_fs import dump_path
@@ -120,7 +121,7 @@ async def server(
     upstream: str | None = None,
     daemon: bool | None = None,
     **config: Any,
-) -> AsyncIterator[LocalDBStore]:
+) -> AsyncIterator[ServedLocalStore]:
     """A local store whose import ops take *route*; *upstream* is a binary cache pynixd substitutes from.
 
     `daemon=False` runs the store with no Nix daemon.
@@ -135,7 +136,7 @@ async def server(
         op_routes=dict.fromkeys(IMPORT_OPS, route),
         **spec_args,
     )
-    store = LocalDBStore(spec)
+    store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}
     if upstream is not None:
         cache = HTTPBinaryCacheSpec(store_id=StoreId("upstream"), url=upstream, trusted=True)

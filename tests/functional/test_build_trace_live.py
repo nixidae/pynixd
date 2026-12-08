@@ -21,7 +21,8 @@ from pynixd import Server
 from pynixd.config import ExternalUnixStoreSpec, SSHSubprocessStoreSpec, TracingSettings
 from pynixd.op_routes import OpRoute
 from pynixd.serde import BuildMode, BuildPathsWithResultsRequest, BuildResultStatus, DerivedPath
-from pynixd.store import ExternalUnixStore, LocalDBStore, SSHSubprocessStore
+from pynixd.store import ExternalUnixStore, SSHSubprocessStore, local_store_for
+from pynixd.store.served import ServedLocalStore
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.victoriatraces import victoriatraces
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -80,8 +81,8 @@ def _tracing(traces: str, service: str) -> TracingSettings:
     )
 
 
-def _local(store_id: str, root: Path, **spec: Any) -> LocalDBStore:  # Any: `make_test_spec`'s keyword fields
-    return LocalDBStore(
+def _local(store_id: str, root: Path, **spec: Any) -> ServedLocalStore:  # Any: `make_test_spec`'s keyword fields
+    return local_store_for(
         make_test_spec(
             store_id=store_id,
             store_path=root,

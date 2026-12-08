@@ -22,7 +22,7 @@ from nix_daemon_protocol.store_dir import reset_store_dir, set_real_store_dir
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.nar import NarDirectory, NarDirectoryEntry, NarRegular, NarSymlink, write_nar
 from pynixd.serde import StorePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.nar_fs import MAX_DEPTH, ArchiveError, BadArchive, dump_path, restore_path
 
 if TYPE_CHECKING:
@@ -135,7 +135,7 @@ async def test_a_store_dumps_its_own_files_when_the_process_names_another(tmp_pa
     for root, text in ((tmp_path / "mine", b"mine"), (tmp_path / "other", b"other")):
         (root / "nix" / "store").mkdir(parents=True)
         (root / "nix" / "store" / name).write_bytes(text)  # noqa: ASYNC240 -- test setup
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path / "mine"))
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path / "mine"))
     set_real_store_dir(tmp_path / "other" / "nix" / "store")
     try:
         dumped = b"".join([piece async for piece in store.nar_pieces(StorePath(path=f"/nix/store/{name}"))])

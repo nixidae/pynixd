@@ -29,7 +29,7 @@ from pynixd import Server
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from pynixd_store.collect import GCOptions, LinksCleanup
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from pynixd_store.engine import StoreEngine
@@ -129,7 +129,7 @@ async def _pynixd(lab: _Lab, op_routes: dict[str, OpRoute] | None = None) -> Asy
         gc_allow_execute=True,
         op_routes=op_routes or {},
     )
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, ssh_port=None, http_port=None) as server:
         _freeze_tracker(server)
         yield server

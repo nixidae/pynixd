@@ -10,7 +10,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import SSHSubprocessStoreSpec
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore, SSHSubprocessStore
+from pynixd.store import SSHSubprocessStore, local_store_for
 from pynixd_store.db_migrations import BUILD_OBSERVATION_TABLE
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.postgres import store_rows
@@ -47,7 +47,9 @@ async def _build(tmp_path: Path, expr: str, name: str, sample_seconds: float = 5
         op_routes={"BuildDerivation": OpRoute.pynixd},
         usage_sample_seconds=sample_seconds,
     )
-    async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None):
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    ):
         await run_subproc(
             [NIX_BIN, "build", "--store", f"unix://{socket}?root={root}", "--no-link", "--impure", "--expr", expr]
         )
@@ -94,7 +96,10 @@ async def test_a_pynixd_builder_sends_its_record(tmp_path: Path) -> None:
         op_routes={"BuildDerivation": OpRoute.pynixd},
     )
     async with Server(
-        stores={StoreId("local"): LocalDBStore(builder_spec)}, ssh_port=0, http_port=None, ssh_admin_keys=[admin_keys]
+        stores={StoreId("local"): local_store_for(builder_spec)},
+        ssh_port=0,
+        http_port=None,
+        ssh_admin_keys=[admin_keys],
     ) as builder:
         remote = SSHSubprocessStore(
             SSHSubprocessStoreSpec(
@@ -111,7 +116,7 @@ async def test_a_pynixd_builder_sends_its_record(tmp_path: Path) -> None:
         root = tmp_path / "a"
         socket = tmp_path / "a.sock"
         # Not its own builder: the build must go to `builder-b`.
-        local = LocalDBStore(
+        local = local_store_for(
             make_test_spec(
                 store_id="a-local",
                 store_path=root,

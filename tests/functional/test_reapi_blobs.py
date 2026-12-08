@@ -14,7 +14,8 @@ from nix_daemon_protocol.protocol import GCAction, Verbosity
 from pynixd import Server
 from pynixd.reapi.blobs import BLOB_NAME, EMPTY, BlobError, Blobs, Digest, MissingBlobError
 from pynixd.reapi.hold import Hold
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
+from pynixd.store.served import ServedLocalStore
 from pynixd_store.collect import GCOptions
 from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.import_lab import REFS, real, rows, run
@@ -31,7 +32,7 @@ DATA = [b"x", b"1234567", b"12345678", b"a\0b" * 100_000]
 
 
 @asynccontextmanager
-async def _blobs(root: Path, linger: float = 3600.0) -> AsyncIterator[tuple[LocalDBStore, Blobs, Hold]]:
+async def _blobs(root: Path, linger: float = 3600.0) -> AsyncIterator[tuple[ServedLocalStore, Blobs, Hold]]:
     root.mkdir(exist_ok=True)
     spec = make_test_spec(
         store_id="local",
@@ -40,7 +41,7 @@ async def _blobs(root: Path, linger: float = 3600.0) -> AsyncIterator[tuple[Loca
         daemon=False,
         op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
     )
-    store = LocalDBStore(spec)
+    store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}
     async with Server(stores=stores, ssh_port=None, http_port=None):
         hold = Hold(store.engine.temp_roots, linger)
@@ -64,7 +65,7 @@ async def _quiet(_level: Verbosity, _line: str) -> None:
     """Every line the collector prints."""
 
 
-async def _collect(store: LocalDBStore) -> None:
+async def _collect(store: ServedLocalStore) -> None:
     await store.engine.collect_garbage(
         GCOptions(GCAction.DELETE_DEAD), settings=await store.engine.gc_settings({}), report=_quiet
     )

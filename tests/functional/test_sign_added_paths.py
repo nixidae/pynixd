@@ -25,7 +25,7 @@ from pynixd.exceptions import BackendError
 from pynixd.op_routes import OpRoute
 from pynixd.serde import StorePath
 from pynixd.serde.context import ReadContext, WriteContext
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.import_lab import IMPORT_OPS, NIX_STORE, client, info_of, nar_of
 from tests._conftest.nix_config import for_test_store
@@ -69,7 +69,9 @@ async def _copied(tmp_path: Path, *, sign_added_paths: bool, via: str = "copy", 
     spec.settings = PynixdSettings(sign_added_paths=sign_added_paths)
     socket = tmp_path / "pynixd.sock"
     url = f"unix://{socket}?root={root}"
-    async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None):
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    ):
         if via == "drv":
             # Evaluating a derivation writes its `.drv` with AddToStore (op 7).
             _rc, added, _err, _both = await run_subproc(
@@ -158,7 +160,7 @@ async def _held_unsigned(tmp_path: Path) -> AsyncIterator[tuple[Server, str, Pat
     spec.settings = PynixdSettings(sign_added_paths=True)
     socket = tmp_path / "pynixd.sock"
     async with Server(
-        stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=0, http_port=None
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=0, http_port=None
     ) as server:
         await _import(source_root, ssh_user_uri(server), leaf)
         yield server, f"unix://{socket}?root={root}", source_root, leaf

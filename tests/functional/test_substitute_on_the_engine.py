@@ -26,7 +26,7 @@ from pynixd.config import HTTPBinaryCacheSpec, LocalBinaryCacheSpec, S3BinaryCac
 from pynixd.connection import Connection
 from pynixd.exceptions import BackendError
 from pynixd.serde import SetOptionsRequest
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from pynixd.store_url import spec_for
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
@@ -154,7 +154,7 @@ async def _client(lab: _Lab) -> AsyncIterator[Connection]:
     local = make_test_spec(
         store_id="local", store_path=lab.target, no_probe=True, nix_config=for_test_store(substituters=())
     )
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(local)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(local)}
     if lab.transport == "http":
         stores[StoreId("upstream")] = HTTPBinaryCacheSpec(url=url, trusted=True).to_store("upstream")
     elif lab.transport == "file":

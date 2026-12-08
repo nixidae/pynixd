@@ -18,7 +18,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -63,7 +63,7 @@ async def test_build_seeds_freshen_the_closure_they_name(tmp_path: Path) -> None
         gc_allow_execute=True,
     )
     async with Server(
-        stores={StoreId("local"): LocalDBStore(spec)},
+        stores={StoreId("local"): local_store_for(spec)},
         ssh_port=None,
         http_port=None,
     ) as server:

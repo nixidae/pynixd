@@ -17,7 +17,7 @@ import anyio
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from tests._conftest.config import NIX_BIN, make_test_spec
 from tests._conftest.constants import STORE_PREFIX
 from tests._conftest.helpers import rmtree_robust
@@ -78,7 +78,7 @@ async def control_daemon(root: Path) -> AsyncIterator[Path]:
 @asynccontextmanager
 async def pynixd_daemon(root: Path) -> AsyncIterator[Path]:
     socket = root.parent / f"{root.name}.sock"
-    store = LocalDBStore(make_test_spec(store_id=root.name, store_path=root, no_probe=True))
+    store = local_store_for(make_test_spec(store_id=root.name, store_path=root, no_probe=True))
     async with Server(stores={StoreId("local"): store}, ssh_port=None, unix_path=socket):
         yield socket
 

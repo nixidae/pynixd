@@ -20,7 +20,7 @@ from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec, SSHSubprocessStoreSpec
 from pynixd.nar import NarRegular, write_nar
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore, SSHSubprocessStore
+from pynixd.store import SSHSubprocessStore, local_store_for
 from pynixd.store.bucket_store import BucketStore
 from pynixd_store.store_path import StorePath
 from tests._conftest.config import TEST_OP_ROUTES
@@ -58,7 +58,10 @@ async def test_a_bucket_store_builds_on_a_builder_and_keeps_the_references(tmp_p
         op_routes={"BuildDerivation": OpRoute.pynixd},
     )
     async with Server(
-        stores={StoreId("local"): LocalDBStore(builder_spec)}, ssh_port=0, http_port=None, ssh_admin_keys=[admin_keys]
+        stores={StoreId("local"): local_store_for(builder_spec)},
+        ssh_port=0,
+        http_port=None,
+        ssh_admin_keys=[admin_keys],
     ) as builder:
         remote = SSHSubprocessStore(
             SSHSubprocessStoreSpec(

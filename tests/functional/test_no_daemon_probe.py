@@ -13,7 +13,7 @@ from structlog.testing import capture_logs
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd.store.no_daemon import NoDaemonStore
 from pynixd.store.probe import BUILT_FEATURES
 from tests._conftest.nix_config import for_test_store
@@ -30,7 +30,7 @@ async def _started(tmp_path: Path, nix_config: NixConfig, **spec_args: Any) -> t
     spec = make_test_spec(
         store_id="local", store_path=tmp_path / "store", nix_config=nix_config, daemon=False, **spec_args
     )
-    store = LocalDBStore(spec)
+    store = local_store_for(spec)
     with capture_logs() as logs:
         async with Server(
             stores={StoreId("local"): store}, unix_path=tmp_path / "pynixd.sock", ssh_port=None, http_port=None

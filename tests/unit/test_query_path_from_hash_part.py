@@ -17,7 +17,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartRequest
 from pynixd.config import LocalSocketStoreSpec
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
 
@@ -46,7 +46,7 @@ def _store_db(root: Path) -> None:
 
 async def _ask(root: Path, hash_part: str) -> str | None:
     """The path pynixd answers, as the wire carries it (a miss is `""`); `None` where the daemon answers."""
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
     async with await LocalStoreDB.open(StoreLayout.chroot(root)) as store.engine.db:
         answer: QueryPathFromHashPartResponse | None = await store.engine_store.own_query_path_from_hash_part(
             QueryPathFromHashPartRequest(path=hash_part)

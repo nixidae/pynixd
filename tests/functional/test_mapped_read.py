@@ -21,7 +21,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.serde import NarFromPathRequest, QueryPathInfoRequest, StorePath, WriteContext
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from tests._conftest.import_lab import IA, REFS, client, lab, nar_of, rows
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import make_test_spec
@@ -62,9 +62,9 @@ async def test_a_read_of_a_path_a_backend_holds_answers_from_that_backend(tmp_pa
     nar = nar_of(a, tree)
     socket = tmp_path / "pynixd.sock"
     stores: dict[StoreId, Store] = {
-        StoreId("local"): LocalDBStore(_spec("local", tmp_path / "b")),
+        StoreId("local"): local_store_for(_spec("local", tmp_path / "b")),
         # On SQLite: Nix's CLI fills the backend's store.
-        BUILDER: LocalDBStore(_spec("builder", a, postgres=None)),
+        BUILDER: local_store_for(_spec("builder", a, postgres=None)),
     }
     async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None) as server:
         server.ctx.output_locations[tree] = BUILDER

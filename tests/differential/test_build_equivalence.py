@@ -39,6 +39,7 @@ from pynixd.serde import (
     BuildPathsWithResultsRequest,
     DerivedPath,
 )
+from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
 from pynixd.store.local_db import LocalDBStore
 from tests._conftest.config import make_test_spec
@@ -144,7 +145,7 @@ async def _build_with_pynixd(root: Path, drv_path: str, case: Case) -> Any:
         no_probe=True,
     )
     async with Server(
-        stores={StoreId("local"): LocalDBStore(spec)},
+        stores={StoreId("local"): local_store_for(spec)},
         ssh_port=0,
         http_port=0,
         unix_path=root.parent / "pynixd.sock",
@@ -196,7 +197,7 @@ async def _build_with_pynixd_fleet(
     )
     async with Server(
         stores={
-            StoreId("local"): LocalDBStore(local_spec),
+            StoreId("local"): local_store_for(local_spec),
             StoreId("builder"): builder_class(builder_spec),
         },
         ssh_port=0,
@@ -501,7 +502,7 @@ async def test_a_client_fetches_a_backend_built_output_through_pynixd(
     socket_path = roots.pynixd.parent / "pynixd.sock"
     async with Server(
         stores={
-            StoreId("local"): LocalDBStore(local_spec),
+            StoreId("local"): local_store_for(local_spec),
             StoreId("builder"): LocalStore(builder_spec),
         },
         ssh_port=0,

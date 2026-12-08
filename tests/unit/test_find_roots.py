@@ -20,7 +20,7 @@ import pytest
 from nix_daemon_protocol.find_roots import FindRootsRequest
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.liveness import unlink_stale_auto_roots, walk_roots
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
@@ -143,7 +143,7 @@ class TestTheAnswer:
         (state / "temproots").mkdir()
         (state / "gcroots" / "valid").symlink_to(f"/nix/store/{A}")
         (state / "gcroots" / "invalid").symlink_to(f"/nix/store/{B}")
-        store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=True))
+        store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=True))
         with live_temp_root(state, "4242", f"/nix/store/{C}\x00".encode()):
             async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
                 answer = await store.engine_store.own_find_roots(FindRootsRequest())
@@ -162,7 +162,7 @@ class TestTheAnswer:
         (state / "gcroots" / "auto" / "stale").symlink_to(tmp_path / "gone")
         (state / "temproots" / "99").write_bytes(f"/nix/store/{A}\x00".encode())  # noqa: ASYNC240 -- test setup
         spec = LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=True, pynixd_writes=writes)
-        store = LocalDBStore(spec)
+        store = local_store_for(spec)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
             answer = await store.engine_store.own_find_roots(FindRootsRequest())
         assert answer.roots == []
@@ -174,5 +174,5 @@ class TestTheAnswer:
     ) -> None:
         """The system daemon runs as root and sees processes an unprivileged pynixd cannot."""
         monkeypatch.setattr("os.geteuid", lambda: 1000)
-        store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=False))
+        store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=False))
         assert await store.engine_store.own_find_roots(FindRootsRequest()) is None

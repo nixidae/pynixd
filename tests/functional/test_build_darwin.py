@@ -23,7 +23,7 @@ from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_dir import real_store_dir, set_real_store_dir, set_store_dir, store_dir
 from pynixd import Server
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -107,7 +107,7 @@ async def _serve(
         **settings,
     )
     env = {"NIX_STORE_DIR": str(store), "NIX_STATE_DIR": str(base / "client"), "NIX_LOG_DIR": str(logs)}
-    async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=path, ssh_port=None, http_port=None):
+    async with Server(stores={StoreId("local"): local_store_for(spec)}, unix_path=path, ssh_port=None, http_port=None):
         yield [str(NIX_BIN), "--store", f"unix://{path}", "--impure"], env, state
 
 

@@ -25,8 +25,9 @@ from pynixd import Server
 from pynixd.cold_tier import ColdTier
 from pynixd.config import LocalBinaryCacheSpec, NarCompression, S3BinaryCacheSpec
 from pynixd.exceptions import BackendError, CacheFault
-from pynixd.store import LocalDBStore, S3BinaryCacheStore, Store
+from pynixd.store import S3BinaryCacheStore, Store, local_store_for
 from pynixd.store.s3_upload import MIN_PART, Uploaded
+from pynixd.store.served import ServedLocalStore
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from pynixd_store.source import Pieces
 from tests._conftest.invariants import CUT_SHORT_READ
@@ -109,13 +110,13 @@ def _s3(lab: _Lab) -> BaseClient:
 @asynccontextmanager
 async def _stores(
     lab: _Lab, shape: S3Shape | None = None, key_write_interval: float = 0, **extra: Store
-) -> AsyncIterator[tuple[LocalDBStore, S3BinaryCacheStore]]:
+) -> AsyncIterator[tuple[ServedLocalStore, S3BinaryCacheStore]]:
     """The source store and a cold tier on bucket `cache` in *shape*, started by a server with *extra*.
 
     *key_write_interval* 0 by default: moto has no per-key limit, and the other tests time nothing.
     """
     shape = shape or S3Shape()
-    local = LocalDBStore(
+    local = local_store_for(
         make_test_spec(
             store_id="local", store_path=lab.source, no_probe=True, nix_config=for_test_store(substituters=())
         )
@@ -286,7 +287,7 @@ async def test_a_stable_store_keeps_its_paths_out_of_the_bucket(lab: _Lab) -> No
     assert _narinfos(lab) == {_narinfo(lab.parent)}
 
 
-async def _access(local: LocalDBStore, path: str) -> object:
+async def _access(local: ServedLocalStore, path: str) -> object:
     await local.db.flush_references()
     row = await local.db.fetchone(f"SELECT lastReferencedAt FROM {PATH_ACCESS_TABLE} WHERE path = ?", (path,))
     return None if row is None else row[0]

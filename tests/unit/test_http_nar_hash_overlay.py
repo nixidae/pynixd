@@ -15,7 +15,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec, OverlaySpec
 from pynixd.http_server import PynixdHttpServer
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.overlay import OverlayContent
 
@@ -44,7 +44,7 @@ async def test_a_nar_hash_only_the_lower_store_holds_resolves(tmp_path: Path) ->
         store_path=tmp_path / "merged",
         overlay=OverlaySpec(lower_store=tmp_path / "lower", upper_layer=tmp_path / "upper", check_mount=False),
     )
-    store = LocalDBStore(spec)
+    store = local_store_for(spec)
     engine = store.engine
     layout = spec.layout()
     assert isinstance(engine.content, OverlayContent)

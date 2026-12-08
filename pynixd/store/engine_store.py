@@ -95,6 +95,7 @@ class EngineStore(Store):
         self.routes = table.routes
         self.configured_routes = table.configured
         self.host: LocalStore | NoDaemonStore = (LocalStore if self.mode.has_daemon else NoDaemonStore)(spec)
+        self.engine_store: EngineStore = self
         # One cache: an engine write forgets the entry that a daemon answer reads.
         self.path_info_cache = self.host.path_info_cache
         self.layout = self.host.layout
@@ -998,8 +999,6 @@ class EngineStore(Store):
 
 def engine_store_of(store: Store | None) -> EngineStore | None:
     """The engine store that answers for *store*: the store itself, the one a routed store holds, or `None`."""
-    if isinstance(store, EngineStore):
-        return store
     return None if store is None else store.engine_store
 
 

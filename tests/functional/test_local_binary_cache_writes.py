@@ -24,9 +24,10 @@ from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.exceptions import BackendError, CacheFault
-from pynixd.store import LocalBinaryCacheStore, LocalDBStore, Store
+from pynixd.store import LocalBinaryCacheStore, Store, local_store_for
 from pynixd.store.abilities import WritableStore, require
 from pynixd.store.s3_upload import Uploaded
+from pynixd.store.served import ServedLocalStore
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd_store.signing import PublicKey, SecretKey, check_signatures
 from pynixd_store.source import Pieces
@@ -77,9 +78,9 @@ async def lab(tmp_path: Path) -> _Lab:
 
 
 @asynccontextmanager
-async def _stores(lab: _Lab, *, writes: bool = True) -> AsyncIterator[tuple[LocalDBStore, LocalBinaryCacheStore]]:
+async def _stores(lab: _Lab, *, writes: bool = True) -> AsyncIterator[tuple[ServedLocalStore, LocalBinaryCacheStore]]:
     """The source store and a `file://` cache on *lab*'s directory, started by a server."""
-    local = LocalDBStore(
+    local = local_store_for(
         make_test_spec(
             store_id="local", store_path=lab.source, no_probe=True, nix_config=for_test_store(substituters=())
         )

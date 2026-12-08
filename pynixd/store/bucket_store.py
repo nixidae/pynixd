@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, final
 from ..op_routes import routes_for
 from .abilities import LogStore, NarHashIndex, PolicyGcStore, SignatureStore, VerifyStore
 from .engine_store import EngineStore
-from .local_db import LocalDBStore
 from .sandbox_builder import PostBuildHook
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
@@ -48,10 +47,3 @@ class BucketStore(
         )
         #: Nix's post-build hook, after a build into this store on another one.
         self.post_build_hook: PostBuildHook = PostBuildHook(self, spec)
-
-
-def local_store_for(spec: LocalSocketStoreSpec) -> LocalDBStore | BucketStore:
-    """pynixd's own store for *spec*: a `BucketStore` for a `bucket`, else a `LocalDBStore`."""
-    if spec.bucket is not None:
-        return BucketStore(spec)
-    return LocalDBStore(spec)

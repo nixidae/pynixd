@@ -14,7 +14,7 @@ import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.collect import SYNC_AFTER_ROOTS
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
@@ -46,7 +46,9 @@ async def test_a_build_user_s_build_during_a_collection_keeps_its_output(
     nix_config.id_count = IDS_PER_BUILD
     spec = make_test_spec(store_id="local", store_path=root, no_probe=True, daemon=False, nix_config=nix_config)
     url = f"unix://{socket}?root={root}"
-    async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None):
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    ):
         before = await _add(url, tmp_path, "before")
         async with anyio.create_task_group() as tg:
             tg.start_soon(_collect, url)

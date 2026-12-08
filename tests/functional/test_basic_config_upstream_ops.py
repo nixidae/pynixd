@@ -28,7 +28,7 @@ from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.connection import Connection
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from pynixd.store.engine_store import EngineStore
 from tests._conftest.import_lab import NIX_STORE
 from tests._conftest.nix_config import for_test_store
@@ -111,7 +111,7 @@ async def test_a_basic_config_sends_the_daemon_only_what_pynixd_does_not_do(
         op_routes={op.name: OpRoute.pynixd for op in STANDARD_OPERATIONS if op.code in EngineStore.OWNED},
     )
     stores: dict[StoreId, Store] = {
-        StoreId(STORE): LocalDBStore(spec),
+        StoreId(STORE): local_store_for(spec),
         StoreId("cache"): LocalBinaryCacheSpec(store_id=StoreId("cache"), path=cache, trusted=True).to_store("cache"),
     }
     nix, url = str(NIX_BIN), f"unix://{socket}?root={root}"

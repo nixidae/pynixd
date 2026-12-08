@@ -22,7 +22,7 @@ from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.query_derivation_output_map import QueryDerivationOutputMapRequest
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.serde import StorePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd.trust import TrustPolicy
 from pynixd_store import drv_hash
 from pynixd_store.errors import PynixdError
@@ -90,7 +90,7 @@ async def _ask(
     root: Path, drv: str, *features: str, reads_paths: bool = False, parsed: _Derivation | None = None
 ) -> dict[str, str] | None:
     """The map pynixd answers, as text; `None` where the daemon answers."""
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
     store.daemon_client._trust_policy = TrustPolicy(experimental_features=features)
     store.daemon_client._features = {FEATURE_REALISATION_WITH_PATH} if reads_paths else set()
 

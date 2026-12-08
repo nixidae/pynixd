@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd_store.store_path import StorePath
 from tests._conftest.config import TEST_OP_ROUTES
@@ -28,8 +28,8 @@ async def test_the_destination_imports_the_closure_and_nix_verifies_it(tmp_path:
     src_root, dst_root = tmp_path / "src", tmp_path / "dst"
     reference, text = json.loads(await _nix("eval", "--store", str(src_root), "--json", "--expr", EXPR))
     # On SQLite: Nix's CLI fills the source store.
-    src = LocalDBStore(make_test_spec(store_id="copy-src", store_path=src_root, no_probe=True, postgres=None))
-    dst = LocalDBStore(
+    src = local_store_for(make_test_spec(store_id="copy-src", store_path=src_root, no_probe=True, postgres=None))
+    dst = local_store_for(
         make_test_spec(
             store_id="copy-dst",
             store_path=dst_root,

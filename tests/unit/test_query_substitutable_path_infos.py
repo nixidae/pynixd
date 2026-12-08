@@ -23,7 +23,8 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.serde import ContentAddress, NARHash, StorePath, Time
 from pynixd.session import Session, entered
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
+from pynixd.store.served import ServedLocalStore
 from pynixd.substituters import Substituter
 from pynixd.substitution_queue import SubstitutionCandidate
 from pynixd_store.content_address import ContentAddress as CA
@@ -78,8 +79,8 @@ class _Queue(ServesAsBackends):
         return None if path == MISSING else _candidate(path)
 
 
-def _store(root: Path, queue: _Queue | None) -> LocalDBStore:
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
+def _store(root: Path, queue: _Queue | None) -> ServedLocalStore:
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
     store.substitution_queue = queue  # type: ignore[assignment]  # the queue's one method these answers call
     return store
 
@@ -88,7 +89,7 @@ def _client(*, use_substitutes: int = 1, **overrides: str) -> Any:
     return SimpleNamespace(options=SimpleNamespace(use_substitutes=use_substitutes, overrides=overrides))
 
 
-async def _infos(store: LocalDBStore, client: Any = None, *, ca: str = "") -> Any:
+async def _infos(store: ServedLocalStore, client: Any = None, *, ca: str = "") -> Any:
     request = QuerySubstitutablePathInfosRequest(
         paths={HELD: ContentAddress(""), SLOW: ContentAddress(ca), MISSING: ContentAddress("")}
     )

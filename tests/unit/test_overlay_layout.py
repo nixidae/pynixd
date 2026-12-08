@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec, OverlaySpec
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.lower import LowerKind
 from pynixd_store.overlay import OverlayContent
 
@@ -63,7 +63,7 @@ def test_the_layout_is_the_merged_directory_over_the_lower_store() -> None:
 def test_the_feature_comes_after_the_store_s_settings() -> None:
     """An `experimental-features` option in `extra_args` would otherwise replace the set."""
     spec = _spec().model_copy(update={"extra_args": ["--option", "experimental-features", "nix-command"]})
-    args = LocalDBStore(spec)._daemon.config_arguments()
+    args = local_store_for(spec).engine_store.host.config_arguments()
     assert args[-2:] == ["--extra-experimental-features", "local-overlay-store"]
 
 
@@ -78,7 +78,7 @@ def test_a_relocated_store_takes_no_overlay() -> None:
 
 
 def test_an_overlay_store_reads_the_lower_store_too() -> None:
-    store = LocalDBStore(_spec())
+    store = local_store_for(_spec())
     assert store.engine_store.refuses_a_database() is None
     assert isinstance(store.engine.content, OverlayContent)
     assert store.engine.lower is not None

@@ -19,7 +19,7 @@ from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.requests import BuildPathsWithResultsGoal
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_dynamic_derivations, host_daemon_substituters
 from tests.conftest import CLIENT_BIN, TEST_NIX, make_test_spec, run_subproc
@@ -51,7 +51,7 @@ async def _pressed(tmp_path: Path) -> AsyncIterator[tuple[Server, str]]:
         gc_allow_execute=True,
     )
     async with Server(
-        stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
     ) as server:
         _freeze_tracker(server)
         yield server, f"unix://{socket}?root={store}"

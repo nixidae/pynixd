@@ -26,7 +26,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.proxy import DaemonProxy
 from pynixd.serde import QueryValidPathsRequest, QueryValidPathsResponse, StorePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from tests._conftest.not_routed import NotRouted
 
 
@@ -101,7 +101,7 @@ async def test_the_sqlite_fast_path_yields_on_substitute() -> None:
     `DaemonStore.execute`, where the daemon substitutes first. The store is
     never started here: the yield happens before any database is touched.
     """
-    store = LocalDBStore(
+    store = local_store_for(
         LocalSocketStoreSpec(
             store_id=StoreId("local"),
             store_path=Path("/"),

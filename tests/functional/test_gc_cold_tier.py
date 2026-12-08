@@ -25,7 +25,7 @@ from pynixd.connection import Connection
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.exceptions import BackendError, CacheFault
 from pynixd.gc import Collector
-from pynixd.store import LocalDBStore, S3BinaryCacheStore, Store
+from pynixd.store import S3BinaryCacheStore, Store, local_store_for
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from pynixd_store.gc_sql import Bound, SqlPlan
@@ -85,7 +85,7 @@ async def _pynixd(
     cold = S3BinaryCacheSpec(
         bucket="cache", endpoint=endpoint, region="us-east-1", secret_key=key, gc_cold=True, gc_cold_verify=verify
     )
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec), StoreId("cold"): cold.to_store("cold")}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec), StoreId("cold"): cold.to_store("cold")}
     async with Server(
         stores=stores,
         unix_path=_socket(tmp_path),

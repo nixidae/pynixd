@@ -23,7 +23,7 @@ from pynixd.serde import (
     DerivationOutput,
     StorePath,
 )
-from pynixd.store import ExternalUnixStore, LocalDBStore
+from pynixd.store import ExternalUnixStore, local_store_for
 from pynixd.store.base import get_current_system
 from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
@@ -83,7 +83,7 @@ async def _client(
     )
     async with (
         Server(
-            stores={StoreId("local"): LocalDBStore(spec)},
+            stores={StoreId("local"): local_store_for(spec)},
             unix_path=socket,
             ssh_port=None,
             http_port=None,

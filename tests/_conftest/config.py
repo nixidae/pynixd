@@ -15,7 +15,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.op_routes import OpRoute
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from tests._conftest import abandoned_probe, asyncgen_probe, invariants, loop_audit
 from tests._conftest.constants import (
     _NO_PROBE_FEATURE_MATRIX,
@@ -264,7 +264,7 @@ async def pynixd_server(
     rmtree_robust(builder_path)
     rmtree_robust(socket_path)
 
-    local_store = LocalDBStore(
+    local_store = local_store_for(
         make_test_spec(
             store_id="local",
             store_path=local_path,
@@ -272,7 +272,7 @@ async def pynixd_server(
             nix_bin=str(NIX_BIN),
         ),
     )
-    builder_store = LocalDBStore(
+    builder_store = local_store_for(
         make_test_spec(
             store_id="builder",
             store_path=builder_path,

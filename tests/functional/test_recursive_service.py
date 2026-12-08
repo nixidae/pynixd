@@ -12,8 +12,9 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus, DerivationOutput
 from pynixd.session import Session, entered
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from pynixd.store.base import get_current_system
+from pynixd.store.served import ServedLocalStore
 from pynixd_store.builder import local as local_builder
 from pynixd_store.builder.local import LocalBuildResult
 from pynixd_store.store_path import StorePath
@@ -63,10 +64,10 @@ def _request() -> BuildDerivationRequest:
     )
 
 
-def _store(tmp_path: Path) -> LocalDBStore:
+def _store(tmp_path: Path) -> ServedLocalStore:
     store_path = tmp_path / "store"
     store_path.mkdir()
-    return LocalDBStore(
+    return local_store_for(
         make_test_spec(
             store_id="local",
             store_path=store_path,

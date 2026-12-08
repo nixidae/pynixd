@@ -48,6 +48,7 @@ if TYPE_CHECKING:
         ProbeState as ProbeState,
         ScheduledStore as ScheduledStore,
     )
+    from .served import local_store_for as local_store_for
     from .ssh import (
         SSHSocketStore as SSHSocketStore,
         SSHSubprocessStore as SSHSubprocessStore,
@@ -72,6 +73,7 @@ ORIGIN: dict[str, str] = {
     "SSHSubprocessStore": "ssh",
     "Store": "base",
     "get_current_system": "base",
+    "local_store_for": "served",
     "open_postgres_db": "postgres",
     "resolve_aws_credentials": "s3_binary_cache",
 }
@@ -99,6 +101,7 @@ __all__ = [
     "is_binary_cache",
     "is_gha_cache",
     "is_http_binary_cache",
+    "local_store_for",
     "open_postgres_db",
     "resolve_aws_credentials",
 ]

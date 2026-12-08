@@ -31,7 +31,7 @@ from pynixd import Server
 from pynixd.connection import Connection
 from pynixd.serde import AddToStoreRequest, QueryPathInfoRequest
 from pynixd.serde.context import ReadContext
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from pynixd_store.content_address import ContentAddress as StoreContentAddress, Method, content_addressed_path
@@ -98,7 +98,7 @@ async def _session(tmp_path: Path, *, column: bool) -> tuple[bool, str, str, str
         daemon=False,
         op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
     )
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, unix_path=socket_path, ssh_port=None, http_port=None):
         link = await open_unix_connection(socket_path)
         conn = Connection(UnixNixReader(link, identifier="test"), UnixNixWriter(link, identifier="test"), "test-prov")

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from tests._conftest.config import make_test_spec
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.postgres import is_lane_store, lane_postgres
@@ -43,6 +43,6 @@ async def nix_cli_store(root: Path, **config: Any) -> AsyncIterator[str]:
             nix_config=for_test_store(substituters=(), **config),
         )
         async with Server(
-            stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None
+            stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
         ):
             yield f"unix://{socket}?root={root}"

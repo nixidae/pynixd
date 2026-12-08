@@ -18,7 +18,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import SSHSubprocessStoreSpec
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore, SSHSubprocessStore
+from pynixd.store import SSHSubprocessStore, local_store_for
 from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -51,7 +51,10 @@ async def test_an_output_a_builder_built_carries_the_local_store_s_signature(tmp
         op_routes={"BuildDerivation": OpRoute.pynixd},
     )
     async with Server(
-        stores={StoreId("local"): LocalDBStore(builder_spec)}, ssh_port=0, http_port=None, ssh_admin_keys=[admin_keys]
+        stores={StoreId("local"): local_store_for(builder_spec)},
+        ssh_port=0,
+        http_port=None,
+        ssh_admin_keys=[admin_keys],
     ) as builder:
         remote = SSHSubprocessStore(
             SSHSubprocessStoreSpec(
@@ -67,7 +70,7 @@ async def test_an_output_a_builder_built_carries_the_local_store_s_signature(tmp
         )
         nix_config = for_test_store(substituters=())
         nix_config.secret_key_files = [str(key)]
-        store = LocalDBStore(
+        store = local_store_for(
             make_test_spec(
                 store_id="local",
                 store_path=tmp_path / "central",

@@ -32,7 +32,7 @@ from pynixd.serde import (
     QueryClosureWithInfoResponse,
     SetOptionsRequest,
 )
-from pynixd.store import LocalDBStore, LocalStore
+from pynixd.store import LocalStore, local_store_for
 from pynixd_store.build_stats import BuildObservation, identity_of
 from pynixd_store.instance_state import OBSERVATIONS_KEPT, InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
@@ -171,7 +171,7 @@ async def test_build_stats_recording(tmp_path: Path) -> None:
     pynixd_local_path.mkdir(parents=True, exist_ok=True)
     pynixd_remote_path.mkdir(parents=True, exist_ok=True)
 
-    pynixd_local = LocalDBStore(
+    pynixd_local = local_store_for(
         # The row under test is the remote's. With `remote_setup_seconds`
         # the local store ranks first for this build. Issue nixidae/nixidae#1125.
         make_test_spec(store_id="local", store_path=pynixd_local_path, no_probe=True, no_schedule=True),
@@ -259,7 +259,7 @@ async def test_scheduler_local_fasttrack(tmp_path: Path) -> None:
     pynixd_local_path.mkdir(parents=True, exist_ok=True)
     pynixd_remote_path.mkdir(parents=True, exist_ok=True)
 
-    pynixd_local = LocalDBStore(
+    pynixd_local = local_store_for(
         # A derivation with no outputs only a daemon starts; pynixd's builder refuses it.
         make_test_spec(daemon=True, store_id="local", store_path=pynixd_local_path, no_probe=True),
     )
@@ -409,7 +409,7 @@ async def test_expected_build_ms_is_the_median_of_the_identity(tmp_path: Path) -
     with closing(sqlite3.connect(db_file)) as conn, conn:
         conn.execute("CREATE TABLE ValidPaths (id INTEGER PRIMARY KEY, path TEXT UNIQUE)")
 
-    pynixd_local = LocalDBStore(
+    pynixd_local = local_store_for(
         make_test_spec(store_id="local", store_path=pynixd_local_path, no_probe=True),
     )
     async with await LocalStoreDB.open(StoreLayout.chroot(pynixd_local_path)) as db:
@@ -468,7 +468,7 @@ async def test_scheduler_skips_saturated_store(tmp_path: Path) -> None:
     rmtree_robust(pynixd_busy_path)
     rmtree_robust(pynixd_free_path)
 
-    pynixd_local = LocalDBStore(
+    pynixd_local = local_store_for(
         make_test_spec(store_id="local", store_path=pynixd_local_path, no_probe=True),
     )
     pynixd_busy = CpuUtilTestStore(

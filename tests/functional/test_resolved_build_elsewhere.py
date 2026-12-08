@@ -15,7 +15,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import PynixdSettings, ReverseAcceptorSettings, ReverseInitiatorSettings, StoreRankingSettings
-from pynixd.store import LocalDBStore, LocalSocketStore
+from pynixd.store import LocalSocketStore, local_store_for
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_ca_derivations, host_daemon_substituters
 from tests.conftest import CLIENT_BIN, STORE_PREFIX, TEST_NIX, make_test_spec, rmtree_robust, run_subproc
@@ -52,12 +52,12 @@ async def test_a_resolved_build_in_another_local_store_reads_back(tmp_path: Path
     rmtree_robust(local_path)
     rmtree_robust(builder_path)
     # No system for the local store, so the builder store builds every derivation.
-    local = LocalDBStore(
+    local = local_store_for(
         make_test_spec(
             store_id="local", store_path=local_path, nix_config=SESSION_NIX_CONFIG, no_probe=True, feature_matrix={}
         )
     )
-    builder = LocalDBStore(
+    builder = local_store_for(
         make_test_spec(store_id="builder", store_path=builder_path, nix_config=SESSION_NIX_CONFIG, no_probe=True)
     )
     socket = tmp_path / "pynixd.sock"

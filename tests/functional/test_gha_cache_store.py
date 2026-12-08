@@ -15,7 +15,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import GhaCacheSpec
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore
+from pynixd.store import Store, local_store_for
 from tests._conftest.gha_cache_fake import serve_fake_gha_cache
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -65,7 +65,7 @@ async def test_a_built_output_reaches_a_fresh_store_through_the_cache(tmp_path: 
                 op_routes={"BuildDerivation": OpRoute.pynixd},
             )
             cache = GhaCacheSpec(credentials_file=credentials).to_store("gha")
-            stores = {StoreId("local"): LocalDBStore(spec), StoreId("gha"): cache}
+            stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec), StoreId("gha"): cache}
             async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None):
                 build = [NIX_BIN, "build", "--store", f"unix://{socket}", "--impure", "--no-link", "--print-out-paths"]
                 if name == "reader":

@@ -12,7 +12,8 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, OverlaySpec
 from pynixd.exceptions import NoDaemonError
 from pynixd.op_routes import OpRoute
-from pynixd.store.bucket_store import BucketStore, local_store_for
+from pynixd.store import local_store_for
+from pynixd.store.bucket_store import BucketStore
 from pynixd.store.engine_store import engine_store_of
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore
 from pynixd.store.local_db import DiskDBStore, LocalDBStore
@@ -123,7 +124,7 @@ def test_each_class_refuses_the_other_s_spec() -> None:
 
 
 def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
-    store = LocalDBStore(_spec(bucket=None))
+    store = local_store_for(_spec(bucket=None))
     assert not isinstance(store.engine.content, BucketContent)
     assert store.engine.keeps_files
     assert store.engine_store.bucket is None

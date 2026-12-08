@@ -25,7 +25,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from pynixd_store.collect import SYNC_AFTER_ROOTS
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -60,7 +60,7 @@ async def _serve(tmp_path: Path, **spec_args: Any) -> AsyncIterator[tuple[str, S
         nix_config=for_test_store(substituters=()),
         **spec_args,
     )
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None) as s:
         yield f"unix://{socket}?root={root}", s
 

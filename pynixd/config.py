@@ -965,8 +965,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
 
     def to_store(self, store_id: str) -> LocalStore | LocalDBStore | BucketStore:
         """Build a ``LocalStore``, a ``LocalDBStore`` or a ``BucketStore`` from this spec."""
-        from .store.bucket_store import local_store_for
         from .store.local_daemon import LocalStore
+        from .store.served import local_store_for
 
         spec = self.model_copy(update={"store_id": StoreId(store_id)})
         if spec.mode.reads_database:

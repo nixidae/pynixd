@@ -11,7 +11,7 @@ import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from tests.conftest import make_test_spec
 
 """
@@ -42,7 +42,7 @@ def test_start_failure_tears_down_started_state(tmp_path: Path) -> None:
         raise RuntimeError("repro61: trust_policy failed")
 
     async def start() -> None:
-        local_store = LocalDBStore(
+        local_store = local_store_for(
             make_test_spec(store_id="local", store_path=store_path, no_probe=True),
         )
         server = Server(

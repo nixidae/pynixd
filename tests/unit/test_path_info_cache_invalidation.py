@@ -43,8 +43,8 @@ from pynixd.serde import (
     UnkeyedValidPathInfo,
     ValidPathInfo,
 )
+from pynixd.store import local_store_for
 from pynixd.store.daemon import DaemonStore
-from pynixd.store.local_db import LocalDBStore
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -197,7 +197,7 @@ def test_an_engine_write_forgets_what_the_daemon_client_cached(tmp_path: Path) -
     client answers `QueryPathInfo` on the daemon route from its own cache. Two
     caches would let that route answer with the info from before the write.
     """
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path))
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path))
     store.daemon_client.add_path_info(_info("old"))
 
     store.engine.invalidate_path_info_cache_for(PATH)

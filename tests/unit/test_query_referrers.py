@@ -17,7 +17,7 @@ from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.query_referrers import QueryReferrersRequest
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.serde import StorePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
 
@@ -46,7 +46,7 @@ def _store_db(root: Path) -> None:
 
 
 async def _referrers(root: Path, path: str) -> set[str]:
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
     async with await LocalStoreDB.open(StoreLayout.chroot(root)) as store.engine.db:
         answer = await store.engine_store.own_query_referrers(QueryReferrersRequest(path=StorePath(path=path)))
     return {str(found) for found in answer.paths}

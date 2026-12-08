@@ -16,7 +16,7 @@ from pynixd.pod_build import arm, nest
 from pynixd.provisioning.ticket import JoinTicket
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, DerivationOutput
 from pynixd.service import Forward, served
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd.store.base import get_current_system
 from pynixd_store.builder.settings import BuildSettings
 from pynixd_store.store_path import StorePath
@@ -50,7 +50,7 @@ def _request() -> BuildDerivationRequest:
 
 
 async def test_the_pod_s_sandbox_builds_with_central_s_plan(tmp_path: Path) -> None:
-    store = LocalDBStore(
+    store = local_store_for(
         make_test_spec(
             store_id="local",
             store_path=tmp_path / "pod",
@@ -79,7 +79,7 @@ async def test_a_nested_pod_s_service_forwards_to_central_and_its_sandbox_serves
     tmp_path: Path,
 ) -> None:
     """`pod_build.nest`: the fronts' service, and so each recursive-nix build's, forwards its builds to central."""
-    store = LocalDBStore(
+    store = local_store_for(
         make_test_spec(
             store_id="local",
             store_path=tmp_path / "pod",

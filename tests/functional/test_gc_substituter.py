@@ -25,7 +25,7 @@ from pynixd.connection import Connection
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from pynixd.write_router import WriteRouter
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -112,7 +112,7 @@ async def _pynixd(
         # On SQLite: Nix's CLI fills the lab store.
         postgres=None,
     )
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     if url is not None:
         cache = HTTPBinaryCacheSpec(store_id=StoreId("upstream"), url=url, gc_defer=gc_defer)
         stores[StoreId("upstream")] = cache.to_store("upstream")

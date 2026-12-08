@@ -19,7 +19,7 @@ from nix_daemon_protocol.query_active_builds import QueryActiveBuildsRequest
 from pynixd import Server
 from pynixd.connection import Connection
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests._conftest.nix_config import for_test_store
@@ -48,7 +48,9 @@ async def _serve(tmp_path: Path, route: OpRoute) -> AsyncIterator[tuple[str, Pat
         nix_config=for_test_store(substituters=()),
         op_routes={"BuildDerivation": route},
     )
-    async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None):
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    ):
         yield f"unix://{socket}?root={root}", socket
 
 

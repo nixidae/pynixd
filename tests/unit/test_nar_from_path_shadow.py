@@ -17,7 +17,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.nar import NarRegular, write_nar
 from pynixd.serde import StorePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd.store.nar_reader import NarShadow
 
 if TYPE_CHECKING:
@@ -36,7 +36,7 @@ async def _shadow(root: Path, theirs: bytes, *, present: bool = True) -> None:
     if present:
         (root / "nix" / "store").mkdir(parents=True)
         (root / "nix" / "store" / NAME).write_bytes(b"hello")  # noqa: ASYNC240 -- test setup
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=STORE, store_path=root))
+    store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=root))
     shadow = NarShadow(store.engine_store, StorePath(path=f"/nix/store/{NAME}"))
     await shadow.dump()
     shadow.theirs.update(theirs)

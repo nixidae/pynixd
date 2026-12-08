@@ -14,7 +14,8 @@ import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
+from pynixd.store.served import ServedLocalStore
 from tests._conftest.import_lab import IA, IMPORT_OPS, REFS, VALID_PATHS, lab, rows, run
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec
@@ -25,8 +26,8 @@ if TYPE_CHECKING:
 BUILDER = StoreId("builder")
 
 
-def _store(store_id: str, root: Path, route: str) -> LocalDBStore:
-    return LocalDBStore(
+def _store(store_id: str, root: Path, route: str) -> ServedLocalStore:
+    return local_store_for(
         make_test_spec(
             store_id=store_id,
             store_path=root,

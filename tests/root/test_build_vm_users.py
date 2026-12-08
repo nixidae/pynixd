@@ -20,7 +20,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import BuildVmSpec
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -93,7 +93,9 @@ async def _serve(tmp_path: Path, *, experimental_features: tuple[str, ...] = ())
         op_routes={"BuildDerivation": OpRoute.pynixd},
         build_vm=BuildVmSpec(memory_mib=512, cpus=1),
     )
-    async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None):
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    ):
         yield f"unix://{socket}?root={root}", root
 
 

@@ -17,8 +17,10 @@ import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec, PynixdSettings
+from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
 from pynixd.store.local_db import LocalDBStore
+from pynixd.store.served import ServedLocalStore
 from pynixd_store.local_store_db import LocalStoreDB, resolve_db_path
 from pynixd_store.store_layout import StoreLayout
 
@@ -76,8 +78,8 @@ class TestOverlayRefusal:
     left to the operator.
     """
 
-    def _store(self, extra_args: list[str]) -> LocalDBStore:
-        return LocalDBStore(
+    def _store(self, extra_args: list[str]) -> ServedLocalStore:
+        return local_store_for(
             LocalSocketStoreSpec(
                 store_id=StoreId("local"),
                 store_path=Path("/"),

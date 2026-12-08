@@ -26,7 +26,7 @@ from pynixd.config import PynixdSettings
 from pynixd.connection import Connection
 from pynixd.exceptions import BackendError
 from pynixd.serde import SetOptionsRequest
-from pynixd.store import LocalDBStore, SSHSubprocessStore, Store
+from pynixd.store import SSHSubprocessStore, Store, local_store_for
 from pynixd.substituters import ClientSubstituters
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
@@ -81,7 +81,7 @@ async def _source(tmp_path: Path) -> AsyncIterator[tuple[Server, asyncssh.SSHKey
     host_key.write_private_key(str(host_key_path))
     # On SQLite: Nix's CLI fills the source store.
     spec = make_test_spec(store_id="local", store_path=store_dir, no_probe=True, postgres=None)
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(
         stores=stores, unix_path=tmp_path / "source.sock", ssh_port=0, ssh_host_key=host_key_path, http_port=None
     ) as server:
@@ -119,7 +119,7 @@ async def _ensure(tmp_path: Path, target: Path, url: str, parent: str, *, daemon
         if daemon
         else make_test_spec(store_id="local", store_path=target, no_probe=True, daemon=False, pynixd_writes=True)
     )
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     socket = tmp_path / "target.sock"
     async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None) as server:
         link = await open_unix_connection(socket)
@@ -181,7 +181,7 @@ async def test_a_signature_added_after_a_refusal_is_seen(tmp_path: Path) -> None
             store_id="local", store_path=target, no_probe=True, daemon=False, pynixd_writes=True, nix_config=config
         )
         await stack.enter_async_context(
-            Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None)
+            Server(stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None)
         )
         options = _options()
 

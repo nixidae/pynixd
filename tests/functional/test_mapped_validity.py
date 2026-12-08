@@ -15,7 +15,7 @@ import anyio
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.serde import IsValidPathRequest, QueryPathInfoRequest, QueryValidPathsRequest, StorePath
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from tests._conftest.import_lab import IA, REFS, client, lab, rows
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import make_test_spec
@@ -41,9 +41,9 @@ async def test_a_mapped_path_is_valid_only_while_its_backend_holds_it(tmp_path: 
     [tree] = [ref for referrer, ref in rows(a, REFS) if referrer == IA and ref != IA]
     socket = tmp_path / "pynixd.sock"
     stores: dict[StoreId, Store] = {
-        StoreId("local"): LocalDBStore(_spec("local", tmp_path / "b")),
+        StoreId("local"): local_store_for(_spec("local", tmp_path / "b")),
         # On SQLite: Nix's CLI fills the backend's store.
-        BUILDER: LocalDBStore(_spec("builder", a, postgres=None)),
+        BUILDER: local_store_for(_spec("builder", a, postgres=None)),
     }
     async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None) as server:
         locations = server.ctx.output_locations

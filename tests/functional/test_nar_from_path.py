@@ -16,7 +16,7 @@ import anyio
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.serde import StorePath
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import LocalDBStore, Store, local_store_for
 from tests.conftest import NIX_BIN, make_test_spec
 
 if TYPE_CHECKING:
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 async def _pynixd(store_path: Path) -> AsyncIterator[Server]:
     # On SQLite: Nix's CLI fills the store.
     spec = make_test_spec(store_id="local", store_path=store_path, no_probe=True, postgres=None)
-    stores: dict[StoreId, Store] = {StoreId("local"): LocalDBStore(spec)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, ssh_port=None, http_port=None) as server:
         yield server
 

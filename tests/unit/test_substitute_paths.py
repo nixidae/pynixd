@@ -26,7 +26,8 @@ from pynixd.goals.substitute import SubstituteAttempt, SubstitutePathGoal
 from pynixd.goals.substitute_paths import ensure_path, no_substituter, pynixd_substitutes, substitute_paths
 from pynixd.op_routes import OpRoute
 from pynixd.serde import IsValidPathRequest, IsValidPathResponse, QueryValidPathsResponse, StorePath as WirePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
+from pynixd.store.served import ServedLocalStore
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 from tests._conftest.wire_answers import valid_path_over_execute
@@ -177,8 +178,8 @@ class TestSubstitutePaths:
         assert client.logs[-1] == f"\x1b[35;1mwarning:\x1b[0m build of {magenta(names)} failed\n"
 
 
-def _local(root: Path, **routes: OpRoute) -> LocalDBStore:
-    return LocalDBStore(
+def _local(root: Path, **routes: OpRoute) -> ServedLocalStore:
+    return local_store_for(
         LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root, op_routes=routes, pynixd_writes=True)
     )
 
@@ -211,7 +212,7 @@ class TestWhoSubstitutes:
 
     def test_the_route_needs_pynixd_writes(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="writes the store"):
-            LocalDBStore(
+            local_store_for(
                 LocalSocketStoreSpec(
                     store_id=StoreId("local"), store_path=tmp_path, op_routes={"EnsurePath": OpRoute.pynixd}
                 )

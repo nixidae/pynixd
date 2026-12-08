@@ -15,7 +15,8 @@ from prometheus_client import REGISTRY
 
 from pynixd.op_routes import OpRoute
 from pynixd.serde import IsValidPathRequest
-from pynixd.store import LocalDBStore, LocalSocketStore
+from pynixd.store import LocalSocketStore, local_store_for
+from pynixd.store.served import ServedLocalStore
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd_store.store_path import StorePath
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -29,7 +30,7 @@ def _shadow_matches(store_id: str) -> float:
     return REGISTRY.get_sample_value("pynixd_op_shadow_total", labels) or 0.0
 
 
-def _written_to_the_daemon(store: LocalDBStore) -> int:
+def _written_to_the_daemon(store: ServedLocalStore) -> int:
     """Bytes the store wrote to its daemon's transfer connections; a daemonless store has none."""
     return sum(pool.traffic_totals()[1] for pool in store.daemon_client.pools if pool.lane == "transfer")
 
@@ -45,7 +46,7 @@ async def test_a_copy_reads_the_source_on_the_route_of_op_38(tmp_path: Path, rou
     path = StorePath(stdout.strip())
     store_id = f"nar-reader-{route}"
 
-    src = LocalDBStore(
+    src = local_store_for(
         # On SQLite: Nix's CLI fills the source store.
         make_test_spec(
             store_id=store_id, store_path=src_root, no_probe=True, op_routes={"NarFromPath": route}, postgres=None

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.serde import BuildResultStatus, LogNext
-from pynixd.store import LocalDBStore, Store
+from pynixd.store import Store, local_store_for
 from pynixd_store.builder import local as local_builder
 from pynixd_store.builder.local import LocalBuildResult
 from pynixd_store.builder.usage import BuildUsage, UsageSource
@@ -62,7 +62,7 @@ async def test_the_oom_killer_halves_the_cores_until_another_failure(
         daemon=False,
         op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
     )
-    store = LocalDBStore(spec)
+    store = local_store_for(spec)
     sandbox = store.sandbox_builder
     assert sandbox is not None
     stores: dict[StoreId, Store] = {StoreId("local"): store}

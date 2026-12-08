@@ -26,7 +26,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import BuildVmSpec
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.builder import cgroup as build_cgroup
 from pynixd_store.db_migrations import BUILD_OBSERVATION_SAMPLE_TABLE, BUILD_OBSERVATION_TABLE
 from tests._conftest.config import NIX_GIT_BIN
@@ -139,7 +139,9 @@ async def _serve(
         build_vm=vm,
         **spec_args,
     )
-    async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None):
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    ):
         yield f"unix://{socket}?root={root}"
 
 

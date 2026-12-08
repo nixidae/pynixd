@@ -19,7 +19,8 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.op_routes import OpRoute, Owned, routes_for
 from pynixd.serde import IsValidPathRequest, IsValidPathResponse, QueryPathInfoRequest, QueryPathInfoResponse, StorePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
+from pynixd.store.served import ServedLocalStore
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
 
@@ -44,9 +45,9 @@ def _store_db(root: Path) -> None:
         conn.execute("INSERT INTO ValidPaths (id, path, registrationTime) VALUES (1, ?, 0)", (HELLO,))
 
 
-def _store(root: Path, **routes: OpRoute) -> tuple[LocalDBStore, list[Any]]:
+def _store(root: Path, **routes: OpRoute) -> tuple[ServedLocalStore, list[Any]]:
     """A store that never starts a daemon: its wire says every path is invalid."""
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=STORE, store_path=root, op_routes=routes))
+    store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=root, op_routes=routes))
     asked: list[Any] = []
 
     async def call(

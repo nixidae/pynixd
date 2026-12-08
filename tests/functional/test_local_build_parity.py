@@ -29,7 +29,7 @@ from prometheus_client import REGISTRY
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.op_routes import OpRoute
-from pynixd.store import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
 from tests._conftest.census import descendants
@@ -178,7 +178,9 @@ async def _serve(
         spec.extra_env["NIX_USER_CONF_FILES"] = str(conf)
         # The file holds the settings now: the store puts `nix_config` into the daemon's NIX_CONFIG.
         spec.nix_config = None
-    async with Server(stores={StoreId("local"): LocalDBStore(spec)}, unix_path=socket, ssh_port=None, http_port=None):
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    ):
         yield f"unix://{socket}?root={root}", root
 
 

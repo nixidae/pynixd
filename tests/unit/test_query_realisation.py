@@ -21,7 +21,7 @@ from nix_daemon_protocol.keyed_drv_output import KeyedDrvOutput
 from nix_daemon_protocol.query_realisation import QueryRealisationRequest
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.serde import StorePath
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from pynixd.trust import TrustPolicy
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
@@ -69,7 +69,7 @@ def _store_db(root: Path) -> None:
 async def _ask(
     root: Path, request: QueryRealisationRequest, *, reads_paths: bool, features: tuple[str, ...] = ("ca-derivations",)
 ) -> QueryRealisationResponse | None:
-    store = LocalDBStore(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
     store.daemon_client._trust_policy = TrustPolicy(experimental_features=features)
     store.daemon_client._features = {FEATURE_REALISATION_WITH_PATH} if reads_paths else set()
     async with await LocalStoreDB.open(StoreLayout.chroot(root)) as store.engine.db:

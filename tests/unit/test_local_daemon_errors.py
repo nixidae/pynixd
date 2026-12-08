@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store import local_store_for
 from tests.conftest import make_test_spec
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ async def test_a_daemon_that_dies_reports_what_the_daemon_said(tmp_path: Path) -
     only thing a failed start-up could report. The real cause was never
     printed. This test is what keeps the real cause printed.
     """
-    store = LocalDBStore(
+    store = local_store_for(
         make_test_spec(
             store_id="fake-daemon",
             store_path=tmp_path / "store",

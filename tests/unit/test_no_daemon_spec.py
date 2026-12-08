@@ -14,9 +14,9 @@ from pynixd.config import LocalSocketStoreSpec
 from pynixd.exceptions import NoDaemonError
 from pynixd.op_routes import OpRoute
 from pynixd.serde import IsValidPathRequest, StorePath
+from pynixd.store import local_store_for
 from pynixd.store.daemon import DaemonStore
 from pynixd.store.local_daemon import LocalStore
-from pynixd.store.local_db import LocalDBStore
 from pynixd.store.no_daemon import NoDaemonStore
 
 _NIX_2_35 = {FEATURE_REALISATION_WITH_PATH, FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS}
@@ -43,8 +43,8 @@ def test_a_store_with_no_daemon_refuses_what_needs_one(update: dict[str, Any], m
 
 
 def test_the_mode_picks_the_daemon_side_of_the_store() -> None:
-    assert type(LocalDBStore(_spec())._daemon) is NoDaemonStore
-    assert type(LocalDBStore(_spec(daemon=True))._daemon) is LocalStore
+    assert type(local_store_for(_spec()).engine_store.host) is NoDaemonStore
+    assert type(local_store_for(_spec(daemon=True)).engine_store.host) is LocalStore
 
 
 def test_each_daemon_side_refuses_the_other_mode() -> None:
@@ -55,14 +55,14 @@ def test_each_daemon_side_refuses_the_other_mode() -> None:
 
 
 def test_every_answer_takes_the_pynixd_route() -> None:
-    store = LocalDBStore(_spec())
+    store = local_store_for(_spec())
     assert set(store.routes.values()) == {OpRoute.pynixd}
 
 
 async def test_the_daemon_client_refuses_by_name_and_starts_nothing() -> None:
-    store = LocalDBStore(_spec())
-    await store._daemon.ensure_daemon()
-    assert not isinstance(store._daemon, DaemonStore)
+    store = local_store_for(_spec())
+    await store.engine_store.host.ensure_daemon()
+    assert not isinstance(store.engine_store.host, DaemonStore)
     with pytest.raises(NoDaemonError, match="no answer of its own to IsValidPathRequest"):
         await store.call(IsValidPathRequest(path=StorePath(path="/nix/store/" + "a" * 32 + "-x")))
     with pytest.raises(NoDaemonError, match="a connection to the daemon"):
@@ -71,7 +71,7 @@ async def test_the_daemon_client_refuses_by_name_and_starts_nothing() -> None:
 
 def test_the_store_offers_what_nix_2_35_offers() -> None:
     """pynixd reads realisations from `BuildTraceV3`, the table of the schema `open_local_store` creates."""
-    assert LocalDBStore(_spec()).features == _NIX_2_35
+    assert local_store_for(_spec()).features == _NIX_2_35
 
 
 @pytest.mark.parametrize(("postgres", "offered"), [(None, set()), ({"conninfo": "dbname=nix"}, _NIX_2_35)])
