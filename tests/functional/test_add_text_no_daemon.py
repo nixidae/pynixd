@@ -1,4 +1,4 @@
-"""`LocalDBStore.add_text_to_store` on a store with no daemon: the path `builtins.toFile` gives, in the store's database."""
+"""`LocalEngineStore.add_text_to_store` on a store with no daemon: the path `builtins.toFile` gives, in the store's database."""
 
 from __future__ import annotations
 

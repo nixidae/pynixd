@@ -67,7 +67,7 @@ class NoDaemonStore(LocalHost):
 
     @property
     def probes_own_builder(self) -> bool:
-        """Whether `LocalDBStore` proves what this store builds; not with `probe: false` or a `feature_matrix`."""
+        """Whether `EngineStore` proves what this store builds; not with `probe: false` or a `feature_matrix`."""
         return self._probe
 
     async def _prepare(self) -> None:

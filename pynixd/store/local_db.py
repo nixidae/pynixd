@@ -32,7 +32,6 @@ from .base import Store, marking
 from .engine_store import EngineStore, engine_store_of, route_of
 from .local_daemon import LocalStore
 from .marks import referenced_paths
-from .no_daemon import NoDaemonStore
 from .sandbox_builder import PostBuildHook, SandboxBuilder
 from .wire_methods import WireBuilds, WireIndex, WireWrites
 
@@ -124,7 +123,10 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
         self.routes = table.routes
         #: pynixd's own local store (`docs/design/store-engine.md`): the engine, its lifetime and its writer.
         self.engine_store: EngineStore = EngineStore(spec, table)
-        self._daemon = self.engine_store.host
+        host = self.engine_store.host
+        if not isinstance(host, LocalStore):
+            raise TypeError(f"store {spec.store_id} runs no daemon, and `_refuse_unrouted` let it through")
+        self._daemon: LocalStore = host
         # One cache: an engine write forgets the entry that a daemon answer reads.
         self.path_info_cache = self._daemon.path_info_cache
         self.layout = self._daemon.layout
@@ -155,12 +157,12 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     # ── The daemon client ───────────────────────────────────────────
 
     @property
-    def daemon_client(self) -> LocalStore | NoDaemonStore:
+    def daemon_client(self) -> LocalStore:
         return self._daemon
 
     @property
-    def local_builder(self) -> LocalStore | NoDaemonStore:
-        """The daemon, or pynixd's own builder when the mode runs none."""
+    def local_builder(self) -> LocalStore:
+        """The daemon: it takes each build the sandbox refuses."""
         return self._daemon
 
     @property
@@ -173,14 +175,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
     @property
     def proven_feature_matrix(self) -> dict[str, set[str]] | None:
-        """`SandboxBuilder.probe`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved."""
-        if (
-            isinstance(self._daemon, NoDaemonStore)
-            and self._daemon.probes_own_builder
-            and self.sandbox_builder is not None
-        ):
-            return self._daemon.feature_matrix
-        return None
+        return self.engine_store.proven_feature_matrix
 
     @property
     def is_healthy(self) -> bool:
@@ -411,11 +406,7 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
     @property
     def keeps_provenance(self) -> bool:
-        """Both writers and the fast reads keep it: the database, when pynixd reads one, and the daemon, when one runs."""
-        db = self.engine.db
-        if db.active and not db.sql.nix.provenance:
-            return False
-        return self._daemon.keeps_provenance if self.mode.has_daemon else db.active
+        return self.engine_store.keeps_provenance
 
 
 @final
