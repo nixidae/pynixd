@@ -895,6 +895,38 @@ suite prove that.
 9. **The split**, three landings, smallest first:
    - **9a. The bucket** is served as `EngineStore`, not `LocalDBStore`
      (after 2, 5 and 8). It proves P3 before the builder moves.
+     As built:
+     - `BucketStore` (`store/bucket_store.py`) is a `@final` `EngineStore`
+       that pynixd serves directly. `local_store_for(spec)` builds it for a
+       `bucket`, and a `LocalDBStore` otherwise. `BucketDBStore` is gone.
+     - `EngineStore` holds the wire answers (`OWNED`, `EXTENDED`, each
+       `own_*`) and answers each operation itself in `execute`. Nix's base
+       defaults (`wire_adapter`) do not answer in front of it: the engine
+       answers QueryValidDerivers, and the host refuses AddTempRoot, which
+       the handler answers for a client. `LocalDBStore` holds one and sends
+       it the batch ops and each op on the `pynixd` route; it keeps the
+       daemon and shadow routes.
+     - `engine_store_of(store)` and `route_of(store, op)` replace 17 of the
+       18 `isinstance(..., LocalDBStore)` sites. The NAR handler's
+       `_streams_for` asks for a `LocalDBStore` or an `EngineStore`.
+     - **Deviates from step 2:** a served engine store's plain reads go
+       through `execute`, as on every served store, and its wire answers
+       read the engine. Plain reads over the engine skip the access marks
+       of pynixd's own reads, which the collector reads.
+     - **Deviates:** `BucketStore` keeps `BuildingStore`. The goals send
+       EnsurePath and QueryMissing through `DaemonSubstitution(local,
+       local)`, which asks no ability; the host refuses them. It goes in 9c.
+     - **Deviates:** `LocalDBStore(spec)` still gives a `DiskDBStore`, and
+       refuses a bucket spec with the factory's name: 60 tests build one
+       that way. It goes with `LocalDBStore` in 9c.
+     - `EngineStore` answers for its host and its spec where `Store` has a
+       default that answers with no error: the daemon client, no local
+       builder for a store with no files here, the features and feature
+       matrix, version, health, provenance, header, nix.conf, the gc fields,
+       op 38's route and `read_nar`. A unit test holds each.
+     - Flake under host load:
+       `test_pool_lanes::test_state_shows_each_pool_and_who_waits` ran out
+       of its 1 s limit on a mock store; alone it passed 3 of 3 times.
    - **9b. The disk store with no daemon** is `LocalEngineStore` (after 7
      and 8).
    - **9c. The daemon store with routes** is `RoutedStore(LocalEngineStore,
@@ -914,6 +946,9 @@ and 4.
 What each step removes. The columns sum to the 22 sites, the 27
 annotations and the 108 methods of `LocalDBStore`. The rows of steps 2 and 5
 are as built; what they did not remove moved to the step that takes it.
+9a took its 39 methods from the rows of 9b, 9c and 10, and `_session_reader`,
+which step 1's row names, was still on `LocalDBStore` until 9a. Those rows
+keep the proposal's counts until their step recounts them.
 
 | step | sites | annotations | `LocalDBStore` methods |
 | --- | --- | --- | --- |
@@ -922,6 +957,7 @@ are as built; what they did not remove moved to the step that takes it.
 | 5 | 2: `handlers/_import.py:87`, `http_server.py:598` | 1: `http_server.py` | 4: `sign_pulled`, `sign_added`, `sign_paths`, `_substitutable_path_infos` |
 | 6 | — | 6: output mapping | 2: active builds |
 | 7 | 6: `recursive.py:287`, `instance.py:1098`, `pod_build.py:73`, `scheduler.py:184`, `:212`, `PodBuilder._farm_root` (`builders.py`) | 2: `scheduler.py` | 29: the sandbox builder's table |
+| 9a | — (17 sites ask `engine_store_of` and `route_of` until their own step) | — (the local store unions name `BucketStore`) | 39, to `EngineStore`: the wire answers (26 `own_*`, `own_answer`, the 4 batch ops), the lifetime (4), `_session_reader`, `_free_space`, `_auto_collect` |
 | 9b | 2: `goals/engine.py:127`, `instance.py:1263` | 5: `goals/engine.py`, REAPI (4) | 33: the engine family (32), `__init__` |
 | 9c | 10: `substitute_paths.py:52`, `goals/engine.py:363`, `nar_from_path.py:70`, `:71`, `:74`, `nar_reader.py:103`, `:140`, `:160`, `local_db.py:1956`, `instance.py:1126` | 8: `nar_from_path.py` (2), `nar_reader.py` (2), `config.py`, the local store in `context.py`, `proxy.py`, `instance.py` | 37: the routes (23), the daemon half (8), the three substitutable delegates, `op_sign_path_info`, `trust_policy`, `keeps_provenance` |
 | 10 | 2: `gc.py:834`, `goals/engine.py:305` | 5: `gc.py` (4), `cold_tier.py` | 2: `_free_space`, `_auto_collect` |
