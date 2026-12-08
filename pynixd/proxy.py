@@ -76,8 +76,8 @@ if TYPE_CHECKING:
     from .build_queue import BuildQueue
     from .context import PynixdContext
     from .scheduler import Scheduler
-    from .store import LocalDBStore, LocalStore, Store
-    from .store.bucket_store import BucketStore
+    from .store import LocalStore, Store
+    from .store.served import ServedLocalStore
     from .wire import NixReader, NixWriter
 
 from .store import DaemonStore as DaemonStore
@@ -224,7 +224,7 @@ class DaemonProxy:
         self._op_metrics: dict[tuple[str, str], metrics.OpSeries] = {}
 
     @property
-    def local_store(self) -> LocalStore | LocalDBStore | BucketStore:
+    def local_store(self) -> LocalStore | ServedLocalStore:
         """The local Nix store for direct store operations."""
         return self.ctx.local_store
 

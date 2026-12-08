@@ -17,6 +17,7 @@ from pynixd.store.bucket_store import BucketStore
 from pynixd.store.engine_store import engine_store_of
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore
 from pynixd.store.local_db import DiskDBStore, LocalDBStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd.store.no_daemon import NoDaemonStore
 from pynixd_store.bucket_content import BucketContent
 
@@ -110,8 +111,10 @@ def test_the_spec_builds_a_bucket_store_or_a_disk_store() -> None:
     """The path production takes: `LocalSocketStoreSpec.to_store` and `local_store_for`."""
     assert type(_spec().to_store("central")) is BucketStore
     assert type(local_store_for(_spec())) is BucketStore
-    assert type(_spec(bucket=None).to_store("central")) is DiskDBStore
-    assert type(local_store_for(_spec(bucket=None))) is DiskDBStore
+    assert type(_spec(bucket=None).to_store("central")) is LocalEngineStore
+    assert type(local_store_for(_spec(bucket=None))) is LocalEngineStore
+    assert type(_spec(bucket=None, daemon=True).to_store("central")) is DiskDBStore
+    assert type(local_store_for(_spec(bucket=None, daemon=True))) is DiskDBStore
 
 
 def test_each_class_refuses_the_other_s_spec() -> None:
@@ -121,6 +124,12 @@ def test_each_class_refuses_the_other_s_spec() -> None:
         DiskDBStore(_spec())
     with pytest.raises(TypeError, match="names no bucket"):
         BucketStore(_spec(bucket=None))
+    with pytest.raises(TypeError, match="keeps its paths in a bucket"):
+        LocalEngineStore(_spec())
+    with pytest.raises(TypeError, match="runs a daemon: `local_store_for` builds its store"):
+        LocalEngineStore(_spec(bucket=None, daemon=True))
+    with pytest.raises(TypeError, match="runs no daemon: `local_store_for` builds a `LocalEngineStore`"):
+        DiskDBStore(_spec(bucket=None))
 
 
 def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:

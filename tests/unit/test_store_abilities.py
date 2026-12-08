@@ -33,6 +33,7 @@ from pynixd.store.daemon import DaemonStore
 from pynixd.store.gha_cache import GhaCacheStore, WritableGhaCacheStore
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore, WritableLocalBinaryCacheStore
 from pynixd.store.local_db import DiskDBStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd.store.local_store_substituter import LocalStoreSubstituter
 from pynixd.store.s3_binary_cache import S3BinaryCacheStore, WritableS3BinaryCacheStore
 from tests._conftest.bare_store import bare
@@ -55,10 +56,11 @@ ABILITIES: frozenset[type[Ability]] = frozenset(
 )
 
 DATABASE = {WritableStore, IndexedStore, BuildingStore, GcStore, PolicyGcStore, SignatureStore, NarHashIndex}
-"""What both database stores have. `BuildingStore` stays until `DaemonSubstitution` takes EnsurePath and QueryMissing (step 9c)."""
+"""What every database store has. `BuildingStore` stays until `DaemonSubstitution` takes EnsurePath and QueryMissing (step 9c)."""
 
 DECLARED: dict[type[Store], set[type[Ability]]] = {
     DiskDBStore: DATABASE | {LogStore, VerifyStore, OptimiseStore, LocalFSStore, LocalBuildStore},
+    LocalEngineStore: DATABASE | {LogStore, VerifyStore, OptimiseStore, LocalFSStore, LocalBuildStore},
     BucketStore: DATABASE | {LogStore, VerifyStore},
     DaemonStore: {
         WritableStore,
@@ -112,7 +114,7 @@ def test_every_store_a_spec_builds_implements_its_abilities() -> None:
         if getattr(cls, "__final__", False) or not any(sub in classes for sub in cls.__subclasses__())
     }
     built -= ABILITIES
-    assert {DiskDBStore, BucketStore, WritableS3BinaryCacheStore, LocalStoreSubstituter} <= built
+    assert {DiskDBStore, BucketStore, LocalEngineStore, WritableS3BinaryCacheStore, LocalStoreSubstituter} <= built
     assert {cls.__name__: sorted(cls.__abstractmethods__) for cls in built if cls.__abstractmethods__} == {}
 
 

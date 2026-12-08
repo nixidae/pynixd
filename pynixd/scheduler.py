@@ -53,11 +53,11 @@ from .serde import (
 )
 from .service import served
 from .session import detached
-from .store import DaemonStore, LocalDBStore, ScheduledStore
-from .store.bucket_store import BucketStore
+from .store import DaemonStore, ScheduledStore
 from .store.build_pods import BuildPodStore
 from .store.engine_store import engine_store_of
 from .store.local_db import write_router
+from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
 from .system_features import effective_required_features
@@ -85,6 +85,8 @@ if TYPE_CHECKING:
     from .service import StoreService
     from .store.base import Store
     from .store.local_daemon import LocalStore
+    from .store.local_db import DiskDBStore
+    from .store.local_engine_store import LocalEngineStore
     from .store.sandbox_builder import SandboxBuilder
 
 log = structlog.get_logger(__name__)
@@ -225,34 +227,34 @@ class Scheduler:
         )
         local = self.local_store
         stream = functools.partial(stream_paths_store_to_store, flights=Flights())
-        self.executor: Executor[Builder, ScheduledStore, LocalStore | LocalDBStore | BucketStore, LocalDBStore] = (
-            Executor(
-                queue=self.queue,
+        self.executor: Executor[
+            Builder, ScheduledStore, LocalStore | ServedLocalStore, DiskDBStore | LocalEngineStore
+        ] = Executor(
+            queue=self.queue,
+            local=local,
+            local_builder=self.local_builder,
+            talks=lambda builder: builder.store,
+            post_build_hook=local.post_build_hook,
+            sandbox=self._sandbox_of,
+            pods=lambda builder: builder if isinstance(builder, PodBuilder) else None,
+            stores=lambda: self.stores,
+            settings=self.ranker.settings,
+            trigger=self.trigger,
+            stream=stream,
+            remote=RemoteBuild(
                 local=local,
-                local_builder=self.local_builder,
-                talks=lambda builder: builder.store,
-                post_build_hook=local.post_build_hook,
-                sandbox=self._sandbox_of,
-                pods=lambda builder: builder if isinstance(builder, PodBuilder) else None,
-                stores=lambda: self.stores,
-                settings=self.ranker.settings,
-                trigger=self.trigger,
                 stream=stream,
-                remote=RemoteBuild(
-                    local=local,
-                    stream=stream,
-                    current=self._current,
-                    strip_handled_features=self.allocator.strip_handled_features,
-                ),
-                marks=lambda: local.db,
-                records=lambda: ctx.instance_state,
-                signer=lambda: ctx.signer,
-                add_build_log=lambda name, text: write_router(local).add_build_log(name, text),
-                output_locations=ctx.output_locations,
-                trace=self.trace,
-                ca_derivations=lambda: "ca-derivations" in ctx.trust.experimental_features,
-                builder_may_come=self.placer.builder_may_come,
-            )
+                current=self._current,
+                strip_handled_features=self.allocator.strip_handled_features,
+            ),
+            marks=lambda: local.db,
+            records=lambda: ctx.instance_state,
+            signer=lambda: ctx.signer,
+            add_build_log=lambda name, text: write_router(local).add_build_log(name, text),
+            output_locations=ctx.output_locations,
+            trace=self.trace,
+            ca_derivations=lambda: "ca-derivations" in ctx.trust.experimental_features,
+            builder_may_come=self.placer.builder_may_come,
         )
         for builder in [*self.stores.values(), *([] if self.local_builder is None else [self.local_builder])]:
             self._watch(builder.store)

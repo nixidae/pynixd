@@ -63,9 +63,8 @@ from .psi import ReclaimSample
 from .session import current
 from .store.abilities import IndexedStore, require
 from .store.base import unmarked
-from .store.bucket_store import BucketStore
 from .store.engine_store import EngineStore, engine_store_of
-from .store.local_db import LocalDBStore
+from .store.served import ServedLocalStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -314,7 +313,7 @@ class Collector:
         return self._answered(merged, lines)
 
     @classmethod
-    def _settled_usage(cls, local: LocalStore | LocalDBStore | BucketStore) -> tuple[int, int] | None:
+    def _settled_usage(cls, local: LocalStore | ServedLocalStore) -> tuple[int, int] | None:
         """`_disk_usage` after the store's file system commits what it owes. Blocks: call it in a thread."""
         _planner_of(local).sync()
         return cls._disk_usage(local)
@@ -999,11 +998,11 @@ class Collector:
         return PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in deleted}, bytes=freed)
 
     @staticmethod
-    def _disk_usage(local: LocalStore | LocalDBStore | BucketStore) -> tuple[int, int] | None:
+    def _disk_usage(local: LocalStore | ServedLocalStore) -> tuple[int, int] | None:
         """`(used, total)` bytes of pressure on the filesystem holding the store. A `statvfs`: call it in a thread."""
         return _planner_of(local).disk_usage()
 
 
-def _planner_of(local: LocalStore | LocalDBStore | BucketStore) -> GarbagePlanner:
+def _planner_of(local: LocalStore | ServedLocalStore) -> GarbagePlanner:
     """The engine's view of *local*: its layout, and its database when it has one."""
     return GarbagePlanner(local.layout, local.db)

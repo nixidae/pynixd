@@ -6,16 +6,20 @@ from typing import TYPE_CHECKING
 
 from .bucket_store import BucketStore
 from .local_db import LocalDBStore
+from .local_engine_store import LocalEngineStore
 
 if TYPE_CHECKING:
     from ..config import LocalSocketStoreSpec
 
-type ServedLocalStore = LocalDBStore | BucketStore
+type ServedLocalStore = LocalDBStore | BucketStore | LocalEngineStore
 """What `local_store_for` builds."""
 
 
 def local_store_for(spec: LocalSocketStoreSpec) -> ServedLocalStore:
-    """pynixd's own store for *spec*: a `BucketStore` for a `bucket`, else a `LocalDBStore`."""
+    """pynixd's own store for *spec*: a `BucketStore` for a `bucket`, a `LocalEngineStore` for a disk with no
+    daemon, else a `LocalDBStore`, which routes each operation to the engine or the daemon."""
     if spec.bucket is not None:
         return BucketStore(spec)
+    if not spec.mode.has_daemon:
+        return LocalEngineStore(spec)
     return LocalDBStore(spec)

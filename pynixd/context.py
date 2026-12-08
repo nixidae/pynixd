@@ -35,9 +35,8 @@ if TYPE_CHECKING:
     from .session_builders import SessionBuilders
     from .signer import Signer
     from .store.base import Store
-    from .store.bucket_store import BucketStore
     from .store.local_daemon import LocalStore
-    from .store.local_db import LocalDBStore
+    from .store.served import ServedLocalStore
 
 
 log = structlog.get_logger(__name__)
@@ -177,7 +176,7 @@ class PynixdContext:
         del self.output_locations[path]
 
     @property
-    def local_store(self) -> LocalStore | LocalDBStore | BucketStore:
+    def local_store(self) -> LocalStore | ServedLocalStore:
         """The primary local Nix daemon store for this context."""
         return self._stores[LOCAL_STORE_ID]  # type: ignore[return-value]
 

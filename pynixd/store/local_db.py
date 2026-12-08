@@ -109,11 +109,11 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
 
     def __new__(cls, spec: LocalSocketStoreSpec) -> LocalDBStore:
         """`DiskDBStore`, as `pathlib.Path()` gives a `PosixPath`: it declares exactly the abilities its storage has."""
-        _refuse_a_bucket(spec)
+        _refuse_unrouted(spec)
         return object.__new__(DiskDBStore if cls is LocalDBStore else cls)
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
-        _refuse_a_bucket(spec)
+        _refuse_unrouted(spec)
         super().__init__(spec)
         #: Who answers, and whether the storage may change (`pynixd/store_mode.py`).
         self.mode = spec.mode
@@ -439,9 +439,12 @@ class DiskDBStore(LocalDBStore, LogStore, VerifyStore, OptimiseStore, LocalBuild
         return self.engine.files_of(path)
 
 
-def _refuse_a_bucket(spec: LocalSocketStoreSpec) -> None:
+def _refuse_unrouted(spec: LocalSocketStoreSpec) -> None:
+    """A store with nothing to route is an engine store: `local_store_for` builds it."""
     if spec.bucket is not None:
         raise TypeError(f"store {spec.store_id} keeps its paths in a bucket: `local_store_for` builds a `BucketStore`")
+    if not spec.mode.has_daemon:
+        raise TypeError(f"store {spec.store_id} runs no daemon: `local_store_for` builds a `LocalEngineStore`")
 
 
 def write_router(store: Store) -> WriteRouter:

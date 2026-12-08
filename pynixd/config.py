@@ -61,7 +61,6 @@ if TYPE_CHECKING:
         GhaCacheStore,
         HTTPBinaryCacheStore,
         LocalBinaryCacheStore,
-        LocalDBStore,
         LocalStore,
         LocalStoreSubstituter,
         S3BinaryCacheStore,
@@ -69,8 +68,8 @@ if TYPE_CHECKING:
         SSHSubprocessStore,
         Store,
     )
-    from .store.bucket_store import BucketStore
     from .store.build_pods import BuildPodStore
+    from .store.served import ServedLocalStore
     from .substituters import CacheSubstituter, Substituter
 
 
@@ -963,7 +962,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             )
         )
 
-    def to_store(self, store_id: str) -> LocalStore | LocalDBStore | BucketStore:
+    def to_store(self, store_id: str) -> LocalStore | ServedLocalStore:
         """Build a ``LocalStore``, a ``LocalDBStore`` or a ``BucketStore`` from this spec."""
         from .store.local_daemon import LocalStore
         from .store.served import local_store_for

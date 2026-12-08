@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from ..service import StoreService
     from .engine_store import EngineStore
     from .local_db import DiskDBStore, LocalDBStore
+    from .local_engine_store import LocalEngineStore
 
 log = structlog.get_logger(__name__)
 
@@ -74,7 +75,7 @@ _NEVER_APPLIED = frozenset({"experimental-features", "plugin-files", "ssh-auth-s
 class SandboxBuilder:
     """pynixd's sandbox for *target*: what builds there, the build, and what Nix does after it."""
 
-    def __init__(self, target: DiskDBStore, spec: LocalSocketStoreSpec, hook: PostBuildHook) -> None:
+    def __init__(self, target: DiskDBStore | LocalEngineStore, spec: LocalSocketStoreSpec, hook: PostBuildHook) -> None:
         #: The store the sandbox builds into: its engine registers the outputs.
         self.target = target
         self.hook = hook
