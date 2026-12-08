@@ -213,14 +213,19 @@ let
     gives UMAC and liboqs gives sntrup761x25519-sha512, which OpenSSH offers first.
   */
   asyncssh = pkgs.python3Packages.asyncssh.overridePythonAttrs (old: {
-    postPatch = (old.postPatch or "") + ''
-      substituteInPlace asyncssh/crypto/umac.py \
-        --replace-fail "_nettle_lib = ctypes.util.find_library(lib)" \
-                       "_nettle_lib = '${lib.getLib pkgs.nettle}/lib/libnettle.so'"
-      substituteInPlace asyncssh/crypto/pq.py \
-        --replace-fail "_oqs_lib = ctypes.util.find_library(lib)" \
-                       "_oqs_lib = '${lib.getLib pkgs.liboqs}/lib/liboqs.so'"
-    '';
+    postPatch =
+      let
+        so = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
+      in
+      (old.postPatch or "")
+      + ''
+        substituteInPlace asyncssh/crypto/umac.py \
+          --replace-fail "_nettle_lib = ctypes.util.find_library(lib)" \
+                         "_nettle_lib = '${lib.getLib pkgs.nettle}/lib/libnettle${so}'"
+        substituteInPlace asyncssh/crypto/pq.py \
+          --replace-fail "_oqs_lib = ctypes.util.find_library(lib)" \
+                         "_oqs_lib = '${lib.getLib pkgs.liboqs}/lib/liboqs${so}'"
+      '';
     # The suite is nixpkgs' to run; it takes minutes and checks nothing this patch moves.
     doCheck = false;
   });
