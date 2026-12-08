@@ -912,7 +912,9 @@ suite prove that.
      - **Deviates from step 2:** a served engine store's plain reads go
        through `execute`, as on every served store, and its wire answers
        read the engine. Plain reads over the engine skip the access marks
-       of pynixd's own reads, which the collector reads.
+       of pynixd's own reads, which the collector reads. `query_all_valid_paths`
+       stays over the engine: its request names no path, so only the probe
+       and the database gate of `execute` are skipped.
      - **Deviates:** `BucketStore` keeps `BuildingStore`. The goals send
        EnsurePath and QueryMissing through `DaemonSubstitution(local,
        local)`, which asks no ability; the host refuses them. It goes in 9c.
@@ -923,7 +925,9 @@ suite prove that.
        default that answers with no error: the daemon client, no local
        builder for a store with no files here, the features and feature
        matrix, version, health, provenance, header, nix.conf, the gc fields,
-       op 38's route and `read_nar`. A unit test holds each.
+       op 38's route and `read_nar`. A unit test holds each but provenance,
+       which an unstarted store cannot tell from the default; the ssh-ng and
+       HTTP test holds `read_nar`.
      - Flake under host load:
        `test_pool_lanes::test_state_shows_each_pool_and_who_waits` ran out
        of its 1 s limit on a mock store; alone it passed 3 of 3 times.
@@ -948,7 +952,8 @@ annotations and the 108 methods of `LocalDBStore`. The rows of steps 2 and 5
 are as built; what they did not remove moved to the step that takes it.
 9a took its 39 methods from the rows of 9b, 9c and 10, and `_session_reader`,
 which step 1's row names, was still on `LocalDBStore` until 9a. Those rows
-keep the proposal's counts until their step recounts them.
+keep the proposal's counts until their step recounts them, so the method
+column counts 9a's 39 twice, and the sum row is the proposal's.
 
 | step | sites | annotations | `LocalDBStore` methods |
 | --- | --- | --- | --- |
