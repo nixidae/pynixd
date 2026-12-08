@@ -140,7 +140,14 @@ class SandboxBuilder:
                 await client.send(message)
 
         verbosity = options.verbosity if options is not None else Verbosity.INFO
-        return await self.build_here(request, settings, send, verbosity, service)
+        resp = await self.build_here(request, settings, send, verbosity, service)
+        if resp.result.status != BuildResultStatus.RAISED:
+            return resp
+        # `Store::buildDerivation` catches the `Error` and answers its rendered text (`entry-points.cc:89`).
+        result = resp.result.model_copy(
+            update={"status": BuildResultStatus.MISC_FAILURE, "error_msg": show_error(str(resp.result.error_msg))}
+        )
+        return resp.model_copy(update={"result": result})
 
     def _vm_for(
         self, drv: BasicDerivation, settings: BuildSettings
@@ -426,7 +433,7 @@ class SandboxBuilder:
             }
         return BuildDerivationResponse(
             result=BuildResult(
-                status=int(built.status),
+                status=int(BuildResultStatus.RAISED if built.raised else built.status),
                 error_msg=built.error_msg,
                 times_built=1 if built.status is BuildResultStatus.BUILT else 0,
                 is_non_deterministic=int(built.status is BuildResultStatus.NOT_DETERMINISTIC),

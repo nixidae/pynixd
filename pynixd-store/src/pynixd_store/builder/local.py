@@ -473,6 +473,9 @@ class LocalBuildResult:
     outputs: dict[str, ValidPathInfo] = field(default_factory=dict)
     paths: dict[str, StorePath] = field(default_factory=dict)
     """The path of each output, on success: built, or valid before."""
+    raised: bool = False
+    """A plain `Error` (`PlainError`): it escapes Nix's worker and ends the request. *error_msg* is its message,
+    which `Store::buildDerivation` renders for op 36 (`entry-points.cc:89`)."""
 
 
 def _mkdir(path: Path, mode: int) -> None:
@@ -837,7 +840,7 @@ async def build(
         except BuildFailure as e:
             return LocalBuildResult(e.status, e.message)
         except PlainError as e:
-            return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(str(e)))
+            return LocalBuildResult(BuildResultStatus.MISC_FAILURE, str(e), raised=True)
         try:
             paths = await anyio.to_thread.run_sync(
                 functools.partial(
@@ -1170,7 +1173,7 @@ async def build(
         except BuildFailure as e:
             return LocalBuildResult(e.status, e.message, start, stop)
         except PlainError as e:
-            return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(str(e)))
+            return LocalBuildResult(BuildResultStatus.MISC_FAILURE, str(e), raised=True)
         try:
             if check:
                 compared = await _compare(

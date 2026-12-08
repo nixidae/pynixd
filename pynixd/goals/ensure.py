@@ -789,7 +789,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         resolved derivation '%s' failed", and that short sentence is the
         result. `dyn-drv:failing-outer` reads it.
         """
-        if str(original) == str(built) or result_succeeded(result.result):
+        if str(original) == str(built) or result_succeeded(result.result) or result.raised is not None:
+            # A raised `Error` escapes the worker before the outer goal ends, so Nix names nothing.
             return result
         detail = str(result.result.error_msg)
         if detail:
