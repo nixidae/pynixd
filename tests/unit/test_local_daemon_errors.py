@@ -26,7 +26,7 @@ _DISTINCTIVE = "FATAL: refusing to start, for a reason only the daemon knows"
 def _fake_nix(tmp_path: Path, *, exit_code: int) -> Path:
     """A program that writes to stderr and exits, in place of `nix daemon`.
 
-    The sleep matters. `_stream_daemon_output` reads the output in a separate
+    The sleep matters. `ManagedDaemon._stream_output` reads the output in a separate
     task, and `ensure_daemon` notices the exit on a 0.1s poll. Without the
     pause the process could be reaped before its line is read, and the test
     would pass or fail on timing rather than on behaviour.
@@ -41,8 +41,8 @@ def _fake_nix(tmp_path: Path, *, exit_code: int) -> Path:
 async def test_a_daemon_that_dies_reports_what_the_daemon_said(tmp_path: Path) -> None:
     """The error names the daemon's own output, and not the reader's failure.
 
-    Every error path of `ensure_daemon` used to call `daemon_proc.stderr.read()`
-    to build this message. `_stream_daemon_output` already holds a `readline()`
+    Every error path of `ensure_daemon` used to call `proc.stderr.read()`
+    to build this message. `ManagedDaemon._stream_output` already holds a `readline()`
     on that stream, so the read raised `RuntimeError: read() called while
     another coroutine is already waiting for incoming data`, and that is the
     only thing a failed start-up could report. The real cause was never
