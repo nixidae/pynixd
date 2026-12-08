@@ -1048,6 +1048,45 @@ suite prove that.
        `test_nixft_binary_cache.py`; each passed 3 of 3 times alone.
 10. **GC services.** `PolicyGcStore`, PolicyGC and AutoGC out of `gc.py` and
     the write router (after 2 and 4).
+    As built:
+    - AutoGC (`auto_gc.py`) is `AutoGcService`: one `AutoGC` per client
+      session, as each Nix worker keeps its own. `EngineStore` builds it
+      over its engine and the disk of its store directory, and a bucket
+      store has none. Every `Store` carries `auto_gc`, so the goals ask the
+      served store and not `engine_store_of`.
+    - The service holds no route. The engine store's wiring gives it two
+      gates: pynixd collects (op 20) and pynixd builds (op 36). The write
+      router keeps one `before_import` hook at Nix's point
+      (`local-store.cc:1151`, `:1533`).
+    - `PolicyGcStore.garbage_planner` answers what PolicyGC reads: the
+      roots, the database and the disk. The collector's planner, its disk
+      reads and the cold tier ask it through `require`.
+    - **Deviates:** the design gives `gc.py`'s disk reads to AutoGC. They
+      are PolicyGC's own: the watermark and the target of a pass. They go
+      to `PolicyGcStore.garbage_planner`.
+    - The collector ran only over a served store already. A store with no
+      database starts no GC loop, and op 101 requires `PolicyGcStore`.
+    - Stays with the routes (11): `gc.py:833` asks `engine_store_of` and
+      `engine_collects`, and `_delete_on_engine` names `EngineStore`. Both
+      branches already send op 20 where its route says. The branch picks a
+      delete strategy: one `DELETE_DEAD` on the engine, or groups of 100
+      with bisection on a daemon connection. The daemon strategy goes with
+      the daemon.
+    - A new test reaches AutoGC through an import: op 7 (`nix store
+      add-path`) and op 44 (`nix copy`), on the local, daemon and pynixd
+      arms. `gc-auto.sh` reaches it only through a build.
+    - Negative control: the two import hooks and the build spawn unwired
+      fail the import test on the pynixd and daemon arms, and the build
+      test on the pynixd arm. On the daemon arm, pynixd's engine takes the
+      import, and with it the collection.
+    - The full standard suite fails the golden baseline's tests and no
+      other (`out-10b`). The AutoGC run (`out-10a`) also failed a 90 s timing test of
+      `test_reverse_store.py`, which waited 82 s for a nix-daemon
+      connection on the daemon route under load; it passed alone
+      (`out-10a-re`). A test stub without the new `auto_gc` default failed, and has it now. The
+      no-daemon lane fails 64 tests, all of them in its baseline.
+      The switch test passes all 13 phases. The Kubernetes test runs once
+      over the whole stack, before it lands.
 11. **Daemonless** (`daemonless.md`): when every route is `pynixd`, the
     served store is the engine store, and `RoutedStore`, `ManagedDaemon`,
     the host-daemon builder and `DaemonSubstitution` go.
@@ -1062,9 +1101,9 @@ are as built; what they did not remove moved to the step that takes it.
 9a took its 39 methods from the rows of 9b, 9c and 10, and `_session_reader`,
 which step 1's row names, was still on `LocalDBStore` until 9a. The row of 9b
 is as built: 9a took its two sites and five annotations. The row of 9c
-is as built. The row of 10 keeps the proposal's counts until its step
-recounts them, so the
-columns no longer sum, and the sum row is the proposal's.
+is as built. The row of 10 is as built: its other site and annotation stay
+with the routes (11). The columns no longer sum, and the sum row is the
+proposal's.
 
 | step | sites | annotations | `LocalDBStore` methods |
 | --- | --- | --- | --- |
@@ -1076,7 +1115,7 @@ columns no longer sum, and the sum row is the proposal's.
 | 9a | — (17 sites ask `engine_store_of` and `route_of` until their own step) | — (the local store unions name `BucketStore`) | 39, to `EngineStore`: the wire answers (26 `own_*`, `own_answer`, the 4 batch ops), the lifetime (4), `_session_reader`, `_free_space`, `_auto_collect` |
 | 9b | — (both ask `engine_store_of` since 9a) | — (they name `EngineStore` since 9a) | 1: `__new__`; 46 stay, most of them delegates, until 9c |
 | 9c | 1: `write_router`, to `engine_store.py`; the other 9 ask `engine_store_of` and `route_of` since 9a, and stay with the routes (11) | — (they name `RoutedStore` and `ServedLocalStore`) | the class: its 46 members are `RoutedStore`'s, which the design gives the routes (23) and the daemon half (8); the substitutable delegates left in 9a |
-| 10 | 2: `gc.py:834`, `goals/engine.py:305` | 5: `gc.py` (4), `cold_tier.py` | 2: `_free_space`, `_auto_collect` |
+| 10 | 1: `goals/engine.py:305`; `gc.py:834` stays with the routes (11) | 4: `gc.py` (3), `cold_tier.py`; `_delete_on_engine`'s `EngineStore` stays (11) | 2: `_free_space`, `_auto_collect`, to `AutoGcService` |
 | sum | 22 | 27 | 108 |
 
 ## Review log
