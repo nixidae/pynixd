@@ -11,10 +11,11 @@ from pydantic import ValidationError
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, OverlaySpec
 from pynixd.exceptions import NoDaemonError
-from pynixd.store.bucket_store import BucketStore
+from pynixd.op_routes import OpRoute
+from pynixd.store.bucket_store import BucketStore, local_store_for
 from pynixd.store.engine_store import engine_store_of
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store.local_db import DiskDBStore, LocalDBStore
 from pynixd.store.no_daemon import NoDaemonStore
 from pynixd_store.bucket_content import BucketContent
 
@@ -66,6 +67,9 @@ async def test_a_bucket_store_answers_for_its_host_and_its_spec(monkeypatch: pyt
     host = engine_store.host
     assert isinstance(host, NoDaemonStore)
     assert store.settings is host.settings
+    assert store.layout is host.layout
+    # With no daemon every answer is pynixd's: a NAR comes from the bucket's objects.
+    assert store.nar_route is OpRoute.pynixd
     assert (store.nix_config, store.gc_max_age, store.gc_target_usage, store.gc_allow_execute) == (
         spec.nix_config,
         3600,
@@ -99,6 +103,23 @@ async def test_a_bucket_store_answers_for_its_host_and_its_spec(monkeypatch: pyt
     with pytest.raises(NoDaemonError):
         async with store.transfer_conn():
             pass
+
+
+def test_the_spec_builds_a_bucket_store_or_a_disk_store() -> None:
+    """The path production takes: `LocalSocketStoreSpec.to_store` and `local_store_for`."""
+    assert type(_spec().to_store("central")) is BucketStore
+    assert type(local_store_for(_spec())) is BucketStore
+    assert type(_spec(bucket=None).to_store("central")) is DiskDBStore
+    assert type(local_store_for(_spec(bucket=None))) is DiskDBStore
+
+
+def test_each_class_refuses_the_other_s_spec() -> None:
+    with pytest.raises(TypeError, match="`local_store_for` builds a `BucketStore`"):
+        LocalDBStore(_spec())
+    with pytest.raises(TypeError, match="`local_store_for` builds a `BucketStore`"):
+        DiskDBStore(_spec())
+    with pytest.raises(TypeError, match="names no bucket"):
+        BucketStore(_spec(bucket=None))
 
 
 def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
