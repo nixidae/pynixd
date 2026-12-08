@@ -137,3 +137,11 @@ def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
     assert store.engine_store.bucket is None
     assert store.local_builder is not None
     assert store.auto_gc is not None
+
+
+def test_a_routed_store_runs_its_engine_store_s_auto_gc() -> None:
+    """The goals ask the served store, and a routed store serves its engine store's AutoGC."""
+    store = local_store_for(_spec(bucket=None, daemon=True, pynixd_writes=False))
+    assert isinstance(store, RoutedStore)
+    assert store.auto_gc is not None
+    assert store.auto_gc is store.engine_store.auto_gc
