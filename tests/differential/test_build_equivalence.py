@@ -41,7 +41,7 @@ from pynixd.serde import (
 )
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
-from pynixd.store.local_db import LocalDBStore
+from pynixd.store.local_db import DiskDBStore
 from tests._conftest.config import make_test_spec
 from tests.differential.conftest import DifferentialRoots
 from tests.differential.corpus import CA_CORPUS, CORPUS, Case
@@ -165,7 +165,7 @@ async def _build_with_pynixd_fleet(
     builder_root: Path,
     drv_path: str,
     case: Case,
-    builder_class: type[LocalStore | LocalDBStore] = LocalDBStore,
+    builder_class: type[LocalStore | DiskDBStore] = DiskDBStore,
 ) -> Any:
     """Realise *drv_path* through pynixd, with the build placed on a second store.
 

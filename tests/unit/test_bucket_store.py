@@ -118,8 +118,8 @@ def test_the_spec_builds_a_bucket_store_or_a_disk_store() -> None:
 
 
 def test_each_class_refuses_the_other_s_spec() -> None:
-    with pytest.raises(TypeError, match="`local_store_for` builds a `BucketStore`"):
-        LocalDBStore(_spec())
+    with pytest.raises(TypeError, match="`local_store_for` builds the class that declares its abilities"):
+        LocalDBStore(_spec(bucket=None, daemon=True))
     with pytest.raises(TypeError, match="`local_store_for` builds a `BucketStore`"):
         DiskDBStore(_spec())
     with pytest.raises(TypeError, match="names no bucket"):

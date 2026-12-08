@@ -107,12 +107,9 @@ class LocalDBStore(WireWrites, WireIndex, WireBuilds, PolicyGcStore, SignatureSt
     directory, as a `LocalStore` build does.
     """
 
-    def __new__(cls, spec: LocalSocketStoreSpec) -> LocalDBStore:
-        """`DiskDBStore`, as `pathlib.Path()` gives a `PosixPath`: it declares exactly the abilities its storage has."""
-        _refuse_unrouted(spec)
-        return object.__new__(DiskDBStore if cls is LocalDBStore else cls)
-
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
+        if type(self) is LocalDBStore:
+            raise TypeError(f"store {spec.store_id}: `local_store_for` builds the class that declares its abilities")
         _refuse_unrouted(spec)
         super().__init__(spec)
         #: Who answers, and whether the storage may change (`pynixd/store_mode.py`).
