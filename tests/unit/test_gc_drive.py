@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -10,7 +11,9 @@ import pytest
 
 from pynixd.gc import ColdWindow, Collector
 from pynixd.instance import Server
+from pynixd.store.abilities import PolicyGcStore
 from pynixd_store.gc import pressure_usage
+from tests._conftest.policy_gc import planner_over_layout
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -181,6 +184,17 @@ def test_pressure_counts_only_bavail_as_free(monkeypatch: pytest.MonkeyPatch) ->
     assert (used, total) == (90 * 1024, 100 * 1024)
 
 
+@dataclass
+@PolicyGcStore.register
+class _Planned:
+    """A store PolicyGC plans over, with a layout and no database."""
+
+    garbage_planner = planner_over_layout
+
+    layout: Any
+    db: None = None
+
+
 def test_disk_usage_reads_the_store_filesystem(monkeypatch: pytest.MonkeyPatch) -> None:
     """`Collector._disk_usage` gauges the store dir, `bavail`-based. Issue #11."""
     seen: list[str] = []
@@ -190,7 +204,7 @@ def test_disk_usage_reads_the_store_filesystem(monkeypatch: pytest.MonkeyPatch) 
         return SimpleNamespace(f_blocks=100, f_bfree=40, f_bavail=10, f_frsize=1)
 
     monkeypatch.setattr("os.statvfs", fake_statvfs)
-    local = SimpleNamespace(layout=SimpleNamespace(real_store_dir="/store"), db=None)
+    local = _Planned(layout=SimpleNamespace(real_store_dir="/store"))
     assert Collector._disk_usage(cast("Any", local)) == (90, 100)
     assert seen == ["/store"]
 

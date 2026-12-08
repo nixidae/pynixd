@@ -19,17 +19,16 @@ import structlog
 
 from nix_daemon_protocol import StorePath
 from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
-from pynixd_store.gc import GarbagePlanner
 from pynixd_store.gc_sql import referrer_first
 from pynixd_store.local_store_db import DatabaseError
 
 from . import metrics
 from .cold_queue import Lane, Stage, UploadQueue
 from .exceptions import BackendError, CacheFault, PathGone
+from .store.abilities import PolicyGcStore, require
 from .store.base import unmarked
 from .store.s3_binary_cache import S3BinaryCacheStore
 from .store.s3_upload import Uploaded
-from .store.served import ServedLocalStore
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -41,7 +40,6 @@ if TYPE_CHECKING:
     from .context import PynixdContext
     from .store.base import Store
     from .store.binary_cache import StagedNar
-    from .store.local_daemon import LocalStore
 
 log = structlog.get_logger(__name__)
 
@@ -64,7 +62,7 @@ class ClosureUpload:
 
 
 class ColdTier:
-    def __init__(self, cold: S3BinaryCacheStore, stable: list[Store], local: LocalStore | ServedLocalStore) -> None:
+    def __init__(self, cold: S3BinaryCacheStore, stable: list[Store], local: PolicyGcStore) -> None:
         self.cold = cold
         self.stable = stable
         self.local = local
@@ -78,7 +76,7 @@ class ColdTier:
         if len(cold) > 1:
             raise ValueError(f"one gc_cold store at most, and {', '.join(sorted(s.store_id for s in cold))} set it")
         stable = [store for store in ctx.stores.values() if store.gc_stable and store is not cold[0]]
-        return cls(cold[0], stable, ctx.local_store)
+        return cls(cold[0], stable, require(ctx.local_store, PolicyGcStore))
 
     @property
     def keys(self) -> set[str]:
@@ -86,7 +84,7 @@ class ColdTier:
         return {self.cold.held_key, *(store.held_key for store in self.stable)}
 
     def _db(self) -> LocalStoreDB:
-        db = GarbagePlanner(self.local.layout, self.local.db).plan_database()
+        db = self.local.garbage_planner().plan_database()
         if db is None:
             raise RuntimeError(f"the cold tier needs pynixd's tables in {self.local.store_id}'s database")
         return db

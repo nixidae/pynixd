@@ -61,10 +61,9 @@ from .daemon_extensions import (
 from .exceptions import BackendError, CacheFault, GCNotPermittedError, PynixdError
 from .psi import ReclaimSample
 from .session import current
-from .store.abilities import IndexedStore, require
+from .store.abilities import IndexedStore, PolicyGcStore, require
 from .store.base import unmarked
 from .store.engine_store import EngineStore, engine_store_of
-from .store.served import ServedLocalStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -74,7 +73,6 @@ if TYPE_CHECKING:
     from .connection import Connection
     from .context import PynixdContext
     from .store.base import Store
-    from .store.local_daemon import LocalStore
 
 log = structlog.get_logger(__name__)
 
@@ -313,7 +311,7 @@ class Collector:
         return self._answered(merged, lines)
 
     @classmethod
-    def _settled_usage(cls, local: LocalStore | ServedLocalStore) -> tuple[int, int] | None:
+    def _settled_usage(cls, local: Store) -> tuple[int, int] | None:
         """`_disk_usage` after the store's file system commits what it owes. Blocks: call it in a thread."""
         _planner_of(local).sync()
         return cls._disk_usage(local)
@@ -998,11 +996,11 @@ class Collector:
         return PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in deleted}, bytes=freed)
 
     @staticmethod
-    def _disk_usage(local: LocalStore | ServedLocalStore) -> tuple[int, int] | None:
+    def _disk_usage(local: Store) -> tuple[int, int] | None:
         """`(used, total)` bytes of pressure on the filesystem holding the store. A `statvfs`: call it in a thread."""
         return _planner_of(local).disk_usage()
 
 
-def _planner_of(local: LocalStore | ServedLocalStore) -> GarbagePlanner:
-    """The engine's view of *local*: its layout, and its database when it has one."""
-    return GarbagePlanner(local.layout, local.db)
+def _planner_of(local: Store) -> GarbagePlanner:
+    """PolicyGC's reads of *local*; `Unsupported` for a store that does not collect by policy."""
+    return require(local, PolicyGcStore).garbage_planner()

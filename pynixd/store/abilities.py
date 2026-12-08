@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.query_missing import QueryMissingResponse
     from nix_daemon_protocol.signature import Signature
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
+    from pynixd_store.gc import GarbagePlanner
     from pynixd_store.source import Source
     from pynixd_store.store_path import StorePath
 
@@ -130,6 +131,10 @@ class PolicyGcStore(GcStore):
     """Collects by pynixd's policy (age, liveness, held-by): pynixd's ops 101 and 110."""
 
     operation_name = "Garbage collection by policy"
+
+    @abstractmethod
+    def garbage_planner(self) -> GarbagePlanner:
+        """What PolicyGC reads of this store: its roots, its database, and the disk that holds its files."""
 
 
 class LogStore(Ability):

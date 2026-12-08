@@ -27,6 +27,7 @@ from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
 from pynixd_store.errors import PynixdError
+from pynixd_store.gc import GarbagePlanner
 from pynixd_store.hintfmt import magenta, missing_feature
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.lower import LowerKind, LowerPathNeedsSync
@@ -318,6 +319,9 @@ class EngineStore(Store):
     async def query_valid_derivers(self, path: StorePath) -> set[StorePath]:
         """`queryValidDerivers`."""
         return await self.engine.query_valid_derivers(str(path))
+
+    def garbage_planner(self) -> GarbagePlanner:
+        return GarbagePlanner(self.layout, self.db)
 
     async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
         """From the database alone: a placement asks once per build, and needs no info but the size."""

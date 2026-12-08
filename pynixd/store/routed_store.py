@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 from nix_daemon_protocol.signature import Signature
 from pynixd_store.engine import StoreEngine
+from pynixd_store.gc import GarbagePlanner
 from pynixd_store.local_store_db import LocalStoreDB
 
 from .. import metrics
@@ -286,6 +287,9 @@ class RoutedStore(
     def db(self) -> LocalStoreDB:
         """The engine's database. `start` replaces it; a start that fails before then still reaches `close`."""
         return self.engine.db
+
+    def garbage_planner(self) -> GarbagePlanner:
+        return self.engine_store.garbage_planner()
 
     async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
         """From SQLite alone: a placement asks once per build, and needs no info but the size."""

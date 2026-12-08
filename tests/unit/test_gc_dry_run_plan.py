@@ -29,8 +29,9 @@ from pynixd.daemon_extensions import (
     QueryClosureResponse,
 )
 from pynixd.gc import Collector
-from pynixd.store.abilities import IndexedStore
+from pynixd.store.abilities import IndexedStore, PolicyGcStore
 from tests._conftest.not_routed import NotRouted
+from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
 from tests.unit.test_gc_execute_permit import _weighed
 
@@ -40,11 +41,13 @@ B = "/nix/store/11111111111111111111111111111111-b"
 
 @dataclass
 @IndexedStore.register
+@PolicyGcStore.register
 class FakeLocal(NotRouted):
     """A local store with one droppable path and a target above usage."""
 
     query_closure = closure_over_execute
     query_all_valid_paths = all_valid_over_execute
+    garbage_planner = planner_over_layout
 
     layout: Any = None
     gc_max_age: int | None = None
