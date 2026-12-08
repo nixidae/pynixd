@@ -15,8 +15,6 @@ from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 from ..exceptions import BackendError
 from ..op_routes import OpRoute
 from ..wire import _CHUNK_SIZE
-from .engine_store import EngineStore, engine_store_of
-from .routed_store import RoutedStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -26,6 +24,8 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.store_path import StorePath
 
     from ..connection import Connection
+    from .engine_store import EngineStore
+    from .routed_store import RoutedStore
     from .scheduled import ScheduledStore
 
 NAR_FROM_PATH_OP = NarFromPathRequest.op
@@ -44,7 +44,7 @@ class NarReader:
     """
 
     def __init__(self, store: ScheduledStore | RoutedStore | EngineStore, route: OpRoute = OpRoute.daemon) -> None:
-        self._engine_store = engine_store_of(store)
+        self._engine_store = store.engine_store
         if route is not OpRoute.daemon and self._engine_store is None:
             raise TypeError(f"store {store.store_id} has no files to read on the {route} route")
         self.store = store

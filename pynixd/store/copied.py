@@ -1,8 +1,4 @@
-"""A path info as the store that receives a copy registers it.
-
-Not in `transfer.py`: that module imports `RoutedStore` (through
-`NarReader`), which imports the write router, which imports this.
-"""
+"""A path info as the store that receives a copy registers it."""
 
 from __future__ import annotations
 

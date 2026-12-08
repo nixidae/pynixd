@@ -38,6 +38,7 @@ from ..experiments import active
 from ..session_options import DaemonHeader
 from ..trust import TrustPolicy
 from .copied import as_copied
+from .nar_reader import NarReader
 from .realisation_query import query_realisation_over_wire
 
 if TYPE_CHECKING:
@@ -394,9 +395,6 @@ class Store(ABC):
         client = self.daemon_client
         if client is None:
             raise TypeError(f"store {self.store_id} cannot stream NARs")
-        # Imported here: `nar_reader` imports `routed_store`, which imports this module.
-        from .nar_reader import NarReader  # noqa: PLC0415 -- the import cycle above
-
         # Closed inside the block: an unfinished read marks its connection dirty in the generator's
         # `finally`, and that has to happen before the pool gets the connection back.
         async with (

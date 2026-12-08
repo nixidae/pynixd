@@ -45,6 +45,7 @@ from .base import Store, marking
 from .daemon_writes import DaemonWrites
 from .local_daemon import LocalStore
 from .marks import referenced_paths
+from .nar_reader import NarReader
 from .no_daemon import NoDaemonStore
 from .sandbox_builder import input_rejected
 
@@ -262,14 +263,11 @@ class EngineStore(Store):
 
     @property
     def nar_route(self) -> OpRoute:
-        """The route of NarFromPath (op 38): the store's files, its daemon, or both compared."""
+        """The route of NarFromPath (op 38): the store's files or its daemon."""
         return route_of(self, NarFromPathRequest.op)
 
     async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
         """The NAR of *path* on the route of op 38 (`NarReader`)."""
-        # Imported here: `nar_reader` imports this module.
-        from .nar_reader import NarReader  # noqa: PLC0415 -- the import cycle above
-
         async with NarReader(self, self.nar_route) as nars, contextlib.aclosing(nars.read(path, nar_size)) as chunks:
             async for chunk in chunks:
                 yield chunk
