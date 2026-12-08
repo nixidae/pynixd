@@ -13,7 +13,7 @@ from nix_daemon_protocol.add_to_store_nar import (
 
 from ..exceptions import ClosingError
 from ..serde.auth import Role
-from ..store.routed_store import write_router
+from ..store.engine_store import write_router
 from ..wire import FramedReader
 from ..write_router import Write
 from ._base import Handler, read_request

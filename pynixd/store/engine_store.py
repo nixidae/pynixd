@@ -1005,3 +1005,14 @@ def engine_store_of(store: Store | None) -> EngineStore | None:
 def route_of(store: Store, op: int) -> OpRoute:
     """Who answers *op* on *store*: its route, or the daemon where pynixd has no answer there."""
     return store.routes.get(op, OpRoute.daemon)
+
+
+def write_router(store: Store) -> WriteRouter:
+    """Who writes *store*: its own router, or the daemon alone for a store pynixd does not write."""
+    engine_store = engine_store_of(store)
+    if engine_store is not None:
+        return engine_store.router
+    client = store.daemon_client
+    if client is None:
+        raise TypeError(f"store {store.store_id} has no daemon to write to")
+    return WriteRouter.daemon_only(client)

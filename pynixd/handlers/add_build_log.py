@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, ClassVar
 from ..serde import AddBuildLogRequest
 from ..serde.auth import Role
 from ..store.abilities import LogStore, require
-from ..store.routed_store import write_router
+from ..store.engine_store import write_router
 from ..wire import FramedReader
 from ._base import Handler, read_request
 

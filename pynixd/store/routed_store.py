@@ -31,8 +31,8 @@ from .abilities import (
     SignatureStore,
     VerifyStore,
 )
-from .base import Store, marking
-from .engine_store import EngineStore, engine_store_of, route_of
+from .base import marking
+from .engine_store import EngineStore, route_of
 from .local_daemon import LocalStore
 from .marks import referenced_paths
 from .sandbox_builder import PostBuildHook, SandboxBuilder
@@ -435,14 +435,3 @@ def _refuse_unrouted(spec: LocalSocketStoreSpec) -> None:
         raise TypeError(f"store {spec.store_id} keeps its paths in a bucket: `local_store_for` builds a `BucketStore`")
     if not spec.mode.has_daemon:
         raise TypeError(f"store {spec.store_id} runs no daemon: `local_store_for` builds a `LocalEngineStore`")
-
-
-def write_router(store: Store) -> WriteRouter:
-    """Who writes *store*: its own router, or the daemon alone for a store pynixd does not write."""
-    engine_store = engine_store_of(store)
-    if engine_store is not None:
-        return engine_store.router
-    client = store.daemon_client
-    if client is None:
-        raise TypeError(f"store {store.store_id} has no daemon to write to")
-    return WriteRouter.daemon_only(client)

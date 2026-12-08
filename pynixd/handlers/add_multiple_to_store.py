@@ -23,7 +23,7 @@ from .. import metrics
 from ..exceptions import ClosingError
 from ..serde.auth import Role
 from ..serde.context import ReadContext
-from ..store.routed_store import write_router
+from ..store.engine_store import write_router
 from ..wire import FramedReader
 from ..write_router import Write
 from ._base import Handler, read_request

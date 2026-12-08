@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from ..serde import AddSignaturesRequest
 from ..store.abilities import SignatureStore, require
-from ..store.routed_store import write_router
+from ..store.engine_store import write_router
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:
