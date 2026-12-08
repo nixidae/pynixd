@@ -31,9 +31,11 @@ def _client(*, use_substitutes: bool = True, **overrides: str) -> ClientConn:
     )
 
 
-def _queue(stores: dict[Any, Store] | None = None, settings: PynixdSettings | None = None) -> SubstitutionQueue:
-    # A daemon runs: a backend whose start fails leaves the client to it.
-    daemon = SimpleNamespace(daemon_client=SimpleNamespace(runs_daemon=True))
+def _queue(
+    stores: dict[Any, Store] | None = None, settings: PynixdSettings | None = None, *, runs_daemon: bool = True
+) -> SubstitutionQueue:
+    # A daemon runs by default: a backend whose start fails leaves the client to it.
+    daemon = SimpleNamespace(daemon_client=SimpleNamespace(runs_daemon=runs_daemon))
     ctx = SimpleNamespace(settings=settings or PynixdSettings(), stores=stores or {}, local_store=daemon)
     return SubstitutionQueue(cast("PynixdContext", ctx))
 
@@ -59,6 +61,32 @@ async def test_an_uncovered_daemon_substituter_sends_a_client_without_a_list_to_
     queue = _queue()
     queue.note_daemon_substituters(["s3://bucket"])
     assert await queue.substituters_for(_client()) is None
+
+
+async def test_with_no_daemon_an_uncovered_daemon_substituter_is_left_out() -> None:
+    daemon_cache = HTTPBinaryCacheSpec(url="https://cache.example/").to_store("http-cache.example")
+    queue = _queue({"http-cache.example": daemon_cache}, runs_daemon=False)
+    queue.note_daemon_substituters(["s3://bucket"])
+    assert _stores(await queue.substituters_for(_client())) == (daemon_cache,)
+
+
+async def test_with_no_daemon_a_named_substituter_with_no_backend_is_left_out(tmp_path: Path) -> None:
+    """A `file://` directory pynixd cannot read has no backend (`substituter_spec`), and no daemon reads it either."""
+    root = _cache(tmp_path / "cache")
+    unreadable = tmp_path / "unreadable"
+    unreadable.mkdir(mode=0)
+    named = _client(substituters=f"file://{unreadable} file://{root}")
+    try:
+        with_daemon = _queue()
+        async with with_daemon.running():
+            assert await with_daemon.substituters_for(named) is None
+        queue = _queue(runs_daemon=False)
+        async with queue.running():
+            stores = await queue.substituters_for(named)
+    finally:
+        unreadable.chmod(0o700)
+    assert stores is not None
+    assert [cast("LocalBinaryCacheStore", substituter.store).path for substituter in stores] == [root]
 
 
 async def test_use_substitutes_off_leaves_none() -> None:

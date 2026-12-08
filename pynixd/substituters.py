@@ -195,6 +195,7 @@ class ClientSubstituters:
         self._runs_daemon = runs_daemon
         self._made: dict[object, Substituter] = {}
         self._dropped: set[object] = set()
+        self._left_out: set[str] = set()
         self._unopened: dict[object, Cooldown] = {}
         self._lock = anyio.Lock()
         self._held = Background("ClientSubstituters")
@@ -207,7 +208,8 @@ class ClientSubstituters:
         """A backend for each of *urls*, in order, or `None` when one has none.
 
         *configured* is the daemon's list, opened or not. `None` sends the
-        question to the daemon, which reaches every kind of substituter.
+        question to the daemon, which reaches every kind of substituter. With
+        no daemon, a URL with no backend is left out, and the answer is never `None`.
         """
         backends = {key: store for store in configured if (key := store.store.reference_key) is not None}
         resolved: list[Substituter] = []
@@ -222,8 +224,15 @@ class ClientSubstituters:
             except (StoreDirMismatch, CacheUnopened, _StartFailed):
                 continue
             if store is None:
-                log.debug("client_substituter_only_the_daemon_reaches", url=display_url(url))
-                return None
+                if self._runs_daemon():
+                    log.debug("client_substituter_only_the_daemon_reaches", url=display_url(url))
+                    return None
+                # No daemon reaches it either. Nix drops a substituter it cannot open, with a warning
+                # (`store-registration.cc:88`), and the op answers without it. Each op asks again, so it warns once.
+                if url not in self._left_out:
+                    self._left_out.add(url)
+                    log.warning("client_substituter_left_out", url=display_url(url))
+                continue
             if not store.opened:
                 continue
             if store not in resolved:

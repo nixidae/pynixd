@@ -278,8 +278,9 @@ class SubstitutionQueue:
 
         A client's `substituters` replaces the daemon's list (`substituters.py`).
         Without one, the daemon's list holds, and the daemon answers while a
-        backend is missing for any of it (`uncovered`). `use-substitutes` off
-        leaves none (`worker.cc:32`).
+        backend is missing for any of it (`uncovered`). With no daemon, the
+        backends answer alone, and the answer is never `None`.
+        `use-substitutes` off leaves none (`worker.cc:32`).
         """
         options = client.options if client is not None else None
         if options is not None and not options.use_substitutes:
@@ -288,7 +289,7 @@ class SubstitutionQueue:
         overrides = options.overrides if options is not None else {}
         named = overrides.get("substituters", overrides.get("binary-caches"))
         if named is None:
-            if self.uncovered:
+            if self.uncovered and self._runs_daemon():
                 return None
             configured = tuple(self.substituters())
             if not self.restarting:
