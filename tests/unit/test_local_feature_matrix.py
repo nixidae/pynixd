@@ -21,6 +21,18 @@ def test_every_platform_gets_every_feature() -> None:
     }
 
 
+def test_an_experimental_feature_adds_its_system_feature() -> None:
+    """`Store::Config::getDefaultSystemFeatures` (`store-api.cc:397`) adds `ca-derivations` and `recursive-nix`
+    for their experimental features; `nix config show` names neither in `system-features`."""
+    config = {
+        "system": setting("x86_64-linux"),
+        "extra-platforms": setting([]),
+        "system-features": setting(["kvm"]),
+        "experimental-features": setting(["ca-derivations", "recursive-nix", "flakes"]),
+    }
+    assert feature_matrix_from_nix_config(config) == {"x86_64-linux": {"kvm", "ca-derivations", "recursive-nix"}}
+
+
 def test_no_features_still_names_the_system() -> None:
     config = {
         "system": setting("aarch64-darwin"),

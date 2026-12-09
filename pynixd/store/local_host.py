@@ -27,6 +27,7 @@ from ..agent import local_monitor
 from ..config import LocalSocketStoreSpec, PynixdSettings
 from ..monitor import DummyResourceMonitor, local_build_memory
 from ..session_options import DaemonHeader
+from ..system_features import SystemFeature
 from ..trust import TrustPolicy
 from .base import get_current_system
 from .scheduled import ScheduledStore
@@ -42,6 +43,9 @@ if TYPE_CHECKING:
 
 __all__ = ["BuildCapacity", "LocalHost", "disk_floor_from_nix_config", "feature_matrix_from_nix_config"]
 
+_EXPERIMENTAL_SYSTEM_FEATURES: frozenset[str] = frozenset({SystemFeature.CA_DERIVATIONS, SystemFeature.RECURSIVE_NIX})
+"""Experimental features whose name a store adds to its system features: the same name in both lists."""
+
 log = structlog.get_logger(__name__)
 
 
@@ -51,9 +55,14 @@ def feature_matrix_from_nix_config(config: dict[str, Any]) -> dict[str, set[str]
     The daemon decides with these settings whether it can build a
     derivation itself: `system` and `extra-platforms` for the platform,
     `system-features` for every one of them.
+
+    The store adds a feature for each experimental feature in `_EXPERIMENTAL_SYSTEM_FEATURES`
+    (`Store::Config::getDefaultSystemFeatures`, `store-api.cc:397`). `nix config show` prints the
+    global setting without them.
     """
     systems = {config["system"]["value"], *config["extra-platforms"]["value"]}
-    features = set(config["system-features"]["value"])
+    experimental = set(config.get("experimental-features", {}).get("value", ()))
+    features = set(config["system-features"]["value"]) | (experimental & _EXPERIMENTAL_SYSTEM_FEATURES)
     return {system: set(features) for system in systems}
 
 
