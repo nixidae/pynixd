@@ -23,7 +23,7 @@ from pynixd.config import HTTPBinaryCacheSpec
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
 from pynixd.store import Store, local_store_for
-from pynixd.write_router import WriteRouter
+from pynixd.write_router import EngineWrites
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -239,13 +239,13 @@ async def test_chunk_refusals_keep_roots_and_release_cross_chunk_references(
 
 def _record_deletes(monkeypatch: pytest.MonkeyPatch, record: Callable[[CollectGarbageRequest], None]) -> None:
     """See each delete request the engine's router takes."""
-    collect = WriteRouter.collect_garbage
+    collect = EngineWrites.collect_garbage
 
-    async def on_engine(self: WriteRouter, request: CollectGarbageRequest, **kwargs: Any) -> Any:
+    async def on_engine(self: EngineWrites, request: CollectGarbageRequest, **kwargs: Any) -> Any:
         record(request)
         return await collect(self, request, **kwargs)
 
-    monkeypatch.setattr(WriteRouter, "collect_garbage", on_engine)
+    monkeypatch.setattr(EngineWrites, "collect_garbage", on_engine)
 
 
 async def test_a_real_store_deletes_205_paths_in_one_collection(

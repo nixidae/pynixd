@@ -1,9 +1,8 @@
-"""The one place that chooses who writes the store: pynixd's engine or the Nix daemon.
+"""Who writes a store: pynixd's engine (`EngineWrites`) or a relay's Nix daemon (`RelayWrites`).
 
 A write states what is known before a byte of its body arrives (`Write`):
-a NAR or a dump has no replay, so the choice comes first. A store with an
-engine writes there; a relay has none and sends each write to its daemon.
-`REASONS` gives, in order, what the engine refuses. `docs/design/store-engine.md`.
+a NAR or a dump has no replay, so the engine refuses it first. `REASONS`
+gives, in order, what the engine refuses. `docs/design/store-engine.md`.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ from enum import Enum, auto
 from functools import partial
 from typing import TYPE_CHECKING
 
-import structlog
 from anyio.lowlevel import checkpoint
 
 from nix_daemon_protocol.add_build_log import AddBuildLogResponse
@@ -50,9 +48,6 @@ if TYPE_CHECKING:
     from pynixd_store.source import Source
 
     from .connection import ClientConn, Connection
-    from .store.scheduled import ScheduledStore
-
-log = structlog.get_logger(__name__)
 
 
 class Signatures(Enum):
@@ -61,7 +56,7 @@ class Signatures(Enum):
     TRUSTED = auto()
     UNTRUSTED = auto()
     UNCHECKED = auto()
-    """No engine reads the store's settings, so the import checks."""
+    """A relay: its daemon checks the signatures when it imports the path."""
 
 
 @dataclass(frozen=True)
@@ -214,14 +209,13 @@ async def _forward_metered(
 
 
 @dataclass
-class WriteRouter:
-    """Chooses the engine or the daemon for each write of one local store, and runs the write there.
+class EngineWrites:
+    """pynixd's engine writes one store pynixd manages. Each write method has Nix's name.
 
-    Each write method has Nix's name. A store with no *engine* sends every write to the daemon.
+    Each write is refused before its body as Nix refuses it, then by the first of *reasons*.
     """
 
-    engine: StoreEngine | None
-    daemon: DaemonWrites
+    engine: StoreEngine
     store_id: str
     #: The store's path-info cache, told of each path the engine adds.
     remember: Callable[[ValidPathInfo], None]
@@ -229,47 +223,26 @@ class WriteRouter:
     #: `autoGC()` before the engine writes an import's NAR: the store's AutoGC (`auto_gc.py`), when it has one.
     before_import: Callable[[], Awaitable[None]] | None = None
 
-    @classmethod
-    def daemon_only(cls, store: ScheduledStore) -> WriteRouter:
-        """The router of a store pynixd does not write itself: every write goes to its daemon."""
-        return cls(None, DaemonWrites(store), str(store.store_id), store.add_path_info)
-
     async def why_not_the_engine(self, write: Write) -> str | None:
-        """Why the engine does not take *write*: no engine, or what it refuses; `None` when it takes it."""
-        if self.engine is None:
-            return f"{write.op} goes to the daemon: pynixd does not write this store"
+        """What the engine refuses of *write*, or `None` when it takes it."""
         facts = Facts(
             writable=self.engine.writable, settings=await self.engine.settings(), read_only=self.engine.read_only
         )
         return first_reason(write, facts, self.reasons)
 
-    async def engine_takes(self, write: Write) -> bool:
-        """Whether the engine takes *write*: a store with an engine takes it, or raises what it refuses."""
-        if self.engine is None:
-            return False
-        await self._refuse(write)
-        return True
-
-    async def _refuse(self, write: Write) -> None:
-        """Raise Nix's refusal of *write*, or the first of `REASONS`. A daemon running beside it changes nothing."""
+    async def refuse(self, write: Write) -> None:
+        """Raise Nix's refusal of *write*, or the first of the reasons; return when the engine takes it."""
         # The daemon refuses Nix's case before it reads the body and closes, and under load a forward then reads a
         # reset connection, not the error (nixidae/nixidae#1270).
-        refusal = nix_refusal(write, (await self._engine().settings()).experimental_features)
+        refusal = nix_refusal(write, (await self.engine.settings()).experimental_features)
         if refusal is not None:
             raise PynixdError(refusal)
         reason = await self.why_not_the_engine(write)
         if reason is not None:
             raise PynixdError(reason)
 
-    def _engine(self) -> StoreEngine:
-        if self.engine is None:
-            raise RuntimeError(f"store {self.store_id} has no engine")
-        return self.engine
-
     async def signatures(self, info: ValidPathInfo, overrides: Mapping[str, str]) -> Signatures:
         """`LocalStore::pathInfoIsUntrusted` (`local-store.cc:1036`) under a client's key *overrides*."""
-        if self.engine is None:
-            return Signatures.UNCHECKED
         settings = await self.engine.settings()
         if not settings.require_sigs:
             return Signatures.TRUSTED
@@ -283,7 +256,7 @@ class WriteRouter:
         """`pathInfoIsUntrusted` and its refusal (`local-store.cc:1048`), with the client's key overrides."""
         warnings: list[str] = []
         try:
-            self._engine().check_signatures(info, settings, _overrides(), warnings)
+            self.engine.check_signatures(info, settings, _overrides(), warnings)
         finally:
             # Nix prints each warning as it checks, before any refusal.
             conn = current().client
@@ -303,14 +276,13 @@ class WriteRouter:
         root: bool,
     ) -> None:
         """`LocalStore::addToStore` (`local-store.cc:1046`): the signatures, then the root, then the NAR."""
-        engine = self._engine()
         try:
             if not dont_check_sigs and settings.require_sigs:
                 await self._check_signatures(info, settings)
             if root:
                 await client.root(str(info.path))
             await self._before_import()
-            await engine.add_to_store(
+            await self.engine.add_to_store(
                 info,
                 source,
                 repair=repair,
@@ -320,34 +292,24 @@ class WriteRouter:
                 report=partial(_client_log, current().client),
             )
         finally:
-            engine.invalidate_path_info_cache_for(info.path)
+            self.engine.invalidate_path_info_cache_for(info.path)
 
     async def add_to_store(self, write: Write, source: Source, *, dont_check_sigs: bool, client: WriteClient) -> None:
         """AddToStoreNar (op 39): `Store::addToStore` with a NAR. The client holds the path already."""
         info = write.info
         if info is None:
             raise ValueError("AddToStoreNar carries its info")
+        await self.refuse(write)
         meter = _add_meter(client)
-        if await self.engine_takes(write):
-            settings = await self._engine().settings()
-            await self._engine_add(
-                info,
-                Metered(source, meter.on_bytes),
-                settings,
-                repair=write.repair,
-                dont_check_sigs=dont_check_sigs,
-                client=client,
-                root=False,
-            )
-        else:
-            # The daemon's logger is the tunnel during `addToStore` (`daemon.cc:943`). nixidae/nixidae#1161.
-            await self.daemon.add_to_store(
-                info,
-                source,
-                repair=write.repair,
-                dont_check_sigs=dont_check_sigs,
-                on_bytes=meter.on_bytes,
-            )
+        await self._engine_add(
+            info,
+            Metered(source, meter.on_bytes),
+            await self.engine.settings(),
+            repair=write.repair,
+            dont_check_sigs=dont_check_sigs,
+            client=client,
+            root=False,
+        )
         meter.finish()
 
     async def add_to_store_from_dump(
@@ -358,30 +320,16 @@ class WriteRouter:
         client: WriteClient,
         sign: Callable[[ValidPathInfo, Connection | None], Awaitable[ValidPathInfo]],
     ) -> ValidPathInfo:
-        """AddToStore (op 7): `Store::addToStoreFromDump`, then *sign* over the daemon connection when there is one."""
+        """AddToStore (op 7): `Store::addToStoreFromDump`, then *sign*."""
         dump = write.dump
         if dump is None:
             raise ValueError("AddToStore carries its dump")
+        await self.refuse(write)
         meter = _add_meter(client)
-        if not await self.engine_takes(write):
-            info = await self.daemon.add_to_store_from_dump(
-                dump.name,
-                dump.method_algo,
-                dump.references,
-                source,
-                repair=write.repair,
-                provenance=dump.provenance,
-                root=client.root,
-                sign=sign,
-                on_bytes=meter.on_bytes,
-            )
-            meter.finish()
-            return info
-        engine = self._engine()
-        settings = await engine.settings()
+        settings = await self.engine.settings()
         method, algo = parse_dump_header(dump, settings.experimental_features)
         await self._before_import()
-        path = await engine.add_to_store_from_dump(
+        path = await self.engine.add_to_store_from_dump(
             dump.name,
             method,
             algo,
@@ -397,8 +345,8 @@ class WriteRouter:
         )
         meter.finish()
         # `invalidatePathInfoCacheFor`: a path valid before this op may hold a negative entry.
-        engine.invalidate_path_info_cache_for(path)
-        added = await engine.query_path_info(path)
+        self.engine.invalidate_path_info_cache_for(path)
+        added = await self.engine.query_path_info(path)
         if added is None:
             raise RuntimeError(f"pynixd added '{path}', and the store database does not hold it")
         added = await sign(added, None)
@@ -414,29 +362,19 @@ class WriteRouter:
         dont_check_sigs: bool,
         client: WriteClient,
     ) -> None:
-        """AddMultipleToStore (op 44). Each NAR of *paths* is read to its end before the next path.
+        """AddMultipleToStore (op 44), the loop of `daemon.cc:505`: `addToStore` per path, in stream order.
 
-        On the engine route, the loop of `daemon.cc:505`: `addToStore` per
-        path, in stream order. The first error or refusal ends the op, and the
-        paths before it stay valid.
+        Each NAR of *paths* is read to its end before the next path. The first
+        error or refusal ends the op, and the paths before it stay valid.
         """
-        if not await self.engine_takes(write):
-            async with contextlib.aclosing(_forward_metered(paths, client.metered)) as metered:
-                infos = await self.daemon.add_multiple_to_store(
-                    count, metered, repair=write.repair, dont_check_sigs=dont_check_sigs
-                )
-            # The session holds each path, as Nix's worker does for its client. nixidae/nixidae#1007.
-            for info in infos:
-                await client.root(str(info.path))
-            return
-        engine = self._engine()
-        settings = await engine.settings()
+        await self.refuse(write)
+        settings = await self.engine.settings()
         meter = _add_meter(client)
         async for info, nar in paths:
             await checkpoint()
             # `daemon.cc:515`: for every client, not only an untrusted one.
             copied = as_copied(info)
-            await self._refuse(replace(write, info=copied))
+            await self.refuse(replace(write, info=copied))
             # `daemon.cc:518`: each path is added with the op's repair flag.
             await self._engine_add(
                 copied,
@@ -455,54 +393,34 @@ class WriteRouter:
         if self.before_import is not None:
             await self.before_import()
 
-    def _root_engine(self, op: str) -> StoreEngine | None:
-        """The engine, if this store has one. These ops read no import setting, so no reason sends *op* back."""
-        return self.engine
-
     async def add_indirect_root(self, path: str) -> AddIndirectRootResponse:
         """AddIndirectRoot (op 12): `LocalStore::addIndirectRoot`."""
-        engine = self._root_engine("AddIndirectRoot")
-        if engine is None:
-            return await self.daemon.add_indirect_root(path)
-        await engine.add_indirect_root(path)
+        await self.engine.add_indirect_root(path)
         return AddIndirectRootResponse.fast(value=1)
 
     async def add_perm_root(
         self, store_path: str, gc_root: str, *, hold: Callable[[str], Awaitable[None]]
     ) -> AddPermRootResponse:
         """AddPermRoot (op 47): `IndirectRootStore::addPermRoot`. *hold* is the session's temporary root."""
-        engine = self._root_engine("AddPermRoot")
-        if engine is None:
-            return await self.daemon.add_perm_root(store_path, gc_root)
-        return AddPermRootResponse.fast(gc_root=await engine.add_perm_root(store_path, gc_root, hold=hold))
+        return AddPermRootResponse.fast(gc_root=await self.engine.add_perm_root(store_path, gc_root, hold=hold))
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> AddSignaturesResponse:
         """AddSignatures (op 37): `LocalStore::addSignatures`. The engine forgets the path's cached info itself."""
-        engine = self._root_engine("AddSignatures")
-        if engine is None:
-            return await self.daemon.add_signatures(path, sigs)
-        await engine.add_signatures(path, sigs)
+        await self.engine.add_signatures(path, sigs)
         return AddSignaturesResponse.fast(value=1)
 
     async def add_build_log(self, path: str, log: bytes) -> AddBuildLogResponse:
         """AddBuildLog (op 45): `LocalStore::addBuildLog`. The log is read whole, as Nix drains it before writing."""
-        engine = self._root_engine("AddBuildLog")
-        if engine is None:
-            return await self.daemon.add_build_log(path, log)
-        await engine.add_build_log(path, log)
+        await self.engine.add_build_log(path, log)
         return AddBuildLogResponse.fast(value=1)
 
     async def optimise_store(self, *, hold: Callable[[str], Awaitable[None]]) -> OptimiseStoreResponse:
         """OptimiseStore (op 34): `LocalStore::optimiseStore`. *hold* is the session's temporary root.
 
-        On the daemon route the daemon's own summary line travels in the answer.
-        On the engine route pynixd sends it, as Nix's `printInfo` does
+        pynixd sends the summary line, as Nix's `printInfo` does
         (`optimise-store.cc:328`); the parity suite's `_builds` reads it.
         """
-        engine = self._root_engine("OptimiseStore")
-        if engine is None:
-            return await self.daemon.optimise_store()
-        await engine.optimise_store(hold=hold, report=partial(_client_log, current().client))
+        await self.engine.optimise_store(hold=hold, report=partial(_client_log, current().client))
         return OptimiseStoreResponse.fast(value=1)
 
     async def verify_store(
@@ -514,18 +432,13 @@ class WriteRouter:
     ) -> VerifyStoreResponse:
         """VerifyStore (op 35): `LocalStore::verifyStore`. Returns whether it found errors.
 
-        A `repair` request needs *repair_path*, pynixd's `Store::repairPath`;
-        without it the daemon repairs. The handler refuses an untrusted repair
-        before this. On the engine route pynixd sends the lines Nix prints;
-        the parity suite's `_queries` reads them.
+        A `repair` request needs *repair_path*, pynixd's `Store::repairPath`.
+        The handler refuses an untrusted repair before this. pynixd sends the
+        lines Nix prints; the parity suite's `_queries` reads them.
         """
-        engine = self._root_engine("VerifyStore")
-        if engine is None or (repair and repair_path is None):
-            if engine is not None:
-                log.info("write_fallthrough", op="VerifyStore", subject=None, reason="repair")
-                metrics.OP_FALLTHROUGH.labels(store_id=self.store_id, op="VerifyStore").inc()
-            return await self.daemon.verify_store(check_contents=check_contents, repair=repair)
-        errors = await engine.verify_store(
+        if repair and repair_path is None:
+            raise ValueError(f"store {self.store_id}: a VerifyStore repair needs a goal engine to repair paths")
+        errors = await self.engine.verify_store(
             check_contents=check_contents,
             report=partial(_client_log, current().client),
             repair=repair_path if repair else None,
@@ -541,13 +454,9 @@ class WriteRouter:
     ) -> CollectGarbageResponse:
         """CollectGarbage (op 20): `LocalStore::collectGarbage`. The handler has refused what Nix refuses.
 
-        On the engine route pynixd sends the lines Nix prints, and the
-        session's overrides reach `keep-outputs` and `keep-derivations`.
-        *links* reaches the engine route only: the daemon always sweeps.
+        pynixd sends the lines Nix prints, and the session's overrides reach
+        `keep-outputs` and `keep-derivations`.
         """
-        engine = self._root_engine("CollectGarbage")
-        if engine is None:
-            return await self.daemon.collect_garbage(request)
         gc_paths = request.with_both_shapes().gc_paths
         named = None if gc_paths is None or gc_paths.whole_store else gc_paths
         options = GCOptions(
@@ -559,8 +468,10 @@ class WriteRouter:
             censor=censor,
             links=links,
         )
-        results = await engine.collect_garbage(
-            options, settings=await engine.gc_settings(_overrides()), report=partial(_client_log, current().client)
+        results = await self.engine.collect_garbage(
+            options,
+            settings=await self.engine.gc_settings(_overrides()),
+            report=partial(_client_log, current().client),
         )
         return CollectGarbageResponse.fast(
             paths_deleted={StorePath(path=path) for path in results.paths}, bytes_freed=results.bytes_freed, obsolete=0
@@ -578,10 +489,139 @@ class WriteRouter:
         """A NAR pynixd itself fetched or received: a substitution, or the HTTP cache's upload.
 
         *tree* is the path's files in a store on this machine. The engine copies them and reads
-        nothing from *source*; the daemon takes the NAR.
+        nothing from *source*.
         """
-        if await self.engine_takes(pynixd_import(info, repair=repair)):
-            await self._engine().import_nar(info, source, dont_check_sigs=dont_check_sigs, repair=repair, tree=tree)
-        else:
-            with detached():
-                await self.daemon.add_to_store(info, source, dont_check_sigs=dont_check_sigs, repair=repair)
+        await self.refuse(pynixd_import(info, repair=repair))
+        await self.engine.import_nar(info, source, dont_check_sigs=dont_check_sigs, repair=repair, tree=tree)
+
+
+@dataclass(frozen=True)
+class RelayWrites:
+    """A relay's writes: each goes to the store's Nix daemon, which refuses what it refuses.
+
+    The methods take the engine's arguments, so a handler calls either kind the same way.
+    """
+
+    daemon: DaemonWrites
+
+    async def signatures(self, info: ValidPathInfo, overrides: Mapping[str, str]) -> Signatures:
+        """The daemon checks the signatures when it imports the path."""
+        return Signatures.UNCHECKED
+
+    async def add_to_store(self, write: Write, source: Source, *, dont_check_sigs: bool, client: WriteClient) -> None:
+        """AddToStoreNar (op 39). The daemon's logger is the tunnel during `addToStore` (`daemon.cc:943`).
+
+        nixidae/nixidae#1161.
+        """
+        info = write.info
+        if info is None:
+            raise ValueError("AddToStoreNar carries its info")
+        meter = _add_meter(client)
+        await self.daemon.add_to_store(
+            info, source, repair=write.repair, dont_check_sigs=dont_check_sigs, on_bytes=meter.on_bytes
+        )
+        meter.finish()
+
+    async def add_to_store_from_dump(
+        self,
+        write: Write,
+        source: Source,
+        *,
+        client: WriteClient,
+        sign: Callable[[ValidPathInfo, Connection | None], Awaitable[ValidPathInfo]],
+    ) -> ValidPathInfo:
+        """AddToStore (op 7), then *sign* over the daemon connection."""
+        dump = write.dump
+        if dump is None:
+            raise ValueError("AddToStore carries its dump")
+        meter = _add_meter(client)
+        info = await self.daemon.add_to_store_from_dump(
+            dump.name,
+            dump.method_algo,
+            dump.references,
+            source,
+            repair=write.repair,
+            provenance=dump.provenance,
+            root=client.root,
+            sign=sign,
+            on_bytes=meter.on_bytes,
+        )
+        meter.finish()
+        return info
+
+    async def add_multiple_to_store(
+        self,
+        write: Write,
+        count: int,
+        paths: AsyncIterator[tuple[ValidPathInfo, Source]],
+        *,
+        dont_check_sigs: bool,
+        client: WriteClient,
+    ) -> None:
+        """AddMultipleToStore (op 44). Each NAR of *paths* is read to its end before the next path."""
+        async with contextlib.aclosing(_forward_metered(paths, client.metered)) as metered:
+            infos = await self.daemon.add_multiple_to_store(
+                count, metered, repair=write.repair, dont_check_sigs=dont_check_sigs
+            )
+        # The session holds each path, as Nix's worker does for its client. nixidae/nixidae#1007.
+        for info in infos:
+            await client.root(str(info.path))
+
+    async def add_indirect_root(self, path: str) -> AddIndirectRootResponse:
+        """AddIndirectRoot (op 12)."""
+        return await self.daemon.add_indirect_root(path)
+
+    async def add_perm_root(
+        self, store_path: str, gc_root: str, *, hold: Callable[[str], Awaitable[None]]
+    ) -> AddPermRootResponse:
+        """AddPermRoot (op 47). The daemon holds the path itself."""
+        return await self.daemon.add_perm_root(store_path, gc_root)
+
+    async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> AddSignaturesResponse:
+        """AddSignatures (op 37)."""
+        return await self.daemon.add_signatures(path, sigs)
+
+    async def add_build_log(self, path: str, log: bytes) -> AddBuildLogResponse:
+        """AddBuildLog (op 45)."""
+        return await self.daemon.add_build_log(path, log)
+
+    async def optimise_store(self, *, hold: Callable[[str], Awaitable[None]]) -> OptimiseStoreResponse:
+        """OptimiseStore (op 34). The daemon's own summary line travels in the answer."""
+        return await self.daemon.optimise_store()
+
+    async def verify_store(
+        self,
+        *,
+        check_contents: bool,
+        repair: bool,
+        repair_path: Callable[[str], Awaitable[None]] | None = None,
+    ) -> VerifyStoreResponse:
+        """VerifyStore (op 35). The daemon repairs; no goal engine repairs for a relay."""
+        return await self.daemon.verify_store(check_contents=check_contents, repair=repair)
+
+    async def collect_garbage(
+        self,
+        request: CollectGarbageRequest,
+        *,
+        censor: bool = False,
+        links: LinksCleanup = LinksCleanup.SWEEP,
+    ) -> CollectGarbageResponse:
+        """CollectGarbage (op 20). The daemon always sweeps, so *links* has no effect here."""
+        return await self.daemon.collect_garbage(request)
+
+    async def import_nar(
+        self,
+        info: ValidPathInfo,
+        source: Source,
+        *,
+        dont_check_sigs: bool,
+        repair: bool = False,
+        tree: Path | None = None,
+    ) -> None:
+        """A NAR pynixd itself fetched or received. The daemon takes the NAR; *tree* is the engine's alone."""
+        with detached():
+            await self.daemon.add_to_store(info, source, dont_check_sigs=dont_check_sigs, repair=repair)
+
+
+type StoreWrites = EngineWrites | RelayWrites
+"""Who writes a store: the engine of a store pynixd manages, or a relay's daemon."""

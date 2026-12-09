@@ -1,13 +1,12 @@
-"""The write router (`pynixd/write_router.py`): the op's route first, then the reason table refuses, in order."""
+"""Who writes a store (`pynixd/write_router.py`): the engine refuses by its reason table, in order; a relay forwards."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from prometheus_client import REGISTRY
 
 from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.logs import LogNext
@@ -17,7 +16,16 @@ from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
-from pynixd.write_router import Dump, Write, WriteClient, WriteRouter, _client_log, pynixd_import
+from pynixd.write_router import (
+    Dump,
+    EngineWrites,
+    RelayWrites,
+    Signatures,
+    Write,
+    WriteClient,
+    _client_log,
+    pynixd_import,
+)
 from pynixd_store.add import ImportSettings
 from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
@@ -63,21 +71,36 @@ class _Engine:
 
 
 class _Daemon:
+    """A stand-in `DaemonWrites`: what reached the daemon."""
+
     def __init__(self) -> None:
-        self.added: list[tuple[str, object]] = []
+        self.added: list[str] = []
 
-    async def add_to_store(self, info: ValidPathInfo, source: Source, *, logs: object = None, **_: Any) -> None:
+    async def add_to_store(self, info: ValidPathInfo, source: Source, **_: Any) -> None:
         await source.skip(info.info.nar_size)
-        self.added.append((str(info.path), logs))
+        self.added.append(str(info.path))
+
+    async def add_multiple_to_store(
+        self, count: int, paths: AsyncIterator[tuple[ValidPathInfo, Source]], **_: Any
+    ) -> list[ValidPathInfo]:
+        infos = []
+        async for info, nar in paths:
+            await nar.skip(info.info.nar_size)
+            infos.append(info)
+        self.added.extend(str(info.path) for info in infos)
+        return infos
 
 
-def _router(*, daemon: _Daemon | None = None, **engine: Any) -> WriteRouter:
-    return WriteRouter(
+def _router(**engine: Any) -> EngineWrites:
+    return EngineWrites(
         _Engine(**engine),  # type: ignore[arg-type]  # a stand-in engine
-        daemon or _Daemon(),  # type: ignore[arg-type]  # a stand-in daemon
         STORE,
         lambda info: None,
     )
+
+
+def _relay(daemon: _Daemon) -> RelayWrites:
+    return RelayWrites(daemon)  # type: ignore[arg-type]  # a stand-in daemon
 
 
 class _Bytes:
@@ -100,35 +123,30 @@ async def _paths(*infos: ValidPathInfo) -> AsyncGenerator[tuple[ValidPathInfo, S
         yield info, _Bytes(info.info.nar_size)
 
 
-def _fallthroughs(op: str) -> float:
-    return REGISTRY.get_sample_value("pynixd_op_fallthrough_total", {"store_id": STORE, "op": op}) or 0.0
-
-
 async def test_the_engine_takes_a_plain_import() -> None:
-    assert await _router().engine_takes(Write(op="AddToStoreNar", info=_info()))
+    await _router().refuse(Write(op="AddToStoreNar", info=_info()))
 
 
 async def test_the_engine_syncs_an_import_itself() -> None:
     """`fsync-store-paths` and `auto-optimise-store` are the engine's own steps (`add._move_into_place`)."""
     router = _router(auto_optimise_store=True, fsync_store_paths=True)
-    assert await router.engine_takes(Write(op="AddToStoreNar", info=_info()))
+    await router.refuse(Write(op="AddToStoreNar", info=_info()))
 
 
 async def test_the_engine_repairs_a_nar_import() -> None:
     """`LocalStore::addToStore` restores over a valid path with repair (`local-store.cc:1054`)."""
-    assert await _router().engine_takes(Write(op="AddToStoreNar", repair=True, info=_info()))
+    await _router().refuse(Write(op="AddToStoreNar", repair=True, info=_info()))
 
 
 async def test_the_engine_repairs_a_dump() -> None:
     """`addToStoreFromDump` restores over a valid path with repair (`local-store.cc:1249`)."""
-    router = _router()
     write = Write(op="AddToStore", repair=True, dump=Dump("x", "fixed:r:sha256", frozenset()))
-    assert await router.engine_takes(write)
+    await _router().refuse(write)
 
 
 async def test_the_engine_imports_a_git_path_with_git_hashing() -> None:
     write = Write(op="AddToStoreNar", info=_info("fixed:git:sha1:" + "0" * 40))
-    assert await _router(experimental_features=frozenset({"git-hashing"})).engine_takes(write)
+    await _router(experimental_features=frozenset({"git-hashing"})).refuse(write)
 
 
 @pytest.mark.parametrize(
@@ -143,61 +161,61 @@ async def test_the_engine_imports_a_git_path_with_git_hashing() -> None:
         ),
     ],
 )
-async def test_the_first_reason_refuses_though_a_daemon_runs(
-    engine: dict[str, Any], write: Write, refusal: str
-) -> None:
-    """The engine takes a write or refuses it: the daemon is never asked.
-
-    `content-address.cc:17` and `experimental-features.cc:342`: Nix's own refusal of a Git address.
-    """
-    before = _fallthroughs(write.op)
-    daemon = _Daemon()
+async def test_the_engine_refuses_with_the_first_reason(engine: dict[str, Any], write: Write, refusal: str) -> None:
+    """`content-address.cc:17` and `experimental-features.cc:342`: Nix's own refusal of a Git address."""
     with pytest.raises(PynixdError) as raised:
-        await _router(daemon=daemon, **engine).engine_takes(write)
+        await _router(**engine).refuse(write)
     assert str(raised.value) == refusal
-    assert daemon.added == []
-    assert _fallthroughs(write.op) == before
 
 
-async def test_add_multiple_refuses_a_path_the_engine_cannot_write_and_asks_no_daemon() -> None:
-    daemon = _Daemon()
-    router = _router(daemon=daemon, writable=False)
+async def test_add_multiple_refuses_a_path_the_engine_cannot_write() -> None:
+    router = _router(writable=False)
     with pytest.raises(PynixdError, match="the store database is not writable"):
         await router.add_multiple_to_store(
             Write(op="AddMultipleToStore"), 1, _paths(_info()), dont_check_sigs=True, client=WriteClient()
         )
-    assert daemon.added == []
+    engine = router.engine
+    assert isinstance(engine, _Engine)
+    assert engine.added == []
 
 
 async def test_pynixd_imports_follow_add_to_store_nar() -> None:
     write = pynixd_import(_info())
     assert write.op == "AddToStoreNar"
-    assert await _router().engine_takes(write)
+    await _router().refuse(write)
 
 
-async def test_a_store_with_no_engine_sends_every_write_to_the_daemon() -> None:
+async def test_a_relay_sends_an_import_to_its_daemon_unchecked() -> None:
+    """A relay checks no signature itself: its daemon checks them when it imports the path."""
     daemon = _Daemon()
-    router = WriteRouter(None, daemon, STORE, lambda info: None)  # type: ignore[arg-type]  # a stand-in daemon
-    assert (
-        await router.why_not_the_engine(pynixd_import(_info()))
-        == "AddToStoreNar goes to the daemon: pynixd does not write this store"
+    relay = _relay(daemon)
+    assert await relay.signatures(_info(), {}) is Signatures.UNCHECKED
+    await relay.import_nar(_info(), _Bytes(96), dont_check_sigs=True)
+    assert daemon.added == [str(_info().path)]
+
+
+async def test_a_relay_roots_each_path_its_daemon_added_for_the_session() -> None:
+    """The session holds each path, as Nix's worker does for its client. nixidae/nixidae#1007."""
+    daemon = _Daemon()
+    rooted: list[str] = []
+
+    async def root(path: str) -> None:
+        rooted.append(path)
+
+    other = _info().model_copy(update={"path": StorePath(path="/nix/store/" + "b" * 32 + "-q")})
+    await _relay(daemon).add_multiple_to_store(
+        Write(op="AddMultipleToStore"), 2, _paths(_info(), other), dont_check_sigs=True, client=WriteClient(root=root)
     )
-    await router.import_nar(_info(), _Bytes(96), dont_check_sigs=True)
-    assert daemon.added == [(str(_info().path), None)]
+    assert daemon.added == rooted == [str(_info().path), str(other.path)]
 
 
 async def test_add_multiple_refuses_a_git_path_itself_and_keeps_the_path_before() -> None:
-    """The loop of `daemon.cc:505`: each path asks the router. A Git path is Nix's refusal with a daemon too.
-
-    The daemon refuses one before it reads the body and closes, so a forward could read a reset connection.
-    """
+    """The loop of `daemon.cc:505`: each path is refused or taken on its own. A Git path is Nix's refusal."""
     plain = _info()
     git = _info("fixed:git:sha1:" + "0" * 40).model_copy(
         update={"path": StorePath(path="/nix/store/" + "b" * 32 + "-g")}
     )
-    daemon = _Daemon()
-    router = _router(daemon=daemon)
-    before = _fallthroughs("AddMultipleToStore")
+    router = _router()
     with pytest.raises(PynixdError, match="git-hashing"):
         await router.add_multiple_to_store(
             Write(op="AddMultipleToStore"), 2, _paths(plain, git), dont_check_sigs=True, client=WriteClient()
@@ -205,8 +223,6 @@ async def test_add_multiple_refuses_a_git_path_itself_and_keeps_the_path_before(
     engine = router.engine
     assert isinstance(engine, _Engine)
     assert engine.added == [str(plain.path)]
-    assert daemon.added == []
-    assert _fallthroughs("AddMultipleToStore") == before
 
 
 class _Client:

@@ -40,7 +40,7 @@ from .. import metrics, store as store_package, substitutable
 from ..auto_gc import AutoGcService
 from ..serde import StorePath
 from ..session import current, detached
-from ..write_router import Dump, Write, WriteClient, WriteRouter
+from ..write_router import Dump, EngineWrites, RelayWrites, StoreWrites, Write, WriteClient
 from .abilities import DeadDeleted
 from .base import Store, marking
 from .daemon_writes import DaemonWrites
@@ -157,10 +157,8 @@ class EngineStore(Store):
                 self._background.spawn,
             )
         )
-        #: Who writes: the engine or the daemon (`write_router.py`).
-        self.router: WriteRouter = WriteRouter(
+        self.router = EngineWrites(
             self.engine,
-            DaemonWrites(self.host),
             str(self.store_id),
             self.add_path_info,
             before_import=None if self.auto_gc is None else self.auto_gc.before_import,
@@ -339,12 +337,12 @@ class EngineStore(Store):
             async for piece in pieces:
                 yield piece
 
-    # ── Writes, through the router ─────────────────────────────────
+    # ── Writes, on the engine ──────────────────────────────────────
 
     async def add_to_store(
         self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
     ) -> None:
-        """Op 39 on the route the router picks: the engine or the daemon."""
+        """Op 39 on the engine."""
         write = Write(op="AddToStoreNar", repair=repair, info=info)
         with detached():
             await self.router.add_to_store(write, source, dont_check_sigs=dont_check_sigs, client=WriteClient())
@@ -357,7 +355,7 @@ class EngineStore(Store):
         repair: bool = False,
         dont_check_sigs: bool = False,
     ) -> None:
-        """Op 44 on the route the router picks: the engine, the daemon, or the engine with the daemon per path."""
+        """Op 44 on the engine."""
         write = Write(op="AddMultipleToStore", repair=repair)
         with detached():
             await self.router.add_multiple_to_store(
@@ -365,7 +363,7 @@ class EngineStore(Store):
             )
 
     async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
-        """`Store::addTextToStore`: an AddToStore of `text:sha256`, on that op's route."""
+        """`Store::addTextToStore`: an AddToStore of `text:sha256` on the engine."""
 
         async def body() -> AsyncIterator[bytes]:
             yield drv_bytes(text)
@@ -384,7 +382,7 @@ class EngineStore(Store):
         return str(info.path)
 
     async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None:
-        """AddSignatures (op 37) on the route the router picks."""
+        """AddSignatures (op 37) on the engine."""
         await self.router.add_signatures(str(path), sigs)
 
     async def register_valid_paths(self, infos: Iterable[ValidPathInfo]) -> None:
@@ -970,11 +968,11 @@ class EngineStore(Store):
                 await anyio.to_thread.run_sync(os.close, self._big_locks.pop())
 
 
-def write_router(store: Store) -> WriteRouter:
-    """Who writes *store*: its own router, or the daemon alone for a store pynixd does not write."""
+def write_router(store: Store) -> StoreWrites:
+    """Who writes *store*: the engine of a store pynixd manages, or a relay's daemon."""
     if isinstance(store, EngineStore):
         return store.router
     client = store.daemon_client
     if client is None:
         raise TypeError(f"store {store.store_id} has no daemon to write to")
-    return WriteRouter.daemon_only(client)
+    return RelayWrites(DaemonWrites(client))

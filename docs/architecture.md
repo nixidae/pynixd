@@ -44,8 +44,9 @@ names the operation.
     algorithms. It imports nothing of `pynixd`.
   - The host, `NoDaemonStore` (`pynixd/store/no_daemon.py`): the store's facts, read from Nix and nix.conf. It
     starts nothing and refuses what only a daemon answers.
-  - `WriteRouter` (`pynixd/write_router.py`): the one place that chooses who writes, the engine or the daemon,
-    and why.
+  - `EngineWrites` (`pynixd/write_router.py`): the engine's writes, each refused first as Nix refuses it. A relay's
+    writes are `RelayWrites`, which sends each to the daemon. `write_router(store)` gives the handlers one or the
+    other.
   `local_store_for` (`pynixd/store/served.py`) builds the store pynixd serves: a `BucketStore` for a bucket, else a
   `LocalEngineStore`. A store that pynixd does not manage is a relay: a `LocalStore` (`pynixd/store/local_daemon.py`),
   the client of the daemon that answers it.
