@@ -6,8 +6,8 @@ fixture, not of `pg_ctl`, so it ends with the session. It listens on a unix sock
 The cluster collates with ICU's root locale, not with `C`. Under `C` a path column that lacks
 `COLLATE "C"` sorts the same as one that has it, and no test could see the difference.
 
-`PYNIXD_STORE_DATABASE=postgres` is a lane: with `PYNIXD_NO_DAEMON=1`, each test store with no
-daemon keeps its database on the cluster, one database per store path (`lane_postgres`).
+`PYNIXD_STORE_DATABASE=postgres` is a lane: each test store pynixd manages keeps its database on
+the cluster, one database per store path (`lane_postgres`).
 """
 
 from __future__ import annotations

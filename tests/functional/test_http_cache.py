@@ -27,7 +27,7 @@ log = structlog.get_logger(__name__)
 
 
 async def _add_path(server: Server, tmp_path: Path) -> StorePath:
-    """A path of the test's own: with `PYNIXD_NO_DAEMON=1` the session store starts empty."""
+    """A path of the test's own: the session store starts empty."""
     content = tmp_path / "served"
     content.write_text(f"served by the HTTP cache from {tmp_path.name}\n")
     _rc, out, _err, _ = await run_subproc(

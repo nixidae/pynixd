@@ -104,15 +104,10 @@ vivariumLib.mkTest (
       default = "container";
       description = "container, qemu, or uml";
     };
-    knobs.noDaemon = {
-      env = "PYNIXD_NO_DAEMON";
-      default = "";
-      description = "1 runs every test store with no Nix daemon under it";
-    };
     knobs.storeDatabase = {
       env = "PYNIXD_STORE_DATABASE";
       default = "";
-      description = "postgres keeps the database of every test store with no daemon on a PostgreSQL server";
+      description = "postgres keeps the database of every test store pynixd manages on a PostgreSQL server";
     };
     knobs.loopAudit = {
       env = "PYNIXD_LOOP_AUDIT";
@@ -235,13 +230,8 @@ vivariumLib.mkTest (
       // lib.optionalAttrs (nixFunctionalTests != [ ]) {
         NIX_FUNCTIONAL_TESTS = lib.concatStringsSep ":" nixFunctionalTests;
       }
-      // lib.optionalAttrs (config.resolved.noDaemon.value == "1") {
-        # Every test store with no Nix daemon under it
-        # (`LocalSocketStoreSpec.daemon`), to measure the gap.
-        PYNIXD_NO_DAEMON = "1";
-      }
       // lib.optionalAttrs (config.resolved.storeDatabase.value != "") {
-        # `tests/_conftest/postgres.py`: the lane of every store with no daemon on PostgreSQL.
+        # `tests/_conftest/postgres.py`: the lane of every store pynixd manages on PostgreSQL.
         PYNIXD_STORE_DATABASE = config.resolved.storeDatabase.value;
       };
       after = [ "prepare-${name}" ];
