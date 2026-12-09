@@ -249,7 +249,7 @@ derivation {
 
 
 def _config(work: Path, root: Path) -> Path:
-    """The configuration that `nix/functional-tests/make-shim.sh` writes."""
+    """A daemonless store, as `nix/functional-tests/make-shim.sh` writes it with no daemon."""
     config = work / "pynixd.json"
     config.write_text(
         json.dumps(
@@ -260,29 +260,10 @@ def _config(work: Path, root: Path) -> Path:
                         "store_dir": str(root / "store"),
                         "state_dir": str(root / "var/nix"),
                         "log_dir": str(root / "var/log/nix"),
-                        "socket_path": str(work / "up.sock"),
                         "nix_bin": NIX,
-                        "use_db": True,
+                        "daemon": False,
                         "monitor": False,
                         "probe": False,
-                        "pynixd_writes": True,
-                        "op_routes": {
-                            "NarFromPath": "daemon",
-                            "QuerySubstitutablePathInfo": "daemon",
-                            "QuerySubstitutablePathInfos": "daemon",
-                            "AddToStore": "pynixd",
-                            "AddToStoreNar": "pynixd",
-                            "AddMultipleToStore": "pynixd",
-                            "AddIndirectRoot": "pynixd",
-                            "AddPermRoot": "pynixd",
-                            "AddSignatures": "pynixd",
-                            "RegisterDrvOutput": "pynixd",
-                            "AddBuildLog": "pynixd",
-                            "OptimiseStore": "pynixd",
-                            "VerifyStore": "pynixd",
-                            "CollectGarbage": "pynixd",
-                            "EnsurePath": "pynixd",
-                        },
                     },
                 },
                 "unix_path": str(work / "inner.sock"),
