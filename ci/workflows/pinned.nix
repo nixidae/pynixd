@@ -5,9 +5,11 @@
 # (nixidae/nixidae#1871).
 { lib, ghalib }:
 let
+  # Any Nix evaluates the cases.
   cases = ghalib.dynamicMatrix {
     cases = "ciCases";
     setup = [ ];
+    ghanix = any.bootstrap;
   };
   any = import ./bootstrap.nix { inherit lib; };
   pinned = import ./bootstrap.nix {
@@ -16,13 +18,7 @@ let
   };
 in
 {
-  # Any Nix evaluates the cases.
-  jobs = lib.recursiveUpdate cases.jobs {
-    cases.ghanix = lib.mkMerge [
-      any.bootstrap
-      { freeDiskSpace.enable = false; }
-    ];
-  };
+  inherit (cases) jobs;
 
   /**
     `job` on the pinned Nix, in a store Nix has diverted
