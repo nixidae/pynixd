@@ -43,7 +43,6 @@ async def _serve(base: Path, route: OpRoute) -> AsyncIterator[tuple[str, Path]]:
         store_path=root,
         no_probe=True,
         nix_config=for_test_store(substituters=()),
-        op_routes=dict.fromkeys(ADDS, route),
     )
     if route is OpRoute.daemon:
         async with nix_daemon(spec) as daemon_socket:

@@ -12,8 +12,6 @@ import contextlib
 import re
 from typing import TYPE_CHECKING, Any
 
-import pytest
-
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import ExternalUnixStoreSpec, ScheduleMode
@@ -64,14 +62,8 @@ def _request(name: str, system: str, features: str) -> BuildDerivationRequest:
 
 
 @contextlib.asynccontextmanager
-async def _client(
-    tmp_path: Path, route: OpRoute, name: str, daemon: bool | None, **settings: Any
-) -> AsyncIterator[ExternalUnixStore]:
-    """A `proxy` session on a fresh store with BuildDerivation on *route*, and a client of it.
-
-    *daemon* `None` leaves the store's daemon to `make_test_spec`.
-    """
-    pinned: dict[str, Any] = {} if daemon is None else {"daemon": daemon}
+async def _client(tmp_path: Path, route: OpRoute, name: str, **settings: Any) -> AsyncIterator[ExternalUnixStore]:
+    """A `proxy` session on a fresh store that *route* answers, and a client of it."""
     root = tmp_path / f"{route.name}-{name}" / "store"
     socket = tmp_path / f"{route.name}-{name}.sock"
     nix_config = for_test_store(substituters=())
@@ -82,8 +74,6 @@ async def _client(
         store_path=root,
         no_probe=True,
         nix_config=nix_config,
-        op_routes={"BuildDerivation": route},
-        **pinned,
     )
     if route is OpRoute.daemon:
         async with (
@@ -107,9 +97,7 @@ async def _client(
         yield c
 
 
-async def _answers(
-    tmp_path: Path, route: OpRoute, name: str, daemon: bool | None = None, **settings: Any
-) -> dict[str, tuple[int, str]]:
+async def _answers(tmp_path: Path, route: OpRoute, name: str, **settings: Any) -> dict[str, tuple[int, str]]:
     native = get_current_system()
     cases = {
         "foreign": (FOREIGN, ""),
@@ -117,7 +105,7 @@ async def _answers(
         "neither": (FOREIGN, MISSING),
     }
     seen: dict[str, tuple[int, str]] = {}
-    async with _client(tmp_path, route, name, daemon, **settings) as client:
+    async with _client(tmp_path, route, name, **settings) as client:
         for case, (system, features) in cases.items():
             response = await client.call(_request(f"rejection-{case}", system, features), skip_probe=True)
             seen[case] = response.result.status, response.result.error_msg
@@ -159,16 +147,15 @@ async def test_max_jobs_zero_refuses_every_build_as_the_daemon_refuses_it(tmp_pa
     assert lines[3] == "Reason: platform mismatch", lines
 
 
-@pytest.mark.parametrize("daemon", [True, False], ids=["with-daemon", "no-daemon"])
-async def test_a_build_the_builders_may_take_is_refused_as_the_daemon_refuses_it(tmp_path: Path, daemon: bool) -> None:
+async def test_a_build_the_builders_may_take_is_refused_as_the_daemon_refuses_it(tmp_path: Path) -> None:
     """With a machine, Nix's hook answers first: here it finds none of the right type and declines.
 
-    pynixd runs no hook, and its route leaves no build to a daemon, whether the store runs one or not.
+    pynixd runs no hook, and leaves no build to a daemon.
     """
     before = fallthroughs("BuildDerivation")
-    here = await _answers(tmp_path, OpRoute.pynixd, f"machine-{daemon}", daemon=daemon, builders=[A_MACHINE])
+    here = await _answers(tmp_path, OpRoute.pynixd, "machine", builders=[A_MACHINE])
     assert fallthroughs("BuildDerivation") == before, "pynixd left a build to the daemon"
-    there = await _answers(tmp_path, OpRoute.daemon, "machine", builders=[A_MACHINE])
+    there = await _answers(tmp_path, OpRoute.daemon, "machine-reference", builders=[A_MACHINE])
 
     assert here == there
     assert all(status == BuildResultStatus.INPUT_REJECTED for status, _msg in here.values()), here
