@@ -62,7 +62,7 @@ from .state import upstream_in_flight
 from .store import LocalStore, Store, preload as preload_stores
 from .store.abilities import SignatureStore
 from .store.build_pods import BuildPodStore
-from .store.engine_store import engine_store_of
+from .store.engine_store import EngineStore
 from .store.served import ServedLocalStore
 from .store_url import reference_key, substituter_spec
 from .tcp_listen import adopt_tcp
@@ -149,10 +149,9 @@ def _signer(local_store: Store) -> Signer | None:
 
     The keys are the local store's `secret-key-files`.
     """
-    engine_store = engine_store_of(local_store)
-    if engine_store is None or not isinstance(local_store, SignatureStore):
+    if not isinstance(local_store, EngineStore) or not isinstance(local_store, SignatureStore):
         return None
-    engine = engine_store.engine
+    engine = local_store.engine
 
     async def key_files() -> tuple[str, ...]:
         return tuple((await engine.settings()).secret_key_files)
@@ -160,7 +159,7 @@ def _signer(local_store: Store) -> Signer | None:
     return Signer(
         local_store,
         key_files,
-        sign_added_paths=engine_store.host.settings.sign_added_paths,
+        sign_added_paths=local_store.host.settings.sign_added_paths,
     )
 
 
@@ -1150,8 +1149,8 @@ class Server:
             queue = self.ctx.scheduler.substitution_queue
             queue.set_import_slots(self.ctx.trust.max_substitution_jobs)
 
-        if (engine_store := engine_store_of(local_store)) is not None and self.ctx.scheduler:
-            engine_store.substitution_queue = self.ctx.scheduler.substitution_queue
+        if isinstance(local_store, EngineStore) and self.ctx.scheduler:
+            local_store.substitution_queue = self.ctx.scheduler.substitution_queue
         self.ctx.db = local_store.db
         self.ctx.instance_state = None if self.ctx.db is None else InstanceState(self.ctx.db)
         self.ctx.signer = _signer(local_store)
@@ -1278,8 +1277,8 @@ class Server:
             self._spawn(initiator.run)
 
         if s.reapi is not None:
-            reapi_store = engine_store_of(local_store)
-            if reapi_store is None or self.ctx.scheduler is None:
+            reapi_store = local_store
+            if not isinstance(reapi_store, EngineStore) or self.ctx.scheduler is None:
                 raise RuntimeError("reapi needs a local store with a database, and the scheduler")
             # A thread: grpclib and the generated protobuf code take long to import.
             reapi = await anyio.to_thread.run_sync(lambda: importlib.import_module("pynixd.reapi.server"))

@@ -21,7 +21,6 @@ from pynixd_store.verify import RepairError
 from .. import session
 from ..build_result import result_succeeded
 from ..exceptions import BackendError
-from ..op_routes import OpRoute
 from ..serde import (
     BuildDerivationRequest,
     BuildMode,
@@ -32,7 +31,7 @@ from ..serde import (
     QueryMissingResponse,
     QueryValidPathsRequest,
 )
-from ..store.engine_store import EngineStore, engine_store_of, route_of
+from ..store.engine_store import EngineStore
 from ..tracing import NO_OP_TRACE
 from .build_derivation import BuildDerivationGoal
 from .ensure import EnsureDerivedPathGoal
@@ -122,10 +121,10 @@ class GoalEngine:
         """Roots what each goal makes, for the client of a build request."""
 
     def _engine_store(self) -> EngineStore:
-        engine_store = engine_store_of(self.ctx.local_store)
-        if engine_store is None:
+        store = self.ctx.local_store
+        if not isinstance(store, EngineStore):
             raise TypeError("a repair through the goals needs pynixd's own local store")
-        return engine_store
+        return store
 
     async def closure(self, paths: Iterable[str]) -> set[StorePath]:
         """`computeFSClosure` of *paths* in the local store."""
@@ -356,8 +355,7 @@ class GoalEngine:
 
     async def repairs_here(self, client: ClientConn | None) -> bool:
         """Whether pynixd's goals repair for *client*: its own store builds, and its own substituters answer."""
-        store = self.ctx.local_store
-        return route_of(store, BuildDerivationRequest.op) is OpRoute.pynixd
+        return isinstance(self.ctx.local_store, EngineStore)
 
     async def repair_path(self, path: StorePath, client: ClientConn | None) -> None:
         """`Store::repairPath` (`build/entry-points.cc:118`): substitute *path* with repair, else build its deriver.

@@ -68,7 +68,6 @@ async def test_a_disk_store_with_no_daemon_answers_for_its_host_its_spec_and_its
         assert isinstance(store, ability), ability
     assert store.settings is host.settings
     assert store.layout is host.layout
-    assert store.nar_route is OpRoute.pynixd
     assert (store.nix_config, store.gc_max_age, store.gc_target_usage, store.gc_allow_execute) == (
         spec.nix_config,
         3600,

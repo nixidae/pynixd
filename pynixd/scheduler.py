@@ -41,7 +41,6 @@ from .builders import Builder, PodBuilder, RemoteBuild
 from .command_options import PynixdOption
 from .exceptions import PynixdError, error_text
 from .execution import Executor
-from .op_routes import OpRoute
 from .placement import (
     Placer,
     StartFailure,
@@ -57,7 +56,7 @@ from .service import served
 from .session import detached
 from .store import DaemonStore, ScheduledStore
 from .store.build_pods import BuildPodStore
-from .store.engine_store import engine_store_of, route_of, write_router
+from .store.engine_store import EngineStore, write_router
 from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
 from .substitution_queue import SubstitutionQueue
@@ -273,14 +272,10 @@ class Scheduler:
         local = self.local_store
         if isinstance(local, DaemonStore):
             return local.answers_active_builds
-        engine_store = engine_store_of(local)
-        if engine_store is None:
+        if not isinstance(local, EngineStore):
             return False
-        daemon = engine_store.host
-        sandbox = engine_store.sandbox_builder
-        return (sandbox is not None and sandbox.builds_here) or (
-            isinstance(daemon, DaemonStore) and daemon.answers_active_builds
-        )
+        sandbox = local.sandbox_builder
+        return sandbox is not None and sandbox.builds_here
 
     async def query_active_builds(self, request: QueryActiveBuildsRequest) -> QueryActiveBuildsResponse:
         """QueryActiveBuilds (op 48): the builds of pynixd's builder, and those of a daemon that names the feature.
@@ -293,12 +288,9 @@ class Scheduler:
         if isinstance(local, DaemonStore):
             response: QueryActiveBuildsResponse = await local.call(request)
             return response
-        engine_store = engine_store_of(local)
-        if engine_store is None:
+        if not isinstance(local, EngineStore):
             raise RuntimeError("answers_active_builds names a local store with neither a daemon nor an engine")
-        daemon = engine_store.host
-        answers = isinstance(daemon, DaemonStore) and daemon.answers_active_builds
-        return await merged_active_builds(engine_store.engine.active_builds, daemon if answers else None, request)
+        return await merged_active_builds(local.engine.active_builds, None, request)
 
     def forget_store(self, store_id: StoreId) -> None:
         """Drop the builder of a store that left; the next store under *store_id* starts with a new one."""
@@ -320,7 +312,7 @@ class Scheduler:
         on the `daemon` route the daemon builds. Another local store's daemon takes every build.
         """
         if builder is self.local_builder:
-            if route_of(self.local_store, BuildDerivationRequest.op) is not OpRoute.pynixd:
+            if not isinstance(self.local_store, EngineStore):
                 return None
             return self.local_store.sandbox_builder
         store = self.ctx.stores.get(builder.store_id)

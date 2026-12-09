@@ -19,7 +19,6 @@ import structlog
 from nix_daemon_protocol import CollectGarbageRequest, GCAction
 from nix_daemon_protocol.collect_garbage import GCPaths
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
-from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 from nix_daemon_protocol.operations import STANDARD_OPERATIONS
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
@@ -263,14 +262,9 @@ class EngineStore(Store):
     async def op_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
         return await self.host.op_nar_from_path(request, suppress_last=suppress_last)
 
-    @property
-    def nar_route(self) -> OpRoute:
-        """The route of NarFromPath (op 38): the store's files or its daemon."""
-        return route_of(self, NarFromPathRequest.op)
-
     async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
-        """The NAR of *path* on the route of op 38 (`NarReader`)."""
-        async with NarReader(self, self.nar_route) as nars, contextlib.aclosing(nars.read(path, nar_size)) as chunks:
+        """The NAR of *path*, dumped from the store's files (`NarReader`)."""
+        async with NarReader(self, dump_from=self) as nars, contextlib.aclosing(nars.read(path, nar_size)) as chunks:
             async for chunk in chunks:
                 yield chunk
 
@@ -845,7 +839,7 @@ class EngineStore(Store):
                 return answer
             return await host.call(request, suppress_last=suppress_last)
         owned = self.OWNED.get(request.op)
-        if owned is None or route_of(self, request.op) is not OpRoute.pynixd:
+        if owned is None:
             return await host.execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
         if not skip_probe:
             await host.probe()
@@ -1019,9 +1013,8 @@ def route_of(store: Store, op: int) -> OpRoute:
 
 def write_router(store: Store) -> WriteRouter:
     """Who writes *store*: its own router, or the daemon alone for a store pynixd does not write."""
-    engine_store = engine_store_of(store)
-    if engine_store is not None:
-        return engine_store.router
+    if isinstance(store, EngineStore):
+        return store.router
     client = store.daemon_client
     if client is None:
         raise TypeError(f"store {store.store_id} has no daemon to write to")

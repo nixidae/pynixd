@@ -11,7 +11,6 @@ from pydantic import ValidationError
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, OverlaySpec
 from pynixd.exceptions import NoDaemonError
-from pynixd.op_routes import OpRoute
 from pynixd.store import local_store_for
 from pynixd.store.bucket_store import BucketStore
 from pynixd.store.engine_store import engine_store_of
@@ -69,8 +68,6 @@ async def test_a_bucket_store_answers_for_its_host_and_its_spec(monkeypatch: pyt
     assert isinstance(host, NoDaemonStore)
     assert store.settings is host.settings
     assert store.layout is host.layout
-    # With no daemon every answer is pynixd's: a NAR comes from the bucket's objects.
-    assert store.nar_route is OpRoute.pynixd
     assert (store.nix_config, store.gc_max_age, store.gc_target_usage, store.gc_allow_execute) == (
         spec.nix_config,
         3600,

@@ -1,8 +1,7 @@
-"""The NARs of one store, read on the route of NarFromPath (op 38).
+"""The NARs of one store: an engine store's dumped from its files, any other store's read from its daemon.
 
-`pynixd` dumps the store's files (`EngineStore.nar_pieces`). `daemon` reads
-the daemon's NAR over one transfer connection. The store picks the
-route (`EngineStore.read_nar`); every other store reads on the daemon route.
+`EngineStore.read_nar` dumps (`EngineStore.nar_pieces`); every other store reads
+the daemon's NarFromPath (op 38) over one transfer connection.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from typing import TYPE_CHECKING, Self
 from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 
 from ..exceptions import BackendError
-from ..op_routes import OpRoute
 from ..wire import _CHUNK_SIZE
 
 if TYPE_CHECKING:
@@ -27,32 +25,26 @@ if TYPE_CHECKING:
     from .engine_store import EngineStore
     from .scheduled import ScheduledStore
 
-NAR_FROM_PATH_OP = NarFromPathRequest.op
-
 
 class NarReader:
-    """`async with NarReader(store, route) as nars:`, then `nars.read(path, nar_size)` for each path.
+    """`async with NarReader(store) as nars:`, then `nars.read(path, nar_size)` for each path.
 
-    The daemon route holds one transfer connection for every read of one
+    A daemon read holds one transfer connection for every read of one
     reader. A read left unfinished marks that connection dirty, and the
-    pool closes it.
-    The pynixd route opens no connection.
+    pool closes it. A dump (*dump_from*) opens no connection.
 
     *nar_size* is the size the consumer already promised its reader (a
     `Content-Length`, a frame of path info). A dump of another size raises.
     """
 
-    def __init__(self, store: ScheduledStore | EngineStore, route: OpRoute = OpRoute.daemon) -> None:
-        self._engine_store = store.engine_store
-        if route is not OpRoute.daemon and self._engine_store is None:
-            raise TypeError(f"store {store.store_id} has no files to read on the {route} route")
+    def __init__(self, store: ScheduledStore | EngineStore, dump_from: EngineStore | None = None) -> None:
+        self._engine_store = dump_from
         self.store = store
-        self.route = route
         self._conn_cm: AbstractAsyncContextManager[Connection] | None = None
         self._conn: Connection | None = None
 
     async def __aenter__(self) -> Self:
-        if self.route is OpRoute.pynixd:
+        if self._engine_store is not None:
             return self
         self._conn_cm = self.store.transfer_conn()
         self._conn = await self._conn_cm.__aenter__()
@@ -75,7 +67,7 @@ class NarReader:
         if nar_size <= 0:
             raise BackendError(f"pynixd: no NAR size for '{path}', so its NAR has no known end")
         # Closed with this generator: `_daemon` marks an abandoned connection before the pool has it back.
-        pieces = self._dump(path, nar_size) if self.route is OpRoute.pynixd else self._daemon(path, nar_size)
+        pieces = self._daemon(path, nar_size) if self._engine_store is None else self._dump(path, nar_size)
         async with contextlib.aclosing(pieces):
             async for piece in pieces:
                 yield piece

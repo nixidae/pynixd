@@ -13,11 +13,10 @@ from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 
 from .. import metrics, wire
 from ..exceptions import ClosingError, error_text
-from ..op_routes import OpRoute
 from ..serde import QueryPathInfoRequest
 from ..serde.context import ReadContext, WriteContext
 from ..session import detached
-from ..store.engine_store import EngineStore, engine_store_of, route_of
+from ..store.engine_store import EngineStore
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:
@@ -81,10 +80,8 @@ class NarFromPathHandler(Handler):
             path_counter=metrics.NAR_SERVE_PATHS,
             duration=metrics.NAR_SERVE_DURATION,
         )
-        engine_store = engine_store_of(store)
-        route = route_of(store, NarFromPathRequest.op) if engine_store is not None else OpRoute.daemon
-        if engine_store is not None and route is OpRoute.pynixd:
-            await self._dump(ctx, engine_store, req, meter)
+        if isinstance(store, EngineStore):
+            await self._dump(ctx, store, req, meter)
             return
 
         # 3. Forward request to daemon (serde), stream NAR to client
