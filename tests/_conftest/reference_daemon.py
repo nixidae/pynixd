@@ -85,6 +85,7 @@ async def relayed_daemon(spec: LocalSocketStoreSpec) -> AsyncIterator[LocalSocke
                 "managed": False,
                 "daemon": True,
                 "use_db": False,
+                "pynixd_writes": None,
                 "socket_path": socket,
                 "op_routes": {},
                 "postgres": None,

@@ -12,9 +12,9 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import local_store_for
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_ca_derivations, for_dynamic_derivations, host_daemon_substituters
+from tests._conftest.reference_daemon import relayed_daemon
 from tests.conftest import (
     CLIENT_BIN,
     SESSION_STORE_PREFIX,
@@ -518,15 +518,14 @@ async def test_dynamic_drv_trampoline(profiler: pyinstrument.Profiler, dyn_env: 
 
 @asynccontextmanager
 async def _writes_on_the_daemon(tmp_path: Path) -> AsyncIterator[str]:
-    """A server whose local store sends its writes to the nix-daemon, as a deployment does by default."""
+    """A server that relays its local store to a Nix daemon, which takes every write: the machine's shape."""
     store = tmp_path / "store"
     socket = tmp_path / "pynixd.sock"
-    local = local_store_for(
-        make_test_spec(
-            store_id="local", store_path=store, nix_config=SESSION_NIX_CONFIG, no_probe=True, pynixd_writes=False
-        )
-    )
-    async with Server(stores={StoreId("local"): local}, unix_path=socket, ssh_port=None, http_port=None):
+    spec = make_test_spec(store_id="local", store_path=store, nix_config=SESSION_NIX_CONFIG, no_probe=True)
+    async with (
+        relayed_daemon(spec) as relay,
+        Server(stores={StoreId("local"): relay.to_store("local")}, unix_path=socket, ssh_port=None, http_port=None),
+    ):
         yield f"unix://{socket}?root={store}"
 
 
