@@ -16,6 +16,7 @@ from pynixd import Server
 from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.daemon_extensions.pynixd_state import PynixdStateRequest
 from pynixd.store import LocalSocketStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from tests.conftest import STORE_PREFIX, make_test_spec, rmtree_robust
 from tests.functional.test_reverse_store import (
     _builder_settings,
@@ -103,11 +104,11 @@ async def test_state_federated_merges_a_registered_builder(tmp_path: Path) -> No
     assert "x86_64-linux" in merged["stores"]["local"]["systems"]
 
 
-def _local_controller(tmp_path: Path, builder_pub: Path) -> tuple[PynixdSettings, LocalSocketStore]:
+def _local_controller(tmp_path: Path, builder_pub: Path) -> tuple[PynixdSettings, LocalEngineStore]:
     """Controller settings plus a plain local store, for state queries."""
     store_path = STORE_PREFIX / "state-controller"
     rmtree_robust(store_path)
-    local = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="local", store_path=store_path, no_probe=True),
+    local = LocalEngineStore(
+        make_test_spec(store_id="local", store_path=store_path, no_probe=True),
     )
     return _controller_settings(tmp_path, builder_pub), local

@@ -17,23 +17,29 @@ from nix_daemon_protocol.collect_garbage import CollectGarbageRequest
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.protocol import GCAction
 from pynixd import Server
-from pynixd.store import RoutedStore, Store, local_store_for
+from pynixd.store import Store, local_store_for
+from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd_store.liveness import RootsTracker
+from tests._conftest.reference_daemon import daemon_client
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
+    from pynixd.config import LocalSocketStoreSpec
+
 _MAX_FREED = 2**63 - 1
+
+
+def _spec(store_path: Path) -> LocalSocketStoreSpec:
+    return make_test_spec(store_id="local", store_path=store_path, no_probe=True)
 
 
 @asynccontextmanager
 async def _pynixd(store_path: Path) -> AsyncIterator[Server]:
     """A server over the lab store. Its opening migrates pynixd's tables in."""
-    # Nix's daemon gives the reference answer.
-    spec = make_test_spec(store_id="local", store_path=store_path, no_probe=True, daemon=True)
-    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
+    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(_spec(store_path))}
     async with Server(stores=stores, ssh_port=None, http_port=None) as server:
         yield server
 
@@ -61,7 +67,7 @@ async def test_tracker_matches_nix(tmp_path: Path) -> None:
 
     async with _pynixd(store_path) as server:
         local = server.ctx.local_store
-        assert isinstance(local, RoutedStore)
+        assert isinstance(local, LocalEngineStore)
         tracker = RootsTracker(
             state_dir=state_dir,
             store_dir="/nix/store",
@@ -69,7 +75,9 @@ async def test_tracker_matches_nix(tmp_path: Path) -> None:
             host_root=None,
         )
         mine = tracker.refresh()
-        resp = await local.call(
+    # Nix's daemon gives the reference answer.
+    async with daemon_client(_spec(store_path)) as nix:
+        resp = await nix.call(
             CollectGarbageRequest(
                 action=GCAction.RETURN_LIVE,
                 paths_to_delete=set(),

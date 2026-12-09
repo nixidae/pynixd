@@ -13,7 +13,7 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.connection import Connection
 from pynixd.serde import AddTempRootsRequest, StorePath
-from pynixd.store import LocalSocketStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests.conftest import make_test_spec
@@ -28,8 +28,8 @@ async def test_add_temp_roots_batch(tmp_path: Path) -> None:
     store_path.mkdir()
     socket_path = tmp_path / "pynixd.sock"
 
-    local_store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="local", store_path=store_path, no_probe=True),
+    local_store = LocalEngineStore(
+        make_test_spec(store_id="local", store_path=store_path, no_probe=True),
     )
 
     async with Server(

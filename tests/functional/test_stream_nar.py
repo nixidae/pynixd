@@ -12,6 +12,7 @@ from pynixd.store import LocalSocketStore
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd_store.store_path import StorePath
 from tests._conftest.constants import HELLO
+from tests._conftest.reference_daemon import daemon_client
 from tests.conftest import (
     CLIENT_BIN,
     STORE_PREFIX,
@@ -34,7 +35,7 @@ async def get_hello_path() -> StorePath:
 async def test_stream_nar() -> None:
     """
     Test streaming a NAR from the system store to a temporary store.
-    This doesn't start pynixd, it just uses two LocalSocketStore instances.
+    This doesn't start pynixd: two daemon clients, the guest's own daemon and a plain Nix daemon over a temporary store.
 
     Store operations triggered:
     - NarFromPath: Gets NAR from path for streaming
@@ -43,19 +44,15 @@ async def test_stream_nar() -> None:
     store_path = await get_hello_path()
     log.info("streaming_path", path=store_path)
 
-    # Source store is the system store (/)
     src_store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="system", store_path=Path("/"), no_probe=True),
+        make_test_spec(store_id="system", store_path=Path("/"), no_probe=True, managed=False, use_db=False),
     )
 
-    # Destination store is a temporary store
     dst_path = STORE_PREFIX / "test-stream-nar"
     rmtree_robust(dst_path)
-    dst_store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="test-stream-nar", store_path=dst_path, no_probe=True),
-    )
+    dst_spec = make_test_spec(store_id="test-stream-nar", store_path=dst_path, no_probe=True)
 
-    async with src_store, dst_store:
+    async with src_store, daemon_client(dst_spec) as dst_store:
         # 2. Stream the path from src to dst
         # Check if path exists in src
         is_valid_src = await src_store.execute(IsValidPathRequest(path=StorePath(path=str(store_path))))

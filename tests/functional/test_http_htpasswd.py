@@ -9,7 +9,7 @@ from passlib.apache import HtpasswdFile
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import LocalSocketStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from tests.conftest import make_test_spec
 
 
@@ -25,8 +25,8 @@ async def test_htpasswd_auth(tmp_path: Path) -> None:
     ht.set_password("bob", "secret456")
     ht.save()
 
-    local_store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="local", store_path=Path("/"), no_probe=True),
+    local_store = LocalEngineStore(
+        make_test_spec(store_id="local", store_path=tmp_path / "store", no_probe=True),
     )
 
     async with Server(
@@ -71,8 +71,8 @@ async def test_htpasswd_fallback_to_single_user(tmp_path: Path) -> None:
     Store operations triggered:
     - None: This test only checks HTTP authentication fallback without triggering Store operations
     """
-    local_store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="local", store_path=Path("/"), no_probe=True),
+    local_store = LocalEngineStore(
+        make_test_spec(store_id="local", store_path=tmp_path / "store", no_probe=True),
     )
 
     # No htpasswd, just single user/pass

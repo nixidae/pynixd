@@ -13,8 +13,9 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import SSHSubprocessStoreSpec
-from pynixd.store import LocalSocketStore, SSHSubprocessStore
+from pynixd.store import SSHSubprocessStore
 from tests._conftest.nix_config import for_ca_derivations, host_daemon_substituters
+from tests._conftest.reference_daemon import daemon_client
 from tests.conftest import (
     STORE_PREFIX,
     make_test_spec,
@@ -31,15 +32,8 @@ FEATURE_NIX_CONFIG = for_ca_derivations(
 async def test_feature_probe_in_memory() -> None:
     store_path = STORE_PREFIX / "feature-probe"
     rmtree_robust(store_path)
-    store = LocalSocketStore(
-        make_test_spec(
-            daemon=True,
-            store_id="feature-probe",
-            store_path=store_path,
-            nix_config=FEATURE_NIX_CONFIG,
-        ),
-    )
-    async with store:
+    spec = make_test_spec(store_id="feature-probe", store_path=store_path, nix_config=FEATURE_NIX_CONFIG, probe=True)
+    async with daemon_client(spec) as store:
         await store.probe()
 
         fm = store.feature_matrix

@@ -9,7 +9,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.serde import IsValidPathRequest, StorePath
-from pynixd.store import LocalSocketStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from tests.conftest import CLIENT_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -31,8 +31,8 @@ async def pynixd_server(tmp_path: Path) -> AsyncIterator[tuple[Server, Path, Pat
     store_path.mkdir()
     socket_path = tmp_path / "pynixd.sock"
 
-    local_store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="local", store_path=store_path, no_probe=True),
+    local_store = LocalEngineStore(
+        make_test_spec(store_id="local", store_path=store_path, no_probe=True),
     )
 
     async with Server(

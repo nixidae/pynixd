@@ -19,7 +19,8 @@ from pynixd.config import (
     ReverseInitiatorSettings,
     StoreRankingSettings,
 )
-from pynixd.store import DaemonStore, LocalSocketStore
+from pynixd.store import DaemonStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from tests.conftest import CLIENT_BIN, STORE_PREFIX, make_test_spec, rmtree_robust, run_subproc
 
 if TYPE_CHECKING:
@@ -62,11 +63,11 @@ def _builder_settings(
     builder_priv: Path,
     store_id: str,
     nix_bin: str = "nix",
-) -> tuple[PynixdSettings, LocalSocketStore]:
+) -> tuple[PynixdSettings, LocalEngineStore]:
     builder_path = STORE_PREFIX / store_id
     rmtree_robust(builder_path)
-    builder_local = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="local", store_path=builder_path, no_probe=True),
+    builder_local = LocalEngineStore(
+        make_test_spec(store_id="local", store_path=builder_path, no_probe=True),
     )
     settings = PynixdSettings(
         ssh_port=None,
@@ -178,8 +179,10 @@ _DELEGATED_EXPR = """with import <nixpkgs> {}; runCommand "pynixd-delegation-pro
 """
 """A trivial build the test routes to the reverse builder."""
 
+_CONTROLLER_STORE = STORE_PREFIX / "delegation-controller"
 
-def _controller_without_local_builds(tmp_path: Path, builder_pub: Path) -> tuple[PynixdSettings, LocalSocketStore]:
+
+def _controller_without_local_builds(tmp_path: Path, builder_pub: Path) -> tuple[PynixdSettings, LocalEngineStore]:
     """Controller settings plus a local store that builds nothing.
 
     An empty feature matrix fails every `supports_derivation`, so the
@@ -191,10 +194,9 @@ def _controller_without_local_builds(tmp_path: Path, builder_pub: Path) -> tuple
     socket nests deep under the store, and the test name in `tmp_path` already
     spends most of the 107-byte Unix socket budget.
     """
-    store_path = STORE_PREFIX / "delegation-controller"
-    rmtree_robust(store_path)
-    local = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="local", store_path=store_path, no_probe=True, feature_matrix={}),
+    rmtree_robust(_CONTROLLER_STORE)
+    local = LocalEngineStore(
+        make_test_spec(store_id="local", store_path=_CONTROLLER_STORE, no_probe=True, feature_matrix={}),
     )
     return _controller_settings(tmp_path, builder_pub), local
 
@@ -233,7 +235,7 @@ async def test_delegated_build_runs_on_the_builder(tmp_path: Path) -> None:
 
                 expr_path = tmp_path / "delegated.nix"
                 expr_path.write_text(_DELEGATED_EXPR)  # noqa: ASYNC240 -- test setup
-                uri = f"unix://{ctrl_settings.unix_path}?root={ctrl_local.store_path}"
+                uri = f"unix://{ctrl_settings.unix_path}?root={_CONTROLLER_STORE}"
 
                 rc, stdout, stderr, _both = await run_subproc(
                     [
@@ -280,7 +282,7 @@ async def test_unbuildable_without_a_builder_fails_fast(tmp_path: Path) -> None:
     ):
         expr_path = tmp_path / "undelegated.nix"
         expr_path.write_text(_DELEGATED_EXPR)  # noqa: ASYNC240 -- test setup
-        uri = f"unix://{ctrl_settings.unix_path}?root={ctrl_local.store_path}"
+        uri = f"unix://{ctrl_settings.unix_path}?root={_CONTROLLER_STORE}"
 
         try:
             started = time.monotonic()

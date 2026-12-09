@@ -12,7 +12,7 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.store import LocalSocketStore, local_store_for
+from pynixd.store import local_store_for
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_ca_derivations, for_dynamic_derivations, host_daemon_substituters
 from tests.conftest import (
@@ -50,66 +50,56 @@ async def ca_env(pynixd_server: Server) -> tuple[Server, str]:
 async def test_ca_simple_build_root_store(
     profiler: pyinstrument.Profiler,
 ) -> None:
-    """Build a CA floating derivation directly against the managed daemon (no pynixd)."""
+    """Build a CA floating derivation directly in the store, with no daemon (no pynixd)."""
     store_path = STORE_PREFIX / "ca-root-test"
     rmtree_robust(store_path)
 
-    store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="ca-root", store_path=store_path, nix_config=CA_NIX_CONFIG),
-    )
-
-    async with store:
-        cmd = [
-            str(CLIENT_BIN),
-            "build",
-            "--store",
-            str(store_path),
-            "--impure",
-            "--file",
-            str(TEST_NIX),
-            "ca.simple",
-            "--no-link",
-            "--print-out-paths",
-        ]
-        rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
-        assert rc == 0, f"CA simple build failed:\n{stdboth}"
-        out_path = stdout.strip()
-        assert out_path.startswith("/nix/store/"), f"Unexpected output path: {out_path}"
-        log.info("ca_simple_output", path=out_path)
+    cmd = [
+        str(CLIENT_BIN),
+        "build",
+        "--store",
+        str(store_path),
+        "--impure",
+        "--file",
+        str(TEST_NIX),
+        "ca.simple",
+        "--no-link",
+        "--print-out-paths",
+    ]
+    rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
+    assert rc == 0, f"CA simple build failed:\n{stdboth}"
+    out_path = stdout.strip()
+    assert out_path.startswith("/nix/store/"), f"Unexpected output path: {out_path}"
+    log.info("ca_simple_output", path=out_path)
 
 
 @pytest.mark.ca_derivations
 async def test_ca_multi_output_build_root_store(
     profiler: pyinstrument.Profiler,
 ) -> None:
-    """Build a CA derivation with multiple outputs directly against the managed daemon."""
+    """Build a CA derivation with multiple outputs directly in the store, with no daemon."""
     store_path = STORE_PREFIX / "ca-root-multi"
     rmtree_robust(store_path)
 
-    store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="ca-root-multi", store_path=store_path, nix_config=CA_NIX_CONFIG),
-    )
-
-    async with store:
-        cmd = [
-            str(CLIENT_BIN),
-            "build",
-            "--store",
-            str(store_path),
-            "--impure",
-            "--file",
-            str(TEST_NIX),
-            "ca.multi_output",
-            "--no-link",
-            "--print-out-paths",
-        ]
-        rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
-        assert rc == 0, f"CA multi-output build failed:\n{stdboth}"
-        paths = stdout.strip().splitlines()
-        assert len(paths) == 2, f"Expected 2 output paths, got {len(paths)}: {paths}"
-        for p in paths:
-            assert p.startswith("/nix/store/"), f"Unexpected output path: {p}"
-        log.info("ca_multi_output_paths", paths=paths)
+    cmd = [
+        str(CLIENT_BIN),
+        "build",
+        "--store",
+        str(store_path),
+        "--impure",
+        "--file",
+        str(TEST_NIX),
+        "ca.multi_output",
+        "--no-link",
+        "--print-out-paths",
+    ]
+    rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
+    assert rc == 0, f"CA multi-output build failed:\n{stdboth}"
+    paths = stdout.strip().splitlines()
+    assert len(paths) == 2, f"Expected 2 output paths, got {len(paths)}: {paths}"
+    for p in paths:
+        assert p.startswith("/nix/store/"), f"Unexpected output path: {p}"
+    log.info("ca_multi_output_paths", paths=paths)
 
 
 @pytest.mark.ca_derivations
@@ -120,28 +110,23 @@ async def test_ca_depends_on_ca_root_store(
     store_path = STORE_PREFIX / "ca-root-depends"
     rmtree_robust(store_path)
 
-    store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="ca-root-depends", store_path=store_path, nix_config=CA_NIX_CONFIG),
-    )
-
-    async with store:
-        cmd = [
-            str(CLIENT_BIN),
-            "build",
-            "--store",
-            str(store_path),
-            "--impure",
-            "--file",
-            str(TEST_NIX),
-            "ca.depends_on_ca",
-            "--no-link",
-            "--print-out-paths",
-        ]
-        rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
-        assert rc == 0, f"CA depends-on-CA build failed:\n{stdboth}"
-        out_path = stdout.strip()
-        assert out_path.startswith("/nix/store/"), f"Unexpected output path: {out_path}"
-        log.info("ca_depends_on_ca_output", path=out_path)
+    cmd = [
+        str(CLIENT_BIN),
+        "build",
+        "--store",
+        str(store_path),
+        "--impure",
+        "--file",
+        str(TEST_NIX),
+        "ca.depends_on_ca",
+        "--no-link",
+        "--print-out-paths",
+    ]
+    rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
+    assert rc == 0, f"CA depends-on-CA build failed:\n{stdboth}"
+    out_path = stdout.strip()
+    assert out_path.startswith("/nix/store/"), f"Unexpected output path: {out_path}"
+    log.info("ca_depends_on_ca_output", path=out_path)
 
 
 @pytest.mark.ca_derivations
@@ -152,28 +137,23 @@ async def test_non_ca_depends_on_ca_root_store(
     store_path = STORE_PREFIX / "ca-root-non-ca-depends"
     rmtree_robust(store_path)
 
-    store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="ca-root-non-ca-depends", store_path=store_path, nix_config=CA_NIX_CONFIG),
-    )
-
-    async with store:
-        cmd = [
-            str(CLIENT_BIN),
-            "build",
-            "--store",
-            str(store_path),
-            "--impure",
-            "--file",
-            str(TEST_NIX),
-            "ca.non_ca_depends_on_ca",
-            "--no-link",
-            "--print-out-paths",
-        ]
-        rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
-        assert rc == 0, f"Non-CA depends-on-CA build failed:\n{stdboth}"
-        out_path = stdout.strip()
-        assert out_path.startswith("/nix/store/"), f"Unexpected output path: {out_path}"
-        log.info("non_ca_depends_on_ca_output", path=out_path)
+    cmd = [
+        str(CLIENT_BIN),
+        "build",
+        "--store",
+        str(store_path),
+        "--impure",
+        "--file",
+        str(TEST_NIX),
+        "ca.non_ca_depends_on_ca",
+        "--no-link",
+        "--print-out-paths",
+    ]
+    rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
+    assert rc == 0, f"Non-CA depends-on-CA build failed:\n{stdboth}"
+    out_path = stdout.strip()
+    assert out_path.startswith("/nix/store/"), f"Unexpected output path: {out_path}"
+    log.info("non_ca_depends_on_ca_output", path=out_path)
 
 
 @pytest.mark.ca_derivations
@@ -418,61 +398,56 @@ async def test_ca_query_derivation_output_map_root_store(
     store_path = STORE_PREFIX / "ca-root-qdom"
     rmtree_robust(store_path)
 
-    store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="ca-root-qdom", store_path=store_path, nix_config=CA_NIX_CONFIG),
-    )
+    # Build the CA derivation
+    cmd = [
+        str(CLIENT_BIN),
+        "build",
+        "--store",
+        str(store_path),
+        "--impure",
+        "--file",
+        str(TEST_NIX),
+        "ca.simple",
+        "--no-link",
+        "--print-out-paths",
+    ]
+    rc, stdout, stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
+    assert rc == 0, f"CA build failed:\n{stdboth}"
+    out_path = stdout.strip()
+    assert out_path.startswith("/nix/store/")
 
-    async with store:
-        # Build the CA derivation
-        cmd = [
-            str(CLIENT_BIN),
-            "build",
-            "--store",
-            str(store_path),
-            "--impure",
-            "--file",
-            str(TEST_NIX),
-            "ca.simple",
-            "--no-link",
-            "--print-out-paths",
-        ]
-        rc, stdout, stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
-        assert rc == 0, f"CA build failed:\n{stdboth}"
-        out_path = stdout.strip()
-        assert out_path.startswith("/nix/store/")
+    # Get the .drv path
+    cmd = [
+        str(CLIENT_BIN),
+        "eval",
+        "--store",
+        str(store_path),
+        "--impure",
+        "--file",
+        str(TEST_NIX),
+        "ca.simple.drvPath",
+        "--raw",
+    ]
+    rc, drv_out, stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
+    assert rc == 0, f"CA drvPath eval failed:\n{stdboth}"
+    drv_path = drv_out.strip()
 
-        # Get the .drv path
-        cmd = [
-            str(CLIENT_BIN),
-            "eval",
-            "--store",
-            str(store_path),
-            "--impure",
-            "--file",
-            str(TEST_NIX),
-            "ca.simple.drvPath",
-            "--raw",
-        ]
-        rc, drv_out, stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
-        assert rc == 0, f"CA drvPath eval failed:\n{stdboth}"
-        drv_path = drv_out.strip()
+    # Query the CA derivation's output map via nix path-info.
+    # This exercises QueryDerivationOutputMap (op 41) and RegisterDrvOutput (op 42).
+    cmd = [
+        str(CLIENT_BIN),
+        "path-info",
+        "--store",
+        str(store_path),
+        "--json",
+        f"{drv_path}^*",
+    ]
+    rc, stdout, stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
+    assert rc == 0, f"path-info failed:\n{stderr}"
 
-        # Query the CA derivation's output map via nix path-info.
-        # This exercises QueryDerivationOutputMap (op 41) and RegisterDrvOutput (op 42).
-        cmd = [
-            str(CLIENT_BIN),
-            "path-info",
-            "--store",
-            str(store_path),
-            "--json",
-            f"{drv_path}^*",
-        ]
-        rc, stdout, stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
-        assert rc == 0, f"path-info failed:\n{stderr}"
-
-        info = json.loads(stdout)
-        assert out_path in info, f"Expected {out_path} in {info}"
-        assert "ca" in info[out_path], f"Expected 'ca' field in {info[out_path]}"
+    info = json.loads(stdout)
+    assert out_path in info, f"Expected {out_path} in {info}"
+    assert "ca" in info[out_path], f"Expected 'ca' field in {info[out_path]}"
 
 
 @pytest.mark.ca_derivations
@@ -768,33 +743,28 @@ async def test_text_hashed_ca_build_root_store(
     store_path = STORE_PREFIX / "ca-root-text"
     rmtree_robust(store_path)
 
-    store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="ca-root-text", store_path=store_path, nix_config=CA_NIX_CONFIG),
-    )
+    cmd = [
+        str(CLIENT_BIN),
+        "build",
+        "--store",
+        str(store_path),
+        "--impure",
+        "--file",
+        str(TEST_NIX),
+        "ca.text_hashed",
+        "--no-link",
+        "--print-out-paths",
+    ]
+    rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
+    assert rc == 0, f"Text-hashed CA build failed:\n{stdboth}"
+    out_path = stdout.strip()
+    assert out_path.startswith("/nix/store/"), f"Unexpected output path: {out_path}"
+    log.info("text_hashed_ca_output", path=out_path)
 
-    async with store:
-        cmd = [
-            str(CLIENT_BIN),
-            "build",
-            "--store",
-            str(store_path),
-            "--impure",
-            "--file",
-            str(TEST_NIX),
-            "ca.text_hashed",
-            "--no-link",
-            "--print-out-paths",
-        ]
-        rc, stdout, _stderr, stdboth = await run_subproc(cmd, nix_config=CA_NIX_CONFIG)
-        assert rc == 0, f"Text-hashed CA build failed:\n{stdboth}"
-        out_path = stdout.strip()
-        assert out_path.startswith("/nix/store/"), f"Unexpected output path: {out_path}"
-        log.info("text_hashed_ca_output", path=out_path)
-
-        full_path = store_path / out_path.lstrip("/")
-        assert full_path.exists(), f"Output file missing: {full_path}"
-        content = full_path.read_text().strip()
-        assert content.startswith("text-content-"), f"Unexpected content: {content!r}"
+    full_path = store_path / out_path.lstrip("/")
+    assert full_path.exists(), f"Output file missing: {full_path}"
+    content = full_path.read_text().strip()
+    assert content.startswith("text-content-"), f"Unexpected content: {content!r}"
 
 
 @pytest.mark.ca_derivations

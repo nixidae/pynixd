@@ -12,7 +12,8 @@ if TYPE_CHECKING:
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import SSHSubprocessStoreSpec
-from pynixd.store import LocalSocketStore, SSHSubprocessStore
+from pynixd.store import SSHSubprocessStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from tests._conftest.ssh_keys import SESSION_SSH_KEYS
 from tests.conftest import (
     NIX_BIN,
@@ -36,9 +37,8 @@ async def test_handshake_feature_announcement(tmp_path: Path) -> None:
     store_b_path = STORE_PREFIX / "handshake-features-b"
     rmtree_robust(store_b_path)
     store_b_path.mkdir(parents=True, exist_ok=True)
-    store_b = LocalSocketStore(
+    store_b = LocalEngineStore(
         make_test_spec(
-            daemon=True,
             store_id="b-local",
             store_path=store_b_path,
             no_probe=True,

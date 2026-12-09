@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
+from pynixd.store.local_daemon import LocalStore
 from pynixd.store.managed_daemon import ManagedDaemon
 from pynixd.store.no_daemon import NoDaemonStore
 from pynixd_store.background import Background
@@ -86,3 +87,10 @@ async def relayed_daemon(spec: LocalSocketStoreSpec) -> AsyncIterator[LocalSocke
                 "postgres": None,
             }
         )
+
+
+@contextlib.asynccontextmanager
+async def daemon_client(spec: LocalSocketStoreSpec) -> AsyncIterator[LocalStore]:
+    """A worker-protocol client of a plain Nix daemon over the store of *spec*: the reference, asked directly."""
+    async with relayed_daemon(spec) as relay, LocalStore(relay) as client:
+        yield client

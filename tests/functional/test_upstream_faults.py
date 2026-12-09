@@ -25,6 +25,7 @@ from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests._conftest.fault_proxy import Fault, FaultProxy
 from tests._conftest.invariants import INJECTED_FAULT
+from tests._conftest.reference_daemon import nix_daemon
 from tests.conftest import STORE_PREFIX, make_test_spec, rmtree_robust
 
 if TYPE_CHECKING:
@@ -72,12 +73,8 @@ async def rig() -> AsyncIterator[_Rig]:
     root = STORE_PREFIX / "upstream-faults"
     rmtree_robust(root)
     root.mkdir(parents=True)
-    # The link under test is the one to a nix-daemon, so the store keeps its daemon under `PYNIXD_NO_DAEMON`.
-    daemon = LocalSocketStore(
-        make_test_spec(store_id="faults-daemon", store_path=root / "store", no_probe=True, daemon=True)
-    )
-    async with daemon:
-        proxy = FaultProxy(root / "proxy.sock", daemon.socket_path)
+    async with nix_daemon(make_test_spec(store_id="faults-daemon", store_path=root / "store", no_probe=True)) as daemon:
+        proxy = FaultProxy(root / "proxy.sock", daemon)
         async with proxy.running():
             await proxy.start()
             local = LocalSocketStore(
@@ -86,6 +83,7 @@ async def rig() -> AsyncIterator[_Rig]:
                     store_path=root / "store",
                     no_probe=True,
                     managed=False,
+                    use_db=False,
                     socket_path=root / "proxy.sock",
                     read_timeout=_READ_TIMEOUT,
                 )
