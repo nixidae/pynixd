@@ -547,19 +547,14 @@ let
       inherit nix;
     }) laneNix;
 
-  pyinstance = nixvenv {
+  # The interpreter of `python -m nix_daemon_protocol.wirelog` in the Nix functional suite. Its recorder imports
+  # anyio, which the package does not declare. Nothing else goes in: vivarium's packages bring nixpkgs' anyio, and
+  # one venv holds one anyio (nixidae/nixidae#1898).
+  wirelogPython = nixvenv {
     python = pkgs.python3;
-    packages = ps: [
-      library
-      ps.pytest
-      # `tests/functional/test_substitute_on_the_engine.py` serves its S3 bucket with it.
-      ps.moto
-      # The phase scripts in `tests/guest/` import it, and the type gate
-      # reads them.
-      # `devEnv` gets the same package from its own pyproject root, because
-      # the two environments resolve by different machinery: this one is
-      # nixpkgs, and that one is pyproject.nix.
-      vivarium-runner
+    packages = _: [
+      daemon-protocol
+      anyio
     ];
   };
 
@@ -735,7 +730,7 @@ let
     nix = nixftNix;
     version = defaultNixName;
     pynixd = package;
-    wirelogPython = pyinstance;
+    inherit wirelogPython;
   };
 
   nixFunctionalTests =
@@ -744,7 +739,7 @@ let
       pkgs.callPackage ./nix/functional-tests/package.nix {
         inherit nix version;
         pynixd = package;
-        wirelogPython = pyinstance;
+        inherit wirelogPython;
       }
     ) supportedNix
     // {
@@ -754,7 +749,7 @@ let
         testSource = sources.nix-determinate;
         version = "determinate";
         pynixd = package;
-        wirelogPython = pyinstance;
+        inherit wirelogPython;
       };
     };
 
