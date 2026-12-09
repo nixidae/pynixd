@@ -77,6 +77,9 @@ def test_any_other_store_relays_to_its_daemon(fields: dict[str, Any]) -> None:
         ({"managed": False, "daemon": False}, "daemon = false needs a store pynixd manages"),
         ({"gc_target_usage": 0.8}, "gc_target_usage needs a store pynixd serves"),
         ({"roots_host_root": Path("/host")}, "roots_host_root needs a store pynixd serves"),
+        ({"store_path": ROOT, "op_routes": {"QueryReferrers": "daemon"}}, "op_routes is gone"),
+        ({"daemon": False, "op_routes": {"NarFromPath": "daemon"}}, "op_routes is gone"),
+        ({"managed": False, "op_routes": {}}, "op_routes is gone"),
     ],
 )
 def test_every_other_cell_refuses_and_names_the_fix(fields: dict[str, Any], message: str) -> None:

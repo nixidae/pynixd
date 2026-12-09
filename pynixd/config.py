@@ -27,6 +27,12 @@ from .store_mode import StoreMode
 STABLE_CACHE = "https://cache.nixos.org"
 """The cache `gc_stable` holds stable by default: it removes nothing."""
 
+REMOVED_STORE_KEYS: dict[str, str] = {
+    "op_routes": "pynixd answers every operation of a store it manages, and its daemon every operation of a relay",
+}
+"""Keys a local store spec does not take any more, and why. A store spec ignores an unknown key, so an old
+config that set one of these would load as a store in the other cell, and move its writes with no error."""
+
 
 class ScheduleMode(StrEnum):
     """How pynixd assigns builds: auto-detect, proxy-only, or scheduler-only."""
@@ -852,6 +858,16 @@ class LocalSocketStoreSpec(StoreSpecBase):
         if self.nix_config is not None and (rendered := self.nix_config.to_nix_config_env()):
             env["NIX_CONFIG"] = "\n".join(filter(None, (env.get("NIX_CONFIG"), rendered)))
         return env
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_removed_keys(cls, data: object) -> object:  # type: ignore[operator]  # zuban-bug: zuban calls the PydanticDescriptorProxy from @model_validator over @classmethod; pydantic documents this order, and mypy accepts it
+        if isinstance(data, dict) and (removed := sorted(REMOVED_STORE_KEYS.keys() & data.keys())):
+            raise ValueError(
+                f"{removed[0]} is gone: {REMOVED_STORE_KEYS[removed[0]]}. Set managed = true for a store pynixd "
+                "serves itself, or managed = false to relay to a Nix daemon you run"
+            )
+        return data
 
     @model_validator(mode="after")
     def _check_the_cell(self) -> LocalSocketStoreSpec:
