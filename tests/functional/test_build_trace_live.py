@@ -28,7 +28,7 @@ from tests._conftest.victoriatraces import victoriatraces
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Collection
 
     from pynixd.config import LocalSocketStoreSpec
 
@@ -47,9 +47,13 @@ async def traces(tmp_path: Path) -> AsyncIterator[str]:
         yield url
 
 
-async def _trace_of(url: str, service: str, roots: int = 1) -> list[dict[str, Any]]:  # Any: Jaeger's JSON
-    """The spans of the traces of *service* that hold a build, once *roots* spans named `build NAME` arrived.
+async def _trace_of(
+    url: str, service: str, roots: int = 1, ops: Collection[str] = ("BuildPathsWithResults",)
+) -> list[dict[str, Any]]:  # Any: Jaeger's JSON
+    """The spans of the traces of *service* that hold a build, once *roots* spans named `build NAME` and the
+    spans of *ops* arrived.
 
+    An operation's span ends after the build spans under it, so it can be searchable later than they are.
     The evaluation that writes the `.drv` is a trace of its own: an `AddToStore` operation.
     """
     # A search without a time range returned nothing on sg1's VictoriaTraces, with the trace in the store.
@@ -64,7 +68,8 @@ async def _trace_of(url: str, service: str, roots: int = 1) -> list[dict[str, An
                 found: list[dict[str, Any]] = response.json()["data"] or []
                 builds = [t for t in found if any(s["operationName"] == f"build {NAME}" for s in t["spans"])]
                 spans = [span for trace in builds for span in trace["spans"]]
-                if sum(span["operationName"] == f"build {NAME}" for span in spans) >= roots:
+                names = [span["operationName"] for span in spans]
+                if names.count(f"build {NAME}") >= roots and set(ops) <= set(names):
                     return spans
                 await anyio.sleep(0.2)
 
@@ -201,7 +206,7 @@ async def test_a_build_on_a_pynixd_builder_is_part_of_the_controller_s_trace(tmp
                     await anyio.sleep(0.05)
             await _build_through(socket_a, root_a)
 
-    spans = await _trace_of(traces, controller, roots=2)
+    spans = await _trace_of(traces, controller, roots=2, ops=("BuildPathsWithResults", "BuildDerivation"))
 
     roots = [s for s in spans if s["operationName"] == f"build {NAME}"]
     phases = {s["spanID"] for s in spans if s["operationName"] == "build"}
