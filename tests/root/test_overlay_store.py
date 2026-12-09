@@ -129,26 +129,12 @@ async def test_a_lower_path_is_valid_through_the_overlay(tmp_path: Path, stores:
         assert await _nix("store", "cat", "--store", url, f"{path}") == "lower"
 
 
-@pytest.mark.parametrize(
-    ("route", "spec"),
-    [
-        ("pynixd", {"pynixd_writes": True}),
-        ("fallthrough", {"pynixd_writes": False}),
-        ("daemon", {"use_db": False}),
-    ],
-)
-async def test_is_valid_path_copies_the_lower_closure_up(
-    tmp_path: Path, stores: Stores, route: str, spec: dict[str, Any]
-) -> None:
-    """`isValidPathUncached` (`local-overlay-store.cc:157`) registers the lower path and its closure in the upper database.
-
-    Every route leaves the same rows. Without `pynixd_writes` pynixd leaves
-    the sync, and so the answer, to the daemon.
-    """
+async def test_is_valid_path_copies_the_lower_closure_up(tmp_path: Path, stores: Stores) -> None:
+    """`isValidPathUncached` (`local-overlay-store.cc:157`) registers the lower path and its closure in the upper database."""
     outer, inner = await _lower_closure(stores)
     before = _fallthroughs()
 
-    async with _serve(tmp_path, stores, **spec) as url:
+    async with _serve(tmp_path, stores) as url:
         rc, out, err, _both = await run_subproc(
             [NIX_STORE_BIN, "--store", url, "--check-validity", "--print-invalid", outer]
         )
@@ -157,13 +143,7 @@ async def test_is_valid_path_copies_the_lower_closure_up(
 
     assert sorted(referrers.split()) == sorted([outer, inner])
     assert _upper_rows(stores) == {(outer, inner), (inner, None)}
-    assert (_fallthroughs() > before) == (route == "fallthrough")
-
-
-ROUTES = pytest.mark.parametrize(
-    ("route", "spec"),
-    [("pynixd", {"pynixd_writes": True}), ("daemon", {"use_db": False})],
-)
+    assert _fallthroughs() == before
 
 
 async def _remount(stores: Stores) -> None:
@@ -193,13 +173,10 @@ async def _duplicate(tmp_path: Path, stores: Stores, url: str) -> str:
     return path
 
 
-@ROUTES
-async def test_optimise_drops_the_upper_copy_of_a_lower_path(
-    tmp_path: Path, stores: Stores, route: str, spec: dict[str, Any]
-) -> None:
+async def test_optimise_drops_the_upper_copy_of_a_lower_path(tmp_path: Path, stores: Stores) -> None:
     """`LocalOverlayStore::optimiseStore` (`local-overlay-store.cc:240`), as `optimise-inner.sh` checks it."""
     hook, mark = _remount_hook(tmp_path)
-    async with _serve(tmp_path, stores, remount_hook=hook, **spec) as url:
+    async with _serve(tmp_path, stores, remount_hook=hook) as url:
         path = await _duplicate(tmp_path, stores, url)
         name = Path(path).name
         assert (stores.upper / name).exists()
@@ -211,10 +188,7 @@ async def test_optimise_drops_the_upper_copy_of_a_lower_path(
     assert (stores.merged / "nix" / "store" / name).exists()
 
 
-@ROUTES
-async def test_delete_goes_through_the_layer_that_holds_the_path(
-    tmp_path: Path, stores: Stores, route: str, spec: dict[str, Any]
-) -> None:
+async def test_delete_goes_through_the_layer_that_holds_the_path(tmp_path: Path, stores: Stores) -> None:
     """`LocalOverlayStore::deleteStorePath` (`local-overlay-store.cc:214`).
 
     A path both layers hold goes from the upper layer, and the hook remounts.
@@ -223,7 +197,7 @@ async def test_delete_goes_through_the_layer_that_holds_the_path(
     hook, mark = _remount_hook(tmp_path)
     only_upper = tmp_path / "only-upper"
     only_upper.write_text("upper\n")
-    async with _serve(tmp_path, stores, remount_hook=hook, **spec) as url:
+    async with _serve(tmp_path, stores, remount_hook=hook) as url:
         duplicate = await _duplicate(tmp_path, stores, url)
         upper = await _nix("store", "add-file", "--store", url, only_upper)
         await _nix("store", "delete", "--store", url, duplicate, upper)
@@ -241,16 +215,7 @@ def _build_fallthroughs() -> float:
     )
 
 
-@pytest.mark.parametrize(
-    ("route", "spec"),
-    [
-        ("pynixd", {"pynixd_writes": True, "op_routes": {"BuildDerivation": "pynixd"}}),
-        ("daemon", {"use_db": False}),
-    ],
-)
-async def test_a_build_writes_its_output_to_the_upper_layer(
-    tmp_path: Path, stores: Stores, route: str, spec: dict[str, Any]
-) -> None:
+async def test_a_build_writes_its_output_to_the_upper_layer(tmp_path: Path, stores: Stores) -> None:
     """A build on an overlay store is a `LocalStore` build into the merged directory.
 
     Its input stays in the lower layer. The client's `builtins.storePath`
@@ -266,11 +231,11 @@ async def test_a_build_writes_its_output_to_the_upper_layer(
     nix_config.sandbox = "false"
     before = _build_fallthroughs()
 
-    async with _serve(tmp_path, stores, nix_config=nix_config, **spec) as url:
+    async with _serve(tmp_path, stores, nix_config=nix_config) as url:
         out = await _nix("build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", expr)
         assert await _nix("store", "cat", "--store", url, out) == inner
 
-    assert _build_fallthroughs() == before, "the daemon built the pynixd route's build"
+    assert _build_fallthroughs() == before
     assert (stores.upper / Path(out).name).is_file()
     assert not (stores.upper / Path(inner).name).exists()
     assert (out, inner) in _upper_rows(stores)
