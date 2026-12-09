@@ -48,6 +48,13 @@ def test_the_default_spec_of_a_store_pynixd_manages_runs_no_daemon() -> None:
     assert (mode.has_daemon, mode.reads_database, mode.pynixd_writes, mode.read_only) == (False, True, True, False)
 
 
+def test_a_store_at_root_with_no_daemon_is_one_pynixd_manages() -> None:
+    """nixkube's daemonless node, controller and builder: `daemon = false` at `/`, `managed` left out."""
+    spec = LocalSocketStoreSpec.model_validate({"store_id": "s", "daemon": False, "pynixd_writes": True})
+    assert spec.owned
+    assert spec.mode == StoreMode(Answers.DAEMONLESS)
+
+
 def test_the_default_spec_of_the_machine_s_store_relays_to_its_daemon() -> None:
     mode = LocalSocketStoreSpec.model_validate({"store_id": "s", "store_path": "/"}).mode
     assert mode == StoreMode(Answers.PROXY)

@@ -206,7 +206,7 @@ def make_test_spec(
     # A store without its database has no answer of pynixd's.
     owned = kwargs.get("managed")
     if owned is None:
-        owned = "store_dir" in kwargs or store_path != Path("/")
+        owned = kwargs.get("daemon") is False or "store_dir" in kwargs or store_path != Path("/")
     if kwargs.get("use_db", owned):
         trial = {op: route for op, route in TEST_OP_ROUTES.items() if kwargs["pynixd_writes"] or op not in _WRITES}
         if kwargs["pynixd_writes"] and not asks_the_daemon:

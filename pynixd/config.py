@@ -939,13 +939,14 @@ class LocalSocketStoreSpec(StoreSpecBase):
 
     @property
     def owned(self) -> bool:
-        """Whether pynixd manages the store: `managed`, else a relocated store or a root other than `/`.
+        """Whether pynixd manages the store: `managed`, else `daemon = false`, a relocated store or a root other than `/`.
 
-        The inference reads a store at `/` as the machine's (`managed`).
+        The inference reads a store at `/` as the machine's (`managed`), unless the spec asks pynixd to serve it
+        with no daemon: nixkube's daemonless node does, at `/`, with `managed` left out.
         """
         if self.managed is not None:
             return self.managed
-        return self.store_dir is not None or self.store_path != Path("/")
+        return self.daemon is False or self.store_dir is not None or self.store_path != Path("/")
 
     @property
     def _reads_db(self) -> bool:
