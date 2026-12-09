@@ -793,8 +793,14 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         if build.wait_time is not None:
             metrics.QUEUE_WAIT_DURATION.observe(build.wait_time)
 
+        # The local builder writes its log into the local store itself. Into another store it writes the log there,
+        # and the local store keeps its own copy, as from any builder (`keep_log`).
+        log_file = bytearray() if store is not self.local_builder and keeps_build_log(build) else None
+
         async def keep(message: LogMessage) -> None:
             build.last_output_at = time.monotonic()
+            if log_file is not None and (line := log_file_line(message)) is not None:
+                log_file.extend(line)
             await build.post_log(message)
 
         verbosity = build.options.verbosity if build.options is not None else Verbosity.INFO
@@ -829,6 +835,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 await self.queue.fail(build.build_id, reason)
                 self.trigger()
                 return
+        resp = await self.post_build_hook_here(build, store, resp)
         if result_succeeded(resp.result):
             await self._record_observation(build, resp)
             for path in output_paths(build, resp):
@@ -837,6 +844,10 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         elif (fault := self.retryable_elsewhere(build, store, resp)) is not None:
             await self.retry_elsewhere(build, store, resp, fault)
             return
+        if store is not self.local_builder:
+            await self.keep_log(build, None if log_file is None else bytes(log_file))
+            if not result_succeeded(resp.result) and (warning := kept_on_the_builder(build)):
+                await build.post_log_and_fanout(LogNext(text=warning))
         await self.queue.complete(build.build_id, resp)
         self.trigger()
 
