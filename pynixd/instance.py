@@ -1158,28 +1158,17 @@ class Server:
         if self.ctx.db is not None:
             log.info("local_store_db_connected", db_path=str(self.ctx.db.db_path))
         else:
-            # Say which store it is and why. The line carried no field at all,
-            # so a reader could see that the SQLite fast path was off and not
-            # what had turned it off. Issue nixidae/nixidae#202 holds the
-            # decision.
-            #
-            # **Reaching here means a caller named the class.** Both ways of
-            # building the local store -- `PynixdSettings.to_stores` and
-            # `Server.__init__` -- go through `spec.to_store()`, which reads
-            # `use_db`, and `use_db` defaults to true. A caller that writes
-            # `LocalStore(spec)` or the legacy alias `LocalSocketStore(spec)`
-            # chooses the store without the fast paths at the call site, and
-            # the `use_db` beside it is then read by nothing.
-            #
-            # nixkube's three entry points did exactly that, through the
-            # legacy name, so every pynixd pod it deploys logged this line and
-            # answered every query over the socket. The store path is not the
-            # tell: this fires on `/`, on a chroot store and on a PVC alike.
+            # A relay to the machine's daemon, the default at `/`, or a caller that named `LocalStore(spec)`
+            # (nixkube's entry points did, nixidae/nixidae#202). Each loses the same, so the line says what.
             log.warning(
                 "local_store_db_disabled",
                 store_id=str(local_store.store_id),
                 store_type=type(local_store).__name__,
-                reason="the local store has no database, so no SQLite fast path is available",
+                reason=(
+                    "pynixd relays the local store to its daemon: no SQLite fast path, no scheduler records,"
+                    " no GC tick or liveness, and outputs pulled from builders stay unsigned;"
+                    " set managed = true for a store pynixd serves itself"
+                ),
             )
 
         # The listeners do not wait for the other stores. A substituter that
