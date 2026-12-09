@@ -10,8 +10,8 @@ Nix, which is the slow path that stays correct.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import AsyncIterator, Iterable
-from contextlib import asynccontextmanager, closing
+from collections.abc import Iterable
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,11 +22,8 @@ from nix_daemon_protocol import (
     GCAction,
     QueryAllValidPathsRequest,
     QueryAllValidPathsResponse,
-    QueryValidPathsRequest,
-    QueryValidPathsResponse,
 )
 from nix_daemon_protocol.store_path import StorePath
-from pynixd.exceptions import BackendError
 from pynixd.gc import Collector
 from pynixd.store.abilities import IndexedStore, PolicyGcStore
 from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, apply_migrations
@@ -358,70 +355,3 @@ async def test_close_batch_drops_a_live_anchored_seed(tmp_path: Path) -> None:
     collector = Collector(FakeContext(local=local))  # type: ignore[arg-type]  # fakes
 
     assert await collector.planner().close_batch([image], {image}) == []
-
-
-@pytest.mark.anyio
-async def test_delete_refuses_a_live_path_without_stopping_the_rest(tmp_path: Path) -> None:
-    """A live path is isolated while the rest of its group is deleted."""
-    first = f"/nix/store/{HASH_A}-first"
-    live = f"/nix/store/{HASH_A}-live"
-    second = f"/nix/store/{HASH_B}-second"
-
-    @dataclass
-    class _Deleted:
-        paths_deleted: set[Any]
-        bytes_freed: int
-
-    @dataclass
-    class HeldConn:
-        local: DeletingLocal
-
-        async def call(self, request: Any, **_kwargs: Any) -> Any:
-            if isinstance(request, QueryValidPathsRequest):
-                return QueryValidPathsResponse(paths=request.paths)
-            asked = {str(path) for path in request.paths_to_delete}
-            self.local.attempts.append(frozenset(asked))
-            if live in asked:
-                raise BackendError(f"Cannot delete path '{live}' since it is still alive")
-            return _Deleted({StorePath(path) for path in asked}, 0)
-
-    @dataclass
-    class DeletingLocal(FakeLocal):
-        attempts: list[frozenset[str]] = field(default_factory=list)
-        acquired: int = 0
-
-        async def retire_idle_connections(self) -> int:
-            return 0
-
-        async def probe(self) -> None:
-            return None
-
-        def transfer_conn(self, _options: Any = None) -> Any:
-            return self._held()
-
-        @asynccontextmanager
-        async def _held(self) -> AsyncIterator[HeldConn]:
-            self.acquired += 1
-            yield HeldConn(self)
-
-    state, store, _a, _b = _lab(tmp_path)
-    local = DeletingLocal(
-        layout=StoreLayout.relocated_store(store_dir=store, state_dir=state),
-        db=FakeDB(),
-    )
-    collector = Collector(FakeContext(local=local))  # type: ignore[arg-type]  # fakes
-
-    lines: list[Any] = []
-    resp = await collector._delete([first, live, second], {}, lines)
-
-    assert {str(path) for path in resp.store_paths} == {first, second}
-    assert any("refused" in line.text for line in lines)
-    assert local.attempts == [
-        frozenset({first, live, second}),
-        frozenset({first}),
-        frozenset({live, second}),
-        frozenset({live}),
-        frozenset({second}),
-        frozenset({live}),
-    ]
-    assert local.acquired == 2

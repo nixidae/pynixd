@@ -1,4 +1,4 @@
-"""GC chunks follow the whole reference graph, rather than weight order alone."""
+"""A GC batch follows the whole reference graph, rather than weight order alone."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def test_cycles_stay_without_blocking_independent_paths() -> None:
     assert referrer_first(["a", "b", "c"], {"a": {"b"}, "b": {"a"}}) == ["c"]
 
 
-async def test_205_child_first_paths_delete_in_three_requests() -> None:
+async def test_205_child_first_paths_order_referrer_first() -> None:
     paths = [f"/nix/store/{i:032d}-path" for i in range(205)]
     references = {paths[i]: {paths[i - 1]} for i in range(1, len(paths))}
 
@@ -42,13 +42,10 @@ async def test_205_child_first_paths_delete_in_three_requests() -> None:
                 ]
             )
 
-    local = GraphLocal(refuse_until_gone={paths[i - 1]: paths[i] for i in range(1, len(paths))})
+    local = GraphLocal()
     collector = Collector(FakeContext(local=local, cache=None))  # type: ignore[arg-type]  # test store
     ordered = await collector._order_batch(local, paths)  # type: ignore[arg-type]  # test store
     assert ordered == paths[::-1]
-    response = await collector._delete(ordered, {}, [])
-    assert {str(path) for path in response.store_paths} == set(paths)
-    assert local.sizes == [100, 100, 5]
 
 
 async def test_missing_graph_metadata_plans_no_deletion() -> None:

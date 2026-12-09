@@ -13,8 +13,6 @@ so they veto nothing here.
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +44,7 @@ from pynixd.session import Session, entered
 from pynixd.store.abilities import IndexedStore, PolicyGcStore
 from pynixd.store.base import marking
 from pynixd_store.gc import GarbagePlanner
+from tests._conftest.engine_gc import CollectsOnEngine
 from tests._conftest.not_routed import NotRouted
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
@@ -92,22 +91,9 @@ class FakeLayout:
 
 
 @dataclass
-class FakeDeleteConn:
-    """One held upstream connection: the pass deletes over it alone."""
-
-    local: FakeLocal
-
-    async def call(self, request: Any, **_kwargs: Any) -> Any:
-        self.local.deleted.extend(str(path) for path in request.paths_to_delete)
-        return _Deleted(
-            set(request.paths_to_delete), bytes_freed=sum(self.local.sizes[str(p)] for p in request.paths_to_delete)
-        )
-
-
-@dataclass
 @IndexedStore.register
 @PolicyGcStore.register
-class FakeLocal(NotRouted):
+class FakeLocal(CollectsOnEngine, NotRouted):
     """A local store with two droppable paths and an open permit."""
 
     query_closure = closure_over_execute
@@ -171,12 +157,9 @@ class FakeLocal(NotRouted):
     async def probe(self) -> None:
         return None
 
-    def transfer_conn(self, _options: Any = None) -> Any:
-        return self._held()
-
-    @asynccontextmanager
-    async def _held(self) -> AsyncIterator[FakeDeleteConn]:
-        yield FakeDeleteConn(self)
+    async def collect_dead(self, paths: list[str]) -> tuple[list[str], int]:
+        self.deleted.extend(paths)
+        return paths, sum(self.sizes[path] for path in paths)
 
     async def call(self, request: Any, **_kwargs: Any) -> Any:
         self.calls.append(f"call:{type(request).__name__}")

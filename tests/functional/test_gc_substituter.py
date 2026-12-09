@@ -18,10 +18,8 @@ from aiohttp import web
 from nix_daemon_protocol import CollectGarbageRequest
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_path import StorePath
-from nix_daemon_protocol.wire_ops import WireRequest
 from pynixd import Server
 from pynixd.config import HTTPBinaryCacheSpec
-from pynixd.connection import Connection
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
 from pynixd.store import Store, local_store_for
@@ -229,8 +227,7 @@ async def test_chunk_refusals_keep_roots_and_release_cross_chunk_references(
     lab: _Lab,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue #12: one rooted path cannot prevent the rest of a group leaving."""
-    monkeypatch.setattr("pynixd.gc._DELETE_BATCH_SIZE", 2)
+    """Issue #12: one rooted path cannot prevent the rest of a batch leaving."""
     root = lab.store_path / "nix/var/nix/gcroots/chunk-test"
     root.symlink_to(lab.unique)  # noqa: ASYNC240 -- test setup
     async with _pynixd(lab, None) as server:
@@ -241,19 +238,13 @@ async def test_chunk_refusals_keep_roots_and_release_cross_chunk_references(
 
 
 def _record_deletes(monkeypatch: pytest.MonkeyPatch, record: Callable[[CollectGarbageRequest], None]) -> None:
-    """See each delete request on either route of op 20: the daemon's connection, or the engine's router."""
-    call, collect = Connection.call, WriteRouter.collect_garbage
-
-    async def on_wire(self: Connection, request: WireRequest, **kwargs: Any) -> Any:
-        if isinstance(request, CollectGarbageRequest):
-            record(request)
-        return await call(self, request, **kwargs)
+    """See each delete request the engine's router takes."""
+    collect = WriteRouter.collect_garbage
 
     async def on_engine(self: WriteRouter, request: CollectGarbageRequest, **kwargs: Any) -> Any:
         record(request)
         return await collect(self, request, **kwargs)
 
-    monkeypatch.setattr(Connection, "call", on_wire)
     monkeypatch.setattr(WriteRouter, "collect_garbage", on_engine)
 
 
@@ -285,7 +276,6 @@ async def test_a_real_store_deletes_205_paths_in_one_collection(
 
 async def test_execute_orders_cross_group_referrers_before_deletion(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -> None:
     """The engine's one collection orders a referrer before its reference itself."""
-    monkeypatch.setattr("pynixd.gc._DELETE_BATCH_SIZE", 1)
     monkeypatch.setattr("pynixd.gc.by_weight", lambda weights, pressure: [lab.child, lab.parent])
     calls: list[set[str]] = []
     _record_deletes(monkeypatch, lambda request: calls.append({str(path) for path in request.paths_to_delete}))

@@ -19,13 +19,10 @@ emptying the plan at once: pressure decides how much goes, never the order.
 from __future__ import annotations
 
 import time
-from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from itertools import batched
 from typing import TYPE_CHECKING
 
-import anyio
 import structlog
 from anyio.to_thread import run_sync
 
@@ -33,7 +30,6 @@ from nix_daemon_protocol import (
     CollectGarbageRequest,
     GCAction,
     LogNext,
-    QueryValidPathsRequest,
     StorePath,
 )
 from nix_daemon_protocol.collect_garbage import GCPaths
@@ -58,7 +54,7 @@ from .daemon_extensions import (
     PynixdCollectGarbageResponse,
     PynixdGCAction,
 )
-from .exceptions import BackendError, CacheFault, GCNotPermittedError, PynixdError
+from .exceptions import CacheFault, GCNotPermittedError, PynixdError
 from .psi import ReclaimSample
 from .session import current
 from .store.abilities import IndexedStore, PolicyGcStore, require
@@ -66,21 +62,14 @@ from .store.base import unmarked
 from .store.engine_store import EngineStore, engine_store_of
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
-    from nix_daemon_protocol.collect_garbage import CollectGarbageResponse
-
-    from .connection import Connection
     from .context import PynixdContext
     from .store.base import Store
 
 log = structlog.get_logger(__name__)
 
 _MAX_FREED = 2**63 - 1
-
-_DELETE_BATCH_SIZE = 100
-_DELETE_TIMEOUT_S = 60
-"""Bound each delete and recovery query; cancelled connections are discarded."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -784,155 +773,22 @@ class Collector:
     async def _delete(
         self, batch: list[str], weights: dict[str, tuple[int, int]], lines: list[LogNext]
     ) -> PynixdCollectGarbageResponse:
-        """Delete the batch: in one collection on the engine, in groups of 100 through the daemon.
-
-        Through the daemon, refusals are isolated without stopping the queue.
-        Errors carry no partial results. Recheck validity before splitting a
-        failed group, so deleted paths never enter another delete request.
-        Singleton refusals get one final lap for cross-group referrers.
-        Silent skips and timed-out groups stay out of further deletes this run.
-        """
+        """Delete the batch in one collection on the engine (`_delete_on_engine`)."""
         local = self.ctx.local_store
-        # Idle daemon workers retain temporary roots for paths they served.
-        await local.retire_idle_connections()
         if not batch:
             return self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
-
-        directory = self.planner().real_store_dir
-        physical = await run_sync(physical_batch_total, batch, directory)
-        deleted: set[str] = set()
-        recovered: set[str] = set()
-        spared: set[str] = set()
-        uncertain: set[str] = set()
-        timed_out: set[str] = set()
-        freed = 0
+        engine_store = engine_store_of(local)
+        if engine_store is None:
+            raise TypeError(f"store {local.store_id} collects by policy and has no engine")
+        physical = await run_sync(physical_batch_total, batch, self.planner().real_store_dir)
 
         async def say(text: str) -> None:
             line = LogNext(text=text)
             lines.append(line)
             await _send(line)
 
-        async def recheck(conn: Connection, paths: Sequence[str]) -> list[str]:
-            # Bypass the caches: a failed delete can already invalidate paths.
-            with anyio.fail_after(_DELETE_TIMEOUT_S):
-                response = await conn.call(
-                    QueryValidPathsRequest(paths={StorePath(path) for path in paths}, substitute=0),
-                    raise_on_error=True,
-                )
-                valid = {str(path) for path in response.paths}
-            gone = set(paths) - valid
-            deleted.update(gone)
-            recovered.update(gone)
-            for path in gone:
-                local.forget_path_info(path)
-            return [path for path in paths if path in valid]
-
         await local.probe()
-        if (engine_store := engine_store_of(local)) is not None and engine_store.router.engine_collects():
-            return self._answered(await self._delete_on_engine(engine_store, batch, physical, say), lines)
-
-        async def delete(conn: Connection, group: list[str]) -> CollectGarbageResponse:
-            request = _request(GCAction.DELETE_SPECIFIC, {StorePath(path) for path in group})
-            with anyio.fail_after(_DELETE_TIMEOUT_S):
-                response: CollectGarbageResponse = await conn.call(request, raise_on_error=True)
-                return response
-
-        pending = list(dict.fromkeys(batch))
-        for lap in (1, 2):
-            if not pending:
-                break
-            if lap == 2:
-                log.info("gc_delete_retry", paths=len(pending))
-            queue = deque(list(group) for group in batched(pending, _DELETE_BATCH_SIZE, strict=False))
-            retry: list[str] = []
-            while queue:
-                async with local.transfer_conn() as conn:
-                    while queue:
-                        group = queue.popleft()
-                        await say(f"deleting '{group[0]}'" if len(group) == 1 else f"deleting {len(group)} paths")
-                        try:
-                            response = await delete(conn, group)
-                        except PynixdError as exc:
-                            log.warning("gc_chunk_refused", paths=len(group), reason=str(exc))
-                            try:
-                                remaining = await recheck(conn, group)
-                            except (BackendError, TimeoutError, ConnectionError, EOFError):
-                                log.warning("gc_chunk_recheck_failed", paths=len(group), exc_info=True)
-                                uncertain.update(group)
-                                conn.dirty = True
-                                break
-                            if len(group) == 1:
-                                retry.extend(remaining)
-                            elif remaining:
-                                middle = max(1, len(remaining) // 2)
-                                if remaining[middle:]:
-                                    queue.appendleft(remaining[middle:])
-                                queue.appendleft(remaining[:middle])
-                            continue
-                        except (TimeoutError, ConnectionError, EOFError) as exc:
-                            log.warning("gc_chunk_interrupted", paths=len(group), reason=str(exc))
-                            uncertain.update(group)
-                            if isinstance(exc, TimeoutError):
-                                timed_out.update(group)
-                            conn.dirty = True
-                            break
-                        finally:
-                            for path in group:
-                                local.forget_path_info(path)
-                        got = {str(path) for path in response.paths_deleted}
-                        deleted.update(got)
-                        freed += response.bytes_freed
-                        spared.update(set(group) - got)
-                        # The paths, so a later "path ... is not valid" can be
-                        # matched against what a pass took. nixidae/nixidae#16.
-                        log.info(
-                            "gc_chunk_deleted",
-                            requested=len(group),
-                            deleted=len(got),
-                            total=len(deleted),
-                            paths=sorted(got),
-                        )
-                        await say(f"deleted {len(got)} paths, {len(deleted)} total")
-            pending = [path for path in retry if path not in deleted]
-
-        for group in (list(members) for members in batched(sorted(uncertain), _DELETE_BATCH_SIZE, strict=False)):
-            async with local.transfer_conn() as conn:
-                try:
-                    await recheck(conn, group)
-                except (BackendError, TimeoutError, ConnectionError, EOFError):
-                    log.warning("gc_chunk_recheck_failed", paths=len(group), exc_info=True)
-                    conn.dirty = True
-
-        refused = len(set(pending) - deleted)
-        if physical is not None and deleted == set(batch):
-            freed = physical
-        elif physical is not None and recovered:
-            remaining_bytes = await run_sync(physical_batch_total, set(batch) - deleted, directory)
-            if remaining_bytes is not None:
-                freed = max(0, physical - remaining_bytes)
-            else:
-                await say("freed byte count excludes deletions from failed requests")
-        elif recovered:
-            await say("freed byte count excludes deletions from failed requests")
-        log.info(
-            "gc_pass_done",
-            deleted=len(deleted),
-            refused=refused,
-            spared=len(spared),
-            timed_out=len(timed_out - deleted),
-            unconfirmed=len(uncertain - deleted),
-            bytes=freed,
-        )
-        if refused or spared or uncertain:
-            await say(
-                f"delete refused for {refused} paths, {len(spared)} spared, "
-                f"{len(uncertain - deleted)} interrupted, deleted the rest"
-            )
-        await say(f"deleted {len(deleted)} paths, {freed} bytes freed")
-        return self._answered(
-            PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in deleted}, bytes=freed),
-            lines,
-        )
+        return self._answered(await self._delete_on_engine(engine_store, batch, physical, say), lines)
 
     async def _delete_on_engine(
         self,
@@ -943,11 +799,10 @@ class Collector:
     ) -> PynixdCollectGarbageResponse:
         """The whole batch in one collection: Nix's `DELETE_DEAD` within named paths.
 
-        The daemon route sends groups of 100 and bisects a refusal, because one
-        Nix call over a whole batch goes silent for minutes (#10). The engine
-        has no daemon to go silent, and each request is a whole collection:
-        the lock, the roots socket, the walk of the roots. One request pays
-        them once. `DELETE_DEAD` keeps a path that a root, a temporary root or
+        Not groups of 100 with a bisect of each refusal, as a Nix daemon needs: one Nix
+        call over a whole batch goes silent for minutes (#10). The engine has no daemon
+        to go silent, and each request is a whole collection: the lock, the roots
+        socket, the walk of the roots. One request pays them once. `DELETE_DEAD` keeps a path that a root, a temporary root or
         an unnamed referrer needs, where `DELETE_SPECIFIC` refuses the request.
         """
         if not batch:
@@ -962,7 +817,7 @@ class Collector:
             obsolete2=0,
             obsolete3=0,
         ).with_both_shapes()
-        await say(f"deleting {len(batch)} paths")
+        await say(f"deleting '{batch[0]}'" if len(batch) == 1 else f"deleting {len(batch)} paths")
         try:
             response = await local.router.collect_garbage(request, links=LinksCleanup.DYING)
             deleted = {str(path) for path in response.paths_deleted}

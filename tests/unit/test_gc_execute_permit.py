@@ -10,8 +10,6 @@ of it.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,6 +37,7 @@ from pynixd.exceptions import GCNotPermittedError
 from pynixd.gc import Collector
 from pynixd.serde import ValidPathInfo
 from pynixd.store.abilities import IndexedStore, PolicyGcStore
+from tests._conftest.engine_gc import CollectsOnEngine
 from tests._conftest.not_routed import NotRouted
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
@@ -65,23 +64,9 @@ def _weighed(path: str, nar_size: int) -> ValidPathInfo:
 
 
 @dataclass
-class FakeDeleteConn:
-    """One held upstream connection: the pass deletes over it alone."""
-
-    local: FakeLocal
-    calls: int = 0
-
-    async def call(self, request: Any, **_kwargs: Any) -> Any:
-        self.calls += 1
-        self.local.calls.append(f"held:{type(request).__name__}")
-        self.local.deleted.extend(str(path) for path in request.paths_to_delete)
-        return _Deleted(set(request.paths_to_delete))
-
-
-@dataclass
 @IndexedStore.register
 @PolicyGcStore.register
-class FakeLocal(NotRouted):
+class FakeLocal(CollectsOnEngine, NotRouted):
     """A local store with one droppable path and an unset permit."""
 
     query_closure = closure_over_execute
@@ -96,7 +81,7 @@ class FakeLocal(NotRouted):
     live: set[str] = field(default_factory=set)
     calls: list[str] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
-    acquired: int = 0
+    collections: int = 0
 
     def forget_path_info(self, path: str) -> None:
         return None
@@ -124,13 +109,10 @@ class FakeLocal(NotRouted):
     async def probe(self) -> None:
         return None
 
-    def transfer_conn(self, _options: Any = None) -> Any:
-        return self._held()
-
-    @asynccontextmanager
-    async def _held(self) -> AsyncIterator[FakeDeleteConn]:
-        self.acquired += 1
-        yield FakeDeleteConn(self)
+    async def collect_dead(self, paths: list[str]) -> tuple[list[str], int]:
+        self.collections += 1
+        self.deleted.extend(paths)
+        return paths, len(paths)
 
     async def call(self, request: Any, **_kwargs: Any) -> Any:
         self.calls.append(f"call:{type(request).__name__}")
@@ -208,7 +190,7 @@ async def test_execute_with_permit_deletes() -> None:
 
     assert {str(path) for path in resp.store_paths} == {A}
     assert local.deleted == [A]
-    assert local.acquired == 1
+    assert local.collections == 1
 
 
 @pytest.mark.anyio
