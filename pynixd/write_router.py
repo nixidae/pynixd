@@ -30,7 +30,7 @@ from nix_daemon_protocol.optimise_store import OptimiseStoreResponse
 from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.verify_store import VerifyStoreResponse
-from pynixd_store.add import AddError, valid_dump
+from pynixd_store.add import AddError
 from pynixd_store.collect import GCOptions, LinksCleanup
 from pynixd_store.content_address import Method, parse_method_algo, text_needs_sha256
 from pynixd_store.errors import PynixdError
@@ -51,7 +51,6 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.add import ImportSettings
     from pynixd_store.engine import StoreEngine
-    from pynixd_store.local_store_db import SyncReader
     from pynixd_store.source import Source
 
     from .connection import ClientConn, Connection
@@ -184,12 +183,6 @@ def _override(name: str) -> bool | None:
     return {"true": True, "false": False}.get(value) if value is not None else None
 
 
-def _reader() -> SyncReader | None:
-    """The session's synchronous reader of the store database: a read on it skips the pool's thread hop."""
-    client = current().client
-    return client.sync_reader if client is not None else None
-
-
 async def _no_root(path: str) -> None:
     return None
 
@@ -277,34 +270,6 @@ class WriteRouter:
         reason = await self.why_not_the_engine(write)
         if reason is not None:
             raise PynixdError(reason)
-
-    async def _valid_dump(
-        self, write: Write, dump: Dump, source: Source, client: WriteClient
-    ) -> tuple[ValidPathInfo | None, Source]:
-        """The info of a dump the store holds already, so the daemon is not asked to add it; and the source.
-
-        An evaluation adds each derivation file again, and most are valid: 1420 of one `firefox.drvPath`, each
-        a round trip to the daemon of 1.05 ms (nixidae/nixidae#419). Nix answers a valid path from its database
-        and writes nothing (`local-store.cc:1151`), so pynixd does the same without the daemon. A repair goes to
-        the daemon, and so does a header Nix refuses: the daemon's refusal is the answer.
-        """
-        engine = self.engine
-        if write.repair or engine is None or not engine.db.active:
-            return None, source
-        try:
-            method, algo = parse_dump_header(dump, (await engine.settings()).experimental_features)
-        except ValueError:
-            return None, source
-        path, source = await valid_dump(
-            engine, dump.name, method, algo, dump.references, source, root=client.root, reader=_reader()
-        )
-        if path is None:
-            return None, source
-        info = await engine.query_path_info(path, reader=_reader())
-        if info is None:
-            return None, source
-        # The rest of the dump is empty: `valid_dump` read all of it.
-        return info, source
 
     def _engine(self) -> StoreEngine:
         if self.engine is None:
@@ -409,10 +374,6 @@ class WriteRouter:
             raise ValueError("AddToStore carries its dump")
         meter = _add_meter(client)
         if not await self.engine_takes(write):
-            valid, source = await self._valid_dump(write, dump, source, client)
-            if valid is not None:
-                meter.finish()
-                return await sign(valid, None)
             info = await self.daemon.add_to_store_from_dump(
                 dump.name,
                 dump.method_algo,
