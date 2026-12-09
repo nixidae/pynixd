@@ -34,6 +34,9 @@ def _spec(**fields: Any) -> LocalSocketStoreSpec:
         # nixkube's daemonless node, controller and builder.
         pytest.param({"daemon": False, "pynixd_writes": True}, id="nixkube-daemonless"),
         pytest.param({"store_path": ROOT, "use_db": True}, id="use-db-said-aloud"),
+        # `nix/functional-tests/make-shim.sh`: a test store, and a chroot store of `build-remote.sh`.
+        pytest.param({**RELOCATED, "daemon": False}, id="the-nixft-shim"),
+        pytest.param({"store_path": ROOT, "daemon": False}, id="the-nixft-shim-chroot"),
     ],
 )
 def test_a_store_pynixd_manages_runs_no_daemon(fields: dict[str, Any]) -> None:

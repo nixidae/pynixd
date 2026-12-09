@@ -19,9 +19,7 @@
   src,
   vivariumLib,
   nixft,
-  # pynixd runs no Nix daemon under it: `NIXFT_NO_DAEMON=1` of the shim. Issue #1155.
-  noDaemon ? false,
-  name ? if noDaemon then "nixft-no-daemon" else "nixft",
+  name ? "nixft",
 }:
 
 vivariumLib.mkTest (
@@ -43,7 +41,6 @@ vivariumLib.mkTest (
     */
     settings = {
       nixft = lib.getExe nixft;
-      noDaemon = if noDaemon then "1" else "";
     };
 
     phases = {
@@ -51,7 +48,7 @@ vivariumLib.mkTest (
         script = ../../guest/nixft.py;
         after = [ "boot" ];
         nodes = [ "nixft" ];
-        description = "nix functional suite, both arms${lib.optionalString noDaemon ", pynixd with no daemon"}";
+        description = "nix functional suite, both arms";
       };
     };
 

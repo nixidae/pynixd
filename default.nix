@@ -1149,18 +1149,6 @@ let
       }
     );
 
-    # The same suite with no Nix daemon under pynixd: pynixd opens and writes
-    # each test store itself. Issue #1155.
-    guest-nixft-no-daemon = withNixftNix (
-      pkgs.callPackage ./tests/derivations/guest-nixft {
-        pynixd-lib = library;
-        src = testSrc;
-        inherit vivariumLib;
-        nixft = nixftLane;
-        noDaemon = true;
-      }
-    );
-
     # The same suite with Determinate Nix as the client, the scripts and the control daemon. The guest's own Nix
     # stays the default one: `build-remote.sh` reaches it over `ssh-ng://localhost` (nixidae/nixidae#1250).
     guest-nixft-determinate = withDefaultNix (

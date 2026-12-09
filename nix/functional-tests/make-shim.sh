@@ -79,9 +79,6 @@ fi
 if [[ -n "$chroot_root" ]]; then
     root=$(readlink -f "$chroot_root")
     work=${TEST_ROOT:-$(dirname "$root")}
-    mkdir -p "${WORK:?}/socks"
-    daemon=true
-    [[ "${NIXFT_NO_DAEMON:-}" == 1 ]] && daemon=false
     config=$work/pynixd-chroot-config.json
     cat > "$config" <<JSON
 {
@@ -89,13 +86,10 @@ if [[ -n "$chroot_root" ]]; then
     "local": {
       "type": "local-socket",
       "store_path": "$root",
-      "socket_path": "$WORK/socks/$(printf '%s' "$root" | cksum | cut -d' ' -f1)-chroot.socket",
       "nix_bin": "$REAL_NIX",
-      "use_db": true,
       "monitor": false,
       "probe": false,
-      "pynixd_writes": true,
-      "daemon": $daemon
+      "daemon": false
     }
   },
   "unix_path": "${NIX_DAEMON_SOCKET_PATH:?}",
@@ -133,32 +127,8 @@ log_dir=$(readlink -f "$NIX_LOG_DIR")
 # `TEST_ROOT` is what `vars.sh` builds both directories from.
 work=${TEST_ROOT:-$(dirname "$(dirname "$state_dir")")}
 
-# **The upstream socket goes under $WORK and not under $TEST_ROOT.** A Unix
-# socket path takes 107 bytes, and `$TEST_ROOT` carries the name of the test:
-# `build-remote-content-addressed-floating` made
-# `$TEST_ROOT/pynixd-upstream.socket` 110 bytes, and that test could not run
-# through pynixd at all. Nix binds such a path with a helper that chdirs and
-# pynixd cannot connect to it -- issue #44.
-#
-# A checksum of `$TEST_ROOT` keeps two tests apart in ten digits at most,
-# whatever they are called. `$WORK/socks` is short by construction: the
-# wrapper refuses a `$WORK` longer than 60 characters.
-socks=${WORK:?}/socks
-mkdir -p "$socks"
-upstream=$socks/$(printf '%s' "$work" | cksum | cut -d' ' -f1).socket
-
-# The trial routes put every write in pynixd's engine. `NIXFT_OP_ROUTES={}`
-# runs a deployment's defaults instead, where every write goes to the daemon.
-routes=${NIXFT_OP_ROUTES:-'{"AddToStore": "pynixd", "AddToStoreNar": "pynixd", "AddMultipleToStore": "pynixd", "AddIndirectRoot": "pynixd", "AddPermRoot": "pynixd", "AddSignatures": "pynixd", "RegisterDrvOutput": "pynixd", "AddBuildLog": "pynixd", "OptimiseStore": "pynixd", "VerifyStore": "pynixd", "CollectGarbage": "pynixd", "EnsurePath": "pynixd"}'}
-
-# `NIXFT_NO_DAEMON=1`: no Nix daemon under pynixd. pynixd opens the store and
-# answers every operation itself, so no route is set.
-daemon=true
-if [[ "${NIXFT_NO_DAEMON:-}" == 1 ]]; then
-    daemon=false
-    routes='{}'
-fi
-
+# pynixd manages each test store: it runs no Nix daemon and answers every
+# operation itself. Issue #1155.
 config=$work/pynixd-test-config.json
 cat > "$config" <<JSON
 {
@@ -168,14 +138,10 @@ cat > "$config" <<JSON
       "store_dir": "$store_dir",
       "state_dir": "$state_dir",
       "log_dir": "$log_dir",
-      "socket_path": "$upstream",
       "nix_bin": "$REAL_NIX",
-      "use_db": true,
       "monitor": false,
       "probe": false,
-      "pynixd_writes": true,
-      "daemon": $daemon,
-      "op_routes": $routes
+      "daemon": false
     }
   },
   "unix_path": "$NIX_DAEMON_SOCKET_PATH",

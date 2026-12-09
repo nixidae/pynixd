@@ -249,7 +249,7 @@ derivation {
 
 
 def _config(work: Path, root: Path) -> Path:
-    """A daemonless store, as `nix/functional-tests/make-shim.sh` writes it with no daemon."""
+    """A daemonless store, as `nix/functional-tests/make-shim.sh` writes it."""
     config = work / "pynixd.json"
     config.write_text(
         json.dumps(

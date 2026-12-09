@@ -36,12 +36,11 @@ LOG_LEVEL_ENV = "PYNIXD_NIXFT_LOG_LEVEL"
 async def test(vms: Machines) -> None:
     [vm] = vms.values()
     nixft = vms.settings["nixft"]
-    no_daemon = "NIXFT_NO_DAEMON=1 " if vms.settings.get("noDaemon") else ""
     select = shlex.join(shlex.split(os.environ.get(SELECT_ENV, "")))
     level = os.environ.get(LOG_LEVEL_ENV)
     log_level = f"NIXFT_PYNIXD_LOG_LEVEL={shlex.quote(level)} " if level else ""
     # Under HOME: the harness removes and remakes its work directory, which needs a parent the user can write.
-    run = f"{no_daemon}{log_level}JOBS={JOBS} NIXFT_WORK=$HOME/nixft {nixft} all {select}"
+    run = f"{log_level}JOBS={JOBS} NIXFT_WORK=$HOME/nixft {nixft} all {select}"
     # `su -` for the user's own HOME. The redirect stays root's: `/artifacts` is a host directory.
     command = f"su - tester -c {shlex.quote(run)} > /artifacts/nixft.log 2>&1"
     rc = (await vm.execute(command, timeout=TIMEOUT, label="nixft all")).returncode
