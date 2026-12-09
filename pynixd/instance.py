@@ -628,8 +628,8 @@ class Server:
         if offer.local_store is not None and offer.local_store != local_store_key(self.settings):
             return "the local store's settings change"
         if self.ctx.local_store.managed:
-            # The successor would remove the socket and kill the daemon this process builds on.
-            return "pynixd manages the local store's daemon"
+            # Two processes would both manage one store. docs/design/upgrade-handover.md refuses that.
+            return "pynixd manages the local store"
         if self.settings.reverse_initiator.enabled:
             return "a reverse initiator would register this builder twice"
         if offer.schema_version != TARGET_VERSION:

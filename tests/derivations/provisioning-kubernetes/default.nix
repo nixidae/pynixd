@@ -188,7 +188,7 @@ let
             name = "PYNIXD_CONFIG";
             value = "${builderConfig feature}";
           }
-          # The pod has no nix.conf. pynixd's managed daemon needs `nix-command`; the pod has no
+          # The pod has no nix.conf. The Nix commands pynixd runs need `nix-command`; the pod has no
           # build users and no network to substitute from.
           {
             name = "NIX_CONFIG";

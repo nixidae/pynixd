@@ -1,4 +1,4 @@
-"""Typed Nix configuration rendering for managed daemon environments."""
+"""Typed Nix configuration, rendered for the Nix commands that run over a store."""
 
 from __future__ import annotations
 

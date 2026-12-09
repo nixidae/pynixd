@@ -778,8 +778,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
     database `SQLiteOpenMode::Immutable` (`local-store.cc:514`), and its manual
     allows the mode only on a read-only file system. pynixd opens `mode=ro`
     unless `immutable` says the storage cannot change, so a read-only pynixd
-    may serve a store another process writes. A managed daemon still opens it
-    immutable. To reverse: a deployment that never serves a live store.
+    may serve a store another process writes. To reverse: a deployment that never serves a live store.
     """
     immutable: bool = False
     """The storage of a `read_only` store cannot change: a read-only medium, or a snapshot.

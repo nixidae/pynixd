@@ -649,16 +649,11 @@ class EngineStore(Store):
     async def own_find_roots(self, request: Any, suppress_last: bool = False) -> Any:
         """FindRoots: every root and the links that name it, uncensored (`gc.cc:319`).
 
-        The handler censors for an untrusted client. Nix walks the roots in
-        the daemon, so the walk sees what the daemon's user sees. A managed
-        daemon is pynixd's own child, and root sees everything; any other
-        daemon may see more than pynixd, and it answers instead.
+        The handler censors for an untrusted client.
         """
 
         from nix_daemon_protocol.find_roots import FindRootsEntry, FindRootsResponse
 
-        if not self.managed and os.geteuid() != 0:
-            return None
         roots = await self.find_roots()
         return FindRootsResponse.fast(roots=[FindRootsEntry(link=link, target=path) for link, path in roots])
 

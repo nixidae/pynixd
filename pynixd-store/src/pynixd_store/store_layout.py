@@ -85,7 +85,7 @@ class StoreLayout:
     relocated: bool
     """True when `NIX_STORE_DIR` moved the store, and not `--store <root>`.
 
-    The two shapes need different arguments for a managed daemon, and this is
+    The two shapes need different arguments for Nix, and this is
     the one thing that a caller cannot work out from the three directories: a
     chroot store of `/` and a relocated store of `/nix/store` name the same
     three.
@@ -211,7 +211,7 @@ class StoreLayout:
         return self.real_store_dir / ".links"
 
     def socket_path(self, name: str) -> Path:
-        """Where a managed daemon of this store puts its socket.
+        """Where a Nix daemon of this store puts its socket.
 
         `$NIX_STATE_DIR/daemon-socket/<name>`, which is where Nix puts its
         own. A chroot store of `<root>` answers
@@ -222,7 +222,7 @@ class StoreLayout:
 
     @property
     def build_dir(self) -> Path:
-        """The `build-dir` that a managed daemon of this store uses."""
+        """The `build-dir` of the builds of this store."""
         return self.state_dir / "builds"
 
     def daemon_arguments(self) -> list[str]:
