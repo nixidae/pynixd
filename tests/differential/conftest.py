@@ -25,6 +25,7 @@ import pytest
 
 from tests._conftest.constants import STORE_PREFIX
 from tests._conftest.helpers import rmtree_robust
+from tests._conftest.reference_daemon import SOCKET_NAME
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -34,18 +35,17 @@ if TYPE_CHECKING:
 # suite's prefix, so a teardown here cannot remove a store the session server
 # is using.
 #
-# Short on purpose. `LocalDaemon` puts its socket at
-# `<store>/nix/var/nix/daemon-socket/pynixd-nix`, and a Unix socket path cannot
-# exceed 108 bytes. `_SOCKET_BUDGET` below states that, and the fixture checks
-# it, because the failure it produces otherwise says nothing: the daemon starts,
-# the socket file never appears, `ensure_daemon` probes for five seconds and
-# then raises about a socket "not accepting connections".
+# Short on purpose. The reference Nix daemon of the builder root puts its socket
+# at `<store>/nix/var/nix/daemon-socket/reference-nix`, and a Unix socket path
+# cannot exceed 108 bytes. The fixture checks it, because the failure it
+# produces otherwise says nothing: the daemon starts, the socket file never
+# appears, and the wait for it times out.
 DIFFERENTIAL_PREFIX = STORE_PREFIX.parent / "pynixd-diff"
 
-# The suffix `LocalDaemon` appends to the store path, and the limit it must fit
+# The suffix `nix_daemon` appends to the store path, and the limit it must fit
 # in. `sun_path` is `char[108]` on Linux and `char[104]` on darwin, and the
 # smaller one is used here so a path that passes on one host passes on both.
-_DAEMON_SOCKET_SUFFIX = "nix/var/nix/daemon-socket/pynixd-nix"
+_DAEMON_SOCKET_SUFFIX = f"nix/var/nix/daemon-socket/{SOCKET_NAME}"
 _SUN_PATH_LIMIT = 104
 
 _HUGGORM_PRESENT = importlib.util.find_spec("huggorm") is not None
@@ -149,7 +149,7 @@ async def differential_roots(request: pytest.FixtureRequest) -> AsyncGenerator[D
 
     The name is the parameter id and not `request.node.name`. The node name
     carries the function name too, which is 38 characters here, and the socket
-    that `LocalDaemon` puts under a root then passes 108 bytes and cannot be
+    that a daemon puts under a root then passes 108 bytes and cannot be
     bound. That was measured, not guessed: the first run of this suite produced
     a 114-byte path and `AF_UNIX path too long`.
     """
@@ -163,15 +163,14 @@ async def differential_roots(request: pytest.FixtureRequest) -> AsyncGenerator[D
         client=DIFFERENTIAL_PREFIX / stem / "client",
     )
 
-    # Both pynixd-side roots host a daemon, so both have to fit.
-    for root in (roots.pynixd, roots.builder):
-        socket_path = root / _DAEMON_SOCKET_SUFFIX
-        if len(str(socket_path)) > _SUN_PATH_LIMIT:
-            pytest.fail(
-                f"the daemon socket of this case would be {len(str(socket_path))} bytes, "
-                f"and a Unix socket path holds {_SUN_PATH_LIMIT}. Shorten the case name "
-                f"or `DIFFERENTIAL_PREFIX`.\n  {socket_path}"
-            )
+    # The builder root hosts the reference daemon of the fleet test.
+    socket_path = roots.builder / _DAEMON_SOCKET_SUFFIX
+    if len(str(socket_path)) > _SUN_PATH_LIMIT:
+        pytest.fail(
+            f"the daemon socket of this case would be {len(str(socket_path))} bytes, "
+            f"and a Unix socket path holds {_SUN_PATH_LIMIT}. Shorten the case name "
+            f"or `DIFFERENTIAL_PREFIX`.\n  {socket_path}"
+        )
 
     for root in (roots.pynixd, roots.builder, roots.nix, roots.client):
         rmtree_robust(root)
