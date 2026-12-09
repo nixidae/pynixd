@@ -93,8 +93,8 @@ async def valid_substituting(
 ) -> set[StorePath]:
     """Which of *paths* *store* holds once it substituted them, by the route a client's query takes.
 
-    pynixd's goals substitute when they stand for the store's substituters; else the daemon does, and a
-    daemonless store refuses the query.
+    pynixd's goals substitute when they stand for the store's substituters; else a relay's daemon does, and
+    an engine store answers from its catalog alone.
     """
     request = QueryValidPathsRequest(paths=set(paths), substitute=1)
     if await pynixd_substitutes(store, None, queue):

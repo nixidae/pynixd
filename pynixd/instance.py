@@ -534,7 +534,7 @@ class Server:
         queue = self.ctx.scheduler.substitution_queue if self.ctx.scheduler is not None else None
 
         async def held(paths: set[StorePath]) -> set[StorePath]:
-            # Not `local.execute` with `substitute=1`: a store with no daemon refuses that, and central crashed.
+            # Not `local.execute` with `substitute=1`: an engine store ignores the flag, so nothing would substitute.
             return await valid_substituting(GoalEngine(self.ctx), local, queue, paths)
 
         stores = [store for store in self.ctx.stores.values() if isinstance(store, BuildPodStore)]

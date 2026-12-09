@@ -7,26 +7,20 @@ destination's substituter instead of failing. A client that forgets the
 flag sends the whole closure over the link even when the destination sits
 next to a cache that holds every path, so the deployment takes the choice
 over with `force_substitute_on_destination`: every client op 31 that did
-not set the flag is forwarded with it set, and the upstream daemon runs
-`substitutePaths` ahead of `queryValidPaths` (`daemon.cc:377`).
-
-Two halves make that complete. The proxy rewrites the flag, and the
-SQLite fast path yields on it: SQLite holds no substituter, so answering
-from it would call a substitutable path invalid, with or without the
-setting.
+not set the flag gets it set. On a store pynixd manages, pynixd's goals
+then substitute before the store answers, as Nix's daemon runs
+`substitutePaths` ahead of `queryValidPaths` (`daemon.cc:377`); a relay
+forwards the flag to its daemon.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
-from nix_daemon_protocol.ids import StoreId
-from pynixd.config import LocalSocketStoreSpec, PynixdSettings
+from pynixd.config import PynixdSettings
 from pynixd.proxy import DaemonProxy
 from pynixd.serde import QueryValidPathsRequest, QueryValidPathsResponse, StorePath
-from pynixd.store import local_store_for
 from tests._conftest.not_a_store import NotAStore
 
 
@@ -91,15 +85,3 @@ async def test_an_old_client_is_covered_too() -> None:
     """`None` is a client whose protocol predates the flag, and forcing covers
     it: the upstream reads the field exactly when its version carries it."""
     assert await _forwarded_substitute(True, None) == 1
-
-
-async def test_the_sqlite_fast_path_yields_on_substitute() -> None:
-    """SQLite holds no substituter, so it must not answer a substitute query.
-
-    Answering from the mirror would call a path the substituters hold
-    invalid. Yielding (`None`) leaves the answer to a path that substitutes
-    first. The store is never started here: the yield happens before any
-    database is touched.
-    """
-    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=Path("/"), managed=True))
-    assert await store.own_query_valid_paths(QueryValidPathsRequest(paths=set(), substitute=1)) is None

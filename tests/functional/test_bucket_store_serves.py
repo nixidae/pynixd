@@ -435,7 +435,8 @@ async def test_a_bucket_store_s_execute_refuses_what_a_handler_answers(tmp_path:
     assert held_error.endswith("is not a valid derivation path"), answers
     assert answers["11"] == f"{prefix}AddTempRootRequest", answers
     assert answers["29 short"] == f"{prefix}QueryPathFromHashPartRequest", answers
-    assert answers["31 substitute"] == f"{prefix}QueryValidPathsRequest", answers
+    # `LocalStore::queryValidPaths` ignores `substitute` (`local-store.cc:844`): the catalog answers.
+    assert answers["31 substitute"] == {"paths": {Path(leaf).name}}, answers
     assert answers["33"] == {"paths": {Path(drv).name}}, answers
     assert by_target["engine"] == answers
 

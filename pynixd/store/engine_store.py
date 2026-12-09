@@ -714,17 +714,11 @@ class EngineStore(Store):
         return QueryDerivationOutputMapResponse.fast(items=items)
 
     async def own_query_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryValidPaths — fast-path via SQLite."""
-        if request.substitute:
-            # The daemon substitutes before it queries: `daemon.cc:377` runs
-            # `substitutePaths` ahead of `queryValidPaths`, so a missing path
-            # its substituters hold comes back valid. SQLite holds no
-            # substituter, so answering from it would call such a path
-            # invalid. Yield to the wire instead, where the daemon does the
-            # fetching. This also carries the flag the deployment forces
-            # (`force_substitute_on_destination`): without it, forcing would
-            # answer from the mirror and substitute nothing. Issue #54.
-            return None  # fall through
+        """QueryValidPaths from the catalog, with `substitute` ignored as `LocalStore::queryValidPaths` does.
+
+        `local-store.cc:844`. Nix's daemon substitutes before it asks (`daemon.cc:377`); here the proxy
+        does that (`goals/substitute_paths.py`), so a flag still set means nothing substitutes for this store.
+        """
         from pynixd.serde import QueryValidPathsResponse
 
         return QueryValidPathsResponse(paths=await self.engine.query_valid_paths(str(path) for path in request.paths))

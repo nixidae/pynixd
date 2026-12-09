@@ -12,7 +12,14 @@ from prometheus_client import REGISTRY
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.exceptions import NoDaemonError
-from pynixd.serde import IsValidPathRequest, IsValidPathResponse, QueryPathInfoRequest, QueryPathInfoResponse, StorePath
+from pynixd.serde import (
+    IsValidPathRequest,
+    IsValidPathResponse,
+    QueryPathInfoRequest,
+    QueryPathInfoResponse,
+    QueryValidPathsRequest,
+    StorePath,
+)
 from pynixd.store import local_store_for
 from pynixd.store.served import ServedLocalStore
 from pynixd_store.local_store_db import LocalStoreDB
@@ -72,6 +79,22 @@ class TestTheAnswers:
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
             answer = await store.execute(IsValidPathRequest(path=StorePath(path=HELLO)), skip_probe=True)
         assert answer.valid is True
+        assert asked == []
+
+    async def test_a_substitute_query_is_answered_from_the_catalog(self, tmp_path: Path) -> None:
+        """`LocalStore::queryValidPaths` ignores `substitute` (`local-store.cc:844`).
+
+        The daemon substitutes before it asks (`daemon.cc:377`); in pynixd the proxy does that part
+        (`substitute_paths`). A query that still carries the flag, because nothing here substitutes, gets
+        the catalog's answer, not a refusal for want of a daemon.
+        """
+        _store_db(tmp_path)
+        store, asked = _store(tmp_path)
+        missing = StorePath(path="/nix/store/00000000000000000000000000000002-gone")
+        request = QueryValidPathsRequest(paths={StorePath(path=HELLO), missing}, substitute=1)
+        async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
+            answer = await store.execute(request, skip_probe=True)
+        assert {str(path) for path in answer.paths} == {HELLO}
         assert asked == []
 
     async def test_an_inactive_database_falls_through_and_counts_it(self, tmp_path: Path) -> None:
