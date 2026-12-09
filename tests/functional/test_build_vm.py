@@ -25,7 +25,6 @@ from aiohttp import web
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import BuildVmSpec
-from pynixd.op_routes import OpRoute
 from pynixd.store import local_store_for
 from pynixd_store.builder import cgroup as build_cgroup
 from pynixd_store.db_migrations import BUILD_OBSERVATION_SAMPLE_TABLE, BUILD_OBSERVATION_TABLE
@@ -135,7 +134,6 @@ async def _serve(
         store_path=root,
         no_probe=True,
         nix_config=nix_config,
-        op_routes={"BuildDerivation": OpRoute.pynixd},
         build_vm=vm,
         **spec_args,
     )

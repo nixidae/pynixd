@@ -20,7 +20,6 @@ from pynixd.store import local_store_for
 from pynixd.store.base import get_current_system
 from pynixd_store.builder.settings import BuildSettings
 from pynixd_store.store_path import StorePath
-from tests._conftest.config import TEST_OP_ROUTES
 from tests.conftest import make_test_spec
 
 if TYPE_CHECKING:
@@ -56,7 +55,6 @@ async def test_the_pod_s_sandbox_builds_with_central_s_plan(tmp_path: Path) -> N
             store_path=tmp_path / "pod",
             no_probe=True,
             daemon=False,
-            op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
         )
     )
     async with Server(
@@ -85,7 +83,6 @@ async def test_a_nested_pod_s_service_forwards_to_central_and_its_sandbox_serves
             store_path=tmp_path / "pod",
             no_probe=True,
             daemon=False,
-            op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
         )
     )
     central = cast("BuildingStore", object())

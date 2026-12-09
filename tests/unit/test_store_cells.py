@@ -69,8 +69,6 @@ def test_any_other_store_relays_to_its_daemon(fields: dict[str, Any]) -> None:
         ({"store_path": ROOT, "daemon": True}, "pynixd runs no Nix daemon for a store it manages"),
         ({"store_path": ROOT, "pynixd_writes": False}, "pynixd writes a store it manages"),
         ({"store_path": ROOT, "use_db": False}, "pynixd reads the database of a store it manages"),
-        ({"store_path": ROOT, "op_routes": {"QueryReferrers": "daemon"}}, "not QueryReferrers"),
-        ({"daemon": False, "op_routes": {"NarFromPath": "daemon"}}, "not NarFromPath"),
         ({"managed": False, "read_only": True}, "read_only needs a store pynixd serves"),
         ({"managed": True, "daemon": True}, "pynixd runs no Nix daemon for a store it manages"),
         ({"use_db": True}, "a relay reads no database"),

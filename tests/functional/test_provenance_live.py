@@ -38,7 +38,6 @@ from pynixd_store.content_address import ContentAddress as StoreContentAddress, 
 from pynixd_store.create_store import open_local_store
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.store_layout import StoreLayout
-from tests._conftest.config import TEST_OP_ROUTES
 from tests.conftest import make_test_spec
 
 if TYPE_CHECKING:
@@ -96,7 +95,6 @@ async def _session(tmp_path: Path, *, column: bool) -> tuple[bool, str, str, str
         store_path=store_path,
         no_probe=True,
         daemon=False,
-        op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
     )
     stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, unix_path=socket_path, ssh_port=None, http_port=None):

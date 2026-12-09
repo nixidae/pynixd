@@ -9,7 +9,6 @@ import asyncssh
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import SSHSubprocessStoreSpec
-from pynixd.op_routes import OpRoute
 from pynixd.store import SSHSubprocessStore, local_store_for
 from pynixd_store.db_migrations import BUILD_OBSERVATION_TABLE
 from tests._conftest.nix_config import for_test_store
@@ -44,7 +43,6 @@ async def _build(tmp_path: Path, expr: str, name: str, sample_seconds: float = 5
         store_path=root,
         no_probe=True,
         nix_config=for_test_store(substituters=()),
-        op_routes={"BuildDerivation": OpRoute.pynixd},
         usage_sample_seconds=sample_seconds,
     )
     async with Server(
@@ -93,7 +91,6 @@ async def test_a_pynixd_builder_sends_its_record(tmp_path: Path) -> None:
         store_path=tmp_path / "b",
         no_probe=True,
         nix_config=for_test_store(substituters=()),
-        op_routes={"BuildDerivation": OpRoute.pynixd},
     )
     async with Server(
         stores={StoreId("local"): local_store_for(builder_spec)},

@@ -13,7 +13,7 @@ from pynixd.config import LocalBinaryCacheSpec, LocalSocketStoreSpec, OverlaySpe
 from pynixd.exceptions import NoDaemonError
 from pynixd.store import local_store_for
 from pynixd.store.bucket_store import BucketStore
-from pynixd.store.engine_store import engine_store_of
+from pynixd.store.engine_store import EngineStore
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore
 from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd.store.no_daemon import NoDaemonStore
@@ -62,8 +62,8 @@ async def test_a_bucket_store_answers_for_its_host_and_its_spec(monkeypatch: pyt
     in its place with no error."""
     spec = _spec(gc_max_age=3600, gc_allow_execute=True)
     store = BucketStore(spec)
-    engine_store = engine_store_of(store)
-    assert engine_store is not None
+    engine_store = store
+    assert isinstance(engine_store, EngineStore)
     host = engine_store.host
     assert isinstance(host, NoDaemonStore)
     assert store.settings is host.settings
@@ -122,6 +122,6 @@ def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
     store = local_store_for(_spec(bucket=None))
     assert not isinstance(store.engine.content, BucketContent)
     assert store.engine.keeps_files
-    assert store.engine_store.bucket is None
+    assert store.bucket is None
     assert store.local_builder is not None
     assert store.auto_gc is not None

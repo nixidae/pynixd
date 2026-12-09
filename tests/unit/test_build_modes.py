@@ -28,7 +28,7 @@ from pynixd.serde import (
     IsValidPathRequest,
     IsValidPathResponse,
 )
-from tests._conftest.not_routed import NotRouted
+from tests._conftest.not_a_store import NotAStore
 from tests._conftest.wire_answers import valid_path_over_execute
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ DRV = "/nix/store/11111111111111111111111111111111-example.drv"
 NOT_NORMAL = [BuildMode.CHECK, BuildMode.REPAIR]
 
 
-class RecordingStore(NotRouted):
+class RecordingStore(NotAStore):
     """A local store that records each request and answers a fixed value."""
 
     is_valid_path = valid_path_over_execute

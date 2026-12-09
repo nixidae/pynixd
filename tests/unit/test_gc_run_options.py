@@ -44,7 +44,7 @@ from pynixd.session import Session, entered
 from pynixd.store.abilities import DeadDeleted, IndexedStore, PolicyGcStore
 from pynixd.store.base import marking
 from pynixd_store.gc import GarbagePlanner
-from tests._conftest.not_routed import NotRouted
+from tests._conftest.not_a_store import NotAStore
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
 from tests.unit.temp_root_owner import live_temp_root
@@ -92,7 +92,7 @@ class FakeLayout:
 @dataclass
 @IndexedStore.register
 @PolicyGcStore.register
-class FakeLocal(NotRouted):
+class FakeLocal(NotAStore):
     """A local store with two droppable paths and an open permit."""
 
     query_closure = closure_over_execute

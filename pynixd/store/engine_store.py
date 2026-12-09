@@ -19,7 +19,6 @@ import structlog
 from nix_daemon_protocol import CollectGarbageRequest, GCAction
 from nix_daemon_protocol.collect_garbage import GCPaths
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
-from nix_daemon_protocol.operations import STANDARD_OPERATIONS
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import unclean
@@ -39,7 +38,6 @@ from pynixd_store.source import Pieces
 
 from .. import metrics, store as store_package, substitutable
 from ..auto_gc import AutoGcService
-from ..op_routes import OpRoute, Owned, Routes
 from ..serde import StorePath
 from ..session import current, detached
 from ..write_router import Dump, Write, WriteClient, WriteRouter
@@ -76,7 +74,6 @@ log = structlog.get_logger(__name__)
 _MAX_FREED = 2**63 - 1
 
 _HASH_PART_LENGTH = 32  # `StorePath::HashLen`
-_OP_NAMES = {op.code: op.name for op in STANDARD_OPERATIONS}
 
 
 class EngineStore(Store):
@@ -87,16 +84,13 @@ class EngineStore(Store):
     it: `open_local_store` creates the database and reads the Nix version that the host learns as it starts.
     """
 
-    def __init__(self, spec: LocalSocketStoreSpec, table: Routes) -> None:
+    def __init__(self, spec: LocalSocketStoreSpec) -> None:
         if spec.mode.has_daemon:
             raise TypeError(f"store {spec.store_id} runs a daemon: it is a relay, and `spec.to_store` builds it")
         super().__init__(spec)
         #: Who answers, and whether the storage may change (`pynixd/store_mode.py`).
         self.mode = spec.mode
-        self.routes = table.routes
-        self.configured_routes = table.configured
         self.host = NoDaemonStore(spec)
-        self.engine_store: EngineStore = self
         # One cache: an engine write forgets the entry that a daemon answer reads.
         self.path_info_cache = self.host.path_info_cache
         self.layout = self.host.layout
@@ -161,13 +155,10 @@ class EngineStore(Store):
                 self.engine,
                 self.layout.real_store_dir,
                 self._background.spawn,
-                collects=lambda: self.router.engine_collects(),
-                builds=lambda: self.router.route("BuildDerivation") is OpRoute.pynixd,
             )
         )
         #: Who writes: the engine or the daemon (`write_router.py`).
         self.router: WriteRouter = WriteRouter(
-            self.routes,
             self.engine,
             DaemonWrites(self.host),
             str(self.store_id),
@@ -406,41 +397,39 @@ class EngineStore(Store):
     # ── The wire answers ───────────────────────────────────────────
 
     #: pynixd's answer to each operation it can answer, by op code.
-    OWNED: ClassVar[dict[int, Owned]] = {
-        1: Owned("own_is_valid_path", default=OpRoute.pynixd),
-        6: Owned("own_query_referrers", default=OpRoute.pynixd),
-        14: Owned("own_find_roots", default=OpRoute.pynixd),
-        23: Owned("own_query_all_valid_paths", default=OpRoute.pynixd),
-        26: Owned("own_query_path_info", default=OpRoute.pynixd),
-        29: Owned("own_query_path_from_hash_part", default=OpRoute.pynixd),
-        31: Owned("own_query_valid_paths", default=OpRoute.pynixd),
-        38: Owned("own_nar_from_path"),
-        # It writes through the route of AddToStoreNar.
-        10: Owned("own_ensure_path", writes=True),
-        7: Owned("own_add_to_store", writes=True),
-        39: Owned("own_add_to_store_nar", writes=True),
-        44: Owned("own_add_multiple_to_store", writes=True),
-        12: Owned("own_add_indirect_root", writes=True),
-        37: Owned("own_add_signatures", writes=True),
-        47: Owned("own_add_perm_root", writes=True),
-        32: Owned("own_query_substitutable_paths", default=OpRoute.pynixd),
-        21: Owned("own_query_substitutable_path_info"),
-        30: Owned("own_query_substitutable_path_infos"),
-        33: Owned("own_query_valid_derivers", default=OpRoute.pynixd),
-        41: Owned("own_query_derivation_output_map", default=OpRoute.pynixd),
-        42: Owned("own_register_drv_output", writes=True),
-        45: Owned("own_add_build_log", writes=True),
-        34: Owned("own_optimise_store", writes=True),
-        35: Owned("own_verify_store", writes=True),
-        20: Owned("own_collect_garbage", writes=True),
-        43: Owned("own_query_realisation", default=OpRoute.pynixd),
+    OWNED: ClassVar[dict[int, str]] = {
+        1: "own_is_valid_path",
+        6: "own_query_referrers",
+        14: "own_find_roots",
+        23: "own_query_all_valid_paths",
+        26: "own_query_path_info",
+        29: "own_query_path_from_hash_part",
+        31: "own_query_valid_paths",
+        38: "own_nar_from_path",
+        10: "own_ensure_path",
+        7: "own_add_to_store",
+        39: "own_add_to_store_nar",
+        44: "own_add_multiple_to_store",
+        12: "own_add_indirect_root",
+        37: "own_add_signatures",
+        47: "own_add_perm_root",
+        32: "own_query_substitutable_paths",
+        21: "own_query_substitutable_path_info",
+        30: "own_query_substitutable_path_infos",
+        33: "own_query_valid_derivers",
+        41: "own_query_derivation_output_map",
+        42: "own_register_drv_output",
+        45: "own_add_build_log",
+        34: "own_optimise_store",
+        35: "own_verify_store",
+        20: "own_collect_garbage",
+        43: "own_query_realisation",
         # The scheduler calls the sandbox builder's `local_build_settings` and `build_here` itself.
-        36: Owned("own_build_derivation", writes=True),
+        36: "own_build_derivation",
     }
 
-    #: Batch operations that the engine answers. They take no route: upstream
-    #: Nix has no such operation, and the daemon's fallback for each asks one
-    #: path at a time. Op 50 is Determinate Nix's; the rest are pynixd's own. The scheduler answers op 48.
+    #: Batch operations that the engine answers. Upstream Nix has no such operation.
+    #: Op 50 is Determinate Nix's; the rest are pynixd's own. The scheduler answers op 48.
     EXTENDED: ClassVar[dict[int, str]] = {
         50: "op_query_path_infos",
         104: "op_query_closure",
@@ -448,11 +437,11 @@ class EngineStore(Store):
         106: "op_query_derivation_output_map_batch",
     }
 
-    async def own_answer(self, owned: Owned, request: WireRequest, suppress_last: bool) -> Any:
-        """pynixd's answer, or `None` where it has none and the daemon answers."""
+    async def own_answer(self, owned: str, request: WireRequest, suppress_last: bool) -> Any:
+        """pynixd's answer, or `None` where it has none, and the host refuses."""
         if not self.db.active:
             return None
-        method = getattr(self, owned.method)
+        method = getattr(self, owned)
         try:
             return await method(request, suppress_last=suppress_last)
         except LowerPathNeedsSync:
@@ -928,26 +917,9 @@ class EngineStore(Store):
             self._marker_lock = anyio.Lock()
             self._background.spawn(self._heartbeat)
         self.db.start(self._background)
-        self._refuse_routes_without_a_database()
         sandbox = self.sandbox_builder
         if sandbox is not None and self._probes_own_builder():
             self.host.feature_matrix = await sandbox.probe()
-
-    def _refuse_routes_without_a_database(self) -> None:
-        """A route set by hand to an answer that reads SQLite needs SQLite.
-
-        A default route falls through instead, and the fall-through counter
-        shows it. A route set by hand says the operator wants pynixd's answer,
-        so a store that cannot give one says so at start.
-        """
-        if self.db.active:
-            return
-        asked = sorted(_OP_NAMES[op] for op, route in self.configured_routes.items() if route is not OpRoute.daemon)
-        if asked:
-            raise RuntimeError(
-                f"op_routes: {', '.join(asked)} need the store database, and pynixd cannot read it: "
-                f"{self.refuses_a_database() or 'the database did not open'}"
-            )
 
     async def _check_unclean_stop(self) -> None:
         """After a run with no clean stop, the paths it registered last are hashed again (`pynixd_store.unclean`)."""
@@ -999,16 +971,6 @@ class EngineStore(Store):
         with anyio.CancelScope(shield=True):
             while self._big_locks:
                 await anyio.to_thread.run_sync(os.close, self._big_locks.pop())
-
-
-def engine_store_of(store: Store | None) -> EngineStore | None:
-    """The engine store that answers for *store*: the store itself, the one a routed store holds, or `None`."""
-    return None if store is None else store.engine_store
-
-
-def route_of(store: Store, op: int) -> OpRoute:
-    """Who answers *op* on *store*: its route, or the daemon where pynixd has no answer there."""
-    return store.routes.get(op, OpRoute.daemon)
 
 
 def write_router(store: Store) -> WriteRouter:

@@ -24,7 +24,6 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
-from pynixd.op_routes import OpRoute
 from pynixd.store import Store, local_store_for
 from pynixd_store.gc import pressure_usage
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -108,7 +107,6 @@ async def _pynixd(disk: _Disk) -> AsyncIterator[Server]:
         postgres=None,
         gc_max_age=MAX_AGE,
         gc_allow_execute=True,
-        op_routes={"CollectGarbage": OpRoute.pynixd},
     )
     stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, ssh_port=None, http_port=None) as server:

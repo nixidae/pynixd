@@ -146,7 +146,7 @@ class TestTheAnswer:
         store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=True))
         with live_temp_root(state, "4242", f"/nix/store/{C}\x00".encode()):
             async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
-                answer = await store.engine_store.own_find_roots(FindRootsRequest())
+                answer = await store.own_find_roots(FindRootsRequest())
         assert {(entry.link, entry.target) for entry in answer.roots} == {
             (str(state / "gcroots" / "valid"), f"/nix/store/{A}"),
             ("{temp:4242}", f"/nix/store/{C}"),
@@ -163,7 +163,7 @@ class TestTheAnswer:
         spec = LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=True)
         store = local_store_for(spec)
         async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
-            answer = await store.engine_store.own_find_roots(FindRootsRequest())
+            answer = await store.own_find_roots(FindRootsRequest())
         assert answer.roots == []
         assert not (state / "gcroots" / "auto" / "stale").is_symlink()
         assert not (state / "temproots" / "99").exists()

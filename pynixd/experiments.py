@@ -5,9 +5,7 @@ A field is an experiment when its annotation carries an `Experiment`:
 default is the behaviour the experiment replaces. `declared` lists the
 experiments of a spec type, `active` the ones a spec has turned on, and
 `pynixd state` reports `active` for each store. A switch is active when its
-configured value differs from its default: an `op_routes` that is empty is
-off, even under `daemon = false`, where every operation takes `pynixd`.
-nixidae/nixidae#1318.
+configured value differs from its default. nixidae/nixidae#1318.
 """
 
 from __future__ import annotations

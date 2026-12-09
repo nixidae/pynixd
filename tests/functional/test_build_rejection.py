@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import ExternalUnixStoreSpec, ScheduleMode
-from pynixd.op_routes import OpRoute
 from pynixd.serde import (
     BasicDerivation,
     BuildDerivationRequest,
@@ -29,6 +28,7 @@ from pynixd.store.base import get_current_system
 from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import nix_daemon
+from tests._conftest.sides import Side
 from tests.conftest import make_test_spec
 
 if TYPE_CHECKING:
@@ -62,7 +62,7 @@ def _request(name: str, system: str, features: str) -> BuildDerivationRequest:
 
 
 @contextlib.asynccontextmanager
-async def _client(tmp_path: Path, route: OpRoute, name: str, **settings: Any) -> AsyncIterator[ExternalUnixStore]:
+async def _client(tmp_path: Path, route: Side, name: str, **settings: Any) -> AsyncIterator[ExternalUnixStore]:
     """A `proxy` session on a fresh store that *route* answers, and a client of it."""
     root = tmp_path / f"{route.name}-{name}" / "store"
     socket = tmp_path / f"{route.name}-{name}.sock"
@@ -75,7 +75,7 @@ async def _client(tmp_path: Path, route: OpRoute, name: str, **settings: Any) ->
         no_probe=True,
         nix_config=nix_config,
     )
-    if route is OpRoute.daemon:
+    if route is Side.daemon:
         async with (
             nix_daemon(spec) as daemon_socket,
             ExternalUnixStore(
@@ -97,7 +97,7 @@ async def _client(tmp_path: Path, route: OpRoute, name: str, **settings: Any) ->
         yield c
 
 
-async def _answers(tmp_path: Path, route: OpRoute, name: str, **settings: Any) -> dict[str, tuple[int, str]]:
+async def _answers(tmp_path: Path, route: Side, name: str, **settings: Any) -> dict[str, tuple[int, str]]:
     native = get_current_system()
     cases = {
         "foreign": (FOREIGN, ""),
@@ -114,9 +114,9 @@ async def _answers(tmp_path: Path, route: OpRoute, name: str, **settings: Any) -
 
 async def test_a_build_this_store_cannot_run_is_refused_as_the_daemon_refuses_it(tmp_path: Path) -> None:
     before = fallthroughs("BuildDerivation")
-    here = await _answers(tmp_path, OpRoute.pynixd, "plain", builders=[NO_MACHINES])
+    here = await _answers(tmp_path, Side.pynixd, "plain", builders=[NO_MACHINES])
     assert fallthroughs("BuildDerivation") == before, "the daemon refused a build of the pynixd route"
-    there = await _answers(tmp_path, OpRoute.daemon, "plain", builders=[NO_MACHINES])
+    there = await _answers(tmp_path, Side.daemon, "plain", builders=[NO_MACHINES])
 
     assert here == there
     assert all(status == BuildResultStatus.INPUT_REJECTED for status, _msg in here.values()), here
@@ -135,8 +135,8 @@ async def test_a_build_this_store_cannot_run_is_refused_as_the_daemon_refuses_it
 
 
 async def test_max_jobs_zero_refuses_every_build_as_the_daemon_refuses_it(tmp_path: Path) -> None:
-    here = await _answers(tmp_path, OpRoute.pynixd, "nojobs", builders=[NO_MACHINES], max_jobs=0)
-    there = await _answers(tmp_path, OpRoute.daemon, "nojobs", builders=[NO_MACHINES], max_jobs=0)
+    here = await _answers(tmp_path, Side.pynixd, "nojobs", builders=[NO_MACHINES], max_jobs=0)
+    there = await _answers(tmp_path, Side.daemon, "nojobs", builders=[NO_MACHINES], max_jobs=0)
 
     assert here == there
     lines = ANSI.sub("", here["foreign"][1]).splitlines()
@@ -153,9 +153,9 @@ async def test_a_build_the_builders_may_take_is_refused_as_the_daemon_refuses_it
     pynixd runs no hook, and leaves no build to a daemon.
     """
     before = fallthroughs("BuildDerivation")
-    here = await _answers(tmp_path, OpRoute.pynixd, "machine", builders=[A_MACHINE])
+    here = await _answers(tmp_path, Side.pynixd, "machine", builders=[A_MACHINE])
     assert fallthroughs("BuildDerivation") == before, "pynixd left a build to the daemon"
-    there = await _answers(tmp_path, OpRoute.daemon, "machine-reference", builders=[A_MACHINE])
+    there = await _answers(tmp_path, Side.daemon, "machine-reference", builders=[A_MACHINE])
 
     assert here == there
     assert all(status == BuildResultStatus.INPUT_REJECTED for status, _msg in here.values()), here

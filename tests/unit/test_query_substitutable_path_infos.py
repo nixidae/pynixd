@@ -94,7 +94,7 @@ async def _infos(store: ServedLocalStore, client: Any = None, *, ca: str = "") -
     )
     with anyio.fail_after(5):
         with entered(Session(client=client)):
-            return await store.engine_store.own_query_substitutable_path_infos(request)
+            return await store.own_query_substitutable_path_infos(request)
 
 
 @pytest.mark.anyio
@@ -134,7 +134,7 @@ class TestQuerySubstitutablePathInfo:
         queue.expected = 1
         request = QuerySubstitutablePathInfoRequest(path=HELD)
         with entered(Session(client=_client())):
-            answer = await _store(tmp_path, queue).engine_store.own_query_substitutable_path_info(request)
+            answer = await _store(tmp_path, queue).own_query_substitutable_path_info(request)
         assert answer.found
         assert answer.info.deriver == DERIVER
         assert (answer.info.download_size, answer.info.nar_size) == (123, 456)
@@ -144,12 +144,12 @@ class TestQuerySubstitutablePathInfo:
         queue.expected = 1
         request = QuerySubstitutablePathInfoRequest(path=MISSING)
         with entered(Session(client=_client())):
-            answer = await _store(tmp_path, queue).engine_store.own_query_substitutable_path_info(request)
+            answer = await _store(tmp_path, queue).own_query_substitutable_path_info(request)
         assert not answer.found
         assert answer.info is None
 
     async def test_without_substitute_the_path_is_not_found(self, tmp_path: Path) -> None:
         request = QuerySubstitutablePathInfoRequest(path=HELD)
         with entered(Session(client=_client(use_substitutes=0))):
-            answer = await _store(tmp_path, _Queue()).engine_store.own_query_substitutable_path_info(request)
+            answer = await _store(tmp_path, _Queue()).own_query_substitutable_path_info(request)
         assert not answer.found

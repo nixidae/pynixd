@@ -39,7 +39,7 @@ def test_a_root_store_relays_to_the_system_daemon_by_default() -> None:
 def test_managed_true_serves_a_root_store_with_no_daemon() -> None:
     """The builder Pod case: a store at `/` with no system daemon."""
     store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=Path("/"), managed=True))
-    assert type(store.engine_store.host) is NoDaemonStore
+    assert type(store.host) is NoDaemonStore
 
 
 def test_an_absolute_socket_path_names_the_relay_s_daemon() -> None:

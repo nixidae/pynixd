@@ -147,27 +147,10 @@ holds the current list.
 
 ## The switch
 
-`op_routes` on a local store that runs a daemon gives each operation one of
-two routes: `daemon` or `pynixd` (`pynixd/op_routes.py`).
-`pynixd_op_fallthrough_total` shows what of a `pynixd` answer still reaches
-the daemon. A store with no daemon answers every operation itself.
-
-An answer on trial defaults to `daemon`, so a deployment keeps working as it
-did. The test stores route it to `pynixd` (`TEST_OP_ROUTES` in
-`tests/_conftest/config.py`, and the parity and functional-suite shim
-configurations). nixidae/nixidae#1889 compares pynixd's answers with a Nix
-daemon's.
-
-Writes are opt-in twice. `pynixd_writes` on the store spec is off by default,
-and with it off a route to `pynixd` for an answer that writes refuses to
-start. With it on, such an answer still defaults to `daemon`: only a route
-set by hand takes it. The test specs turn `pynixd_writes` on. FindRoots
-tidies as Nix does (a stale `gcroots/auto` link, a dead process's temporary
-roots file) only with it on; its answer is the same either way.
-
-```json
-{"stores": {"local": {"type": "local-socket", "op_routes": {"QueryReferrers": "daemon"}}}}
-```
+A store pynixd manages runs no daemon and answers every operation it owns
+itself; a relay sends every operation to its daemon. The store's class says
+which (`EngineStore` or `LocalStore`). `pynixd_op_fallthrough_total` counts
+an operation a managed store could not answer, and so refused.
 
 The switch covers the operations that pass through `LocalDBStore.execute`.
 The handlers that forward bytes take it when they gain an answer of their

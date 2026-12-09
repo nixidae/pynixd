@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from pynixd.store import local_store_for
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd_store.store_path import StorePath
-from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.import_lab import REFS, rows
 from tests._conftest.nix_cli_store import nix_cli_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -35,7 +34,6 @@ async def test_the_destination_imports_the_closure_and_nix_verifies_it(tmp_path:
             store_path=dst_root,
             no_probe=True,
             daemon=False,
-            op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
         )
     )
     async with src, dst:

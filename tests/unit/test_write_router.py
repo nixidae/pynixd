@@ -17,7 +17,6 @@ from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
-from pynixd.op_routes import OpRoute
 from pynixd.write_router import Dump, Write, WriteClient, WriteRouter, _client_log, pynixd_import
 from pynixd_store.add import ImportSettings
 from pynixd_store.errors import PynixdError
@@ -25,7 +24,6 @@ from pynixd_store.hintfmt import magenta
 from pynixd_store.source import Source
 
 STORE = "router-test"
-NAR_OPS = {39: OpRoute.pynixd, 44: OpRoute.pynixd}
 
 
 def _info(ca: str = "") -> ValidPathInfo:
@@ -73,9 +71,8 @@ class _Daemon:
         self.added.append((str(info.path), logs))
 
 
-def _router(routes: dict[int, OpRoute] | None = None, *, daemon: _Daemon | None = None, **engine: Any) -> WriteRouter:
+def _router(*, daemon: _Daemon | None = None, **engine: Any) -> WriteRouter:
     return WriteRouter(
-        NAR_OPS if routes is None else routes,
         _Engine(**engine),  # type: ignore[arg-type]  # a stand-in engine
         daemon or _Daemon(),  # type: ignore[arg-type]  # a stand-in daemon
         STORE,
@@ -124,7 +121,7 @@ async def test_the_engine_repairs_a_nar_import() -> None:
 
 async def test_the_engine_repairs_a_dump() -> None:
     """`addToStoreFromDump` restores over a valid path with repair (`local-store.cc:1249`)."""
-    router = _router({7: OpRoute.pynixd})
+    router = _router()
     write = Write(op="AddToStore", repair=True, dump=Dump("x", "fixed:r:sha256", frozenset()))
     assert await router.engine_takes(write)
 
@@ -132,15 +129,6 @@ async def test_the_engine_repairs_a_dump() -> None:
 async def test_the_engine_imports_a_git_path_with_git_hashing() -> None:
     write = Write(op="AddToStoreNar", info=_info("fixed:git:sha1:" + "0" * 40))
     assert await _router(experimental_features=frozenset({"git-hashing"})).engine_takes(write)
-
-
-async def test_the_daemon_route_wins_and_counts_nothing() -> None:
-    before = _fallthroughs("AddToStoreNar")
-    router = _router({39: OpRoute.daemon})
-    write = Write(op="AddToStoreNar", info=_info())
-    assert not await router.engine_takes(write)
-    assert await router.why_not_the_engine(write) == "AddToStoreNar takes the daemon route"
-    assert _fallthroughs("AddToStoreNar") == before
 
 
 @pytest.mark.parametrize(
@@ -158,7 +146,7 @@ async def test_the_daemon_route_wins_and_counts_nothing() -> None:
 async def test_the_first_reason_refuses_though_a_daemon_runs(
     engine: dict[str, Any], write: Write, refusal: str
 ) -> None:
-    """On the `pynixd` route the engine takes a write or refuses it: the daemon beside it is never asked.
+    """The engine takes a write or refuses it: the daemon is never asked.
 
     `content-address.cc:17` and `experimental-features.cc:342`: Nix's own refusal of a Git address.
     """
@@ -185,13 +173,15 @@ async def test_pynixd_imports_follow_add_to_store_nar() -> None:
     write = pynixd_import(_info())
     assert write.op == "AddToStoreNar"
     assert await _router().engine_takes(write)
-    assert not await _router({39: OpRoute.daemon, 44: OpRoute.pynixd}).engine_takes(write)
 
 
 async def test_a_store_with_no_engine_sends_every_write_to_the_daemon() -> None:
     daemon = _Daemon()
-    router = WriteRouter(NAR_OPS, None, daemon, STORE, lambda info: None)  # type: ignore[arg-type]  # a stand-in daemon
-    assert await router.why_not_the_engine(pynixd_import(_info())) == "AddToStoreNar takes the daemon route"
+    router = WriteRouter(None, daemon, STORE, lambda info: None)  # type: ignore[arg-type]  # a stand-in daemon
+    assert (
+        await router.why_not_the_engine(pynixd_import(_info()))
+        == "AddToStoreNar goes to the daemon: pynixd does not write this store"
+    )
     await router.import_nar(_info(), _Bytes(96), dont_check_sigs=True)
     assert daemon.added == [(str(_info().path), None)]
 

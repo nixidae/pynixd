@@ -20,7 +20,6 @@ from pynixd.store.bucket_store import BucketStore
 from pynixd_store.bucket_content import BucketContent
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.store_path import StorePath
-from tests._conftest.config import TEST_OP_ROUTES
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 EXPR = 'let r = builtins.toFile "r" "x"; in [ r (builtins.toFile "t" "refers to ${r}") ]'
@@ -52,7 +51,6 @@ async def test_nix_writes_into_the_bucket_and_reads_it_back_as_a_cache(tmp_path:
         store_path=central,
         no_probe=True,
         daemon=False,
-        op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
         bucket=LocalBinaryCacheSpec(path=cache, secret_key=key),
     )
     store = BucketStore(spec)

@@ -37,7 +37,7 @@ from pynixd.exceptions import GCNotPermittedError
 from pynixd.gc import Collector
 from pynixd.serde import ValidPathInfo
 from pynixd.store.abilities import DeadDeleted, IndexedStore, PolicyGcStore
-from tests._conftest.not_routed import NotRouted
+from tests._conftest.not_a_store import NotAStore
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
 
@@ -65,7 +65,7 @@ def _weighed(path: str, nar_size: int) -> ValidPathInfo:
 @dataclass
 @IndexedStore.register
 @PolicyGcStore.register
-class FakeLocal(NotRouted):
+class FakeLocal(NotAStore):
     """A local store with one droppable path and an unset permit."""
 
     query_closure = closure_over_execute

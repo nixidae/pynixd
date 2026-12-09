@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final
 
-from ..op_routes import routes_for
 from .abilities import LogStore, NarHashIndex, PolicyGcStore, SignatureStore, VerifyStore
 from .engine_store import EngineStore
 from .sandbox_builder import PostBuildHook
@@ -36,10 +35,6 @@ class BucketStore(
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
         if spec.bucket is None:
             raise TypeError(f"store {spec.store_id} names no bucket: `local_store_for` builds its store")
-        mode = spec.mode
-        super().__init__(
-            spec,
-            routes_for(EngineStore.OWNED, spec.op_routes, has_daemon=False, pynixd_writes=mode.pynixd_writes),
-        )
+        super().__init__(spec)
         #: Nix's post-build hook, after a build into this store on another one.
         self.post_build_hook: PostBuildHook = PostBuildHook(self, spec)

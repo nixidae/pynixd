@@ -24,7 +24,7 @@ from pynixd.serde.context import ReadContext, WriteContext
 from pynixd.store.abilities import LogStore
 from pynixd.store.daemon import answer_in_both_shapes
 from pynixd.wire import BytesReader, BytesWriter
-from tests._conftest.not_routed import NotRouted
+from tests._conftest.not_a_store import NotAStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -34,7 +34,7 @@ OUT = "/nix/store/00000000000000000000000000000002-x"
 
 
 @LogStore.register
-class Upstream(NotRouted):
+class Upstream(NotAStore):
     def __init__(self) -> None:
         answer = BytesWriter("upstream")
         answer.write_uint64(STDERR_LAST)

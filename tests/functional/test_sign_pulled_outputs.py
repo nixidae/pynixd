@@ -16,7 +16,6 @@ import asyncssh
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import SSHSubprocessStoreSpec
-from pynixd.op_routes import OpRoute
 from pynixd.store import SSHSubprocessStore, local_store_for
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -45,7 +44,6 @@ async def test_an_output_a_builder_built_carries_the_local_store_s_signature(tmp
         store_path=tmp_path / "builder",
         no_probe=True,
         nix_config=for_test_store(substituters=()),
-        op_routes={"BuildDerivation": OpRoute.pynixd},
     )
     async with Server(
         stores={StoreId("local"): local_store_for(builder_spec)},

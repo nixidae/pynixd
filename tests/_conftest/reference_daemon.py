@@ -41,9 +41,7 @@ async def nix_daemon(spec: LocalSocketStoreSpec, socket: Path | None = None) -> 
     """
     # A Nix daemon reads SQLite whatever the lane, so the lane's `postgres` goes.
     host = NoDaemonStore(
-        spec.model_copy(
-            update={"daemon": False, "use_db": True, "pynixd_writes": True, "op_routes": {}, "postgres": None}
-        )
+        spec.model_copy(update={"daemon": False, "use_db": True, "pynixd_writes": True, "postgres": None})
     )
     background = Background(f"reference daemon {spec.store_id}")
     daemon = ManagedDaemon(host, socket or host.layout.socket_path(SOCKET_NAME), background)
@@ -87,7 +85,6 @@ async def relayed_daemon(spec: LocalSocketStoreSpec) -> AsyncIterator[LocalSocke
                 "use_db": False,
                 "pynixd_writes": None,
                 "socket_path": socket,
-                "op_routes": {},
                 "postgres": None,
             }
         )

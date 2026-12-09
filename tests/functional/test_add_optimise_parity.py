@@ -14,10 +14,10 @@ from prometheus_client import REGISTRY
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.op_routes import OpRoute
 from pynixd.store import local_store_for
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import nix_daemon
+from tests._conftest.sides import Side
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -35,7 +35,7 @@ def _fallthroughs() -> float:
 
 
 @contextlib.asynccontextmanager
-async def _serve(base: Path, route: OpRoute) -> AsyncIterator[tuple[str, Path]]:
+async def _serve(base: Path, route: Side) -> AsyncIterator[tuple[str, Path]]:
     root = base / route.name / "store"
     socket = base / f"{route.name}.sock"
     spec = make_test_spec(
@@ -44,7 +44,7 @@ async def _serve(base: Path, route: OpRoute) -> AsyncIterator[tuple[str, Path]]:
         no_probe=True,
         nix_config=for_test_store(substituters=()),
     )
-    if route is OpRoute.daemon:
+    if route is Side.daemon:
         async with nix_daemon(spec) as daemon_socket:
             yield f"unix://{daemon_socket}?root={root}", root
         return
@@ -62,7 +62,7 @@ def _tree(base: Path, name: str) -> Path:
     return tree
 
 
-async def _added(tmp_path: Path, route: OpRoute, *, optimise: bool) -> dict[str, Any]:
+async def _added(tmp_path: Path, route: Side, *, optimise: bool) -> dict[str, Any]:
     base = tmp_path / f"{route.name}-{int(optimise)}"
     base.mkdir()
     flags = ["--option", "auto-optimise-store", "true" if optimise else "false"]
@@ -91,9 +91,9 @@ async def test_an_added_path_is_optimised_as_the_daemon_optimises_it(tmp_path: P
     results = {}
     for optimise in (True, False):
         before = _fallthroughs()
-        here = await _added(tmp_path, OpRoute.pynixd, optimise=optimise)
+        here = await _added(tmp_path, Side.pynixd, optimise=optimise)
         assert _fallthroughs() == before, "the engine route sent an add to the daemon"
-        there = await _added(tmp_path, OpRoute.daemon, optimise=optimise)
+        there = await _added(tmp_path, Side.daemon, optimise=optimise)
         assert here == there, optimise
         results[optimise] = here
     # The shared file: one inode for both paths and `.links`. Each other file: itself and its link.

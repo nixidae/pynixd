@@ -11,7 +11,6 @@ from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.exceptions import NoDaemonError
-from pynixd.op_routes import OpRoute
 from pynixd.serde import IsValidPathRequest, StorePath
 from pynixd.store import local_store_for
 from pynixd.store.abilities import LocalBuildStore, LocalFSStore, LogStore, OptimiseStore, VerifyStore
@@ -29,7 +28,7 @@ def _spec(**update: Any) -> LocalSocketStoreSpec:
 
 
 def test_the_host_of_a_store_pynixd_manages_runs_no_daemon() -> None:
-    assert type(local_store_for(_spec()).engine_store.host) is NoDaemonStore
+    assert type(local_store_for(_spec()).host) is NoDaemonStore
 
 
 def test_each_daemon_side_refuses_the_other_mode() -> None:
@@ -40,15 +39,10 @@ def test_each_daemon_side_refuses_the_other_mode() -> None:
         NoDaemonStore(relay)
 
 
-def test_every_answer_takes_the_pynixd_route() -> None:
-    store = local_store_for(_spec())
-    assert set(store.routes.values()) == {OpRoute.pynixd}
-
-
 async def test_the_daemon_client_refuses_by_name_and_starts_nothing() -> None:
     store = local_store_for(_spec())
-    await store.engine_store.host.ensure_daemon()
-    assert not isinstance(store.engine_store.host, DaemonStore)
+    await store.host.ensure_daemon()
+    assert not isinstance(store.host, DaemonStore)
     with pytest.raises(NoDaemonError, match="no answer of its own to IsValidPathRequest"):
         await store.call(IsValidPathRequest(path=StorePath(path="/nix/store/" + "a" * 32 + "-x")))
     with pytest.raises(NoDaemonError, match="a connection to the daemon"):
@@ -62,7 +56,7 @@ async def test_a_disk_store_with_no_daemon_answers_for_its_host_its_spec_and_its
     answer in its place with no error. Step 9b serves it as `LocalEngineStore`; each answer holds on both."""
     spec = _spec(gc_max_age=3600, gc_target_usage=0.8, gc_allow_execute=True)
     store = local_store_for(spec)
-    host = store.engine_store.host
+    host = store.host
     assert isinstance(host, NoDaemonStore)
     for ability in (LogStore, VerifyStore, OptimiseStore, LocalBuildStore, LocalFSStore):
         assert isinstance(store, ability), ability
@@ -79,7 +73,7 @@ async def test_a_disk_store_with_no_daemon_answers_for_its_host_its_spec_and_its
     sandbox = store.sandbox_builder
     assert sandbox is not None
     assert sandbox.target is store
-    assert store.engine_store.sandbox_builder is sandbox
+    assert store.sandbox_builder is sandbox
     assert store.post_build_hook is not None
     assert store.post_build_hook.target is store
     path = StorePath(path="/nix/store/" + "a" * 32 + "-x")

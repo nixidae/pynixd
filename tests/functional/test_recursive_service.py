@@ -18,7 +18,6 @@ from pynixd.store.served import ServedLocalStore
 from pynixd_store.builder import local as local_builder
 from pynixd_store.builder.local import LocalBuildResult
 from pynixd_store.store_path import StorePath
-from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.execution import sandbox_settings
 from tests.conftest import make_test_spec
 
@@ -73,7 +72,6 @@ def _store(tmp_path: Path) -> ServedLocalStore:
             store_path=store_path,
             no_probe=True,
             daemon=False,
-            op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
         )
     )
 

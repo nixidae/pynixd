@@ -1,11 +1,9 @@
 """The one place that chooses who writes the store: pynixd's engine or the Nix daemon.
 
 A write states what is known before a byte of its body arrives (`Write`):
-a NAR or a dump has no replay, so the choice comes first. The op's route
-(`op_routes.py`) decides whether the engine may take it at all. `REASONS`
-then gives, in order, what the engine refuses on its route. The test stores, a
-deployment and an experiment differ only in the routes they load and the
-table the router holds. `docs/design/store-engine.md`.
+a NAR or a dump has no replay, so the choice comes first. A store with an
+engine writes there; a relay has none and sends each write to its daemon.
+`REASONS` gives, in order, what the engine refuses. `docs/design/store-engine.md`.
 """
 
 from __future__ import annotations
@@ -25,7 +23,6 @@ from nix_daemon_protocol.add_perm_root import AddPermRootResponse
 from nix_daemon_protocol.add_signatures import AddSignaturesResponse
 from nix_daemon_protocol.collect_garbage import CollectGarbageResponse
 from nix_daemon_protocol.logs import LogNext
-from nix_daemon_protocol.operations import STANDARD_OPERATIONS
 from nix_daemon_protocol.optimise_store import OptimiseStoreResponse
 from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.store_path import StorePath
@@ -37,7 +34,6 @@ from pynixd_store.errors import PynixdError
 from pynixd_store.source import Metered
 
 from . import metrics
-from .op_routes import OpRoute
 from .session import current, detached
 from .store.copied import as_copied
 from .store.daemon_writes import DaemonWrites
@@ -57,8 +53,6 @@ if TYPE_CHECKING:
     from .store.scheduled import ScheduledStore
 
 log = structlog.get_logger(__name__)
-
-_OP_CODES = {op.name: op.code for op in STANDARD_OPERATIONS}
 
 
 class Signatures(Enum):
@@ -226,7 +220,6 @@ class WriteRouter:
     Each write method has Nix's name. A store with no *engine* sends every write to the daemon.
     """
 
-    routes: Mapping[int, OpRoute]
     engine: StoreEngine | None
     daemon: DaemonWrites
     store_id: str
@@ -239,23 +232,20 @@ class WriteRouter:
     @classmethod
     def daemon_only(cls, store: ScheduledStore) -> WriteRouter:
         """The router of a store pynixd does not write itself: every write goes to its daemon."""
-        return cls({}, None, DaemonWrites(store), str(store.store_id), store.add_path_info)
-
-    def route(self, op: str) -> OpRoute:
-        return self.routes.get(_OP_CODES[op], OpRoute.daemon)
+        return cls(None, DaemonWrites(store), str(store.store_id), store.add_path_info)
 
     async def why_not_the_engine(self, write: Write) -> str | None:
-        """Why the engine does not take *write*: the daemon's route, or what it refuses; `None` when it takes it."""
-        if self.engine is None or self.route(write.op) is not OpRoute.pynixd:
-            return f"{write.op} takes the daemon route"
+        """Why the engine does not take *write*: no engine, or what it refuses; `None` when it takes it."""
+        if self.engine is None:
+            return f"{write.op} goes to the daemon: pynixd does not write this store"
         facts = Facts(
             writable=self.engine.writable, settings=await self.engine.settings(), read_only=self.engine.read_only
         )
         return first_reason(write, facts, self.reasons)
 
     async def engine_takes(self, write: Write) -> bool:
-        """Whether the engine takes *write*: on the `pynixd` route it takes it, or raises what it refuses."""
-        if self.engine is None or self.route(write.op) is not OpRoute.pynixd:
+        """Whether the engine takes *write*: a store with an engine takes it, or raises what it refuses."""
+        if self.engine is None:
             return False
         await self._refuse(write)
         return True
@@ -465,14 +455,8 @@ class WriteRouter:
         if self.before_import is not None:
             await self.before_import()
 
-    def engine_collects(self) -> bool:
-        """Whether CollectGarbage (op 20) takes the engine, which pynixd's own collector (op 101) follows."""
-        return self._root_engine("CollectGarbage") is not None
-
     def _root_engine(self, op: str) -> StoreEngine | None:
-        """The engine when *op* takes the `pynixd` route. These ops read no import setting, so no reason sends it back."""
-        if self.engine is None or self.route(op) is not OpRoute.pynixd:
-            return None
+        """The engine, if this store has one. These ops read no import setting, so no reason sends *op* back."""
         return self.engine
 
     async def add_indirect_root(self, path: str) -> AddIndirectRootResponse:

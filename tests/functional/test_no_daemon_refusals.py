@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from pynixd.op_routes import OpRoute
 from tests._conftest.invariants import REFUSED_UPLOAD
+from tests._conftest.sides import Side
 from tests.conftest import NIX_BIN, run_subproc
 from tests.functional.test_local_build_parity import _errors, _serve
 
@@ -147,9 +147,9 @@ BUILDS: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
 """Builds Nix runs, and a store with no daemon must run too."""
 
 
-async def _refused(tmp_path: Path, route: OpRoute, case: str) -> tuple[int, list[str]]:
+async def _refused(tmp_path: Path, route: Side, case: str) -> tuple[int, list[str]]:
     expr, settings, flags = CASES[case] if case in CASES else BUILDS[case]
-    spec_args: dict[str, Any] = {"daemon": False} if route is OpRoute.pynixd else {}
+    spec_args: dict[str, Any] = {"daemon": False} if route is Side.pynixd else {}
     serve = tmp_path / case
     serve.mkdir(exist_ok=True)
     # `NIX_CONFIG` holds `extra-experimental-features`; only a file can take a feature of the guest's away.
@@ -164,8 +164,8 @@ async def _refused(tmp_path: Path, route: OpRoute, case: str) -> tuple[int, list
 @pytest.mark.parametrize("case", sorted(CASES))
 @REFUSED_UPLOAD
 async def test_a_build_nix_refuses_fails_in_nix_words_with_no_daemon(tmp_path: Path, case: str) -> None:
-    there = await _refused(tmp_path, OpRoute.daemon, case)
-    here = await _refused(tmp_path, OpRoute.pynixd, case)
+    there = await _refused(tmp_path, Side.daemon, case)
+    here = await _refused(tmp_path, Side.pynixd, case)
 
     assert there[0] != 0, there
     if case in UNPROVEN:
@@ -188,8 +188,8 @@ async def test_a_build_nix_refuses_fails_in_nix_words_with_no_daemon(tmp_path: P
 
 @pytest.mark.parametrize("case", sorted(BUILDS))
 async def test_a_build_nix_runs_builds_with_no_daemon(tmp_path: Path, case: str) -> None:
-    there = await _refused(tmp_path, OpRoute.daemon, case)
-    here = await _refused(tmp_path, OpRoute.pynixd, case)
+    there = await _refused(tmp_path, Side.daemon, case)
+    here = await _refused(tmp_path, Side.pynixd, case)
 
     assert there[0] == 0, there
     assert here == there

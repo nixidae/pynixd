@@ -69,7 +69,7 @@ UPSTREAM_READ_TIMEOUTS = Counter(
 
 OP_FALLTHROUGH = Counter(
     "pynixd_op_fallthrough_total",
-    "Operations routed to pynixd that pynixd could not answer, so the daemon did (nixidae/nixidae#1155)",
+    "Operations a store pynixd manages could not answer, which it then refused (nixidae/nixidae#1155)",
     ["store_id", "op"],
 )
 

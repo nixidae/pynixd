@@ -28,7 +28,6 @@ from prometheus_client import REGISTRY
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
-from pynixd.op_routes import OpRoute
 from pynixd.store import local_store_for
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
@@ -39,6 +38,7 @@ from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.postgres import lane_processes, store_rows
 from tests._conftest.reference_daemon import nix_daemon
+from tests._conftest.sides import Side
 from tests._conftest.sqlite import sqlite_backend
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -134,7 +134,7 @@ def _without_times(value: Any) -> Any:
 @contextlib.asynccontextmanager
 async def _serve(
     tmp_path: Path,
-    route: OpRoute,
+    route: Side,
     *,
     experimental_features: tuple[str, ...] = (),
     diff_hook: Path | None = None,
@@ -177,7 +177,7 @@ async def _serve(
         spec.extra_env["NIX_USER_CONF_FILES"] = str(conf)
         # The file holds the settings now: the store puts `nix_config` into the daemon's NIX_CONFIG.
         spec.nix_config = None
-    if route is OpRoute.daemon:
+    if route is Side.daemon:
         async with nix_daemon(spec) as daemon_socket:
             yield f"unix://{daemon_socket}?root={root}", root
         return
@@ -187,7 +187,7 @@ async def _serve(
         yield f"unix://{socket}?root={root}", root
 
 
-async def _build(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _build(tmp_path: Path, route: Side) -> dict[str, Any]:
     async with _serve(tmp_path, route) as (url, root):
         _rc, out, err, _both = await run_subproc(
             [
@@ -225,7 +225,7 @@ echo done > $out""",
 )
 
 
-async def _collected_mid_build(tmp_path: Path, route: OpRoute) -> tuple[int, int, str]:
+async def _collected_mid_build(tmp_path: Path, route: Side) -> tuple[int, int, str]:
     """The build's exit code, and whether its derivation is still valid after a collection ran under it."""
     sync = tmp_path / f"{route.name}-sync"
     sync.mkdir()
@@ -265,14 +265,14 @@ async def _collected_mid_build(tmp_path: Path, route: OpRoute) -> tuple[int, int
 
 async def test_a_collection_keeps_what_a_running_build_needs(tmp_path: Path) -> None:
     """A build roots its derivation (`derivation-building-goal.cc:44`), as `gc-concurrent.sh:31` checks."""
-    for route in (OpRoute.pynixd, OpRoute.daemon):
+    for route in (Side.pynixd, Side.daemon):
         rc, valid, both = await _collected_mid_build(tmp_path, route)
         assert (route, rc, valid) == (route, 0, 0), both
 
 
 async def test_pynixd_builds_what_the_daemon_builds(tmp_path: Path) -> None:
-    here = await _build(tmp_path, OpRoute.pynixd)
-    there = await _build(tmp_path, OpRoute.daemon)
+    here = await _build(tmp_path, Side.pynixd)
+    there = await _build(tmp_path, Side.daemon)
 
     assert here["top"] == there["top"]
     assert here["info"] == there["info"]
@@ -285,7 +285,7 @@ async def test_pynixd_builds_what_the_daemon_builds(tmp_path: Path) -> None:
 FOO = _script("parity-foo", "echo FOO\necho > $out")
 
 
-async def _stored_log(tmp_path: Path, route: OpRoute) -> str:
+async def _stored_log(tmp_path: Path, route: Side) -> str:
     async with _serve(tmp_path, route) as (url, _root):
         _rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", FOO]
@@ -296,11 +296,11 @@ async def _stored_log(tmp_path: Path, route: OpRoute) -> str:
 
 async def test_a_stored_build_log_holds_what_the_builder_wrote(tmp_path: Path) -> None:
     """The builder's terminal is raw (`derivation-builder.cc:980`), so `logging.sh:10` reads `FOO` back."""
-    for route in (OpRoute.pynixd, OpRoute.daemon):
+    for route in (Side.pynixd, Side.daemon):
         assert (route, await _stored_log(tmp_path, route)) == (route, "FOO\n")
 
 
-async def _unkept_log(tmp_path: Path, route: OpRoute) -> int:
+async def _unkept_log(tmp_path: Path, route: Side) -> int:
     async with _serve(tmp_path, route) as (url, _root):
         _rc, out, _err, _both = await run_subproc(
             [
@@ -314,14 +314,14 @@ async def _unkept_log(tmp_path: Path, route: OpRoute) -> int:
 
 async def test_keep_build_log_false_stores_no_log(tmp_path: Path) -> None:
     """`LogFile::LogFile` (`derivation-building-goal.cc:1184`) opens nothing without `keep-build-log`."""
-    for route in (OpRoute.pynixd, OpRoute.daemon):
+    for route in (Side.pynixd, Side.daemon):
         assert (route, await _unkept_log(tmp_path, route)) == (route, 1)
 
 
 SILENT = _script("parity-silent", "echo > $out")
 
 
-async def _silent_log(tmp_path: Path, route: OpRoute) -> tuple[int, str]:
+async def _silent_log(tmp_path: Path, route: Side) -> tuple[int, str]:
     async with _serve(tmp_path, route) as (url, _root):
         _rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", SILENT]
@@ -332,11 +332,11 @@ async def _silent_log(tmp_path: Path, route: OpRoute) -> tuple[int, str]:
 
 async def test_a_build_that_writes_nothing_keeps_an_empty_log(tmp_path: Path) -> None:
     """`openLogFile` (`derivation-building-goal.cc:793`) opens the file before a line arrives: `logging.sh:28`."""
-    for route in (OpRoute.pynixd, OpRoute.daemon):
+    for route in (Side.pynixd, Side.daemon):
         assert (route, await _silent_log(tmp_path, route)) == (route, (0, ""))
 
 
-async def _fail(tmp_path: Path, route: OpRoute) -> list[str]:
+async def _fail(tmp_path: Path, route: Side) -> list[str]:
     async with _serve(tmp_path, route) as (url, _root):
         _rc, _out, err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--expr", FAILS], expected_retcode=1
@@ -346,8 +346,8 @@ async def _fail(tmp_path: Path, route: OpRoute) -> list[str]:
 
 async def test_a_failed_build_says_what_the_daemon_says(tmp_path: Path) -> None:
     """`fixupBuilderFailureErrorMessage`: the reason, the outputs, the last `log-lines` lines, `nix log`."""
-    here = await _fail(tmp_path, OpRoute.pynixd)
-    there = await _fail(tmp_path, OpRoute.daemon)
+    here = await _fail(tmp_path, Side.pynixd)
+    there = await _fail(tmp_path, Side.daemon)
 
     assert here == there
     assert any("Last 25 log lines:" in line for line in here), here
@@ -358,7 +358,7 @@ async def test_a_failed_build_says_what_the_daemon_says(tmp_path: Path) -> None:
 NO_BUILDER = 'derivation { name = "parity-no-builder"; system = builtins.currentSystem; builder = "not-a-real-file"; }'
 
 
-async def _no_builder(tmp_path: Path, route: OpRoute) -> list[str]:
+async def _no_builder(tmp_path: Path, route: Side) -> list[str]:
     async with _serve(tmp_path, route) as (url, _root):
         _rc, _out, err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--expr", NO_BUILDER], expected_retcode=1
@@ -368,14 +368,14 @@ async def _no_builder(tmp_path: Path, route: OpRoute) -> list[str]:
 
 async def test_a_builder_that_does_not_exist_fails_as_the_builder(tmp_path: Path) -> None:
     """`runChild` (`derivation-builder.cc:1377`) logs a failed `execve` and exits 1, as `check.sh:205` reads."""
-    here = await _no_builder(tmp_path, OpRoute.pynixd)
-    there = await _no_builder(tmp_path, OpRoute.daemon)
+    here = await _no_builder(tmp_path, Side.pynixd)
+    there = await _no_builder(tmp_path, Side.daemon)
 
     assert here == there
     assert any("failed with exit code 1" in line for line in here), here
 
 
-async def _floating_fetchurl(tmp_path: Path, route: OpRoute) -> list[str]:
+async def _floating_fetchurl(tmp_path: Path, route: Side) -> list[str]:
     fetched = tmp_path / "fetched"
     fetched.write_text("never read\n")
     expr = (
@@ -395,14 +395,14 @@ async def _floating_fetchurl(tmp_path: Path, route: OpRoute) -> list[str]:
 
 async def test_a_fetchurl_with_no_fixed_output_fails_in_nix_words(tmp_path: Path) -> None:
     """`fetchurl.sh:90`: `builtinFetchurl` (`builtins/fetchurl.cc:28`) refuses an output that is not fixed."""
-    here = await _floating_fetchurl(tmp_path, OpRoute.pynixd)
-    there = await _floating_fetchurl(tmp_path, OpRoute.daemon)
+    here = await _floating_fetchurl(tmp_path, Side.pynixd)
+    there = await _floating_fetchurl(tmp_path, Side.daemon)
 
     assert here == there
     assert any("must be a fixed-output or impure derivation" in line for line in here), here
 
 
-async def _from_another_store_dir(tmp_path: Path, route: OpRoute) -> tuple[int, str, str]:
+async def _from_another_store_dir(tmp_path: Path, route: Side) -> tuple[int, str, str]:
     """A fixed output that only a cache of `/fnord/store` holds, and a URL that names no file."""
     content = tmp_path / "fetched"
     content.write_text("held by a cache of another store directory\n")
@@ -424,14 +424,14 @@ async def _from_another_store_dir(tmp_path: Path, route: OpRoute) -> tuple[int, 
 
 async def test_a_fixed_output_substitutes_from_a_cache_of_another_store_directory(tmp_path: Path) -> None:
     """`fetchurl.sh:47`: the path is made again for the cache's store directory (`substitution-goal.cc:66`)."""
-    for route in (OpRoute.pynixd, OpRoute.daemon):
+    for route in (Side.pynixd, Side.daemon):
         rc, out, fetched = await _from_another_store_dir(tmp_path, route)
         assert (route, rc) == (route, 0), fetched
         assert fetched == "held by a cache of another store directory\n"
         assert out.startswith("/nix/store/") and out.endswith("-fetched")
 
 
-async def _json(tmp_path: Path, route: OpRoute) -> list[str]:
+async def _json(tmp_path: Path, route: Side) -> list[str]:
     async with _serve(tmp_path, route) as (url, _root):
         _rc, _out, err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-build-logs", "--expr", JSON]
@@ -441,8 +441,8 @@ async def _json(tmp_path: Path, route: OpRoute) -> list[str]:
 
 
 async def test_a_builders_json_lines_reach_the_client_as_the_daemon_sends_them(tmp_path: Path) -> None:
-    here = await _json(tmp_path, OpRoute.pynixd)
-    there = await _json(tmp_path, OpRoute.daemon)
+    here = await _json(tmp_path, Side.pynixd)
+    there = await _json(tmp_path, Side.daemon)
 
     assert here == there
     assert "builder says hi" in here, here
@@ -458,7 +458,7 @@ def _probe(top: str, dep: str) -> str:
     )
 
 
-async def _sandbox_closure(tmp_path: Path, route: OpRoute) -> tuple[int, str]:
+async def _sandbox_closure(tmp_path: Path, route: Side) -> tuple[int, str]:
     async with _serve(tmp_path, route) as (url, root):
         build = [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths"]
         _rc, top, _err, _both = await run_subproc([*build, "--expr", TOP])
@@ -478,8 +478,8 @@ async def test_a_sandbox_path_in_the_store_brings_its_closure(tmp_path: Path) ->
     NIX-DEFECT (#23) in `local._binds`: the daemon binds the closure from the
     store path, which a store at `?root=` does not have (Lillecarl/nix#392).
     """
-    here = await _sandbox_closure(tmp_path, OpRoute.pynixd)
-    there = await _sandbox_closure(tmp_path, OpRoute.daemon)
+    here = await _sandbox_closure(tmp_path, Side.pynixd)
+    there = await _sandbox_closure(tmp_path, Side.daemon)
 
     # `/top` names a host path that this store does not have; its closure is in the store.
     assert here == (0, "no\nyes\nyes\n")
@@ -492,7 +492,7 @@ def _errors(err: str) -> list[str]:
     return lines[next(i for i, line in enumerate(lines) if line.startswith("error:")) :]
 
 
-async def _fixed(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _fixed(tmp_path: Path, route: Side) -> dict[str, Any]:
     errors: dict[str, list[str]] = {}
     async with _serve(tmp_path, route) as (url, root):
 
@@ -514,8 +514,8 @@ async def _fixed(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
 
 async def test_a_fixed_output_with_the_wrong_hash_stays_valid_under_its_real_one(tmp_path: Path) -> None:
     """`registerOutputs` registers a content-addressed output before `checkOutputs` refuses it."""
-    here = await _fixed(tmp_path, OpRoute.pynixd)
-    there = await _fixed(tmp_path, OpRoute.daemon)
+    here = await _fixed(tmp_path, Side.pynixd)
+    there = await _fixed(tmp_path, Side.daemon)
 
     assert here["errors"] == there["errors"]
     assert here["valid"] == there["valid"]
@@ -532,7 +532,7 @@ TWINS = (
 )
 
 
-async def _optimised(tmp_path: Path, route: OpRoute, *, optimise: bool) -> dict[str, Any]:
+async def _optimised(tmp_path: Path, route: Side, *, optimise: bool) -> dict[str, Any]:
     base = tmp_path / f"o{int(optimise)}"
     base.mkdir(exist_ok=True)
     async with _serve(base, route) as (url, root):
@@ -552,8 +552,8 @@ async def _optimised(tmp_path: Path, route: OpRoute, *, optimise: bool) -> dict[
 async def test_auto_optimise_store_links_the_outputs_of_a_build(tmp_path: Path) -> None:
     """`registerOutputs` calls `optimisePath` (`derivation-builder.cc:1600`) on each output it registers."""
     for optimise in (True, False):
-        here = await _optimised(tmp_path, OpRoute.pynixd, optimise=optimise)
-        there = await _optimised(tmp_path, OpRoute.daemon, optimise=optimise)
+        here = await _optimised(tmp_path, Side.pynixd, optimise=optimise)
+        there = await _optimised(tmp_path, Side.daemon, optimise=optimise)
         assert here == there, optimise
         expected = (3, True) if optimise else (1, False)
         assert here == {"parity-twins": expected, "parity-twins-dev": expected}, here
@@ -567,7 +567,7 @@ PLACEHOLDERS = (
 )
 
 
-async def _placeholders(tmp_path: Path, route: OpRoute) -> tuple[int, dict[str, str]]:
+async def _placeholders(tmp_path: Path, route: Side) -> tuple[int, dict[str, str]]:
     async with _serve(tmp_path, route) as (url, root):
         rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", PLACEHOLDERS],
@@ -578,8 +578,8 @@ async def _placeholders(tmp_path: Path, route: OpRoute) -> tuple[int, dict[str, 
 
 async def test_an_output_placeholder_reaches_the_builder_as_its_path(tmp_path: Path) -> None:
     """`inputRewrites` (`derivation-builder.cc:435`) in the arguments, the environment and `passAsFile`."""
-    here = await _placeholders(tmp_path, OpRoute.pynixd)
-    there = await _placeholders(tmp_path, OpRoute.daemon)
+    here = await _placeholders(tmp_path, Side.pynixd)
+    there = await _placeholders(tmp_path, Side.daemon)
 
     assert here == there
     assert here[0] == 0, here
@@ -608,7 +608,7 @@ STRUCTURED = r"""derivation {
 }"""
 
 
-async def _structured(tmp_path: Path, route: OpRoute) -> tuple[int, list[str]]:
+async def _structured(tmp_path: Path, route: Side) -> tuple[int, list[str]]:
     async with _serve(tmp_path, route) as (url, root):
         rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", STRUCTURED],
@@ -623,9 +623,9 @@ async def test_structured_attrs_reach_the_builder_as_the_daemon_writes_them(tmp_
     `writeShell` declares a float only when its single-precision value is whole (`parsed-derivations.cc:131`).
     """
     before = fallthroughs("BuildDerivation")
-    here = await _structured(tmp_path, OpRoute.pynixd)
+    here = await _structured(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox builds parity-structured"
-    there = await _structured(tmp_path, OpRoute.daemon)
+    there = await _structured(tmp_path, Side.daemon)
 
     assert here == there
     assert here[0] == 0, here
@@ -656,7 +656,7 @@ EXPORT_REJECTED = (
 )
 
 
-async def _exported(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _exported(tmp_path: Path, route: Side) -> dict[str, Any]:
     results: dict[str, Any] = {}
     async with _serve(tmp_path, route) as (url, root):
         for name, expr in EXPORTS.items():
@@ -674,8 +674,8 @@ async def _exported(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
 
 async def test_export_references_graph_reaches_the_builder_as_the_daemon_writes_it(tmp_path: Path) -> None:
     """`exportReferences` (`store-api.cc:830`) as `makeValidityRegistration` and as `pathInfoToJSON`."""
-    here = await _exported(tmp_path, OpRoute.pynixd)
-    there = await _exported(tmp_path, OpRoute.daemon)
+    here = await _exported(tmp_path, Side.pynixd)
+    there = await _exported(tmp_path, Side.daemon)
 
     assert here == there
     assert here["plain"][0] == here["structured"][0] == 0, here
@@ -692,7 +692,7 @@ EXPORT_INSIDE = f"""let dep = {DEP}; in derivation {{
 }}"""
 
 
-async def _exported_inside(tmp_path: Path, route: OpRoute) -> tuple[int, list[str]]:
+async def _exported_inside(tmp_path: Path, route: Side) -> tuple[int, list[str]]:
     async with _serve(tmp_path, route) as (url, root):
         rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", EXPORT_INSIDE],
@@ -705,9 +705,9 @@ async def test_an_export_of_a_path_inside_a_store_path_builds_as_the_daemon_buil
     """`toStorePath` (`derivation-options.cc:174`) takes the store path that holds it. NixOS's closure-info names
     `.../coreutils-9.11/bin/cat`, and pynixd refused it, so no NixOS system built on a daemonless store."""
     before = fallthroughs("BuildDerivation")
-    here = await _exported_inside(tmp_path, OpRoute.pynixd)
+    here = await _exported_inside(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox builds parity-export-inside"
-    there = await _exported_inside(tmp_path, OpRoute.daemon)
+    there = await _exported_inside(tmp_path, Side.daemon)
 
     assert here == there
     assert here[0] == 0, here
@@ -754,7 +754,7 @@ STRUCTURED_CHECKED = {
 _STRUCTURED_COMMAND = 'echo ${mid} ${builtins.placeholder "out"} > ${builtins.placeholder "out"}'
 
 
-async def _output_checks(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _output_checks(tmp_path: Path, route: Side) -> dict[str, Any]:
     results: dict[str, Any] = {}
     async with _serve(tmp_path, route) as (url, root):
         exprs = {name: _checked(name, attrs) for name, attrs in CHECKED.items()} | {
@@ -776,8 +776,8 @@ async def test_output_checks_refuse_what_the_daemon_refuses(tmp_path: Path) -> N
 
     `unsafeDiscardReferences` (`derivation-builder.cc:1174`) leaves the output with no references to check.
     """
-    here = await _output_checks(tmp_path, OpRoute.pynixd)
-    there = await _output_checks(tmp_path, OpRoute.daemon)
+    here = await _output_checks(tmp_path, Side.pynixd)
+    there = await _output_checks(tmp_path, Side.daemon)
 
     assert here == there
     passed = {name for name, (rc, _errors) in here["results"].items() if rc == 0}
@@ -795,7 +795,7 @@ async def test_output_checks_refuse_what_the_daemon_refuses(tmp_path: Path) -> N
     assert any("not allowed to refer" in line for line in here["results"]["disallowed-requisites"][1]), here
 
 
-async def _signed(tmp_path: Path, route: OpRoute, key: Path) -> list[tuple[Any, ...]]:
+async def _signed(tmp_path: Path, route: Side, key: Path) -> list[tuple[Any, ...]]:
     async with _serve(tmp_path, route) as (url, root):
         build = [NIX_BIN, "build", "--store", url, "--impure", "--no-link"]
         await run_subproc([*build, "--option", "secret-key-files", str(key), "--expr", TOP])
@@ -810,8 +810,8 @@ async def test_a_built_output_carries_the_signature_of_each_secret_key(tmp_path:
     key = tmp_path / "secret"
     _rc, secret, _err, _both = await run_subproc([NIX_BIN, "key", "generate-secret", "--key-name", "parity-1"])
     key.write_text(secret)
-    here = await _signed(tmp_path, OpRoute.pynixd, key)
-    there = await _signed(tmp_path, OpRoute.daemon, key)
+    here = await _signed(tmp_path, Side.pynixd, key)
+    there = await _signed(tmp_path, Side.daemon, key)
 
     assert here == there
     sigs = {row[0].split("-", 1)[1]: row[5] for row in here if not row[0].endswith(".drv")}
@@ -854,7 +854,7 @@ HASH_KEYED_TRACE = (
 
 async def _floating(
     tmp_path: Path,
-    route: OpRoute,
+    route: Side,
     key: Path,
     nix_bin: Path = NIX_BIN,
     trace_query: str = TRACE,
@@ -902,7 +902,7 @@ async def _floating(
     }
 
 
-async def _floating_rebuilt(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _floating_rebuilt(tmp_path: Path, route: Side) -> dict[str, Any]:
     """A check of a floating output that builds the same, one that differs, and a repair of a corrupt one."""
     seen: dict[str, Any] = {}
     async with _serve(tmp_path, route, experimental_features=("ca-derivations",)) as (url, root):
@@ -945,9 +945,9 @@ async def test_a_check_or_repair_of_a_floating_output_compares_with_its_realisat
     (Lillecarl/nix#403), and a repair finds the output corrupt and leaves it so (Lillecarl/nix#400).
     """
     before = fallthroughs("BuildDerivation")
-    here = await _floating_rebuilt(tmp_path, OpRoute.pynixd)
+    here = await _floating_rebuilt(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "the daemon built a check or a repair of the pynixd route"
-    there = await _floating_rebuilt(tmp_path, OpRoute.daemon)
+    there = await _floating_rebuilt(tmp_path, Side.daemon)
 
     for step in ("built", "checked"):
         assert here[step] == there[step], (step, here[step], there[step])
@@ -977,9 +977,9 @@ async def test_a_floating_output_lands_where_the_daemon_puts_it(tmp_path: Path) 
     _rc, secret, _err, _both = await run_subproc([NIX_BIN, "key", "generate-secret", "--key-name", "parity-1"])
     key.write_text(secret)
     before = fallthroughs("BuildDerivation")
-    here = await _floating(tmp_path, OpRoute.pynixd, key)
+    here = await _floating(tmp_path, Side.pynixd, key)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox builds every floating derivation"
-    there = await _floating(tmp_path, OpRoute.daemon, key)
+    there = await _floating(tmp_path, Side.daemon, key)
 
     assert here["paths"] == there["paths"]
     assert here["info"] == there["info"]
@@ -1005,9 +1005,9 @@ async def test_a_floating_output_on_a_nix_2_34_store_is_keyed_by_the_derivations
     # The guest's own daemon is Nix 2.35. A 2.34 daemon that asks it for a realisation fails the build: 2.35
     # cannot read the hash-keyed id (`worker-protocol.cc:491`). That is no part of what this test compares.
     alone = ("--option", "substituters", "")
-    here = await _floating(tmp_path, OpRoute.pynixd, key, NIX_FLOOR_BIN, HASH_KEYED_TRACE, alone)
+    here = await _floating(tmp_path, Side.pynixd, key, NIX_FLOOR_BIN, HASH_KEYED_TRACE, alone)
     assert fallthroughs("BuildDerivation") == before, "the daemon built a floating derivation of a Nix 2.34 store"
-    there = await _floating(tmp_path, OpRoute.daemon, key, NIX_FLOOR_BIN, HASH_KEYED_TRACE, alone)
+    there = await _floating(tmp_path, Side.daemon, key, NIX_FLOOR_BIN, HASH_KEYED_TRACE, alone)
 
     for name in ("paths", "info", "valid", "refs", "trace", "log"):
         assert here[name] == there[name], (name, here[name], there[name])
@@ -1022,7 +1022,7 @@ CA_TWIN = (
 )
 
 
-async def _held(tmp_path: Path, route: OpRoute) -> tuple[bool, str]:
+async def _held(tmp_path: Path, route: Side) -> tuple[bool, str]:
     """Build `CA_TWIN` while this process holds its final path's lock, as a concurrent build would.
 
     Whether the build was still running when the lock was let go, and the path it gave.
@@ -1080,8 +1080,8 @@ async def _held(tmp_path: Path, route: OpRoute) -> tuple[bool, str]:
 
 async def test_a_floating_output_waits_for_the_lock_on_its_path(tmp_path: Path) -> None:
     """`lockPaths(..., wait = !optFixedPath)` (`derivation-builder.cc:1510`): a floating output waits; it does not fail."""
-    here = await _held(tmp_path, OpRoute.pynixd)
-    there = await _held(tmp_path, OpRoute.daemon)
+    here = await _held(tmp_path, Side.pynixd)
+    there = await _held(tmp_path, Side.daemon)
 
     assert here == there
     assert here[0], "the build finished while another process held the lock on its path"
@@ -1095,7 +1095,7 @@ IMPURE_ENV = (
 )
 
 
-async def _impure_env(tmp_path: Path, route: OpRoute) -> list[str]:
+async def _impure_env(tmp_path: Path, route: Side) -> list[str]:
     async with _serve(tmp_path, route, experimental_features=("configurable-impure-env",)) as (url, _root):
         _rc, _out, err, _both = await run_subproc(
             [
@@ -1125,9 +1125,9 @@ async def _impure_env(tmp_path: Path, route: OpRoute) -> list[str]:
 async def test_impure_env_reaches_a_fixed_output_build_as_the_daemon_passes_it(tmp_path: Path) -> None:
     """`initEnv` reads `impure-env` before the environment (`derivation-builder.cc:762`)."""
     before = fallthroughs("BuildDerivation")
-    here = await _impure_env(tmp_path, OpRoute.pynixd)
+    here = await _impure_env(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox builds parity-impure-env"
-    there = await _impure_env(tmp_path, OpRoute.daemon)
+    there = await _impure_env(tmp_path, Side.daemon)
 
     assert here == there
     assert any(line.endswith("token=secret extra=") for line in here), here
@@ -1143,7 +1143,7 @@ def _all_fallthroughs() -> float:
     )
 
 
-async def _synced_writes(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _synced_writes(tmp_path: Path, route: Side) -> dict[str, Any]:
     """Under `fsync-store-paths`: a dump (`nix store add`), a NAR (`nix copy`), and a fixed output built twice."""
     tree = tmp_path / "tree"
     if not tree.exists():
@@ -1212,10 +1212,10 @@ async def test_fsync_store_paths_syncs_each_path_before_pynixd_registers_it(
 
     monkeypatch.setattr(os, "fsync", record)
     before = _all_fallthroughs()
-    here = await _synced_writes(tmp_path, OpRoute.pynixd)
+    here = await _synced_writes(tmp_path, Side.pynixd)
     assert _all_fallthroughs() == before, "the daemon took a write of the pynixd route"
     mine = list(synced)
-    there = await _synced_writes(tmp_path, OpRoute.daemon)
+    there = await _synced_writes(tmp_path, Side.daemon)
 
     for key in ("paths", "errors", "valid", "refs"):
         assert here[key] == there[key], (key, here[key], there[key])
@@ -1233,7 +1233,7 @@ async def test_fsync_store_paths_syncs_each_path_before_pynixd_registers_it(
 async def _registrations(tmp_path: Path, sync: bool) -> list[str]:
     """An add and a build on the pynixd route; the paths it registered, in order."""
     settings = {"sync_before_registering": True} if sync else {}
-    async with _serve(tmp_path / str(sync), OpRoute.pynixd, settings=settings) as (url, _root):
+    async with _serve(tmp_path / str(sync), Side.pynixd, settings=settings) as (url, _root):
         (tmp_path / "registered").write_text("registered\n")
         _rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "store", "add-file", "--store", url, str(tmp_path / "registered")]
@@ -1285,7 +1285,7 @@ async def test_fsync_metadata_sets_the_databases_synchronous_mode(
         settings = {"fsync_metadata": fsync_metadata}
         root = tmp_path / str(fsync_metadata)
         # The pragma is SQLite's: PostgreSQL has none, and the server's `synchronous_commit` stands.
-        async with _serve(root, OpRoute.pynixd, settings=settings, postgres=None) as (url, _root):
+        async with _serve(root, Side.pynixd, settings=settings, postgres=None) as (url, _root):
             (root / "added").write_text("added\n")
             await run_subproc([NIX_BIN, "store", "add-file", "--store", url, str(root / "added")])
             async with sqlite_backend(opened[-1]).acquire_conn() as conn, conn.execute("PRAGMA synchronous") as cursor:
@@ -1294,7 +1294,7 @@ async def test_fsync_metadata_sets_the_databases_synchronous_mode(
     assert modes == {True: 1, False: 0}, modes
 
 
-async def _flat_with_references(tmp_path: Path, route: OpRoute) -> tuple[int, list[str]]:
+async def _flat_with_references(tmp_path: Path, route: Side) -> tuple[int, list[str]]:
     async with _serve(tmp_path, route) as (url, _root):
         rc, _out, err, _both = await run_subproc(
             [
@@ -1315,9 +1315,9 @@ async def _flat_with_references(tmp_path: Path, route: OpRoute) -> tuple[int, li
 async def test_a_flat_fixed_output_with_a_reference_fails_as_the_daemon_fails_it(tmp_path: Path) -> None:
     """`makeFixedOutputPath` (`store-dir-config.cc:119`) refuses a flat address with references."""
     before = fallthroughs("BuildDerivation")
-    here = await _flat_with_references(tmp_path, OpRoute.pynixd)
+    here = await _flat_with_references(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before
-    there = await _flat_with_references(tmp_path, OpRoute.daemon)
+    there = await _flat_with_references(tmp_path, Side.daemon)
     assert here == there
 
 
@@ -1331,7 +1331,7 @@ IMPURE = (
 IMPURE_FEATURES = ("ca-derivations", "impure-derivations", "configurable-impure-env")
 
 
-async def _impure_rebuilt(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _impure_rebuilt(tmp_path: Path, route: Side) -> dict[str, Any]:
     """An impure derivation built, checked and repaired: each step's exit, lines, store and rows."""
     seen: dict[str, Any] = {}
     async with _serve(tmp_path, route, experimental_features=IMPURE_FEATURES) as (url, root):
@@ -1371,9 +1371,9 @@ async def test_a_check_or_repair_of_an_impure_derivation_builds_it_again(tmp_pat
     the old output into itself (Lillecarl/nix#404); pynixd's replaces it.
     """
     before = fallthroughs("BuildDerivation")
-    here = await _impure_rebuilt(tmp_path, OpRoute.pynixd)
+    here = await _impure_rebuilt(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "the daemon built a check or a repair of the pynixd route"
-    there = await _impure_rebuilt(tmp_path, OpRoute.daemon)
+    there = await _impure_rebuilt(tmp_path, Side.daemon)
 
     assert here["built"] == there["built"]
     mine, theirs = dict(here["checked"]), dict(there["checked"])
@@ -1388,7 +1388,7 @@ async def test_a_check_or_repair_of_an_impure_derivation_builds_it_again(tmp_pat
     assert (here["repaired"]["store"], here["repaired"]["rows"]) == (there["built"]["store"], there["built"]["rows"])
 
 
-async def _impure(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _impure(tmp_path: Path, route: Side) -> dict[str, Any]:
     async with _serve(tmp_path, route, experimental_features=IMPURE_FEATURES) as (url, root):
         _rc, out, err, _both = await run_subproc(
             [
@@ -1432,9 +1432,9 @@ async def test_an_impure_derivation_builds_where_the_daemon_builds_it(tmp_path: 
     """`registerOutputs` addresses an impure output as a floating one (`derivation-builder.cc:1469`) and registers
     no realisation (`:1667`); `initEnv` passes `impureEnvVars` and no `NIX_OUTPUT_CHECKED` (`:749`, `:761`)."""
     before = fallthroughs("BuildDerivation")
-    here = await _impure(tmp_path, OpRoute.pynixd)
+    here = await _impure(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox builds parity-impure"
-    there = await _impure(tmp_path, OpRoute.daemon)
+    there = await _impure(tmp_path, Side.daemon)
 
     assert here == there
     assert len(here["paths"]) == 2, here["paths"]
@@ -1459,7 +1459,7 @@ EXPORT_ERRORS = {
 }
 
 
-async def _export_errors(tmp_path: Path, route: OpRoute) -> dict[str, tuple[int, list[str]]]:
+async def _export_errors(tmp_path: Path, route: Side) -> dict[str, tuple[int, list[str]]]:
     results: dict[str, tuple[int, list[str]]] = {}
     async with _serve(tmp_path, route, experimental_features=("ca-derivations",)) as (url, _root):
         for name, expr in EXPORT_ERRORS.items():
@@ -1488,9 +1488,9 @@ async def test_a_derivation_in_the_export_graph_without_an_output_path_fails_as_
     """`exportReferences` (`store-api.cc:850`) throws a plain `Error`, which `Store::buildDerivation` answers
     as `MISC_FAILURE` with its text (`entry-points.cc:89`)."""
     before = fallthroughs("BuildDerivation")
-    here = await _export_errors(tmp_path, OpRoute.pynixd)
+    here = await _export_errors(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before
-    there = await _export_errors(tmp_path, OpRoute.daemon)
+    there = await _export_errors(tmp_path, Side.daemon)
 
     assert here == there
     assert any("is not valid" in line for line in here["invalid"][1]), here
@@ -1506,7 +1506,7 @@ GIT_OUTPUTS = {
 GIT_FEATURES = ("ca-derivations", "git-hashing")
 
 
-async def _git_outputs(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _git_outputs(tmp_path: Path, route: Side) -> dict[str, Any]:
     results: dict[str, Any] = {}
     async with _serve(tmp_path, route, experimental_features=GIT_FEATURES) as (url, root):
         for name, expr in GIT_OUTPUTS.items():
@@ -1535,9 +1535,9 @@ async def test_a_git_hashed_output_lands_where_the_daemon_puts_it(tmp_path: Path
     """`newInfoFromCA` hashes a Git output with `git::dumpHash`, no modulo (`derivation-builder.cc:1366`), and
     `makeFixedOutputPath` refuses its references (`store-dir-config.cc:119`)."""
     before = fallthroughs("BuildDerivation")
-    here = await _git_outputs(tmp_path, OpRoute.pynixd)
+    here = await _git_outputs(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox builds each Git-hashed derivation"
-    there = await _git_outputs(tmp_path, OpRoute.daemon)
+    there = await _git_outputs(tmp_path, Side.daemon)
 
     assert here == there
     assert here["floating"][0] == 0, here
@@ -1632,7 +1632,7 @@ def _tree(path: Path) -> list[str] | str:
     return f"{path.read_text()} {oct(path.lstat().st_mode)}"
 
 
-async def _fetches(tmp_path: Path, route: OpRoute, base: str, seen: dict[str, Any]) -> dict[str, Any]:
+async def _fetches(tmp_path: Path, route: Side, base: str, seen: dict[str, Any]) -> dict[str, Any]:
     results: dict[str, Any] = {}
     secret = base.replace("http://", "http://user:secret@")
     s3 = f"endpoint={base}&region=eu-north-1"
@@ -1738,7 +1738,7 @@ async def test_the_daemon_forks_an_s3_fetch_from_a_worker_with_no_aws_threads(
     chain in a process of its own (`nix/nix-aws-credentials-in-a-child.patch`). Unpatched, the worker holds
     8 threads in `epoll_wait` while its builder fetches."""
     _aws_environment(tmp_path, monkeypatch)
-    async with _http(tmp_path) as (base, seen), _serve(tmp_path, OpRoute.daemon) as (url, root):
+    async with _http(tmp_path) as (base, seen), _serve(tmp_path, Side.daemon) as (url, root):
         expr = _fetchurl(
             "parity-fetch-s3-held",
             f"s3://bucket/held?endpoint={base}&region=eu-north-1",
@@ -1776,9 +1776,9 @@ async def test_builtin_fetchurl_fetches_what_the_daemon_fetches(
     # One server for both runs: the URL is part of the derivation, so its port must not change.
     async with _http(tmp_path) as (base, seen):
         before = fallthroughs("BuildDerivation")
-        here = await _fetches(tmp_path, OpRoute.pynixd, base, seen)
+        here = await _fetches(tmp_path, Side.pynixd, base, seen)
         assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox runs every builtin:fetchurl"
-        there = await _fetches(tmp_path, OpRoute.daemon, base, seen)
+        there = await _fetches(tmp_path, Side.daemon, base, seen)
 
     assert here == there
     assert here["flat"][0] == here["executable"][0] == here["unpack"][0] == here["mirror"][0] == 0, here
@@ -1868,7 +1868,7 @@ def _links(path: Path) -> dict[str, str]:
     }
 
 
-async def _profiles(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _profiles(tmp_path: Path, route: Side) -> dict[str, Any]:
     results: dict[str, Any] = {}
     packages = tmp_path / route.name / "packages"
     async with _serve(tmp_path, route) as (url, root):
@@ -1913,9 +1913,9 @@ async def test_builtin_buildenv_builds_the_profile_the_daemon_builds(tmp_path: P
     """`builtinBuildenv` (`builtins/buildenv.cc:173`): merged directories, priorities, a propagated package,
     the skipped names, its two warnings, and the errors of a conflict and of both collisions."""
     before = fallthroughs("BuildDerivation")
-    here = await _profiles(tmp_path, OpRoute.pynixd)
+    here = await _profiles(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox runs every builtin:buildenv"
-    there = await _profiles(tmp_path, OpRoute.daemon)
+    there = await _profiles(tmp_path, Side.daemon)
 
     assert here == there
     assert here["profile"][0] == 0, here["profile"]
@@ -1971,7 +1971,7 @@ def _channel(tarballs: Path, case: str) -> str:
     )
 
 
-async def _channels(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _channels(tmp_path: Path, route: Side) -> dict[str, Any]:
     results: dict[str, Any] = {}
     # One set for both routes: gzip and zip write the time of writing, and the tarball is an input.
     tarballs = tmp_path / "tarballs"
@@ -2004,9 +2004,9 @@ async def test_builtin_unpack_channel_unpacks_what_the_daemon_unpacks(tmp_path: 
     with a closed directory, a hard link and a symbolic link, a zip, and the errors of an empty tarball, one of
     two files, one that is no archive, and a channel name with a separator."""
     before = fallthroughs("BuildDerivation")
-    here = await _channels(tmp_path, OpRoute.pynixd)
+    here = await _channels(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox runs every builtin:unpack-channel"
-    there = await _channels(tmp_path, OpRoute.daemon)
+    there = await _channels(tmp_path, Side.daemon)
 
     assert here == there
     assert here["tar-xz"][0] == here["zip"][0] == 0, here
@@ -2034,7 +2034,7 @@ def _sent(op: str) -> float:
     )
 
 
-async def _rebuilds(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _rebuilds(tmp_path: Path, route: Side) -> dict[str, Any]:
     results: dict[str, Any] = {}
     async with _serve(tmp_path, route) as (url, root):
         common = [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths"]
@@ -2057,11 +2057,11 @@ async def test_a_rebuild_checks_what_the_daemon_checks(tmp_path: Path) -> None:
     `registerOutputs` (`derivation-builder.cc:1546`) and `DerivationGoal` (`derivation-goal.cc:143`).
     """
     before = _sent("BuildPathsWithResults"), _sent("BuildDerivation"), fallthroughs("BuildDerivation")
-    here = await _rebuilds(tmp_path, OpRoute.pynixd)
+    here = await _rebuilds(tmp_path, Side.pynixd)
     assert (_sent("BuildPathsWithResults"), _sent("BuildDerivation"), fallthroughs("BuildDerivation")) == before, (
         "pynixd's sandbox checks every rebuild"
     )
-    there = await _rebuilds(tmp_path, OpRoute.daemon)
+    there = await _rebuilds(tmp_path, Side.daemon)
 
     assert here == there
     assert here["same"][0] == 0, here["same"]
@@ -2081,7 +2081,7 @@ KEEPS = {
 }
 
 
-async def _keeps(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _keeps(tmp_path: Path, route: Side) -> dict[str, Any]:
     """Each case under `--keep-failed`: its exit, its lines with the kept directory named `<kept>`, what it kept."""
     results: dict[str, Any] = {}
     async with _serve(tmp_path, route) as (url, root):
@@ -2110,9 +2110,9 @@ async def test_keep_failed_keeps_what_the_daemon_keeps(tmp_path: Path) -> None:
     """`cleanupBuild(false)` (`derivation-builder.cc:1697`): a failed build's directory stays, opened to 0755, and
     a check that differs leaves the rebuilt output at `<path>.check` (`:1553`). A build that succeeds keeps none."""
     before = fallthroughs("BuildDerivation")
-    here = await _keeps(tmp_path, OpRoute.pynixd)
+    here = await _keeps(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "the daemon built a keep-failed build of the pynixd route"
-    there = await _keeps(tmp_path, OpRoute.daemon)
+    there = await _keeps(tmp_path, Side.daemon)
 
     assert here == there
     assert here["fails"][2:4] == (1, {"left": "left\n", "modes": ["0o755", "0o755"]}), here["fails"]
@@ -2122,7 +2122,7 @@ async def test_keep_failed_keeps_what_the_daemon_keeps(tmp_path: Path) -> None:
     assert (here["builds"][0], here["builds"][2]) == (0, 0), here["builds"]
 
 
-async def _diff_hooked(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _diff_hooked(tmp_path: Path, route: Side) -> dict[str, Any]:
     record = tmp_path / f"{route.name}-record"
     hook = tmp_path / f"{route.name}-hook"
     hook.write_text(f'#!/bin/sh\necho "$@" > {record}\necho hook says hi\n')
@@ -2143,9 +2143,9 @@ async def _diff_hooked(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
 async def test_a_diff_hook_fails_as_the_daemon_fails_it_when_not_root(tmp_path: Path) -> None:
     """`handleDiffHook` (`derivation-builder.cc:121`) drops the groups of a daemon that is not root, which fails."""
     before = fallthroughs("BuildDerivation")
-    here = await _diff_hooked(tmp_path, OpRoute.pynixd)
+    here = await _diff_hooked(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "the daemon checked the pynixd route's build"
-    there = await _diff_hooked(tmp_path, OpRoute.daemon)
+    there = await _diff_hooked(tmp_path, Side.daemon)
 
     assert here == there
     assert (here["rc"], here["checks"], here["ran"]) == (1, ["parity-keep-differs.check"], False), here
@@ -2186,7 +2186,7 @@ def _activities(err: str) -> list[dict[str, Any]]:
     ]
 
 
-async def _post_build_hooked(tmp_path: Path, route: OpRoute, *, inherited: bool) -> dict[str, Any]:
+async def _post_build_hooked(tmp_path: Path, route: Side, *, inherited: bool) -> dict[str, Any]:
     """Each case under a post-build-hook: its exit, its activities, its other lines and what the hook saw.
 
     With *inherited*, the daemon's environment holds `NIX_CONFIG`.
@@ -2222,9 +2222,9 @@ async def test_a_post_build_hook_runs_as_the_daemon_runs_it(tmp_path: Path, inhe
     a result of its own activity. A `NIX_CONFIG` in the daemon's environment replaces the settings (`:1125`).
     """
     before = fallthroughs("BuildDerivation")
-    here = await _post_build_hooked(tmp_path, OpRoute.pynixd, inherited=inherited)
+    here = await _post_build_hooked(tmp_path, Side.pynixd, inherited=inherited)
     assert fallthroughs("BuildDerivation") == before, "the daemon built a post-build-hook build of the pynixd route"
-    there = await _post_build_hooked(tmp_path, OpRoute.daemon, inherited=inherited)
+    there = await _post_build_hooked(tmp_path, Side.daemon, inherited=inherited)
 
     for name in POST_BUILD_CASES:
         assert here[name][:3] == there[name][:3], name
@@ -2263,7 +2263,7 @@ def _chain(tag: str) -> tuple[str, str]:
 REPAIRS = ("good", "top", "dep", "gone")
 
 
-async def _repairs(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _repairs(tmp_path: Path, route: Side) -> dict[str, Any]:
     results: dict[str, Any] = {}
     async with _serve(tmp_path, route) as (url, root):
         common = [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths"]
@@ -2295,11 +2295,11 @@ async def test_a_repair_rebuilds_what_the_daemon_finds_corrupt(tmp_path: Path) -
     corrupt path (Lillecarl/nix#393); pynixd builds it again, so its client also reads `repairing outputs of`.
     """
     before = _sent("BuildPathsWithResults"), _sent("BuildDerivation"), fallthroughs("BuildDerivation")
-    here = await _repairs(tmp_path, OpRoute.pynixd)
+    here = await _repairs(tmp_path, Side.pynixd)
     assert (_sent("BuildPathsWithResults"), _sent("BuildDerivation"), fallthroughs("BuildDerivation")) == before, (
         "pynixd's goals and sandbox repair every case"
     )
-    there = await _repairs(tmp_path, OpRoute.daemon)
+    there = await _repairs(tmp_path, Side.daemon)
 
     assert (here["valid"], here["refs"]) == (there["valid"], there["refs"])
     assert here["good"] == there["good"]
@@ -2320,7 +2320,7 @@ async def test_a_repair_rebuilds_what_the_daemon_finds_corrupt(tmp_path: Path) -
     assert any("found corrupted or missing path" in line for line in here["gone"][2]), here["gone"]
 
 
-async def _opaque_repair(tmp_path: Path, route: OpRoute) -> tuple[int, list[str], list[str]]:
+async def _opaque_repair(tmp_path: Path, route: Side) -> tuple[int, list[str], list[str]]:
     async with _serve(tmp_path, route) as (url, root):
         common = [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths"]
         dep_expr, _top_expr = _chain("opaque")
@@ -2332,16 +2332,16 @@ async def _opaque_repair(tmp_path: Path, route: OpRoute) -> tuple[int, list[str]
 async def test_a_repair_of_a_store_path_substitutes_it_as_the_daemon_does(tmp_path: Path) -> None:
     """`nix build --repair <path>`: a substitution with repair alone (`worker.cc:138`), so a good path fails here."""
     before = _sent("BuildPathsWithResults")
-    here = await _opaque_repair(tmp_path, OpRoute.pynixd)
+    here = await _opaque_repair(tmp_path, Side.pynixd)
     assert _sent("BuildPathsWithResults") == before, "pynixd's goals repair a store path"
-    there = await _opaque_repair(tmp_path, OpRoute.daemon)
+    there = await _opaque_repair(tmp_path, Side.daemon)
 
     assert here == there
     assert here[0] != 0, here
     assert any("there is no substituter that can build it" in line for line in here[2]), here
 
 
-async def _verify_repair(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _verify_repair(tmp_path: Path, route: Side) -> dict[str, Any]:
     async with _serve(tmp_path, route) as (url, root):
         common = [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths"]
         dep_expr, top_expr = _chain("verify")
@@ -2381,11 +2381,11 @@ async def test_verify_repair_rebuilds_what_the_daemon_finds_corrupt(tmp_path: Pa
     routes print the same lines; the daemon builds nothing (Lillecarl/nix#393), pynixd restores both outputs.
     """
     before = _sent("VerifyStore"), _sent("BuildPathsWithResults"), _sent("BuildDerivation")
-    here = await _verify_repair(tmp_path, OpRoute.pynixd)
+    here = await _verify_repair(tmp_path, Side.pynixd)
     assert (_sent("VerifyStore"), _sent("BuildPathsWithResults"), _sent("BuildDerivation")) == before, (
         "pynixd verifies and repairs"
     )
-    there = await _verify_repair(tmp_path, OpRoute.daemon)
+    there = await _verify_repair(tmp_path, Side.daemon)
 
     assert (here["rc"], here["valid"], here["refs"]) == (there["rc"], there["valid"], there["refs"])
     # The daemon still lacks the dependency when the top's repair checks it again, and says so a second time.
@@ -2448,7 +2448,7 @@ def _nix_store_path(binary: Path = NIX_BIN) -> str:
     return "/".join(os.path.realpath(binary).split("/")[:4])
 
 
-async def _recursive(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
+async def _recursive(tmp_path: Path, route: Side) -> dict[str, Any]:
     nix = _nix_store_path()
     async with _serve(tmp_path, route, experimental_features=("recursive-nix",)) as (url, root):
         await run_subproc([NIX_BIN, "copy", "--no-check-sigs", "--to", url, nix])
@@ -2486,9 +2486,9 @@ async def test_a_recursive_nix_build_builds_what_the_daemon_builds(tmp_path: Pat
     The builder reaches its inputs and what it adds or builds, and nothing else (`recursive.sh`).
     """
     before = fallthroughs("BuildDerivation")
-    here = await _recursive(tmp_path, OpRoute.pynixd)
+    here = await _recursive(tmp_path, Side.pynixd)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox builds a recursive-nix derivation"
-    there = await _recursive(tmp_path, OpRoute.daemon)
+    there = await _recursive(tmp_path, Side.daemon)
 
     for key in ("top", "contents", "info", "valid", "refs", "log"):
         assert here[key] == there[key], (key, here[key], there[key])
@@ -2528,7 +2528,7 @@ derivation {
 """
 
 
-async def _rpc(tmp_path: Path, route: OpRoute, nix_bin: Path) -> dict[str, Any]:
+async def _rpc(tmp_path: Path, route: Side, nix_bin: Path) -> dict[str, Any]:
     nix = _nix_store_path(nix_bin)
     features = ("ca-derivations", "dynamic-derivations")
     matrix = {system: set(fs) | {"builder-rpc-v0"} for system, fs in _NO_PROBE_FEATURE_MATRIX.items()}
@@ -2580,9 +2580,9 @@ async def test_a_builder_rpc_build_builds_what_the_daemon_builds(tmp_path: Path)
     if NIX_GIT_BIN is None:
         pytest.skip("NIX_GIT_BIN names no Nix of the master branch")
     before = fallthroughs("BuildDerivation")
-    here = await _rpc(tmp_path, OpRoute.pynixd, NIX_GIT_BIN)
+    here = await _rpc(tmp_path, Side.pynixd, NIX_GIT_BIN)
     assert fallthroughs("BuildDerivation") == before, "pynixd's sandbox builds a builder-rpc-v0 derivation"
-    there = await _rpc(tmp_path, OpRoute.daemon, NIX_GIT_BIN)
+    there = await _rpc(tmp_path, Side.daemon, NIX_GIT_BIN)
 
     for key in ("paths", "contents", "info", "valid", "refs", "trace", "log"):
         assert here[key] == there[key], (key, here[key], there[key])
@@ -2645,11 +2645,11 @@ RPC_CASES: dict[str, tuple[str, tuple[str, ...]]] = {
 
 
 async def _rpc_case(
-    tmp_path: Path, route: OpRoute, case: str, nix_bin: Path, cases: dict[str, tuple[str, tuple[str, ...]]] = RPC_CASES
+    tmp_path: Path, route: Side, case: str, nix_bin: Path, cases: dict[str, tuple[str, tuple[str, ...]]] = RPC_CASES
 ) -> dict[str, Any]:
     expr, features = cases[case]
     nix = _nix_store_path(nix_bin)
-    spec_args: dict[str, Any] = {"daemon": False} if route is OpRoute.pynixd else {}
+    spec_args: dict[str, Any] = {"daemon": False} if route is Side.pynixd else {}
     serve = tmp_path / case
     serve.mkdir(exist_ok=True)
     async with _serve(
@@ -2688,8 +2688,8 @@ async def test_a_builder_rpc_edge_answers_as_the_daemon_with_no_daemon(tmp_path:
     """Nix master's daemon is the reference; pynixd runs no daemon."""
     if NIX_GIT_BIN is None:
         pytest.skip("NIX_GIT_BIN names no Nix of the master branch")
-    there = await _rpc_case(tmp_path, OpRoute.daemon, case, NIX_GIT_BIN)
-    here = await _rpc_case(tmp_path, OpRoute.pynixd, case, NIX_GIT_BIN)
+    there = await _rpc_case(tmp_path, Side.daemon, case, NIX_GIT_BIN)
+    here = await _rpc_case(tmp_path, Side.pynixd, case, NIX_GIT_BIN)
     assert here == there, {"pynixd": here, "daemon": there}
 
 
@@ -2734,7 +2734,7 @@ async def test_a_builder_rpc_fixed_output_builds_with_no_daemon(tmp_path: Path) 
             *("--expr", f"({expr.replace('@NIX@', nix)}).outPath"),
         ]
     )
-    here = await _rpc_case(tmp_path, OpRoute.pynixd, "fixed", NIX_GIT_BIN, RPC_PYNIXD_ONLY)
+    here = await _rpc_case(tmp_path, Side.pynixd, "fixed", NIX_GIT_BIN, RPC_PYNIXD_ONLY)
     assert here["rc"] == 0, here
     assert here["paths"] == [wanted], here
     assert here["info"][wanted]["references"] == [], here["info"]
@@ -2755,6 +2755,6 @@ async def test_a_builder_rpc_submission_nix_misses_is_refused(tmp_path: Path, ca
     An impure output aborts the worker (`derivation-builder-impl.cc:744`; Lillecarl/nix#417); pynixd refuses it."""
     if NIX_GIT_BIN is None:
         pytest.skip("NIX_GIT_BIN names no Nix of the master branch")
-    here = await _rpc_case(tmp_path, OpRoute.pynixd, case, NIX_GIT_BIN, RPC_PYNIXD_ONLY)
+    here = await _rpc_case(tmp_path, Side.pynixd, case, NIX_GIT_BIN, RPC_PYNIXD_ONLY)
     assert here["rc"] == 1, here
     assert error in "\n".join(here["errors"]), here["errors"]

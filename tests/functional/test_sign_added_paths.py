@@ -22,11 +22,10 @@ from nix_daemon_protocol.nar_hash import NARHash
 from pynixd import Server
 from pynixd.config import PynixdSettings
 from pynixd.exceptions import BackendError
-from pynixd.op_routes import OpRoute
 from pynixd.serde import StorePath
 from pynixd.serde.context import ReadContext, WriteContext
 from pynixd.store import local_store_for
-from tests._conftest.import_lab import IMPORT_OPS, NIX_STORE, client, info_of, nar_of
+from tests._conftest.import_lab import NIX_STORE, client, info_of, nar_of
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc, ssh_user_uri
 
@@ -152,8 +151,7 @@ async def _held_unsigned(tmp_path: Path) -> AsyncIterator[tuple[Server, str, Pat
     root = tmp_path / "pynixd" / "store"
     nix_config = for_test_store(substituters=())
     nix_config.secret_key_files = [str(key)]
-    routes = dict.fromkeys(IMPORT_OPS, OpRoute.pynixd)
-    spec = make_test_spec(store_id="local", store_path=root, no_probe=True, nix_config=nix_config, op_routes=routes)
+    spec = make_test_spec(store_id="local", store_path=root, no_probe=True, nix_config=nix_config)
     spec.settings = PynixdSettings(sign_added_paths=True)
     socket = tmp_path / "pynixd.sock"
     async with Server(

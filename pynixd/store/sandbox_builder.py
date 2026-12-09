@@ -40,7 +40,6 @@ from pynixd_store.signing import hash_keyed_realisation_fingerprint, read_secret
 from .. import store as store_package
 from ..activity import BuildActivity, PostBuildHookActivity
 from ..connection import KEPT_FROM_THE_DAEMON
-from ..op_routes import OpRoute
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
 from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
@@ -205,8 +204,8 @@ class SandboxBuilder:
 
     @property
     def builds_here(self) -> bool:
-        """Whether this sandbox builds at all: op 36 of the target takes pynixd's route, and the target is writable."""
-        return self.target.routes.get(BuildDerivationRequest.op) is OpRoute.pynixd and self.target.engine.writable
+        """Whether this sandbox builds at all: the target is writable."""
+        return self.target.engine.writable
 
     @property
     def sandbox(self) -> capabilities.Sandbox:

@@ -244,7 +244,7 @@ async def _no_config() -> dict[str, object]:
 GC_AUTO_FLAGS = {"min-free": "1024", "max-free": "2048", "min-free-check-interval": "1"}
 
 
-async def _imports(*sessions: ClientConn, collects: bool = True) -> list[int]:
+async def _imports(*sessions: ClientConn) -> list[int]:
     collected: list[int] = []
 
     async def collect(max_freed: int, overrides: Mapping[str, str]) -> None:
@@ -258,8 +258,6 @@ async def _imports(*sessions: ClientConn, collects: bool = True) -> list[int]:
         service = AutoGcService(
             _no_config,
             lambda: _auto_gc([100], collect, spawn, _Clock()),
-            collects=lambda: collects,
-            builds=lambda: True,
         )
         with anyio.fail_after(10):
             for client in sessions:
@@ -274,6 +272,5 @@ async def test_each_session_collects_once_as_each_nix_worker_does() -> None:
     assert await _imports(_session(GC_AUTO_FLAGS), _session(GC_AUTO_FLAGS)) == [1948, 1948]
 
 
-async def test_no_auto_gc_while_the_daemon_collects_or_min_free_is_unset() -> None:
-    assert await _imports(_session(GC_AUTO_FLAGS), collects=False) == []
+async def test_no_auto_gc_while_min_free_is_unset() -> None:
     assert await _imports(_session({})) == []

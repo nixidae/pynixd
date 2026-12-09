@@ -1,7 +1,7 @@
 """AutoGC: `LocalStore::autoGC` (`gc.cc:1012`) for a store whose paths are on this machine's disk.
 
-`min-free` measures this machine's disk, so a store with no files here has no AutoGC. The store's
-wiring says when pynixd collects and when it builds: the service holds no route.
+`min-free` measures this machine's disk, so a store with no files here has no AutoGC. A store that has one
+is an engine store: pynixd collects it and builds into it.
 """
 
 from __future__ import annotations
@@ -45,10 +45,6 @@ class AutoGcService:
     config: Callable[[], Awaitable[Mapping[str, Any]]]  # Any: `nix config show --json` values have no fixed type
     #: The state of a new session.
     new_session: Callable[[], AutoGC]
-    #: Whether pynixd collects this store (op 20). When the daemon collects, the daemon's worker runs `autoGC`.
-    collects: Callable[[], bool]
-    #: Whether pynixd builds into this store (op 36).
-    builds: Callable[[], bool]
     _sessions: weakref.WeakKeyDictionary[ClientConn, AutoGC] = field(
         default_factory=weakref.WeakKeyDictionary, init=False, repr=False
     )
@@ -59,9 +55,6 @@ class AutoGcService:
         engine: StoreEngine,
         store_dir: Path,
         spawn: Callable[[Callable[[], Awaitable[None]]], object],
-        *,
-        collects: Callable[[], bool],
-        builds: Callable[[], bool],
     ) -> AutoGcService:
         """AutoGC over *engine*, measuring the disk that holds *store_dir*."""
 
@@ -79,14 +72,12 @@ class AutoGcService:
         return cls(
             engine.nix_config,
             lambda: AutoGC(free=free, collect=collect_dead, spawn=spawn),
-            collects,
-            builds,
         )
 
     async def _session(self) -> tuple[AutoGC, AutoGCSettings, Mapping[str, str]] | None:
-        """The session's AutoGC and its `min-free` settings; `None` when pynixd does not collect or `min-free` is 0."""
+        """The session's AutoGC and its `min-free` settings; `None` with no client, or when `min-free` is 0."""
         conn = current().client
-        if conn is None or not self.collects():
+        if conn is None:
             return None
         overrides = conn.options.overrides if conn.options is not None else {}
         settings = AutoGCSettings.from_nix_config(await self.config(), overrides)
@@ -113,13 +104,7 @@ class AutoGcService:
         loop, so this checks every `min-free-check-interval`, the rate limit
         of each check in Nix too. Free space has no notification to wait on.
         Measure a check that comes later than Nix's to reverse it.
-
-        A build on the daemon route leaves this to the daemon's worker, which
-        has the client's `min-free` and checks as it builds: both collecting
-        took every dead path where Nix leaves one (`gc-auto.sh:44`).
         """
-        if not self.builds():
-            return
         found = await self._session()
         if found is None:
             return

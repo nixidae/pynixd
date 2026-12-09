@@ -74,10 +74,10 @@ async def test_a_store_advertises_what_its_sandbox_takes(tmp_path: Path, switche
         for store_id, store in stores.items():
             advertised = store.daemon_client.feature_matrix[system]
             for feature in ("ca-derivations", "recursive-nix", BUILDER_RPC):
-                response = await store.engine_store.own_build_derivation(_needs(feature, system))
+                response = await store.own_build_derivation(_needs(feature, system))
                 assert _took(response) == (feature in advertised), (store_id, feature, sorted(advertised), response)
             floating = _floating(probe_request("floating", system, "", ["-c", "echo > $out"]))
-            response = await store.engine_store.own_build_derivation(floating)
+            response = await store.own_build_derivation(floating)
             assert _took(response) == ("ca-derivations" in advertised), (store_id, sorted(advertised), response)
 
 

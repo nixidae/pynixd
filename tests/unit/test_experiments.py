@@ -19,7 +19,6 @@ from pynixd import state as state_collector
 from pynixd.config import BuildVmSpec, LocalSocketStoreSpec
 from pynixd.context import PynixdContext
 from pynixd.experiments import Experiment, active, declared
-from pynixd.op_routes import OpRoute
 from pynixd.sessions import ClientSessions
 from pynixd.state_models import ExperimentRow, StateReport
 
@@ -51,11 +50,10 @@ def test_active_lists_a_switch_off_its_default_and_its_details() -> None:
     ]
 
 
-def test_the_store_spec_declares_the_twelve_experiments() -> None:
+def test_the_store_spec_declares_the_eleven_experiments() -> None:
     assert list(declared(LocalSocketStoreSpec)) == [
         "lower_store",
         "bucket",
-        "op_routes",
         "pynixd_writes",
         "daemon",
         "read_only",
@@ -91,14 +89,12 @@ def test_a_default_store_turns_nothing_on() -> None:
 
 def test_a_store_reports_what_it_turned_on() -> None:
     spec = _spec(
-        op_routes={"QueryReferrers": OpRoute.pynixd},
         pynixd_writes=True,
         daemon=False,
         build_vm=BuildVmSpec(),
     )
     rows = {row.switch: row for row in active(spec, "local")}
-    assert list(rows) == ["op_routes", "pynixd_writes", "daemon", "build_vm"]
-    assert rows["op_routes"].value == {"QueryReferrers": "pynixd"}
+    assert list(rows) == ["pynixd_writes", "daemon", "build_vm"]
     assert rows["daemon"].value is False
     assert rows["build_vm"].value == BuildVmSpec().model_dump(mode="json")
     assert rows["daemon"].issue == 1155

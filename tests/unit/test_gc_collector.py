@@ -28,7 +28,7 @@ from pynixd.daemon_extensions import (
 )
 from pynixd.gc import Collector
 from pynixd.store.abilities import IndexedStore, PolicyGcStore
-from tests._conftest.not_routed import NotRouted
+from tests._conftest.not_a_store import NotAStore
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
 
@@ -63,7 +63,7 @@ def _closure(seeds: Any) -> set[str]:
 @dataclass
 @IndexedStore.register
 @PolicyGcStore.register
-class FakeLocal(NotRouted):
+class FakeLocal(NotAStore):
     """The local store: it answers from `REFERENCES` and records the deletes."""
 
     query_closure = closure_over_execute

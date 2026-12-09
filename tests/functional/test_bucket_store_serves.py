@@ -47,11 +47,10 @@ from pynixd.exceptions import BackendError, PynixdError
 from pynixd.gc import Collector
 from pynixd.store.base import unmarked
 from pynixd.store.bucket_store import BucketStore
-from pynixd.store.engine_store import engine_store_of
+from pynixd.store.engine_store import EngineStore
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests._conftest.client_options import set_options
-from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.ssh_keys import SESSION_SSH_KEYS
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -144,7 +143,6 @@ async def _bucket(
         no_probe=True,
         daemon=False,
         nix_config=nix_config or for_test_store(substituters=()),
-        op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
         bucket=LocalBinaryCacheSpec(path=cache, secret_key=key),
         gc_max_age=gc_max_age,
         gc_allow_execute=gc_max_age is not None,
@@ -415,8 +413,8 @@ async def test_a_bucket_store_s_execute_refuses_what_a_handler_answers(tmp_path:
     async with _bucket(tmp_path) as bucket:
         await _nix("copy", "--no-check-sigs", "--from", source, "--to", bucket.uri, leaf, drv)
         store = bucket.server.ctx.local_store
-        engine_store = engine_store_of(store)
-        assert engine_store is not None
+        engine_store = store
+        assert isinstance(engine_store, EngineStore)
         for target_name, target in (("served", store), ("engine", engine_store)):
             answers = by_target[target_name] = {}
             for case, request in requests.items():

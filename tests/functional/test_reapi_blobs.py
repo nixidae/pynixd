@@ -17,7 +17,6 @@ from pynixd.reapi.hold import Hold
 from pynixd.store import Store, local_store_for
 from pynixd.store.served import ServedLocalStore
 from pynixd_store.collect import GCOptions
-from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.import_lab import REFS, real, rows, run
 from tests.conftest import NIX_BIN, make_test_spec
 
@@ -39,13 +38,12 @@ async def _blobs(root: Path, linger: float = 3600.0) -> AsyncIterator[tuple[Serv
         store_path=root,
         no_probe=True,
         daemon=False,
-        op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
     )
     store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}
     async with Server(stores=stores, ssh_port=None, http_port=None):
         hold = Hold(store.engine.temp_roots, linger)
-        blobs = Blobs(store.engine_store, hold)
+        blobs = Blobs(store, hold)
         await anyio.to_thread.run_sync(blobs.open)
         try:
             yield store, blobs, hold

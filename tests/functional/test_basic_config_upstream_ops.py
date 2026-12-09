@@ -1,7 +1,6 @@
 """What a basic config still sends to the daemon (nixidae/nixidae#1155).
 
-The basic config: one local store with `pynixd_writes` on and every answer
-of `EngineStore.OWNED` on the `pynixd` route, and one `file://` cache that
+The basic config: one local store that pynixd manages, and one `file://` cache that
 pynixd stands for. The client names that cache as its substituter. The
 workload is what a user of one machine does: substitute and build, check a
 rebuild, query, copy out, add, optimise, verify, collect.
@@ -23,13 +22,10 @@ import pytest
 from prometheus_client import REGISTRY
 
 from nix_daemon_protocol.ids import StoreId
-from nix_daemon_protocol.operations import STANDARD_OPERATIONS
 from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.connection import Connection
-from pynixd.op_routes import OpRoute
 from pynixd.store import Store, local_store_for
-from pynixd.store.engine_store import EngineStore
 from tests._conftest.import_lab import NIX_STORE
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -108,7 +104,6 @@ async def test_a_basic_config_sends_the_daemon_only_what_pynixd_does_not_do(
         no_probe=True,
         nix_config=for_test_store(substituters=()),
         pynixd_writes=True,
-        op_routes={op.name: OpRoute.pynixd for op in STANDARD_OPERATIONS if op.code in EngineStore.OWNED},
     )
     stores: dict[StoreId, Store] = {
         StoreId(STORE): local_store_for(spec),

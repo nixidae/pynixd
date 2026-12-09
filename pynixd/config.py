@@ -22,7 +22,6 @@ from pynixd_store.store_layout import Overlay, StoreLayout
 from .constants import ACCEPT_ANY_HOST_KEY, SSH_KNOWN_HOSTS_FILE, STALL_TRACEBACK_MAX_BYTES
 from .experiments import Experiment
 from .nix_config import NixConfig
-from .op_routes import OPERATION_NAMES, OpRoute
 from .store_mode import StoreMode
 
 STABLE_CACHE = "https://cache.nixos.org"
@@ -708,20 +707,6 @@ class LocalSocketStoreSpec(StoreSpecBase):
     operation on the machine's own store to the machine's daemon. Read it through `mode.reads_database`.
     """
     monitor: bool = True
-    op_routes: Annotated[
-        dict[str, OpRoute],
-        Experiment(
-            replaces="each operation takes the route its answer declares",
-            issue=1155,
-            tests=("tests/unit/test_op_routes.py",),
-        ),
-    ] = Field(default_factory=dict)
-    """The route of each named operation: `daemon` or `pynixd`.
-
-    Keyed by the operation's name, `QueryReferrers`. An operation left out
-    takes the default its answer declares; `pynixd/op_routes.py` says what
-    each route does. The store refuses to start on a route it cannot take.
-    """
     pynixd_writes: Annotated[
         bool | None,
         Experiment(
@@ -732,8 +717,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
     ] = None
     """Whether pynixd itself may change the store: its files, its database, its state directory.
 
-    Off, every answer that writes goes to the daemon, whatever `op_routes`
-    says, and a route to `pynixd` for one refuses to start. A read that
+    Off, every answer that writes goes to the daemon. A read that
     tidies as Nix does (FindRoots unlinking a stale `gcroots/auto` link,
     reaping a dead process's temporary roots file) leaves that to the
     daemon. `None` turns it on exactly when no daemon runs.
@@ -749,12 +733,12 @@ class LocalSocketStoreSpec(StoreSpecBase):
     """Whether a Nix daemon runs under pynixd for this store.
 
     Off, pynixd opens the store itself (`pynixd_store.create_store`), starts
-    no daemon and connects to none, and every operation takes the `pynixd`
-    route. A request that only the daemon can answer fails with an error that
+    no daemon and connects to none, and pynixd answers every operation.
+    A request that only the daemon can answer fails with an error that
     names it. It needs `use_db`, `pynixd_writes` and a store pynixd manages.
     `None` is off for a store pynixd manages and reads the database of, and
-    on for the machine's own daemon, a store with no database, `pynixd_writes`
-    off, or a route in `op_routes` that is not `pynixd`.
+    on for the machine's own daemon, a store with no database, or `pynixd_writes`
+    off.
     nixidae/nixidae#1155.
     """
     read_only: Annotated[
@@ -880,8 +864,6 @@ class LocalSocketStoreSpec(StoreSpecBase):
                 raise ValueError(f"pynixd writes a store it manages: leave pynixd_writes out, {relay}")
             if self.use_db is False:
                 raise ValueError(f"pynixd reads the database of a store it manages: leave use_db out, {relay}")
-            if routed := sorted(op for op, route in self.op_routes.items() if route is not OpRoute.pynixd):
-                raise ValueError(f"op_routes: pynixd answers every operation on a store it manages, not {routed[0]}")
             return self
         manage = "or set managed = true for a store pynixd serves itself"
         if self.use_db is True:
@@ -910,15 +892,10 @@ class LocalSocketStoreSpec(StoreSpecBase):
         return self
 
     @model_validator(mode="after")
-    def _check_the_op_routes(self) -> LocalSocketStoreSpec:
-        unknown = sorted(set(self.op_routes) - OPERATION_NAMES)
-        if unknown:
-            raise ValueError(f"op_routes names no operation of the protocol: {', '.join(unknown)}")
+    def _check_the_combinations(self) -> LocalSocketStoreSpec:
         if self.daemon is False and self.managed is False:
             raise ValueError("daemon = false needs a store pynixd manages, not the machine's own daemon")
         mode = self.mode
-        if not mode.reads_database and any(route is not OpRoute.daemon for route in self.op_routes.values()):
-            raise ValueError("op_routes: a store with use_db = false answers every operation through the daemon")
         if mode.read_only and self.overlay is not None:
             raise ValueError("read_only takes no overlay: an overlay store writes its upper layer")
         if self.postgres is not None:
@@ -982,12 +959,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
 
     @property
     def _asks_a_daemon(self) -> bool:
-        """`daemon` when the spec leaves it out: the machine's store, no database, writes off, or a route off pynixd."""
-        return (
-            not (self._reads_db and self.owned)
-            or self.pynixd_writes is False
-            or any(route is not OpRoute.pynixd for route in self.op_routes.values())
-        )
+        """`daemon` when the spec leaves it out: the machine's store, no database, or writes off."""
+        return not (self._reads_db and self.owned) or self.pynixd_writes is False
 
     @property
     def mode(self) -> StoreMode:

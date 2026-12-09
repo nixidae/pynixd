@@ -30,7 +30,7 @@ from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, apply_migrations
 from pynixd_store.gc import over_target
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
-from tests._conftest.not_routed import NotRouted
+from tests._conftest.not_a_store import NotAStore
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute
 from tests.unit.temp_root_owner import live_temp_root
@@ -79,7 +79,7 @@ class LabDB(LocalStoreDB):
 @dataclass
 @IndexedStore.register
 @PolicyGcStore.register
-class FakeLocal(NotRouted):
+class FakeLocal(NotAStore):
     """A local store over a lab database, with a layout and an open permit."""
 
     query_closure = closure_over_execute

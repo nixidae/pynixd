@@ -14,7 +14,6 @@ from environs import env
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import LocalSocketStoreSpec
-from pynixd.op_routes import OpRoute
 from pynixd.store import local_store_for
 from tests._conftest import abandoned_probe, asyncgen_probe, invariants, loop_audit
 from tests._conftest.constants import (
@@ -36,44 +35,6 @@ if TYPE_CHECKING:
 
 
 log = structlog.get_logger(__name__)
-
-TEST_OP_ROUTES: dict[str, OpRoute] = {
-    "AddToStore": OpRoute.pynixd,
-    "AddToStoreNar": OpRoute.pynixd,
-    "AddMultipleToStore": OpRoute.pynixd,
-    "AddIndirectRoot": OpRoute.pynixd,
-    "AddPermRoot": OpRoute.pynixd,
-    "AddSignatures": OpRoute.pynixd,
-    "RegisterDrvOutput": OpRoute.pynixd,
-    "AddBuildLog": OpRoute.pynixd,
-    "OptimiseStore": OpRoute.pynixd,
-    "VerifyStore": OpRoute.pynixd,
-    "CollectGarbage": OpRoute.pynixd,
-    "EnsurePath": OpRoute.pynixd,
-}
-"""Answers on trial: in every test store, and on the daemon in a deployment.
-
-Each takes the `pynixd` route here, in a store with `pynixd_writes` on. `nix/functional-tests/make-shim.sh` and
-`tests/parity/test_wire_parity.py` write the same routes into their
-configurations."""
-
-_WRITES = frozenset(
-    {
-        "AddToStore",
-        "AddToStoreNar",
-        "AddMultipleToStore",
-        "AddIndirectRoot",
-        "AddPermRoot",
-        "AddSignatures",
-        "RegisterDrvOutput",
-        "AddBuildLog",
-        "OptimiseStore",
-        "VerifyStore",
-        "CollectGarbage",
-        "EnsurePath",
-    }
-)
-"""The trial routes that a store with `pynixd_writes` off cannot take."""
 
 # ── Nix binary paths ─────────────────────────────────────────────
 
@@ -167,16 +128,11 @@ def make_test_spec(
 ) -> LocalSocketStoreSpec:
     """Create a LocalSocketStoreSpec with test defaults.
 
-    A test store runs no daemon. An explicit `daemon`, an op the caller
-    routes to the daemon, or `managed=False` keeps one. A bare
+    A test store runs no daemon. An explicit `daemon` or `managed=False` keeps one. A bare
     daemon client (`LocalStore`) passes `daemon=True`: it has no answer of its
     own. An unmanaged store is a daemon that someone else runs.
     """
-    asks_the_daemon = (
-        "daemon" in kwargs
-        or kwargs.get("managed") is False
-        or any(OpRoute(route) is not OpRoute.pynixd for route in kwargs.get("op_routes", {}).values())
-    )
+    asks_the_daemon = "daemon" in kwargs or kwargs.get("managed") is False
     if nix_config is None:
         nix_config = for_test_store()
     daemon_args = nix_config.to_daemon_args()
@@ -206,19 +162,15 @@ def make_test_spec(
     if owned:
         # A test store is the test's own, so pynixd may write it, as a deployment may not by default.
         kwargs.setdefault("pynixd_writes", True)
-    # The answers still on trial run in pynixd here, and on the daemon in a deployment.
     # A store without its database has no answer of pynixd's.
     if kwargs.get("use_db", owned):
-        trial = {op: route for op, route in TEST_OP_ROUTES.items() if kwargs["pynixd_writes"] or op not in _WRITES}
         if kwargs["pynixd_writes"] and not asks_the_daemon:
             kwargs["daemon"] = False
-        if kwargs.get("daemon") is False:
-            # The caller's own routes stay, so one the store cannot take still refuses.
-            trial = dict.fromkeys(trial, OpRoute.pynixd)
-            if not (asks_the_daemon or "postgres" in kwargs or kwargs.get("overlay") or kwargs.get("read_only")):
-                # `PYNIXD_STORE_DATABASE=postgres`: every store with no daemon keeps its database on the lane's server.
-                kwargs["postgres"] = lane_postgres(store_path)
-        kwargs["op_routes"] = {**trial, **kwargs.get("op_routes", {})}
+        if kwargs.get("daemon") is False and not (
+            asks_the_daemon or "postgres" in kwargs or kwargs.get("overlay") or kwargs.get("read_only")
+        ):
+            # `PYNIXD_STORE_DATABASE=postgres`: every store with no daemon keeps its database on the lane's server.
+            kwargs["postgres"] = lane_postgres(store_path)
 
     return LocalSocketStoreSpec(
         store_id=StoreId(store_id),

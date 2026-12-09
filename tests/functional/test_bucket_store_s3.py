@@ -27,7 +27,6 @@ from pynixd_store.add import AddError
 from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.source import Pieces
-from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.s3_bucket import s3_bucket
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -73,7 +72,6 @@ async def test_a_bucket_store_on_s3(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                 store_path=tmp_path / "central",
                 no_probe=True,
                 daemon=False,
-                op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
                 bucket=bucket,
             )
         )

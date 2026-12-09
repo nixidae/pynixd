@@ -19,7 +19,6 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import BuildVmSpec
-from pynixd.op_routes import OpRoute
 from pynixd.store import local_store_for
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
@@ -90,7 +89,6 @@ async def _serve(tmp_path: Path, *, experimental_features: tuple[str, ...] = ())
         store_path=root,
         no_probe=True,
         nix_config=nix_config,
-        op_routes={"BuildDerivation": OpRoute.pynixd},
         build_vm=BuildVmSpec(memory_mib=512, cpus=1),
     )
     async with Server(

@@ -1,7 +1,6 @@
 """EnsurePath and QueryValidPaths with `substitute`, from a real binary cache, on pynixd's goals.
 
-Every test store takes the `pynixd` route of EnsurePath (`TEST_OP_ROUTES`),
-so the goal engine fetches here and the daemon does not. A cache written by
+The goal engine of a store pynixd manages fetches here; no daemon runs. A cache written by
 `nix copy` stands for the substituter, served over HTTP and read as a
 `file://` directory, or written to an S3 bucket, configured in pynixd or named by the client: a fake
 answer proves nothing about what a remote holds.

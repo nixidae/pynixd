@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.store import Store, local_store_for
-from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.import_lab import REFS, rows
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -33,7 +32,6 @@ async def test_a_text_file_takes_the_path_nix_gives_it(tmp_path: Path) -> None:
         store_path=store_path,
         no_probe=True,
         daemon=False,
-        op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
     )
     store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}

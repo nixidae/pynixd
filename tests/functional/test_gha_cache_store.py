@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import GhaCacheSpec
-from pynixd.op_routes import OpRoute
 from pynixd.store import Store, local_store_for
 from tests._conftest.gha_cache_fake import serve_fake_gha_cache
 from tests._conftest.nix_config import for_test_store
@@ -62,7 +61,6 @@ async def test_a_built_output_reaches_a_fresh_store_through_the_cache(tmp_path: 
                 store_path=tmp_path / name,
                 no_probe=True,
                 nix_config=for_test_store(substituters=()),
-                op_routes={"BuildDerivation": OpRoute.pynixd},
             )
             cache = GhaCacheSpec(credentials_file=credentials).to_store("gha")
             stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec), StoreId("gha"): cache}

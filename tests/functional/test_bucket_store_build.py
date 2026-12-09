@@ -19,11 +19,9 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec, SSHSubprocessStoreSpec
 from pynixd.nar import NarRegular, write_nar
-from pynixd.op_routes import OpRoute
 from pynixd.store import SSHSubprocessStore, local_store_for
 from pynixd.store.bucket_store import BucketStore
 from pynixd_store.store_path import StorePath
-from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -55,7 +53,6 @@ async def test_a_bucket_store_builds_on_a_builder_and_keeps_the_references(tmp_p
         store_path=tmp_path / "builder",
         no_probe=True,
         nix_config=for_test_store(substituters=()),
-        op_routes={"BuildDerivation": OpRoute.pynixd},
     )
     async with Server(
         stores={StoreId("local"): local_store_for(builder_spec)},
@@ -83,7 +80,6 @@ async def test_a_bucket_store_builds_on_a_builder_and_keeps_the_references(tmp_p
                 no_probe=True,
                 daemon=False,
                 nix_config=for_test_store(substituters=()),
-                op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
                 bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key),
             )
         )
@@ -124,7 +120,6 @@ async def _bucket_server(tmp_path: Path) -> AsyncIterator[str]:
             no_probe=True,
             daemon=False,
             nix_config=for_test_store(substituters=()),
-            op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
             bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key),
         )
     )

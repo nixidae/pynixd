@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from pynixd.op_routes import OpRoute
+from tests._conftest.sides import Side
 from tests.conftest import NIX_BIN, run_subproc
 from tests.functional.test_local_build_parity import _serve
 
@@ -30,8 +30,8 @@ COMMANDS: dict[str, tuple[str, ...]] = {
 }
 
 
-async def _run(tmp_path: Path, route: OpRoute, command: str) -> tuple[int, str]:
-    spec_args: dict[str, Any] = {"daemon": False} if route is OpRoute.pynixd else {}
+async def _run(tmp_path: Path, route: Side, command: str) -> tuple[int, str]:
+    spec_args: dict[str, Any] = {"daemon": False} if route is Side.pynixd else {}
     serve = tmp_path / f"{command}-{route.name}"
     serve.mkdir()
     unreadable = serve / "cache"
@@ -63,8 +63,8 @@ async def _run(tmp_path: Path, route: OpRoute, command: str) -> tuple[int, str]:
 
 @pytest.mark.parametrize("command", sorted(COMMANDS))
 async def test_a_substituter_only_a_daemon_reaches_is_left_out_with_no_daemon(tmp_path: Path, command: str) -> None:
-    there = await _run(tmp_path, OpRoute.daemon, command)
-    here = await _run(tmp_path, OpRoute.pynixd, command)
+    there = await _run(tmp_path, Side.daemon, command)
+    here = await _run(tmp_path, Side.pynixd, command)
 
     assert there[0] == 0, there
     assert here == there

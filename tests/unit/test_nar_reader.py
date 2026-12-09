@@ -16,7 +16,6 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec
 from pynixd.exceptions import BackendError
 from pynixd.nar import NarRegular, write_nar
-from pynixd.op_routes import OpRoute
 from pynixd.serde import StorePath
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
@@ -36,9 +35,7 @@ NAR = write_nar(NarRegular(b"hello"))
 def _store(root: Path) -> ServedLocalStore:
     (root / "nix" / "store").mkdir(parents=True)
     (root / "nix" / "store" / NAME).write_bytes(b"hello")
-    store = local_store_for(
-        LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=root, op_routes={"NarFromPath": OpRoute.pynixd})
-    )
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=root))
 
     def _no_daemon() -> None:
         raise AssertionError("the pynixd route opened a daemon connection")

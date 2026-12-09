@@ -100,9 +100,6 @@ let
             managed = true;
           }
           // lib.optionalAttrs (feature == krunFeature) {
-            # pynixd builds, not the daemon: only pynixd's builder has the VM. A route to pynixd for a write
-            # needs `pynixd_writes`, or the store refuses to start.
-            op_routes.BuildDerivation = "pynixd";
             pynixd_writes = true;
             build_vm = {
               memory_mib = 512;
@@ -111,7 +108,6 @@ let
             };
           }
           // lib.optionalAttrs (sandboxed feature) {
-            op_routes.BuildDerivation = "pynixd";
             pynixd_writes = true;
             sibling_sandbox = rendezvous;
           }
@@ -521,7 +517,6 @@ vivariumLib.mkTest {
           type = "local-socket";
           store_path = "/var/lib/pynixd-helper";
           managed = true;
-          op_routes.BuildDerivation = "pynixd";
           pynixd_writes = true;
           systems = [ system ];
           system_features = [ helperFeature ];

@@ -12,7 +12,6 @@ import contextlib
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextvars import ContextVar
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, TypeVar, cast
 
 import anyio
@@ -60,10 +59,8 @@ if TYPE_CHECKING:
     from ..connection import Connection
     from ..daemon_extensions.query_closure import QueryClosureResponse
     from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoResponse
-    from ..op_routes import OpRoute
     from ..serde import DrvOutput, Realisation
     from ..state_models import ExperimentRow
-    from .engine_store import EngineStore
     from .sandbox_builder import PostBuildHook, SandboxBuilder
     from .scheduled import ScheduledStore
 
@@ -129,12 +126,8 @@ class Store(ABC):
     """pynixd's sandbox, which builds into this store; only a store whose files are on this machine has one."""
     post_build_hook: PostBuildHook | None = None
     """Nix's post-build hook of this store, which a build on another store runs too; every local store has one."""
-    engine_store: EngineStore | None = None
-    """The engine store that a routed store holds (`engine_store_of`); an engine store is its own."""
     auto_gc: AutoGcService | None = None
     """`min-free` collection (`auto_gc.py`), for a store whose paths are on this machine's disk."""
-    routes: Mapping[int, OpRoute] = MappingProxyType({})
-    """Who answers each operation pynixd can answer here (`op_routes.py`, `route_of`); one with none is the daemon's."""
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

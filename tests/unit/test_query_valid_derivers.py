@@ -52,7 +52,7 @@ def _store_db(root: Path) -> None:
 async def _derivers(root: Path, path: str) -> set[str]:
     store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
     async with await LocalStoreDB.open(StoreLayout.chroot(root)) as store.engine.db:
-        answer = await store.engine_store.own_query_valid_derivers(QueryValidDeriversRequest(path=StorePath(path=path)))
+        answer = await store.own_query_valid_derivers(QueryValidDeriversRequest(path=StorePath(path=path)))
     return {str(found) for found in answer.paths}
 
 

@@ -16,7 +16,6 @@ from pynixd.store import ExternalUnixStore
 from pynixd.store.base import get_current_system
 from pynixd.store.bucket_store import BucketStore
 from pynixd_store.store_path import StorePath
-from tests._conftest.config import TEST_OP_ROUTES
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 NAME = "bucket-builds-nothing"
@@ -52,7 +51,6 @@ async def test_a_bucket_store_runs_no_build(tmp_path: Path) -> None:
             store_path=root,
             no_probe=True,
             daemon=False,
-            op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
             bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key),
         )
     )

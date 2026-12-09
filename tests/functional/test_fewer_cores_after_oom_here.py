@@ -16,7 +16,6 @@ from pynixd.store import Store, local_store_for
 from pynixd_store.builder import local as local_builder
 from pynixd_store.builder.local import LocalBuildResult
 from pynixd_store.builder.usage import BuildUsage, UsageSource
-from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.execution import request, sandbox_settings
 from tests.conftest import make_test_spec
 
@@ -60,7 +59,6 @@ async def test_the_oom_killer_halves_the_cores_until_another_failure(
         store_path=store_path,
         no_probe=True,
         daemon=False,
-        op_routes={op: "pynixd" for op in TEST_OP_ROUTES},
     )
     store = local_store_for(spec)
     sandbox = store.sandbox_builder

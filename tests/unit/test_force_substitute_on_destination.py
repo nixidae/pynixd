@@ -27,10 +27,10 @@ from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.proxy import DaemonProxy
 from pynixd.serde import QueryValidPathsRequest, QueryValidPathsResponse, StorePath
 from pynixd.store import local_store_for
-from tests._conftest.not_routed import NotRouted
+from tests._conftest.not_a_store import NotAStore
 
 
-class _RecordingStore(NotRouted):
+class _RecordingStore(NotAStore):
     """A local store that answers empty and keeps what it was asked."""
 
     def __init__(self) -> None:
@@ -102,4 +102,4 @@ async def test_the_sqlite_fast_path_yields_on_substitute() -> None:
     database is touched.
     """
     store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=Path("/"), daemon=False))
-    assert await store.engine_store.own_query_valid_paths(QueryValidPathsRequest(paths=set(), substitute=1)) is None
+    assert await store.own_query_valid_paths(QueryValidPathsRequest(paths=set(), substitute=1)) is None
