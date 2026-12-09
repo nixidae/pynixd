@@ -178,11 +178,15 @@ class TestSubstitutePaths:
         assert client.logs[-1] == f"\x1b[35;1mwarning:\x1b[0m build of {magenta(names)} failed\n"
 
 
-def _local(root: Path, **routes: OpRoute) -> ServedLocalStore:
+def _local(root: Path) -> ServedLocalStore:
+    """A store pynixd manages: it runs no daemon."""
+    return local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root, daemon=False))
+
+
+def _relay(root: Path) -> ServedLocalStore:
+    """A store pynixd relays to a daemon."""
     return local_store_for(
-        LocalSocketStoreSpec(
-            store_id=StoreId("local"), store_path=root, op_routes=routes, pynixd_writes=True, daemon=True
-        )
+        LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root, managed=False, socket_path=root / "d.sock")
     )
 
 
@@ -191,16 +195,14 @@ class _Queue(ServesAsBackends):
 
 
 class TestWhoSubstitutes:
-    async def test_the_daemon_by_default(self, tmp_path: Path) -> None:
-        assert not await pynixd_substitutes(_local(tmp_path), _Client(), _Queue())  # type: ignore[arg-type]  # fakes
+    async def test_pynixd_into_a_store_it_manages(self, tmp_path: Path) -> None:
+        assert await pynixd_substitutes(_local(tmp_path), _Client(), _Queue())  # type: ignore[arg-type]  # fakes
 
-    async def test_pynixd_on_the_pynixd_route_of_ensure_path(self, tmp_path: Path) -> None:
-        store = _local(tmp_path, EnsurePath=OpRoute.pynixd)
-        assert await pynixd_substitutes(store, _Client(), _Queue())  # type: ignore[arg-type]  # fakes
+    async def test_the_daemon_into_a_relay(self, tmp_path: Path) -> None:
+        assert not await pynixd_substitutes(_relay(tmp_path), _Client(), _Queue())  # type: ignore[arg-type]  # fakes
 
     async def test_the_daemon_without_a_queue(self, tmp_path: Path) -> None:
-        store = _local(tmp_path, EnsurePath=OpRoute.pynixd)
-        assert not await pynixd_substitutes(store, _Client(), None)  # type: ignore[arg-type]  # fakes
+        assert not await pynixd_substitutes(_local(tmp_path), _Client(), None)  # type: ignore[arg-type]  # fakes
 
     def test_the_route_needs_pynixd_writes(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="writes the store"):

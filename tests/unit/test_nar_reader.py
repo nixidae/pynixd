@@ -48,9 +48,11 @@ def _store(root: Path) -> ServedLocalStore:
 
 
 def _relay(root: Path) -> LocalStore:
-    """A store pynixd relays to the machine's daemon: every NAR read takes a daemon connection."""
+    """A store pynixd relays to a daemon: every NAR read takes a daemon connection."""
     return LocalStore(
-        LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=root, managed=False, use_db=False)
+        LocalSocketStoreSpec(
+            store_id=StoreId("nar-reader"), store_path=root, managed=False, socket_path=root / "daemon.sock"
+        )
     )
 
 

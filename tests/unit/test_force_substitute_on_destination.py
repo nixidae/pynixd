@@ -97,14 +97,9 @@ async def test_the_sqlite_fast_path_yields_on_substitute() -> None:
     """SQLite holds no substituter, so it must not answer a substitute query.
 
     Answering from the mirror would call a path the substituters hold
-    invalid. Yielding (`None`) falls through to the wire in
-    `DaemonStore.execute`, where the daemon substitutes first. The store is
-    never started here: the yield happens before any database is touched.
+    invalid. Yielding (`None`) leaves the answer to a path that substitutes
+    first. The store is never started here: the yield happens before any
+    database is touched.
     """
-    store = local_store_for(
-        LocalSocketStoreSpec(
-            store_id=StoreId("local"),
-            store_path=Path("/"),
-        )
-    )
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=Path("/"), daemon=False))
     assert await store.engine_store.own_query_valid_paths(QueryValidPathsRequest(paths=set(), substitute=1)) is None

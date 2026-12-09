@@ -268,7 +268,9 @@ def test_the_module_s_setting_reaches_the_local_store(declared: bool) -> None:
     """sg1's settings as its NixOS module renders them: a top-level `pressure`, and `stores.local` without one."""
     rendered: dict[str, object] = {"unix_path": None, "pressure": {"build_cgroup": str(UNIT)}}
     if declared:
-        rendered["stores"] = {"local": {"type": "local-socket", "monitor": False, "gc_target_usage": 0.5}}
+        rendered["stores"] = {
+            "local": {"type": "local-socket", "managed": True, "monitor": False, "gc_target_usage": 0.5}
+        }
 
     client = PynixdSettings.model_validate(rendered).to_stores()[LOCAL_STORE_ID].daemon_client
 
