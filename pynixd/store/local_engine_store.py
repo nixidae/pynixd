@@ -52,8 +52,6 @@ class LocalEngineStore(
         if spec.bucket is not None:
             raise TypeError(f"store {spec.store_id} keeps its paths in a bucket: `local_store_for` builds its store")
         mode = spec.mode
-        if mode.has_daemon:
-            raise TypeError(f"store {spec.store_id} runs a daemon: `local_store_for` builds its store")
         super().__init__(
             spec,
             routes_for(EngineStore.OWNED, spec.op_routes, has_daemon=False, pynixd_writes=mode.pynixd_writes),

@@ -39,7 +39,7 @@ class BucketStore(
         mode = spec.mode
         super().__init__(
             spec,
-            routes_for(EngineStore.OWNED, spec.op_routes, has_daemon=mode.has_daemon, pynixd_writes=mode.pynixd_writes),
+            routes_for(EngineStore.OWNED, spec.op_routes, has_daemon=False, pynixd_writes=mode.pynixd_writes),
         )
         #: Nix's post-build hook, after a build into this store on another one.
         self.post_build_hook: PostBuildHook = PostBuildHook(self, spec)

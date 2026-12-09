@@ -43,7 +43,6 @@ from ..session import current, detached
 from ..write_router import Dump, Write, WriteClient, WriteRouter
 from .base import Store, marking
 from .daemon_writes import DaemonWrites
-from .local_daemon import LocalStore
 from .marks import referenced_paths
 from .nar_reader import NarReader
 from .no_daemon import NoDaemonStore
@@ -79,18 +78,19 @@ class EngineStore(Store):
     """The engine of one store (`StoreEngine`): its catalog, its content, its lower part, and the writer over them.
 
     The host (`LocalHost`) is this machine's side of the store: its nix.conf, its Nix version, its temporary roots,
-    its path-info cache, and the daemon client when the mode runs a daemon. The engine store holds the host's
-    lifetime, and the engine opens inside it: the daemon creates the database, and `open_local_store` reads the
-    Nix version that the host learns as it starts.
+    its path-info cache. It runs no daemon. The engine store holds the host's lifetime, and the engine opens inside
+    it: `open_local_store` creates the database and reads the Nix version that the host learns as it starts.
     """
 
     def __init__(self, spec: LocalSocketStoreSpec, table: Routes) -> None:
+        if spec.mode.has_daemon:
+            raise TypeError(f"store {spec.store_id} runs a daemon: it is a relay, and `spec.to_store` builds it")
         super().__init__(spec)
         #: Who answers, and whether the storage may change (`pynixd/store_mode.py`).
         self.mode = spec.mode
         self.routes = table.routes
         self.configured_routes = table.configured
-        self.host: LocalStore | NoDaemonStore = (LocalStore if self.mode.has_daemon else NoDaemonStore)(spec)
+        self.host = NoDaemonStore(spec)
         self.engine_store: EngineStore = self
         # One cache: an engine write forgets the entry that a daemon answer reads.
         self.path_info_cache = self.host.path_info_cache
@@ -173,12 +173,12 @@ class EngineStore(Store):
     # ── The host ───────────────────────────────────────────────────
 
     @property
-    def daemon_client(self) -> LocalStore | NoDaemonStore:
+    def daemon_client(self) -> NoDaemonStore:
         return self.host
 
     @property
-    def local_builder(self) -> LocalStore | NoDaemonStore | None:
-        """The daemon, or pynixd's own builder when the mode runs none; none for a store with no files here."""
+    def local_builder(self) -> NoDaemonStore | None:
+        """pynixd's own builder; none for a store with no files here."""
         return None if self.bucket is not None else self.host
 
     @property
@@ -197,9 +197,7 @@ class EngineStore(Store):
         return None
 
     def _probes_own_builder(self) -> bool:
-        return (
-            isinstance(self.host, NoDaemonStore) and self.host.probes_own_builder and self.sandbox_builder is not None
-        )
+        return self.host.probes_own_builder and self.sandbox_builder is not None
 
     @property
     def is_healthy(self) -> bool:
@@ -215,11 +213,9 @@ class EngineStore(Store):
 
     @property
     def keeps_provenance(self) -> bool:
-        """Both writers and the fast reads keep it: the database, when pynixd reads one, and the daemon, when one runs."""
+        """The database keeps it, when pynixd reads one with the column."""
         db = self.engine.db
-        if db.active and not db.sql.nix.provenance:
-            return False
-        return self.host.keeps_provenance if self.mode.has_daemon else db.active
+        return db.active and db.sql.nix.provenance
 
     async def trust_policy(self) -> TrustPolicy:
         return await self.host.trust_policy()
@@ -283,11 +279,8 @@ class EngineStore(Store):
         return self.engine.db
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
-        """The engine's parse of the file; the daemon reads one the engine cannot, when the mode runs one."""
-        parsed = await self.engine.read_derivation(str(drv_store_path))
-        if parsed is not None or not self.mode.has_daemon:
-            return parsed
-        return await self.host.read_derivation(drv_store_path)
+        """The engine's parse of the file."""
+        return await self.engine.read_derivation(str(drv_store_path))
 
     # ── Nix's store methods, over the engine ─────────────────────────
 
@@ -514,14 +507,12 @@ class EngineStore(Store):
         return None
 
     async def own_build_derivation(self, request: Any, suppress_last: bool = False) -> Any:
-        """pynixd's sandbox builds it (`SandboxBuilder.build_derivation`), or `None` and the daemon does.
+        """pynixd's sandbox builds it (`SandboxBuilder.build_derivation`).
 
         The scheduler refuses what no store builds when it places it; op 36 here has no scheduler.
         """
         if self.sandbox_builder is not None:
             return await self.sandbox_builder.build_derivation(request)
-        if self.mode.has_daemon:
-            return None
         return input_rejected(
             f"store {magenta(self.store_id)} keeps no files on this machine, so pynixd builds nothing into it, "
             "and it runs no daemon: a build needs a remote builder"
@@ -876,9 +867,9 @@ class EngineStore(Store):
         else:
             if self.mode.read_only:
                 await anyio.to_thread.run_sync(check_read_only_store, self.layout)
-            elif not self.mode.has_daemon:
-                # A daemon opens its store when it starts; with none, pynixd opens it. An overlay
-                # opens its lower store as a plain local store, which makes it (`local-overlay-store.cc:50`).
+            else:
+                # pynixd opens the store. An overlay opens its lower store as a plain local store,
+                # which makes it (`local-overlay-store.cc:50`).
                 config = await self.engine.nix_config()
                 layouts = [self.layout]
                 if self.engine.lower is not None and self.engine.lower.makes_store:
