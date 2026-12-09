@@ -1,7 +1,7 @@
-"""ManagedDaemon: the `nix daemon` process pynixd runs for a private store, and its socket.
+"""ManagedDaemon: a `nix daemon` process a test runs over a test store, and its socket.
 
-`docs/design/store-architecture.md`, "Services, the host and configuration". `LocalStore` talks to the socket and
-holds one of these when its store is `managed`; the machine's own daemon is never pynixd's to start or stop.
+pynixd runs no daemon: a store it manages has none, and a relay talks to a daemon someone else runs. The tests run
+this one as the reference that pynixd's answers are compared with (`reference_daemon.py`).
 """
 
 from __future__ import annotations
@@ -20,19 +20,18 @@ from typing import TYPE_CHECKING
 import anyio
 import structlog
 
-from ..connection import Connection
-from ..line_reader import LineReader
-from ..unix_socket import open_unix_connection
-from ..wire import UnixNixReader, UnixNixWriter
+from pynixd.connection import Connection
+from pynixd.line_reader import LineReader
+from pynixd.unix_socket import open_unix_connection
+from pynixd.wire import UnixNixReader, UnixNixWriter
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from anyio.abc import ByteReceiveStream, Process
 
+    from pynixd.store.local_host import LocalHost
     from pynixd_store.background import Background
-
-    from .local_host import LocalHost
 
 
 log = structlog.get_logger(__name__)

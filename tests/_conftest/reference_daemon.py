@@ -18,9 +18,9 @@ from typing import TYPE_CHECKING
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.store.local_daemon import LocalStore
-from pynixd.store.managed_daemon import ManagedDaemon
 from pynixd.store.no_daemon import NoDaemonStore
 from pynixd_store.background import Background
+from tests._conftest.managed_daemon import ManagedDaemon
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator

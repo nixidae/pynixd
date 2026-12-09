@@ -1,6 +1,4 @@
-"""
-Local Nix daemon store implementation.
-"""
+"""A relay: the client of a Nix daemon that pynixd does not run, over its Unix socket."""
 
 from __future__ import annotations
 
@@ -20,7 +18,6 @@ from ..unix_socket import _SUN_PATH_MAX, open_unix_connection
 from ..wire import UnixNixReader, UnixNixWriter
 from .daemon import DaemonStore
 from .local_host import LocalHost
-from .managed_daemon import ManagedDaemon
 
 if TYPE_CHECKING:
     from pynixd_store.drv_parser import Derivation
@@ -40,7 +37,7 @@ log = structlog.get_logger(__name__)
 # gets a working socket. Python has no such helper, and `socket.connect()`
 # with the absolute path answers `OSError: AF_UNIX path too long`.
 # Measured: a 129 byte path binds through `chdir` and refuses an absolute
-# `connect`. Before the reroute, the socket file existed, `ManagedDaemon._probe_socket`
+# `connect`. Before the reroute, the socket file existed, a daemon's start-up probe
 # could not reach it, and pynixd waited the whole budget and then reported
 # `(the daemon wrote nothing)` -- which was true of the daemon and said
 # nothing about the fault. Issue #44.
@@ -49,8 +46,7 @@ log = structlog.get_logger(__name__)
 def _refuse_a_socket_path_python_cannot_reach(socket_path: Path) -> None:
     """Fail now, with the number, rather than after the start-up budget.
 
-    Checked before the spawn and for the system daemon as well: the limit is
-    a property of the path, and both cases connect to one. On Linux a long
+    The limit is a property of the path. On Linux a long
     path whose base name fits is reachable through `/proc/self/fd`
     (`open_unix_connection` does that), so only the rest is refused here.
     """
@@ -67,17 +63,10 @@ def _refuse_a_socket_path_python_cannot_reach(socket_path: Path) -> None:
 
 
 class LocalStore(LocalHost, DaemonStore):
-    """Connects to a local nix-daemon via Unix socket.
+    """Connects to a Nix daemon that pynixd does not run, via its Unix socket.
 
-    Manages a private daemon subprocess for isolated store paths. The root
-    store instead connects to the host's system daemon: its store database is
-    protected and cannot safely be served by an unprivileged private daemon.
-    A managed socket is placed at
-    ``<store_path>/<socket_path>`` and the daemon is told about it via
-    NIX_DAEMON_SOCKET_PATH.
-
-    If the configured socket_path is relative (the default), it is
-    resolved relative to store_path. Absolute socket_paths are used as-is.
+    An absolute `socket_path` names the daemon's socket. A relative one names
+    the machine's daemon, which the spec allows only for the store at `/`.
     """
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
@@ -85,58 +74,25 @@ class LocalStore(LocalHost, DaemonStore):
         super().__init__(spec)
 
         socket_path = spec.socket_path or Path("pynixd-nix")
-        if socket_path.is_absolute():
-            self.socket_path = socket_path
-        elif not self.managed:
-            self.socket_path = Path("/nix/var/nix/daemon-socket/socket")
-        else:
-            # A relative path is a name under the `daemon-socket` directory
-            # of the state of this store. The old default joined
-            # `nix/var/nix/daemon-socket/pynixd-nix` to the store root, which
-            # gives the same path for a chroot store and the wrong one for a
-            # relocated store.
-            self.socket_path = self.layout.socket_path(socket_path.name)
-
-        #: The private daemon pynixd runs for a managed store; the machine's own daemon is never pynixd's.
-        self.daemon: ManagedDaemon | None = (
-            ManagedDaemon(self, self.socket_path, self._background) if self.managed else None
-        )
-
-    async def start(self, sync_paths: bool = True) -> None:
-        """Spawn managed daemon and initialize the store."""
-        try:
-            await super().start(sync_paths=sync_paths)
-        except BaseException:
-            # **A daemon spawned here has no other owner until `start` ends.**
-            # `Server.__aenter__` calls this, so a raise means `__aexit__`
-            # never runs and `close()` never reaps what `ensure_daemon` left.
-            # Measured in CI: `probe()` raised on a daemon that refused it,
-            # 149 fixtures failed at setup, and one leftover `nix` kept pytest
-            # from exiting for six hours after it had printed its summary.
-            # Issue #47.
-            await self._kill_daemon()
-            raise
+        self.socket_path = socket_path if socket_path.is_absolute() else Path("/nix/var/nix/daemon-socket/socket")
 
     async def _prepare(self) -> None:
-        """What `start` needs before the shared part: here, a daemon to talk to."""
+        """What `start` needs before the shared part: a daemon to talk to."""
         await self.ensure_daemon()
 
     @property
     def _features_from_config(self) -> bool:
-        """True for the machine's own daemon: a managed one is probed."""
-        return not self.managed
+        """True: the daemon builds what its nix.conf says, and pynixd probes no daemon it does not run."""
+        return True
 
     async def ensure_daemon(self) -> None:
-        """Ensure a daemon is reachable: the managed one, started once, or the machine's own socket."""
+        """Refuse a daemon socket that is not there, or that no connect can reach."""
         _refuse_a_socket_path_python_cannot_reach(self.socket_path)
-        if self.daemon is None:
-            if not await anyio.Path(self.socket_path).exists():
-                raise RuntimeError(f"System Nix daemon socket does not exist: {self.socket_path}")
-            return
-        await self.daemon.start()
+        if not await anyio.Path(self.socket_path).exists():
+            raise RuntimeError(f"Nix daemon socket does not exist: {self.socket_path}")
 
     async def create_conn(self) -> Connection:
-        """Connect to the (managed or system) Nix daemon via Unix socket."""
+        """Connect to the Nix daemon via its Unix socket."""
         await self.ensure_daemon()
         conn_id = f"{self.store_id}-{self.conn_counter}"
         log.debug(
@@ -159,13 +115,7 @@ class LocalStore(LocalHost, DaemonStore):
         return await DaemonStore.read_derivation(self, drv_store_path)
 
     async def close(self) -> None:
-        """Close stores, stop monitor and terminate managed daemon if any."""
+        """Close the connections and stop the monitor. The daemon is not pynixd's to stop."""
         await super().close()
         if self.monitor:
             self.monitor.stop()
-        await self._kill_daemon()
-
-    async def _kill_daemon(self) -> None:
-        """Stop the managed daemon (`ManagedDaemon.stop`); the machine's own is never pynixd's to stop."""
-        if self.daemon is not None:
-            await self.daemon.stop()

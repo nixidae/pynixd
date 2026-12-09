@@ -193,7 +193,7 @@ class LocalHost(ScheduledStore):
         return True
 
     def config_arguments(self) -> list[str]:
-        """What the managed daemon's command line sets of its settings; none for a daemon pynixd did not start."""
+        """What a `nix` command line over this store sets of its settings; none for a store pynixd does not manage."""
         if not self.managed:
             return []
         return [

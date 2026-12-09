@@ -673,27 +673,25 @@ class LocalSocketStoreSpec(StoreSpecBase):
     """
 
     socket_path: Path = Path("pynixd-nix")
-    """Where the managed daemon listens.
+    """Where a relay's daemon listens.
 
-    An absolute path is used as it is. A relative one is a name under
-    `<state_dir>/daemon-socket/`, which is where Nix puts its own socket. The
-    value was `nix/var/nix/daemon-socket/pynixd-nix` and it was joined to the
-    store root, which gives the same path for a chroot store and no path at
-    all for a relocated one.
+    An absolute path names the daemon's socket. A relative one names the
+    machine's daemon, `/nix/var/nix/daemon-socket/socket`, which the spec
+    allows only for the store at `/`.
     """
 
     managed: bool | None = None
-    """Whether pynixd runs the daemon itself, rather than using the machine's.
+    """Whether pynixd serves the store itself, with no daemon, rather than relaying to a daemon.
 
     `None` derives it: a relocated store, or a store root that is not `/`, is
     always ours to serve. That inference reads a store at `/` as the store of
-    the machine, whose database is protected and cannot safely be served by an
-    unprivileged private daemon.
+    the machine, whose daemon pynixd relays to.
 
     Set `True` where that premise is false. A container can hold its own store
     at `/`, with its own `db/db.sqlite` and root in its own namespace, and no
     system daemon at all. Nothing about the store path says so, which is why
-    the inference cannot see it. `False` demands the system daemon.
+    the inference cannot see it. `False` relays to a daemon: the machine's, or
+    the one `socket_path` names.
 
     nixkube's builder Pods are the case this exists for: each one mounts a
     copy-on-write volume seeded from the node store, keeping the same store
