@@ -41,10 +41,9 @@ from pynixd.daemon_extensions import (
 from pynixd.gc import Collector
 from pynixd.serde import ValidPathInfo
 from pynixd.session import Session, entered
-from pynixd.store.abilities import IndexedStore, PolicyGcStore
+from pynixd.store.abilities import DeadDeleted, IndexedStore, PolicyGcStore
 from pynixd.store.base import marking
 from pynixd_store.gc import GarbagePlanner
-from tests._conftest.engine_gc import CollectsOnEngine
 from tests._conftest.not_routed import NotRouted
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
@@ -93,7 +92,7 @@ class FakeLayout:
 @dataclass
 @IndexedStore.register
 @PolicyGcStore.register
-class FakeLocal(CollectsOnEngine, NotRouted):
+class FakeLocal(NotRouted):
     """A local store with two droppable paths and an open permit."""
 
     query_closure = closure_over_execute
@@ -157,9 +156,9 @@ class FakeLocal(CollectsOnEngine, NotRouted):
     async def probe(self) -> None:
         return None
 
-    async def collect_dead(self, paths: list[str]) -> tuple[list[str], int]:
+    async def delete_dead(self, paths: list[str]) -> DeadDeleted:
         self.deleted.extend(paths)
-        return paths, sum(self.sizes[path] for path in paths)
+        return DeadDeleted(frozenset(paths), sum(self.sizes[path] for path in paths), False)
 
     async def call(self, request: Any, **_kwargs: Any) -> Any:
         self.calls.append(f"call:{type(request).__name__}")

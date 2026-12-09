@@ -36,8 +36,7 @@ from pynixd.daemon_extensions import (
 from pynixd.exceptions import GCNotPermittedError
 from pynixd.gc import Collector
 from pynixd.serde import ValidPathInfo
-from pynixd.store.abilities import IndexedStore, PolicyGcStore
-from tests._conftest.engine_gc import CollectsOnEngine
+from pynixd.store.abilities import DeadDeleted, IndexedStore, PolicyGcStore
 from tests._conftest.not_routed import NotRouted
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
@@ -66,7 +65,7 @@ def _weighed(path: str, nar_size: int) -> ValidPathInfo:
 @dataclass
 @IndexedStore.register
 @PolicyGcStore.register
-class FakeLocal(CollectsOnEngine, NotRouted):
+class FakeLocal(NotRouted):
     """A local store with one droppable path and an unset permit."""
 
     query_closure = closure_over_execute
@@ -109,10 +108,10 @@ class FakeLocal(CollectsOnEngine, NotRouted):
     async def probe(self) -> None:
         return None
 
-    async def collect_dead(self, paths: list[str]) -> tuple[list[str], int]:
+    async def delete_dead(self, paths: list[str]) -> DeadDeleted:
         self.collections += 1
         self.deleted.extend(paths)
-        return paths, len(paths)
+        return DeadDeleted(frozenset(paths), len(paths), False)
 
     async def call(self, request: Any, **_kwargs: Any) -> Any:
         self.calls.append(f"call:{type(request).__name__}")

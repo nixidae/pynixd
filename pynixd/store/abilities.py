@@ -12,6 +12,7 @@ of the design.
 from __future__ import annotations
 
 from abc import abstractmethod
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
 from ..exceptions import PynixdError
@@ -127,6 +128,16 @@ class GcStore(Ability):
     operation_name = "Garbage collection"
 
 
+@dataclass(frozen=True, slots=True)
+class DeadDeleted:
+    """What `PolicyGcStore.delete_dead` deleted of the paths it was given."""
+
+    deleted: frozenset[str]
+    freed: int
+    failed: bool
+    """An error stopped the collection; the paths before it are gone, and `freed` is 0."""
+
+
 class PolicyGcStore(GcStore):
     """Collects by pynixd's policy (age, liveness, held-by): pynixd's ops 101 and 110."""
 
@@ -135,6 +146,14 @@ class PolicyGcStore(GcStore):
     @abstractmethod
     def garbage_planner(self) -> GarbagePlanner:
         """What PolicyGC reads of this store: its roots, its database, and the disk that holds its files."""
+
+    @abstractmethod
+    async def delete_dead(self, paths: list[str]) -> DeadDeleted:
+        """Nix's `DELETE_DEAD` within *paths*: each one no root, temporary root or unnamed referrer needs.
+
+        One collection for all of *paths*: the lock, the roots socket and the walk of the roots once. A path
+        that something still needs stays, where `DELETE_SPECIFIC` would refuse the whole request.
+        """
 
 
 class LogStore(Ability):

@@ -16,6 +16,8 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from nix_daemon_protocol import CollectGarbageRequest, GCAction
+from nix_daemon_protocol.collect_garbage import GCPaths
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.nar_from_path import NarFromPathRequest
 from nix_daemon_protocol.operations import STANDARD_OPERATIONS
@@ -23,6 +25,7 @@ from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import unclean
 from pynixd_store.bucket_content import BucketContent
+from pynixd_store.collect import LinksCleanup
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
@@ -41,6 +44,7 @@ from ..op_routes import OpRoute, Owned, Routes
 from ..serde import StorePath
 from ..session import current, detached
 from ..write_router import Dump, Write, WriteClient, WriteRouter
+from .abilities import DeadDeleted
 from .base import Store, marking
 from .daemon_writes import DaemonWrites
 from .marks import referenced_paths
@@ -69,6 +73,8 @@ if TYPE_CHECKING:
     from ..trust import TrustPolicy
 
 log = structlog.get_logger(__name__)
+
+_MAX_FREED = 2**63 - 1
 
 _HASH_PART_LENGTH = 32  # `StorePath::HashLen`
 _OP_NAMES = {op.code: op.name for op in STANDARD_OPERATIONS}
@@ -645,6 +651,36 @@ class EngineStore(Store):
     async def own_query_substitutable_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
         """QuerySubstitutablePathInfos over the goals' queue (`substitutable.substitutable_path_infos`)."""
         return await substitutable.substitutable_path_infos(self.substitution_queue, request)
+
+    async def delete_dead(self, paths: list[str]) -> DeadDeleted:
+        """`PolicyGcStore.delete_dead` on the engine: one CollectGarbage request, its links pruned as the paths die.
+
+        Not groups of 100 with a bisect of each refusal, as a Nix daemon needs: one Nix call over a whole batch
+        goes silent for minutes (#10). The engine has no daemon to go silent.
+        """
+        if not paths:
+            raise ValueError("an empty DELETE_DEAD is the whole store")
+        request = CollectGarbageRequest(
+            action=GCAction.DELETE_DEAD,
+            paths_to_delete=set(),
+            gc_paths=GCPaths(paths={StorePath(path) for path in paths}),
+            ignore_liveness=False,
+            max_freed=_MAX_FREED,
+            obsolete1=0,
+            obsolete2=0,
+            obsolete3=0,
+        ).with_both_shapes()
+        try:
+            response = await self.router.collect_garbage(request, links=LinksCleanup.DYING)
+            return DeadDeleted(frozenset(str(path) for path in response.paths_deleted), response.bytes_freed, False)
+        except PynixdError:
+            # A failed unlink stops the collection with the paths before it gone, as Nix's does.
+            log.warning("gc_engine_collection_failed", paths=len(paths), exc_info=True)
+            valid = {str(path) for path in await self.engine.query_valid_paths(paths)}
+            return DeadDeleted(frozenset(paths) - valid, 0, True)
+        finally:
+            for path in paths:
+                self.forget_path_info(path)
 
     async def own_find_roots(self, request: Any, suppress_last: bool = False) -> Any:
         """FindRoots: every root and the links that name it, uncensored (`gc.cc:319`).

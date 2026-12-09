@@ -32,9 +32,8 @@ from nix_daemon_protocol import (
     LogNext,
     StorePath,
 )
-from nix_daemon_protocol.collect_garbage import GCPaths
 from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
-from pynixd_store.collect import GCSettings, LinksCleanup
+from pynixd_store.collect import GCSettings
 from pynixd_store.db_migrations import HELD_BY_TABLE
 from pynixd_store.gc import (
     SPACE_TIME,
@@ -54,15 +53,14 @@ from .daemon_extensions import (
     PynixdCollectGarbageResponse,
     PynixdGCAction,
 )
-from .exceptions import CacheFault, GCNotPermittedError, PynixdError
+from .exceptions import CacheFault, GCNotPermittedError
 from .psi import ReclaimSample
 from .session import current
 from .store.abilities import IndexedStore, PolicyGcStore, require
 from .store.base import unmarked
-from .store.engine_store import EngineStore, engine_store_of
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator
 
     from .context import PynixdContext
     from .store.base import Store
@@ -773,66 +771,17 @@ class Collector:
     async def _delete(
         self, batch: list[str], weights: dict[str, tuple[int, int]], lines: list[LogNext]
     ) -> PynixdCollectGarbageResponse:
-        """Delete the batch in one collection on the engine (`_delete_on_engine`)."""
+        """Delete the batch in one collection (`PolicyGcStore.delete_dead`)."""
         local = self.ctx.local_store
         if not batch:
             return self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
-        engine_store = engine_store_of(local)
-        if engine_store is None:
-            raise TypeError(f"store {local.store_id} collects by policy and has no engine")
+        store = require(local, PolicyGcStore)
         physical = await run_sync(physical_batch_total, batch, self.planner().real_store_dir)
-
-        async def say(text: str) -> None:
-            line = LogNext(text=text)
-            lines.append(line)
-            await _send(line)
-
         await local.probe()
-        return self._answered(await self._delete_on_engine(engine_store, batch, physical, say), lines)
-
-    async def _delete_on_engine(
-        self,
-        local: EngineStore,
-        batch: list[str],
-        physical: int | None,
-        say: Callable[[str], Awaitable[None]],
-    ) -> PynixdCollectGarbageResponse:
-        """The whole batch in one collection: Nix's `DELETE_DEAD` within named paths.
-
-        Not groups of 100 with a bisect of each refusal, as a Nix daemon needs: one Nix
-        call over a whole batch goes silent for minutes (#10). The engine has no daemon
-        to go silent, and each request is a whole collection: the lock, the roots
-        socket, the walk of the roots. One request pays them once. `DELETE_DEAD` keeps a path that a root, a temporary root or
-        an unnamed referrer needs, where `DELETE_SPECIFIC` refuses the request.
-        """
-        if not batch:
-            raise ValueError("an empty DELETE_DEAD is the whole store")
-        request = CollectGarbageRequest(
-            action=GCAction.DELETE_DEAD,
-            paths_to_delete=set(),
-            gc_paths=GCPaths(paths={StorePath(path) for path in batch}),
-            ignore_liveness=False,
-            max_freed=_MAX_FREED,
-            obsolete1=0,
-            obsolete2=0,
-            obsolete3=0,
-        ).with_both_shapes()
-        await say(f"deleting '{batch[0]}'" if len(batch) == 1 else f"deleting {len(batch)} paths")
-        try:
-            response = await local.router.collect_garbage(request, links=LinksCleanup.DYING)
-            deleted = {str(path) for path in response.paths_deleted}
-            freed = response.bytes_freed
-            failed = False
-        except PynixdError:
-            # A failed unlink stops the collection with the paths before it gone, as Nix's does.
-            log.warning("gc_engine_collection_failed", paths=len(batch), exc_info=True)
-            valid = {str(path) for path in await local.engine.query_valid_paths(batch)}
-            deleted = set(batch) - valid
-            freed = 0
-            failed = True
-        finally:
-            for path in batch:
-                local.forget_path_info(path)
+        await self._say(f"deleting '{batch[0]}'" if len(batch) == 1 else f"deleting {len(batch)} paths", lines)
+        result = await store.delete_dead(batch)
+        deleted = set(result.deleted)
+        freed = result.freed
         if physical is not None:
             remaining = (
                 0
@@ -842,13 +791,23 @@ class Collector:
             if remaining is not None:
                 freed = max(0, physical - remaining)
         kept = len(batch) - len(deleted)
-        log.info("gc_pass_done", deleted=len(deleted), kept=kept, failed=failed, bytes=freed, paths=sorted(deleted))
-        if failed:
-            await say("the collection stopped at an error; the next pass takes what it left")
+        log.info(
+            "gc_pass_done", deleted=len(deleted), kept=kept, failed=result.failed, bytes=freed, paths=sorted(deleted)
+        )
+        if result.failed:
+            await self._say("the collection stopped at an error; the next pass takes what it left", lines)
         if kept:
-            await say(f"kept {kept} paths that a root or a referrer still needs")
-        await say(f"deleted {len(deleted)} paths, {freed} bytes freed")
-        return PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in deleted}, bytes=freed)
+            await self._say(f"kept {kept} paths that a root or a referrer still needs", lines)
+        await self._say(f"deleted {len(deleted)} paths, {freed} bytes freed", lines)
+        return self._answered(
+            PynixdCollectGarbageResponse(store_paths={StorePath(p) for p in deleted}, bytes=freed), lines
+        )
+
+    @staticmethod
+    async def _say(text: str, lines: list[LogNext]) -> None:
+        line = LogNext(text=text)
+        lines.append(line)
+        await _send(line)
 
     @staticmethod
     def _disk_usage(local: Store) -> tuple[int, int] | None:
