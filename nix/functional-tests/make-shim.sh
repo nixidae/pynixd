@@ -88,8 +88,7 @@ if [[ -n "$chroot_root" ]]; then
       "store_path": "$root",
       "nix_bin": "$REAL_NIX",
       "monitor": false,
-      "probe": false,
-      "daemon": false
+      "probe": false
     }
   },
   "unix_path": "${NIX_DAEMON_SOCKET_PATH:?}",
@@ -140,8 +139,7 @@ cat > "$config" <<JSON
       "log_dir": "$log_dir",
       "nix_bin": "$REAL_NIX",
       "monitor": false,
-      "probe": false,
-      "daemon": false
+      "probe": false
     }
   },
   "unix_path": "$NIX_DAEMON_SOCKET_PATH",

@@ -2649,7 +2649,7 @@ async def _rpc_case(
 ) -> dict[str, Any]:
     expr, features = cases[case]
     nix = _nix_store_path(nix_bin)
-    spec_args: dict[str, Any] = {"daemon": False} if route is Side.pynixd else {}
+    spec_args: dict[str, Any] = {"managed": True} if route is Side.pynixd else {}
     serve = tmp_path / case
     serve.mkdir(exist_ok=True)
     async with _serve(

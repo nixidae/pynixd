@@ -54,7 +54,7 @@ async def test_the_pod_s_sandbox_builds_with_central_s_plan(tmp_path: Path) -> N
             store_id="local",
             store_path=tmp_path / "pod",
             no_probe=True,
-            daemon=False,
+            managed=True,
         )
     )
     async with Server(
@@ -82,7 +82,7 @@ async def test_a_nested_pod_s_service_forwards_to_central_and_its_sandbox_serves
             store_id="local",
             store_path=tmp_path / "pod",
             no_probe=True,
-            daemon=False,
+            managed=True,
         )
     )
     central = cast("BuildingStore", object())

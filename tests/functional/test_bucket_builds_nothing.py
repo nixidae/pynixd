@@ -50,7 +50,7 @@ async def test_a_bucket_store_runs_no_build(tmp_path: Path) -> None:
             store_id="local",
             store_path=root,
             no_probe=True,
-            daemon=False,
+            managed=True,
             bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key),
         )
     )

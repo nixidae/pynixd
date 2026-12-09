@@ -25,7 +25,7 @@ class _Asked(Exception):
 
 
 def _server() -> tuple[PynixdHttpServer, list[str]]:
-    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False, use_db=False)
+    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False)
     server = PynixdHttpServer(LocalStore(spec))
     asked: list[str] = []
 

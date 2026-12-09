@@ -1,7 +1,7 @@
 """LocalHost: what a local store knows of itself and its machine, with a daemon or without one.
 
-`LocalStore` adds a Nix daemon to it, and `NoDaemonStore` (the `daemonless`
-mode, `pynixd/store_mode.py`) adds none. Both read nix.conf in the store's
+`LocalStore` adds a Nix daemon to it for a relay, and `NoDaemonStore` adds
+none for a store pynixd manages (`LocalSocketStoreSpec.owned`). Both read nix.conf in the store's
 environment, sample the machine, and read a derivation from its file.
 nixidae/nixidae#1325.
 """
@@ -119,8 +119,9 @@ class LocalHost(ScheduledStore):
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
         super().__init__(spec)
-        if spec.mode.has_daemon is not self.runs_daemon:
-            raise ValueError(f"{type(self).__name__} cannot serve a store whose mode is {spec.mode.answers}")
+        if spec.owned is self.runs_daemon:
+            cell = "a store pynixd manages" if spec.owned else "a relay"
+            raise ValueError(f"{type(self).__name__} cannot serve {cell}")
         self.managed = spec.owned
         self.monitor_enabled = spec.monitor
         self.nix_config = spec.nix_config

@@ -42,8 +42,8 @@ class LowerPathNeedsSync(Exception):
     """The lower store holds the path, and the engine may not copy its info up.
 
     Nix answers such a query and writes the upper database in the same call.
-    pynixd without `pynixd_writes` leaves that write, and so the answer, to
-    the daemon.
+    An engine that only reads the store makes no such write, and gives no
+    such answer.
     """
 
 

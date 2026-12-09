@@ -99,7 +99,6 @@ async def test_extension_delegation(tmp_path: Path) -> None:
                 store_path=Path("/"),
                 no_probe=True,
                 managed=False,
-                use_db=False,
             ),
         )
 

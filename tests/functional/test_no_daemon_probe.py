@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 async def _started(tmp_path: Path, nix_config: NixConfig, **spec_args: Any) -> tuple[NoDaemonStore, list[Any]]:
     """Start a store with no daemon in a server, and answer its daemon side and the logs of its start."""
     spec = make_test_spec(
-        store_id="local", store_path=tmp_path / "store", nix_config=nix_config, daemon=False, **spec_args
+        store_id="local", store_path=tmp_path / "store", nix_config=nix_config, managed=True, **spec_args
     )
     store = local_store_for(spec)
     with capture_logs() as logs:

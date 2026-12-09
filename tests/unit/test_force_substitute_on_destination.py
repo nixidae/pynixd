@@ -101,5 +101,5 @@ async def test_the_sqlite_fast_path_yields_on_substitute() -> None:
     first. The store is never started here: the yield happens before any
     database is touched.
     """
-    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=Path("/"), daemon=False))
+    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=Path("/"), managed=True))
     assert await store.own_query_valid_paths(QueryValidPathsRequest(paths=set(), substitute=1)) is None

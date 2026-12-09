@@ -1,4 +1,4 @@
-"""A store spec with `daemon = false`: pynixd answers every operation, and starts and reaches no daemon."""
+"""A store pynixd manages: pynixd answers every operation, and starts and reaches no daemon."""
 
 from __future__ import annotations
 
@@ -22,9 +22,7 @@ _NIX_2_35 = {FEATURE_REALISATION_WITH_PATH, FEATURE_DELETE_DEAD_SPECIFIC_REFERRE
 
 
 def _spec(**update: Any) -> LocalSocketStoreSpec:
-    return LocalSocketStoreSpec(
-        **{"store_id": StoreId("local"), "store_path": Path("/s"), "daemon": False, "pynixd_writes": True, **update}
-    )
+    return LocalSocketStoreSpec(**{"store_id": StoreId("local"), "store_path": Path("/s"), **update})
 
 
 def test_the_host_of_a_store_pynixd_manages_runs_no_daemon() -> None:
@@ -32,10 +30,10 @@ def test_the_host_of_a_store_pynixd_manages_runs_no_daemon() -> None:
 
 
 def test_each_daemon_side_refuses_the_other_mode() -> None:
-    with pytest.raises(ValueError, match="LocalStore cannot serve a store whose mode is daemonless"):
+    with pytest.raises(ValueError, match="LocalStore cannot serve a store pynixd manages"):
         LocalStore(_spec())
     relay = LocalSocketStoreSpec(store_id=StoreId("local"), store_path=Path("/"), managed=False)
-    with pytest.raises(ValueError, match="NoDaemonStore cannot serve a store whose mode is proxy"):
+    with pytest.raises(ValueError, match="NoDaemonStore cannot serve a relay"):
         NoDaemonStore(relay)
 
 

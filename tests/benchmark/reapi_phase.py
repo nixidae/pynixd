@@ -46,8 +46,7 @@ async def _daemon(vm: Machine, *, nix: str, runner: str, toolchain: str, jobs: i
                     "nix_bin": f"{nix}/bin/nix",
                     "monitor": False,
                     "probe": False,
-                    "pynixd_writes": True,
-                    "daemon": False,
+                    "managed": True,
                 }
             },
             "ranking": {"min_free_bytes": 0},

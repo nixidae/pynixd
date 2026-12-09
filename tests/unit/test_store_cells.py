@@ -1,6 +1,6 @@
 """A local store spec names one of two cells: a store pynixd manages, with no daemon, or a relay to a daemon.
 
-Every other combination of the flags refuses, and its message says what to change. nixidae/nixidae#1855.
+Every other combination refuses, and its message says what to change. nixidae/nixidae#1855.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from pynixd.config import LocalSocketStoreSpec
-from pynixd.store_mode import Answers, Storage, StoreMode
+from pynixd.store_mode import Storage
 
 ROOT = Path("/tmp/pynixd-stores/cells")
 SOCKET = Path("/run/nix/daemon.sock")
@@ -27,24 +27,29 @@ def _spec(**fields: Any) -> LocalSocketStoreSpec:
     "fields",
     [
         pytest.param({"store_path": ROOT}, id="a-root-pynixd-owns"),
+        # `nix/functional-tests/make-shim.sh`: a test store of the nixft shim.
         pytest.param({**RELOCATED}, id="a-relocated-store"),
+        # croshome's switched hosts, and nixkube's daemonless node, controller and builder.
         pytest.param({"managed": True}, id="managed-at-root"),
-        # croshome's dynhetz, hetztop and shitbox.
-        pytest.param({"managed": True, "daemon": False, "pynixd_writes": True}, id="the-switched-hosts"),
-        # nixkube's daemonless node, controller and builder.
-        pytest.param({"daemon": False, "pynixd_writes": True}, id="nixkube-daemonless"),
-        pytest.param({"store_path": ROOT, "use_db": True}, id="use-db-said-aloud"),
-        # `nix/functional-tests/make-shim.sh`: a test store, and a chroot store of `build-remote.sh`.
-        pytest.param({**RELOCATED, "daemon": False}, id="the-nixft-shim"),
-        pytest.param({"store_path": ROOT, "daemon": False}, id="the-nixft-shim-chroot"),
     ],
 )
 def test_a_store_pynixd_manages_runs_no_daemon(fields: dict[str, Any]) -> None:
-    assert _spec(**fields).mode == StoreMode(Answers.DAEMONLESS)
+    spec = _spec(**fields)
+    assert spec.owned
+    assert spec.storage is Storage.LIVE
+    assert type(spec.to_store("cell")).__name__ == "LocalEngineStore"
 
 
 def test_a_read_only_store_is_one_pynixd_manages() -> None:
-    assert _spec(store_path=ROOT, read_only=True).mode == StoreMode(Answers.DAEMONLESS, Storage.READ_ONLY)
+    spec = _spec(store_path=ROOT, read_only=True)
+    assert spec.owned
+    assert spec.storage is Storage.READ_ONLY
+
+
+def test_immutable_storage_needs_read_only() -> None:
+    with pytest.raises(ValidationError, match="immutable needs read_only"):
+        _spec(store_path=ROOT, immutable=True)
+    assert _spec(store_path=ROOT, read_only=True, immutable=True).storage is Storage.IMMUTABLE
 
 
 @pytest.mark.parametrize(
@@ -52,34 +57,32 @@ def test_a_read_only_store_is_one_pynixd_manages() -> None:
     [
         pytest.param({}, id="the-machine-s-store"),
         pytest.param({"managed": False}, id="unmanaged-at-root"),
-        pytest.param({"managed": False, "use_db": False}, id="use-db-off-said-aloud"),
         pytest.param({"store_path": ROOT, "managed": False, "socket_path": SOCKET}, id="another-root-with-its-socket"),
-        pytest.param({"daemon": True}, id="daemon-said-aloud"),
     ],
 )
 def test_any_other_store_relays_to_its_daemon(fields: dict[str, Any]) -> None:
     spec = _spec(**fields)
-    assert spec.mode == StoreMode(Answers.PROXY)
+    assert not spec.owned
     assert type(spec.to_store("cell")).__name__ == "LocalStore"
 
 
 @pytest.mark.parametrize(
     ("fields", "message"),
     [
-        ({"store_path": ROOT, "daemon": True}, "pynixd runs no Nix daemon for a store it manages"),
-        ({"store_path": ROOT, "pynixd_writes": False}, "pynixd writes a store it manages"),
-        ({"store_path": ROOT, "use_db": False}, "pynixd reads the database of a store it manages"),
         ({"managed": False, "read_only": True}, "read_only needs a store pynixd serves"),
-        ({"managed": True, "daemon": True}, "pynixd runs no Nix daemon for a store it manages"),
-        ({"use_db": True}, "a relay reads no database"),
-        ({"pynixd_writes": True}, "a relay writes nothing"),
         ({"store_path": ROOT, "managed": False}, "needs its daemon's socket_path"),
-        ({"managed": False, "daemon": False}, "daemon = false needs a store pynixd manages"),
         ({"gc_target_usage": 0.8}, "gc_target_usage needs a store pynixd serves"),
         ({"roots_host_root": Path("/host")}, "roots_host_root needs a store pynixd serves"),
         ({"store_path": ROOT, "op_routes": {"QueryReferrers": "daemon"}}, "op_routes is gone"),
-        ({"daemon": False, "op_routes": {"NarFromPath": "daemon"}}, "op_routes is gone"),
         ({"managed": False, "op_routes": {}}, "op_routes is gone"),
+        # croshome's switched hosts before the change: each one drops both keys.
+        ({"managed": True, "daemon": False, "pynixd_writes": True}, "daemon is gone"),
+        # nixkube's daemonless node before the change: `daemon = false` at `/`, and nothing else.
+        ({"daemon": False}, "daemon is gone"),
+        ({"daemon": True}, "daemon is gone"),
+        ({"store_path": ROOT, "use_db": True}, "use_db is gone"),
+        ({"managed": False, "use_db": False}, "use_db is gone"),
+        ({"pynixd_writes": True}, "pynixd_writes is gone"),
     ],
 )
 def test_every_other_cell_refuses_and_names_the_fix(fields: dict[str, Any], message: str) -> None:

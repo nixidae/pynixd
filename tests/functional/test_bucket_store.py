@@ -50,7 +50,7 @@ async def test_nix_writes_into_the_bucket_and_reads_it_back_as_a_cache(tmp_path:
         store_id="local",
         store_path=central,
         no_probe=True,
-        daemon=False,
+        managed=True,
         bucket=LocalBinaryCacheSpec(path=cache, secret_key=key),
     )
     store = BucketStore(spec)

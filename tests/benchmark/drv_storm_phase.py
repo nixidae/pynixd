@@ -40,8 +40,7 @@ def _pynixd_config(nix: str) -> dict[str, object]:  # pynixd's own JSON configur
                 "nix_bin": f"{nix}/bin/nix",
                 "monitor": False,
                 "probe": False,
-                "pynixd_writes": True,
-                "daemon": False,
+                "managed": True,
             }
         },
         "ranking": {"min_free_bytes": 0},

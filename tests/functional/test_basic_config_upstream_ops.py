@@ -103,7 +103,6 @@ async def test_a_basic_config_sends_the_daemon_only_what_pynixd_does_not_do(
         store_path=root,
         no_probe=True,
         nix_config=for_test_store(substituters=()),
-        pynixd_writes=True,
     )
     stores: dict[StoreId, Store] = {
         StoreId(STORE): local_store_for(spec),

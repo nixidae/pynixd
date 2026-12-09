@@ -180,7 +180,7 @@ class TestSubstitutePaths:
 
 def _local(root: Path) -> ServedLocalStore:
     """A store pynixd manages: it runs no daemon."""
-    return local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root, daemon=False))
+    return local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root, managed=True))
 
 
 def _relay(root: Path) -> LocalStore:

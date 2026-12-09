@@ -10,7 +10,6 @@ async def test_start_stop(tmp_path: Path) -> None:
     settings.unix_path = None
     settings.stores["local"] = LocalSocketStoreSpec(
         store_path=tmp_path / "store",
-        use_db=True,
     )
 
     all_stores = settings.to_stores()

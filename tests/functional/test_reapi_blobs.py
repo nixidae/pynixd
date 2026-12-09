@@ -37,7 +37,7 @@ async def _blobs(root: Path, linger: float = 3600.0) -> AsyncIterator[tuple[Serv
         store_id="local",
         store_path=root,
         no_probe=True,
-        daemon=False,
+        managed=True,
     )
     store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}

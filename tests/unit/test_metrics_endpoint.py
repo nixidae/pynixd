@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 
 def _server(*, enable_metrics: bool = True, enable_cache: bool = True) -> PynixdHttpServer:
-    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False, use_db=False)
+    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False)
     return PynixdHttpServer(LocalStore(spec), enable_cache=enable_cache, enable_metrics=enable_metrics)
 
 

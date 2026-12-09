@@ -58,7 +58,7 @@ async def test_the_oom_killer_halves_the_cores_until_another_failure(
         store_id="local",
         store_path=store_path,
         no_probe=True,
-        daemon=False,
+        managed=True,
     )
     store = local_store_for(spec)
     sandbox = store.sandbox_builder

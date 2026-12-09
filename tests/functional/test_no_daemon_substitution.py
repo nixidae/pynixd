@@ -31,7 +31,7 @@ COMMANDS: dict[str, tuple[str, ...]] = {
 
 
 async def _run(tmp_path: Path, route: Side, command: str) -> tuple[int, str]:
-    spec_args: dict[str, Any] = {"daemon": False} if route is Side.pynixd else {}
+    spec_args: dict[str, Any] = {"managed": True} if route is Side.pynixd else {}
     serve = tmp_path / f"{command}-{route.name}"
     serve.mkdir()
     unreadable = serve / "cache"

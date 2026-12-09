@@ -556,7 +556,7 @@ async def _session(
 ) -> AsyncIterator[_Session]:
     """A session with its own hold, and no listener. On exit its clients and its actions end, and the hold with them."""
     if not store.engine.writable:
-        raise RuntimeError("reapi needs a local store that pynixd writes: pynixd_writes")
+        raise RuntimeError("reapi needs a local store that pynixd writes: a writable store pynixd manages")
     hold = Hold(store.engine.temp_roots)
     blobs = Blobs(store, hold)
     await anyio.to_thread.run_sync(blobs.open)

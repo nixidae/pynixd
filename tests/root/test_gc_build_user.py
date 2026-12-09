@@ -44,7 +44,7 @@ async def test_a_build_user_s_build_during_a_collection_keeps_its_output(
     nix_config.auto_allocate_uids = True
     nix_config.start_id = START_ID
     nix_config.id_count = IDS_PER_BUILD
-    spec = make_test_spec(store_id="local", store_path=root, no_probe=True, daemon=False, nix_config=nix_config)
+    spec = make_test_spec(store_id="local", store_path=root, no_probe=True, managed=True, nix_config=nix_config)
     url = f"unix://{socket}?root={root}"
     async with Server(
         stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None

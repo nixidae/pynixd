@@ -89,6 +89,6 @@ def _spec(tmp_path: Path, name: str, switches: tuple[str, ...]) -> LocalSocketSt
     nix_config = for_test_store(substituters=(), experimental_features=("nix-command", *switches))
     nix_config.sandbox = "true"
     nix_config.system_features = ["benchmark", "big-parallel", "nixos-test", "recursive-nix", "uid-range"]
-    spec = make_test_spec(store_id=name, store_path=tmp_path / name, nix_config=nix_config, daemon=False)
+    spec = make_test_spec(store_id=name, store_path=tmp_path / name, nix_config=nix_config, managed=True)
     spec.extra_env = {**(spec.extra_env or {}), "NIX_CONFIG": nix_config.to_nix_conf()}
     return spec

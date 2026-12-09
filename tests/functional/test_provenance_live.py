@@ -94,7 +94,7 @@ async def _session(tmp_path: Path, *, column: bool) -> tuple[bool, str, str, str
         store_id="local",
         store_path=store_path,
         no_probe=True,
-        daemon=False,
+        managed=True,
     )
     stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, unix_path=socket_path, ssh_port=None, http_port=None):

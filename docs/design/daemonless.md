@@ -4,7 +4,7 @@ Status: inventory, written 2026-11-01 at nixidae bf7f5b93, brought up to date
 2026-11-11. nixidae/nixidae#1155 holds the goal; this page says what stands
 between pynixd and that goal.
 
-A store spec with `daemon: false` runs no daemon at all, and every answer is
+A store pynixd manages runs no daemon at all, and every answer is
 pynixd's (`PYNIXD_NO_DAEMON=1` in the guest suites). There, a case this page
 leaves to the daemon fails with "runs no Nix daemon". "What is left" at the end
 lists those cases.
@@ -56,7 +56,7 @@ some cases and sends the rest to the daemon.
 Each of these registers a path in `db.sqlite`, writes the store file system,
 or both. `LocalDBStore.register_valid_paths` (`pynixd_store/register.py`) writes
 `ValidPaths`, `Refs` and `DerivationOutputs` as `registerValidPaths` does, with
-Nix's statements, and only with `pynixd_writes` on. AddToStore, AddToStoreNar
+Nix's statements, in an engine that writes. AddToStore, AddToStoreNar
 and AddMultipleToStore call it on their `pynixd` routes. `register_drv_output`
 (`pynixd_store/register.py`) writes the build trace, in `BuildTraceV3` or
 `Realisations` as `registerDrvOutput` does. `add_build_log`

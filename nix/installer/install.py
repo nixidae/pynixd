@@ -145,8 +145,6 @@ def pynixd_conf(
             "store_path": "/",
             # A store at `/` reads as the machine's own daemon's unless it says otherwise.
             "managed": True,
-            "daemon": False,
-            "pynixd_writes": True,
         },
     }
     if gha_cache:

@@ -165,7 +165,7 @@ async def test_the_engine_records_a_build_trace(tmp_path: Path) -> None:
     assert await _trace(db, by_path=True) == (OUT, "cache-a:YWJj")
 
 
-async def test_the_engine_refuses_when_pynixd_writes_is_off(tmp_path: Path) -> None:
+async def test_an_engine_that_only_reads_refuses(tmp_path: Path) -> None:
     engine = _engine(tmp_path, writes=False)
-    with pytest.raises(RuntimeError, match="pynixd_writes is off"):
+    with pytest.raises(RuntimeError, match="this engine only reads the store"):
         await engine.register_drv_output(DRV, "out", OUT, [SIG_A], by_path=True)

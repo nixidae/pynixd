@@ -37,7 +37,6 @@ async def test_the_scheduler_gives_a_sandbox_to_the_local_store_and_to_one_with_
         store_path=tmp_path / DAEMON,
         no_probe=True,
         managed=False,
-        use_db=False,
         socket_path=tmp_path / "daemon.sock",
     )
     daemon = relay.to_store(DAEMON)
@@ -56,8 +55,7 @@ async def test_a_bucket_local_store_builds_nothing_and_runs_the_post_build_hook(
     spec = LocalSocketStoreSpec(
         store_id=LOCAL_STORE_ID,
         store_path=tmp_path / "bucket",
-        daemon=False,
-        pynixd_writes=True,
+        managed=True,
         bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=tmp_path / "cache.sec"),
     )
     store = BucketStore(spec)

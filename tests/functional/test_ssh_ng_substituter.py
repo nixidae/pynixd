@@ -109,16 +109,12 @@ def _ssh_config(tmp_path: Path, port: int, host_key: asyncssh.SSHKey) -> Path:
     return config
 
 
-async def _ensure(tmp_path: Path, target: Path, url: str, parent: str, *, daemon: bool) -> int:
+async def _ensure(tmp_path: Path, target: Path, url: str, parent: str) -> int:
     """EnsurePath of *parent* in a fresh store at *target* whose client names *url*, through one ssh-ng backend.
 
-    A store with no daemon writes the substituted paths itself: `pynixd_writes`.
+    pynixd manages the store, so it writes the substituted paths itself.
     """
-    spec = (
-        make_test_spec(store_id="local", store_path=target, no_probe=True)
-        if daemon
-        else make_test_spec(store_id="local", store_path=target, no_probe=True, daemon=False, pynixd_writes=True)
-    )
+    spec = make_test_spec(store_id="local", store_path=target, no_probe=True)
     stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     socket = tmp_path / "target.sock"
     async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None) as server:
@@ -137,22 +133,20 @@ async def _ensure(tmp_path: Path, target: Path, url: str, parent: str, *, daemon
     return value
 
 
-@pytest.mark.parametrize("daemon", [True, False], ids=["daemon", "daemonless"])
-async def test_a_client_named_ssh_ng_substituter_fetches_the_closure(tmp_path: Path, daemon: bool) -> None:
+async def test_a_client_named_ssh_ng_substituter_fetches_the_closure(tmp_path: Path) -> None:
     target = tmp_path / "target"
     async with _source(tmp_path) as (source, host_key, parent):
-        answer = await _ensure(tmp_path, target, _url(source.port, host_key), parent, daemon=daemon)
+        answer = await _ensure(tmp_path, target, _url(source.port, host_key), parent)
     assert answer == 1
     assert await _valid(target) == await _valid(tmp_path / "source")
 
 
-@pytest.mark.parametrize("daemon", [True, False], ids=["daemon", "daemonless"])
-async def test_a_substitution_leaves_every_connection_clean(tmp_path: Path, daemon: bool) -> None:
+async def test_a_substitution_leaves_every_connection_clean(tmp_path: Path) -> None:
     """sg1, 2026-11-29: a node's pynixd logged store_discarding_dirty_connection after each
     NarFromPathRequest it substituted over ssh-ng, so each path paid for a new connection."""
     async with _source(tmp_path) as (source, host_key, parent):
         with capture_logs() as logs:
-            await _ensure(tmp_path, tmp_path / "target", _url(source.port, host_key), parent, daemon=daemon)
+            await _ensure(tmp_path, tmp_path / "target", _url(source.port, host_key), parent)
     dirty = [entry for entry in logs if entry["event"] == "store_discarding_dirty_connection"]
     assert dirty == []
 
@@ -177,9 +171,7 @@ async def test_a_signature_added_after_a_refusal_is_seen(tmp_path: Path) -> None
         url = _url(source.port, host_key).removesuffix("&trusted=1")
         # The node's shape: the substituter and the cluster key in the server's own configuration.
         config = for_test_store(substituters=(url,), trusted_public_keys=(_public_key(secret),), require_sigs=True)
-        spec = make_test_spec(
-            store_id="local", store_path=target, no_probe=True, daemon=False, pynixd_writes=True, nix_config=config
-        )
+        spec = make_test_spec(store_id="local", store_path=target, no_probe=True, nix_config=config)
         await stack.enter_async_context(
             Server(stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None)
         )
@@ -214,7 +206,7 @@ async def test_the_openssh_config_names_the_key_the_host_and_its_host_key(
     async with _source(tmp_path) as (source, host_key, parent):
         config = _ssh_config(tmp_path, source.port, host_key)
         monkeypatch.setattr(store_url, "SSH_NG_CONFIG_FILES", (str(tmp_path / "absent_config"), str(config)))
-        answer = await _ensure(tmp_path, target, _CONFIGURED_URL, parent, daemon=False)
+        answer = await _ensure(tmp_path, target, _CONFIGURED_URL, parent)
     assert answer == 1
     assert await _valid(target) == await _valid(tmp_path / "source")
 

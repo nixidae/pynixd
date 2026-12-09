@@ -23,14 +23,14 @@ CACHE = LocalBinaryCacheSpec(path=Path("/cache"), secret_key=Path("/cache.sec"))
 
 
 def _spec(**update: Any) -> LocalSocketStoreSpec:
-    fields = {"store_id": StoreId("central"), "store_path": Path("/s"), "daemon": False, "pynixd_writes": True}
+    fields = {"store_id": StoreId("central"), "store_path": Path("/s")}
     return LocalSocketStoreSpec(**{**fields, "bucket": CACHE, **update})
 
 
 @pytest.mark.parametrize(
     ("update", "message"),
     [
-        ({"daemon": True}, "pynixd runs no Nix daemon for a store it manages"),
+        ({"managed": False, "socket_path": Path("/d.sock")}, "bucket needs a store pynixd serves"),
         ({"lower_store": Path("/lower")}, "bucket takes no overlay, lower_store or read_only"),
         (
             {"overlay": OverlaySpec(lower_store=Path("/lower"), upper_layer=Path("/upper"))},

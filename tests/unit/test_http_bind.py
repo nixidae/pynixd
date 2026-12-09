@@ -21,7 +21,7 @@ from pynixd.store.local_daemon import LocalStore
 
 
 def _server() -> PynixdHttpServer:
-    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False, use_db=False)
+    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False)
     return PynixdHttpServer(LocalStore(spec), enable_metrics=True)
 
 

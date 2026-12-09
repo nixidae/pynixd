@@ -261,7 +261,7 @@ def _config(work: Path, root: Path) -> Path:
                         "state_dir": str(root / "var/nix"),
                         "log_dir": str(root / "var/log/nix"),
                         "nix_bin": NIX,
-                        "daemon": False,
+                        "managed": True,
                         "monitor": False,
                         "probe": False,
                     },

@@ -132,9 +132,9 @@ async def test_the_engine_refuses_an_invalid_path(tmp_path: Path) -> None:
     assert changed == []
 
 
-async def test_the_engine_refuses_when_pynixd_writes_is_off(tmp_path: Path) -> None:
+async def test_an_engine_that_only_reads_refuses(tmp_path: Path) -> None:
     engine = StoreEngine(
         StoreLayout.chroot(tmp_path), writes=False, read_config=_no_config, on_change=lambda _: None, name="test"
     )
-    with pytest.raises(RuntimeError, match="pynixd_writes is off"):
+    with pytest.raises(RuntimeError, match="this engine only reads the store"):
         await engine.add_signatures(PATH, [SIG_A])

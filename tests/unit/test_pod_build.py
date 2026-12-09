@@ -36,7 +36,7 @@ def test_a_plain_pod_takes_central_s_cores_and_no_job_changes_nothing() -> None:
 
 def test_the_pods_store_builds_no_probes() -> None:
     """A store with no daemon probes by default; the pod's store takes central's one build without probes."""
-    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False, daemon=False, managed=True, pynixd_writes=True)
+    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False, managed=True)
     assert NoDaemonStore(spec).probes_own_builder
     settings = PynixdSettings(stores={str(LOCAL_STORE_ID): spec})
     without_probe(settings)

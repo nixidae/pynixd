@@ -29,7 +29,7 @@ PATH = f"/nix/store/{'a' * 32}-x"
 
 
 def _server(upload_dir: Path, **auth: Any) -> PynixdHttpServer:
-    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False, use_db=False)
+    spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID, monitor=False)
     return PynixdHttpServer(LocalStore(spec), upload_dir=upload_dir, **auth)
 
 

@@ -29,8 +29,6 @@ def _spec(**update: Any) -> LocalSocketStoreSpec:
         **{
             "store_id": StoreId("local"),
             "store_path": Path("/s"),
-            "daemon": False,
-            "pynixd_writes": True,
             "postgres": {"conninfo": CONNINFO},
             **update,
         }
@@ -40,7 +38,7 @@ def _spec(**update: Any) -> LocalSocketStoreSpec:
 @pytest.mark.parametrize(
     ("update", "message"),
     [
-        ({"daemon": True}, "pynixd runs no Nix daemon for a store it manages"),
+        ({"managed": False, "socket_path": "/d.sock"}, "postgres needs a store pynixd serves"),
         ({"overlay": {"lower_store": "/l", "upper_layer": "/u"}}, "postgres takes no overlay"),
         ({"read_only": True}, "postgres takes no read_only"),
     ],

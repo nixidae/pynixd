@@ -78,7 +78,7 @@ async def test_a_bucket_store_builds_on_a_builder_and_keeps_the_references(tmp_p
                 store_id="local",
                 store_path=central,
                 no_probe=True,
-                daemon=False,
+                managed=True,
                 nix_config=for_test_store(substituters=()),
                 bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key),
             )
@@ -118,7 +118,7 @@ async def _bucket_server(tmp_path: Path) -> AsyncIterator[str]:
             store_id="local",
             store_path=tmp_path / "central",
             no_probe=True,
-            daemon=False,
+            managed=True,
             nix_config=for_test_store(substituters=()),
             bucket=LocalBinaryCacheSpec(path=tmp_path / "cache", secret_key=key),
         )

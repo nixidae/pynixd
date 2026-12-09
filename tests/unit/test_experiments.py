@@ -50,12 +50,11 @@ def test_active_lists_a_switch_off_its_default_and_its_details() -> None:
     ]
 
 
-def test_the_store_spec_declares_the_eleven_experiments() -> None:
+def test_the_store_spec_declares_the_ten_experiments() -> None:
     assert list(declared(LocalSocketStoreSpec)) == [
         "lower_store",
         "bucket",
-        "pynixd_writes",
-        "daemon",
+        "managed",
         "read_only",
         "build_vm",
         "darwin_build_vm",
@@ -88,16 +87,12 @@ def test_a_default_store_turns_nothing_on() -> None:
 
 
 def test_a_store_reports_what_it_turned_on() -> None:
-    spec = _spec(
-        pynixd_writes=True,
-        daemon=False,
-        build_vm=BuildVmSpec(),
-    )
+    spec = _spec(managed=True, build_vm=BuildVmSpec())
     rows = {row.switch: row for row in active(spec, "local")}
-    assert list(rows) == ["pynixd_writes", "daemon", "build_vm"]
-    assert rows["daemon"].value is False
+    assert list(rows) == ["managed", "build_vm"]
+    assert rows["managed"].value is True
     assert rows["build_vm"].value == BuildVmSpec().model_dump(mode="json")
-    assert rows["daemon"].issue == 1155
+    assert rows["managed"].issue == 1155
 
 
 def test_read_only_carries_immutable() -> None:
@@ -106,7 +101,7 @@ def test_read_only_carries_immutable() -> None:
 
 
 def test_state_lists_the_experiments_of_every_store() -> None:
-    a = ExperimentRow(store="a", switch="daemon", value=False, issue=1155)
+    a = ExperimentRow(store="a", switch="managed", value=True, issue=1155)
     b = ExperimentRow(store="b", switch="read_only", value=True, details={"immutable": False}, issue=1309)
     stores = {StoreId("a"): SimpleNamespace(experiments=[a]), StoreId("b"): SimpleNamespace(experiments=[b])}
     ctx = SimpleNamespace(scheduler=None, stores=stores, sessions=ClientSessions())

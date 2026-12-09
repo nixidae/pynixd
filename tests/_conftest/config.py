@@ -116,6 +116,10 @@ def unix_session_uri(server: Server) -> str:
 # ── Store spec factory ────────────────────────────────────────────
 
 
+_SQLITE_ONLY = ("overlay", "read_only", "lower_store", "bucket")
+"""Spec fields whose store keeps SQLite in the postgres lane. A bucket store takes postgres, and no test asks it to."""
+
+
 def make_test_spec(
     store_id: str = "local",
     store_path: Path | None = None,
@@ -128,11 +132,9 @@ def make_test_spec(
 ) -> LocalSocketStoreSpec:
     """Create a LocalSocketStoreSpec with test defaults.
 
-    A test store runs no daemon. An explicit `daemon` or `managed=False` keeps one. A bare
-    daemon client (`LocalStore`) passes `daemon=True`: it has no answer of its
-    own. An unmanaged store is a daemon that someone else runs.
+    A test store is one pynixd manages, with no daemon. `managed=False`, or a store at `/`, is a relay to a
+    daemon that someone else runs.
     """
-    asks_the_daemon = "daemon" in kwargs or kwargs.get("managed") is False
     if nix_config is None:
         nix_config = for_test_store()
     daemon_args = nix_config.to_daemon_args()
@@ -158,19 +160,11 @@ def make_test_spec(
     nix_bin = str(kwargs.pop("nix_bin", NIX_BIN))
     owned = kwargs.get("managed")
     if owned is None:
-        owned = kwargs.get("daemon") is False or "store_dir" in kwargs or store_path != Path("/")
-    if owned:
-        # A test store is the test's own, so pynixd may write it, as a deployment may not by default.
-        kwargs.setdefault("pynixd_writes", True)
-    # A store without its database has no answer of pynixd's.
-    if kwargs.get("use_db", owned):
-        if kwargs["pynixd_writes"] and not asks_the_daemon:
-            kwargs["daemon"] = False
-        if kwargs.get("daemon") is False and not (
-            asks_the_daemon or "postgres" in kwargs or kwargs.get("overlay") or kwargs.get("read_only")
-        ):
-            # `PYNIXD_STORE_DATABASE=postgres`: every store with no daemon keeps its database on the lane's server.
-            kwargs["postgres"] = lane_postgres(store_path)
+        owned = "store_dir" in kwargs or store_path != Path("/")
+    # `PYNIXD_STORE_DATABASE=postgres`: a store pynixd manages keeps its database on the lane's server, unless it
+    # names its own, or its shape takes SQLite alone (`LocalSocketStoreSpec._check_the_combinations`).
+    if owned and "postgres" not in kwargs and not any(kwargs.get(k) for k in _SQLITE_ONLY):
+        kwargs["postgres"] = lane_postgres(store_path)
 
     return LocalSocketStoreSpec(
         store_id=StoreId(store_id),

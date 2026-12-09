@@ -68,7 +68,7 @@ async def test_state_local_sections_through_a_live_daemon(tmp_path: Path) -> Non
     assert payload["transfers"]["bytes_received"] >= 0
     assert set(payload["totals"]) == {"builds_completed", "sessions_accepted"}
     assert payload["experiments"] == [row.model_dump(mode="json") for row in ctrl_local.experiments]
-    assert "pynixd_writes" in {row["switch"] for row in payload["experiments"] if row["store"] == "local"}
+    assert "managed" in {row["switch"] for row in payload["experiments"] if row["store"] == "local"}
 
 
 async def test_state_federated_merges_a_registered_builder(tmp_path: Path) -> None:
@@ -109,6 +109,6 @@ def _local_controller(tmp_path: Path, builder_pub: Path) -> tuple[PynixdSettings
     store_path = STORE_PREFIX / "state-controller"
     rmtree_robust(store_path)
     local = LocalEngineStore(
-        make_test_spec(store_id="local", store_path=store_path, no_probe=True),
+        make_test_spec(store_id="local", store_path=store_path, no_probe=True, managed=True),
     )
     return _controller_settings(tmp_path, builder_pub), local

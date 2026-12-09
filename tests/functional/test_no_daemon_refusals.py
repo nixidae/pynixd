@@ -149,7 +149,7 @@ BUILDS: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
 
 async def _refused(tmp_path: Path, route: Side, case: str) -> tuple[int, list[str]]:
     expr, settings, flags = CASES[case] if case in CASES else BUILDS[case]
-    spec_args: dict[str, Any] = {"daemon": False} if route is Side.pynixd else {}
+    spec_args: dict[str, Any] = {"managed": True} if route is Side.pynixd else {}
     serve = tmp_path / case
     serve.mkdir(exist_ok=True)
     # `NIX_CONFIG` holds `extra-experimental-features`; only a file can take a feature of the guest's away.

@@ -1,8 +1,8 @@
 # pynixd architecture
 
-pynixd serves the Nix daemon protocol, from version 1.35. It answers what it can from its own store engine, and
-gives the rest to a Nix daemon under it. With `daemon = false` there is no daemon, and pynixd answers everything
-(nixidae/nixidae#1155). It also places builds on other stores: SSH builders, reverse builders, and the stores a
+pynixd serves the Nix daemon protocol, from version 1.35. A store it manages has no Nix daemon, and pynixd answers
+every operation from its own store engine (nixidae/nixidae#1155). Any other store is a relay, which sends every
+operation to its Nix daemon. It also places builds on other stores: SSH builders, reverse builders, and the stores a
 client names in `builders`.
 
 `tests/unit/test_architecture_doc.py` holds this file to the code: each file path and each class or constant
@@ -101,8 +101,7 @@ this table to the declarations.
 | --- | --- |
 | `lower_store` | an immutable store under this one, whose files stay where they are; no daemon |
 | `bucket` | each path's NAR and narinfo in a binary cache, and no file here; no daemon, no local build |
-| `pynixd_writes` | pynixd writes the store |
-| `daemon` | at `false`: no daemon under pynixd |
+| `managed` | at `true`: pynixd serves a store at `/` itself, with no daemon |
 | `read_only` | a read-only store; `immutable` when its storage cannot change |
 | `build_vm` | sandboxed builds in a libkrun microVM |
 | `darwin_build_vm` | sandboxed darwin builds in a macOS guest |

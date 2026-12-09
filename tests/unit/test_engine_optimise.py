@@ -193,5 +193,5 @@ async def test_the_engine_refuses_to_optimise_with_writes_off(tmp_path: Path) ->
     async def _hold(_path: str) -> None:
         raise AssertionError("the guard refuses before it walks a path")
 
-    with pytest.raises(RuntimeError, match="pynixd_writes is off"):
+    with pytest.raises(RuntimeError, match="this engine only reads the store"):
         await engine.optimise_store(hold=_hold)

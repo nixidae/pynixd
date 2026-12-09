@@ -27,7 +27,6 @@ from pynixd.machines import parse_config
 from pynixd.psi import DiskSpace, SystemHealth
 from pynixd.session_builders import SessionBuilderError, SessionBuilders, SessionTarget, builder_spec
 from pynixd.store.local_daemon import LocalStore
-from pynixd.store_mode import Answers, StoreMode
 from tests._conftest.placement import FakeBuild, FakeMonitor, FakeStore
 
 SYSTEM = "x86_64-linux"
@@ -43,7 +42,7 @@ def test_a_local_path_is_a_store_pynixd_serves_with_no_daemon(tmp_path: Path) ->
     spec = _spec("/t/machine2 - - 1 1 bar", tmp_path)
     assert isinstance(spec, LocalSocketStoreSpec)
     assert spec.store_path == Path("/t/machine2")
-    assert spec.mode == StoreMode(Answers.DAEMONLESS)
+    assert spec.owned
     assert spec.nix_bin == "/bin/nix"
     assert spec.systems == {SYSTEM}
     assert spec.system_features == {"bar"}
@@ -56,7 +55,7 @@ def test_the_machine_s_own_store_is_a_relay_to_its_daemon(tmp_path: Path) -> Non
     spec = _spec("ssh-ng://localhost - - 1 1", tmp_path)
     assert isinstance(spec, LocalSocketStoreSpec)
     assert spec.store_path == Path("/")
-    assert spec.mode == StoreMode(Answers.PROXY)
+    assert not spec.owned
 
 
 def test_a_clients_ssh_builder_records_its_key_where_the_daemon_is_configured(tmp_path: Path) -> None:
@@ -108,7 +107,6 @@ def test_mandatory_features_hold_back_other_builds(tmp_path: Path) -> None:
             store_path=tmp_path,
             socket_path=tmp_path / "d.socket",
             managed=False,
-            use_db=False,
             systems={SYSTEM},
             system_features={"benchmark"},
             mandatory_features={"benchmark"},

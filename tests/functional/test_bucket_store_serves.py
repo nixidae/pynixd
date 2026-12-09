@@ -141,7 +141,7 @@ async def _bucket(
         store_id="local",
         store_path=tmp_path / "central",
         no_probe=True,
-        daemon=False,
+        managed=True,
         nix_config=nix_config or for_test_store(substituters=()),
         bucket=LocalBinaryCacheSpec(path=cache, secret_key=key),
         gc_max_age=gc_max_age,

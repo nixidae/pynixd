@@ -41,7 +41,7 @@ def _store_db(root: Path) -> None:
 
 def _store(root: Path) -> tuple[ServedLocalStore, list[Any]]:
     """A store pynixd manages, whose host's wire, faked, says every path is invalid."""
-    store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=root, daemon=False))
+    store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=root, managed=True))
     asked: list[Any] = []
 
     async def call(
@@ -80,7 +80,7 @@ class TestTheAnswers:
         `QueryPathInfo` raised "Database not active" here: only `IsValidPath`
         checked the database before it read.
         """
-        store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=tmp_path, daemon=False))
+        store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=tmp_path, managed=True))
         assert not store.db.active
         before = _count("pynixd_op_fallthrough_total", op="QueryPathInfo")
         with pytest.raises(NoDaemonError, match="QueryPathInfo"):

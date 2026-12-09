@@ -12,7 +12,7 @@ observed. A row now means exactly "named in traffic"; anything untouched
 resolves its age from `registrationTime` instead. The access tracker never
 writes Nix's own tables: not even `registrationTime`, which Nix writes once at
 registration and `nix path-info` reports as the entry age. The one writer of
-Nix's tables is `store/register.py`, behind `pynixd_writes`.
+Nix's tables is `store/register.py`, in an engine that writes.
 
 If the database can't be opened (permissions, missing file, wrong schema),
 logs a warning and becomes unavailable — callers fall back to the daemon.
@@ -708,9 +708,8 @@ def resolve_db_path(layout: StoreLayout) -> Path | None:
     """The `db.sqlite` of a store, or `None` when there is none to use.
 
     Returns `None` rather than raising. `LocalStoreDB.open` is what decides
-    whether the SQLite fast paths are available, and `use_db` defaults to
-    true, so a store pynixd cannot read has to degrade and not stop the
-    daemon.
+    whether the SQLite fast paths are available, so a store pynixd cannot
+    read has to degrade and not stop the daemon.
 
     This used to `mkdir(parents=True)` the database directory whenever the
     file was missing, and let the `OSError` out. Two things went wrong with

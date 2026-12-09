@@ -45,7 +45,7 @@ async def test_stream_nar() -> None:
     log.info("streaming_path", path=store_path)
 
     src_store = LocalSocketStore(
-        make_test_spec(store_id="system", store_path=Path("/"), no_probe=True, managed=False, use_db=False),
+        make_test_spec(store_id="system", store_path=Path("/"), no_probe=True, managed=False),
     )
 
     dst_path = STORE_PREFIX / "test-stream-nar"

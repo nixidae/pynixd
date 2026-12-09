@@ -222,7 +222,7 @@ async def test_a_missing_hash_is_filled(tmp_path: Path) -> None:
 async def test_the_engine_refuses_to_verify_with_writes_off(tmp_path: Path) -> None:
     layout = StoreLayout.chroot(tmp_path)
     engine = StoreEngine(layout, writes=False, read_config=_no_config, on_change=lambda _: None, name="test")
-    with pytest.raises(RuntimeError, match="pynixd_writes is off"):
+    with pytest.raises(RuntimeError, match="this engine only reads the store"):
         await engine.verify_store(check_contents=False, report=_Lines().report)
 
 

@@ -71,7 +71,7 @@ def _store(tmp_path: Path) -> ServedLocalStore:
             store_id="local",
             store_path=store_path,
             no_probe=True,
-            daemon=False,
+            managed=True,
         )
     )
 

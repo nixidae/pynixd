@@ -33,7 +33,7 @@ async def test_the_destination_imports_the_closure_and_nix_verifies_it(tmp_path:
             store_id="copy-dst",
             store_path=dst_root,
             no_probe=True,
-            daemon=False,
+            managed=True,
         )
     )
     async with src, dst:

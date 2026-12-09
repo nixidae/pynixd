@@ -168,8 +168,7 @@ def _config(settings: dict[str, Any], *, store: str) -> dict[str, Any]:  # pynix
                 "nix_bin": f"{settings['nix']}/bin/nix",
                 "monitor": False,
                 "probe": False,
-                "pynixd_writes": True,
-                "daemon": False,
+                "managed": True,
             }
         },
         "ranking": {"min_free_bytes": 0, "min_schedule_score": -1.0e9},

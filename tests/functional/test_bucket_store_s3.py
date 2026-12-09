@@ -71,7 +71,7 @@ async def test_a_bucket_store_on_s3(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                 store_id="local",
                 store_path=tmp_path / "central",
                 no_probe=True,
-                daemon=False,
+                managed=True,
                 bucket=bucket,
             )
         )
@@ -128,7 +128,7 @@ async def test_a_build_log_goes_to_the_s3_bucket(tmp_path: Path, monkeypatch: py
         )
         store = BucketStore(
             make_test_spec(
-                store_id="local", store_path=tmp_path / "central", no_probe=True, daemon=False, bucket=bucket
+                store_id="local", store_path=tmp_path / "central", no_probe=True, managed=True, bucket=bucket
             )
         )
         cache = store.bucket

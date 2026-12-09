@@ -17,9 +17,9 @@ type ServedLocalStore = BucketStore | LocalEngineStore
 def local_store_for(spec: LocalSocketStoreSpec) -> ServedLocalStore:
     """pynixd's own store for *spec*: a `BucketStore` for a `bucket`, else a `LocalEngineStore`.
 
-    A spec whose mode has a daemon is a relay (`LocalStore`), which reads no database: `spec.to_store` builds it.
+    A spec pynixd does not manage is a relay (`LocalStore`), which reads no database: `spec.to_store` builds it.
     """
-    if spec.mode.has_daemon:
+    if not spec.owned:
         raise ValueError(
             f"store {spec.store_id}: pynixd serves no database beside a Nix daemon; a relay is a LocalStore"
         )

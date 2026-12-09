@@ -1,7 +1,7 @@
-"""The local store honours `use_db`, whichever way it is built.
+"""The local store is the same class, whichever way it is built.
 
 `PynixdSettings.to_stores` and `Server.__init__` both build the implicit local
-store; when they disagreed, `pynixd daemon` ignored `use_db` (nixidae/nixidae#202).
+store; when they disagreed, `pynixd daemon` ignored its spec (nixidae/nixidae#202).
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
 from pynixd.store.served import ServedLocalStore
-from pynixd.store_mode import Answers
 from pynixd_store.local_store_db import LocalStoreDB, resolve_db_path
 from pynixd_store.store_layout import StoreLayout
 
@@ -26,17 +25,7 @@ def test_the_implicit_local_store_relays_to_the_machine_s_daemon() -> None:
     local = stores[StoreId("local")]
     assert type(local) is LocalStore
     assert isinstance(local.spec, LocalSocketStoreSpec)
-    assert local.spec.mode.answers is Answers.PROXY
-
-
-def test_use_db_false_is_honoured() -> None:
-    """The option means something in both directions, or it means nothing."""
-    settings = PynixdSettings(
-        unix_path=None,
-        stores={"local": LocalSocketStoreSpec(use_db=False)},
-    )
-    local = settings.to_stores()[StoreId("local")]
-    assert type(local) is LocalStore
+    assert not local.spec.owned
 
 
 def test_a_configured_local_store_builds_as_the_implicit_one() -> None:
@@ -105,8 +94,7 @@ async def test_a_store_root_pynixd_cannot_write_yields_an_inactive_instance() ->
     `resolve_db_path` used to `mkdir(parents=True)` the database directory and
     let the `OSError` out, so a store root on a read-only file system -- or
     owned by another user -- raised out of `open` and took the daemon's
-    startup with it. That is exactly the case `use_db` defaulting to true has
-    to survive.
+    startup with it. A store pynixd manages has to survive that.
     """
     unwritable = Path("/nonexistent-store-root-for-this-test")
     assert not unwritable.exists(), "this test needs a root that is not there"

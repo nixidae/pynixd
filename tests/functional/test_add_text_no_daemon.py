@@ -31,7 +31,7 @@ async def test_a_text_file_takes_the_path_nix_gives_it(tmp_path: Path) -> None:
         store_id="local",
         store_path=store_path,
         no_probe=True,
-        daemon=False,
+        managed=True,
     )
     store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}

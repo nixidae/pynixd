@@ -56,7 +56,7 @@ async def _serve(tmp_path: Path, **spec_args: Any) -> AsyncIterator[tuple[str, S
         store_id="local",
         store_path=root,
         no_probe=True,
-        daemon=False,
+        managed=True,
         nix_config=for_test_store(substituters=()),
         **spec_args,
     )

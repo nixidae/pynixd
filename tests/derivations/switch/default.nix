@@ -146,11 +146,7 @@ vivariumLib.mkTest {
           fallback = true;
           settings = {
             pressure.build_cgroup = "/sys/fs/cgroup/system.slice/pynixd.service";
-            stores.local = {
-              daemon = false;
-              managed = true;
-              pynixd_writes = true;
-            };
+            stores.local.managed = true;
           };
         };
       };

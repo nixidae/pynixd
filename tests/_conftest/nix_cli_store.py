@@ -38,7 +38,7 @@ async def nix_cli_store(root: Path, **config: Any) -> AsyncIterator[str]:
             store_id="local",
             store_path=root,
             no_probe=True,
-            daemon=False,
+            managed=True,
             postgres=lane_postgres(root),
             nix_config=for_test_store(substituters=(), **config),
         )

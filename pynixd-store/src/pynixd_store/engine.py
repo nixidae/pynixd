@@ -98,7 +98,7 @@ class StoreEngine:
         self.lower = lower
         #: The thread that writes the store's temporary roots; its owner runs it (`LocalHost`).
         self.roots = roots if roots is not None else RootWriter(layout.state_dir)
-        #: Whether pynixd itself may change the store (`LocalSocketStoreSpec.pynixd_writes`).
+        #: Whether this engine may change the store. A substituter's engine and a sync reader's do not.
         self.writes = writes
         self._config: Mapping[str, Any] | None = None
         # The owner replaces it at start. A start that fails before then still reaches `close`.
@@ -623,7 +623,7 @@ class StoreEngine:
         A store that commits other objects first (a bucket's narinfo) runs these before that commit.
         """
         if not self.writes:
-            raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd registers no path")
+            raise RuntimeError(f"store {self._name}: this engine only reads the store, so pynixd registers no path")
         # A read-only store goes on: SQLite refuses the insert with Nix's message (`read-only-store.sh:32`).
         if not self.writable and not self.read_only:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
@@ -661,7 +661,7 @@ class StoreEngine:
         `RegistrationError` instead; Lillecarl/nix holds the report.
         """
         if not self.writes:
-            raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd signs no path")
+            raise RuntimeError(f"store {self._name}: this engine only reads the store, so pynixd signs no path")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
         sigs = list(sigs)
@@ -688,7 +688,9 @@ class StoreEngine:
         as Nix does. A realisation carries no path info, so nothing is forgotten.
         """
         if not self.writes:
-            raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd registers no realisation")
+            raise RuntimeError(
+                f"store {self._name}: this engine only reads the store, so pynixd registers no realisation"
+            )
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
         if self.lower is not None and by_path in self.lower.realisations:
@@ -721,7 +723,7 @@ class StoreEngine:
         line Nix prints (`optimise-store.cc:328`).
         """
         if not self.writes:
-            raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd optimises no store")
+            raise RuntimeError(f"store {self._name}: this engine only reads the store, so pynixd optimises no store")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store")
         return await self.content.optimise(hold=hold, report=report)
@@ -756,7 +758,7 @@ class StoreEngine:
         path is repaired.
         """
         if not self.writes:
-            raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd verifies no store")
+            raise RuntimeError(f"store {self._name}: this engine only reads the store, so pynixd verifies no store")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
         await report(Verbosity.INFO, "reading the Nix store...")
@@ -789,7 +791,7 @@ class StoreEngine:
         for the whole walk. *report* gets each line Nix prints.
         """
         if not self.writes:
-            raise RuntimeError(f"store {self._name}: pynixd_writes is off, so pynixd collects no garbage")
+            raise RuntimeError(f"store {self._name}: this engine only reads the store, so pynixd collects no garbage")
         if not self.writable:
             raise RuntimeError(f"store {self._name}: pynixd cannot write the store database")
         results = await self._collect(options, settings=settings, report=report)

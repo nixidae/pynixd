@@ -83,7 +83,6 @@ async def rig() -> AsyncIterator[_Rig]:
                     store_path=root / "store",
                     no_probe=True,
                     managed=False,
-                    use_db=False,
                     socket_path=root / "proxy.sock",
                     read_timeout=_READ_TIMEOUT,
                 )

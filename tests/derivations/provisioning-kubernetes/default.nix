@@ -100,7 +100,6 @@ let
             managed = true;
           }
           // lib.optionalAttrs (feature == krunFeature) {
-            pynixd_writes = true;
             build_vm = {
               memory_mib = 512;
               cpus = 1;
@@ -108,12 +107,9 @@ let
             };
           }
           // lib.optionalAttrs (sandboxed feature) {
-            pynixd_writes = true;
             sibling_sandbox = rendezvous;
           }
           // lib.optionalAttrs (farm feature) {
-            # A Nix daemon would not know the farm: pynixd answers every operation.
-            daemon = false;
             lower_store = "/";
           };
           unix_path = "/build/pynixd.sock";
@@ -517,7 +513,6 @@ vivariumLib.mkTest {
           type = "local-socket";
           store_path = "/var/lib/pynixd-helper";
           managed = true;
-          pynixd_writes = true;
           systems = [ system ];
           system_features = [ helperFeature ];
           mandatory_features = [ helperFeature ];

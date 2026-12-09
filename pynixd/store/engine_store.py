@@ -85,11 +85,11 @@ class EngineStore(Store):
     """
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
-        if spec.mode.has_daemon:
+        if not spec.owned:
             raise TypeError(f"store {spec.store_id} runs a daemon: it is a relay, and `spec.to_store` builds it")
         super().__init__(spec)
-        #: Who answers, and whether the storage may change (`pynixd/store_mode.py`).
-        self.mode = spec.mode
+        #: Whether the storage may change (`pynixd/store_mode.py`).
+        self.storage = spec.storage
         self.host = NoDaemonStore(spec)
         # One cache: an engine write forgets the entry that a daemon answer reads.
         self.path_info_cache = self.host.path_info_cache
@@ -111,7 +111,7 @@ class EngineStore(Store):
         if self.bucket is not None:
             self.engine: StoreEngine = StoreEngine(
                 self.layout,
-                writes=self.mode.pynixd_writes,
+                writes=True,
                 read_config=read_config,
                 on_change=self.forget_path_info,
                 name=str(self.store_id),
@@ -132,7 +132,7 @@ class EngineStore(Store):
                 )
             self.engine = StoreEngine(
                 self.layout,
-                writes=self.mode.pynixd_writes,
+                writes=True,
                 read_config=read_config,
                 on_change=self.forget_path_info,
                 name=str(self.store_id),
@@ -320,10 +320,10 @@ class EngineStore(Store):
 
         As on the daemon route (`find_roots` of `DaemonStore`), the host's idle
         pooled workers go first: each holds a temporary root for each path it
-        took, which no client holds. Nix tidies in the walk; pynixd only with `pynixd_writes`.
+        took, which no client holds. Nix tidies in the walk, and so does pynixd.
         """
         await self.host.retire_idle_connections()
-        return await self.engine.find_roots(tidy=self.mode.pynixd_writes)
+        return await self.engine.find_roots(tidy=True)
 
     async def contents_good(self, path: str) -> bool:
         """`Worker::pathContentsGood` (`worker.cc:553`) without its cache and its lines."""
@@ -388,10 +388,7 @@ class EngineStore(Store):
         await self.router.add_signatures(str(path), sigs)
 
     async def register_valid_paths(self, infos: Iterable[ValidPathInfo]) -> None:
-        """Make *infos* valid in Nix's own tables, as `LocalStore::registerValidPaths` does.
-
-        Only a store with `pynixd_writes` on may call this (`StoreEngine.register_valid_paths`).
-        """
+        """Make *infos* valid in Nix's own tables, as `LocalStore::registerValidPaths` does."""
         await self.engine.register_valid_paths(infos)
 
     # ── The wire answers ───────────────────────────────────────────
@@ -879,7 +876,7 @@ class EngineStore(Store):
             log.warning("local_store_db_refused", store_id=str(self.store_id), reason=refusal)
             self.engine.db = LocalStoreDB.inactive(self.layout)
         else:
-            if self.mode.read_only:
+            if self.storage.read_only:
                 await anyio.to_thread.run_sync(check_read_only_store, self.layout)
             else:
                 # pynixd opens the store. An overlay opens its lower store as a plain local store,
@@ -912,7 +909,7 @@ class EngineStore(Store):
                     await self.engine.db.close()
                     self.engine.db = LocalStoreDB.inactive(self.layout)
         self.engine.hashes_self_reference_positions = hashes_self_reference_positions(self.host.nix_version)
-        if self.engine.writes and self.engine.writable and self.engine.db.active and not self.mode.read_only:
+        if self.engine.writes and self.engine.writable and self.engine.db.active and not self.storage.read_only:
             await self._check_unclean_stop()
             self._marker_lock = anyio.Lock()
             self._background.spawn(self._heartbeat)

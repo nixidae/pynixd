@@ -39,7 +39,7 @@ def _builder_spec(tmp_path: Path, **settings: object) -> LocalSocketStoreSpec:
     nix_config.system_features = ["big-parallel", "uid-range"]
     for name, value in settings.items():
         setattr(nix_config, name, value)
-    spec = make_test_spec(store_id="local", store_path=tmp_path / "builder-store", nix_config=nix_config, daemon=False)
+    spec = make_test_spec(store_id="local", store_path=tmp_path / "builder-store", nix_config=nix_config, managed=True)
     spec.extra_env = {**(spec.extra_env or {}), "NIX_CONFIG": nix_config.to_nix_conf()}
     return spec
 

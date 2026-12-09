@@ -22,13 +22,16 @@ from pynixd_store.store_layout import Overlay, StoreLayout
 from .constants import ACCEPT_ANY_HOST_KEY, SSH_KNOWN_HOSTS_FILE, STALL_TRACEBACK_MAX_BYTES
 from .experiments import Experiment
 from .nix_config import NixConfig
-from .store_mode import StoreMode
+from .store_mode import Storage
 
 STABLE_CACHE = "https://cache.nixos.org"
 """The cache `gc_stable` holds stable by default: it removes nothing."""
 
 REMOVED_STORE_KEYS: dict[str, str] = {
     "op_routes": "pynixd answers every operation of a store it manages, and its daemon every operation of a relay",
+    "daemon": "a store pynixd manages runs no Nix daemon, and a relay always sends to one",
+    "use_db": "pynixd reads the database of a store it manages, and a relay's daemon reads its own",
+    "pynixd_writes": "pynixd writes a store it manages, and a relay's daemon writes its own",
 }
 """Keys a local store spec does not take any more, and why. A store spec ignores an unknown key, so an old
 config that set one of these would load as a store in the other cell, and move its writes with no error."""
@@ -609,11 +612,10 @@ class PostgresSpec(BaseModel):
 
 
 class LocalSocketStoreSpec(StoreSpecBase):
-    """A local Nix daemon accessed via Unix domain socket.
+    """A store on this machine: one pynixd manages and serves with no daemon, or a relay to a Nix daemon.
 
-    Optionally wraps the daemon with a local SQLite database (``use_db``)
-    for fast-path resolution of queries like ``IsValidPath``, ``QueryPathInfo``,
-    and ``QueryReferrers``.
+    `managed` names the cell (`owned`). pynixd reads and writes the database of a store it manages itself, and a
+    relay sends every operation to its daemon's Unix socket.
     """
 
     type: Literal["local-socket"] = "local-socket"
@@ -634,7 +636,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
     Its paths are valid here, and their files stay at `<lower_store>/nix/store`:
     no OverlayFS merges the two (`pynixd_store.lower`). pynixd
     opens its database read-only and immutable, and writes only this store. It
-    needs `daemon = false`, as a Nix daemon would not know the lower store.
+    needs a store pynixd manages, as a Nix daemon would not know the lower store.
     """
 
     bucket: Annotated[
@@ -648,8 +650,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
     """A binary cache that holds the NAR and the narinfo of each path, and no file on this machine.
 
     The store database stays the authority: it names each path's NAR object (`pynixd_store.bucket_content`).
-    The cache must write, so it names a `secret_key`, and pynixd signs each narinfo with it. The store needs
-    `daemon = false` and builds nothing itself: a build runs on a remote builder. One pynixd writes a bucket.
+    The cache must write, so it names a `secret_key`, and pynixd signs each narinfo with it. pynixd manages the
+    store, and it builds nothing itself: a build runs on a remote builder. One pynixd writes a bucket.
     """
 
     store_dir: Path | None = None
@@ -685,7 +687,14 @@ class LocalSocketStoreSpec(StoreSpecBase):
     allows only for the store at `/`.
     """
 
-    managed: bool | None = None
+    managed: Annotated[
+        bool | None,
+        Experiment(
+            replaces="a store at / is the machine's, and its Nix daemon answers every operation",
+            issue=1155,
+            tests=("tests/unit/test_store_cells.py", "tests/functional/test_no_daemon_refusals.py"),
+        ),
+    ] = None
     """Whether pynixd serves the store itself, with no daemon, rather than relaying to a daemon.
 
     `None` derives it: a relocated store, or a store root that is not `/`, is
@@ -706,47 +715,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
     nix_config: NixConfig | None = None
     extra_env: dict[str, str] | None = None
     extra_args: list[str] | None = None
-    use_db: bool | None = None
-    """Whether pynixd reads the store's database itself.
-
-    `None` derives it from `owned`: pynixd reads the database of a store it manages, and relays every
-    operation on the machine's own store to the machine's daemon. Read it through `mode.reads_database`.
-    """
     monitor: bool = True
-    pynixd_writes: Annotated[
-        bool | None,
-        Experiment(
-            replaces="the daemon makes every change to the store",
-            issue=1155,
-            tests=("tests/unit/test_write_router.py",),
-        ),
-    ] = None
-    """Whether pynixd itself may change the store: its files, its database, its state directory.
-
-    Off, every answer that writes goes to the daemon. A read that
-    tidies as Nix does (FindRoots unlinking a stale `gcroots/auto` link,
-    reaping a dead process's temporary roots file) leaves that to the
-    daemon. `None` turns it on exactly when no daemon runs.
-    """
-    daemon: Annotated[
-        bool | None,
-        Experiment(
-            replaces="a Nix daemon under pynixd answers what pynixd does not",
-            issue=1155,
-            tests=("tests/unit/test_no_daemon_spec.py", "tests/functional/test_no_daemon_refusals.py"),
-        ),
-    ] = None
-    """Whether a Nix daemon runs under pynixd for this store.
-
-    Off, pynixd opens the store itself (`pynixd_store.create_store`), starts
-    no daemon and connects to none, and pynixd answers every operation.
-    A request that only the daemon can answer fails with an error that
-    names it. It needs `use_db`, `pynixd_writes` and a store pynixd manages.
-    `None` is off for a store pynixd manages and reads the database of, and
-    on for the machine's own daemon, a store with no database, or `pynixd_writes`
-    off.
-    nixidae/nixidae#1155.
-    """
     read_only: Annotated[
         bool,
         Experiment(
@@ -759,10 +728,9 @@ class LocalSocketStoreSpec(StoreSpecBase):
     """Serve the store as `local?read-only=true` serves it: pynixd changes nothing in it.
 
     pynixd takes no big lock and no temporary root, and opens the database
-    `mode=ro`, so it sees what another writer commits. A store with no
-    database refuses to start. A write of a path already valid succeeds, and
-    any other write fails as Nix's does. With a daemon, the daemon opens the
-    store read-only and takes every write. nixidae/nixidae#1309.
+    `mode=ro`, so it sees what another writer commits. Only a store pynixd
+    manages takes it. A write of a path already valid succeeds, and any other
+    write fails as Nix's does. nixidae/nixidae#1309.
 
     NIX-DEVIATION (#27): `LocalStore::openDB` opens every read-only store's
     database `SQLiteOpenMode::Immutable` (`local-store.cc:514`), and its manual
@@ -827,7 +795,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
     ] = None
     """Keep the store database on a PostgreSQL server, so that more than one pynixd can serve the store.
 
-    Only a store with no daemon takes it: a Nix daemon reads SQLite alone. The store's files,
+    Only a store pynixd manages takes it: a Nix daemon reads SQLite alone. The store's files,
     its big lock and its temporary roots stay in the state directory.
     """
     usage_sample_seconds: float = Field(default=5.0, ge=0)
@@ -872,20 +840,9 @@ class LocalSocketStoreSpec(StoreSpecBase):
     @model_validator(mode="after")
     def _check_the_cell(self) -> LocalSocketStoreSpec:
         """A store pynixd manages runs no daemon; any other store relays to its daemon. Nothing between."""
-        relay = "or set managed = false to relay to a Nix daemon you run"
         if self.owned:
-            if self.daemon is True:
-                raise ValueError(f"pynixd runs no Nix daemon for a store it manages: leave daemon out, {relay}")
-            if self.pynixd_writes is False:
-                raise ValueError(f"pynixd writes a store it manages: leave pynixd_writes out, {relay}")
-            if self.use_db is False:
-                raise ValueError(f"pynixd reads the database of a store it manages: leave use_db out, {relay}")
             return self
         manage = "or set managed = true for a store pynixd serves itself"
-        if self.use_db is True:
-            raise ValueError(f"a relay reads no database, its daemon does: leave use_db out, {manage}")
-        if self.pynixd_writes is True:
-            raise ValueError(f"a relay writes nothing, its daemon does: leave pynixd_writes out, {manage}")
         if (self.store_dir is not None or self.store_path != Path("/")) and not self.socket_path.is_absolute():
             raise ValueError(f"a relay to a store other than the machine's needs its daemon's socket_path, {manage}")
         served = {
@@ -909,25 +866,23 @@ class LocalSocketStoreSpec(StoreSpecBase):
 
     @model_validator(mode="after")
     def _check_the_combinations(self) -> LocalSocketStoreSpec:
-        if self.daemon is False and self.managed is False:
-            raise ValueError("daemon = false needs a store pynixd manages, not the machine's own daemon")
-        mode = self.mode
-        if mode.read_only and self.overlay is not None:
+        read_only = self.storage.read_only
+        if read_only and self.overlay is not None:
             raise ValueError("read_only takes no overlay: an overlay store writes its upper layer")
         if self.postgres is not None:
             if self.overlay is not None:
                 raise ValueError("postgres takes no overlay: the lower store's database is SQLite")
-            if mode.read_only:
+            if read_only:
                 raise ValueError("postgres takes no read_only: pynixd opens no read-only store on a server")
         if self.bucket is not None:
-            if self.overlay is not None or self.lower_store is not None or mode.read_only:
+            if self.overlay is not None or self.lower_store is not None or read_only:
                 raise ValueError("bucket takes no overlay, lower_store or read_only: pynixd writes each path there")
             if not self.bucket.writable:
                 raise ValueError("bucket needs a secret_key: pynixd signs each narinfo it writes")
             if self.gc_target_usage is not None:
                 raise ValueError("bucket takes no gc_target_usage: it measures this machine's disk, not the bucket")
         if self.lower_store is not None and (
-            self.overlay is not None or mode.read_only or self.postgres is not None or self.store_dir is not None
+            self.overlay is not None or read_only or self.postgres is not None or self.store_dir is not None
         ):
             raise ValueError("lower_store needs a writable chroot store with SQLite, and no overlay")
         return self
@@ -960,35 +915,19 @@ class LocalSocketStoreSpec(StoreSpecBase):
 
     @property
     def owned(self) -> bool:
-        """Whether pynixd manages the store: `managed`, else `daemon = false`, a relocated store or a root other than `/`.
+        """Whether pynixd manages the store: `managed`, else a relocated store or a root other than `/`.
 
-        The inference reads a store at `/` as the machine's (`managed`), unless the spec asks pynixd to serve it
-        with no daemon: nixkube's daemonless node does, at `/`, with `managed` left out.
+        The inference reads a store at `/` as the machine's, whose daemon pynixd relays to. A container that holds
+        its own store at `/` with no daemon says `managed = true`: nixkube's daemonless node does.
         """
         if self.managed is not None:
             return self.managed
-        return self.daemon is False or self.store_dir is not None or self.store_path != Path("/")
+        return self.store_dir is not None or self.store_path != Path("/")
 
     @property
-    def _reads_db(self) -> bool:
-        return self.use_db if self.use_db is not None else self.owned
-
-    @property
-    def _asks_a_daemon(self) -> bool:
-        """`daemon` when the spec leaves it out: the machine's store, no database, or writes off."""
-        return not (self._reads_db and self.owned) or self.pynixd_writes is False
-
-    @property
-    def mode(self) -> StoreMode:
-        """The mode the five flags name (`pynixd/store_mode.py`); `ValueError` when they name none."""
-        daemon = self.daemon if self.daemon is not None else self._asks_a_daemon
-        return StoreMode.of(
-            use_db=self._reads_db,
-            daemon=daemon,
-            pynixd_writes=self.pynixd_writes if self.pynixd_writes is not None else not daemon,
-            read_only=self.read_only,
-            immutable=self.immutable,
-        )
+    def storage(self) -> Storage:
+        """Whether the store may change (`pynixd/store_mode.py`); `ValueError` for `immutable` alone."""
+        return Storage.of(read_only=self.read_only, immutable=self.immutable)
 
     def layout(self) -> StoreLayout:
         """The three directories of the store that this spec names, and where its roots point."""
@@ -1019,7 +958,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
         from .store.served import local_store_for
 
         spec = self.model_copy(update={"store_id": StoreId(store_id)})
-        if spec.mode.reads_database:
+        if spec.owned:
             return local_store_for(spec)
         return LocalStore(spec)
 
