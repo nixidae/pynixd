@@ -22,9 +22,7 @@ reverse this.
 
 from __future__ import annotations
 
-import functools
 import hashlib
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,16 +88,6 @@ def _local_root(machine: Machine) -> str | None:
     return None
 
 
-@functools.cache
-def _private_socket_dir() -> Path:
-    """A directory only this process may write, for builder sockets when pynixd has no `unix_path`.
-
-    Not the temporary directory itself: a socket name there is predictable, so a local user who
-    binds it first answers pynixd's connection in place of the builder (nixidae/security#60).
-    """
-    return Path(tempfile.mkdtemp(prefix="pynixd-builders-"))
-
-
 def builder_spec(machine: Machine, settings: PynixdSettings, nix_bin: str) -> StoreSpecBase:
     """The store spec of one machine; `SessionBuilderError` for a machine pynixd cannot open."""
     systems = set(machine.systems)
@@ -122,25 +110,17 @@ def builder_spec(machine: Machine, settings: PynixdSettings, nix_bin: str) -> St
     root = _local_root(machine)
     if root is not None:
         inner = StoreReference.parse(root)
-        inner_features = inner.params.get("system-features")
-        socket_dir = settings.unix_path.parent if settings.unix_path is not None else _private_socket_dir()
+        if Path(inner.path) == Path("/"):
+            # The machine's own store: Nix reaches it through the machine's daemon, and so does pynixd.
+            return LocalSocketStoreSpec.model_validate(
+                {**common, "store_path": Path("/"), "managed": False, "nix_bin": nix_bin}
+            )
+        # The store URL's `system-features` (`completeStoreReference`) is what that store builds; the
+        # machine's column is what Nix sends it. A build needs both.
+        if inner_features := inner.params.get("system-features"):
+            common["system_features"] = features & set(inner_features.split())
         return LocalSocketStoreSpec.model_validate(
-            {
-                **common,
-                "store_path": Path(inner.path),
-                "managed": True,
-                "use_db": False,
-                "nix_bin": nix_bin,
-                # A Unix socket path takes 107 bytes, and a root under a test's
-                # directory passes that inside `<root>/nix/var/nix/daemon-socket`.
-                "socket_path": socket_dir / f"{store_id}.socket",
-                # The store URL's `system-features` (`completeStoreReference`) is the daemon's setting.
-                "extra_args": [
-                    "--option",
-                    "system-features",
-                    " ".join(sorted(set(inner_features.split()) if inner_features else features)),
-                ],
-            }
+            {**common, "store_path": Path(inner.path), "managed": True, "nix_bin": nix_bin}
         )
 
     ref = machine.reference

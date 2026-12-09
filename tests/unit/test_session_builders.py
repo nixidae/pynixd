@@ -7,8 +7,6 @@ machine Nix's suite builds on. nixidae/nixidae#1242.
 
 from __future__ import annotations
 
-import os
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -29,6 +27,7 @@ from pynixd.machines import parse_config
 from pynixd.psi import DiskSpace, SystemHealth
 from pynixd.session_builders import SessionBuilderError, SessionBuilders, SessionTarget, builder_spec
 from pynixd.store.local_daemon import LocalStore
+from pynixd.store_mode import Answers, StoreMode
 from tests._conftest.placement import FakeBuild, FakeMonitor, FakeStore
 
 SYSTEM = "x86_64-linux"
@@ -40,19 +39,24 @@ def _spec(line: str, tmp_path: Path) -> Any:
     return builder_spec(machine, PynixdSettings(unix_path=tmp_path / "pynixd.sock"), "/bin/nix")
 
 
-def test_a_local_path_is_a_daemon_over_that_root(tmp_path: Path) -> None:
+def test_a_local_path_is_a_store_pynixd_serves_with_no_daemon(tmp_path: Path) -> None:
     spec = _spec("/t/machine2 - - 1 1 bar", tmp_path)
     assert isinstance(spec, LocalSocketStoreSpec)
     assert spec.store_path == Path("/t/machine2")
-    assert spec.managed is True
+    assert spec.mode == StoreMode(Answers.DAEMONLESS)
     assert spec.nix_bin == "/bin/nix"
-    assert spec.extra_args == ["--option", "system-features", "bar"]
     assert spec.systems == {SYSTEM}
     assert spec.system_features == {"bar"}
-    # A socket under the test's long root passes the 107 bytes of `sun_path`.
-    assert spec.socket_path.parent == tmp_path
     assert spec.max_connections == 2
     assert spec.transfer_connections == 1
+
+
+def test_the_machine_s_own_store_is_a_relay_to_its_daemon(tmp_path: Path) -> None:
+    """Nix reaches `/` through the machine's daemon; pynixd writes nothing there."""
+    spec = _spec("ssh-ng://localhost - - 1 1", tmp_path)
+    assert isinstance(spec, LocalSocketStoreSpec)
+    assert spec.store_path == Path("/")
+    assert spec.mode == StoreMode(Answers.PROXY)
 
 
 def test_a_clients_ssh_builder_records_its_key_where_the_daemon_is_configured(tmp_path: Path) -> None:
@@ -63,24 +67,19 @@ def test_a_clients_ssh_builder_records_its_key_where_the_daemon_is_configured(tm
     assert spec.settings is settings
 
 
-def test_without_a_unix_path_the_socket_is_in_a_private_directory() -> None:
-    """A predictable name in the shared temporary directory lets another user bind it first
-    (nixidae/security#60)."""
-    [machine] = parse_config({SYSTEM}, "/t/machine2 - - 1 1 bar")
-    spec = builder_spec(machine, PynixdSettings(unix_path=None), "/bin/nix")
-    assert isinstance(spec, LocalSocketStoreSpec)
-    directory = spec.socket_path.parent
-    assert directory != Path(tempfile.gettempdir())
-    assert directory.stat().st_uid == os.getuid()
-    assert directory.stat().st_mode & 0o077 == 0
-
-
 def test_ssh_ng_localhost_is_nix_fake_ssh(tmp_path: Path) -> None:
     """`ssh.cc:84`: Nix runs `remote-store`'s daemon on this host, with no SSH."""
     spec = _spec("ssh-ng://localhost?remote-store=/t/machine3?system-features=baz - - 1 1 baz", tmp_path)
     assert isinstance(spec, LocalSocketStoreSpec)
     assert spec.store_path == Path("/t/machine3")
-    assert spec.extra_args == ["--option", "system-features", "baz"]
+    assert spec.system_features == {"baz"}
+
+
+def test_a_build_needs_the_machine_s_features_and_its_store_s(tmp_path: Path) -> None:
+    """Nix sends a build by the machine's column; the store URL's `system-features` decides whether it builds."""
+    spec = _spec("ssh-ng://localhost?remote-store=/t/m?system-features=foo - - 1 1 foo,bar", tmp_path)
+    assert isinstance(spec, LocalSocketStoreSpec)
+    assert spec.system_features == {"foo"}
 
 
 def test_ssh_ng_host_is_an_ssh_builder(tmp_path: Path) -> None:
