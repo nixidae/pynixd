@@ -22,8 +22,8 @@ from .provisioning_tables import ProvisioningTables
 
 if TYPE_CHECKING:
     from .build_stats import BuildObservation, DerivationIdentity
-    from .local_store_db import LocalStoreDB
     from .memory_model import MemoryModel
+    from .records_db import RecordsDB
 
 log = structlog.get_logger(__name__)
 
@@ -46,7 +46,7 @@ def _bytes_per_s(transfers: list[tuple[int, int]]) -> float | None:
 class InstanceState:
     """The instance's records, over *db*'s connections."""
 
-    def __init__(self, db: LocalStoreDB) -> None:
+    def __init__(self, db: RecordsDB) -> None:
         self._db = db
         self.placements = PlacementTables(db)
         """The scheduler's placement trace tables."""

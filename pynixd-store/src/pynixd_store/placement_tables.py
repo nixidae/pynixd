@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from .local_store_db import LocalStoreDB
+    from .records_db import RecordsDB
 
 
 class Decision(Protocol):
@@ -40,7 +40,7 @@ class ObservationWrite:
 
 
 class PlacementTables:
-    def __init__(self, db: LocalStoreDB) -> None:
+    def __init__(self, db: RecordsDB) -> None:
         self._db = db
 
     async def write(self, writes: Sequence[DecisionWrite | ObservationWrite]) -> int:

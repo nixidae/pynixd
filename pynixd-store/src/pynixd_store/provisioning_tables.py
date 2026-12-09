@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from .local_store_db import LocalStoreDB
+    from .records_db import RecordsDB
 
 PENDING = "pending"
 RUNNING = "running"
@@ -52,7 +52,7 @@ class InstanceRow:
 
 
 class ProvisioningTables:
-    def __init__(self, db: LocalStoreDB) -> None:
+    def __init__(self, db: RecordsDB) -> None:
         self._db = db
 
     async def record_launch(self, id_: str, pool: str, provider: str, token_sha256: str, at_ms: int) -> None:
