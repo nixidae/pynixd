@@ -146,8 +146,6 @@ BUILDS: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
 }
 """Builds Nix runs, and a store with no daemon must run too."""
 
-_OPS = ("BuildDerivation", "AddToStore", "AddToStoreNar", "AddMultipleToStore")
-
 
 async def _refused(tmp_path: Path, route: OpRoute, case: str) -> tuple[int, list[str]]:
     expr, settings, flags = CASES[case] if case in CASES else BUILDS[case]
@@ -155,8 +153,7 @@ async def _refused(tmp_path: Path, route: OpRoute, case: str) -> tuple[int, list
     serve = tmp_path / case
     serve.mkdir(exist_ok=True)
     # `NIX_CONFIG` holds `extra-experimental-features`; only a file can take a feature of the guest's away.
-    # The writes take the route too: the daemon registers the `.drv` of the reference.
-    async with _serve(serve, route, settings=settings, config_file=True, ops=_OPS, **spec_args) as (url, _root):
+    async with _serve(serve, route, settings=settings, config_file=True, **spec_args) as (url, _root):
         rc, _out, err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", *flags, "--expr", expr],
             expected_retcode=None,

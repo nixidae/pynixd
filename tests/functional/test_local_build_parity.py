@@ -140,11 +140,10 @@ async def _serve(
     diff_hook: Path | None = None,
     post_build_hook: Path | None = None,
     config_file: bool = False,
-    ops: tuple[str, ...] = ("BuildDerivation",),
     settings: Mapping[str, Any] | None = None,
     **spec_args: Any,
 ) -> AsyncIterator[tuple[str, Path]]:
-    """A fresh store with each of *ops* on *route*: its URL and its root. *spec_args* go to `make_test_spec`.
+    """A fresh store that *route* answers: its URL and its root. *spec_args* go to `make_test_spec`.
 
     *settings* are the store's own, by their `NixConfig` field names.
 
@@ -166,7 +165,6 @@ async def _serve(
         store_path=root,
         no_probe=True,
         nix_config=nix_config,
-        op_routes=dict.fromkeys(ops, route),
         **spec_args,
     )
     if config_file and spec.extra_env is not None:
@@ -234,7 +232,7 @@ async def _collected_mid_build(tmp_path: Path, route: OpRoute) -> tuple[int, int
     for name in ("started", "go"):
         os.mkfifo(sync / name)
     nix_store = NIX_BIN.with_name("nix-store")
-    async with _serve(tmp_path, route, ops=("BuildDerivation", "CollectGarbage")) as (url, _root):
+    async with _serve(tmp_path, route) as (url, _root):
         # Another process instantiates it, so no root of the realising client holds the derivation.
         _rc, drv, _err, _both = await run_subproc(
             [NIX_BIN, "eval", "--store", url, "--impure", "--raw", "--expr", f"({GC_MID_BUILD}).drvPath"]
@@ -1156,8 +1154,7 @@ async def _synced_writes(tmp_path: Path, route: OpRoute) -> dict[str, Any]:
         (tree / "link").symlink_to("top")
     source = f"local?root={tmp_path / route.name / 'source'}"
     sync = ("--option", "fsync-store-paths", "true")
-    ops = ("BuildDerivation", "AddToStore", "AddToStoreNar", "AddMultipleToStore")
-    async with _serve(tmp_path, route, ops=ops) as (url, root):
+    async with _serve(tmp_path, route) as (url, root):
         _rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "store", "add", "--store", url, *sync, "--name", "parity-synced-tree", str(tree)]
         )
@@ -1236,8 +1233,7 @@ async def test_fsync_store_paths_syncs_each_path_before_pynixd_registers_it(
 async def _registrations(tmp_path: Path, sync: bool) -> list[str]:
     """An add and a build on the pynixd route; the paths it registered, in order."""
     settings = {"sync_before_registering": True} if sync else {}
-    ops = ("BuildDerivation", "AddToStore")
-    async with _serve(tmp_path / str(sync), OpRoute.pynixd, ops=ops, settings=settings) as (url, _root):
+    async with _serve(tmp_path / str(sync), OpRoute.pynixd, settings=settings) as (url, _root):
         (tmp_path / "registered").write_text("registered\n")
         _rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "store", "add-file", "--store", url, str(tmp_path / "registered")]
@@ -1289,7 +1285,7 @@ async def test_fsync_metadata_sets_the_databases_synchronous_mode(
         settings = {"fsync_metadata": fsync_metadata}
         root = tmp_path / str(fsync_metadata)
         # The pragma is SQLite's: PostgreSQL has none, and the server's `synchronous_commit` stands.
-        async with _serve(root, OpRoute.pynixd, ops=("AddToStore",), settings=settings, postgres=None) as (url, _root):
+        async with _serve(root, OpRoute.pynixd, settings=settings, postgres=None) as (url, _root):
             (root / "added").write_text("added\n")
             await run_subproc([NIX_BIN, "store", "add-file", "--store", url, str(root / "added")])
             async with sqlite_backend(opened[-1]).acquire_conn() as conn, conn.execute("PRAGMA synchronous") as cursor:
@@ -2662,7 +2658,6 @@ async def _rpc_case(
         experimental_features=features,
         settings={"system_features": ["builder-rpc-v0"]},
         config_file=True,
-        ops=("BuildDerivation", "AddToStore", "AddToStoreNar", "AddMultipleToStore"),
         nix_bin=nix_bin,
         feature_matrix={system: set(fs) | {"builder-rpc-v0"} for system, fs in _NO_PROBE_FEATURE_MATRIX.items()},
         **spec_args,

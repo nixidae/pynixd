@@ -23,8 +23,6 @@ _EXPR = (
     'args = [ "-c" "echo built > $out" ]; }'
 )
 
-_OPS = ("BuildDerivation", "EnsurePath")
-
 COMMANDS: dict[str, tuple[str, ...]] = {
     "build": (),
     "dry-run": ("--dry-run",),
@@ -39,7 +37,7 @@ async def _run(tmp_path: Path, route: OpRoute, command: str) -> tuple[int, str]:
     unreadable = serve / "cache"
     unreadable.mkdir(mode=0)
     try:
-        async with _serve(serve, route, ops=_OPS, **spec_args) as (url, _root):
+        async with _serve(serve, route, **spec_args) as (url, _root):
             rc, out, err, _both = await run_subproc(
                 [
                     NIX_BIN,

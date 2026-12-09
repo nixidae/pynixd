@@ -39,8 +39,11 @@ async def nix_daemon(spec: LocalSocketStoreSpec, socket: Path | None = None) -> 
     The daemon reads the store's layout, nix.conf and extra arguments from *spec*, as pynixd's builder does.
     The caller names the store: `?root=` for a chroot store, nothing for a `NIX_STORE_DIR` one.
     """
+    # A Nix daemon reads SQLite whatever the lane, so the lane's `postgres` goes.
     host = NoDaemonStore(
-        spec.model_copy(update={"daemon": False, "use_db": True, "pynixd_writes": True, "op_routes": {}})
+        spec.model_copy(
+            update={"daemon": False, "use_db": True, "pynixd_writes": True, "op_routes": {}, "postgres": None}
+        )
     )
     background = Background(f"reference daemon {spec.store_id}")
     daemon = ManagedDaemon(host, socket or host.layout.socket_path(SOCKET_NAME), background)
