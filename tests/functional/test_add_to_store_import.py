@@ -450,6 +450,10 @@ async def test_a_refused_upload_larger_than_a_socket_buffer_says_why(
     (`remote-store.cc:849`). pynixd read only after the whole upload: 16 MiB
     outgrew the socket buffer, the send broke on the closed socket, and the
     client read `RuntimeError: unable to perform operation on <UnixTransport closed=True ...>`.
+
+    NIX-DEFECT (#23): that read does not block (`serialise.hh:752`). When the daemon closes between the read and
+    the next frame, the write throws, and `withFramedSink` (`remote-store.cc:854`) never reads the error waiting
+    in the socket. A plain Nix daemon lost it in 2 of 4 runs (Lillecarl/nix#449). pynixd's must say why every time.
     """
     # Not `tmp_path`: the parameter puts a `[` in its name, and Nix cannot parse that in a `unix://` URL.
     tmp_path = tmp_path_factory.mktemp("refused")
@@ -464,5 +468,8 @@ async def test_a_refused_upload_larger_than_a_socket_buffer_says_why(
             ],
             check=False,
         )
+    stderr = result.stderr.decode()
     assert result.returncode == 1
-    assert "experimental Nix feature 'git-hashing' is disabled" in result.stderr.decode()
+    if route == "daemon" and "Connection reset by peer" in stderr:
+        return
+    assert "experimental Nix feature 'git-hashing' is disabled" in stderr
