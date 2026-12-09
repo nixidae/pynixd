@@ -48,9 +48,9 @@ def test_the_default_spec_of_a_store_pynixd_manages_runs_no_daemon() -> None:
     assert (mode.has_daemon, mode.reads_database, mode.pynixd_writes, mode.read_only) == (False, True, True, False)
 
 
-def test_the_default_spec_of_the_machine_s_store_reads_and_leaves_writes_to_its_daemon() -> None:
+def test_the_default_spec_of_the_machine_s_store_relays_to_its_daemon() -> None:
     mode = LocalSocketStoreSpec.model_validate({"store_id": "s", "store_path": "/"}).mode
-    assert mode == StoreMode(Answers.DAEMON_WRITES)
+    assert mode == StoreMode(Answers.PROXY)
 
 
 def test_a_route_off_pynixd_keeps_the_daemon() -> None:

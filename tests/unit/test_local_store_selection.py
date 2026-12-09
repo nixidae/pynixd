@@ -1,12 +1,7 @@
 """The local store honours `use_db`, whichever way it is built.
 
-`PynixdSettings.to_stores` hardcoded `LocalStore` for the implicit local
-store, while `Server.__init__` called `spec.to_store()` and honoured the
-option. So the SQLite fast paths were on for a programmatic server and for
-every test, and off for every deployment of `pynixd daemon` -- the one
-configuration nobody could change, because `use_db` was never read there.
-
-See issue nixidae/nixidae#202.
+`PynixdSettings.to_stores` and `Server.__init__` both build the implicit local
+store; when they disagreed, `pynixd daemon` ignored `use_db` (nixidae/nixidae#202).
 """
 
 from __future__ import annotations
@@ -19,20 +14,19 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
-from pynixd.store.routed_store import RoutedStore
 from pynixd.store.served import ServedLocalStore
+from pynixd.store_mode import Answers
 from pynixd_store.local_store_db import LocalStoreDB, resolve_db_path
 from pynixd_store.store_layout import StoreLayout
 
 
-def test_the_implicit_local_store_uses_the_database() -> None:
-    """The default. `use_db` defaults to true, so the daemon gets a fast path."""
+def test_the_implicit_local_store_relays_to_the_machine_s_daemon() -> None:
+    """The default store at `/` is the machine's: pynixd reads none of its database and writes nothing."""
     stores = PynixdSettings(unix_path=None).to_stores()
     local = stores[StoreId("local")]
-    assert isinstance(local, RoutedStore), (
-        f"the implicit local store is a {type(local).__name__}, so `pynixd daemon` "
-        f"runs without the SQLite fast paths that `use_db` promises"
-    )
+    assert type(local) is LocalStore
+    assert isinstance(local.spec, LocalSocketStoreSpec)
+    assert local.spec.mode.answers is Answers.PROXY
 
 
 def test_use_db_false_is_honoured() -> None:
@@ -45,13 +39,12 @@ def test_use_db_false_is_honoured() -> None:
     assert type(local) is LocalStore
 
 
-def test_a_configured_local_store_still_uses_the_database() -> None:
-    """The path that already worked keeps working."""
+def test_a_configured_local_store_builds_as_the_implicit_one() -> None:
     settings = PynixdSettings(
         unix_path=None,
         stores={"local": LocalSocketStoreSpec()},
     )
-    assert isinstance(settings.to_stores()[StoreId("local")], RoutedStore)
+    assert type(settings.to_stores()[StoreId("local")]) is LocalStore
 
 
 def test_both_construction_paths_agree() -> None:
@@ -83,6 +76,7 @@ class TestOverlayRefusal:
             LocalSocketStoreSpec(
                 store_id=StoreId("local"),
                 store_path=Path("/"),
+                use_db=True,
                 extra_args=extra_args,
             )
         )

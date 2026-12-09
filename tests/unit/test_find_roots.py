@@ -174,5 +174,7 @@ class TestTheAnswer:
     ) -> None:
         """The system daemon runs as root and sees processes an unprivileged pynixd cannot."""
         monkeypatch.setattr("os.geteuid", lambda: 1000)
-        store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=False))
+        store = local_store_for(
+            LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path, managed=False, use_db=True)
+        )
         assert await store.engine_store.own_find_roots(FindRootsRequest()) is None

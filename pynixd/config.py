@@ -703,7 +703,12 @@ class LocalSocketStoreSpec(StoreSpecBase):
     nix_config: NixConfig | None = None
     extra_env: dict[str, str] | None = None
     extra_args: list[str] | None = None
-    use_db: bool = True
+    use_db: bool | None = None
+    """Whether pynixd reads the store's database itself.
+
+    `None` derives it from `owned`: pynixd reads the database of a store it manages, and relays every
+    operation on the machine's own store to the machine's daemon. Read it through `mode.reads_database`.
+    """
     monitor: bool = True
     op_routes: Annotated[
         dict[str, OpRoute],
@@ -872,16 +877,17 @@ class LocalSocketStoreSpec(StoreSpecBase):
         unknown = sorted(set(self.op_routes) - OPERATION_NAMES)
         if unknown:
             raise ValueError(f"op_routes names no operation of the protocol: {', '.join(unknown)}")
+        if self.daemon is False and self.managed is False:
+            raise ValueError("daemon = false needs a store pynixd manages, not the machine's own daemon")
         mode = self.mode
         if not mode.reads_database and any(route is not OpRoute.daemon for route in self.op_routes.values()):
             raise ValueError("op_routes: a store with use_db = false answers every operation through the daemon")
         if mode.read_only and self.overlay is not None:
             raise ValueError("read_only takes no overlay: an overlay store writes its upper layer")
-        if not mode.has_daemon:
-            if self.managed is False:
-                raise ValueError("daemon = false needs a store pynixd manages, not the machine's own daemon")
-            if routed := sorted(op for op, route in self.op_routes.items() if route is not OpRoute.pynixd):
-                raise ValueError(f"op_routes: with daemon = false, every route is pynixd, not for {', '.join(routed)}")
+        if not mode.has_daemon and (
+            routed := sorted(op for op, route in self.op_routes.items() if route is not OpRoute.pynixd)
+        ):
+            raise ValueError(f"op_routes: with daemon = false, every route is pynixd, not for {', '.join(routed)}")
         if self.postgres is not None:
             if mode.has_daemon:
                 raise ValueError("postgres needs daemon = false: a Nix daemon reads its database from SQLite alone")
@@ -942,10 +948,14 @@ class LocalSocketStoreSpec(StoreSpecBase):
         return self.store_dir is not None or self.store_path != Path("/")
 
     @property
+    def _reads_db(self) -> bool:
+        return self.use_db if self.use_db is not None else self.owned
+
+    @property
     def _asks_a_daemon(self) -> bool:
         """`daemon` when the spec leaves it out: the machine's store, no database, writes off, or a route off pynixd."""
         return (
-            not (self.use_db and self.owned)
+            not (self._reads_db and self.owned)
             or self.pynixd_writes is False
             or any(route is not OpRoute.pynixd for route in self.op_routes.values())
         )
@@ -955,7 +965,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
         """The mode the five flags name (`pynixd/store_mode.py`); `ValueError` when they name none."""
         daemon = self.daemon if self.daemon is not None else self._asks_a_daemon
         return StoreMode.of(
-            use_db=self.use_db,
+            use_db=self._reads_db,
             daemon=daemon,
             pynixd_writes=self.pynixd_writes if self.pynixd_writes is not None else not daemon,
             read_only=self.read_only,
@@ -2417,19 +2427,7 @@ class PynixdSettings(BaseSettings):
                 monitor=False,
                 settings=self,
             )
-            # `spec.to_store`, so the implicit local store honours `use_db`
-            # like a configured one. This line read `LocalStore(spec)`, which
-            # ignored the option and hardcoded the answer. `use_db` defaults to
-            # true, and a configured `stores.local` already reached the loop
-            # above and got a `RoutedStore` -- so the SQLite fast paths were
-            # on for anyone who wrote the store out and off for everyone who
-            # did not, including every deployment of `pynixd daemon`.
-            #
-            # `LocalStoreDB.open` degrades on its own when it cannot open the
-            # database: it returns an inactive instance, every fast path of
-            # `RoutedStore` returns `None` for that, and `DaemonStore.execute`
-            # falls through to the wire. So "on by default" costs a store that
-            # cannot read the database nothing but one warning.
+            # Not `LocalStore(spec)`: the implicit store must build as a configured one does (nixidae/nixidae#202).
             stores[LOCAL_STORE_ID] = spec.to_store(store_id=str(LOCAL_STORE_ID))
 
         return stores
