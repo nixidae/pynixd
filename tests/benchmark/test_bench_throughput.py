@@ -14,7 +14,8 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.instance import Server
-from pynixd.store import LocalSocketStore, get_current_system
+from pynixd.store import get_current_system
+from pynixd.store.local_engine_store import LocalEngineStore
 from tests.conftest import (
     CLIENT_BIN,
     NIX_BIN,
@@ -157,12 +158,8 @@ async def test_throughput_pynixd(profiler: pyinstrument.Profiler) -> None:
     builder_path.mkdir(parents=True, exist_ok=True)
     client_path.mkdir(parents=True, exist_ok=True)
 
-    local_store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="local", store_path=local_path),
-    )
-    builder_store = LocalSocketStore(
-        make_test_spec(daemon=True, store_id="builder", store_path=builder_path),
-    )
+    local_store = LocalEngineStore(make_test_spec(store_id="local", store_path=local_path))
+    builder_store = LocalEngineStore(make_test_spec(store_id="builder", store_path=builder_path))
 
     async with Server(
         stores={StoreId("local"): local_store, StoreId("builder"): builder_store},

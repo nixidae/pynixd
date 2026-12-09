@@ -14,10 +14,11 @@ import pytest
 
 from pynixd.op_routes import OpRoute
 from pynixd.serde import IsValidPathRequest
-from pynixd.store import LocalSocketStore, local_store_for
+from pynixd.store import local_store_for
 from pynixd.store.served import ServedLocalStore
 from pynixd.store.transfer import stream_paths_store_to_store
 from pynixd_store.store_path import StorePath
+from tests._conftest.reference_daemon import daemon_client
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -46,8 +47,8 @@ async def test_a_copy_reads_the_source_on_the_route_of_op_38(tmp_path: Path, rou
             store_id=store_id, store_path=src_root, no_probe=True, op_routes={"NarFromPath": route}, postgres=None
         )
     )
-    dst = LocalSocketStore(make_test_spec(daemon=True, store_id=f"{store_id}-dst", store_path=dst_root, no_probe=True))
-    async with src, dst:
+    dst_spec = make_test_spec(store_id=f"{store_id}-dst", store_path=dst_root, no_probe=True)
+    async with src, daemon_client(dst_spec) as dst:
         written_before = _written_to_the_daemon(src)
         await stream_paths_store_to_store(src, dst, [path])
         written_after = _written_to_the_daemon(src)

@@ -42,6 +42,7 @@ from pynixd.serde import (
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
 from tests._conftest.config import make_test_spec
+from tests._conftest.reference_daemon import relayed_daemon
 from tests.differential.conftest import DifferentialRoots
 from tests.differential.corpus import CA_CORPUS, CORPUS, Case
 from tests.differential.snapshot import StoreSnapshot, compare, delta, take_snapshot
@@ -445,9 +446,9 @@ async def test_a_client_fetches_a_backend_built_output_through_pynixd(
     it from there, and `Scheduler._direct_import_localdb_outputs` is an
     optimisation for the one case where both stores are a `RoutedStore`.
 
-    So the builder here is a plain `LocalStore`, which is the path every
-    backend that is not a local daemon takes, and the client is a real `nix`
-    process copying out of pynixd over its Unix socket. What the client ends up
+    So the builder here is a `LocalStore` that relays to a plain `nix daemon`,
+    the path every backend that speaks the worker protocol takes, and the
+    client is a real `nix` process copying out of pynixd over its Unix socket. What the client ends up
     with is compared against what Nix produced.
 
     Issue nixidae/nixidae#199 has two layers, and the first one is fixed. `nix copy`
@@ -486,21 +487,23 @@ async def test_a_client_fetches_a_backend_built_output_through_pynixd(
     builder_spec = make_test_spec(
         store_id="builder",
         store_path=roots.builder,
-        daemon=True,
         extra_env=extra_env,
         no_probe=True,
     )
     before_builder = await _read_store(roots.builder)
     socket_path = roots.pynixd.parent / "pynixd.sock"
-    async with Server(
-        stores={
-            StoreId("local"): local_store_for(local_spec),
-            StoreId("builder"): LocalStore(builder_spec),
-        },
-        ssh_port=0,
-        http_port=0,
-        unix_path=socket_path,
-    ) as server:
+    async with (
+        relayed_daemon(builder_spec) as builder_relay,
+        Server(
+            stores={
+                StoreId("local"): local_store_for(local_spec),
+                StoreId("builder"): LocalStore(builder_relay),
+            },
+            ssh_port=0,
+            http_port=0,
+            unix_path=socket_path,
+        ) as server,
+    ):
         engine = GoalEngine(server.ctx)
         response_a = await engine.build_paths_with_results(
             BuildPathsWithResultsRequest(

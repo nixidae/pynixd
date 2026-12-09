@@ -12,14 +12,14 @@ from tests.conftest import make_test_spec
 
 
 def test_daemon_store_without_handshake_advertises_nothing() -> None:
-    # A store with no daemon offers features with no handshake, so `PYNIXD_NO_DAEMON` must not reach this one.
-    store = LocalSocketStore(make_test_spec(store_id="cap", daemon=True))
+    # A store with no daemon offers features with no handshake: this one relays to the machine's daemon.
+    store = LocalSocketStore(make_test_spec(store_id="cap", managed=False, use_db=False))
     assert store.features == set()
     assert "PynixdState" not in store.features
 
 
 def test_daemon_store_reflects_the_handshake_cache() -> None:
-    store = LocalSocketStore(make_test_spec(store_id="cap", daemon=True))
+    store = LocalSocketStore(make_test_spec(store_id="cap", managed=False, use_db=False))
     store._features = {"PynixdState", "PynixdCollectGarbage"}
     assert "PynixdState" in store.features
     assert "PynixdCollectGarbage" in store.features

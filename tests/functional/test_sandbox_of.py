@@ -1,8 +1,8 @@
 """Which builders pynixd's own sandbox builds for: the local store's, and another local store's that runs no daemon.
 
 The local store's sandbox takes every build on op 36's `pynixd` route, and refuses what it cannot build
-(`Executor.run`); on the `daemon` route the daemon builds. Another local store's daemon takes every build, so the
-scheduler gives it no sandbox.
+(`Executor.run`); on the `daemon` route the daemon builds. A store pynixd relays to a daemon takes every build there,
+so the scheduler gives it no sandbox.
 """
 
 from __future__ import annotations
@@ -33,9 +33,10 @@ def _store(store_id: StoreId, path: Path, *, daemon: bool, build_route: OpRoute 
 
 
 async def test_the_scheduler_gives_a_sandbox_to_the_local_store_and_to_one_with_no_daemon(tmp_path: Path) -> None:
-    local = _store(LOCAL_STORE_ID, tmp_path, daemon=True, build_route=OpRoute.pynixd)
+    local = _store(LOCAL_STORE_ID, tmp_path, daemon=False)
     no_daemon = _store(NO_DAEMON, tmp_path, daemon=False)
-    daemon = _store(DAEMON, tmp_path, daemon=True)
+    relay = make_test_spec(store_id=DAEMON, store_path=tmp_path / DAEMON, no_probe=True, managed=False, use_db=False)
+    daemon = relay.to_store(DAEMON)
     ctx = PynixdContext(
         settings=PynixdSettings(), _stores={LOCAL_STORE_ID: local, NO_DAEMON: no_daemon, DAEMON: daemon}
     )

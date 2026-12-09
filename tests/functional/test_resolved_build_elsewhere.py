@@ -15,7 +15,8 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import PynixdSettings, ReverseAcceptorSettings, ReverseInitiatorSettings, StoreRankingSettings
-from pynixd.store import LocalSocketStore, local_store_for
+from pynixd.store import local_store_for
+from pynixd.store.local_engine_store import LocalEngineStore
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_ca_derivations, host_daemon_substituters
 from tests.conftest import CLIENT_BIN, STORE_PREFIX, TEST_NIX, make_test_spec, rmtree_robust, run_subproc
@@ -77,15 +78,14 @@ async def test_a_resolved_build_in_another_local_store_reads_back(tmp_path: Path
 @pytest.mark.ca_derivations
 @pytest.mark.parametrize("attr", ATTRS)
 async def test_a_resolved_build_on_a_reverse_builder_reads_back(tmp_path: Path, attr: str) -> None:
-    """sg1's shape: a pynixd builder that dialled in builds it, over its daemon's connection."""
+    """sg1's shape: a pynixd builder that dialled in builds it in its own store."""
     builder_id = "resolved-reverse"
     local_path, builder_path = STORE_PREFIX / "resolved-controller", STORE_PREFIX / builder_id
     rmtree_robust(local_path)
     rmtree_robust(builder_path)
     builder_priv, builder_pub = _keypair(tmp_path, "builder")
-    local = LocalSocketStore(
+    local = LocalEngineStore(
         make_test_spec(
-            daemon=True,
             store_id="local",
             store_path=local_path,
             nix_config=SESSION_NIX_CONFIG,
@@ -109,9 +109,8 @@ async def test_a_resolved_build_on_a_reverse_builder_reads_back(tmp_path: Path, 
         async with Server(stores={StoreId("local"): local}, settings=controller_settings) as controller:
             if controller.reverse_acceptor is None:
                 pytest.fail("the reverse acceptor did not start")
-            builder_local = LocalSocketStore(
+            builder_local = LocalEngineStore(
                 make_test_spec(
-                    daemon=True,
                     store_id="local",
                     store_path=builder_path,
                     nix_config=SESSION_NIX_CONFIG,

@@ -12,7 +12,8 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import SSHSubprocessStoreSpec
 from pynixd.serde import IsValidPathRequest
-from pynixd.store import LocalSocketStore, SSHSubprocessStore
+from pynixd.store import SSHSubprocessStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd_store.store_path import StorePath
 from tests.conftest import (
     CLIENT_BIN,
@@ -45,14 +46,14 @@ async def test_pynixd_delegation_build(tmp_path: Path) -> None:
     output, and A pulls it from `builder-b`. Issue #31.
 
     Setup:
-    - Server B: Real Nix daemon backend.
+    - Server B: pynixd over its own store, which builds with no daemon.
     - Server A: Pynixd proxy, uses Server B as its only remote store.
     - Client: 'nix build' targeting Server A via Unix socket.
 
     Success:
     - Nix sends build request to Server A.
     - Server A's scheduler delegates build to Server B.
-    - Server B executes build against its local Nix daemon.
+    - Server B builds it in its own store.
     """
 
     # 0. Setup SSH keys and stores
@@ -62,9 +63,8 @@ async def test_pynixd_delegation_build(tmp_path: Path) -> None:
     store_b_path = STORE_PREFIX / "delegation-build-store-b"
     rmtree_robust(store_b_path)
     store_b_path.mkdir(parents=True, exist_ok=True)
-    store_b = LocalSocketStore(
+    store_b = LocalEngineStore(
         make_test_spec(
-            daemon=True,
             store_id="b-local",
             store_path=store_b_path,
             no_probe=True,
@@ -108,9 +108,8 @@ async def test_pynixd_delegation_build(tmp_path: Path) -> None:
         store_a_path = STORE_PREFIX / "delegation-build-store-a"
         rmtree_robust(store_a_path)
         store_a_path.mkdir(parents=True, exist_ok=True)
-        store_a = LocalSocketStore(
+        store_a = LocalEngineStore(
             make_test_spec(
-                daemon=True,
                 store_id="a-local",
                 store_path=store_a_path,
                 no_probe=True,

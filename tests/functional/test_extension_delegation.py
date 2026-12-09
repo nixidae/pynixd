@@ -12,6 +12,7 @@ from pynixd import Server, wire
 from pynixd.config import SSHSubprocessStoreSpec
 from pynixd.serde import QueryAllValidPathsRequest
 from pynixd.store import LocalSocketStore, SSHSubprocessStore
+from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd_store.store_path import StorePath
 from tests._conftest.ssh_keys import SESSION_SSH_KEYS
 from tests.conftest import (
@@ -40,9 +41,8 @@ async def test_extension_delegation(tmp_path: Path) -> None:
     store_b_path = STORE_PREFIX / "extension-delegation-store-b"
     rmtree_robust(store_b_path)
     store_b_path.mkdir(parents=True, exist_ok=True)
-    store_b = LocalSocketStore(
+    store_b = LocalEngineStore(
         make_test_spec(
-            daemon=True,
             store_id="b-local",
             store_path=store_b_path,
             no_probe=True,
@@ -90,13 +90,13 @@ async def test_extension_delegation(tmp_path: Path) -> None:
             ),
         )
 
-        # Server A's local store doesn't have a DB and doesn't support extensions
+        # Server A's local store relays to the guest's own daemon: no database, no extensions
         store_a = LocalSocketStore(
             make_test_spec(
-                daemon=True,
                 store_id="a-local",
                 store_path=Path("/"),
                 no_probe=True,
+                managed=False,
                 use_db=False,
             ),
         )

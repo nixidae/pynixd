@@ -19,6 +19,7 @@ from pynixd.nar import NarRegular, write_nar
 from pynixd.op_routes import OpRoute
 from pynixd.serde import StorePath
 from pynixd.store import local_store_for
+from pynixd.store.local_daemon import LocalStore
 from pynixd.store.nar_reader import NarReader
 from pynixd.store.served import ServedLocalStore
 from pynixd_store.source import Pieces
@@ -44,6 +45,13 @@ def _store(root: Path) -> ServedLocalStore:
 
     store.transfer_conn = _no_daemon  # type: ignore[method-assign,assignment]  # the route must not reach it
     return store
+
+
+def _relay(root: Path) -> LocalStore:
+    """A store pynixd relays to the machine's daemon: every NAR read takes a daemon connection."""
+    return LocalStore(
+        LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=root, managed=False, use_db=False)
+    )
 
 
 async def _read(store: ServedLocalStore, size: int) -> bytes:
@@ -91,7 +99,7 @@ async def test_a_daemon_connection_is_dirty_only_after_an_unfinished_read(
     tmp_path: Path, size: int, *, dirty: bool
 ) -> None:
     """The consumer stops at the last byte and closes the generator, as `Pieces` does."""
-    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=tmp_path, daemon=True))
+    store = _relay(tmp_path)
     conn = _Conn()
 
     @contextlib.asynccontextmanager
@@ -114,7 +122,7 @@ async def test_a_substitution_gives_back_a_connection_dirty_only_after_an_unfini
 
     The fake marks itself dirty on any exception, as `Connection.__aexit__` does, and records the flag at
     the moment the pool gets it back."""
-    store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("nar-reader"), store_path=tmp_path, daemon=True))
+    store = _relay(tmp_path)
     conn = _Conn()
     given_back: list[bool] = []
 
