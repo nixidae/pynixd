@@ -28,7 +28,6 @@ from nix_daemon_protocol.protocol import GCAction
 from pynixd import Server
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
-from pynixd.op_routes import OpRoute
 from pynixd.store import Store, local_store_for
 from pynixd_store.collect import GCOptions, LinksCleanup
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
@@ -110,7 +109,7 @@ async def _backdate(store_path: Path, paths: set[str], age: int) -> None:
 
 
 @asynccontextmanager
-async def _pynixd(lab: _Lab, op_routes: dict[str, OpRoute] | None = None) -> AsyncIterator[Server]:
+async def _pynixd(lab: _Lab) -> AsyncIterator[Server]:
     """A server over the lab store, with the age rule set and no substituter.
 
     No `gc_defer` store: the point under test is that the age rule needs
@@ -127,7 +126,6 @@ async def _pynixd(lab: _Lab, op_routes: dict[str, OpRoute] | None = None) -> Asy
         gc_max_age=MAX_AGE,
         # The tests below run EXECUTE: the permit is this lab run's opt-in.
         gc_allow_execute=True,
-        op_routes=op_routes or {},
     )
     stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
     async with Server(stores=stores, ssh_port=None, http_port=None) as server:
@@ -222,15 +220,8 @@ async def test_execute_deletes_what_the_plan_named(tmp_path: Path) -> None:
     assert await _valid(lab.store_path) == {lab.fresh, lab.rooted}
 
 
-@pytest.mark.parametrize("route", [OpRoute.pynixd, OpRoute.daemon])
-async def test_execute_deletes_on_the_route_of_collect_garbage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: OpRoute
-) -> None:
-    """Op 101 deletes as op 20 does: on the engine on `pynixd`, through the daemon on `daemon`.
-
-    Both delete the same set, so only the engine's own count tells them apart.
-    The engine takes the whole batch in one collection, which frees `.links` entries one by one.
-    """
+async def test_execute_deletes_in_one_collection_of_the_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Op 101 deletes as op 20 does, in one collection that frees `.links` entries one by one."""
     calls: list[tuple[Any, ...]] = []
     real = StoreEngine.collect_garbage
 
@@ -240,16 +231,13 @@ async def test_execute_deletes_on_the_route_of_collect_garbage(
 
     monkeypatch.setattr(StoreEngine, "collect_garbage", counted)
     lab = await _lab(tmp_path)
-    async with _pynixd(lab, op_routes={"CollectGarbage": route}) as server:
+    async with _pynixd(lab) as server:
         await _backdate(lab.store_path, {lab.stale, lab.parent, lab.child, lab.rooted}, STALE_AGE)
         await _backdate(lab.store_path, {lab.fresh}, 0)
         resp = await Collector(server.ctx).run(PynixdGCAction.EXECUTE)
 
     assert {str(path) for path in resp.store_paths} == {lab.stale, lab.parent, lab.child}
     assert await _valid(lab.store_path) == {lab.fresh, lab.rooted}
-    if route is OpRoute.daemon:
-        assert calls == []
-        return
     assert len(calls) == 1
     options = calls[0][0]
     assert isinstance(options, GCOptions)

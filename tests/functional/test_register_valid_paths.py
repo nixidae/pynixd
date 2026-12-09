@@ -20,15 +20,13 @@ import anyio
 import pytest
 
 from nix_daemon_protocol.content_address import ContentAddress
-from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
-from pynixd import Server
-from pynixd.serde import QueryPathInfoRequest, StorePath
-from pynixd.store import LocalStore, RoutedStore, Store, local_store_for
+from pynixd.serde import StorePath
+from pynixd.store import local_store_for
 from pynixd.store.served import ServedLocalStore
 from pynixd_store.drv_parser import parse_drv
 from pynixd_store.hintfmt import magenta
@@ -273,44 +271,6 @@ async def test_a_deferred_output_warns_as_nix_does(tmp_path: Path) -> None:
     assert [level for level, _ in reported] == [Verbosity.WARN]
     assert _ANSI.sub("", reported[0][1]).splitlines() == [_ANSI.sub("", line) for line in nix_says]
     assert _rows(nix_b, _VALID_PATHS) == _rows(nix_a, _VALID_PATHS)
-
-
-async def test_pynixd_writes_needs_the_opt_in(tmp_path: Path) -> None:
-    _, nix_b, infos = await _lab(tmp_path)
-    async with _store(nix_b, pynixd_writes=False) as store:
-        with pytest.raises(RuntimeError, match="pynixd_writes is off"):
-            await store.register_valid_paths(infos)
-    assert _rows(nix_b, _VALID_PATHS) == []
-
-
-async def test_a_pooled_worker_sees_a_registration_at_once(tmp_path: Path) -> None:
-    """A daemon worker keeps no path info: `runDaemon` sets `pathInfoCacheSize = 0` (`daemon.cc:439` of 2.34).
-
-    `Store::queryPathInfo` caches "not valid" for `narinfo-cache-negative-ttl`
-    (`store-api.cc:665`), and a pooled worker serves many clients. Without
-    that line, the worker would answer from before pynixd registered the
-    path, so the pool would have to retire it after every write.
-    """
-    _, nix_b, infos = await _lab(tmp_path)
-    plain = [info for info in infos if not str(info.path).endswith(".drv")]
-    asked = QueryPathInfoRequest(path=plain[0].path)
-    # The idle worker must outlive the registration: under the full suite's load the test took 12 s, past the
-    # default 10 s `idle_ttl`, and the pool retired the worker it asserts on.
-    spec = make_test_spec(
-        store_id="local", store_path=nix_b, no_probe=True, op_routes={"QueryPathInfo": "daemon"}, idle_ttl=600
-    )
-    stores: dict[StoreId, Store] = {StoreId("local"): local_store_for(spec)}
-    async with Server(stores=stores, ssh_port=None, http_port=None) as server:
-        local = server.ctx.local_store
-        assert isinstance(local, RoutedStore)
-        assert (await local.execute(asked, skip_probe=True)).valid is False
-        daemon = local.daemon_client
-        assert isinstance(daemon, LocalStore)
-        [(worker, _)] = daemon.transfer_pool.idle_conns
-        assert "QueryPathInfo" in " ".join(worker.op_log), worker.op_log
-        await local.register_valid_paths(plain)
-        assert (await local.execute(asked, skip_probe=True)).valid is True
-        assert worker.op_log.count("QueryPathInfoRequest") == 2, "the same worker answers both"
 
 
 _RPC_EXPR = """

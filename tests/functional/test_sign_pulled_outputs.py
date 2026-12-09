@@ -12,14 +12,12 @@ import tempfile
 from pathlib import Path
 
 import asyncssh
-import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import SSHSubprocessStoreSpec
 from pynixd.op_routes import OpRoute
 from pynixd.store import SSHSubprocessStore, local_store_for
-from tests._conftest.config import TEST_OP_ROUTES
 from tests._conftest.nix_config import for_test_store
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
@@ -36,8 +34,7 @@ async def _nix(*args: str) -> str:
     return stdout.strip()
 
 
-@pytest.mark.parametrize("daemon", [True, False], ids=["daemon", "no-daemon"])
-async def test_an_output_a_builder_built_carries_the_local_store_s_signature(tmp_path: Path, daemon: bool) -> None:
+async def test_an_output_a_builder_built_carries_the_local_store_s_signature(tmp_path: Path) -> None:
     key = tmp_path / "secret"
     key.write_text(await _nix("key", "generate-secret", "--key-name", KEY_NAME))  # noqa: ASYNC240 -- test setup
     ssh_key = asyncssh.generate_private_key("ssh-ed25519")
@@ -75,9 +72,7 @@ async def test_an_output_a_builder_built_carries_the_local_store_s_signature(tmp
                 store_id="local",
                 store_path=tmp_path / "central",
                 no_probe=True,
-                daemon=daemon,
                 nix_config=nix_config,
-                op_routes={} if daemon else dict.fromkeys(TEST_OP_ROUTES, OpRoute.pynixd),
             )
         )
         # Not `tmp_path`: a unix socket path holds at most 107 bytes.

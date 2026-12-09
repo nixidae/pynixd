@@ -24,7 +24,6 @@ from pynixd.config import HTTPBinaryCacheSpec
 from pynixd.connection import Connection
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
-from pynixd.op_routes import OpRoute
 from pynixd.store import Store, local_store_for
 from pynixd.write_router import WriteRouter
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -95,9 +94,7 @@ async def _push(lab: _Lab, paths: set[str]) -> None:
 
 
 @asynccontextmanager
-async def _pynixd(
-    lab: _Lab, url: str | None, gc_defer: bool = True, op_routes: dict[str, OpRoute] | None = None
-) -> AsyncIterator[Server]:
+async def _pynixd(lab: _Lab, url: str | None, gc_defer: bool = True) -> AsyncIterator[Server]:
     """A server over the lab store, with *url* as the only deferred substituter."""
     # `no_probe`: the capability probe adds `probe-feature-*` paths to the
     # store, and the pass would then be measured against a store that grew
@@ -108,7 +105,6 @@ async def _pynixd(
         no_probe=True,
         # The tests below run EXECUTE: the permit is this lab run's opt-in.
         gc_allow_execute=True,
-        op_routes=op_routes or {},
         # On SQLite: Nix's CLI fills the lab store.
         postgres=None,
     )
@@ -261,11 +257,10 @@ def _record_deletes(monkeypatch: pytest.MonkeyPatch, record: Callable[[CollectGa
     monkeypatch.setattr(WriteRouter, "collect_garbage", on_engine)
 
 
-@pytest.mark.parametrize("route", [OpRoute.pynixd, OpRoute.daemon])
-async def test_a_real_store_deletes_205_paths_in_the_requests_of_its_route(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: OpRoute
+async def test_a_real_store_deletes_205_paths_in_one_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Three requests through the daemon, one collection on the engine: each engine request walks the roots again."""
+    """One collection on the engine: each engine request walks the roots again."""
     store_path = tmp_path / "chunk-store"
     store_path.mkdir()  # noqa: ASYNC240 -- test setup
     paths = []
@@ -281,25 +276,22 @@ async def test_a_real_store_deletes_205_paths_in_the_requests_of_its_route(
     lab = _Lab(store_path, tmp_path / "cache", "", "", "", "")
     calls: list[int] = []
     _record_deletes(monkeypatch, lambda request: calls.append(len(request.paths_to_delete)))
-    async with _pynixd(lab, None, op_routes={"CollectGarbage": route}) as server:
+    async with _pynixd(lab, None) as server:
         response = await Collector(server.ctx)._delete(paths, {}, [])
     assert {str(path) for path in response.store_paths} == set(paths)
-    assert calls == ([205] if route is OpRoute.pynixd else [100, 100, 5])
+    assert calls == [205]
     assert await _valid(store_path) == set()
 
 
-@pytest.mark.parametrize("route", [OpRoute.pynixd, OpRoute.daemon])
-async def test_execute_orders_cross_group_referrers_before_deletion(
-    lab: _Lab, monkeypatch: pytest.MonkeyPatch, route: OpRoute
-) -> None:
-    """Through the daemon the referrer goes in an earlier group; the engine's one collection orders them itself."""
+async def test_execute_orders_cross_group_referrers_before_deletion(lab: _Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine's one collection orders a referrer before its reference itself."""
     monkeypatch.setattr("pynixd.gc._DELETE_BATCH_SIZE", 1)
     monkeypatch.setattr("pynixd.gc.by_weight", lambda weights, pressure: [lab.child, lab.parent])
     calls: list[set[str]] = []
     _record_deletes(monkeypatch, lambda request: calls.append({str(path) for path in request.paths_to_delete}))
-    async with _pynixd(lab, None, op_routes={"CollectGarbage": route}) as server:
+    async with _pynixd(lab, None) as server:
         collector = Collector(server.ctx)
         monkeypatch.setattr(collector, "plan", AsyncMock(return_value={StorePath(lab.child), StorePath(lab.parent)}))
         response = await collector.run(PynixdGCAction.EXECUTE)
     assert {str(path) for path in response.store_paths} == {lab.child, lab.parent}
-    assert calls == ([{lab.child, lab.parent}] if route is OpRoute.pynixd else [{lab.parent}, {lab.child}])
+    assert calls == [{lab.child, lab.parent}]
