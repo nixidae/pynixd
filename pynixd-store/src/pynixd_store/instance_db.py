@@ -1,0 +1,85 @@
+"""A SQLite file of pynixd's own for its instance records, where the local store has no database of pynixd's.
+
+A relay's store database is its Nix daemon's, and pynixd does not write it. The records go here instead,
+with the same tables and the same migrations as a store database (`db_migrations`); the store's tables stay
+empty. nixidae/nixidae#1855.
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
+
+import anyio
+import structlog
+
+from .database import DatabaseError
+from .sqlite_db import SqliteBackend, create_wal_database
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+    from .database import Params, Row, Session
+    from .db_migrations import SchemaState
+    from .sql import Statements
+
+log = structlog.get_logger(__name__)
+
+
+class InstanceDB:
+    """The instance records' own file: a `RecordsDB`."""
+
+    def __init__(self, backend: SqliteBackend, schema: SchemaState) -> None:
+        self._backend = backend
+        self._schema = schema
+
+    @classmethod
+    async def open(cls, path: Path) -> InstanceDB | None:
+        """Make *path* and its directory if they are missing, and migrate it; `None`, with a warning, when it fails."""
+        try:
+            await anyio.Path(path.parent).mkdir(parents=True, exist_ok=True)
+            # WAL, so a hand-over's successor reads while its predecessor still writes.
+            await create_wal_database(path)
+        except (OSError, DatabaseError) as error:
+            log.warning("instance_db_unavailable", path=str(path), error=str(error))
+            return None
+        backend = SqliteBackend(path, read_only=False)
+        schema = await backend.migrate()
+        if not schema.usable:
+            log.warning("instance_db_tables_unusable", path=str(path), version=schema.version, reason=schema.reason)
+        log.info("instance_db_active", path=str(path), pynixd_schema_version=schema.version)
+        return cls(backend, schema)
+
+    @property
+    def active(self) -> bool:
+        return True
+
+    @property
+    def read_only(self) -> bool:
+        return False
+
+    @property
+    def schema(self) -> SchemaState:
+        return self._schema
+
+    @property
+    def sql(self) -> Statements:
+        return self._backend.sql
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[Session]:
+        async with self._backend.connection() as session:
+            yield session
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[Session]:
+        async with self.connection() as session, session.transaction():
+            yield session
+
+    async def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
+        async with self.connection() as session:
+            return await session.fetchall(sql, params)
+
+    async def close(self) -> None:
+        await self._backend.close()

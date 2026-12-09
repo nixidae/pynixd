@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
+INSTANCE_DB_ENV = "PYNIXD_INSTANCE_DB"
+"""`PynixdSettings.instance_db` from the environment, as `env_prefix` names it."""
+
 
 # ── Profiling helpers ─────────────────────────────────────────────
 
@@ -59,6 +62,7 @@ def session_known_hosts(tmp_path_factory: pytest.TempPathFactory) -> Generator[N
     """A first-use record for the session's servers, never `/var/lib/pynixd/known_hosts`."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv(SSH_KNOWN_HOSTS_FILE_ENV, str(tmp_path_factory.mktemp("ssh") / "known_hosts"))
+        patch.setenv(INSTANCE_DB_ENV, str(tmp_path_factory.mktemp("pynixd-state") / "instance.sqlite"))
         yield
 
 
@@ -67,6 +71,14 @@ def known_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Each test's own first-use record: one test's peer key never refuses another's."""
     path = tmp_path / "known_hosts"
     monkeypatch.setenv(SSH_KNOWN_HOSTS_FILE_ENV, str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
+def instance_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Each test's own instance records (`PynixdSettings.instance_db`), never `/var/lib/pynixd/instance.sqlite`."""
+    path = tmp_path / "pynixd-state" / "instance.sqlite"
+    monkeypatch.setenv(INSTANCE_DB_ENV, str(path))
     return path
 
 

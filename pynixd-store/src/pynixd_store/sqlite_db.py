@@ -326,6 +326,16 @@ class SyncReader:
             self._conn = None
 
 
+async def create_wal_database(db_path: Path) -> None:
+    """Make the SQLite file *db_path* if it is missing, in WAL mode; a refusal raises `DatabaseError`.
+
+    `mode=rw`, which the pool opens with, does not make a missing file.
+    """
+    with translated():
+        async with aiosqlite.connect(db_path) as conn:
+            await conn.execute("PRAGMA journal_mode = WAL")
+
+
 class SqliteBackend:
     """The engine half of `LocalStoreDB` for one `db.sqlite`: its connection pool and everything that knows the file."""
 

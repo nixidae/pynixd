@@ -1994,6 +1994,13 @@ class PynixdSettings(BaseSettings):
 
     config: Path | None = None
     stores: dict[str, StoreSpec] = Field(default_factory=dict)
+    instance_db: Path | None = Path("/var/lib/pynixd/instance.sqlite")
+    """pynixd's own records when the local store has no database of pynixd's: a relay's database is its daemon's.
+
+    The records are the provisioner's machines, the placement trace and the build observations. pynixd makes
+    the file and its directory at the first start. A store pynixd manages keeps them in its store database.
+    `None`, or a file pynixd cannot open, keeps no records there, and provisioning pools then refuse to start.
+    """
 
     ssh_host: str = "127.0.0.1"
     ssh_port: int | None = 2234

@@ -1,9 +1,10 @@
 """pynixd's records of this instance: what builds cost, where the scheduler placed them, the machines it started.
 
-`docs/design/store-architecture.md`, "Data owners". The records share the
-store database's file and connections today, but they belong to the instance
-and not to the store a client is served from: a store with no database of
-pynixd's leaves the scheduler without records, never with another store's.
+`docs/design/store-architecture.md`, "Data owners". The records belong to the
+instance, not to the store a client is served from. A store pynixd manages
+holds them in its store database. A relay's database is its daemon's, so the
+records go in pynixd's own file (`InstanceDB`, `PynixdSettings.instance_db`),
+never in another store's.
 """
 
 from __future__ import annotations

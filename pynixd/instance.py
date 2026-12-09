@@ -27,6 +27,7 @@ from pynixd_store.builder.cgroup import default_cores
 from pynixd_store.db_migrations import TARGET_VERSION
 from pynixd_store.drv_hash import configure_memos, sweep_memos
 from pynixd_store.gc import LivenessWatch, pressure_usage
+from pynixd_store.instance_db import InstanceDB
 from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
@@ -286,6 +287,7 @@ class Server:
         self.unix_server: UnixServer | None = None
         self.reverse_acceptor: asyncssh.SSHAcceptor | None = None
         self.provisioner: Provisioner | None = None
+        self._instance_db: InstanceDB | None = None
         self.http_server: web.AppRunner | None = None
         self.stall_watchdog = (
             StallWatchdog(
@@ -1152,11 +1154,16 @@ class Server:
         if isinstance(local_store, EngineStore) and self.ctx.scheduler:
             local_store.substitution_queue = self.ctx.scheduler.substitution_queue
         self.ctx.db = local_store.db
-        self.ctx.instance_state = None if self.ctx.db is None else InstanceState(self.ctx.db)
         self.ctx.signer = _signer(local_store)
         if self.ctx.db is not None:
+            self.ctx.instance_state = InstanceState(self.ctx.db)
             log.info("local_store_db_connected", db_path=str(self.ctx.db.db_path))
         else:
+            # Not `ctx.db`: that gates the GC tick, liveness and the cold tier, which a file with no Nix tables has
+            # no answer for. The records alone go here.
+            if self.ctx.settings.instance_db is not None:
+                self._instance_db = await InstanceDB.open(self.ctx.settings.instance_db)
+            self.ctx.instance_state = None if self._instance_db is None else InstanceState(self._instance_db)
             # A relay to the machine's daemon, the default at `/`, or a caller that named `LocalStore(spec)`
             # (nixkube's entry points did, nixidae/nixidae#202). Each loses the same, so the line says what.
             log.warning(
@@ -1164,10 +1171,11 @@ class Server:
                 store_id=str(local_store.store_id),
                 store_type=type(local_store).__name__,
                 reason=(
-                    "pynixd relays the local store to its daemon: no SQLite fast path, no scheduler records,"
-                    " no GC tick or liveness, and outputs pulled from builders stay unsigned;"
-                    " set managed = true for a store pynixd serves itself"
+                    "pynixd relays the local store to its daemon: no SQLite fast path, no GC tick or liveness,"
+                    " and outputs pulled from builders stay unsigned; set managed = true for a store pynixd"
+                    " serves itself"
                 ),
+                instance_records=None if self._instance_db is None else str(self.ctx.settings.instance_db),
             )
 
         # The listeners do not wait for the other stores. A substituter that
@@ -1396,7 +1404,10 @@ class Server:
         if self.ctx.db:
             await self.ctx.db.close()
             self.ctx.db = None
-            self.ctx.instance_state = None
+        if self._instance_db is not None:
+            await self._instance_db.close()
+            self._instance_db = None
+        self.ctx.instance_state = None
         self.ctx.signer = None
 
         # The stores' hosts are background tasks: this closes the stores too.

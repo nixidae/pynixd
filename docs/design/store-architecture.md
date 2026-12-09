@@ -1125,6 +1125,12 @@ suite prove that.
       unchecked, and roots what it adds for the session. `write_router(store)`
       gives the handlers one of them. No write falls through from the
       engine to a daemon.
+    - A relay keeps the instance's records (`InstanceState`) in pynixd's
+      own file, `InstanceDB` (`instance_db`, default
+      `/var/lib/pynixd/instance.sqlite`), as "Data owners" says. The
+      Kubernetes test found the gap: a NixOS host in `replace` mode is a
+      relay, and with provisioning pools it refused to start, for want of
+      the store database that held the records before this step.
     - PolicyGC deletes on the engine alone, through
       `PolicyGcStore.delete_dead`; the daemon delete with bisection is gone.
     - A client's `--builders` root (`ssh-ng://localhost?remote-store=...`)

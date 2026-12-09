@@ -15,7 +15,8 @@ if TYPE_CHECKING:
     from vivarium_runner import Machine
 
 POOL_TAG = "pynixd-pool"
-DB = "/nix/var/nix/db/db.sqlite"
+DB = "/var/lib/pynixd/instance.sqlite"
+"""The controller's instance records: a `replace`-mode store is a relay, so they are pynixd's own file."""
 TABLE = "PynixdProvisionedInstance"
 API = "curl --silent --show-error --unix-socket /run/vivarium/cloud.sock --write-out '\\n%{http_code}'"
 
