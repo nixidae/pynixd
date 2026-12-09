@@ -763,15 +763,14 @@ let
   # which is what lets this repository use it while pinning its own nixpkgs.
   ghalib = (import sources.ghanix { inherit lib; }).lib;
 
-  # A workflow as a value. `nixVersion` is the Nix this repository pins, and
-  # the runner installs that one. ci/workflows/bootstrap.nix says what a
-  # second version on the machine cost.
-  ciWorkflowValue =
-    module:
-    import module {
-      inherit lib ghalib;
-      nixVersion = defaultNixRelease.version;
-    };
+  # A workflow as a value.
+  ciWorkflowValue = module: import module { inherit lib ghalib; };
+
+  # The Nix a test runner installs: the one this repository pins, read when
+  # the workflow runs, so a committed workflow does not name it
+  # (nixidae/nixidae#1871). ci/workflows/bootstrap.nix says what a second
+  # version on the machine cost.
+  ciCases = _select: { nix = [ defaultNixRelease.version ]; };
 
   # The workflows of pynixd's own repository, beside the file each renders
   # to. ci/workflows/*.nix hold them and say why.
@@ -1320,7 +1319,7 @@ in
   easykubenixModules = { };
   inherit checks;
   docs.default = pynixd-docs;
-  inherit shell ciTestWorkflows;
+  inherit shell ciTestWorkflows ciCases;
 
   # Not public: the names may change without notice.
   internal = {

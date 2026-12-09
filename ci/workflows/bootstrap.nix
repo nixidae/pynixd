@@ -5,7 +5,13 @@
 # issue #33 was two workflows carrying two copies of the substituters, and
 # nothing that made them agree. pynixd has one workflow today. The file is
 # here so that the second one cannot start the same way.
-{ lib, nixVersion }:
+#
+# `nixVersion`: a release, or an expression that gives one when the job runs.
+# `null` takes the action's newest, for a job that runs no test of pynixd.
+{
+  lib,
+  nixVersion ? null,
+}:
 rec {
   /*
     The Nix every job runs with.

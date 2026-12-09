@@ -10,13 +10,9 @@
 {
   lib,
   ghalib,
-  nixVersion,
 }:
 let
-  inherit (import ./bootstrap.nix { inherit lib nixVersion; }) divertedStores;
-
-  # The attribute of `nixFunctionalTests` for the Nix the runner installs.
-  nixft = "nix_" + lib.replaceStrings [ "." ] [ "_" ] (lib.versions.majorMinor nixVersion);
+  pinned = import ./pinned.nix { inherit lib ghalib; };
 
   # A gate, as one step. Each one names what broke without a reader opening a
   # log, and each pytest suite is its own process.
@@ -38,7 +34,7 @@ ghalib.evalWorkflow {
     pull_request = null;
   };
 
-  jobs = {
+  jobs = pinned.jobs // {
     /*
       Nix's own functional suite, against a plain daemon and against pynixd.
 
@@ -74,22 +70,22 @@ ghalib.evalWorkflow {
 
       Issues #11 and #19.
     */
-    nix-functional-tests = {
+    nix-functional-tests = pinned.divertedJob {
       env = {
         NIXFT_WORK = "/tmp/nixft";
         JOBS = "4";
       };
       runs-on = "ubuntu-latest";
       timeout-minutes = 90;
-      ghanix = divertedStores;
       steps = [
+        # `default` is the suite of the pinned Nix, the one the runner installs.
         {
-          name = "Build the suite for nix ${lib.versions.majorMinor nixVersion}";
-          run = "nix build --file . internal.nixFunctionalTests.${nixft} --out-link nixft --print-build-logs";
+          name = "Build the suite";
+          run = "nix build --file . internal.nixFunctionalTests.default --no-link --print-build-logs";
         }
         {
           name = "Both arms, and the comparison";
-          run = "./nixft/bin/nanopynix-nixft-${nixft} all";
+          run = "nix run --file . internal.nixFunctionalTests.default -- all";
         }
         # The meson log holds the whole output of every test. The step output
         # holds the tail of the failed ones, which is not enough to tell a
@@ -109,7 +105,7 @@ ghalib.evalWorkflow {
       ];
     };
 
-    test = {
+    test = pinned.divertedJob {
       runs-on = "ubuntu-latest";
       # **A hang here used to cost six hours, and the log came back empty.**
       # pytest printed `149 errors in 11.91s` and then did not exit, and the
@@ -118,7 +114,6 @@ ghalib.evalWorkflow {
       # works, so this is far above a good run and far below the limit that
       # hurt. Issue #47.
       timeout-minutes = 45;
-      ghanix = divertedStores;
       steps = [
         # **The settings the suite builds under, recorded on every run.**
         # `sandbox`, `sandbox-shell`, `build-users-group` and `system` decide

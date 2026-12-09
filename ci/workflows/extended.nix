@@ -8,10 +8,9 @@
 {
   lib,
   ghalib,
-  nixVersion,
 }:
 let
-  inherit (import ./bootstrap.nix { inherit lib nixVersion; }) divertedStores;
+  pinned = import ./pinned.nix { inherit lib ghalib; };
 
   suites = lib.filterAttrs (
     _: suite: (suite.extended or false) && (suite.user or "tester") != "root"
@@ -25,13 +24,14 @@ ghalib.evalWorkflow {
     workflow_dispatch = null;
   };
 
+  jobs.cases = pinned.jobs.cases;
+
   # Builders launched on demand through vivarium's cloud API, in the Nix
   # sandbox: UML guests need user namespaces and no /dev/kvm. nixidae/nixidae#1198.
   # About 9 minutes of guest time; the UML kernel comes from the cache or is built first.
-  jobs.provisioning = {
+  jobs.provisioning = pinned.divertedJob {
     runs-on = "ubuntu-latest";
     timeout-minutes = 90;
-    ghanix = divertedStores;
     steps = [
       {
         name = "Provision, interrupt, crash and restart builders";
@@ -56,10 +56,9 @@ ghalib.evalWorkflow {
   # `tests/_conftest/config.py`). The standard set keeps the daemon, so a store
   # with none advertised systems its sandbox could not build, and no lane saw
   # it. nixidae/nixidae#1541.
-  jobs.no-daemon = {
+  jobs.no-daemon = pinned.divertedJob {
     runs-on = "ubuntu-latest";
     timeout-minutes = 60;
-    ghanix = divertedStores;
     env.PYNIXD_NO_DAEMON = "1";
     steps = [
       {
@@ -80,10 +79,9 @@ ghalib.evalWorkflow {
     ];
   };
 
-  jobs.extended = {
+  jobs.extended = pinned.divertedJob {
     runs-on = "ubuntu-latest";
     timeout-minutes = 120;
-    ghanix = divertedStores;
     steps = [
       {
         name = "Generate SSH key for ssh-ng:// tests";

@@ -13,10 +13,10 @@
 {
   lib,
   ghalib,
-  nixVersion,
 }:
 let
-  inherit (import ./bootstrap.nix { inherit lib nixVersion; }) bootstrap settings;
+  # Any Nix builds the tarball; the runner jobs install pynixd's own.
+  inherit (import ./bootstrap.nix { inherit lib; }) bootstrap settings;
   inherit (ghalib) steps;
 
   linuxRows = [

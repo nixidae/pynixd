@@ -11,10 +11,10 @@
 {
   lib,
   ghalib,
-  nixVersion,
 }:
 let
-  inherit (import ./bootstrap.nix { inherit lib nixVersion; }) bootstrap;
+  # Any Nix builds the docs.
+  inherit (import ./bootstrap.nix { inherit lib; }) bootstrap;
 
   # The Pages deployment has one destination, so only main publishes.
   mainOnly = "github.ref == 'refs/heads/main'";
