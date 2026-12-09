@@ -2,8 +2,8 @@
 
 NIX-DEVIATION (#27) in `_write_external_job` (`pynixd_store/builder/local.py`): `startChild` gives the top
 directory to the build user (`chownToBuilder(topTmpDir)`, `external-derivation-builder.cc:92`); pynixd
-keeps it and gives the user `build.json` and `build`. This holds both routes to that difference: the same
-program, run as a build user, writes in the top directory on the daemon's route and not on pynixd's.
+keeps it and gives the user `build.json` and `build`. This holds both sides to that difference: the same
+program, run as a build user, writes in the top directory on the daemon's side and not on pynixd's.
 nixidae/nixidae#1303.
 
 The guest's `root` suite runs these as root; anywhere else they skip.
@@ -21,8 +21,8 @@ from typing import Any
 
 import pytest
 
-from pynixd.op_routes import OpRoute
 from tests._conftest.helpers import rmtree_robust
+from tests._conftest.reference_daemon import Side
 from tests.conftest import run_subproc
 from tests.functional.test_build_without_sandbox import ALONE, _keep_store_dirs, _serve
 
@@ -74,25 +74,23 @@ def _build_uids() -> set[int]:
     return {pwd.getpwnam(member).pw_uid for member in grp.getgrnam(GROUP).gr_mem}
 
 
-async def _build(route: OpRoute) -> dict[str, Any]:
-    work = HERE / route.name
+async def _build(side: Side) -> dict[str, Any]:
+    work = HERE / side.name
     work.mkdir(parents=True)
-    shared = HERE / f"shared-{route.name}"
+    shared = HERE / f"shared-{side.name}"
     shared.mkdir()
     shared.chmod(0o777)
-    program, record = HERE / f"program-{route.name}", shared / "record.json"
+    program, record = HERE / f"program-{side.name}", shared / "record.json"
     program.write_text(PROGRAM.format(python=sys.executable))
     program.chmod(0o755)
     builders = [{"systems": ["x68_46-xunil"], "program": str(program), "args": [str(record)]}]
     client = {**ALONE, "extra-experimental-features": "external-builders", "external-builders": json.dumps(builders)}
-    # The pynixd route runs no daemon, so nothing else can build it there.
     async with _serve(
         work,
-        route,
+        side,
         "true",
         experimental_features=("external-builders",),
         build_users_group=GROUP,
-        daemon=route is OpRoute.daemon,
     ) as (nix, env, _state):
         await run_subproc([*nix[:1], "build", *nix[1:], "--no-link", "--expr", DRV], env=dict(env), nix_config=client)
     seen: dict[str, Any] = json.loads(record.read_text())
@@ -100,7 +98,7 @@ async def _build(route: OpRoute) -> dict[str, Any]:
 
 
 async def test_an_external_builder_runs_as_a_build_user_in_a_top_directory_it_cannot_write() -> None:
-    seen = await _build(OpRoute.pynixd)
+    seen = await _build(Side.pynixd)
 
     assert seen["uid"] in _build_uids(), f"uid {seen['uid']} ran the external builder, not a build user"
     assert seen["job_uid"] == seen["uid"]
@@ -112,7 +110,7 @@ async def test_an_external_builder_runs_as_a_build_user_in_a_top_directory_it_ca
 
 async def test_the_daemon_gives_the_top_directory_to_the_build_user() -> None:
     """The other side of the deviation: Nix's external builder may write beside `build.json`."""
-    seen = await _build(OpRoute.daemon)
+    seen = await _build(Side.daemon)
 
     assert seen["uid"] in _build_uids()
     assert seen["top_uid"] == seen["uid"]

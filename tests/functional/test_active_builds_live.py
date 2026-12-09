@@ -18,11 +18,10 @@ from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.query_active_builds import QueryActiveBuildsRequest
 from pynixd import Server
 from pynixd.connection import Connection
-from pynixd.op_routes import OpRoute
-from pynixd.store import local_store_for
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import relayed_daemon
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -37,20 +36,18 @@ SLEEPER = (
 
 
 @contextlib.asynccontextmanager
-async def _serve(tmp_path: Path, route: OpRoute) -> AsyncIterator[tuple[str, Path]]:
-    """A fresh store whose `BuildDerivation` takes *route*: its URL and its socket."""
-    root = tmp_path / route.name / "store"
-    socket = tmp_path / f"{route.name}.sock"
-    spec = make_test_spec(
-        store_id="local",
-        store_path=root,
-        no_probe=True,
-        nix_config=for_test_store(substituters=()),
-        op_routes={"BuildDerivation": route},
-    )
-    async with Server(
-        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
-    ):
+async def _serve(tmp_path: Path, *, relayed: bool = False) -> AsyncIterator[tuple[str, Path]]:
+    """A fresh store, pynixd's own or one it relays to a Nix daemon: its URL and its socket."""
+    side = "relayed" if relayed else "pynixd"
+    root = tmp_path / side / "store"
+    socket = tmp_path / f"{side}.sock"
+    spec = make_test_spec(store_id="local", store_path=root, no_probe=True, nix_config=for_test_store(substituters=()))
+    async with contextlib.AsyncExitStack() as stack:
+        if relayed:
+            spec = await stack.enter_async_context(relayed_daemon(spec))
+        await stack.enter_async_context(
+            Server(stores={StoreId("local"): spec.to_store("local")}, unix_path=socket, ssh_port=None, http_port=None)
+        )
         yield f"unix://{socket}?root={root}", socket
 
 
@@ -76,7 +73,7 @@ async def test_a_build_of_pynixds_builder_shows_until_it_ends(tmp_path: Path) ->
     sync.mkdir()
     for name in ("started", "go"):
         os.mkfifo(sync / name)
-    async with _serve(tmp_path, OpRoute.pynixd) as (url, socket), _connect(socket) as conn:
+    async with _serve(tmp_path) as (url, socket), _connect(socket) as conn:
         assert "queryActiveBuilds" in conn.features
         _rc, drv, _err, _both = await run_subproc(
             [NIX_BIN, "eval", "--store", url, "--impure", "--raw", "--expr", f"({SLEEPER}).drvPath"]
@@ -121,6 +118,6 @@ async def test_a_build_of_pynixds_builder_shows_until_it_ends(tmp_path: Path) ->
 
 
 async def test_a_store_whose_daemon_builds_does_not_name_query_active_builds(tmp_path: Path) -> None:
-    """The daemon of upstream Nix names no `queryActiveBuilds`, and pynixd cannot see its builds."""
-    async with _serve(tmp_path, OpRoute.daemon) as (_url, socket), _connect(socket) as conn:
+    """The daemon of upstream Nix names no `queryActiveBuilds`, and pynixd, which relays to it, cannot see its builds."""
+    async with _serve(tmp_path, relayed=True) as (_url, socket), _connect(socket) as conn:
         assert "queryActiveBuilds" not in conn.features

@@ -12,8 +12,11 @@ daemon, and relays only a daemon it did not start (`managed = false`).
 from __future__ import annotations
 
 import contextlib
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from nix_daemon_protocol.ids import StoreId
+from pynixd import Server
 from pynixd.store.managed_daemon import ManagedDaemon
 from pynixd.store.no_daemon import NoDaemonStore
 from pynixd_store.background import Background
@@ -25,6 +28,7 @@ if TYPE_CHECKING:
     from pynixd.config import LocalSocketStoreSpec
 
 SOCKET_NAME = "reference-nix"
+LOCAL = StoreId("local")
 
 
 @contextlib.asynccontextmanager
@@ -45,3 +49,40 @@ async def nix_daemon(spec: LocalSocketStoreSpec, socket: Path | None = None) -> 
             yield daemon.socket_path
         finally:
             await daemon.stop()
+
+
+class Side(StrEnum):
+    """Who answers the client in a comparison: pynixd, or the reference Nix daemon."""
+
+    pynixd = "pynixd"
+    daemon = "daemon"
+
+
+@contextlib.asynccontextmanager
+async def serve(side: Side, spec: LocalSocketStoreSpec, socket: Path) -> AsyncIterator[None]:
+    """The store of *spec* on *socket*: pynixd's store on the `pynixd` side, a plain Nix daemon's on the other."""
+    if side is Side.daemon:
+        async with nix_daemon(spec, socket):
+            yield
+        return
+    async with Server(stores={LOCAL: spec.to_store(LOCAL)}, unix_path=socket, ssh_port=None, http_port=None):
+        yield
+
+
+@contextlib.asynccontextmanager
+async def relayed_daemon(spec: LocalSocketStoreSpec) -> AsyncIterator[LocalSocketStoreSpec]:
+    """A Nix daemon over the store of *spec*, and the spec of a store pynixd relays to it: the machine's shape.
+
+    pynixd reads no database of a daemon it did not start, and sends it every operation (`managed = false`).
+    """
+    async with nix_daemon(spec) as socket:
+        yield spec.model_copy(
+            update={
+                "managed": False,
+                "daemon": True,
+                "use_db": False,
+                "socket_path": socket,
+                "op_routes": {},
+                "postgres": None,
+            }
+        )

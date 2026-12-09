@@ -1,7 +1,7 @@
 """pynixd builds on darwin as Nix's `DarwinDerivationBuilder` does, with no Nix daemon (nixidae/nixidae#1367).
 
-Each case builds one derivation twice: on the daemon route, which is Nix's own darwin builder, and on a store
-with no daemon at all. darwin builds no `?root=` store (`derivation-builder.cc:1785`), so each store is a
+Each case builds one derivation twice: on a plain Nix daemon, which is Nix's own darwin builder, and on
+pynixd's store. darwin builds no `?root=` store (`derivation-builder.cc:1785`), so each store is a
 `NIX_STORE_DIR` store, and the client names the same directory. The suites run in Linux guests; this file runs
 on a darwin host only.
 """
@@ -22,10 +22,10 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_dir import real_store_dir, set_real_store_dir, set_store_dir, store_dir
 from pynixd import Server
-from pynixd.op_routes import OpRoute
 from pynixd.store import local_store_for
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import nix_daemon
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ async def _serve(
     systems: tuple[str, ...] = (),
     **settings: Any,
 ) -> AsyncIterator[tuple[list[str], dict[str, str], Path]]:
-    """A fresh `NIX_STORE_DIR` store: Nix's builder with *daemon*, pynixd's with no daemon at all.
+    """A fresh `NIX_STORE_DIR` store: a plain Nix daemon's with *daemon*, else pynixd's.
 
     One directory for both, so every store path is the same; each store replaces the other's. With *recursive*,
     the store takes `recursive-nix`, and a derivation may name the host store as an impure host dependency.
@@ -96,19 +96,19 @@ async def _serve(
         # The probe-less default names Linux systems.
         feature_matrix={system: {"recursive-nix"} if recursive else set() for system in (SYSTEM, *systems)},
         nix_config=nix_config,
-        # With no daemon, `make_test_spec` routes every answer on trial to pynixd.
-        op_routes={"BuildDerivation": OpRoute.daemon if daemon else OpRoute.pynixd},
-        daemon=daemon,
         store_dir=store,
         state_dir=state,
         log_dir=logs,
-        # `<state>/daemon-socket/pynixd-nix` under a test's directory passes darwin's 104 bytes.
-        socket_path=tmp_path / f"{sandbox}.nix",
         **settings,
     )
     env = {"NIX_STORE_DIR": str(store), "NIX_STATE_DIR": str(base / "client"), "NIX_LOG_DIR": str(logs)}
+    command = [str(NIX_BIN), "--store", f"unix://{path}", "--impure"]
+    if daemon:
+        async with nix_daemon(spec, path):
+            yield command, env, state
+        return
     async with Server(stores={StoreId("local"): local_store_for(spec)}, unix_path=path, ssh_port=None, http_port=None):
-        yield [str(NIX_BIN), "--store", f"unix://{path}", "--impure"], env, state
+        yield command, env, state
 
 
 def _rows(state: Path) -> tuple[list[tuple[Any, ...]], list[tuple[str, str]]]:

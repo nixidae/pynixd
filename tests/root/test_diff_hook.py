@@ -16,12 +16,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from prometheus_client import REGISTRY
 
-from nix_daemon_protocol.ids import StoreId
-from pynixd import Server
-from pynixd.op_routes import OpRoute
-from pynixd.store import local_store_for
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -70,9 +67,9 @@ def _fallthrough() -> float:
 
 
 @contextlib.asynccontextmanager
-async def _serve(tmp_path: Path, route: OpRoute, hook: Path) -> AsyncIterator[tuple[str, Path]]:
-    root = HERE / route.name / "store"
-    socket = tmp_path / f"{route.name}.sock"
+async def _serve(tmp_path: Path, side: Side, hook: Path) -> AsyncIterator[tuple[str, Path]]:
+    root = HERE / side.name / "store"
+    socket = tmp_path / f"{side.name}.sock"
     nix_config = for_test_store(substituters=(), experimental_features=("auto-allocate-uids",))
     nix_config.auto_allocate_uids = True
     nix_config.start_id = START_ID
@@ -84,24 +81,21 @@ async def _serve(tmp_path: Path, route: OpRoute, hook: Path) -> AsyncIterator[tu
         store_path=root,
         no_probe=True,
         nix_config=nix_config,
-        op_routes={"BuildDerivation": route},
     )
-    async with Server(
-        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
-    ):
+    async with serve(side, spec, socket):
         yield f"unix://{socket}?root={root}", root
 
 
-async def _check(tmp_path: Path, route: OpRoute, code: int) -> dict[str, Any]:
+async def _check(tmp_path: Path, side: Side, code: int) -> dict[str, Any]:
     """A build, then a check of it under a hook that exits *code*: what the client and the hook saw."""
-    here = HERE / f"{route.name}-{code}"
+    here = HERE / f"{side.name}-{code}"
     here.mkdir(parents=True)
     here.chmod(0o777)
     record = here / "record"
     hook = here / "hook"
     hook.write_text(HOOK.format(record=record, code=code))
     hook.chmod(0o755)
-    async with _serve(tmp_path, route, hook) as (url, root):
+    async with _serve(tmp_path, side, hook) as (url, root):
         common = [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--expr", DIFFERS]
         await run_subproc(common)
         rc, _out, err, _both = await run_subproc([*common, "--rebuild"], expected_retcode=None)
@@ -119,9 +113,9 @@ async def _check(tmp_path: Path, route: OpRoute, code: int) -> dict[str, Any]:
 async def test_a_diff_hook_runs_as_the_daemon_runs_it(tmp_path: Path, code: int) -> None:
     """The hook runs as the slot's uid with no groups, from `/`; its output is an error line, its failure one too."""
     before = _fallthrough()
-    here = await _check(tmp_path, OpRoute.pynixd, code)
-    assert _fallthrough() == before, "the daemon checked the pynixd route's build"
-    there = await _check(tmp_path, OpRoute.daemon, code)
+    here = await _check(tmp_path, Side.pynixd, code)
+    assert _fallthrough() == before, "the daemon checked the pynixd side's build"
+    there = await _check(tmp_path, Side.daemon, code)
 
     assert here == there
     assert here["rc"] == 1, here

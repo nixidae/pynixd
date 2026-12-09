@@ -14,13 +14,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nix_daemon_protocol.ids import StoreId
-from pynixd import Server
-from pynixd.op_routes import OpRoute
-from pynixd.store import local_store_for
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -49,10 +46,10 @@ def _clean() -> None:
 
 @contextlib.asynccontextmanager
 async def _serve(
-    tmp_path: Path, route: OpRoute, *, start_id: int = START_ID, id_count: int = IDS_PER_BUILD
+    tmp_path: Path, side: Side, *, start_id: int = START_ID, id_count: int = IDS_PER_BUILD
 ) -> AsyncIterator[str]:
-    root = HERE / route.name / "store"
-    socket = tmp_path / f"{route.name}.sock"
+    root = HERE / side.name / "store"
+    socket = tmp_path / f"{side.name}.sock"
     nix_config = for_test_store(substituters=(), experimental_features=("auto-allocate-uids",))
     nix_config.auto_allocate_uids = True
     nix_config.start_id = start_id
@@ -62,19 +59,16 @@ async def _serve(
         store_path=root,
         no_probe=True,
         nix_config=nix_config,
-        op_routes={"BuildDerivation": route},
     )
-    async with Server(
-        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
-    ):
+    async with serve(side, spec, socket):
         yield f"unix://{socket}?root={root}"
 
 
-async def _build_who(tmp_path: Path, route: OpRoute) -> tuple[str, os.stat_result, os.stat_result]:
-    shared = HERE / f"shared-{route.name}"
+async def _build_who(tmp_path: Path, side: Side) -> tuple[str, os.stat_result, os.stat_result]:
+    shared = HERE / f"shared-{side.name}"
     shared.mkdir(parents=True)
     shared.chmod(0o777)
-    async with _serve(tmp_path, route) as url:
+    async with _serve(tmp_path, side) as url:
         _rc, out, _err, _both = await run_subproc(
             [
                 NIX_BIN,
@@ -91,16 +85,16 @@ async def _build_who(tmp_path: Path, route: OpRoute) -> tuple[str, os.stat_resul
                 WHO,
             ]
         )
-    real = HERE / route.name / "store" / out.strip().lstrip("/")
+    real = HERE / side.name / "store" / out.strip().lstrip("/")
     return " ".join(real.read_text().split()), real.stat(), (shared / "by-builder").stat()
 
 
 async def test_a_build_runs_as_an_allocated_uid_mapped_to_1000(tmp_path: Path) -> None:
     """Sandbox uid 1000 and gid 100 map to the slot's uid, which owns what the builder writes."""
     before = fallthroughs("BuildDerivation")
-    maps, output, written = await _build_who(tmp_path, OpRoute.pynixd)
+    maps, output, written = await _build_who(tmp_path, Side.pynixd)
 
-    assert fallthroughs("BuildDerivation") == before, "the daemon built the pynixd route's build"
+    assert fallthroughs("BuildDerivation") == before, "the daemon built the pynixd side's build"
     assert (written.st_uid, written.st_gid) == (START_ID, START_ID), "slot 0's uid did not write the shared file"
     assert maps == f"1000 {START_ID} 1 / 100 {START_ID} 1"
     assert output.st_uid == 0, "a registered output belongs to root"
@@ -108,8 +102,8 @@ async def test_a_build_runs_as_an_allocated_uid_mapped_to_1000(tmp_path: Path) -
 
 async def test_an_allocated_uid_build_writes_what_the_daemons_writes(tmp_path: Path) -> None:
     """The daemon, as root, allocates from the same pool: the same maps inside, the same owners outside."""
-    here = await _build_who(tmp_path, OpRoute.pynixd)
-    there = await _build_who(tmp_path, OpRoute.daemon)
+    here = await _build_who(tmp_path, Side.pynixd)
+    there = await _build_who(tmp_path, Side.daemon)
 
     assert here[0] == there[0]
     assert here[1].st_uid == there[1].st_uid == 0
@@ -128,7 +122,7 @@ async def test_a_start_id_or_id_count_nix_asserts_on_fails_the_build_with_no_dae
 ) -> None:
     """`AutoUserLock::acquire` asserts on these (`user-lock.cc:177`), so Nix's daemon aborts (Lillecarl/nix#395).
     pynixd fails the build with an error that names the setting."""
-    async with _serve(tmp_path, OpRoute.pynixd, start_id=start_id, id_count=id_count) as url:
+    async with _serve(tmp_path, Side.pynixd, start_id=start_id, id_count=id_count) as url:
         rc, _out, err, _both = await run_subproc(
             [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--expr", WHO], expected_retcode=None
         )
@@ -170,12 +164,12 @@ async def test_the_build_user_owns_the_files_pynixd_writes_for_the_build(
     `.attr-*`. pynixd wrote them as root, and a build failed on the EC2 builders (nixidae/nixidae#1416)."""
     expr = _owned(files, extra, structured=structured)
     results = []
-    for route in (OpRoute.pynixd, OpRoute.daemon):
-        async with _serve(tmp_path, route) as url:
+    for side in (Side.pynixd, Side.daemon):
+        async with _serve(tmp_path, side) as url:
             rc, out, err, _both = await run_subproc(
                 [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", expr],
                 expected_retcode=None,
             )
         assert rc == 0, err
-        results.append((HERE / route.name / "store" / out.strip().lstrip("/")).read_text().strip())
+        results.append((HERE / side.name / "store" / out.strip().lstrip("/")).read_text().strip())
     assert results == ["1", "1"], f"pynixd, daemon: {results}"

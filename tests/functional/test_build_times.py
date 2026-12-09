@@ -13,10 +13,10 @@ from typing import TYPE_CHECKING
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import ExternalUnixStoreSpec
-from pynixd.op_routes import OpRoute
 from pynixd.serde import BuildMode, BuildPathsWithResultsRequest, BuildResultStatus, DerivedPath
-from pynixd.store import ExternalUnixStore, local_store_for
+from pynixd.store import ExternalUnixStore
 from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import relayed_daemon
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -36,10 +36,10 @@ async def test_a_build_on_a_nix_daemon_answers_when_it_ran(tmp_path: Path) -> No
         store_path=root,
         no_probe=True,
         nix_config=for_test_store(substituters=()),
-        op_routes={"BuildDerivation": OpRoute.daemon},
     )
-    async with Server(
-        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    async with (
+        relayed_daemon(spec) as relay,
+        Server(stores={StoreId("local"): relay.to_store("local")}, unix_path=socket, ssh_port=None, http_port=None),
     ):
         _rc, drv, _err, _both = await run_subproc(
             [

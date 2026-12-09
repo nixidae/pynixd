@@ -15,15 +15,12 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_dir import real_store_dir, set_real_store_dir, set_store_dir, store_dir
-from pynixd import Server
-from pynixd.op_routes import OpRoute
-from pynixd.store import local_store_for
 from pynixd_store.builder import cgroup as build_cgroup
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.metrics import fallthroughs
 from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import Side, serve
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -73,10 +70,10 @@ def _processes_of(uid: int) -> list[int]:
 
 
 @contextlib.asynccontextmanager
-async def _serve(tmp_path: Path, route: OpRoute) -> AsyncIterator[tuple[list[str], dict[str, str], Path]]:
-    base = HERE / route.name
+async def _serve(tmp_path: Path, side: Side) -> AsyncIterator[tuple[list[str], dict[str, str], Path]]:
+    base = HERE / side.name
     store, state, logs = base / "store", base / "var/nix", base / "var/log/nix"
-    socket = tmp_path / f"{route.name}.sock"
+    socket = tmp_path / f"{side.name}.sock"
     nix_config = for_test_store(substituters=())
     nix_config.build_users_group = GROUP
     nix_config.sandbox = "false"
@@ -85,27 +82,24 @@ async def _serve(tmp_path: Path, route: OpRoute) -> AsyncIterator[tuple[list[str
         store_path=base,
         no_probe=True,
         nix_config=nix_config,
-        op_routes={"BuildDerivation": route},
         store_dir=store,
         state_dir=state,
         log_dir=logs,
     )
     env = {"NIX_STORE_DIR": str(store), "NIX_STATE_DIR": str(base / "client"), "NIX_LOG_DIR": str(logs)}
-    async with Server(
-        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
-    ):
+    async with serve(side, spec, socket):
         yield [str(NIX_BIN), "build", "--store", f"unix://{socket}", "--impure"], env, store
 
 
-async def _build_who(tmp_path: Path, route: OpRoute) -> tuple[list[int], Path]:
+async def _build_who(tmp_path: Path, side: Side) -> tuple[list[int], Path]:
     expr = (
-        f'derivation {{ name = "who-{route.name}"; system = builtins.currentSystem; builder = "/bin/sh"; '
+        f'derivation {{ name = "who-{side.name}"; system = builtins.currentSystem; builder = "/bin/sh"; '
         f"args = [ (builtins.toFile \"who.sh\" ''\n{WHO}\n'') ]; }}"
     )
-    async with _serve(tmp_path, route) as (build, env, store):
+    async with _serve(tmp_path, side) as (build, env, store):
         # No substituter: the host daemon that the suite's default names keeps `/nix/store`, and a
         # query for a path of this relocated store fails there. Nix throws that failure without
-        # `--fallback` (`substitution-goal.cc:147`), and so did the daemon route. nixidae/nixidae#1261.
+        # `--fallback` (`substitution-goal.cc:147`). nixidae/nixidae#1261.
         _rc, out, _err, _both = await run_subproc(
             [*build, "--no-link", "--print-out-paths", "--expr", expr], env=dict(env), nix_config={"substituters": ""}
         )
@@ -126,8 +120,8 @@ async def test_an_unsandboxed_build_runs_as_the_build_user_and_leaves_nothing(
 
         monkeypatch.setattr(build_cgroup, "build_cgroup", no_cgroup)
     before = fallthroughs("BuildDerivation")
-    ids, output = await _build_who(tmp_path, OpRoute.pynixd)
-    assert fallthroughs("BuildDerivation") == before, "the daemon built the pynixd route's build"
+    ids, output = await _build_who(tmp_path, Side.pynixd)
+    assert fallthroughs("BuildDerivation") == before, "the daemon built the pynixd side's build"
     uid, gid, *groups = ids
 
     assert uid in _build_uids(), f"uid {uid} built, not a build user"
@@ -138,8 +132,8 @@ async def test_an_unsandboxed_build_runs_as_the_build_user_and_leaves_nothing(
 
 
 async def test_an_unsandboxed_build_user_build_writes_what_the_daemons_writes(tmp_path: Path) -> None:
-    here, here_out = await _build_who(tmp_path, OpRoute.pynixd)
-    there, there_out = await _build_who(tmp_path, OpRoute.daemon)
+    here, here_out = await _build_who(tmp_path, Side.pynixd)
+    there, there_out = await _build_who(tmp_path, Side.daemon)
 
     # Each takes a free build user, not always the same one.
     assert here[1:] == there[1:]

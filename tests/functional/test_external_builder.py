@@ -1,9 +1,9 @@
 """pynixd's builder runs an external builder as `nix-daemon` does (`external-derivation-builder.cc`).
 
-The same derivation for a system no store has, `x68_46-xunil`, builds on each route through a
+The same derivation for a system no store has, `x68_46-xunil`, builds on each side through a
 program in `external-builders`, as in Nix's `tests/functional/external-builders.sh:47`. The program
 records its arguments, its working directory and `build.json`, prints set-up lines up to `\\2`, and
-writes the output. Both routes must hand it the same things. The pynixd route's store runs no
+writes the output. Both sides must hand it the same things. The pynixd side's store runs no
 daemon.
 """
 
@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from pynixd.op_routes import OpRoute
+from tests._conftest.reference_daemon import Side
 from tests.conftest import run_subproc
 from tests.functional.test_build_without_sandbox import ALONE, _errors, _keep_store_dirs, _rows, _serve
 
@@ -62,13 +62,11 @@ def _client(program: Path, record: Path) -> dict[str, str]:
     return {**ALONE, "extra-experimental-features": "external-builders", "external-builders": json.dumps(builders)}
 
 
-async def _build(tmp_path: Path, route: OpRoute, *, feature: bool = True) -> dict[str, Any]:
+async def _build(tmp_path: Path, side: Side, *, feature: bool = True) -> dict[str, Any]:
     program, record = _program(tmp_path)
     record.unlink(missing_ok=True)
     features = ("external-builders",) if feature else ()
-    # The pynixd route runs no daemon, so nothing else can build it there.
-    daemon = route is OpRoute.daemon
-    async with _serve(tmp_path, route, "true", experimental_features=features, daemon=daemon) as (nix, env, state):
+    async with _serve(tmp_path, side, "true", experimental_features=features) as (nix, env, state):
         rc, out, err, _both = await run_subproc(
             [*nix[:1], "build", *nix[1:], "--no-link", "--print-out-paths", "--print-build-logs", "--expr", DRV],
             expected_retcode=None,
@@ -95,8 +93,8 @@ async def _build(tmp_path: Path, route: OpRoute, *, feature: bool = True) -> dic
 
 
 async def test_an_external_builder_sees_what_the_daemons_shows_it(tmp_path: Path) -> None:
-    here = await _build(tmp_path, OpRoute.pynixd)
-    there = await _build(tmp_path, OpRoute.daemon)
+    here = await _build(tmp_path, Side.pynixd)
+    there = await _build(tmp_path, Side.daemon)
     assert here["rc"] == there["rc"] == 0
     assert here["contents"] == there["contents"] == "foobar\n"
     assert here["seen"]["args"] == ["bla"]
@@ -109,9 +107,9 @@ async def test_an_external_builder_sees_what_the_daemons_shows_it(tmp_path: Path
     assert not there["set-up lines in the log"]
 
 
-@pytest.mark.parametrize("route", [OpRoute.pynixd, OpRoute.daemon])
-async def test_without_the_feature_the_build_fails_in_nix_words(tmp_path: Path, route: OpRoute) -> None:
+@pytest.mark.parametrize("side", [Side.pynixd, Side.daemon])
+async def test_without_the_feature_the_build_fails_in_nix_words(tmp_path: Path, side: Side) -> None:
     """`ExternalDerivationBuilder` requires `Xp::ExternalBuilders` (`external-derivation-builder.cc:19`)."""
-    failed = await _build(tmp_path, route, feature=False)
+    failed = await _build(tmp_path, side, feature=False)
     assert failed["rc"] == 1
     assert any("experimental Nix feature 'external-builders' is disabled" in line for line in failed["error"])

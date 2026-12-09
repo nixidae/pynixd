@@ -6,6 +6,7 @@ the Jaeger API, as an agent on dynhetz reads sg1's.
 
 from __future__ import annotations
 
+import contextlib
 import time
 import uuid
 from pathlib import Path
@@ -19,16 +20,17 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import ExternalUnixStoreSpec, SSHSubprocessStoreSpec, TracingSettings
-from pynixd.op_routes import OpRoute
 from pynixd.serde import BuildMode, BuildPathsWithResultsRequest, BuildResultStatus, DerivedPath
-from pynixd.store import ExternalUnixStore, SSHSubprocessStore, local_store_for
-from pynixd.store.served import ServedLocalStore
+from pynixd.store import ExternalUnixStore, SSHSubprocessStore, Store, local_store_for
 from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import relayed_daemon
 from tests._conftest.victoriatraces import victoriatraces
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from pynixd.config import LocalSocketStoreSpec
 
 NAME = "traced-build"
 BUILD = (
@@ -81,17 +83,17 @@ def _tracing(traces: str, service: str) -> TracingSettings:
     )
 
 
-def _local(store_id: str, root: Path, **spec: Any) -> ServedLocalStore:  # Any: `make_test_spec`'s keyword fields
-    return local_store_for(
-        make_test_spec(
-            store_id=store_id,
-            store_path=root,
-            no_probe=True,
-            nix_config=for_test_store(substituters=()),
-            op_routes={"BuildDerivation": OpRoute.daemon},
-            **spec,
-        )
+def _spec(store_id: str, root: Path, **spec: Any) -> LocalSocketStoreSpec:  # Any: `make_test_spec`'s keyword fields
+    return make_test_spec(
+        store_id=store_id, store_path=root, no_probe=True, nix_config=for_test_store(substituters=()), **spec
     )
+
+
+@contextlib.asynccontextmanager
+async def _relayed(store_id: str, root: Path) -> AsyncIterator[Store]:
+    """A store pynixd relays to a Nix daemon, which builds: a build's spans as a remote builder makes them."""
+    async with relayed_daemon(_spec(store_id, root)) as relay:
+        yield relay.to_store(store_id)
 
 
 async def _build_through(socket: Path, root: Path) -> str:
@@ -123,12 +125,15 @@ async def test_a_build_reaches_victoriatraces_as_one_trace(tmp_path: Path, trace
     root = tmp_path / "store"
     socket = tmp_path / "pynixd.sock"
     service = f"pynixd-test-{uuid.uuid4().hex[:8]}"
-    async with Server(
-        stores={StoreId("local"): _local("local", root)},
-        unix_path=socket,
-        ssh_port=None,
-        http_port=None,
-        tracing=_tracing(traces, service),
+    async with (
+        _relayed("local", root) as local,
+        Server(
+            stores={StoreId("local"): local},
+            unix_path=socket,
+            ssh_port=None,
+            http_port=None,
+            tracing=_tracing(traces, service),
+        ),
     ):
         drv = await _build_through(socket, root)
 
@@ -156,13 +161,16 @@ async def test_a_build_on_a_pynixd_builder_is_part_of_the_controller_s_trace(tmp
     await admin_keys.write_bytes(key.export_public_key())
     run = uuid.uuid4().hex[:8]
     controller, builder = f"pynixd-controller-{run}", f"pynixd-builder-{run}"
-    async with Server(
-        stores={StoreId("local"): _local("b-local", tmp_path / "store-b")},
-        ssh_port=0,
-        http_port=None,
-        ssh_admin_keys=[Path(admin_keys)],
-        tracing=_tracing(traces, builder),
-    ) as server_b:
+    async with (
+        _relayed("b-local", tmp_path / "store-b") as local_b,
+        Server(
+            stores={StoreId("local"): local_b},
+            ssh_port=0,
+            http_port=None,
+            ssh_admin_keys=[Path(admin_keys)],
+            tracing=_tracing(traces, builder),
+        ) as server_b,
+    ):
         remote = SSHSubprocessStore(
             SSHSubprocessStoreSpec(
                 store_id=StoreId("builder-b"),
@@ -179,7 +187,10 @@ async def test_a_build_on_a_pynixd_builder_is_part_of_the_controller_s_trace(tmp
         root_a, socket_a = tmp_path / "store-a", tmp_path / "a.sock"
         async with Server(
             # `no_schedule`: A has two stores that build, and the test is about the one behind SSH.
-            stores={StoreId("local"): _local("a-local", root_a, no_schedule=True), StoreId("builder-b"): remote},
+            stores={
+                StoreId("local"): local_store_for(_spec("a-local", root_a, no_schedule=True)),
+                StoreId("builder-b"): remote,
+            },
             unix_path=socket_a,
             ssh_port=None,
             http_port=None,
