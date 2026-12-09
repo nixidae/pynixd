@@ -33,7 +33,8 @@ _MAX_FREED = 2**63 - 1
 
 
 def _spec(store_path: Path) -> LocalSocketStoreSpec:
-    return make_test_spec(store_id="local", store_path=store_path, no_probe=True)
+    # Nix's CLI seeds the store and reads it as the reference, so its database is SQLite, whatever the lane.
+    return make_test_spec(store_id="local", store_path=store_path, no_probe=True, postgres=None)
 
 
 @asynccontextmanager

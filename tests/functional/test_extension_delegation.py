@@ -46,6 +46,8 @@ async def test_extension_delegation(tmp_path: Path) -> None:
             store_id="b-local",
             store_path=store_b_path,
             no_probe=True,
+            # `nix store add-path` below writes SQLite, whatever the lane.
+            postgres=None,
         ),
     )
 
