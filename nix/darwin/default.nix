@@ -42,7 +42,7 @@ in
       # starts early at boot, and the Nix store can still be unmounted then.
       command = "${lib.getExe cfg.package} daemon";
       # pynixd reads `trusted-users` and `allowed-users` with `nix config
-      # show`, and a managed store spawns `nix daemon`.
+      # show`.
       path = [ config.nix.package ];
 
       serviceConfig = {
@@ -53,12 +53,12 @@ in
         # exit alone. `ThrottleInterval` is the `RestartSec = "5s"`.
         #
         # Load-bearing, and not a general safety net. It is the retry path for
-        # an unmanaged store: `LocalStore.ensure_daemon` raises at once, with
-        # no retry of its own, when the system Nix daemon socket does not exist
-        # yet. launchd cannot order one job after another the way systemd
-        # orders units, so the restart *is* the ordering. A managed store,
-        # which is the default, spawns its own `nix daemon` and never waits for
-        # a system socket.
+        # the default store, which relays to the system Nix daemon:
+        # `LocalStore.ensure_daemon` raises at once, with no retry of its own,
+        # when that daemon's socket does not exist yet. launchd cannot order
+        # one job after another the way systemd orders units, so the restart
+        # *is* the ordering. A store with `managed = true` runs no daemon and
+        # never waits for a socket.
         KeepAlive.SuccessfulExit = false;
         ThrottleInterval = 5;
 

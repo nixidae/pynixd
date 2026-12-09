@@ -1,8 +1,9 @@
 # The store architecture: the final shape
 
-Status: proposal, awaiting User (2026-12-05). Draft 6, after review rounds
-1 to 8 (log at the end). Nothing here is implemented. Nix 2.35.6 is the
-reference (`nixpkgs` `nix.src`).
+Status: built, steps 1 to 11 (nixidae/nixidae#1855); each step's "As
+built" says where the code differs from the design. Draft 6 of the design,
+after review rounds 1 to 8 (log at the end). Nix 2.35.6 is the reference
+(`nixpkgs` `nix.src`).
 
 The question is not how to fit a custom store into the present code. It is
 the best final shape of pynixd's stores, and then the steps to reach it.
@@ -267,7 +268,8 @@ Two route checks leave the routes, because they are not store operations:
   substituters only it reaches.
 
 When every route is `pynixd`, the served store is the `LocalEngineStore`,
-and `RoutedStore` and `ManagedDaemon` go.
+and `RoutedStore` and `ManagedDaemon` go. Step 11 did that: see its "As
+built".
 
 ## StoreService: the store and what builds for it
 
@@ -552,6 +554,10 @@ method that raises "cannot".
   nixidae/nixidae#1407). Two instances share one catalog only in that mode:
   the follower forwards each connection to the leader and takes over when
   the leader dies. Nothing in the stores assumes a second writer.
+- **nixkube's daemon-writing shapes go daemonless, made explicit**
+  (2026-12-09). nixkube refuses the old values at evaluation, with a
+  message that names the change. No deployment's writes move from a daemon
+  to pynixd without its configuration saying so.
 
 Parity is a measurement, not a decision: a front that writes every byte
 from a method's answer copies each Nix defect itself, as daemonless needs
@@ -1090,6 +1096,55 @@ suite prove that.
 11. **Daemonless** (`daemonless.md`): when every route is `pynixd`, the
     served store is the engine store, and `RoutedStore`, `ManagedDaemon`,
     the host-daemon builder and `DaemonSubstitution` go.
+    As built:
+    - A local store spec names one of two cells, and `managed` alone picks
+      it. An owned store (`managed` true, or unset off the machine's store)
+      is an engine store: `LocalEngineStore`, or `BucketStore` for a
+      bucket. Its host is a `NoDaemonStore`, which refuses each daemon
+      operation. A relay (`managed` false) is a `LocalStore`: a client of
+      the machine's Nix daemon, with no database of its own. The spec
+      refuses every other cell, and a spec that still names `daemon`,
+      `use_db`, `pynixd_writes` or `op_routes` (`REMOVED_STORE_KEYS`), with
+      the change to make.
+    - **Changes an answer:** a store pynixd manages runs no Nix daemon. Its
+      writes stay where they were for every deployment: the croshome hosts
+      and nixkube were daemonless already, and a spec that wrote through a
+      daemon is now a relay, which still sends each write to that daemon.
+      nixkube refuses its old daemon shapes at evaluation (User, 2026-12-09).
+    - The routes, `OpRoute`, `StoreMode`, the shadow, `RoutedStore`,
+      `DaemonSubstitution` and the host-daemon builder are gone. The store's
+      class says who answers. The route sites ask `isinstance(store,
+      EngineStore)`; `NarReader` takes `dump_from`.
+    - `ManagedDaemon` moved to the tests (`tests/_conftest`). A test that
+      compares pynixd with Nix starts its own plain `nix daemon` and talks
+      to it directly or through a relay. The old reference arm was pynixd on
+      its daemon route, so it compared pynixd with pynixd. The plain daemon
+      found five differences (nixidae/nixidae#1892), all fixed or marked.
+    - Writes have two classes. `EngineWrites` writes on the engine and
+      refuses as Nix refuses; `RelayWrites` sends each write to the daemon
+      unchecked, and roots what it adds for the session. `write_router(store)`
+      gives the handlers one of them. No write falls through from the
+      engine to a daemon.
+    - PolicyGC deletes on the engine alone, through
+      `PolicyGcStore.delete_dead`; the daemon delete with bisection is gone.
+    - A client's `--builders` root (`ssh-ng://localhost?remote-store=...`)
+      is an engine store in process. A build into it keeps its log here,
+      warns for `--keep-failed` and runs the local post-build hook, as a
+      remote build does. It has no substitution queue, so it has nothing
+      substitutable.
+    - **Deviates:** wirelog exempts `cpu_user` and `cpu_system` of a build
+      result: pynixd reports them, and the plain daemon of the parity test
+      sends none.
+    - Bugs found and fixed on the way: a daemon's features from `nix.conf`
+      lacked `ca-derivations` and `recursive-nix` (Nix adds them per
+      experimental feature, `store-api.cc:397`), and placement read the
+      inputs of a builder by store id, not from the store it builds into.
+    - The full standard suite fails the golden baseline's tests and no
+      other; the client suite's collection error is nixidae/nixidae#1896,
+      also on `main`. The Nix functional suite passes 179, skips 31 and
+      fails 2 in both arms, after seven tests that timed out under load
+      passed alone. The no-daemon lane has no knob to set now. The switch
+      and Kubernetes tests run once, before landing.
 
 Order: 1 to 4 in any order; 5 after 2; 6 after 1 and 5; 7 after 6; 8 after
 2; 9a after 2, 5 and 8; 9b after 7 and 8; 9c after 3, 6 and 9b; 10 after 2

@@ -45,7 +45,7 @@ Where registration finds a `.drv` and its input drvs (`register.DrvReader`): `on
 Locks per store path held in the process (`PathLocks`, `pynixd-store/src/pynixd_store/path_locks.py`), for a store with no `<path>.lock` file to `flock`. They are enough only while one process writes the store.
 
 ### Bucket Store
-A local store whose NARs and narinfos are in a binary cache, with no file on this machine (`LocalSocketStoreSpec.bucket`, `BucketContent` in `pynixd-store/src/pynixd_store/bucket_content.py`). The store database is the authority: `PynixdBucketNar` names each path's NAR object, so a read takes no narinfo request. Two paths with one NAR share one object, which goes with its last path. The bucket is a cache any Nix reads, signed by the store's key. One pynixd writes a bucket. pynixd serves it as `BucketStore` (`pynixd/store/bucket_store.py`), an `EngineStore` with no daemon and no routes to one; `local_store_for` builds it from the spec.
+A local store whose NARs and narinfos are in a binary cache, with no file on this machine (`LocalSocketStoreSpec.bucket`, `BucketContent` in `pynixd-store/src/pynixd_store/bucket_content.py`). The store database is the authority: `PynixdBucketNar` names each path's NAR object, so a read takes no narinfo request. Two paths with one NAR share one object, which goes with its last path. The bucket is a cache any Nix reads, signed by the store's key. One pynixd writes a bucket. pynixd serves it as `BucketStore` (`pynixd/store/bucket_store.py`), an `EngineStore` with no daemon; `local_store_for` builds it from the spec.
 
 ### Content
 The part of a `StoreEngine` that says where a store's bytes are (`Content`, `pynixd-store/src/pynixd_store/content.py`). The engine runs Nix's algorithms (add, register, collect, verify) and calls its content for the bytes: put, read, remove, hash, keep a build log. `DiskContent` keeps a tree in the store directory; `OverlayContent` (`overlay.py`) keeps the upper layer of an OverlayFS mount; `BucketContent` keeps NAR objects in a binary cache and keeps no file on this machine (`keeps_files` is false).
@@ -86,8 +86,11 @@ How a local store runs. A spec names one of two cells (`LocalSocketStoreSpec.own
 ### Scheduled Store
 What the scheduler reads of a store it places builds on: what it builds, its host's pressure, its build limit and its health (`ScheduledStore`, `pynixd/store/scheduled.py`). `DaemonStore` adds the wire to a Nix daemon: pools, probes and reconnect. `LocalHost` (`pynixd/store/local_host.py`) adds what a store on this machine knows: nix.conf, the machine's samples and the derivation files. `LocalStore` is both, and `NoDaemonStore` is a `LocalHost` alone.
 
-### Managed Daemon, Daemon Substitution
-`ManagedDaemon` (`tests/_conftest/managed_daemon.py`) is a `nix daemon` a test runs over a test store, as the reference pynixd's answers are compared with: the spawn, the socket probe, the output forwarder and the stop. pynixd runs no daemon: a relay talks to one someone else runs. `DaemonSubstitution` (`pynixd/substituters.py`) is a daemon as a substituter, for the substituters only it reaches: the goals send it EnsurePath and read validity in the served store. `DaemonSubstitution.of(store)` is `None` for a store that runs no daemon, and pynixd's backends then answer alone.
+### Managed Daemon
+`ManagedDaemon` (`tests/_conftest/managed_daemon.py`) is a `nix daemon` a test runs over a test store, as the reference pynixd's answers are compared with: the spawn, the socket probe, the output forwarder and the stop. pynixd runs no daemon: a relay talks to one someone else runs.
+
+### Engine Writes, Relay Writes
+Who writes a store (`pynixd/write_router.py`). `EngineWrites` writes on an engine store's `StoreEngine`, and refuses a write the engine cannot take, as Nix refuses it. `RelayWrites` sends each write to a relay's Nix daemon, which checks the signatures, and roots each path it adds for the session. `write_router(store)` (`pynixd/store/engine_store.py`) gives a writer the one its store has; no write falls through from the engine to a daemon.
 
 ### Instance State
 pynixd's records of itself, not of a store: what each build cost (`BuildObservation`), where the scheduler placed it (the placement trace) and which machines the provisioner started. `pynixd_store/instance_state.py`; the server keeps it on `ctx.instance_state`. It shares the local store's database file today, but no store owns it (`docs/design/store-architecture.md`, "Data owners").
@@ -148,7 +151,7 @@ Timed-out groups receive no further deletion requests during that run.
 The socket at `<state>/gc-socket/socket` that a collector serves while it holds the big lock.
 A process that adds a temporary root during the collection cannot write it where the collector already read.
 It sends the path to the socket and waits for one byte.
-The engine serves it on the `pynixd` route of CollectGarbage (`pynixd_store.collect.RootsServer`).
+The engine serves it while it answers CollectGarbage (`pynixd_store.collect.RootsServer`).
 
 ### Root Writer (`RootWriter`)
 The thread that does every file operation of one store's temporary roots: the roots files, `gc.lock` and the GC roots socket.

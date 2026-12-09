@@ -1,6 +1,9 @@
 # The store interface: Nix's methods on every store
 
-Status: proposed, 2026-12-04. User asked to implement it (nixidae/nixidae#1844).
+Status: built (nixidae/nixidae#1844), proposed 2026-12-04. `store-architecture.md`
+then replaced `LocalDBStore`: an engine store and a relay stand where this
+page names it, and `EngineWrites` and `RelayWrites` where it names
+`WriteRouter`.
 It is the middle layer that `store-engine.md` names `StoreInterface`. The
 bucket-backed store (nixidae/nixidae#1845) and a FUSE view (nixidae/nixidae#1846)
 are the two consumers it is sized for.

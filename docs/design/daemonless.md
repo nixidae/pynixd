@@ -1,29 +1,27 @@
 # pynixd without a Nix daemon: the inventory
 
 Status: inventory, written 2026-11-01 at nixidae bf7f5b93, brought up to date
-2026-11-11. nixidae/nixidae#1155 holds the goal; this page says what stands
-between pynixd and that goal.
+2026-11-11, and again 2026-12-09, after step 11 of `store-architecture.md`.
+nixidae/nixidae#1155 holds the goal; this page says what pynixd answers itself.
 
-A store pynixd manages runs no daemon at all, and every answer is
-pynixd's (`PYNIXD_NO_DAEMON=1` in the guest suites). There, a case this page
-leaves to the daemon fails with "runs no Nix daemon". "What is left" at the end
-lists those cases.
+A store pynixd manages runs no daemon at all, and every answer is pynixd's.
+A case pynixd cannot answer fails with "runs no Nix daemon". "What is left" at
+the end lists those cases.
 
-## Where the daemon is today
+## Who answers
 
-`LocalStore.ensure_daemon` (`pynixd/store/local_daemon.py`) starts a private
-`nix-daemon` and connects to it over a Unix socket. An operation reaches that
-daemon on one of four routes:
+A local store spec names one of two cells, and `managed` picks it.
 
-1. **A handler** in `pynixd/handlers/` reads the request itself. Most
-   handlers then forward the bytes to a pooled daemon connection.
-2. **The goal engine** (`pynixd/goals/`) answers `BuildPaths`,
-   `BuildPathsWithResults` and `QueryMissing`. It plans in Python, and each
-   leaf of the plan is a daemon operation.
-3. **A fast path** in `LocalDBStore` (`pynixd/store/local_db.py`) reads
-   `db.sqlite`. It returns `None` on a case it cannot answer.
-4. **The fallback**: `DaemonStore.execute` sends every operation with no
-   executor, and every `None` from a fast path, through `call()`.
+1. **An engine store** (`EngineStore`: `LocalEngineStore`, or `BucketStore`
+   for a bucket) is a store pynixd manages. It runs no daemon. Its host is
+   a `NoDaemonStore`, which refuses each daemon operation.
+2. **A relay** (`LocalStore`, `managed = false`) is a client of a Nix daemon
+   that pynixd does not run. It sends every store operation to that daemon,
+   and keeps no database of its own.
+
+The goal engine (`pynixd/goals/`) answers `BuildPaths`,
+`BuildPathsWithResults` and `QueryMissing` for both. The tables below are
+the engine store's answers.
 
 Remote stores (SSH builders, reverse builders, HTTP caches) are out of scope.
 They are other stores. The goal is a local store with no daemon under it.
@@ -41,23 +39,23 @@ some cases and sends the rest to the daemon.
 | 26 QueryPathInfo | owned (cache, then SQLite) | none while the database is active | as above |
 | 23 QueryAllValidPaths | owned (SQLite) | none | — |
 | 29 QueryPathFromHashPart | owned (SQLite, hit and miss) | a hash part that is not 32 characters, which Nix refuses | — |
-| 31 QueryValidPaths | owned; `substitute=true` follows the route of op 10: on `pynixd` the goal engine substitutes each missing path that is not a derivation, then SQLite answers | `substitute=true` on the daemon route of op 10 | as op 10 |
+| 31 QueryValidPaths | owned; with `substitute=true` the goal engine substitutes each missing path that is not a derivation, then SQLite answers | none | — |
 | 6 QueryReferrers | owned (SQLite, Nix's own statement) | none while the database is active | — |
 | 33 QueryValidDerivers | owned (SQLite, Nix's own statement) | none while the database is active | — |
 | 41 QueryDerivationOutputMap | owned (SQLite; with `ca-derivations`, the derivation file and each output's realisation) | a drv that is not valid, or whose file or closure hashes pynixd cannot read | — |
 | 43 QueryRealisation | owned (SQLite: `Realisations` by hash, or `BuildTraceV3` by path; both wire shapes). Without `ca-derivations` it answers none, as `Store::queryRealisation` does (`store-api.cc:657`) | none | — |
-| 14 FindRoots | owned (the walk of `liveness.py`, validity from SQLite), censored by the handler | a daemon pynixd did not start, while pynixd is not root: that daemon may see more of `/proc` | — |
+| 14 FindRoots | owned (the walk of `liveness.py`, validity from SQLite), censored by the handler | none | — |
 | 32 QuerySubstitutablePaths | owned: the scheduler's race over pynixd's substituter backends (a `NIX-DEVIATION`): HTTP caches, `s3://` caches (`S3BinaryCacheStore`), `unix://` stores, `file://` caches pynixd can read (`LocalBinaryCacheStore`), and `ssh-ng://` stores (`SSHSubprocessStore`), which read OpenSSH's config files as Nix's `ssh` does: `IdentityFile`, the known hosts files, `HostName`, `User` and `Port`. A client's `substituters` replaces the daemon's list, and each one gets a backend on first use (`pynixd/substituters.py`). A backend whose start fails is left out while a cooldown runs, and starts again after it (a `NIX-DEVIATION`). A substituter no backend stands for is left out with a warning, as Nix drops a substituter it cannot open (`store-registration.cc:88`): `ssh://` (Nix's legacy SSH store), an `s3://` URL with `versionId` or a parameter pynixd does not read, a `file://` directory pynixd cannot read, a `unix://` store pynixd does not run | none | — |
-| 21, 30 QuerySubstitutablePathInfo(s) | on trial: the daemon in a deployment, `pynixd` in every test store; route `pynixd` answers what the highest-priority backend holding each path knows (`misc.cc:90`), from the same race | as op 32, and a path named with a content address | — |
-| 40 QueryMissing | owned by the goal engine: validity from SQLite, availability from the race; a content-addressed output's path from the realisation the first substituter holds (`misc.cc:250`, `.doi` files of a binary cache) | as op 32: it then asks op 30 of the daemon | — |
+| 21, 30 QuerySubstitutablePathInfo(s) | owned: pynixd answers what the highest-priority backend holding each path knows (`misc.cc:90`), from the same race | as op 32, and a path named with a content address | — |
+| 40 QueryMissing | owned by the goal engine: validity from SQLite, availability from the race; a content-addressed output's path from the realisation the first substituter holds (`misc.cc:250`, `.doi` files of a binary cache) | none | — |
 
 ### Writes to the store
 
 Each of these registers a path in `db.sqlite`, writes the store file system,
-or both. `LocalDBStore.register_valid_paths` (`pynixd_store/register.py`) writes
+or both. The engine's `register_valid_paths` (`pynixd_store/register.py`) writes
 `ValidPaths`, `Refs` and `DerivationOutputs` as `registerValidPaths` does, with
 Nix's statements, in an engine that writes. AddToStore, AddToStoreNar
-and AddMultipleToStore call it on their `pynixd` routes. `register_drv_output`
+and AddMultipleToStore call it. `register_drv_output`
 (`pynixd_store/register.py`) writes the build trace, in `BuildTraceV3` or
 `Realisations` as `registerDrvOutput` does. `add_build_log`
 (`pynixd_store/build_log.py`) writes a derivation's log under `logDir`, as
@@ -70,32 +68,32 @@ store directory, as `verifyStore` does. `collect_garbage`
 
 | op | today | to own it |
 | --- | --- | --- |
-| 7 AddToStore | on trial: the daemon in a deployment; route `pynixd` adds the flat or NAR dump as `addToStoreFromDump` does (`local-store.cc:1168`): restore into a locked `tmp-*` directory while hashing, the path from the address and references, a temp root, then the path lock, move, NAR hash, canonical metadata, registration. Repair, `auto-optimise-store` and `fsync-store-paths` run here too. A Git address needs `git-hashing` in the store's own features. pynixd refuses a header Nix refuses in Nix's words before it reads the body, and a name or an address Nix cannot make a path of after the hash, as Nix does. A text address with another algorithm than SHA-256 aborts Nix's worker; pynixd refuses it (`NIX-DEFECT`, Lillecarl/nix#414). BLAKE3 hashes with the `blake3` package, as `git-hashing` and `blake3-hashes` gate it in the store's own features | — |
-| 39 AddToStoreNar | on trial: the daemon in a deployment; route `pynixd` imports it (`pynixd_store/add.py`): signatures, path lock, restore into a locked `tmp-*` directory, NAR and content hash, canonical metadata, registration. Repair, `auto-optimise-store` and `fsync-store-paths` run here; a Git address needs `git-hashing` | — |
-| 44 AddMultipleToStore | on trial: the daemon in a deployment; route `pynixd` imports each path as AddToStoreNar does, in stream order, one registration per path (`daemon.cc:505`). The first error ends the op and keeps the paths before it. A Git address is as for AddToStoreNar | — |
-| 37 AddSignatures | on trial: the daemon in a deployment; route `pynixd` merges the signatures into `ValidPaths.sigs` as `addSignatures` does (`local-store.cc:1583`), in Nix's set order. A path that is not valid raises, where Nix dereferences a null pointer and the worker segfaults (`NIX-DEFECT`) | — |
-| 42 RegisterDrvOutput | on trial: the daemon in a deployment; route `pynixd` records the realisation as `registerDrvOutput` does (`local-store.cc:664`), in `BuildTraceV3` by the derivation's base name (Nix 2.35) or `Realisations` by its hash (Nix 2.34), in Nix's signature order. An id already present with another output path raises Nix's message. The scheduler's own registration runs the same route (`goals/ensure.py`). Without `ca-derivations` it refuses in Nix's words (`local-store.cc:656`) | — |
-| 45 AddBuildLog | on trial: the daemon in a deployment; route `pynixd` writes the log as `addBuildLog` does (`local-store.cc:1645`), `<logDir>/drvs/<name[:2]>/<name[2:]>.bz2`, bzip2, a temporary file and a rename, and keeps a log already there. Admin only (`daemon.cc:1015`). The log is read whole, as Nix drains it. `logDir` is a sibling of the state, so the layout carries it (`NIX_LOG_DIR`) | — |
-| 11, 49 AddTempRoot(s) | owned where pynixd can write `temproots`; else the daemon (a `NIX-DEVIATION`) | run where pynixd owns the state directory |
-| 12 AddIndirectRoot | on trial: the daemon in a deployment; route `pynixd` links `gcroots/auto/<SHA-1 of the path>` to the client's path (`pynixd_store/roots.py`) | — |
-| 47 AddPermRoot | on trial: the daemon in a deployment; route `pynixd` takes the session's temporary root, links the root to the store path, then adds the indirect root. It refuses a root in the store and a file that is not a link into the store, with Nix's messages | — |
-| 38 NarFromPath | on trial: the daemon in a deployment, `pynixd` in every test store; route `pynixd` streams `nar_fs.dump_path` of the store's files. pynixd's own reads (the HTTP cache, a copy out of the store, a substitution from a local store) take the same route through `NarReader` (`pynixd/store/nar_reader.py`); a dump of another size than the path info's fails | — |
+| 7 AddToStore | owned: pynixd adds the flat or NAR dump as `addToStoreFromDump` does (`local-store.cc:1168`): restore into a locked `tmp-*` directory while hashing, the path from the address and references, a temp root, then the path lock, move, NAR hash, canonical metadata, registration. Repair, `auto-optimise-store` and `fsync-store-paths` run here too. A Git address needs `git-hashing` in the store's own features. pynixd refuses a header Nix refuses in Nix's words before it reads the body, and a name or an address Nix cannot make a path of after the hash, as Nix does. A text address with another algorithm than SHA-256 aborts Nix's worker; pynixd refuses it (`NIX-DEFECT`, Lillecarl/nix#414). BLAKE3 hashes with the `blake3` package, as `git-hashing` and `blake3-hashes` gate it in the store's own features | — |
+| 39 AddToStoreNar | owned: pynixd imports it (`pynixd_store/add.py`): signatures, path lock, restore into a locked `tmp-*` directory, NAR and content hash, canonical metadata, registration. Repair, `auto-optimise-store` and `fsync-store-paths` run here; a Git address needs `git-hashing` | — |
+| 44 AddMultipleToStore | owned: pynixd imports each path as AddToStoreNar does, in stream order, one registration per path (`daemon.cc:505`). The first error ends the op and keeps the paths before it. A Git address is as for AddToStoreNar | — |
+| 37 AddSignatures | owned: pynixd merges the signatures into `ValidPaths.sigs` as `addSignatures` does (`local-store.cc:1583`), in Nix's set order. A path that is not valid raises, where Nix dereferences a null pointer and the worker segfaults (`NIX-DEFECT`) | — |
+| 42 RegisterDrvOutput | owned: pynixd records the realisation as `registerDrvOutput` does (`local-store.cc:664`), in `BuildTraceV3` by the derivation's base name (Nix 2.35) or `Realisations` by its hash (Nix 2.34), in Nix's signature order. An id already present with another output path raises Nix's message. The scheduler's own registration runs the same route (`goals/ensure.py`). Without `ca-derivations` it refuses in Nix's words (`local-store.cc:656`) | — |
+| 45 AddBuildLog | owned: pynixd writes the log as `addBuildLog` does (`local-store.cc:1645`), `<logDir>/drvs/<name[:2]>/<name[2:]>.bz2`, bzip2, a temporary file and a rename, and keeps a log already there. Admin only (`daemon.cc:1015`). The log is read whole, as Nix drains it. `logDir` is a sibling of the state, so the layout carries it (`NIX_LOG_DIR`) | — |
+| 11, 49 AddTempRoot(s) | owned: pynixd writes the session's root to `temproots` | — |
+| 12 AddIndirectRoot | owned: pynixd links `gcroots/auto/<SHA-1 of the path>` to the client's path (`pynixd_store/roots.py`) | — |
+| 47 AddPermRoot | owned: pynixd takes the session's temporary root, links the root to the store path, then adds the indirect root. It refuses a root in the store and a file that is not a link into the store, with Nix's messages | — |
+| 38 NarFromPath | owned: pynixd streams `nar_fs.dump_path` of the store's files. pynixd's own reads (the HTTP cache, a copy out of the store, a substitution from a local store) take the same route through `NarReader` (`pynixd/store/nar_reader.py`); a dump of another size than the path info's fails | — |
 
 ### Builds and substitution
 
 | op | today | to own it |
 | --- | --- | --- |
-| 36 BuildDerivation | on trial: the daemon in a deployment; route `pynixd` builds in pynixd's own sandbox (`builder.md`, `pynixd_store/builder/`), check and repair included. A build Nix refuses before or as it starts is refused here in Nix's words (`tests/functional/test_no_daemon_refusals.py`). `unsupported` (`builder/local.py`) names what still goes to the daemon | the rows of "What is left" |
+| 36 BuildDerivation | owned: pynixd builds in pynixd's own sandbox (`builder.md`, `pynixd_store/builder/`), check and repair included. A build Nix refuses before or as it starts is refused here in Nix's words (`tests/functional/test_no_daemon_refusals.py`). `unsupported` (`builder/local.py`) names what pynixd's builder refuses | the rows of "What is left" |
 | 9, 46 BuildPaths(WithResults) | goal engine; leaves are ops 36 and 10. Check and repair run in the goals when the store holds each derivation; a repair also needs pynixd's builder and substituters (`engine.py`, `_the_store_answers`) | — |
-| 10 EnsurePath | on trial: the daemon in a deployment, `pynixd` in every test store; there `SubstitutePathGoal` fetches from the race and imports through the route of op 39. A client's own substituters take part as in op 32. A content-addressed output takes its path from a substituter's realisation, which the goal then records (`derivation-goal.cc:105`). A substituter no backend stands for, or whose start fails, is left out, as in op 32 | none |
+| 10 EnsurePath | owned: `SubstitutePathGoal` fetches from the race and imports as op 39 does. A client's own substituters take part as in op 32. A content-addressed output takes its path from a substituter's realisation, which the goal then records (`derivation-goal.cc:105`). A substituter no backend stands for, or whose start fails, is left out, as in op 32 | none |
 
 ### Maintenance
 
 | op | today | to own it |
 | --- | --- | --- |
-| 20 CollectGarbage | on trial: the daemon in a deployment; route `pynixd` collects as Nix 2.35's `collectGarbage` does (`gc.cc:356`): the big lock held for writing, the roots socket served for the whole walk (a process that adds a temporary root meanwhile sends it there, and its answer waits while that path is deleted), then from each candidate a walk through its referrers that keeps the closure when it reaches a root, a temporary root or a live path, and otherwise deletes it referrers first. `keep-outputs` and `keep-derivations` widen the walk of the whole store only, as in 2.35. It sends each line Nix prints. `ignore-liveness` is refused for every client (`daemon.cc:774`). pynixd's own collector (op 101, `gc.py`) plans in Python and deletes on the route of op 20: on `pynixd` each group of its plan is one engine `DELETE_SPECIFIC`, and a refusal (`PathInUse`) splits the group as the daemon's does | — |
-| 34 OptimiseStore | on trial: the daemon in a deployment; route `pynixd` hard-links identical files into `.links` as `optimiseStore` does (`optimise-store.cc`): each regular file and symlink hashed over its NAR, the first of a hash linked as `.links/<Nix32 NAR hash>`, a later file replaced by a hard link through a temporary link and a rename. It holds a temporary root on each path, as Nix does, so the daemon's collector does not remove one mid-walk. It reports the bytes it freed, as Nix's `printInfo` does (`optimise-store.cc:328`). Every client may run it (`daemon.cc:887`) | — |
-| 35 VerifyStore | on trial: the daemon in a deployment; route `pynixd` cross-checks the database and the store directory as `verifyStore` does (`local-store.cc:1380`), under the big garbage-collector lock held for reading: a valid path the directory lost is removed from the database when its referrers can go too; with `--check-contents` each `.links` entry and each valid path is re-hashed, a modified one is an error and a missing hash is filled. It sends each line Nix prints, at Nix's level, and drops a line above the client's verbosity as `TunnelLogger::log` does (`daemon.cc:89`). A `repair` request runs `repairPath` in the goals when pynixd's builder takes op 36, else on the daemon; an untrusted repair is refused (`daemon.cc:896`) | — |
+| 20 CollectGarbage | owned: pynixd collects as Nix 2.35's `collectGarbage` does (`gc.cc:356`): the big lock held for writing, the roots socket served for the whole walk (a process that adds a temporary root meanwhile sends it there, and its answer waits while that path is deleted), then from each candidate a walk through its referrers that keeps the closure when it reaches a root, a temporary root or a live path, and otherwise deletes it referrers first. `keep-outputs` and `keep-derivations` widen the walk of the whole store only, as in 2.35. It sends each line Nix prints. `ignore-liveness` is refused for every client (`daemon.cc:774`). pynixd's own collector (op 101, `gc.py`) plans in Python and deletes on the engine, through `PolicyGcStore.delete_dead` | — |
+| 34 OptimiseStore | owned: pynixd hard-links identical files into `.links` as `optimiseStore` does (`optimise-store.cc`): each regular file and symlink hashed over its NAR, the first of a hash linked as `.links/<Nix32 NAR hash>`, a later file replaced by a hard link through a temporary link and a rename. It holds a temporary root on each path, as Nix does, so the daemon's collector does not remove one mid-walk. It reports the bytes it freed, as Nix's `printInfo` does (`optimise-store.cc:328`). Every client may run it (`daemon.cc:887`) | — |
+| 35 VerifyStore | owned: pynixd cross-checks the database and the store directory as `verifyStore` does (`local-store.cc:1380`), under the big garbage-collector lock held for reading: a valid path the directory lost is removed from the database when its referrers can go too; with `--check-contents` each `.links` entry and each valid path is re-hashed, a modified one is an error and a missing hash is filled. It sends each line Nix prints, at Nix's level, and drops a line above the client's verbosity as `TunnelLogger::log` does (`daemon.cc:89`). A `repair` request runs `repairPath` in the goals; an untrusted repair is refused (`daemon.cc:896`) | — |
 | 19 SetOptions | owned (kept per session, sent per connection) | stops sending once nothing goes upstream |
 
 ## What the writes need first
@@ -152,26 +150,13 @@ itself; a relay sends every operation to its daemon. The store's class says
 which (`EngineStore` or `LocalStore`). `pynixd_op_fallthrough_total` counts
 an operation a managed store could not answer, and so refused.
 
-The switch covers the operations that pass through `LocalDBStore.execute`.
-The handlers that forward bytes take it when they gain an answer of their
-own: `NarFromPath` streams pynixd's dump on the `pynixd` route, and the
-daemon's on the other two. `AddToStoreNar` imports the NAR itself on the
-`pynixd` route, and the test that sets that route compares the result with
-the daemon's import (`tests/functional/test_add_to_store_nar_import.py`).
-`AddMultipleToStore` does the same for `nix copy`
-(`tests/functional/test_add_multiple_to_store_import.py`), and `AddToStore`
-for an evaluation's derivations (`tests/functional/test_add_to_store_import.py`).
-`AddBuildLog` records the log itself on the `pynixd` route, and the test that
-sets that route reads the `.bz2` back from the store
-(`tests/functional/test_add_build_log_import.py`). `OptimiseStore` hard-links
-identical files on the `pynixd` route, and the test adds two paths with a
-shared file, optimises, and reads the inodes back
-(`tests/functional/test_optimise_store_dedup.py`). `VerifyStore` walks the
-store on the `pynixd` route, and the test adds a path, deletes its files, and
-checks `nix-store --verify` invalidates it
-(`tests/functional/test_verify_store_invalidates.py`). `CollectGarbage` collects
-on the `pynixd` route, and the test adds two paths, roots one, collects, and
-reads validity and the disk back (`tests/functional/test_collect_garbage_engine.py`).
-pynixd's own imports, a
-substitution and the HTTP cache's upload, follow AddToStoreNar's route
-(`tests/functional/test_substitution_import.py`).
+Each write has a functional test that runs it on an engine store and reads
+the result back: `tests/functional/test_add_to_store_nar_import.py`,
+`tests/functional/test_add_multiple_to_store_import.py`,
+`tests/functional/test_add_to_store_import.py`,
+`tests/functional/test_add_build_log_import.py`,
+`tests/functional/test_optimise_store_dedup.py`,
+`tests/functional/test_verify_store_invalidates.py`,
+`tests/functional/test_collect_garbage_engine.py` and
+`tests/functional/test_substitution_import.py`. A test that compares pynixd
+with Nix starts its own plain `nix daemon` (`tests/_conftest/reference_daemon.py`).

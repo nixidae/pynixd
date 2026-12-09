@@ -9,24 +9,22 @@ reach it from the code of today.
 
 ## Where the code is today
 
-- `LocalDBStore` is a `Store` that holds the managed daemon client
-  (`LocalStore`), the engine and the router (step 5 below). The scheduler
-  builds on the client, through `Store.daemon_client`. Each answer is an
-  `own_*` method that takes a wire request model, checks the daemon facts
-  it needs, and asks the engine.
+`store-architecture.md` holds the shape that replaced this plan's last
+steps; this section says where the code is after it.
+
+- An `EngineStore` is a store pynixd manages, with no Nix daemon. Each
+  answer is an `own_*` method that takes a wire request model and asks the
+  engine. A relay (`LocalStore`) is a client of a daemon pynixd does not
+  run, and has no engine.
 - `StoreEngine` (`pynixd_store/engine.py`, step 2 below) holds the writes
   and the reads. Its parts are `pynixd_store/add.py` and
   `pynixd_store/register.py`. The engine is the package `pynixd-store`
   (step 6 below).
-- `WriteRouter` (`write_router.py`, steps 3 and 4 below) chooses the engine
-  or the daemon for the five call sites, and runs the write there: the
-  handlers of ops 7, 39 and 44, the substitution queue, and the HTTP
-  cache's upload. Each one makes one call with Nix's name.
+- `write_router(store)` (`store/engine_store.py`) gives each writer the
+  writes of its store: `EngineWrites` on an engine store, `RelayWrites` on
+  a relay. The writers are the write handlers, the substitution queue and
+  the HTTP cache's upload. Each one makes one call with Nix's name.
 - The write path reads its bytes through one `Source` (step 1, below).
-
-Each of these works, and the suites prove it. Each one also makes the next
-operation more expensive, and none of them gives an experiment a clear place
-to go.
 
 ## The layers
 
@@ -61,12 +59,12 @@ with `keeps_files` false answers `files_of` with `NoFiles`, and the collector wa
 **The daemon backend** implements the same interface over a Nix daemon
 connection. It is `DaemonStore` with the method names above.
 
-**The router** holds both, and is the one place that chooses. For each
-operation it gives the engine or the daemon backend, and the reason when it
-gives the daemon. The reasons are one declared table, not three methods.
-The test stores, a deployment and an experiment differ only in the table
-they load. The handlers, the substitution queue and the HTTP cache call the
-router's interface and never read a route.
+**The writes** are one interface with two implementations. The store's
+class picks one: `EngineWrites` on an engine store, `RelayWrites` on a
+relay. `EngineWrites` refuses a write the engine cannot take, with the
+reason from one declared table (`REASONS`). The handlers, the substitution
+queue and the HTTP cache call `write_router(store)` and never ask which
+one they got.
 
 **The handlers** stay what `daemon.cc` is: decode, check trust, call one
 method, encode. Every byte that goes to a client comes from here.
@@ -119,12 +117,14 @@ that nothing moved.
    `store/register.py` become its methods. (Done: the methods have Nix's
    names, and the two modules are their parts.)
 3. The router and its reason table. The five call sites call it. (Done:
-   `REASONS` in `write_router.py`, first match wins.)
+   `REASONS` in `write_router.py`, first match wins. Since step 11 of
+   `store-architecture.md` no route chooses: a reason refuses the write on
+   the engine, and nothing falls through to a daemon.)
 4. The handlers of ops 7, 39 and 44 call one router method each. (Done:
    `DaemonWrites`, `store/daemon_writes.py`, is the daemon backend with the
-   engine's names. The router's `add_to_store`, `add_to_store_from_dump`,
-   `add_multiple_to_store` and `import_nar` choose and run each write, and
-   `WriteClient` is what a write needs of the session.)
+   engine's names. `EngineWrites` and `RelayWrites` hold
+   `add_to_store`, `add_to_store_from_dump`, `add_multiple_to_store` and
+   `import_nar`, and `WriteClient` is what a write needs of the session.)
 5. The read answers (`own_*`) move into the engine with plain types, and
    `LocalDBStore` stops being a subclass of `DaemonStore`. (Done:
    `LocalDBStore` holds its daemon client and forwards to it, and
