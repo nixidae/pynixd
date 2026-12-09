@@ -46,6 +46,19 @@ async def test_feature_probe_in_memory() -> None:
         assert "uid-range" not in fm.get("x86_64-linux", set())
 
 
+async def test_a_daemon_unprobed_reads_its_experimental_features_from_nix_conf() -> None:
+    """A store adds `ca-derivations` when the experimental feature is on (`store-api.cc:397`).
+
+    `nix config show` prints `system-features` without it, so the matrix of a daemon pynixd does not probe needs it
+    added, or an unresolved CA build finds no store.
+    """
+    store_path = STORE_PREFIX / "feature-config"
+    rmtree_robust(store_path)
+    spec = make_test_spec(store_id="feature-config", store_path=store_path, nix_config=FEATURE_NIX_CONFIG)
+    async with daemon_client(spec) as store:
+        assert "ca-derivations" in store.feature_matrix["x86_64-linux"]
+
+
 @pytest.mark.nixbuild
 @pytest.mark.skip(reason="requires nixbuild.net; pass -m nixbuild to run")
 async def test_feature_probe_nixbuild_net() -> None:
