@@ -443,8 +443,7 @@ async def test_a_client_fetches_a_backend_built_output_through_pynixd(
     looks a path up in `ctx.output_locations`, and `QueryValidPaths` reports a
     backend-resident output as valid once that backend confirms it. The local store
     holding nothing is the design: pynixd records where an output is and serves
-    it from there, and `Scheduler._direct_import_localdb_outputs` is an
-    optimisation for the one case where both stores are a `RoutedStore`.
+    it from there.
 
     So the builder here is a `LocalStore` that relays to a plain `nix daemon`,
     the path every backend that speaks the worker protocol takes, and the

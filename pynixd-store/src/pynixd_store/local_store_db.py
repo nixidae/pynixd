@@ -196,7 +196,7 @@ class LocalStoreDB:
 
         Three callers want this and each built it by hand: no database file,
         a database that would not open, and a store this class must not read
-        at all (`RoutedStore._refuses_a_database`).
+        at all (`EngineStore.refuses_a_database`).
         """
         return cls(
             db_path=None,
@@ -292,9 +292,7 @@ class LocalStoreDB:
         """Open the Nix store database. Returns an instance (possibly with no DB).
 
         This never raises. A store whose database pynixd cannot read gets an
-        inactive instance, every fast path of `RoutedStore` declines, and
-        `DaemonStore.execute` uses the wire. That is what lets `use_db` default
-        to true.
+        inactive instance, and every fast path of the engine store declines.
 
         *read_only* opens a database pynixd must not change even where it
         can, such as the lower store of an overlay: no migration writes to it.
@@ -721,10 +719,9 @@ def resolve_db_path(layout: StoreLayout) -> Path | None:
     daemon's startup with it. And a path that holds no Nix store at all got
     `nix/var/nix/db/` created inside it by a function named "resolve".
 
-    The directory is still created, because a managed daemon writes its
-    database there and `RoutedStore.start` calls `ensure_daemon` first, so
-    the usual case is a directory that already exists. A failure to create it
-    now means the fast paths are off, and nothing more.
+    The directory is still created, because pynixd creates the database
+    there when it serves the store. A failure to create it means the fast
+    paths are off, and nothing more.
     """
     # `StoreLayout` answers this for a chroot store and for a relocated one.
     # This used to build `<root>/nix/var/nix/db/db.sqlite` itself, which named

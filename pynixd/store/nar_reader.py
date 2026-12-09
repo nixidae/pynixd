@@ -2,7 +2,7 @@
 
 `pynixd` dumps the store's files (`EngineStore.nar_pieces`). `daemon` reads
 the daemon's NAR over one transfer connection. The store picks the
-route (`EngineStore.read_nar`, `RoutedStore.read_nar`); every other store reads on the daemon route.
+route (`EngineStore.read_nar`); every other store reads on the daemon route.
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ if TYPE_CHECKING:
 
     from ..connection import Connection
     from .engine_store import EngineStore
-    from .routed_store import RoutedStore
     from .scheduled import ScheduledStore
 
 NAR_FROM_PATH_OP = NarFromPathRequest.op
@@ -43,7 +42,7 @@ class NarReader:
     `Content-Length`, a frame of path info). A dump of another size raises.
     """
 
-    def __init__(self, store: ScheduledStore | RoutedStore | EngineStore, route: OpRoute = OpRoute.daemon) -> None:
+    def __init__(self, store: ScheduledStore | EngineStore, route: OpRoute = OpRoute.daemon) -> None:
         self._engine_store = store.engine_store
         if route is not OpRoute.daemon and self._engine_store is None:
             raise TypeError(f"store {store.store_id} has no files to read on the {route} route")

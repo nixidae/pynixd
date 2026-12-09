@@ -99,8 +99,8 @@ async def test_a_store_root_pynixd_cannot_write_yields_an_inactive_instance() ->
     """What makes "on by default" safe, and what this test found broken.
 
     `open` must never raise. A store whose database pynixd cannot read gets
-    an inactive instance, every fast path of `RoutedStore` returns `None`
-    for that, and `DaemonStore.execute` falls through to the wire.
+    an inactive instance, and every fast path of the engine store returns
+    `None` for that.
 
     `resolve_db_path` used to `mkdir(parents=True)` the database directory and
     let the `OSError` out, so a store root on a read-only file system -- or

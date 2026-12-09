@@ -87,7 +87,6 @@ if TYPE_CHECKING:
     from .store.base import Store
     from .store.local_daemon import LocalStore
     from .store.local_engine_store import LocalEngineStore
-    from .store.routed_store import RoutedStore
     from .store.sandbox_builder import SandboxBuilder
 
 log = structlog.get_logger(__name__)
@@ -227,9 +226,7 @@ class Scheduler:
         )
         local = self.local_store
         stream = functools.partial(stream_paths_store_to_store, flights=Flights())
-        self.executor: Executor[
-            Builder, ScheduledStore, LocalStore | ServedLocalStore, RoutedStore | LocalEngineStore
-        ] = Executor(
+        self.executor: Executor[Builder, ScheduledStore, LocalStore | ServedLocalStore, LocalEngineStore] = Executor(
             queue=self.queue,
             local=local,
             local_builder=self.local_builder,

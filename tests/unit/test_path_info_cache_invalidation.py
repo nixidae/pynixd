@@ -1,7 +1,7 @@
 """An operation that changes a path's info must not leave the old info cached.
 
 `Store.path_info_cache` holds a `ValidPathInfo` for 300 s and
-`RoutedStore.op_query_path_info` answers from it before it reads SQLite.
+`EngineStore.op_query_path_info` answers from it before it reads SQLite.
 Nothing invalidated it, so an operation that changed what `QueryPathInfo`
 returns left the store answering with the value from before its own write.
 
@@ -191,11 +191,11 @@ async def test_collect_garbage_forgets_only_what_it_deleted(store: RecordingStor
 
 
 def test_an_engine_write_forgets_what_the_daemon_client_cached(tmp_path: Path) -> None:
-    """`RoutedStore` and its daemon client hold one cache.
+    """An engine store and its host hold one cache.
 
-    The engine forgets a path it wrote through `RoutedStore`. The daemon
-    client answers `QueryPathInfo` on the daemon route from its own cache. Two
-    caches would let that route answer with the info from before the write.
+    The engine forgets a path it wrote through the engine store. The host
+    answers from the same cache, so it never answers with the info from
+    before the write.
     """
     store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=tmp_path))
     store.daemon_client.add_path_info(_info("old"))

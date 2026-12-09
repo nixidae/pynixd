@@ -18,7 +18,6 @@ from pynixd.store.engine_store import engine_store_of
 from pynixd.store.local_binary_cache import LocalBinaryCacheStore
 from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd.store.no_daemon import NoDaemonStore
-from pynixd.store.routed_store import RoutedStore
 from pynixd_store.bucket_content import BucketContent
 
 CACHE = LocalBinaryCacheSpec(path=Path("/cache"), secret_key=Path("/cache.sec"))
@@ -116,14 +115,10 @@ def test_the_spec_builds_a_bucket_store_or_a_disk_store() -> None:
 
 
 def test_each_class_refuses_the_other_s_spec() -> None:
-    with pytest.raises(TypeError, match="`local_store_for` builds a `BucketStore`"):
-        RoutedStore(_spec())
     with pytest.raises(TypeError, match="names no bucket"):
         BucketStore(_spec(bucket=None))
     with pytest.raises(TypeError, match="keeps its paths in a bucket"):
         LocalEngineStore(_spec())
-    with pytest.raises(TypeError, match="runs no daemon: `local_store_for` builds a `LocalEngineStore`"):
-        RoutedStore(_spec(bucket=None))
 
 
 def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:

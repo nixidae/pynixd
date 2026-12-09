@@ -1028,7 +1028,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
         )
 
     def to_store(self, store_id: str) -> LocalStore | ServedLocalStore:
-        """Build a ``LocalStore``, a ``RoutedStore`` or a ``BucketStore`` from this spec."""
+        """Build a relay (``LocalStore``), a ``LocalEngineStore`` or a ``BucketStore`` from this spec."""
         from .store.local_daemon import LocalStore
         from .store.served import local_store_for
 
@@ -2391,7 +2391,7 @@ class PynixdSettings(BaseSettings):
     # it is a dict update, and the benchmark reads it.
     metrics_enabled: bool = True
 
-    # Sign what an admin adds. pynixd's own store (`RoutedStore`) signs
+    # Sign what an admin adds. pynixd's own store (an engine store) signs
     # AddToStoreNar and AddMultipleToStore with its `secret-key-files`;
     # another store signs `AddToStore` alone, by relay (`SignPathInfo`) or by
     # decomposing (local sign, then `AddSignatures`). An AddToStore dump is

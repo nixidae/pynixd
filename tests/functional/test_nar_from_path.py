@@ -1,7 +1,7 @@
 """pynixd's dump of a store path is the NAR Nix dumps of it, byte for byte.
 
 `nix store dump-path` calls `Store::narFromPath` (`store-api.cc:385`) on the
-lab store, and `RoutedStore.nar_pieces` dumps the same files in pynixd. The
+lab store, and `EngineStore.nar_pieces` dumps the same files in pynixd. The
 path holds every node shape: a directory, an executable and a plain file, an
 empty file, a symlink, and a file over the 64 KiB piece size.
 """

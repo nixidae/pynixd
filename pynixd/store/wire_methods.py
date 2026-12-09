@@ -1,7 +1,7 @@
 """The abilities of a store that speaks the worker protocol, answered over `execute` and its daemon client.
 
 Stateless: each class reads only what `Store` has (`execute`, `daemon_client`), so a wire store inherits the ones
-it has with no order to get wrong. `DaemonStore` and `RoutedStore` are the wire stores.
+it has with no order to get wrong. `DaemonStore`, `LocalEngineStore` and `BucketStore` take them.
 """
 
 from __future__ import annotations

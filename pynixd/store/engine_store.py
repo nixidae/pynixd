@@ -1,6 +1,6 @@
 """EngineStore: pynixd's engine as a store, with its parts, their lifetime and their one writer.
 
-`RoutedStore` holds one and routes each operation between it and the daemon
+`LocalEngineStore` and `BucketStore` are the two that pynixd serves
 (`docs/design/store-architecture.md`, step 9).
 """
 
@@ -810,9 +810,8 @@ class EngineStore(Store):
     ) -> Any:
         """Note the paths of *request*, then answer it: the engine's answer on the `pynixd` route, else the host's.
 
-        A routed store (`RoutedStore`) sends this its batch operations and those on the `pynixd` route, with
-        `mark=False`, as it marked already. `mark` is `RoutedStore.execute`'s. Nix's base defaults
-        (`wire_adapter`) never answer here: the engine answers derivers, and the host refuses a temporary root.
+        `mark=False` is for a caller that marked already. Nix's base defaults (`wire_adapter`) never answer
+        here: the engine answers derivers, and the host refuses a temporary root.
         """
         if mark and marking():
             self.db.mark_paths(referenced_paths(request))

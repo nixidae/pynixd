@@ -2,7 +2,7 @@
 
 The base class builds each request and reads the response. Two rules are its
 own: a daemon error raises instead of reading as an empty answer, and
-`unmarked()` turns `RoutedStore`'s access marks off for the calls inside it.
+`unmarked()` turns an engine store's access marks off for the calls inside it.
 """
 
 from __future__ import annotations

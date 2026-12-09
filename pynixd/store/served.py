@@ -6,12 +6,11 @@ from typing import TYPE_CHECKING
 
 from .bucket_store import BucketStore
 from .local_engine_store import LocalEngineStore
-from .routed_store import RoutedStore
 
 if TYPE_CHECKING:
     from ..config import LocalSocketStoreSpec
 
-type ServedLocalStore = RoutedStore | BucketStore | LocalEngineStore
+type ServedLocalStore = BucketStore | LocalEngineStore
 """What `local_store_for` builds."""
 
 

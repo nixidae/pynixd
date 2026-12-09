@@ -1,13 +1,13 @@
 """A read of a path that only a backend holds, through pynixd. nixidae/nixidae#1358.
 
-`ctx.output_locations` maps the path to a `RoutedStore` backend, and pynixd answers `QueryPathInfo` and
+`ctx.output_locations` maps the path to a `LocalEngineStore` backend, and pynixd answers `QueryPathInfo` and
 `NarFromPath` from that backend. A session reads through a synchronous reader of the local store's database; a
 backend that read through it found nothing and answered "not valid".
 
 The client speaks the protocol itself, as a remote one does: a `unix://` `nix` reads the store directory and never
 sends `NarFromPath` (`tests/differential/test_build_equivalence.py` says why).
 
-No read waits for `stores_opened`: a backend `RoutedStore` held before its `start()` answered both reads
+No read waits for `stores_opened`: a backend engine store held before its `start()` answered both reads
 correctly (measured). Its closure query does need the database (nixidae/nixidae#1356).
 """
 

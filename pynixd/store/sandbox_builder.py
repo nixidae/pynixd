@@ -60,7 +60,6 @@ if TYPE_CHECKING:
     from ..service import StoreService
     from .engine_store import EngineStore
     from .local_engine_store import LocalEngineStore
-    from .routed_store import RoutedStore
 
 log = structlog.get_logger(__name__)
 
@@ -75,7 +74,7 @@ _NEVER_APPLIED = frozenset({"experimental-features", "plugin-files", "ssh-auth-s
 class SandboxBuilder:
     """pynixd's sandbox for *target*: what builds there, the build, and what Nix does after it."""
 
-    def __init__(self, target: RoutedStore | LocalEngineStore, spec: LocalSocketStoreSpec, hook: PostBuildHook) -> None:
+    def __init__(self, target: LocalEngineStore, spec: LocalSocketStoreSpec, hook: PostBuildHook) -> None:
         #: The store the sandbox builds into: its engine registers the outputs.
         self.target = target
         self.hook = hook
@@ -518,7 +517,7 @@ class SandboxBuilder:
 class PostBuildHook:
     """Nix's post-build hook for one local store, *target*: after a build here, and after one on another store."""
 
-    def __init__(self, target: RoutedStore | EngineStore, spec: LocalSocketStoreSpec) -> None:
+    def __init__(self, target: EngineStore, spec: LocalSocketStoreSpec) -> None:
         self.target = target
         self._nix_command = (spec.nix_bin, spec.environment)
 

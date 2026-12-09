@@ -42,14 +42,13 @@ names the operation.
 - `EngineStore` (`pynixd/store/engine_store.py`) is pynixd's own store. It holds three parts:
   - `StoreEngine` (`pynixd-store/src/pynixd_store/engine.py`): the database, the files, the locks and Nix's
     algorithms. It imports nothing of `pynixd`.
-  - The host, chosen by the store's mode (`StoreMode`, `pynixd/store_mode.py`): `LocalStore`
-    (`pynixd/store/local_daemon.py`), the client of the daemon, or `NoDaemonStore` (`pynixd/store/no_daemon.py`)
-    in the `daemonless` mode, which starts nothing and refuses what only a daemon answers.
+  - The host, `NoDaemonStore` (`pynixd/store/no_daemon.py`): the store's facts, read from Nix and nix.conf. It
+    starts nothing and refuses what only a daemon answers.
   - `WriteRouter` (`pynixd/write_router.py`): the one place that chooses who writes, the engine or the daemon,
     and why.
-  `local_store_for` (`pynixd/store/served.py`) builds the store pynixd serves: `BucketStore` and
-  `LocalEngineStore` are engine stores, and `RoutedStore` (`pynixd/store/routed_store.py`) holds one beside the
-  daemon. `pynixd/op_routes.py` gives each operation of a `RoutedStore` a route: `daemon` or `pynixd`.
+  `local_store_for` (`pynixd/store/served.py`) builds the store pynixd serves: a `BucketStore` for a bucket, else a
+  `LocalEngineStore`. A store that pynixd does not manage is a relay: a `LocalStore` (`pynixd/store/local_daemon.py`),
+  the client of the daemon that answers it.
 - `DaemonStore` (`pynixd/store/daemon.py`) is a store over the wire protocol: `LocalStore`, `ExternalUnixStore`,
   the SSH stores `SSHSubprocessStore` and `SSHSocketStore`, and `ReverseStore`. `ConnectionPool`
   (`pynixd/store/pool.py`) holds their connections.
