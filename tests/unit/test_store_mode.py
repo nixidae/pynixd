@@ -1,13 +1,14 @@
-"""`StoreMode`: the legal combinations of a local store's five mode flags, by name (nixidae/nixidae#1318)."""
+"""`StoreMode`: the legal combinations of a local store's five mode flags, by name (nixidae/nixidae#1318).
+
+Which of them a spec may name is `test_store_cells.py`.
+"""
 
 from __future__ import annotations
 
 import itertools
 
 import pytest
-from pydantic import ValidationError
 
-from pynixd.config import LocalSocketStoreSpec
 from pynixd.store_mode import Answers, Storage, StoreMode
 
 FLAGS = ("use_db", "daemon", "pynixd_writes", "read_only", "immutable")
@@ -33,36 +34,9 @@ def test_each_combination_has_its_mode_or_none(flags: tuple[bool, ...]) -> None:
     kwargs = dict(zip(FLAGS, flags, strict=True))
     if flags in LEGAL:
         assert StoreMode.of(**kwargs) == LEGAL[flags]
-        spec = LocalSocketStoreSpec.model_validate({"store_id": "s", "store_path": "/tmp/s", **kwargs})
-        assert spec.mode == LEGAL[flags]
         return
     with pytest.raises(ValueError, match="needs"):
         StoreMode.of(**kwargs)
-    with pytest.raises(ValidationError, match="needs"):
-        LocalSocketStoreSpec.model_validate({"store_id": "s", "store_path": "/tmp/s", **kwargs})
-
-
-def test_the_default_spec_of_a_store_pynixd_manages_runs_no_daemon() -> None:
-    mode = LocalSocketStoreSpec.model_validate({"store_id": "s", "store_path": "/tmp/s"}).mode
-    assert mode == StoreMode(Answers.DAEMONLESS)
-    assert (mode.has_daemon, mode.reads_database, mode.pynixd_writes, mode.read_only) == (False, True, True, False)
-
-
-def test_a_store_at_root_with_no_daemon_is_one_pynixd_manages() -> None:
-    """nixkube's daemonless node, controller and builder: `daemon = false` at `/`, `managed` left out."""
-    spec = LocalSocketStoreSpec.model_validate({"store_id": "s", "daemon": False, "pynixd_writes": True})
-    assert spec.owned
-    assert spec.mode == StoreMode(Answers.DAEMONLESS)
-
-
-def test_the_default_spec_of_the_machine_s_store_relays_to_its_daemon() -> None:
-    mode = LocalSocketStoreSpec.model_validate({"store_id": "s", "store_path": "/"}).mode
-    assert mode == StoreMode(Answers.PROXY)
-
-
-def test_a_route_off_pynixd_keeps_the_daemon() -> None:
-    spec = {"store_id": "s", "store_path": "/tmp/s", "op_routes": {"QueryReferrers": "daemon"}}
-    assert LocalSocketStoreSpec.model_validate(spec).mode == StoreMode(Answers.DAEMON_WRITES)
 
 
 @pytest.mark.parametrize(

@@ -16,10 +16,14 @@ type ServedLocalStore = RoutedStore | BucketStore | LocalEngineStore
 
 
 def local_store_for(spec: LocalSocketStoreSpec) -> ServedLocalStore:
-    """pynixd's own store for *spec*: a `BucketStore` for a `bucket`, a `LocalEngineStore` for a disk with no
-    daemon, else a `RoutedStore`, which routes each operation to the engine or the daemon."""
+    """pynixd's own store for *spec*: a `BucketStore` for a `bucket`, else a `LocalEngineStore`.
+
+    A spec whose mode has a daemon is a relay (`LocalStore`), which reads no database: `spec.to_store` builds it.
+    """
+    if spec.mode.has_daemon:
+        raise ValueError(
+            f"store {spec.store_id}: pynixd serves no database beside a Nix daemon; a relay is a LocalStore"
+        )
     if spec.bucket is not None:
         return BucketStore(spec)
-    if not spec.mode.has_daemon:
-        return LocalEngineStore(spec)
-    return RoutedStore(spec)
+    return LocalEngineStore(spec)

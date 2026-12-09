@@ -76,7 +76,7 @@ class TestOverlayRefusal:
             LocalSocketStoreSpec(
                 store_id=StoreId("local"),
                 store_path=Path("/"),
-                use_db=True,
+                managed=True,
                 extra_args=extra_args,
             )
         )

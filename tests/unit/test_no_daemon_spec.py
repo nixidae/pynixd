@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.ids import StoreId
@@ -29,30 +28,16 @@ def _spec(**update: Any) -> LocalSocketStoreSpec:
     )
 
 
-@pytest.mark.parametrize(
-    ("update", "message"),
-    [
-        ({"use_db": False}, "daemon = false needs use_db"),
-        ({"pynixd_writes": False}, "daemon = false needs pynixd_writes"),
-        ({"managed": False}, "daemon = false needs a store pynixd manages"),
-        ({"op_routes": {"NarFromPath": "daemon"}}, "every route is pynixd, not for NarFromPath"),
-    ],
-)
-def test_a_store_with_no_daemon_refuses_what_needs_one(update: dict[str, Any], message: str) -> None:
-    with pytest.raises(ValidationError, match=message):
-        _spec(**update)
-
-
-def test_the_mode_picks_the_daemon_side_of_the_store() -> None:
+def test_the_host_of_a_store_pynixd_manages_runs_no_daemon() -> None:
     assert type(local_store_for(_spec()).engine_store.host) is NoDaemonStore
-    assert type(local_store_for(_spec(daemon=True)).engine_store.host) is LocalStore
 
 
 def test_each_daemon_side_refuses_the_other_mode() -> None:
     with pytest.raises(ValueError, match="LocalStore cannot serve a store whose mode is daemonless"):
         LocalStore(_spec())
-    with pytest.raises(ValueError, match="NoDaemonStore cannot serve a store whose mode is shared"):
-        NoDaemonStore(_spec(daemon=True))
+    relay = LocalSocketStoreSpec(store_id=StoreId("local"), store_path=Path("/"), managed=False)
+    with pytest.raises(ValueError, match="NoDaemonStore cannot serve a store whose mode is proxy"):
+        NoDaemonStore(relay)
 
 
 def test_every_answer_takes_the_pynixd_route() -> None:

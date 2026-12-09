@@ -24,9 +24,9 @@ from pynixd.goals.engine import GoalEngine
 from pynixd.goals.results import goal_failure, goal_success
 from pynixd.goals.substitute import SubstituteAttempt, SubstitutePathGoal
 from pynixd.goals.substitute_paths import ensure_path, no_substituter, pynixd_substitutes, substitute_paths
-from pynixd.op_routes import OpRoute
 from pynixd.serde import IsValidPathRequest, IsValidPathResponse, QueryValidPathsResponse, StorePath as WirePath
 from pynixd.store import local_store_for
+from pynixd.store.local_daemon import LocalStore
 from pynixd.store.served import ServedLocalStore
 from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
@@ -183,9 +183,9 @@ def _local(root: Path) -> ServedLocalStore:
     return local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root, daemon=False))
 
 
-def _relay(root: Path) -> ServedLocalStore:
+def _relay(root: Path) -> LocalStore:
     """A store pynixd relays to a daemon."""
-    return local_store_for(
+    return LocalStore(
         LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root, managed=False, socket_path=root / "d.sock")
     )
 
@@ -203,17 +203,6 @@ class TestWhoSubstitutes:
 
     async def test_the_daemon_without_a_queue(self, tmp_path: Path) -> None:
         assert not await pynixd_substitutes(_local(tmp_path), _Client(), None)  # type: ignore[arg-type]  # fakes
-
-    def test_the_route_needs_pynixd_writes(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="writes the store"):
-            local_store_for(
-                LocalSocketStoreSpec(
-                    store_id=StoreId("local"),
-                    store_path=tmp_path,
-                    op_routes={"EnsurePath": OpRoute.pynixd},
-                    daemon=True,
-                )
-            )
 
 
 class _ValidStore:

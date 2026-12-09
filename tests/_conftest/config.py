@@ -200,13 +200,14 @@ def make_test_spec(
         store_path = STORE_PREFIX / store_id
 
     nix_bin = str(kwargs.pop("nix_bin", NIX_BIN))
-    # A test store is the test's own, so pynixd may write it, as a deployment may not by default.
-    kwargs.setdefault("pynixd_writes", True)
-    # The answers still on trial run in pynixd here, and on the daemon in a deployment.
-    # A store without its database has no answer of pynixd's.
     owned = kwargs.get("managed")
     if owned is None:
         owned = kwargs.get("daemon") is False or "store_dir" in kwargs or store_path != Path("/")
+    if owned:
+        # A test store is the test's own, so pynixd may write it, as a deployment may not by default.
+        kwargs.setdefault("pynixd_writes", True)
+    # The answers still on trial run in pynixd here, and on the daemon in a deployment.
+    # A store without its database has no answer of pynixd's.
     if kwargs.get("use_db", owned):
         trial = {op: route for op, route in TEST_OP_ROUTES.items() if kwargs["pynixd_writes"] or op not in _WRITES}
         if kwargs["pynixd_writes"] and not asks_the_daemon:

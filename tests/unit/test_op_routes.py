@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import LocalSocketStoreSpec
+from pynixd.exceptions import NoDaemonError
 from pynixd.op_routes import OpRoute, Owned, routes_for
 from pynixd.serde import IsValidPathRequest, IsValidPathResponse, QueryPathInfoRequest, QueryPathInfoResponse, StorePath
 from pynixd.store import local_store_for
@@ -46,8 +47,8 @@ def _store_db(root: Path) -> None:
 
 
 def _store(root: Path, **routes: OpRoute) -> tuple[ServedLocalStore, list[Any]]:
-    """A store that never starts a daemon: its wire says every path is invalid."""
-    store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=root, op_routes=routes, daemon=True))
+    """A store pynixd manages, whose host's wire, faked, says every path is invalid."""
+    store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=root, op_routes=routes, daemon=False))
     asked: list[Any] = []
 
     async def call(
@@ -99,37 +100,6 @@ class TestTheConfig:
         writes = {37: Owned("own_add_signatures", default=OpRoute.pynixd, writes=True)}
         assert routes_for(writes, {}, has_daemon=True, pynixd_writes=True).routes == {37: OpRoute.daemon}
 
-    def test_the_store_takes_the_routes_of_its_config(self, tmp_path: Path) -> None:
-        """A route set by hand reaches the store; it validates against the engine store's answers."""
-        with pytest.raises(ValueError, match="pynixd_writes is off"):
-            _store(tmp_path, AddSignatures=OpRoute.pynixd)
-        store, _ = _store(tmp_path, IsValidPath=OpRoute.daemon)
-        assert (store.routes[1], store.configured_routes) == (OpRoute.daemon, {1: OpRoute.daemon})
-
-    def test_the_defaults_keep_the_routes_of_before(self, tmp_path: Path) -> None:
-        """The SQLite answers pynixd gives, and nothing more."""
-        store, _ = _store(tmp_path)
-        pynixd = {op: OpRoute.pynixd for op in (1, 6, 14, 23, 26, 29, 31, 32, 33, 41, 43)}
-        assert store.routes == {
-            **pynixd,
-            7: OpRoute.daemon,
-            10: OpRoute.daemon,
-            12: OpRoute.daemon,
-            20: OpRoute.daemon,
-            21: OpRoute.daemon,
-            30: OpRoute.daemon,
-            34: OpRoute.daemon,
-            35: OpRoute.daemon,
-            36: OpRoute.daemon,
-            37: OpRoute.daemon,
-            38: OpRoute.daemon,
-            39: OpRoute.daemon,
-            42: OpRoute.daemon,
-            44: OpRoute.daemon,
-            45: OpRoute.daemon,
-            47: OpRoute.daemon,
-        }
-
 
 @pytest.mark.anyio
 class TestTheRoutes:
@@ -141,26 +111,17 @@ class TestTheRoutes:
         assert answer.valid is True
         assert asked == []
 
-    async def test_daemon_asks_the_daemon_although_pynixd_could_answer(self, tmp_path: Path) -> None:
-        _store_db(tmp_path)
-        store, asked = _store(tmp_path, IsValidPath=OpRoute.daemon)
-        async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as store.engine.db:
-            answer = await store.execute(IsValidPathRequest(path=StorePath(path=HELLO)), skip_probe=True)
-        assert answer.valid is False
-        assert len(asked) == 1
-
     async def test_an_inactive_database_falls_through_and_counts_it(self, tmp_path: Path) -> None:
-        """A store whose database pynixd cannot read: an overlay store, or no database.
+        """A store that has not opened its database has no answer, and its host has no daemon to ask.
 
-        `QueryPathInfo` raised "Database not active" here, where it should
-        fall back: only `IsValidPath` checked the database before it read.
+        `QueryPathInfo` raised "Database not active" here: only `IsValidPath`
+        checked the database before it read.
         """
-        store, asked = _store(tmp_path)
+        store = local_store_for(LocalSocketStoreSpec(store_id=STORE, store_path=tmp_path, daemon=False))
         assert not store.db.active
         before = _count("pynixd_op_fallthrough_total", op="QueryPathInfo")
-        answer = await store.execute(QueryPathInfoRequest(path=StorePath(path=HELLO)), skip_probe=True)
-        assert answer.valid is False
-        assert len(asked) == 1
+        with pytest.raises(NoDaemonError, match="QueryPathInfo"):
+            await store.execute(QueryPathInfoRequest(path=StorePath(path=HELLO)), skip_probe=True)
         assert _count("pynixd_op_fallthrough_total", op="QueryPathInfo") == before + 1
 
     async def test_a_route_set_by_hand_needs_the_database(self, tmp_path: Path) -> None:

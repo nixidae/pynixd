@@ -32,7 +32,7 @@ def _spec(**update: Any) -> LocalSocketStoreSpec:
 @pytest.mark.parametrize(
     ("update", "message"),
     [
-        ({"daemon": True}, "bucket needs daemon = false"),
+        ({"daemon": True}, "pynixd runs no Nix daemon for a store it manages"),
         ({"lower_store": Path("/lower")}, "bucket takes no overlay, lower_store or read_only"),
         (
             {"overlay": OverlaySpec(lower_store=Path("/lower"), upper_layer=Path("/upper"))},
@@ -113,8 +113,6 @@ def test_the_spec_builds_a_bucket_store_or_a_disk_store() -> None:
     assert type(local_store_for(_spec())) is BucketStore
     assert type(_spec(bucket=None).to_store("central")) is LocalEngineStore
     assert type(local_store_for(_spec(bucket=None))) is LocalEngineStore
-    assert type(_spec(bucket=None, daemon=True).to_store("central")) is RoutedStore
-    assert type(local_store_for(_spec(bucket=None, daemon=True))) is RoutedStore
 
 
 def test_each_class_refuses_the_other_s_spec() -> None:
@@ -124,8 +122,6 @@ def test_each_class_refuses_the_other_s_spec() -> None:
         BucketStore(_spec(bucket=None))
     with pytest.raises(TypeError, match="keeps its paths in a bucket"):
         LocalEngineStore(_spec())
-    with pytest.raises(TypeError, match="runs a daemon: `local_store_for` builds its store"):
-        LocalEngineStore(_spec(bucket=None, daemon=True))
     with pytest.raises(TypeError, match="runs no daemon: `local_store_for` builds a `LocalEngineStore`"):
         RoutedStore(_spec(bucket=None))
 
@@ -137,11 +133,3 @@ def test_a_store_without_a_bucket_keeps_its_engine_and_builder() -> None:
     assert store.engine_store.bucket is None
     assert store.local_builder is not None
     assert store.auto_gc is not None
-
-
-def test_a_routed_store_runs_its_engine_store_s_auto_gc() -> None:
-    """The goals ask the served store, and a routed store serves its engine store's AutoGC."""
-    store = local_store_for(_spec(bucket=None, daemon=True, pynixd_writes=False))
-    assert isinstance(store, RoutedStore)
-    assert store.auto_gc is not None
-    assert store.auto_gc is store.engine_store.auto_gc

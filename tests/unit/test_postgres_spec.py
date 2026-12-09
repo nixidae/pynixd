@@ -40,7 +40,7 @@ def _spec(**update: Any) -> LocalSocketStoreSpec:
 @pytest.mark.parametrize(
     ("update", "message"),
     [
-        ({"daemon": True}, "postgres needs daemon = false"),
+        ({"daemon": True}, "pynixd runs no Nix daemon for a store it manages"),
         ({"overlay": {"lower_store": "/l", "upper_layer": "/u"}}, "postgres takes no overlay"),
         ({"read_only": True}, "postgres takes no read_only"),
     ],

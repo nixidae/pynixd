@@ -873,6 +873,46 @@ class LocalSocketStoreSpec(StoreSpecBase):
         return env
 
     @model_validator(mode="after")
+    def _check_the_cell(self) -> LocalSocketStoreSpec:
+        """A store pynixd manages runs no daemon; any other store relays to its daemon. Nothing between."""
+        relay = "or set managed = false to relay to a Nix daemon you run"
+        if self.owned:
+            if self.daemon is True:
+                raise ValueError(f"pynixd runs no Nix daemon for a store it manages: leave daemon out, {relay}")
+            if self.pynixd_writes is False:
+                raise ValueError(f"pynixd writes a store it manages: leave pynixd_writes out, {relay}")
+            if self.use_db is False:
+                raise ValueError(f"pynixd reads the database of a store it manages: leave use_db out, {relay}")
+            if routed := sorted(op for op, route in self.op_routes.items() if route is not OpRoute.pynixd):
+                raise ValueError(f"op_routes: pynixd answers every operation on a store it manages, not {routed[0]}")
+            return self
+        manage = "or set managed = true for a store pynixd serves itself"
+        if self.use_db is True:
+            raise ValueError(f"a relay reads no database, its daemon does: leave use_db out, {manage}")
+        if self.pynixd_writes is True:
+            raise ValueError(f"a relay writes nothing, its daemon does: leave pynixd_writes out, {manage}")
+        if (self.store_dir is not None or self.store_path != Path("/")) and not self.socket_path.is_absolute():
+            raise ValueError(f"a relay to a store other than the machine's needs its daemon's socket_path, {manage}")
+        served = {
+            "read_only": self.read_only,
+            "overlay": self.overlay is not None,
+            "lower_store": self.lower_store is not None,
+            "bucket": self.bucket is not None,
+            "postgres": self.postgres is not None,
+            "roots_host_root": self.roots_host_root is not None,
+            "gc_target_usage": self.gc_target_usage is not None,
+            "build_vm": self.build_vm is not None,
+            "darwin_build_vm": self.darwin_build_vm is not None,
+            "sibling_sandbox": self.sibling_sandbox is not None,
+            "runner_sandbox": self.runner_sandbox is not None,
+        }
+        if named := [name for name, set_ in served.items() if set_]:
+            raise ValueError(
+                f"{named[0]} needs a store pynixd serves, and a relay leaves the store to its daemon: {manage}"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _check_the_op_routes(self) -> LocalSocketStoreSpec:
         unknown = sorted(set(self.op_routes) - OPERATION_NAMES)
         if unknown:
@@ -884,31 +924,22 @@ class LocalSocketStoreSpec(StoreSpecBase):
             raise ValueError("op_routes: a store with use_db = false answers every operation through the daemon")
         if mode.read_only and self.overlay is not None:
             raise ValueError("read_only takes no overlay: an overlay store writes its upper layer")
-        if not mode.has_daemon and (
-            routed := sorted(op for op, route in self.op_routes.items() if route is not OpRoute.pynixd)
-        ):
-            raise ValueError(f"op_routes: with daemon = false, every route is pynixd, not for {', '.join(routed)}")
         if self.postgres is not None:
-            if mode.has_daemon:
-                raise ValueError("postgres needs daemon = false: a Nix daemon reads its database from SQLite alone")
             if self.overlay is not None:
                 raise ValueError("postgres takes no overlay: the lower store's database is SQLite")
             if mode.read_only:
                 raise ValueError("postgres takes no read_only: pynixd opens no read-only store on a server")
         if self.bucket is not None:
-            if mode.has_daemon:
-                raise ValueError("bucket needs daemon = false: a Nix daemon reads the files of each path")
             if self.overlay is not None or self.lower_store is not None or mode.read_only:
                 raise ValueError("bucket takes no overlay, lower_store or read_only: pynixd writes each path there")
             if not self.bucket.writable:
                 raise ValueError("bucket needs a secret_key: pynixd signs each narinfo it writes")
             if self.gc_target_usage is not None:
                 raise ValueError("bucket takes no gc_target_usage: it measures this machine's disk, not the bucket")
-        if self.lower_store is not None:
-            if mode.has_daemon:
-                raise ValueError("lower_store needs daemon = false: a Nix daemon would not know the lower store")
-            if self.overlay is not None or mode.read_only or self.postgres is not None or self.store_dir is not None:
-                raise ValueError("lower_store needs a writable chroot store with SQLite, and no overlay")
+        if self.lower_store is not None and (
+            self.overlay is not None or mode.read_only or self.postgres is not None or self.store_dir is not None
+        ):
+            raise ValueError("lower_store needs a writable chroot store with SQLite, and no overlay")
         return self
 
     @model_validator(mode="after")

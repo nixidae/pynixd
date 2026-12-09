@@ -588,5 +588,6 @@ def test_roots_host_root_takes_only_the_store_at_root(fields: dict[str, str]) ->
     Perturbation: drop the store check in `_check_the_two_shapes` and the first two cases pass the spec.
     """
     with pytest.raises(ValidationError, match="roots_host_root"):
-        LocalSocketStoreSpec.model_validate({"roots_host_root": "/host", **fields})
-    assert LocalSocketStoreSpec.model_validate({"roots_host_root": "/host"}).layout().host_root is not None
+        LocalSocketStoreSpec.model_validate({"roots_host_root": "/host", "managed": True, **fields})
+    spec = LocalSocketStoreSpec.model_validate({"roots_host_root": "/host", "managed": True})
+    assert spec.layout().host_root is not None
