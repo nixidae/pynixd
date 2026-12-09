@@ -1,8 +1,7 @@
-"""pynixd's own imports follow AddToStoreNar's route: a substitution, and the HTTP cache's upload.
+"""pynixd imports what it substitutes as a Nix daemon does.
 
-Store A's closure goes into a binary cache, and pynixd substitutes it into
-store B on the `pynixd` route and store C on the daemon route. Rows and files
-must agree, and only the `pynixd` route imports in pynixd.
+Store A's closure goes into a binary cache. pynixd substitutes it into store B,
+and a plain Nix daemon substitutes it into store C. Rows and files must agree.
 """
 
 from __future__ import annotations

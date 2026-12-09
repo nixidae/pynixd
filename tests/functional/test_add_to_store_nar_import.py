@@ -1,8 +1,8 @@
-"""pynixd imports a NAR on AddToStoreNar's `pynixd` route as `LocalStore::addToStore` does (`local-store.cc:1046`).
+"""pynixd imports a NAR of AddToStoreNar as `LocalStore::addToStore` does (`local-store.cc:1046`).
 
 `nix-store --import` sends op 39 (`export-import.cc:89`; `nix copy` sends op
-44), so the export of store A goes into store B on the `pynixd` route and
-store C on the daemon route. Rows and files must agree. The refusals use a raw
+44), so the export of store A goes into store B through pynixd and store C
+through a plain Nix daemon. Rows and files must agree. The refusals use a raw
 client, which can send what Nix's client never does.
 """
 

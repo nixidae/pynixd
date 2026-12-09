@@ -28,8 +28,8 @@ SOCKET_NAME = "reference-nix"
 
 
 @contextlib.asynccontextmanager
-async def nix_daemon(spec: LocalSocketStoreSpec) -> AsyncIterator[Path]:
-    """Run a Nix daemon over the store of *spec* until the block ends; its socket.
+async def nix_daemon(spec: LocalSocketStoreSpec, socket: Path | None = None) -> AsyncIterator[Path]:
+    """Run a Nix daemon over the store of *spec* on *socket*, or one in the store's state, until the block ends.
 
     The daemon reads the store's layout, nix.conf and extra arguments from *spec*, as pynixd's builder does.
     The caller names the store: `?root=` for a chroot store, nothing for a `NIX_STORE_DIR` one.
@@ -38,7 +38,7 @@ async def nix_daemon(spec: LocalSocketStoreSpec) -> AsyncIterator[Path]:
         spec.model_copy(update={"daemon": False, "use_db": True, "pynixd_writes": True, "op_routes": {}})
     )
     background = Background(f"reference daemon {spec.store_id}")
-    daemon = ManagedDaemon(host, host.layout.socket_path(SOCKET_NAME), background)
+    daemon = ManagedDaemon(host, socket or host.layout.socket_path(SOCKET_NAME), background)
     async with background.running():
         try:
             await daemon.start()

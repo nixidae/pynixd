@@ -30,12 +30,12 @@ from pynixd.config import HTTPBinaryCacheSpec
 from pynixd.connection import Connection
 from pynixd.serde import IsValidPathRequest, StorePath
 from pynixd.store import Store, local_store_for
-from pynixd.store.served import ServedLocalStore
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
 from pynixd_store.nar_fs import dump_path
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.postgres import store_rows
+from tests._conftest.reference_daemon import nix_daemon
 from tests.conftest import NIX_BIN, make_test_spec
 
 if TYPE_CHECKING:
@@ -116,25 +116,30 @@ async def lab(tmp_path: Path) -> tuple[Path, list[str], str]:
 async def server(
     root: Path,
     socket: Path,
-    route: str,
+    side: str,
     *,
     upstream: str | None = None,
-    daemon: bool | None = None,
     **config: Any,
-) -> AsyncIterator[ServedLocalStore]:
-    """A local store whose import ops take *route*; *upstream* is a binary cache pynixd substitutes from.
+) -> AsyncIterator[None]:
+    """The store in *root* on *socket*: pynixd's on the `pynixd` side, a plain Nix daemon's on the `daemon` side.
 
-    `daemon=False` runs the store with no Nix daemon.
+    *upstream* is a binary cache the store substitutes from, unsigned.
     """
-    # `make_test_spec` reads an explicit `daemon` as the caller's choice, so it is passed only when given.
-    spec_args: dict[str, Any] = {} if daemon is None else {"daemon": daemon}
+    if side == "daemon":
+        substitutes = {} if upstream is None else {"substituters": (upstream,), "require_sigs": False}
+        spec = make_test_spec(
+            store_id="local",
+            store_path=root,
+            no_probe=True,
+            nix_config=for_test_store(**{"substituters": (), **config, **substitutes}),
+            # The daemon keeps its database in SQLite, whatever the lane.
+            postgres=None,
+        )
+        async with nix_daemon(spec, socket):
+            yield
+        return
     spec = make_test_spec(
-        store_id="local",
-        store_path=root,
-        no_probe=True,
-        nix_config=for_test_store(substituters=(), **config),
-        op_routes=dict.fromkeys(IMPORT_OPS, route),
-        **spec_args,
+        store_id="local", store_path=root, no_probe=True, nix_config=for_test_store(substituters=(), **config)
     )
     store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}
@@ -142,7 +147,7 @@ async def server(
         cache = HTTPBinaryCacheSpec(store_id=StoreId("upstream"), url=upstream, trusted=True)
         stores[StoreId("upstream")] = cache.to_store("upstream")
     async with Server(stores=stores, unix_path=socket, ssh_port=None, http_port=None):
-        yield store
+        yield
 
 
 @asynccontextmanager

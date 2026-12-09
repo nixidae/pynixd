@@ -1,11 +1,11 @@
-"""pynixd imports AddMultipleToStore's paths on its `pynixd` route as the loop of `daemon.cc:505` does.
+"""pynixd imports AddMultipleToStore's paths as the loop of `daemon.cc:505` does.
 
-`nix copy` sends op 44 (`remote-store.cc:508`): store A goes into store B on
-the `pynixd` route and store C on the daemon route, and rows and files must
+`nix copy` sends op 44 (`remote-store.cc:508`): store A goes into store B
+through pynixd and store C through a plain Nix daemon, and rows and files must
 agree. The paths share one framed stream, so a raw client tests what lines
 them up: frames that hold the end of one NAR and the start of the next path's
 info, and a valid path whose NAR is skipped unread (`EnsureRead`). Each
-refusal runs on both routes; the daemon's answer is the reference.
+refusal runs on both sides; the daemon's answer is the reference.
 """
 
 from __future__ import annotations
