@@ -1,6 +1,8 @@
 """What the substituters hold: ops 32, 21 and 30 over the substitution queue, which the goals own.
 
-`None` from each is "the daemon answers": the instance has no queue. `docs/design/store-architecture.md`, "StoreService".
+A store with no queue has no substituter pynixd runs for it, and no daemon: nothing is substitutable there. That
+store is a client's builder, opened for one session (`session_builders.py`). `docs/design/store-architecture.md`,
+"StoreService".
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ if TYPE_CHECKING:
 
 async def substitutable_paths(
     queue: SubstitutionQueue | None, request: QuerySubstitutablePathsRequest
-) -> QuerySubstitutablePathsResponse | None:
+) -> QuerySubstitutablePathsResponse:
     """QuerySubstitutablePaths: the paths some substituter holds, from the scheduler's race.
 
     `Store::querySubstitutablePaths` at `store-api.cc:504` skips each
@@ -52,7 +54,7 @@ async def substitutable_paths(
     (`store-api.cc:506`).
     """
     if queue is None:
-        return None
+        return QuerySubstitutablePathsResponse.fast(paths=set())
     stores = await queue.substituters_for(current().client)
     massed = tuple(store for store in stores if store.store.want_mass_query)
     if not massed:
@@ -72,11 +74,9 @@ async def substitutable_paths(
 
 async def substitutable_path_info(
     queue: SubstitutionQueue | None, request: QuerySubstitutablePathInfoRequest
-) -> QuerySubstitutablePathInfoResponse | None:
+) -> QuerySubstitutablePathInfoResponse:
     """QuerySubstitutablePathInfo (`daemon.cc:819`): op 30 for one path, with no path in the answer."""
     found = await _substitutable_path_infos(queue, {request.path: None})
-    if found is None:
-        return None
     if not found:
         return QuerySubstitutablePathInfoResponse.fast(found=False)
     (info,) = found
@@ -93,28 +93,25 @@ async def substitutable_path_info(
 
 async def substitutable_path_infos(
     queue: SubstitutionQueue | None, request: QuerySubstitutablePathInfosRequest
-) -> QuerySubstitutablePathInfosResponse | None:
+) -> QuerySubstitutablePathInfosResponse:
     """QuerySubstitutablePathInfos (`daemon.cc:837`): what a substituter knows of each path it holds.
 
     A content address lets a substituter of another store directory hold the path (`store-api.cc:461`).
     """
     addresses = {path: ContentAddress.parse(str(ca)) if ca else None for path, ca in request.paths.items()}
     found = await _substitutable_path_infos(queue, addresses)
-    if found is None:
-        return None
     return QuerySubstitutablePathInfosResponse.fast(infos=found)
 
 
 async def _substitutable_path_infos(
     queue: SubstitutionQueue | None, paths: Mapping[StorePath, ContentAddress | None]
-) -> list[SubstitutablePathInfo] | None:
+) -> list[SubstitutablePathInfo]:
     """What the highest-priority backend holding each path knows of it, in Nix's map order.
 
     `querySubstitutablePathInfos` (`misc.cc:90`) walks the substituters
     in priority order and takes the first that holds the path, which is
     the one `SubstitutionQueue.get_substituter` picks. Without
-    `substitute` nothing is substitutable (`misc.cc:92`). `None` where
-    the daemon answers, as `substitutable_paths` decides.
+    `substitute` nothing is substitutable (`misc.cc:92`).
 
     NIX-DEVIATION (#27): a substituter whose query fails reads as one
     that lacks the path. With `fallback` off Nix raises that error
@@ -123,7 +120,7 @@ async def _substitutable_path_infos(
     plan. To reverse it, measure how often a plan fails that way on Nix.
     """
     if queue is None:
-        return None
+        return []
     stores = await queue.substituters_for(current().client)
     if not stores:
         return []

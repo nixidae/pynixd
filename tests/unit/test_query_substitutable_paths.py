@@ -60,12 +60,12 @@ def _client(*, use_substitutes: int = 1, **overrides: str) -> Any:
     return SimpleNamespace(options=SimpleNamespace(use_substitutes=use_substitutes, overrides=overrides))
 
 
-async def _ask(store: ServedLocalStore, client: Any = None) -> set[StorePath] | None:
+async def _ask(store: ServedLocalStore, client: Any = None) -> set[StorePath]:
     request = QuerySubstitutablePathsRequest(paths={HELD, SLOW, MISSING})
     with anyio.fail_after(5):
         with entered(Session(client=client)):
             answer = await store.own_query_substitutable_paths(request)
-    return None if answer is None else set(answer.paths)
+    return set(answer.paths)
 
 
 @pytest.mark.anyio
@@ -85,5 +85,6 @@ class TestQuerySubstitutablePaths:
         assert await _ask(_store(tmp_path, queue), _client(use_substitutes=0)) == set()
         assert queue.asked == []
 
-    async def test_no_queue_gets_the_daemon(self, tmp_path: Path) -> None:
-        assert await _ask(_store(tmp_path, None), _client()) is None
+    async def test_no_queue_has_nothing_substitutable(self, tmp_path: Path) -> None:
+        """A client's builder store has no queue and no daemon, so placement's ask gets an empty answer, not a refusal."""
+        assert await _ask(_store(tmp_path, None), _client()) == set()

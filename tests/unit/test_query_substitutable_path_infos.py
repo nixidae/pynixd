@@ -123,8 +123,9 @@ class TestQuerySubstitutablePathInfos:
         assert [info.path for info in answer.infos] == [SLOW, HELD]
         assert queue.addresses == {HELD: None, SLOW: CA.parse(address), MISSING: None}
 
-    async def test_no_queue_gets_the_daemon(self, tmp_path: Path) -> None:
-        assert await _infos(_store(tmp_path, None), _client()) is None
+    async def test_no_queue_has_nothing_substitutable(self, tmp_path: Path) -> None:
+        """A client's builder store has no queue and no daemon, so it knows of no substitutable path."""
+        assert (await _infos(_store(tmp_path, None), _client())).infos == []
 
 
 @pytest.mark.anyio
