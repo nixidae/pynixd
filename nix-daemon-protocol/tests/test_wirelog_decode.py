@@ -34,7 +34,7 @@ from nix_daemon_protocol.is_valid_path import IsValidPathRequest
 from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.wirelog import Direction, compare, decode, exemptions, report
-from nix_daemon_protocol.wirelog.diff import EXEMPTIONS, _first_difference, _window
+from nix_daemon_protocol.wirelog.diff import EXEMPTIONS, _first_difference, _is_exempt_leaf, _window
 from nix_daemon_protocol.wirelog.framing import encode_chunk, encode_header
 
 if TYPE_CHECKING:
@@ -524,6 +524,15 @@ def test_a_window_states_what_it_left_out() -> None:
     middle = _window(value, 128)
     assert middle.startswith("...")
     assert middle.endswith("...")
+
+
+def test_an_exempt_response_field_covers_the_fields_inside_it() -> None:
+    """A CPU time is an optional value, and the walk names its parts: `cpu_user.tag`, `cpu_user.value`."""
+    assert _is_exempt_leaf("results.0.result.cpu_user.tag")
+    assert _is_exempt_leaf("results.0.result.cpu_system.value")
+    assert _is_exempt_leaf("results.0.result.start_time")
+    assert not _is_exempt_leaf("results.0.result.status")
+    assert not _is_exempt_leaf("results.0.result.built_outputs.out.tag")
 
 
 @pytest.mark.anyio

@@ -56,6 +56,17 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         )
         for name in ("times_built", "start_time", "stop_time")
     ),
+    *(
+        Exemption(
+            field=f"response.*.{name}",
+            reason=(
+                "NIX-DEVIATION (#27): Nix fills the CPU times of a build from its cgroup alone "
+                "(`linux-derivation-builder.cc:950`), so without `use-cgroups` it sends none. pynixd "
+                "sends what `wait4` measured (`sandbox_builder.py`). A CPU time differs between any two runs anyway."
+            ),
+        )
+        for name in ("cpu_user", "cpu_system")
+    ),
     Exemption(
         field="handshake.nix_version",
         reason=(
@@ -160,8 +171,8 @@ EXEMPT_RESPONSE_LEAVES: frozenset[str] = frozenset(
 
 
 def _is_exempt_leaf(name: str) -> bool:
-    """True for a field of a response that `EXEMPTIONS` covers by its name."""
-    return name.rsplit(".", 1)[-1] in EXEMPT_RESPONSE_LEAVES
+    """True for a field of a response that `EXEMPTIONS` covers by its name, or that lies inside one: `cpu_user.tag`."""
+    return any(part in EXEMPT_RESPONSE_LEAVES for part in name.split("."))
 
 
 @dataclass(frozen=True)
