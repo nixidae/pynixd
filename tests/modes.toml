@@ -1,0 +1,69 @@
+# Each mode of operation pynixd supports, the hosts that run it, and the tests that reach it.
+# `tests/unit/test_modes.py` holds this file to the tests it names. nixidae/nixidae#1905.
+#
+# A mode is a local store and the place its builds run. A test reaches a mode only when it runs the two
+# together: a bucket test without a build and a build test over another store each reach some other mode.
+#
+# `level`, lowest first:
+#   functional  pynixd in the test process, a real Nix client
+#   guest       pynixd from its NixOS module in a vivarium guest
+#   cluster     a guest that runs Kubernetes
+# A unit test reaches no mode: it runs no Nix client.
+#
+# A mode that a host runs (`hosts`) or is to run (`target`) needs a test, or a `gap` that names an issue and
+# the level no test reaches yet. A gap's level is above every listed test's, so a gap goes when a test closes it.
+# `test` is a path under `pynixd/`, with `::name` for a pytest function; a phase script names no function.
+
+[axes]
+store = ["relay", "managed", "bucket-dir", "bucket-s3"]
+builds = ["here", "ssh-ng", "build-pods"]
+
+[[mode]]
+store = "relay"
+builds = "here"
+note = "The NixOS module's `replace` mode: nix-daemon writes the store and builds."
+tests = [{ test = "tests/switch/step.py::test", level = "guest" }]
+
+[[mode]]
+store = "relay"
+builds = "ssh-ng"
+tests = [{ test = "tests/daemon/dynamic.py", level = "guest" }]
+
+[[mode]]
+store = "relay"
+builds = "build-pods"
+tests = [{ test = "tests/provisioning/kubernetes_pod_build.py", level = "cluster" }]
+
+[[mode]]
+store = "managed"
+builds = "here"
+hosts = ["dynhetz"]
+tests = [
+  { test = "tests/functional/test_local_build_parity.py::test_pynixd_builds_what_the_daemon_builds", level = "functional" },
+  { test = "tests/switch/step.py::test", level = "guest" },
+]
+
+[[mode]]
+store = "managed"
+builds = "ssh-ng"
+hosts = ["hetztop", "shitbox"]
+gap = { issue = 1906, level = "functional" }
+
+[[mode]]
+store = "managed"
+builds = "build-pods"
+hosts = ["sg1"]
+gap = { issue = 1907, level = "cluster" }
+
+[[mode]]
+store = "bucket-dir"
+builds = "ssh-ng"
+tests = [
+  { test = "tests/functional/test_bucket_store_build.py::test_a_bucket_store_builds_on_a_builder_and_keeps_the_references", level = "functional" },
+]
+
+[[mode]]
+store = "bucket-s3"
+builds = "build-pods"
+target = ["sg1"]
+gap = { issue = 1908, level = "cluster" }
