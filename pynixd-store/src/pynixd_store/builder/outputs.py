@@ -17,6 +17,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import anyio
+import anyio.to_thread
+
 from nix_daemon_protocol.build_result import BuildResultStatus
 from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
 from nix_daemon_protocol.derivation_output import OutputKind
@@ -36,6 +39,7 @@ from ..add import (
     content_hash,
     delete_path,
     git_hash,
+    release_locks,
 )
 from ..content_address import (
     ContentAddress,
@@ -55,7 +59,7 @@ from .env import hash_placeholder, is_store_path, parse_structured_attrs
 from .refscan import scan_for_references
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
     from pathlib import Path
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
@@ -232,15 +236,35 @@ class Collected:
 
     *early* are the content-addressed outputs, which Nix registers before it
     checks them, so a fixed output with the wrong hash stays valid under its
-    real one. *locks* guard paths that are not the derivation's own: hold them
-    until *early* is registered, then `release`. *actual* is where each output is in check mode.
+    real one. *placements* are what `place_outputs` moves into the store, with *copies* the directories some of them
+    are in. *locks*, which `place_outputs` takes, guard paths that are not the derivation's own: hold them until
+    *early* is registered, then `release_locks`. *actual* is where each output is in check mode.
     """
 
     infos: dict[str, ValidPathInfo]
     early: list[ValidPathInfo]
     failure: BuildFailure | None
-    locks: list[PathLock]
+    placements: list[Placement] = field(default_factory=list)
+    copies: list[TempDir] = field(default_factory=list)
+    locks: list[PathLock] = field(default_factory=list)
     actual: dict[str, Path] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Placement:
+    """One output made at *actual*, which goes to *dest*, the real path of *path*.
+
+    *scratch* is the path the build made it at. *locked*: *path* is neither *scratch* nor the output's known path,
+    so another build may make it too (`derivation-builder.cc:1506`). *fixed* is a fixed output's check, which does not
+    wait for that lock: a build with the right hash may hold it.
+    """
+
+    path: StorePath
+    scratch: StorePath
+    actual: Path
+    dest: Path
+    locked: bool
+    fixed: _Fixed | None
 
 
 @dataclass(frozen=True)
@@ -270,7 +294,6 @@ def collect_outputs(
     store_dir: str,
     input_paths: set[StorePath],
     valid: set[StorePath],
-    is_valid: Callable[[StorePath], bool],
     discard: set[str],
     check: bool = False,
     repair: bool = False,
@@ -278,16 +301,16 @@ def collect_outputs(
     fresh: bool = False,
     positions: bool = True,
 ) -> Collected:
-    """Each output the build made at its *scratch* path, moved into the store and described; nothing is registered yet.
+    """Each output the build made at its *scratch* path, described, with where it goes; nothing moves or registers yet.
 
     *known* holds only the outputs whose path is known before the build.
     An output whose *known* path is in *valid* is not looked at, as Nix does outside check mode
     (`AlreadyRegistered`, `derivation-builder.cc:1131`); a reference to its scratch path moves to its path.
     With *check*, every output stays where the build made it, to be compared (`derivation-builder.cc:1530`).
     With *repair*, an output replaces its valid path (`replaceValidPath`, `:1529`).
-    *is_valid* asks the store about a path no output names. An output in
-    *discard* is not scanned (`unsafeDiscardReferences`). Blocking: call it
-    from a worker thread. *build_uids* are the first and last of the build user's ids, whose files alone an output may hold.
+    An output in *discard* is not scanned (`unsafeDiscardReferences`). Blocking: call it from a worker thread. It
+    takes no lock and asks the store nothing, so no wait of its thread outlives a cancel: `place_outputs` does both,
+    on the event loop (nixidae/nixidae#1903). *build_uids* are the first and last of the build user's ids, whose files alone an output may hold.
     With *fresh*, a fixed or impure output is copied before it is hashed: outside a PID namespace, a process
     of the builder may still hold one of its files open for writing (`moveOutputToTempDir`, `derivation-builder.cc:1419`).
     *positions* is `StoreEngine.hashes_self_reference_positions`.
@@ -315,7 +338,7 @@ def collect_outputs(
     addressed: dict[str, ContentAddress] = {}
     # `outputRewrites`: the final path of each output done so far, by its scratch path.
     final: dict[StorePath, StorePath] = {scratch[name]: known[name] for name in scratch if name not in scanned}
-    locks: list[PathLock] = []
+    placements: list[Placement] = []
     copies: list[TempDir] = []
     try:
         for name in _sorted(drv_path, scanned):
@@ -358,31 +381,18 @@ def collect_outputs(
             nar_hash, nar_size = _nar_hash(actual)
             actuals[name] = actual
             if not check:
-                # `derivation-builder.cc:1506`: only a content-addressed output away from its known path is locked here.
-                if path not in (s.path, output_path):
-                    lock = PathLock(dest)
-                    # `derivation-builder.cc:1510`: a floating output waits for a build of the same path.
-                    # A mismatched fixed output does not: a build with the right hash may hold the lock.
-                    if name not in fixed:
-                        lock.acquire()
-                    elif not lock.try_acquire():
-                        delete_path(actual)
-                        raise _check(drv_path, fixed[name]) or RuntimeError(f"'{drv_path}' made '{path}' for '{name}'")
-                    locks.append(lock)
-                if repair and actual != dest:
-                    # NIX-DEFECT (#23): `replaceValidPath` (`derivation-builder.cc:269`) moves the old path to
-                    # `makeTempPath(storePath, ".old")`, a path inside itself, so a repair that rebuilds an existing
-                    # output fails with a rename error. pynixd deletes the old path and moves the new one in, as
-                    # Nix means to; Lillecarl/nix#404.
-                    delete_path(dest)
-                    _move(actual, dest)
-                    canonicalise(dest)
-                elif path != s.path and is_valid(path):
-                    delete_path(actual)
-                elif actual != dest:
-                    delete_path(dest)
-                    _move(actual, dest)
-                    canonicalise(dest)
+                placements.append(
+                    Placement(
+                        path=path,
+                        scratch=s.path,
+                        actual=actual,
+                        dest=dest,
+                        # `derivation-builder.cc:1506`: only a content-addressed output away from its known path is
+                        # locked.
+                        locked=path not in (s.path, output_path),
+                        fixed=fixed.get(name),
+                    )
+                )
             infos[name] = ValidPathInfo(
                 path=path,
                 info=UnkeyedValidPathInfo(
@@ -397,14 +407,84 @@ def collect_outputs(
                 ),
             )
     except BaseException:
-        for lock in locks:
-            lock.release(delete=True)
+        _remove(copies)
+        raise
+    if check:
+        # A check compares what is at *actual*, which is never a copy: a copy is made only outside check mode.
+        _remove(copies)
+        copies = []
+    failure = next((e for name in sorted(fixed) if (e := _check(drv_path, fixed[name])) is not None), None)
+    return Collected(
+        infos,
+        [infos[name] for name in addressed],
+        failure,
+        placements=placements,
+        copies=copies,
+        actual=actuals if check else {},
+    )
+
+
+def _remove(copies: Iterable[TempDir]) -> None:
+    for copy in copies:
+        copy.remove()
+
+
+async def place_outputs(
+    drv_path: StorePath,
+    collected: Collected,
+    *,
+    repair: bool,
+    is_valid: Callable[[StorePath], Awaitable[bool]],
+) -> None:
+    """Lock each of *collected*'s placements that needs it, then move it into the store (`derivation-builder.cc:1506`).
+
+    On the event loop, in the build's own task: a wait for another build's lock and the ask of *is_valid* stay
+    cancellable, and a cancel releases every lock taken here. Only the file work runs in a thread. A worker thread
+    that held a lock while it waited on the loop kept it for ever once its build was cancelled (nixidae/nixidae#1903).
+    A mismatched fixed output whose path another build holds raises its `BuildFailure`.
+    """
+    try:
+        for placement in collected.placements:
+            if placement.locked:
+                lock = PathLock(placement.dest)
+                if placement.fixed is None:
+                    # `derivation-builder.cc:1510`: a floating output waits for a build of the same path.
+                    await lock.acquire_async()
+                elif not await anyio.to_thread.run_sync(lock.try_acquire):
+                    await anyio.to_thread.run_sync(delete_path, placement.actual)
+                    raise _check(drv_path, placement.fixed) or RuntimeError(
+                        f"'{drv_path}' made '{placement.path}' at another build's lock"
+                    )
+                collected.locks.append(lock)
+            replace = repair and placement.actual != placement.dest
+            valid = not replace and placement.path != placement.scratch and await is_valid(placement.path)
+            await anyio.to_thread.run_sync(_place, placement, replace, valid)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await release_locks(collected.locks, delete=True)
+        collected.locks.clear()
         raise
     finally:
-        for copy in copies:
-            copy.remove()
-    failure = next((e for name in sorted(fixed) if (e := _check(drv_path, fixed[name])) is not None), None)
-    return Collected(infos, [infos[name] for name in addressed], failure, locks, actuals if check else {})
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(_remove, collected.copies)
+
+
+def _place(placement: Placement, replace: bool, valid: bool) -> None:
+    actual, dest = placement.actual, placement.dest
+    if replace:
+        # NIX-DEFECT (#23): `replaceValidPath` (`derivation-builder.cc:269`) moves the old path to
+        # `makeTempPath(storePath, ".old")`, a path inside itself, so a repair that rebuilds an existing
+        # output fails with a rename error. pynixd deletes the old path and moves the new one in, as
+        # Nix means to; Lillecarl/nix#404.
+        delete_path(dest)
+        _move(actual, dest)
+        canonicalise(dest)
+    elif valid:
+        delete_path(actual)
+    elif actual != dest:
+        delete_path(dest)
+        _move(actual, dest)
+        canonicalise(dest)
 
 
 def _input_addressed(
@@ -645,26 +725,26 @@ def discarded_references(env: Mapping[str, str]) -> set[str]:
     return {name for name, value in raw.items() if value}
 
 
-def check_outputs(
+async def check_outputs(
     drv_path: StorePath,
     checks: OutputChecks | Mapping[str, OutputChecks],
     infos: Mapping[str, ValidPathInfo],
     *,
     store_dir: str,
-    path_info: Callable[[StorePath], ValidPathInfo | None],
+    path_info: Callable[[StorePath], Awaitable[ValidPathInfo | None]],
     submitted: tuple[str, Mapping[str, DerivationOutput]] | None = None,
 ) -> BuildFailure | None:
     """`checkOutputs` (`build/derivation-check.cc:82`) after the fixed-output check.
 
     Op 36 carries no input derivations, so no placeholder resolves: an exact
     store path names a path, and any other word names an output.
-    *path_info* blocks: call this from a worker thread. *submitted*, the
+    *path_info* asks the store on the event loop. *submitted*, the
     derivation's name and outputs, makes *infos* what a builder-rpc-v0 builder
     submitted: each is checked first for its name and its address (`:93`).
     """
     by_path = {info.path: info for info in infos.values()}
 
-    def closure(start: StorePath) -> tuple[set[StorePath], int]:
+    async def closure(start: StorePath) -> tuple[set[StorePath], int]:
         done: set[StorePath] = set()
         size = 0
         left = deque([start])
@@ -673,7 +753,7 @@ def check_outputs(
             if path in done:
                 continue
             done.add(path)
-            info = by_path.get(path) or path_info(path)
+            info = by_path.get(path) or await path_info(path)
             if info is None:
                 raise RuntimeError(f"path '{path}' is not valid")
             size += info.info.nar_size
@@ -697,7 +777,7 @@ def check_outputs(
                 )
         return paths
 
-    def apply(name: str, info: ValidPathInfo, c: OutputChecks) -> BuildFailure | None:
+    async def apply(name: str, info: ValidPathInfo, c: OutputChecks) -> BuildFailure | None:
         path = info.path
         if c.max_size is not None and info.info.nar_size > c.max_size:
             return BuildFailure(
@@ -705,7 +785,7 @@ def check_outputs(
                 f"path '{magenta(path)}' is too large at {magenta(info.info.nar_size)} bytes; "
                 f"limit is {magenta(c.max_size)} bytes",
             )
-        if c.max_closure_size is not None and (size := closure(path)[1]) > c.max_closure_size:
+        if c.max_closure_size is not None and (size := (await closure(path))[1]) > c.max_closure_size:
             return BuildFailure(
                 BuildResultStatus.OUTPUT_REJECTED,
                 f"closure of path '{magenta(path)}' is too large at {magenta(size)} bytes; "
@@ -725,7 +805,7 @@ def check_outputs(
             if isinstance(refs, BuildFailure):
                 return refs
             if recursive:
-                used = closure(path)[0]
+                used = (await closure(path))[0]
                 if c.ignore_self_refs:
                     used.discard(path)
             else:
@@ -743,7 +823,7 @@ def check_outputs(
         if submitted is not None and (failure := _submitted(drv_path, *submitted, name, infos)) is not None:
             return failure
         c = checks if isinstance(checks, OutputChecks) else checks.get(name)
-        if c is not None and (failure := apply(name, infos[name], c)) is not None:
+        if c is not None and (failure := await apply(name, infos[name], c)) is not None:
             return failure
     return None
 

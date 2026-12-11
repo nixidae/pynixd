@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
-import anyio.from_thread
 import anyio.to_thread
 import structlog
 
@@ -69,6 +68,7 @@ from .outputs import (
     known_paths,
     output_checks,
     output_rewrites,
+    place_outputs,
     scratch_paths,
 )
 from .restriction import REAPI_HANDOFF_NAME, REAPI_SOCKET_NAME, SOCKET_NAME, RestrictionContext
@@ -1132,7 +1132,6 @@ async def build(
                     input_paths=inputs,
                     # `derivation-builder.cc:1131`: a check looks at every output.
                     valid=set() if check else valid,
-                    is_valid=lambda path: anyio.from_thread.run(engine.is_valid_path_uncached, str(path)),
                     discard=discarded_references(drv.env),
                     check=check,
                     repair=repair,
@@ -1145,6 +1144,16 @@ async def build(
             return LocalBuildResult(e.status, e.message, start, stop)
         except PlainError as e:
             return LocalBuildResult(BuildResultStatus.MISC_FAILURE, str(e), raised=True)
+        if not check:
+            try:
+                await place_outputs(
+                    drv_path,
+                    collected,
+                    repair=repair,
+                    is_valid=lambda path: engine.is_valid_path_uncached(str(path)),
+                )
+            except BuildFailure as e:
+                return LocalBuildResult(e.status, e.message, start, stop)
         try:
             if check:
                 compared = await _compare(
@@ -1178,14 +1187,12 @@ async def build(
                     # syncs any path, before its row commits (nixidae/nixidae#1699); Lillecarl/nix#402.
                     await anyio.to_thread.run_sync(_sync, layout.real_store_dir, fresh)
                 await anyio.to_thread.run_sync(_sign, collected.infos.values(), settings.secret_key_files)
-                failure = collected.failure or await anyio.to_thread.run_sync(
-                    lambda: check_outputs(
-                        drv_path,
-                        output_checks(drv.env),
-                        collected.infos,
-                        store_dir=store_dir,
-                        path_info=lambda path: anyio.from_thread.run(engine.query_path_info, str(path)),
-                    )
+                failure = collected.failure or await check_outputs(
+                    drv_path,
+                    output_checks(drv.env),
+                    collected.infos,
+                    store_dir=store_dir,
+                    path_info=lambda path: engine.query_path_info(str(path)),
                 )
                 if failure is not None:
                     with anyio.CancelScope(shield=True):
@@ -1293,15 +1300,13 @@ async def _check_submitted(
                 BuildResultStatus.MISC_FAILURE, show_error(f"path '{magenta(path)}' is not valid"), start, stop
             )
         infos[name] = info
-    failure = await anyio.to_thread.run_sync(
-        lambda: check_outputs(
-            drv_path,
-            output_checks(drv.env),
-            infos,
-            store_dir=str(engine.layout.store_dir),
-            path_info=lambda path: anyio.from_thread.run(engine.query_path_info, str(path)),
-            submitted=(drv_path.base_name().removesuffix(".drv"), drv.outputs),
-        )
+    failure = await check_outputs(
+        drv_path,
+        output_checks(drv.env),
+        infos,
+        store_dir=str(engine.layout.store_dir),
+        path_info=lambda path: engine.query_path_info(str(path)),
+        submitted=(drv_path.base_name().removesuffix(".drv"), drv.outputs),
     )
     if failure is not None:
         return LocalBuildResult(failure.status, failure.message, start, stop)
@@ -1374,14 +1379,12 @@ async def _compare(
     failure = (
         failure
         or collected.failure
-        or await anyio.to_thread.run_sync(
-            lambda: check_outputs(
-                drv_path,
-                output_checks(drv.env),
-                collected.infos,
-                store_dir=str(engine.layout.store_dir),
-                path_info=lambda path: anyio.from_thread.run(engine.query_path_info, str(path)),
-            )
+        or await check_outputs(
+            drv_path,
+            output_checks(drv.env),
+            collected.infos,
+            store_dir=str(engine.layout.store_dir),
+            path_info=lambda path: engine.query_path_info(str(path)),
         )
     )
     if failure is not None:
