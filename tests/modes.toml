@@ -72,4 +72,4 @@ tests = [{ test = "tests/functional/test_central_builds_on_a_builder.py::test_ce
 store = "bucket-s3"
 builds = "build-pods"
 target = ["sg1"]
-gap = { issue = 1908, level = "cluster" }
+tests = [{ test = "tests/provisioning/kubernetes_pod_bucket.py", level = "cluster" }]

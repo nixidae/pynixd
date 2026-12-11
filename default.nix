@@ -1228,6 +1228,14 @@ let
         krun = true;
       }
     );
+    # Central's local store a bucket on RustFS, every build on a build pod: sg1's mode. nixidae/nixidae#1908.
+    provisioning-kubernetes-bucket = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/provisioning-kubernetes {
+        inherit package vivariumLib phaseKr8s;
+        k8sModule = vivarium.nixosModules.k8s;
+        bucket = true;
+      }
+    );
 
     # The EC2 builder's boot path: the real provider, a fake endpoint, a guest with no Nix. nixidae/nixidae#1420.
     provisioning-ec2 = withDefaultNix (
