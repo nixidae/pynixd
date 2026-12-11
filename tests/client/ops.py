@@ -727,6 +727,11 @@ async def run(
     receives the control's outcome of each step.
     """
     (control_uri, control), (pynixd_uri, pynixd) = arms.items()
+    # The arm's own client opens its store first. Two first clients of a new store hang one `nix daemon` worker
+    # until the other disconnects (Lillecarl/nix#450); `test_first_clients` holds that case for pynixd.
+    for store in (control, pynixd):
+        with anyio.fail_after(OP_DEADLINE):
+            await store.is_valid_path(ABSENT)
     known = [ABSENT]
     for step, op in enumerate([*ops, State()]):
         expected, added = await _bounded(
