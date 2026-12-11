@@ -8,6 +8,7 @@ with the smallest indices.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from nix_daemon_protocol.store_dir_config import make_store_path
 from pynixd_store.drv_hash import make_output_path
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from huggorm import (  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
@@ -150,6 +152,8 @@ class Make:
     name: str
     body: Body
     text: str
+    # The builder counts first, for about a second, so that a cancel can land while it runs.
+    slow: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,11 +164,28 @@ class Build:
 
 
 @dataclass(frozen=True, slots=True)
+class Abandon:
+    """Start a build of `target` and give it up after `after` seconds, as a client killed mid-build does; then
+    build it again to the end. Only the second build is compared: whether the first one finished is timing."""
+
+    target: int
+    after: float
+
+
+@dataclass(frozen=True, slots=True)
+class Race:
+    """`clients` builds of `target` at once, as several `nix build` of one derivation are."""
+
+    target: int
+    clients: int
+
+
+@dataclass(frozen=True, slots=True)
 class State:
     """Every valid path and its path info. `run` asks it after the last operation; no list generates it."""
 
 
-type Op = Add | Ask | Derive | Import | Realise | Copy | Root | Collect | Make | Build | State
+type Op = Add | Ask | Derive | Import | Realise | Copy | Root | Collect | Make | Build | Abandon | Race | State
 # A plain value both arms can be compared on: strings, numbers, bools and tuples of them.
 type Plain = str | int | bool | tuple[Plain, ...] | None
 
@@ -205,15 +226,19 @@ output_names = st.one_of(st.sampled_from(OUTPUT_NAMES), names)
 realises = st.builds(Realise, drv=indices, output=output_names, out=indices)
 copies = st.builds(Copy, name=names, data=st.binary(max_size=256))
 roots = st.builds(Root, target=indices)
-makes = st.builds(Make, name=names, body=st.sampled_from(Body), text=st.text(alphabet=NAME_CHARS, max_size=40))
+makes = st.builds(
+    Make, name=names, body=st.sampled_from(Body), text=st.text(alphabet=NAME_CHARS, max_size=40), slow=st.booleans()
+)
 builds = st.builds(Build, target=indices)
+abandons = st.builds(Abandon, target=indices, after=st.sampled_from([0.0, 0.1, 0.5, 1.0, 2.0]))
+races = st.builds(Race, target=indices, clients=st.integers(min_value=2, max_value=4))
 # Not `DELETE_DEAD`: it empties the store, and every later step then asks about nothing.
 GC_ACTIONS = [huggorm.GCAction.RETURN_LIVE, huggorm.GCAction.RETURN_DEAD, huggorm.GCAction.DELETE_SPECIFIC]
 collects = st.builds(
     Collect, action=st.sampled_from(GC_ACTIONS), targets=st.lists(indices, min_size=1, max_size=3).map(tuple)
 )
 operations = st.lists(
-    st.one_of(adds, asks, derives, imports, realises, copies, roots, collects, makes, builds, builds),
+    st.one_of(adds, asks, derives, imports, realises, copies, roots, collects, makes, builds, builds, abandons, races),
     min_size=1,
     max_size=12,
 )
@@ -375,28 +400,36 @@ def _unparse(name: str, out: str, inputs: list[StorePath], script: str = "true",
     )
 
 
+# Shell builtins only: the sandbox has `/bin/sh` and nothing else.
+_SPIN = "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; "
+
+
 def _script(make: Make) -> str:
+    spin = _SPIN if make.slow else ""
     match make.body:
         case Body.WRITE | Body.FIXED:
-            return f"printf '%s' '{make.text}' > $out"
+            return f"{spin}printf '%s' '{make.text}' > $out"
         case Body.FIXED_WRONG:
-            return f"printf '%s' '{make.text}-' > $out"
+            return f"{spin}printf '%s' '{make.text}-' > $out"
         case Body.FAIL:
-            return "exit 1"
+            return f"{spin}exit 1"
+
+
+def fixed_path(name: str, content: bytes) -> str:
+    """`makeFixedOutputPath` of a flat SHA-256 (`store-dir-config.cc:129`): where a fixed output of `content` goes."""
+    inner = hashlib.sha256(f"fixed:out:sha256:{hashlib.sha256(content).hexdigest()}:".encode()).digest()
+    return make_store_path("output:out", "sha256", inner, name, "/nix/store")
 
 
 def _make_aterm(make: Make) -> str:
     """The `.drv` text of `make`, with the output path `checkInvariants` expects, or blank for a name none may carry."""
     script = _script(make)
     if make.body in (Body.FIXED, Body.FIXED_WRONG):
-        fixed = hashlib.sha256(make.text.encode()).hexdigest()
-        # `makeFixedOutputPath` for a flat SHA-256 (`store-dir-config.cc:129`).
-        inner = hashlib.sha256(f"fixed:out:sha256:{fixed}:".encode()).digest()
         try:
-            out = make_store_path("output:out", "sha256", inner, make.name, "/nix/store")
+            out = fixed_path(make.name, make.text.encode())
         except ValueError:
             out = ""
-        return _unparse(make.name, out, [], script, fixed)
+        return _unparse(make.name, out, [], script, hashlib.sha256(make.text.encode()).hexdigest())
     masked = hashlib.sha256(_unparse(make.name, "", [], script).encode()).digest()
     try:
         out = make_output_path("out", masked, make.name, "/nix/store")
@@ -413,6 +446,30 @@ def _build_result(result: object) -> Plain:
         return ("success", str(success.status()), outputs)
     error = result.error()  # type: ignore[attr-defined]  # the type gate has no huggorm; see default.nix
     return ("failure", str(error.status), str(error), bool(error.is_non_deterministic))
+
+
+def _settled(result: Plain) -> Plain:
+    """A build result without the word that says whether this call or an earlier one built it."""
+    if isinstance(result, tuple) and result[:1] == ("success",):
+        return (result[0], result[2])
+    return result
+
+
+async def _build(store: AsyncStore, target: StorePath) -> Plain:
+    [result] = await store.build_paths_with_results([_target(target)])
+    return _build_result(result)
+
+
+async def _race(fresh: Callable[[], AsyncStore], target: StorePath, clients: int) -> Plain:
+    results: list[Plain] = []
+
+    async def one() -> None:
+        results.append(_settled(await _build(fresh(), target)))
+
+    async with anyio.create_task_group() as group:
+        for _ in range(clients):
+            group.start_soon(one)
+    return tuple(sorted(results, key=repr))
 
 
 async def _state(store: AsyncStore) -> Plain:
@@ -448,8 +505,14 @@ def _gc_options(op: Collect, known: list[StorePath]) -> object:
     return huggorm.GCOptions(action=op.action, paths_to_delete=huggorm.GCSpecificPaths(targets))
 
 
-async def _apply(
-    store: AsyncStore, uri: str, op: Op, known: list[StorePath], scratch: Path, staging: AsyncStore
+async def _apply(  # noqa: PLR0913 -- each is one fact of the arm or of the run
+    store: AsyncStore,
+    uri: str,
+    op: Op,
+    known: list[StorePath],
+    scratch: Path,
+    staging: AsyncStore,
+    fresh: Callable[[], AsyncStore],
 ) -> tuple[Outcome, StorePath | None]:
     try:
         match op:
@@ -489,8 +552,15 @@ async def _apply(
                 )
                 return Outcome(value=str(path)), path
             case Build():
-                [result] = await store.build_paths_with_results([_target(_pick(known, op.target))])
-                return Outcome(value=_build_result(result)), None
+                return Outcome(value=await _build(store, _pick(known, op.target))), None
+            case Abandon():
+                # A client of its own, as a killed `nix build` is: a cancel during the handshake leaves Nix's
+                # `RemoteStore` refusing every later call with "previously failed", which says nothing of the daemon.
+                with anyio.move_on_after(op.after):
+                    await _build(fresh(), _pick(known, op.target))
+                return Outcome(value=_settled(await _build(store, _pick(known, op.target)))), None
+            case Race():
+                return Outcome(value=await _race(fresh, _pick(known, op.target), op.clients)), None
             case State():
                 return Outcome(value=await _state(store)), None
     except NixError as error:
@@ -549,13 +619,19 @@ def _scrub(value: Plain, root: str) -> Plain:
             return value
 
 
-async def _bounded(
-    store: AsyncStore, uri: str, op: Op, known: list[StorePath], scratch: Path, staging: AsyncStore
+async def _bounded(  # noqa: PLR0913 -- `_apply`'s
+    store: AsyncStore,
+    uri: str,
+    op: Op,
+    known: list[StorePath],
+    scratch: Path,
+    staging: AsyncStore,
+    fresh: Callable[[], AsyncStore],
 ) -> tuple[Outcome, StorePath | None]:
     # `arms.open_arms`: the socket `<root>.sock` sits beside the root.
     root = uri.removeprefix("unix://").removesuffix(".sock")
     with anyio.move_on_after(OP_DEADLINE):
-        outcome, added = await _apply(store, uri, op, known, scratch, staging)
+        outcome, added = await _apply(store, uri, op, known, scratch, staging, fresh)
         error = None if outcome.error is None else (outcome.error[0], outcome.error[1].replace(root, STORE_ROOT))
         return Outcome(value=_scrub(outcome.value, root), error=error), added
     return Outcome(error=("Deadline", f"no answer in {OP_DEADLINE} s")), None
@@ -566,18 +642,24 @@ async def run(
     ops: list[Op],
     scratch: Path,
     staging: AsyncStore,
+    open_store: Callable[[str], AsyncStore],
     answers: list[Outcome] | None = None,
 ) -> Divergence | None:
     """Apply `ops` to both stores, keyed by URI, control first; the first operation whose outcomes differ, or None.
 
     After the last operation, both stores must hold the same paths with the same path info. `staging` is a store of
-    neither arm, where an `Import` makes its NAR. `answers` receives the control's outcome of each step.
+    neither arm, where an `Import` makes its NAR. `open_store` opens another client of an arm's URI. `answers`
+    receives the control's outcome of each step.
     """
     (control_uri, control), (pynixd_uri, pynixd) = arms.items()
     known = [ABSENT]
     for step, op in enumerate([*ops, State()]):
-        expected, added = await _bounded(control, control_uri, op, known, scratch, staging)
-        actual, _ = await _bounded(pynixd, pynixd_uri, op, known, scratch, staging)
+        expected, added = await _bounded(
+            control, control_uri, op, known, scratch, staging, functools.partial(open_store, control_uri)
+        )
+        actual, _ = await _bounded(
+            pynixd, pynixd_uri, op, known, scratch, staging, functools.partial(open_store, pynixd_uri)
+        )
         if answers is not None:
             answers.append(expected)
         match op:
@@ -598,7 +680,11 @@ async def run(
             case Collect():
                 kind = f"gc {op.action}"
             case Make():
-                kind = f"make {op.body}"
+                kind = f"make {op.body}{' slow' if op.slow else ''}"
+            case Abandon():
+                kind = f"abandon after {op.after} s"
+            case Race():
+                kind = "race"
             case Build():
                 # How a build ended, so the statistics show that builds ran at all.
                 kind = f"build {expected.value[:2]}" if isinstance(expected.value, tuple) else "build"

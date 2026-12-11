@@ -22,7 +22,7 @@ from hypothesis import HealthCheck, Phase, given, settings
 from hypothesis.database import DirectoryBasedExampleDatabase
 
 from tests.client.arms import open_arms
-from tests.client.ops import Body, Build, Make, Op, Outcome, operations, run
+from tests.client.ops import Abandon, Body, Build, Make, Op, Outcome, Race, operations, run
 
 _examples = itertools.count()
 _SLOW = [HealthCheck.too_slow, HealthCheck.data_too_large]
@@ -49,7 +49,7 @@ async def _compare(ops: list[Op], answers: list[Outcome] | None) -> None:
         uris = [f"unix://{arms.control}", f"unix://{arms.pynixd}"]
         stores = {uri: session.store(uri) for uri in uris}
         staging = session.store("dummy://?read-only=false")
-        divergence = await run(stores, ops, arms.control.parent / f"data{example}", staging, answers)
+        divergence = await run(stores, ops, arms.control.parent / f"data{example}", staging, session.store, answers)
     if divergence is not None:
         pytest.fail(divergence.describe(), pytrace=False)
 
@@ -73,6 +73,20 @@ def test_a_build_ends_the_same(body: Body) -> None:
     assert isinstance(first.value, tuple), first
     assert isinstance(second.value, tuple), second
     assert (*first.value[:2], *second.value[:2]) == ENDS[body], (first, second)
+
+
+# A slow builder, given up half-way, and the same derivation built by three clients at once. The fixed output with
+# a wrong hash is the shape of nixidae/nixidae#1903: its client went away, and the next build waited for ever.
+CONTESTED = {
+    f"{body}-{name}": [Make(name=f"client-{body}", body=body, text="hello", slow=True), op, Build(1)]
+    for body in Body
+    for name, op in (("abandoned", Abandon(1, after=0.5)), ("raced", Race(1, clients=3)))
+}
+
+
+@pytest.mark.parametrize("ops", CONTESTED.values(), ids=list(CONTESTED))
+def test_a_contested_build_ends_the_same(ops: list[Op]) -> None:
+    anyio.run(_compare, ops, None)
 
 
 @STANDARD
