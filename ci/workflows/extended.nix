@@ -50,6 +50,10 @@ ghalib.evalWorkflow {
         run = "nix build --file . internal.tests.provisioning-kubernetes --no-link --print-build-logs";
       }
       {
+        name = "Build on Kubernetes pods from a managed store";
+        run = "nix build --file . internal.tests.provisioning-kubernetes-managed --no-link --print-build-logs";
+      }
+      {
         name = "Build on Kubernetes pods from a bucket store on RustFS";
         run = "nix build --file . internal.tests.provisioning-kubernetes-s3 --no-link --print-build-logs";
       }

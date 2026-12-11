@@ -19,11 +19,12 @@
   # The `krun` kind as well: a pod that builds in pynixd's build VM. It needs `/dev/kvm` in the node,
   # which UML cannot give, so the test runs on QEMU with nesting.
   krun ? false,
-  # The `bucket` kinds: central's local store is a bucket, and every build runs on a build pod
-  # (nixidae/nixidae#1908). `"s3"` puts it on RustFS, an S3 server on the node: sg1's mode. `"file"` puts it in a
-  # directory, so the same phase shows the store works apart from where its files are. They run
-  # `kubernetes_pod_bucket.py` alone.
-  bucket ? null,
+  # The `central` kinds: central's local store is pynixd's own, it builds nothing itself, and every build runs on
+  # a build pod. `"managed"` keeps the files on central's disk: sg1's mode today (nixidae/nixidae#1907). The
+  # bucket kinds keep them in a bucket (nixidae/nixidae#1908): `"s3"` on RustFS, an S3 server on the node, sg1's
+  # mode to be; `"file"` in a directory, so the same phase shows the store works apart from where its files
+  # are. They run `kubernetes_pod_central.py` alone.
+  central ? null,
 }:
 
 let
@@ -108,10 +109,17 @@ let
   # The key a client substitutes from central with, over ssh-ng.
   clientKey = "/var/lib/pynixd-central-key/client";
   bucketDir = "/var/lib/pynixd-bucket";
-  s3 = bucket == "s3";
-  # What a client reads the bucket through when central is down.
+  centralRoot = "/var/lib/pynixd-central";
+  s3 = central == "s3";
+  bucket = central == "s3" || central == "file";
+  # What a client reads the bucket through when central is down; a managed central has no bucket.
   fallbackStore =
-    if s3 then "s3://${s3Bucket}?endpoint=${s3Endpoint}&region=us-east-1" else "file://${bucketDir}";
+    if s3 then
+      "s3://${s3Bucket}?endpoint=${s3Endpoint}&region=us-east-1"
+    else if bucket then
+      "file://${bucketDir}"
+    else
+      "";
 
   # The builder's pynixd: its own store under /build, no listener but the dial to the controller.
   builderConfig =
@@ -384,7 +392,7 @@ let
 in
 vivariumLib.mkTest {
   name = "pynixd-provisioning-kubernetes${lib.optionalString krun "-krun"}${
-    lib.optionalString (bucket != null) "-${bucket}"
+    lib.optionalString (central != null) "-${central}"
   }";
   backend = if krun then "qemu" else "uml";
   vivarium.recipes.kubernetes.enable = true;
@@ -427,13 +435,18 @@ vivariumLib.mkTest {
     benchLarge = "${package}";
     inputPrimitives = "${inputPrimitives}";
     venvPython = "${package.venv}/lib/venv/bin/python";
-    inherit fallbackStore clientKey centralKey;
+    inherit
+      fallbackStore
+      clientKey
+      centralKey
+      centralRoot
+      ;
     # What a client needs to read the bucket on its own.
     fallbackEnvironment = lib.concatStringsSep " " (
       lib.mapAttrsToList (name: value: "${name}=${value}") (lib.optionalAttrs s3 s3Environment)
     );
     centralSsh = "${address}:${toString sshPort}";
-    centralDb = "/var/lib/pynixd-central/nix/var/nix/db/db.sqlite";
+    centralDb = "${centralRoot}/nix/var/nix/db/db.sqlite";
   };
 
   nodes.cp = { config, ... }: {
@@ -468,31 +481,41 @@ vivariumLib.mkTest {
       inherit package;
       settings = {
         # A fresh root, not `/`: there pynixd would take the guest's database, whose paths are on disk.
-        stores.local = lib.mkIf (bucket != null) (
-          lib.mkForce {
-            type = "local-socket";
-            store_path = "/var/lib/pynixd-central";
-            managed = true;
-            bucket =
-              if s3 then
-                {
-                  type = "s3-binary-cache";
-                  bucket = s3Bucket;
-                  endpoint = s3Endpoint;
-                  region = "us-east-1";
-                  addressing_style = "path";
-                  secret_key = centralKey;
-                }
-              else
-                {
-                  type = "local-binary-cache";
-                  path = bucketDir;
-                  secret_key = centralKey;
-                };
-          }
+        stores.local = lib.mkIf (central != null) (
+          lib.mkForce (
+            {
+              type = "local-socket";
+              store_path = centralRoot;
+              managed = true;
+              # Builds run on build pods, never here: sg1's setting.
+              no_schedule = true;
+            }
+            // lib.optionalAttrs (!bucket) {
+              # Signs each output pulled from a pod: the bucket kinds sign with the bucket's key instead.
+              nix_config.secret-key-files = [ centralKey ];
+            }
+            // lib.optionalAttrs bucket {
+              bucket =
+                if s3 then
+                  {
+                    type = "s3-binary-cache";
+                    bucket = s3Bucket;
+                    endpoint = s3Endpoint;
+                    region = "us-east-1";
+                    addressing_style = "path";
+                    secret_key = centralKey;
+                  }
+                else
+                  {
+                    type = "local-binary-cache";
+                    path = bucketDir;
+                    secret_key = centralKey;
+                  };
+            }
+          )
         );
         # The phase's client substitutes from central as an untrusted user.
-        ssh_user_keys = lib.mkIf (bucket != null) [ "${clientKey}.pub" ];
+        ssh_user_keys = lib.mkIf (central != null) [ "${clientKey}.pub" ];
         # The phases read info lines from the journal: `build_pod_done` (pod-farm).
         log_level = "INFO";
         ranking.min_schedule_score = -1.0e9;
@@ -709,8 +732,8 @@ vivariumLib.mkTest {
         ''
       );
     };
-    # The bucket and the keys exist before pynixd starts: it opens the bucket at start.
-    systemd.services.pynixd-central-bucket = lib.mkIf (bucket != null) {
+    # The keys and the bucket exist before pynixd starts: it opens the bucket at start.
+    systemd.services.pynixd-central-keys = lib.mkIf (central != null) {
       wantedBy = [ "multi-user.target" ];
       requiredBy = [ "pynixd.service" ];
       before = [ "pynixd.service" ];
@@ -732,7 +755,7 @@ vivariumLib.mkTest {
         test -e ${clientKey} || ssh-keygen -q -t ed25519 -N "" -f ${clientKey}
       ''
       + lib.optionalString s3 ''
-        export HOME=/run/pynixd-central-bucket
+        export HOME=/run/pynixd-central-keys
         mkdir -p "$HOME"
         rc alias set rustfs ${s3Endpoint} ${s3AccessKey} ${s3SecretKey}
         rc bucket create --ignore-existing rustfs/${s3Bucket}
@@ -747,7 +770,7 @@ vivariumLib.mkTest {
     ]
     ++ lib.optional s3 pkgs.rustfs-cli
     # The phase's client reaches central over ssh-ng.
-    ++ lib.optional (bucket != null) pkgs.openssh;
+    ++ lib.optional (central != null) pkgs.openssh;
     users.users.tester = {
       isNormalUser = true;
       uid = 1000;
@@ -761,10 +784,10 @@ vivariumLib.mkTest {
     };
   }
   // (
-    if bucket != null then
+    if central != null then
       {
-        pod-bucket = {
-          script = ../../provisioning/kubernetes_pod_bucket.py;
+        pod-central = {
+          script = ../../provisioning/kubernetes_pod_central.py;
           after = [ "cluster" ];
         };
       }

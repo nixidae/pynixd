@@ -53,7 +53,7 @@ tests = [{ test = "tests/functional/test_central_builds_on_a_builder.py::test_ce
 store = "managed"
 builds = "build-pods"
 hosts = ["sg1"]
-gap = { issue = 1907, level = "cluster" }
+tests = [{ test = "tests/provisioning/kubernetes_pod_central.py", level = "cluster" }]
 
 [[mode]]
 store = "bucket-dir"
@@ -72,9 +72,9 @@ tests = [{ test = "tests/functional/test_central_builds_on_a_builder.py::test_ce
 store = "bucket-s3"
 builds = "build-pods"
 target = ["sg1"]
-tests = [{ test = "tests/provisioning/kubernetes_pod_bucket.py", level = "cluster" }]
+tests = [{ test = "tests/provisioning/kubernetes_pod_central.py", level = "cluster" }]
 
 [[mode]]
 store = "bucket-dir"
 builds = "build-pods"
-tests = [{ test = "tests/provisioning/kubernetes_pod_bucket.py", level = "cluster" }]
+tests = [{ test = "tests/provisioning/kubernetes_pod_central.py", level = "cluster" }]
