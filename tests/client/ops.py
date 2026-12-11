@@ -8,14 +8,22 @@ with the smallest indices.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
+import io
+import itertools
+import os
 import re
+import sys
+import threading
+import traceback
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
 import anyio
+import anyio.abc
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 from hypothesis import event, strategies as st
@@ -619,6 +627,58 @@ def _scrub(value: Plain, root: str) -> Plain:
             return value
 
 
+_dumps = itertools.count()
+
+
+async def _daemons() -> list[str]:
+    """What each `nix` process waits on, and every file lock: the control's side of a hang is another process."""
+    lines = []
+    async for proc in anyio.Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            argv = (await (proc / "cmdline").read_bytes()).split(b"\0")
+            if not argv[0].endswith(b"nix") and b"nix-daemon" not in argv[0]:
+                continue
+            wchan = await (proc / "wchan").read_text()
+            status = await (proc / "status").read_text()
+        except OSError:
+            # The process ended between the listing and the read.
+            continue
+        state = next((line for line in status.splitlines() if line.startswith(("State:", "PPid:"))), "")
+        lines.append(f"pid {proc.name} {b' '.join(argv).decode(errors='replace')!r} wchan={wchan} {state}")
+    lines += ["/proc/locks:", await anyio.Path("/proc/locks").read_text()]
+    return lines
+
+
+async def _dump(op: Op, uri: str) -> anyio.Path | None:
+    """Every thread's stack and every task's await chain, under `$PYNIXD_TEST_LOG_DIR`, when an operation misses
+    its deadline. pynixd's arm runs on this loop, so its side of a hang is here too (nixidae/nixidae#1903)."""
+    logs = os.environ.get("PYNIXD_TEST_LOG_DIR")
+    if logs is None:
+        return None
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
+    lines = [f"{op!r} on {uri} gave no answer in {OP_DEADLINE} s", ""]
+    for ident, frame in sys._current_frames().items():  # noqa: SLF001 -- the only way to read another thread's frame
+        lines += [f"thread {names.get(ident, '?')} ({ident}):", *traceback.format_stack(frame)]
+    for task in asyncio.all_tasks():
+        if sys.version_info >= (3, 14):
+            lines.append(asyncio.format_call_graph(task))
+        else:
+            # 3.13 has no await graph: the task's own frames, which stop at its innermost await.
+            text = io.StringIO()
+            task.print_stack(file=text)
+            lines.append(text.getvalue())
+    lines += ["", *await _daemons()]
+    lock = anyio.Path(uri.removeprefix("unix://").removesuffix(".sock")) / "nix/var/nix/db/big-lock"
+    if await lock.exists():
+        lines.append(f"{lock}: inode {(await lock.stat()).st_ino}")
+    path = anyio.Path(logs) / "deadline" / f"{next(_dumps)}.txt"
+    await path.parent.mkdir(parents=True, exist_ok=True)
+    await path.write_text("\n".join(lines))
+    return path
+
+
 async def _bounded(  # noqa: PLR0913 -- `_apply`'s
     store: AsyncStore,
     uri: str,
@@ -630,11 +690,26 @@ async def _bounded(  # noqa: PLR0913 -- `_apply`'s
 ) -> tuple[Outcome, StorePath | None]:
     # `arms.open_arms`: the socket `<root>.sock` sits beside the root.
     root = uri.removeprefix("unix://").removesuffix(".sock")
-    with anyio.move_on_after(OP_DEADLINE):
-        outcome, added = await _apply(store, uri, op, known, scratch, staging, fresh)
-        error = None if outcome.error is None else (outcome.error[0], outcome.error[1].replace(root, STORE_ROOT))
-        return Outcome(value=_scrub(outcome.value, root), error=error), added
-    return Outcome(error=("Deadline", f"no answer in {OP_DEADLINE} s")), None
+    answer: list[tuple[Outcome, StorePath | None]] = []
+
+    async def operate(group: anyio.abc.TaskGroup) -> None:
+        answer.append(await _apply(store, uri, op, known, scratch, staging, fresh))
+        group.cancel_scope.cancel()
+
+    async def watch() -> None:
+        await anyio.sleep(OP_DEADLINE)
+        # Before the cancel, while the hang is still there to see. Not in the outcome: the path differs per arm.
+        await _dump(op, uri)
+        group.cancel_scope.cancel()
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(operate, group)
+        group.start_soon(watch)
+    if not answer:
+        return Outcome(error=("Deadline", f"no answer in {OP_DEADLINE} s")), None
+    [(outcome, added)] = answer
+    error = None if outcome.error is None else (outcome.error[0], outcome.error[1].replace(root, STORE_ROOT))
+    return Outcome(value=_scrub(outcome.value, root), error=error), added
 
 
 async def run(
