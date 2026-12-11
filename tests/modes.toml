@@ -73,3 +73,8 @@ store = "bucket-s3"
 builds = "build-pods"
 target = ["sg1"]
 tests = [{ test = "tests/provisioning/kubernetes_pod_bucket.py", level = "cluster" }]
+
+[[mode]]
+store = "bucket-dir"
+builds = "build-pods"
+tests = [{ test = "tests/provisioning/kubernetes_pod_bucket.py", level = "cluster" }]

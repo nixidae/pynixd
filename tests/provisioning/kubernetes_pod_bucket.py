@@ -1,10 +1,13 @@
-"""Central's local store is a bucket on RustFS, and a build pod builds from inputs only the bucket holds.
+"""Central's local store is a bucket, and a build pod builds from inputs only the bucket holds. nixidae/nixidae#1908.
 
-sg1's mode (nixidae/nixidae#1908): Rook's Ceph RGW in production, RustFS here. Central holds no file of any
-path, so the pod's inputs come from the bucket's NAR objects through central, and the pod's output goes back
-into the bucket. One input is larger than the bucket's multipart part, so pynixd sends it in parts.
+The `s3` kind puts the bucket on RustFS: sg1's mode, where Rook's Ceph RGW holds it. The `file` kind puts it in
+a directory: the same phase, so the store works apart from where its files are. Central holds no file of any path,
+so the pod's inputs come from the bucket's NAR objects through central, and the pod's output goes back into the
+bucket. One input is larger than an S3 multipart part, so pynixd sends it in parts.
 
-The checks read the bucket through Nix's own `s3://` client, not through pynixd.
+A client reads the results as one should: by substitution from central over the daemon protocol, which records
+each path's access for the collector, with the bucket itself as a lower-priority substituter for when central is
+down.
 """
 
 from __future__ import annotations
@@ -13,7 +16,7 @@ import shlex
 from typing import TYPE_CHECKING
 
 import anyio
-from cloud_helpers import feature_expression
+from cloud_helpers import feature_expression, until
 from daemon_helpers import as_tester, store_path
 from k8s_api import BUILD_PODS, cluster
 from kr8s.asyncio.objects import Pod
@@ -24,22 +27,54 @@ if TYPE_CHECKING:
     from vivarium_runner import Machine, Machines
 
 LARGE_BYTES = 12 * 1024 * 1024
-"""Over two of the bucket's 5 MiB parts (`multipart_chunk_size`), and random, so compression keeps it there."""
+"""Over two 5 MiB parts (`multipart_chunk_size`), and random, so compression keeps it there."""
+TEXT = "only the bucket holds this"
 # `$marker` and `$large` are the derivation's attributes, in the builder's environment.
 SCRIPT = 'read line < $marker; echo "$line $(${bb}/bin/wc -c < $large)" > $out'
+CENTRAL_PRIORITY = 10
+FALLBACK_PRIORITY = 50
 
 
-def s3_store(settings: Mapping[str, str]) -> str:
-    return f"s3://{settings['s3Bucket']}?endpoint={settings['s3Endpoint']}&region={settings['s3Region']}"
+def with_priority(uri: str, priority: int) -> str:
+    return f"{uri}{'&' if '?' in uri else '?'}priority={priority}"
 
 
-async def from_bucket(cp: Machine, settings: Mapping[str, str], command: str) -> str:
-    """*command*, a Nix command line, run as root against the bucket with RustFS's keys."""
-    keys = "$(systemctl show pynixd.service --property Environment --value)"
-    store = shlex.quote(s3_store(settings))
-    return (
-        await cp.succeed(f"env {keys} nix --extra-experimental-features nix-command --store {store} {command}")
-    ).stdout
+def central_store(settings: Mapping[str, str]) -> str:
+    return f"ssh-ng://nix@{settings['centralSsh']}?ssh-key={settings['clientKey']}"
+
+
+async def substitute(cp: Machine, settings: Mapping[str, str], client: str, paths: tuple[str, ...]) -> str:
+    """Realise *paths* in a fresh store at *client* by substitution alone: central first, the bucket second.
+
+    Nix's stderr, which names the substituter each path came from.
+    """
+    substituters = " ".join(
+        (
+            with_priority(central_store(settings), CENTRAL_PRIORITY),
+            with_priority(settings["fallbackStore"], FALLBACK_PRIORITY),
+        )
+    )
+    public = (
+        await cp.succeed(
+            f"nix --extra-experimental-features nix-command key convert-secret-to-public < {settings['centralKey']}"
+        )
+    ).stdout.strip()
+    ssh = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+    command = (
+        f"env {settings['fallbackEnvironment']} NIX_SSHOPTS={shlex.quote(ssh)} nix-store --store {shlex.quote(f'local?root={client}')}"
+        f" --realise {' '.join(paths)} --max-jobs 0"
+        f" --option substituters {shlex.quote(substituters)} --option trusted-public-keys {shlex.quote(public)}"
+    )
+    done = await cp.succeed(command, timeout=300)
+    print(f"[test] substituted into {client}:\n{done.stderr}")
+    return done.stderr
+
+
+async def last_referenced(cp: Machine, settings: Mapping[str, str], path: str) -> int:
+    """Central's `PynixdPathAccess` time for *path*, in seconds; 0 before the first."""
+    query = f"SELECT lastReferencedAt FROM PynixdPathAccess WHERE path = '{path}'"
+    done = await cp.succeed(f"sqlite3 -readonly {settings['centralDb']} {shlex.quote(query)}")
+    return int(done.stdout.strip() or 0)
 
 
 async def test(vms: Machines) -> None:
@@ -50,12 +85,9 @@ async def test(vms: Machines) -> None:
 
     # Root's `auto` store is the guest's own, so `--to daemon` names pynixd.
     await cp.succeed(f"nix copy --no-check-sigs --from local --to daemon {settings['busybox']}", timeout=300)
-    await cp.succeed(
-        f"echo 'only the bucket holds this' > /tmp/marker; head -c {LARGE_BYTES} /dev/urandom > /tmp/large"
-    )
+    await cp.succeed(f"echo '{TEXT}' > /tmp/marker; head -c {LARGE_BYTES} /dev/urandom > /tmp/large")
     marker = store_path(await as_tester(cp, "nix store add /tmp/marker"))
     large = store_path(await as_tester(cp, "nix store add /tmp/large", timeout=300))
-    inputs = (settings["busybox"], marker, large)
     extra = f'marker = builtins.storePath "{marker}"; large = builtins.storePath "{large}";'
     expression = feature_expression(settings, "pod-bucket", SCRIPT, settings["podBuildFeature"], extra)
     drv = (await as_tester(cp, f"nix eval --impure --raw --expr {shlex.quote(f'({expression}).drvPath')}")).strip()
@@ -67,19 +99,39 @@ async def test(vms: Machines) -> None:
         )
     )
     print(f"[test] built {out} on a build pod")
-
-    # Not through the daemon: Nix's daemon client reads a path's files from this machine's disk.
-    built = await from_bucket(cp, settings, f"store cat {out}")
-    assert built.strip() == f"only the bucket holds this {LARGE_BYTES}", built
-    for path in (marker, large, out):
-        assert (await cp.execute(f"test -e {path}")).returncode != 0, f"{path} is on central's disk"
-    held = await from_bucket(cp, settings, f"path-info {settings['busybox']} {marker} {large} {out}")
-    print(f"[test] the bucket holds:\n{held}")
-    assert set(held.split()) == {*inputs, out}, held
-    size = await from_bucket(cp, settings, f"store cat {large} | wc -c")
-    assert int(size) == LARGE_BYTES, size
     journal = (await cp.succeed("journalctl --unit pynixd.service --output cat")).stdout
     assert any("build_pod_started" in line and drv in line for line in journal.splitlines()), f"no pod built {drv}"
+    for path in (marker, large, out):
+        assert (await cp.execute(f"test -e {path}")).returncode != 0, f"{path} is on central's disk"
+
+    # The access time has a resolution of one second: a substitution in the same second would not move it.
+    before = await last_referenced(cp, settings, out)
+    await anyio.sleep(1.1)
+    log = await substitute(cp, settings, "/var/lib/client-central", (out,))
+    assert "from 'ssh-ng://" in log, log
+    assert (await cp.succeed(f"cat /var/lib/client-central{out}")).stdout.strip() == f"{TEXT} {LARGE_BYTES}"
+
+    async def touched() -> bool:
+        return await last_referenced(cp, settings, out) > before
+
+    # pynixd writes access times in batches, every few seconds.
+    await until(touched, 30)
+    print(f"[test] central recorded the access to {out}")
+
+    # Central down: the bucket answers alone.
+    await cp.succeed("systemctl stop pynixd.service")
+    try:
+        log = await substitute(cp, settings, "/var/lib/client-fallback", (out, large))
+        # Nix names a store by its URI without the parameters.
+        fallback = settings["fallbackStore"].split("?", 1)[0]
+        assert f"from '{fallback}" in log, log
+        assert "from 'ssh-ng://" not in log, log
+        size = (await cp.succeed(f"wc -c < /var/lib/client-fallback{large}")).stdout.strip()
+        assert int(size) == LARGE_BYTES, size
+        print("[test] with central down, the bucket served both paths")
+    finally:
+        await cp.succeed("systemctl start pynixd.service")
+        await cp.wait_for_unit("pynixd.service")
 
     with anyio.fail_after(60):
         async for pod in api.get(Pod, label_selector=BUILD_PODS):

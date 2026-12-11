@@ -19,9 +19,11 @@
   # The `krun` kind as well: a pod that builds in pynixd's build VM. It needs `/dev/kvm` in the node,
   # which UML cannot give, so the test runs on QEMU with nesting.
   krun ? false,
-  # The `bucket` kind: central's local store is a bucket on RustFS, an S3 server on the node, and every build
-  # runs on a build pod (sg1's mode, nixidae/nixidae#1908). It runs `kubernetes_pod_bucket.py` alone.
-  bucket ? false,
+  # The `bucket` kinds: central's local store is a bucket, and every build runs on a build pod
+  # (nixidae/nixidae#1908). `"s3"` puts it on RustFS, an S3 server on the node: sg1's mode. `"file"` puts it in a
+  # directory, so the same phase shows the store works apart from where its files are. They run
+  # `kubernetes_pod_bucket.py` alone.
+  bucket ? null,
 }:
 
 let
@@ -103,6 +105,13 @@ let
     AWS_EC2_METADATA_DISABLED = "true";
   };
   centralKey = "/var/lib/pynixd-central-key/central.sec";
+  # The key a client substitutes from central with, over ssh-ng.
+  clientKey = "/var/lib/pynixd-central-key/client";
+  bucketDir = "/var/lib/pynixd-bucket";
+  s3 = bucket == "s3";
+  # What a client reads the bucket through when central is down.
+  fallbackStore =
+    if s3 then "s3://${s3Bucket}?endpoint=${s3Endpoint}&region=us-east-1" else "file://${bucketDir}";
 
   # The builder's pynixd: its own store under /build, no listener but the dial to the controller.
   builderConfig =
@@ -374,7 +383,9 @@ let
     // extra;
 in
 vivariumLib.mkTest {
-  name = "pynixd-provisioning-kubernetes${lib.optionalString krun "-krun"}${lib.optionalString bucket "-bucket"}";
+  name = "pynixd-provisioning-kubernetes${lib.optionalString krun "-krun"}${
+    lib.optionalString (bucket != null) "-${bucket}"
+  }";
   backend = if krun then "qemu" else "uml";
   vivarium.recipes.kubernetes.enable = true;
 
@@ -416,8 +427,13 @@ vivariumLib.mkTest {
     benchLarge = "${package}";
     inputPrimitives = "${inputPrimitives}";
     venvPython = "${package.venv}/lib/venv/bin/python";
-    inherit s3Endpoint s3Bucket;
-    s3Region = "us-east-1";
+    inherit fallbackStore clientKey centralKey;
+    # What a client needs to read the bucket on its own.
+    fallbackEnvironment = lib.concatStringsSep " " (
+      lib.mapAttrsToList (name: value: "${name}=${value}") (lib.optionalAttrs s3 s3Environment)
+    );
+    centralSsh = "${address}:${toString sshPort}";
+    centralDb = "/var/lib/pynixd-central/nix/var/nix/db/db.sqlite";
   };
 
   nodes.cp = { config, ... }: {
@@ -431,7 +447,7 @@ vivariumLib.mkTest {
     };
     vivarium = {
       # RustFS runs at OOM score -1000: short of memory, the control plane dies first.
-      memory = if krun || bucket then "4096M" else "3072M";
+      memory = if krun || s3 then "4096M" else "3072M";
       diskSize = 4096;
       nestedVirtualization = krun;
       lan = {
@@ -452,21 +468,31 @@ vivariumLib.mkTest {
       inherit package;
       settings = {
         # A fresh root, not `/`: there pynixd would take the guest's database, whose paths are on disk.
-        stores.local = lib.mkIf bucket (
+        stores.local = lib.mkIf (bucket != null) (
           lib.mkForce {
             type = "local-socket";
             store_path = "/var/lib/pynixd-central";
             managed = true;
-            bucket = {
-              type = "s3-binary-cache";
-              bucket = s3Bucket;
-              endpoint = s3Endpoint;
-              region = "us-east-1";
-              addressing_style = "path";
-              secret_key = centralKey;
-            };
+            bucket =
+              if s3 then
+                {
+                  type = "s3-binary-cache";
+                  bucket = s3Bucket;
+                  endpoint = s3Endpoint;
+                  region = "us-east-1";
+                  addressing_style = "path";
+                  secret_key = centralKey;
+                }
+              else
+                {
+                  type = "local-binary-cache";
+                  path = bucketDir;
+                  secret_key = centralKey;
+                };
           }
         );
+        # The phase's client substitutes from central as an untrusted user.
+        ssh_user_keys = lib.mkIf (bucket != null) [ "${clientKey}.pub" ];
         # The phases read info lines from the journal: `build_pod_done` (pod-farm).
         log_level = "INFO";
         ranking.min_schedule_score = -1.0e9;
@@ -670,7 +696,7 @@ vivariumLib.mkTest {
       sshPort
     ];
 
-    services.rustfs = lib.mkIf bucket {
+    services.rustfs = lib.mkIf s3 {
       enable = true;
       settings = {
         RUSTFS_ADDRESS = "127.0.0.1:${toString rustfsPort}";
@@ -683,15 +709,16 @@ vivariumLib.mkTest {
         ''
       );
     };
-    # The bucket and the signing key exist before pynixd starts: it opens the bucket at start.
-    systemd.services.pynixd-central-bucket = lib.mkIf bucket {
+    # The bucket and the keys exist before pynixd starts: it opens the bucket at start.
+    systemd.services.pynixd-central-bucket = lib.mkIf (bucket != null) {
       wantedBy = [ "multi-user.target" ];
       requiredBy = [ "pynixd.service" ];
       before = [ "pynixd.service" ];
-      after = [ "rustfs.service" ];
-      requires = [ "rustfs.service" ];
+      after = lib.optional s3 "rustfs.service";
+      requires = lib.optional s3 "rustfs.service";
       path = [
         pkgs.rustfs-cli
+        pkgs.openssh
         config.nix.package
       ];
       serviceConfig = {
@@ -699,22 +726,28 @@ vivariumLib.mkTest {
         RemainAfterExit = true;
       };
       script = ''
-        export HOME=/run/pynixd-central-bucket
-        mkdir -p "$HOME" ${dirOf centralKey}
-        rc alias set rustfs ${s3Endpoint} ${s3AccessKey} ${s3SecretKey}
-        rc bucket create --ignore-existing rustfs/${s3Bucket}
+        mkdir -p ${dirOf centralKey}
         test -e ${centralKey} || nix --extra-experimental-features nix-command key generate-secret \
           --key-name central > ${centralKey}
+        test -e ${clientKey} || ssh-keygen -q -t ed25519 -N "" -f ${clientKey}
+      ''
+      + lib.optionalString s3 ''
+        export HOME=/run/pynixd-central-bucket
+        mkdir -p "$HOME"
+        rc alias set rustfs ${s3Endpoint} ${s3AccessKey} ${s3SecretKey}
+        rc bucket create --ignore-existing rustfs/${s3Bucket}
       '';
     };
-    systemd.services.pynixd.environment = lib.mkIf bucket s3Environment;
+    systemd.services.pynixd.environment = lib.mkIf s3 s3Environment;
     environment.systemPackages = [
       # `input_primitives.py`'s composefs image.
       pkgs.composefs
       pkgs.jq
       pkgs.sqlite
     ]
-    ++ lib.optional bucket pkgs.rustfs-cli;
+    ++ lib.optional s3 pkgs.rustfs-cli
+    # The phase's client reaches central over ssh-ng.
+    ++ lib.optional (bucket != null) pkgs.openssh;
     users.users.tester = {
       isNormalUser = true;
       uid = 1000;
@@ -728,7 +761,7 @@ vivariumLib.mkTest {
     };
   }
   // (
-    if bucket then
+    if bucket != null then
       {
         pod-bucket = {
           script = ../../provisioning/kubernetes_pod_bucket.py;

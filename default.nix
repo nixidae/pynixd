@@ -1228,12 +1228,21 @@ let
         krun = true;
       }
     );
-    # Central's local store a bucket on RustFS, every build on a build pod: sg1's mode. nixidae/nixidae#1908.
-    provisioning-kubernetes-bucket = withDefaultNix (
+    # Central's local store a bucket, every build on a build pod. nixidae/nixidae#1908.
+    # On RustFS: sg1's mode.
+    provisioning-kubernetes-s3 = withDefaultNix (
       pkgs.callPackage ./tests/derivations/provisioning-kubernetes {
         inherit package vivariumLib phaseKr8s;
         k8sModule = vivarium.nixosModules.k8s;
-        bucket = true;
+        bucket = "s3";
+      }
+    );
+    # In a directory: the same phase, with no S3 server.
+    provisioning-kubernetes-file = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/provisioning-kubernetes {
+        inherit package vivariumLib phaseKr8s;
+        k8sModule = vivarium.nixosModules.k8s;
+        bucket = "file";
       }
     );
 
