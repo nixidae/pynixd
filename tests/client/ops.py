@@ -18,7 +18,9 @@ import anyio
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 from hypothesis import event, strategies as st
+from hypothesis.control import currently_in_test_context
 
+from nix_daemon_protocol.store_dir_config import make_store_path
 from pynixd_store.drv_hash import make_output_path
 
 if TYPE_CHECKING:
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
     )
 
 STORE_URI = "<store>"
+STORE_ROOT = "<root>"
 ABSENT = huggorm.StorePath("00000000000000000000000000000000-absent")
 # What a store path name may hold (`nix/store/path.cc`, `checkName`), plus a few it may not.
 NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-._?="
@@ -43,6 +46,8 @@ CANONICAL_ATERM = _VERSION is not None and (int(_VERSION[1]), int(_VERSION[2])) 
 # 2.34 keys a realisation by the derivation's hash modulo, 2.35 by its store path (`nix/store/realisation.hh`).
 KEYED_BY_PATH = _VERSION is not None and (int(_VERSION[1]), int(_VERSION[2])) >= (2, 35)
 OUTPUT_NAMES = ["out", "dev"]
+# One operation's bound. A daemon that answers neither a result nor an error diverges from one that answers.
+OP_DEADLINE = 30
 
 
 class Query(StrEnum):
@@ -125,7 +130,41 @@ class Collect:
     targets: tuple[int, ...]
 
 
-type Op = Add | Ask | Derive | Import | Realise | Copy | Root | Collect
+class Body(StrEnum):
+    """What the builder of a `Make` does."""
+
+    WRITE = "write"
+    FAIL = "fail"
+    FIXED = "fixed"
+    FIXED_WRONG = "fixed-wrong"
+
+
+@dataclass(frozen=True, slots=True)
+class Make:
+    """A `.drv` a builder can realise: one output, `/bin/sh` and shell builtins, as the sandbox offers.
+
+    `FIXED` and `FIXED_WRONG` declare the SHA-256 of `text` as a flat fixed output; `FIXED_WRONG` writes other bytes,
+    as a fake hash in nixpkgs does.
+    """
+
+    name: str
+    body: Body
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Build:
+    """Realise every output of a derivation, or substitute a plain path, as `nix build` does."""
+
+    target: int
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    """Every valid path and its path info. `run` asks it after the last operation; no list generates it."""
+
+
+type Op = Add | Ask | Derive | Import | Realise | Copy | Root | Collect | Make | Build | State
 # A plain value both arms can be compared on: strings, numbers, bools and tuples of them.
 type Plain = str | int | bool | tuple[Plain, ...] | None
 
@@ -166,13 +205,17 @@ output_names = st.one_of(st.sampled_from(OUTPUT_NAMES), names)
 realises = st.builds(Realise, drv=indices, output=output_names, out=indices)
 copies = st.builds(Copy, name=names, data=st.binary(max_size=256))
 roots = st.builds(Root, target=indices)
+makes = st.builds(Make, name=names, body=st.sampled_from(Body), text=st.text(alphabet=NAME_CHARS, max_size=40))
+builds = st.builds(Build, target=indices)
 # Not `DELETE_DEAD`: it empties the store, and every later step then asks about nothing.
 GC_ACTIONS = [huggorm.GCAction.RETURN_LIVE, huggorm.GCAction.RETURN_DEAD, huggorm.GCAction.DELETE_SPECIFIC]
 collects = st.builds(
     Collect, action=st.sampled_from(GC_ACTIONS), targets=st.lists(indices, min_size=1, max_size=3).map(tuple)
 )
 operations = st.lists(
-    st.one_of(adds, asks, derives, imports, realises, copies, roots, collects), min_size=1, max_size=12
+    st.one_of(adds, asks, derives, imports, realises, copies, roots, collects, makes, builds, builds),
+    min_size=1,
+    max_size=12,
 )
 
 
@@ -315,14 +358,66 @@ def _aterm(name: str, inputs: list[StorePath]) -> str:
     return _unparse(name, out, inputs)
 
 
-def _unparse(name: str, out: str, inputs: list[StorePath]) -> str:
-    """A derivation with one input-addressed output, in Nix's ATerm form (`Derivation::unparse`)."""
+def _unparse(name: str, out: str, inputs: list[StorePath], script: str = "true", fixed: str = "") -> str:
+    """A derivation with one output, in Nix's ATerm form (`Derivation::unparse`).
+
+    `fixed` is the hex SHA-256 of a flat fixed output; empty, the output is input-addressed.
+    """
     sources = ",".join(_quote(f"/nix/store/{path}") for path in sorted(str(p) for p in inputs))
-    env = ",".join(
-        f"({_quote(key)},{_quote(value)})"
-        for key, value in sorted({"builder": "/bin/sh", "name": name, "out": out, "system": "x86_64-linux"}.items())
+    env = {"builder": "/bin/sh", "name": name, "out": out, "system": "x86_64-linux"}
+    if fixed:
+        env |= {"outputHash": fixed, "outputHashAlgo": "sha256", "outputHashMode": "flat"}
+    pairs = ",".join(f"({_quote(key)},{_quote(value)})" for key, value in sorted(env.items()))
+    algo = "sha256" if fixed else ""
+    return (
+        f'Derive([("out",{_quote(out)},{_quote(algo)},{_quote(fixed)})],[],[{sources}],"x86_64-linux","/bin/sh",'
+        f'["-c",{_quote(script)}],[{pairs}])'
     )
-    return f'Derive([("out",{_quote(out)},"","")],[],[{sources}],"x86_64-linux","/bin/sh",["-c","true"],[{env}])'
+
+
+def _script(make: Make) -> str:
+    match make.body:
+        case Body.WRITE | Body.FIXED:
+            return f"printf '%s' '{make.text}' > $out"
+        case Body.FIXED_WRONG:
+            return f"printf '%s' '{make.text}-' > $out"
+        case Body.FAIL:
+            return "exit 1"
+
+
+def _make_aterm(make: Make) -> str:
+    """The `.drv` text of `make`, with the output path `checkInvariants` expects, or blank for a name none may carry."""
+    script = _script(make)
+    if make.body in (Body.FIXED, Body.FIXED_WRONG):
+        fixed = hashlib.sha256(make.text.encode()).hexdigest()
+        # `makeFixedOutputPath` for a flat SHA-256 (`store-dir-config.cc:129`).
+        inner = hashlib.sha256(f"fixed:out:sha256:{fixed}:".encode()).digest()
+        try:
+            out = make_store_path("output:out", "sha256", inner, make.name, "/nix/store")
+        except ValueError:
+            out = ""
+        return _unparse(make.name, out, [], script, fixed)
+    masked = hashlib.sha256(_unparse(make.name, "", [], script).encode()).digest()
+    try:
+        out = make_output_path("out", masked, make.name, "/nix/store")
+    except ValueError:
+        out = ""
+    return _unparse(make.name, out, [], script)
+
+
+def _build_result(result: object) -> Plain:
+    """What a build answered, without its clock readings: `start_time`, `stop_time` and the CPU times."""
+    success = result.success()  # type: ignore[attr-defined]  # the type gate has no huggorm; see default.nix
+    if success is not None:
+        outputs = tuple(sorted((name, str(real.out_path())) for name, real in success.built_outputs().items()))
+        return ("success", str(success.status()), outputs)
+    error = result.error()  # type: ignore[attr-defined]  # the type gate has no huggorm; see default.nix
+    return ("failure", str(error.status), str(error), bool(error.is_non_deterministic))
+
+
+async def _state(store: AsyncStore) -> Plain:
+    paths = sorted(await store.query_all_valid_paths(), key=str)
+    return tuple([_info(await store.query_path_info(path)) for path in paths])
 
 
 async def _add(store: AsyncStore, add: Add, known: list[StorePath], scratch: Path) -> StorePath:
@@ -387,6 +482,17 @@ async def _apply(
             case Collect():
                 results = await store.collect_garbage(_gc_options(op, known))
                 return Outcome(value=(tuple(sorted(results.paths())), results.bytes_freed())), None
+            case Make():
+                text = _make_aterm(op)
+                path = await store.add_to_store(
+                    f"{op.name}.drv", text.encode(), method=huggorm.ContentAddressMethod.TEXT, references=[]
+                )
+                return Outcome(value=str(path)), path
+            case Build():
+                [result] = await store.build_paths_with_results([_target(_pick(known, op.target))])
+                return Outcome(value=_build_result(result)), None
+            case State():
+                return Outcome(value=await _state(store)), None
     except NixError as error:
         # The client names the store it asked, and the two arms listen on two sockets.
         return Outcome(error=(type(error).__name__, str(error).replace(uri, STORE_URI))), None
@@ -432,16 +538,48 @@ def _same_refused_path(control: str, pynixd: str) -> bool:
     return expected is not None and actual is not None and expected[1] == actual[1] and actual[2] == "because it's"
 
 
-async def run(arms: dict[str, AsyncStore], ops: list[Op], scratch: Path, staging: AsyncStore) -> Divergence | None:
+def _scrub(value: Plain, root: str) -> Plain:
+    """`value` with the arm's chroot root, which a build message names, replaced by one word for both arms."""
+    match value:
+        case str():
+            return value.replace(root, STORE_ROOT)
+        case tuple():
+            return tuple(_scrub(item, root) for item in value)
+        case _:
+            return value
+
+
+async def _bounded(
+    store: AsyncStore, uri: str, op: Op, known: list[StorePath], scratch: Path, staging: AsyncStore
+) -> tuple[Outcome, StorePath | None]:
+    # `arms.open_arms`: the socket `<root>.sock` sits beside the root.
+    root = uri.removeprefix("unix://").removesuffix(".sock")
+    with anyio.move_on_after(OP_DEADLINE):
+        outcome, added = await _apply(store, uri, op, known, scratch, staging)
+        error = None if outcome.error is None else (outcome.error[0], outcome.error[1].replace(root, STORE_ROOT))
+        return Outcome(value=_scrub(outcome.value, root), error=error), added
+    return Outcome(error=("Deadline", f"no answer in {OP_DEADLINE} s")), None
+
+
+async def run(
+    arms: dict[str, AsyncStore],
+    ops: list[Op],
+    scratch: Path,
+    staging: AsyncStore,
+    answers: list[Outcome] | None = None,
+) -> Divergence | None:
     """Apply `ops` to both stores, keyed by URI, control first; the first operation whose outcomes differ, or None.
 
-    `staging` is a store of neither arm, where an `Import` makes its NAR.
+    After the last operation, both stores must hold the same paths with the same path info. `staging` is a store of
+    neither arm, where an `Import` makes its NAR. `answers` receives the control's outcome of each step.
     """
     (control_uri, control), (pynixd_uri, pynixd) = arms.items()
     known = [ABSENT]
-    for step, op in enumerate(ops):
-        expected, added = await _apply(control, control_uri, op, known, scratch, staging)
-        actual, _ = await _apply(pynixd, pynixd_uri, op, known, scratch, staging)
+    for step, op in enumerate([*ops, State()]):
+        expected, added = await _bounded(control, control_uri, op, known, scratch, staging)
+        actual, _ = await _bounded(pynixd, pynixd_uri, op, known, scratch, staging)
+        if answers is not None:
+            answers.append(expected)
         match op:
             case Add():
                 kind = f"add {op.method}"
@@ -459,7 +597,16 @@ async def run(arms: dict[str, AsyncStore], ops: list[Op], scratch: Path, staging
                 kind = "root"
             case Collect():
                 kind = f"gc {op.action}"
-        event(f"{kind}: {'error ' + expected.error[0] if expected.error else 'answered'}")
+            case Make():
+                kind = f"make {op.body}"
+            case Build():
+                # How a build ended, so the statistics show that builds ran at all.
+                kind = f"build {expected.value[:2]}" if isinstance(expected.value, tuple) else "build"
+            case State():
+                kind = "state"
+        # The fixed lists of `test_a_build_ends_the_same` run outside hypothesis, which refuses an event there.
+        if currently_in_test_context():
+            event(f"{kind}: {'error ' + expected.error[0] if expected.error else 'answered'}")
         if expected != actual and not _on_purpose(op, expected, actual):
             return Divergence(step=step, op=op, control=expected, pynixd=actual)
         if added is not None:

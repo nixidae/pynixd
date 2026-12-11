@@ -22,7 +22,7 @@ from hypothesis import HealthCheck, Phase, given, settings
 from hypothesis.database import DirectoryBasedExampleDatabase
 
 from tests.client.arms import open_arms
-from tests.client.ops import Op, operations, run
+from tests.client.ops import Body, Build, Make, Op, Outcome, operations, run
 
 _examples = itertools.count()
 _SLOW = [HealthCheck.too_slow, HealthCheck.data_too_large]
@@ -43,25 +43,46 @@ STANDARD = settings(
 EXTENDED = settings(max_examples=300, database=_database(), deadline=None, suppress_health_check=_SLOW, phases=_PHASES)
 
 
-async def _compare(ops: list[Op]) -> None:
+async def _compare(ops: list[Op], answers: list[Outcome] | None) -> None:
     example = next(_examples)
     async with open_arms(example) as arms, huggorm.AsyncSession() as session:
         uris = [f"unix://{arms.control}", f"unix://{arms.pynixd}"]
         stores = {uri: session.store(uri) for uri in uris}
         staging = session.store("dummy://?read-only=false")
-        divergence = await run(stores, ops, arms.control.parent / f"data{example}", staging)
+        divergence = await run(stores, ops, arms.control.parent / f"data{example}", staging, answers)
     if divergence is not None:
         pytest.fail(divergence.describe(), pytrace=False)
+
+
+# Each way a build ends, as the control's first and second build of one derivation say it.
+ENDS = {
+    Body.WRITE: ("success", "built", "success", "already-valid"),
+    Body.FAIL: ("failure", "permanent-failure", "failure", "permanent-failure"),
+    Body.FIXED: ("success", "built", "success", "already-valid"),
+    Body.FIXED_WRONG: ("failure", "output-rejected", "failure", "output-rejected"),
+}
+
+
+@pytest.mark.parametrize("body", list(Body))
+def test_a_build_ends_the_same(body: Body) -> None:
+    """Lists the sample may not draw: each way a build ends, then the same build again."""
+    answers: list[Outcome] = []
+    anyio.run(_compare, [Make(name=f"client-{body}", body=body, text="hello"), Build(1), Build(1)], answers)
+    make, first, second = answers[:3]
+    assert make.error is None, make
+    assert isinstance(first.value, tuple), first
+    assert isinstance(second.value, tuple), second
+    assert (*first.value[:2], *second.value[:2]) == ENDS[body], (first, second)
 
 
 @STANDARD
 @given(ops=operations)
 def test_the_daemons_answer_the_same_sample(ops: list[Op]) -> None:
-    anyio.run(_compare, ops)
+    anyio.run(_compare, ops, None)
 
 
 @pytest.mark.extended
 @EXTENDED
 @given(ops=operations)
 def test_the_daemons_answer_the_same(ops: list[Op]) -> None:
-    anyio.run(_compare, ops)
+    anyio.run(_compare, ops, None)
