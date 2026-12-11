@@ -47,7 +47,7 @@ tests = [
 store = "managed"
 builds = "ssh-ng"
 hosts = ["hetztop", "shitbox"]
-gap = { issue = 1906, level = "functional" }
+tests = [{ test = "tests/functional/test_central_builds_on_a_builder.py::test_central_builds_on_its_builder_from_an_input_only_central_holds", level = "functional" }]
 
 [[mode]]
 store = "managed"
@@ -60,7 +60,13 @@ store = "bucket-dir"
 builds = "ssh-ng"
 tests = [
   { test = "tests/functional/test_bucket_store_build.py::test_a_bucket_store_builds_on_a_builder_and_keeps_the_references", level = "functional" },
+  { test = "tests/functional/test_central_builds_on_a_builder.py::test_central_builds_on_its_builder_from_an_input_only_central_holds", level = "functional" },
 ]
+
+[[mode]]
+store = "bucket-s3"
+builds = "ssh-ng"
+tests = [{ test = "tests/functional/test_central_builds_on_a_builder.py::test_central_builds_on_its_builder_from_an_input_only_central_holds", level = "functional" }]
 
 [[mode]]
 store = "bucket-s3"
