@@ -611,6 +611,29 @@ def _on_purpose(op: Op, control: Outcome, pynixd: Outcome) -> bool:
 _REFUSED = re.compile(r"Cannot delete path '([^']+)' (since it is still alive|because it's)")
 
 
+async def _debris_only(op: Op, control: AsyncStore, expected: Outcome, actual: Outcome) -> bool:
+    """Whether the collections differ only in paths the control lists and holds no row for.
+
+    NIX-DEFECT (#23): `LocalStore::addToStoreFromDump` (`src/libstore/local-store.cc:1363`) roots the path,
+    moves the dump into place, then registers it. A registration that fails, such as a reference that is not
+    valid, leaves the file. The collector walks the store directory (`gc.cc:839`), so the file is live while the
+    root holds it and dead after. pynixd removes the file of a failed add (`add.one_unit`), so it lists neither.
+    `test_failed_add` holds the case. Lillecarl/nix#451.
+    """
+    if not isinstance(op, Collect) or not isinstance(expected.value, tuple) or not isinstance(actual.value, tuple):
+        return False
+    (theirs, freed), (ours, our_freed) = expected.value, actual.value
+    if not isinstance(theirs, tuple) or not isinstance(ours, tuple) or freed != our_freed:
+        return False
+    extra = set(theirs) - set(ours)
+    if not extra or not set(ours) <= set(theirs):
+        return False
+    for path in extra:
+        if not isinstance(path, str) or await control.is_valid_path(huggorm.StorePath(path.rsplit("/", 1)[1])):
+            return False
+    return True
+
+
 def _same_refused_path(control: str, pynixd: str) -> bool:
     expected, actual = _REFUSED.search(control), _REFUSED.search(pynixd)
     return expected is not None and actual is not None and expected[1] == actual[1] and actual[2] == "because it's"
@@ -773,7 +796,11 @@ async def run(
         # The fixed lists of `test_a_build_ends_the_same` run outside hypothesis, which refuses an event there.
         if currently_in_test_context():
             event(f"{kind}: {'error ' + expected.error[0] if expected.error else 'answered'}")
-        if expected != actual and not _on_purpose(op, expected, actual):
+        if (
+            expected != actual
+            and not _on_purpose(op, expected, actual)
+            and not await _debris_only(op, control, expected, actual)
+        ):
             return Divergence(step=step, op=op, control=expected, pynixd=actual)
         if added is not None:
             known.append(added)
