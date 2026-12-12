@@ -600,13 +600,20 @@ def query_live_set(db: Database, volatile: set[str], settings: GCSettings | None
     from the table, living roots join as a parameter. Seconds on hundreds
     of thousands of paths, where per-root closures take minutes. Without
     *settings*, Nix's defaults: derivers kept, outputs not.
+
+    The set is pynixd's GC's, so it also keeps each `.drv` a live
+    derivation produced (`LivenessSql.produced_edge`). It differs from
+    Nix's `gcReturnLive` by exactly those paths.
     """
     settings = settings or GCSettings()
     with db.sync_session() as session:
         sql = session.sql.liveness
-        trace = settings.keep_outputs and bool((row := session.fetchone(sql.has_build_trace)) and row[0])
+        trace = bool((row := session.fetchone(sql.has_build_trace)) and row[0])
         edges = sql.edges(
-            keep_derivations=settings.keep_derivations, keep_outputs=settings.keep_outputs, build_trace=trace
+            keep_derivations=settings.keep_derivations,
+            keep_outputs=settings.keep_outputs,
+            keep_produced=True,
+            build_trace=trace,
         )
         statement = sql.live_set.format(edges=edges)
         return {row[0] for row in session.fetchall(statement, (session.sql.codec.path_set(sorted(volatile)),))}

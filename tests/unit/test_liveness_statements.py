@@ -106,11 +106,70 @@ async def test_a_closure_follows_the_edges_it_is_given(store_db: LocalStoreDB) -
     await _built(store_db)
     liveness.refresh_roots(store_db.backend.database(), {"/roots/hello": (HELLO, "gcroot")})
 
-    assert await store_db.query_closure({DRV}, keep_derivations=True, keep_outputs=False) == {DRV, SRC}
-    kept = await store_db.query_closure({DRV, CA_DRV}, keep_derivations=True, keep_outputs=True)
+    nix = {"keep_produced": False}
+    assert await store_db.query_closure({DRV}, keep_derivations=True, keep_outputs=False, **nix) == {DRV, SRC}
+    kept = await store_db.query_closure({DRV, CA_DRV}, keep_derivations=True, keep_outputs=True, **nix)
     assert kept == {DRV, SRC, HELLO, LIBC, CA_DRV, CA_OUT}
-    assert await store_db.query_closure({HELLO}, keep_derivations=False, keep_outputs=False) == {HELLO, LIBC}
-    assert await store_db.query_closure(set(), keep_derivations=True, keep_outputs=True) == set()
+    assert await store_db.query_closure({HELLO}, keep_derivations=False, keep_outputs=False, **nix) == {HELLO, LIBC}
+    assert await store_db.query_closure(set(), keep_derivations=True, keep_outputs=True, **nix) == set()
+
+
+PLANNER = "/nix/store/00000000000000000000000000000008-dyn.drv.drv"
+RESOLVED = "/nix/store/00000000000000000000000000000009-dyn.drv.drv"
+PRODUCED = "/nix/store/00000000000000000000000000000010-dyn.drv"
+CONSUMER = "/nix/store/00000000000000000000000000000011-serve.drv"
+IDLE_PLANNER = "/nix/store/00000000000000000000000000000012-idle.drv.drv"
+IDLE_PRODUCED = "/nix/store/00000000000000000000000000000013-idle.drv"
+
+
+async def _planned(db: LocalStoreDB) -> None:
+    """dynhetz's chain of nixidae/nixidae#1837: `serve.drv` names the planner, and only the build trace names its `.drv`.
+
+    The produced `.drv`'s deriver is the resolved planner, which this store
+    never held. `idle.drv.drv` is a planner nothing names. `ca.drv` built a
+    plain output, which only `keep-outputs` keeps.
+    """
+    await db.nix.register_valid_paths(
+        [
+            _registration(SRC),
+            _registration(PLANNER, frozenset({SRC})),
+            _registration(PRODUCED, frozenset({SRC}), deriver=RESOLVED),
+            _registration(CONSUMER, frozenset({PLANNER})),
+            _registration(IDLE_PLANNER),
+            _registration(IDLE_PRODUCED, deriver=IDLE_PLANNER),
+            _registration(CA_DRV),
+            _registration(CA_OUT, deriver=CA_DRV),
+        ]
+    )
+    for drv, out in ((PLANNER, PRODUCED), (IDLE_PLANNER, IDLE_PRODUCED), (CA_DRV, CA_OUT)):
+        await db.nix.register_drv_output(drv.removeprefix("/nix/store/"), "out", out, [], by_path=True)
+
+
+async def test_a_live_planner_keeps_the_derivation_it_produced(store_db: LocalStoreDB) -> None:
+    """A live `.drv` keeps each `.drv` its build trace names, at Nix's default settings.
+
+    A Nix client resolves a dynamic input by reading the produced `.drv`
+    (`outputs-query.cc:91`), so the planner's consumer needs it as long as
+    it lives. Nix's `markAlive` keeps it only under `keep-outputs`. The
+    deriver column misses it: it names the resolved planner. nixidae/nixidae#1837.
+    """
+    await _planned(store_db)
+    database = store_db.backend.database()
+    liveness.refresh_roots(database, {"/roots/serve": (CONSUMER, "gcroot"), "/roots/ca": (CA_DRV, "gcroot")})
+
+    assert liveness.query_live_set(database, set()) == {CONSUMER, PLANNER, PRODUCED, SRC, CA_DRV}
+    kept = await store_db.query_closure({CONSUMER}, keep_derivations=True, keep_outputs=False, keep_produced=True)
+    assert kept == {CONSUMER, PLANNER, PRODUCED, SRC}
+    ca = await store_db.query_closure({CA_DRV}, keep_derivations=True, keep_outputs=False, keep_produced=True)
+    assert ca == {CA_DRV}
+
+
+async def test_nix_s_collector_keeps_no_produced_derivation(store_db: LocalStoreDB) -> None:
+    """`collectGarbage` stays Nix's: without `keep_produced` the closure stops at the planner (`gc.cc:598`)."""
+    await _planned(store_db)
+
+    kept = await store_db.query_closure({CONSUMER}, keep_derivations=True, keep_outputs=False, keep_produced=False)
+    assert kept == {CONSUMER, PLANNER, SRC}
 
 
 async def test_keep_derivations_off_drops_the_deriver_edge(store_db: LocalStoreDB) -> None:

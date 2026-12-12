@@ -23,6 +23,16 @@ class LivenessSql:
     """`keep-outputs`: a derivation keeps its valid outputs, as `DerivationOutputs` records them."""
     build_trace_edge: Fragment
     """`keep-outputs`: a derivation keeps the valid outputs its build trace records (`BuildTraceV3`)."""
+    produced_edge: Fragment
+    """pynixd's GC, at every setting: a derivation keeps each valid `.drv` its build trace records.
+
+    NIX-DEFECT (#23): `markAlive` (`gc.cc:598`) keeps a planner's output only
+    under `keep-outputs`, and a Nix client resolving a dynamic input reads
+    that `.drv` from disk with no root (`resolveDerivation`,
+    `outputs-query.cc:91`): Lillecarl/nix#422. The `deriver` column cannot
+    find it, as it names whichever planner wrote it first, often a resolved
+    one the store never held. nixidae/nixidae#1837.
+    """
     has_build_trace: str
     """Whether the database has `BuildTraceV3`: a store that never enabled `ca-derivations` may not."""
     fingerprint: str
@@ -46,13 +56,18 @@ class LivenessSql:
     root_exclusive_counts: str
     drop_root_hits: str
 
-    def edges(self, *, keep_derivations: bool, keep_outputs: bool, build_trace: bool) -> str:
-        """The `{edges}` of `live_set` and `closure` for these settings; *build_trace* when `BuildTraceV3` exists."""
+    def edges(self, *, keep_derivations: bool, keep_outputs: bool, keep_produced: bool, build_trace: bool) -> str:
+        """The `{edges}` of `live_set` and `closure` for these settings; *build_trace* when `BuildTraceV3` exists.
+
+        *keep_produced* is pynixd's `produced_edge`; Nix's own collector passes `False`.
+        """
         edges = self.deriver_edge if keep_derivations else ""
         if keep_outputs:
             edges += self.output_edge
-            if build_trace:
-                edges += self.build_trace_edge
+        if build_trace and keep_outputs:
+            edges += self.build_trace_edge
+        elif build_trace and keep_produced:
+            edges += self.produced_edge
         return edges
 
 
@@ -109,6 +124,13 @@ SQLITE = LivenessSql(
     JOIN BuildTraceV3 b ON b.drvPath = substr(drv_vp.path, length(rtrim(drv_vp.path, replace(drv_vp.path, '/', ''))) + 1)
     JOIN ValidPaths output_vp ON output_vp.path = b.outputPath
     WHERE substr(drv_vp.path, -4) = '.drv'""",
+    produced_edge="""
+    UNION
+    SELECT output_vp.id FROM closure c
+    JOIN ValidPaths drv_vp ON drv_vp.id = c.id
+    JOIN BuildTraceV3 b ON b.drvPath = substr(drv_vp.path, length(rtrim(drv_vp.path, replace(drv_vp.path, '/', ''))) + 1)
+    JOIN ValidPaths output_vp ON output_vp.path = b.outputPath
+    WHERE substr(drv_vp.path, -4) = '.drv' AND substr(b.outputPath, -4) = '.drv'""",
     has_build_trace="SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'BuildTraceV3'",
     fingerprint="SELECT COUNT(*), COALESCE(MAX(id), 0) FROM ValidPaths",
     roots=f"SELECT link, target, kind FROM {LIVENESS_ROOT_TABLE}",
@@ -200,6 +222,11 @@ POSTGRES = LivenessSql(
         UNION ALL
         SELECT output_vp.id FROM BuildTraceV3 b JOIN ValidPaths output_vp ON output_vp.path = b.outputPath
         WHERE right(current_vp.path, 4) = '.drv' AND b.drvPath = substring(current_vp.path FROM '[^/]*$')""",
+    produced_edge="""
+        UNION ALL
+        SELECT output_vp.id FROM BuildTraceV3 b JOIN ValidPaths output_vp ON output_vp.path = b.outputPath
+        WHERE right(current_vp.path, 4) = '.drv' AND right(b.outputPath, 4) = '.drv'
+        AND b.drvPath = substring(current_vp.path FROM '[^/]*$')""",
     has_build_trace="SELECT CASE WHEN to_regclass('buildtracev3') IS NULL THEN 0 ELSE 1 END",
     fingerprint="SELECT COUNT(*), COALESCE(MAX(id), 0) FROM ValidPaths",
     roots=f"SELECT link, target, kind FROM {LIVENESS_ROOT_TABLE}",

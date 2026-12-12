@@ -548,7 +548,9 @@ class Collector:
         collection does (`gc.cc:598`). The named `DELETE_DEAD` a pass sends
         follows references only, so without them a session that holds an
         output loses its `.drv`, which a Nix client reads from disk
-        (`readInvalidDerivation`). nixidae/nixidae#1837.
+        (`readInvalidDerivation`). nixidae/nixidae#1837. It also follows
+        a live derivation to each `.drv` it produced, which a Nix client
+        reads to resolve a dynamic input (`LivenessSql.produced_edge`).
 
         Without the database the daemon answers, over references only. A
         path the veto spares keeps whatever still names it, which is what
@@ -564,7 +566,10 @@ class Collector:
             settings = await self._gc_settings()
             try:
                 kept = await db.query_closure(
-                    volatile, keep_derivations=settings.keep_derivations, keep_outputs=settings.keep_outputs
+                    volatile,
+                    keep_derivations=settings.keep_derivations,
+                    keep_outputs=settings.keep_outputs,
+                    keep_produced=True,
                 )
             except Exception:
                 log.warning("gc_veto_closure_failed", exc_info=True)

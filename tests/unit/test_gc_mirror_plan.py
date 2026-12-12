@@ -241,6 +241,60 @@ async def test_a_temp_root_keeps_its_deriver_under_keep_derivations(tmp_path: Pa
 
 
 @pytest.mark.anyio
+async def test_a_temp_root_keeps_the_derivation_its_planner_produced(tmp_path: Path) -> None:
+    """A session holds an output whose `.drv` names a planner; the `.drv` the planner produced stays.
+
+    dynhetz's chain of nixidae/nixidae#1837: `dynatron-serve` was built by
+    `serve.drv`, which names the planner `dyn.drv.drv`. Only the build trace
+    names the planner's output, `dyn.drv`, and its deriver is the resolved
+    planner, which dynhetz never held. A Nix client that resolves `serve.drv`
+    reads `dyn.drv` from disk (`outputs-query.cc:91`). At Nix's default
+    settings -- `keep-outputs` off -- a pass deleted it while the session
+    lived. A planner nothing names still loses its `.drv`.
+    """
+    state, store, _a, _b = _lab(tmp_path)
+    (state / "gcroots" / "auto" / "root").unlink()
+    out = f"{store}/{HASH_A}-dynatron-serve"
+    serve = f"{store}/{HASH_B}-dynatron-serve.drv"
+    planner = f"{store}/22222222222222222222222222222222-dynatron.drv.drv"
+    produced = f"{store}/33333333333333333333333333333333-dynatron.drv"
+    resolved = f"{store}/44444444444444444444444444444444-dynatron.drv.drv"
+    idle = f"{store}/55555555555555555555555555555555-idle.drv.drv"
+    idle_produced = f"{store}/66666666666666666666666666666666-idle.drv"
+    db_path = state / "db" / "db.sqlite"
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("CREATE TABLE ValidPaths (id INTEGER PRIMARY KEY, path TEXT UNIQUE, deriver TEXT)")
+        conn.execute("CREATE TABLE Refs (referrer INTEGER, reference INTEGER)")
+        # Nix's own `BuildTraceV3` (`ca-specific-schema.sql`).
+        conn.execute(
+            "CREATE TABLE BuildTraceV3 (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, drvPath TEXT NOT NULL,"
+            " outputName TEXT NOT NULL, outputPath TEXT NOT NULL, signatures TEXT)"
+        )
+        rows = [(out, serve), (serve, None), (planner, None), (produced, resolved), (idle, None), (idle_produced, idle)]
+        conn.executemany("INSERT INTO ValidPaths (path, deriver) VALUES (?, ?)", rows)
+        conn.execute("INSERT INTO Refs VALUES (2, 3)")
+        for drv, built in ((planner, produced), (idle, idle_produced)):
+            conn.execute(
+                "INSERT INTO BuildTraceV3 (drvPath, outputName, outputPath) VALUES (?, 'out', ?)",
+                (drv.removeprefix(f"{store}/"), built),
+            )
+    assert (await apply_migrations(db_path, read_only=False)).usable
+    (state / "temproots").mkdir()
+    db = LabDB(db_path, FakeDB(stale={produced, idle, idle_produced}))
+    db.schema = await db.backend.migrate()
+    collector, _local = _collector(state, store, db)
+
+    try:
+        with live_temp_root(state, "99", f"{out}\x00".encode()):
+            vetoed = await collector._veto_closure(collector.planner().volatile_roots())  # noqa: SLF001
+    finally:
+        await db.close()
+
+    assert {out, serve, planner, produced} <= vetoed
+    assert not {idle, idle_produced} & vetoed
+
+
+@pytest.mark.anyio
 async def test_a_stale_roots_table_is_repaired_before_planning(tmp_path: Path) -> None:
     """A table from before the link existed still plans from the link.
 

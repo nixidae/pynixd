@@ -476,12 +476,23 @@ class LocalStoreDB:
             log.debug("query_roots_report_failed", exc_info=True)
             return None
 
-    async def query_closure(self, paths: Iterable[str], *, keep_derivations: bool, keep_outputs: bool) -> set[str]:
-        """The valid paths Nix's `markAlive` keeps for *paths* (`gc.cc:598`), in one query."""
+    async def query_closure(
+        self, paths: Iterable[str], *, keep_derivations: bool, keep_outputs: bool, keep_produced: bool
+    ) -> set[str]:
+        """The valid paths Nix's `markAlive` keeps for *paths* (`gc.cc:598`), in one query.
+
+        *keep_produced* adds pynixd's edge to each `.drv` a derivation produced (`LivenessSql.produced_edge`).
+        """
         sql = self.sql.liveness
         async with self.connection() as db:
-            trace = keep_outputs and bool((row := await db.fetchone(sql.has_build_trace)) and row[0])
-            edges = sql.edges(keep_derivations=keep_derivations, keep_outputs=keep_outputs, build_trace=trace)
+            reads = keep_outputs or keep_produced
+            trace = reads and bool((row := await db.fetchone(sql.has_build_trace)) and row[0])
+            edges = sql.edges(
+                keep_derivations=keep_derivations,
+                keep_outputs=keep_outputs,
+                keep_produced=keep_produced,
+                build_trace=trace,
+            )
             rows = await db.fetchall(sql.closure.format(edges=edges), (self.sql.codec.path_set(sorted(paths)),))
         return {row[0] for row in rows}
 

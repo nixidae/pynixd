@@ -234,7 +234,9 @@ class Collection:
                 self.dead.add(path)
 
     async def _closure(self, seeds: set[str], keep_derivations: bool, keep_outputs: bool) -> set[str]:
-        return await self.engine.db.query_closure(seeds, keep_derivations=keep_derivations, keep_outputs=keep_outputs)
+        return await self.engine.db.query_closure(
+            seeds, keep_derivations=keep_derivations, keep_outputs=keep_outputs, keep_produced=False
+        )
 
     async def _maybe_delete_referrers_closure(self, start: str) -> None:
         """`maybeDeleteReferrersClosure` (`gc.cc:581`): delete *start* and its referrers, or none of them."""
