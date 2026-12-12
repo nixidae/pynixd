@@ -582,6 +582,10 @@ def _on_purpose(op: Op, control: Outcome, pynixd: Outcome) -> bool:
     The NIX-DEFECT of `drv_parser._check_monotonic`: before 2.36 the control merges a duplicate input
     source and refuses the output path; pynixd refuses the duplicate, as master does.
 
+    The NIX-DEFECT of `drv_parser._Parser`: pynixd parses as master does, and before 2.36 Nix words a parse
+    refusal its own way (`bad path '' in derivation`, where master says `path '' is not in the Nix store`). As in
+    `test_parse_derivation`, such a lane compares a parse refusal by verdict alone; the git lane compares the words.
+
     The NIX-DEFECT of `register.register_drv_output`: on 2.34 the control fails an SQLite constraint on an
     output path that is not valid; pynixd names the path.
 
@@ -591,11 +595,12 @@ def _on_purpose(op: Op, control: Outcome, pynixd: Outcome) -> bool:
     """
     if control.error is None or pynixd.error is None:
         return False
-    if isinstance(op, Derive):
+    if isinstance(op, Derive | Make):
+        parse = "error parsing derivation"
         return (
             not CANONICAL_ATERM
-            and "error parsing derivation" in pynixd.error[1]
-            and ": duplicate store path '" in pynixd.error[1]
+            and parse in pynixd.error[1]
+            and (parse in control.error[1] or ": duplicate store path '" in pynixd.error[1])
         )
     if isinstance(op, Realise):
         return (
