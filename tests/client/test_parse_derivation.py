@@ -21,7 +21,7 @@ import pytest
 from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 from hypothesis import given, strategies as st
 
-from pynixd_store.drv_parser import parse_drv
+from pynixd_store.drv_parser import drv_text, parse_drv
 from tests._conftest.nix_golden import unit_test_data
 from tests.client.ops import CANONICAL_ATERM
 from tests.client.parsers import ANSI, EXTENDED, MASTER_WORDS, NOT_TEXT, STANDARD, Accepted, Refused, mutated, text_of
@@ -33,7 +33,8 @@ FEATURES = "ca-derivations dynamic-derivations impure-derivations"
 """What Nix needs to read every output kind and `DrvWithVersion`. pynixd's parser takes no settings."""
 
 GOLDEN = sorted(
-    path.read_text(encoding="utf-8")
+    # Bytes, as both parsers take them: `aterm-encoding.drv` holds every byte (`external-formats.cc:100`).
+    drv_text(path.read_bytes())
     for path in (unit_test_data("libstore-tests/derivation.cc") / "derivation").rglob("*.drv")
 )
 _NAME = re.compile(r'\("name","([^"\\]*)"\)')
