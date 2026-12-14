@@ -40,5 +40,6 @@ design/store-architecture
 design/store-engine
 design/store-interface
 design/store-model
+design/store-seed
 design/upgrade-handover
 ```
