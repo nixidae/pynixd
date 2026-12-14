@@ -1,18 +1,19 @@
 """Public API for pynixd stores.
 
-**A store type loads when a configuration names it, or when a server starts.**
-`http_binary_cache` pulls `aiohttp`, and `ssh` pulls `asyncssh`, which
-`reverse` pulls in turn. A daemon that serves a Unix socket uses none of the
-three, and this file used to load all of them for every start: 232 modules and
-0.28 s. Issue #30 holds the measurement.
+**A store type loads when a configuration or a client names it.**
+`http_binary_cache` pulls `aiohttp`, `s3_binary_cache` `botocore`, and `ssh`
+`asyncssh`, which `reverse` pulls in turn. A daemon that serves a Unix socket
+uses none of them. Issue #30 holds the measurement of start time, #1931 of
+memory.
 
 `__getattr__` (PEP 562) resolves each name on the first read, so
 `from pynixd.store import SSHSocketStore` still works and pays for `asyncssh`
 only at that moment. `config.py` already imports each store class inside its
 `to_store`, so a spec that no configuration holds now costs nothing.
 
-A server calls `preload` in a worker thread as it starts. An import at
-first use reads the module's files on the event loop.
+A store a client names (a substituter, a builder) loads through
+`StoreSpecBase.load_backend` in a worker thread, so its import does not
+read files on the event loop.
 
 The table is written twice, once for the interpreter and once for the type checker.
 """
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
         get_current_system as get_current_system,
     )
     from .binary_cache import BinaryCacheStore as BinaryCacheStore
+    from .build_pods import BuildPodStore as BuildPodStore
     from .daemon import DaemonStore as DaemonStore
     from .external_unix import ExternalUnixStore as ExternalUnixStore
     from .gha_cache import GhaCacheStore as GhaCacheStore
@@ -96,8 +98,11 @@ __all__ = [
     "Store",
     "get_current_system",
     "is_binary_cache",
+    "is_build_pod_store",
     "is_gha_cache",
     "is_http_binary_cache",
+    "is_s3_binary_cache",
+    "load",
     "local_store_for",
     "open_postgres_db",
     "resolve_aws_credentials",
@@ -114,10 +119,9 @@ def __getattr__(name: str) -> object:
     return value
 
 
-def preload() -> None:
-    """Import the module of every name in `ORIGIN`."""
-    for origin in sorted(set(ORIGIN.values())):
-        importlib.import_module(f".{origin}", __name__)
+def load(name: str) -> None:
+    """Import the module that defines *name*, a key of `ORIGIN`."""
+    importlib.import_module(f".{ORIGIN[name]}", __name__)
 
 
 def is_binary_cache(store: Store) -> TypeGuard[BinaryCacheStore]:
@@ -129,6 +133,17 @@ def is_binary_cache(store: Store) -> TypeGuard[BinaryCacheStore]:
     if module is None:
         return False
     return isinstance(store, module.BinaryCacheStore)
+
+
+def is_build_pod_store(store: Store) -> TypeGuard[BuildPodStore]:
+    """Whether *store* is a `BuildPodStore`, and never load one to ask, as `is_http_binary_cache` says.
+
+    The module loads `kr8s` and `asyncssh`: 49 and 43 MiB of a node agent that runs no build pod.
+    """
+    module = sys.modules.get(f"{__name__}.build_pods")
+    if module is None:
+        return False
+    return isinstance(store, module.BuildPodStore)
 
 
 def is_gha_cache(store: Store) -> TypeGuard[GhaCacheStore]:
@@ -161,3 +176,14 @@ def is_http_binary_cache(store: Store) -> TypeGuard[HTTPBinaryCacheStore]:
     if module is None:
         return False
     return isinstance(store, module.HTTPBinaryCacheStore)
+
+
+def is_s3_binary_cache(store: Store) -> TypeGuard[S3BinaryCacheStore]:
+    """Whether *store* is an `S3BinaryCacheStore`, and never load one to ask, as `is_http_binary_cache` says.
+
+    The module loads `botocore` and `aiohttp`: 37 and 42 MiB of a node agent that holds no bucket.
+    """
+    module = sys.modules.get(f"{__name__}.s3_binary_cache")
+    if module is None:
+        return False
+    return isinstance(store, module.S3BinaryCacheStore)

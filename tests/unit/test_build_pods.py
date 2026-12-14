@@ -60,14 +60,11 @@ from pynixd.provisioning.kubernetes import (
     tolerates,
 )
 from pynixd.serde import BasicDerivation
+from pynixd.store.build_pod_parts import checked_result, farm_references, farm_text, runner_references
 from pynixd.store.build_pods import (
     BuildPodStore,
     PodAttempt,
     PodTimes,
-    checked_result,
-    farm_references,
-    farm_text,
-    runner_references,
 )
 from pynixd.store.scheduled import ProbeState
 from pynixd_store.builder.runner import LAUNCHER_ANNOTATION, SANDBOX_ANNOTATION, SHELL_ANNOTATION, invocation

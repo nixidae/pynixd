@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 
-from ..reapi_runner import serve
+from .. import _optional
 from .base import load_settings, setup_logging
 
 if TYPE_CHECKING:
@@ -34,4 +34,4 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 def reapi_runner_main(args: argparse.Namespace) -> None:
     """Entry point for ``pynixd reapi-runner``."""
     setup_logging(load_settings())
-    anyio.run(serve, args.listen, args.upstream, args.daemon)
+    anyio.run(_optional.reapi_runner.serve, args.listen, args.upstream, args.daemon)

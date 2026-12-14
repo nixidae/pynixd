@@ -7,6 +7,7 @@ and it adds ~30s of startup time.
 
 import pytest
 
+from pynixd import _optional, store
 from pynixd.instance import preload
 
 
@@ -18,10 +19,12 @@ def pynixd_server() -> None:
 
 @pytest.fixture(scope="session", autouse=True)
 def preloaded() -> None:
-    """Load what `Server.start` loads in a worker thread.
+    """Load what `Server.start` loads in a worker thread, for every configuration.
 
     A unit test drives store code with no server, so without this the first
     test to touch a model compiles its codec on the event loop, and the loop
     audit fails whichever test that is.
     """
-    preload()
+    preload(_optional.MODULES)
+    for name in store.ORIGIN:
+        store.load(name)

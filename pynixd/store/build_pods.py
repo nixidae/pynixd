@@ -21,7 +21,6 @@ import anyio
 import asyncssh
 import structlog
 
-from nix_daemon_protocol.build_derivation import BuildDerivationResponse
 from nix_daemon_protocol.build_result import BuildMode
 from nix_daemon_protocol.derivation_output import OutputKind
 from nix_daemon_protocol.ids import StoreId
@@ -40,7 +39,6 @@ from ..build_job import (
     NestedJob,
     RunnerJob,
 )
-from ..build_result import failure, result_succeeded
 from ..exceptions import InfrastructureError, StoreRefuses
 from ..pod_size import PodSize, size_pod
 from ..provisioning.kubernetes import (
@@ -60,6 +58,11 @@ from ..provisioning.kubernetes import (
 )
 from ..provisioning.provider import ProviderError
 from ..provisioning.ticket import JoinTicket
+from .build_pod_parts import (
+    PodDisrupted,
+    PodUnplaced,
+    runner_references,
+)
 from .scheduled import ProbeState, ScheduledStore
 
 if TYPE_CHECKING:
@@ -84,32 +87,6 @@ _DELETE_SECONDS: Final = 30.0
 _SWEEP_RETRY_SECONDS: Final = 10.0
 _POD_END_SECONDS: Final = 10.0
 """How long a broken pod connection waits for the pod's status, which says whether Kubernetes took the pod."""
-
-
-FARM_ROOT_NAME: Final = "pynixd-build-inputs"
-"""The name of the text path whose closure is a build pod's farm (`BuildPodFarmSpec`)."""
-
-
-def farm_references(request: BuildDerivationRequest, template_paths: frozenset[str]) -> frozenset[str]:
-    """What a build pod's farm must hold: the build's inputs, and every store path its template names."""
-    inputs = {str(StorePath(str(path)).with_store_prefix()) for path in request.derivation.input_srcs}
-    return frozenset(inputs) | template_paths
-
-
-RUNNER_ROOT_NAME: Final = "pynixd-runner-inputs"
-"""The name of the text path whose references' closure is a runner pod's own store."""
-
-
-def runner_references(request: BuildDerivationRequest, shell: str | None) -> frozenset[str]:
-    """What the runner's store holds the closure of, as Nix's sandbox does: the build's inputs, and the store path
-    of its shell (`chroot-derivation-builder.cc:52`, `derivation-building-goal.cc:951`)."""
-    inputs = {str(StorePath(str(path)).with_store_prefix()) for path in request.derivation.input_srcs}
-    return frozenset(inputs | ({shell} if shell is not None else set()))
-
-
-def farm_text(references: frozenset[str]) -> str:
-    """The farm root's text: its references, one a line, so the same inputs make the same path."""
-    return "".join(f"{path}\n" for path in sorted(references))
 
 
 @dataclass(slots=True)
@@ -166,45 +143,6 @@ def plain_pod_refusal(request: BuildDerivationRequest) -> str | None:
     if any(output.kind is OutputKind.CA_FIXED for output in request.derivation.outputs.values()):
         return "a build pod without a runner has no network for a fixed-output build"
     return None
-
-
-class PodUnplaced(InfrastructureError):
-    """No node took the pod in `schedule_seconds`."""
-
-
-class PodDisrupted(InfrastructureError):
-    """Kubernetes took the pod for another, by preemption or eviction: the build goes back, and no store failed."""
-
-
-def checked_result(request: BuildDerivationRequest, response: BuildDerivationResponse) -> BuildDerivationResponse:
-    """The pod's result, or a failure when it realises what the derivation does not have, or too little.
-
-    A pod says which path each output became, and central records that as the
-    realisation. The grant let the pod add only the static outputs and
-    content-addressed paths, so a floating output's path is one of those; this
-    holds the names, and a static output to its own path. A success must name
-    each floating output: central's check that the outputs arrived reads the
-    paths from here, and with none it checks nothing.
-    """
-    static = request.derivation.output_paths()
-    realised = response.result.realised_outputs()
-    if result_succeeded(response.result):
-        floating = {name for name in request.derivation.outputs if static.get(name, StorePath("")) == StorePath("")}
-        if missing := sorted(name for name in floating if realised.get(name) is None or not realised[name].out_path):
-            return response.model_copy(
-                update={"result": failure(f"a build pod built, and realised no path for {', '.join(missing)}")}
-            )
-    for name, realisation in realised.items():
-        if name not in request.derivation.outputs:
-            return response.model_copy(update={"result": failure(f"a build pod realised {name}, no output of it")})
-        known = static.get(name, StorePath(""))
-        if realisation.out_path is None or known == StorePath(""):
-            continue
-        if StorePath(str(realisation.out_path)).with_store_prefix() != known:
-            return response.model_copy(
-                update={"result": failure(f"a build pod realised {name} as {realisation.out_path}, not {known}")}
-            )
-    return response
 
 
 class BuildPodStore(ScheduledStore):

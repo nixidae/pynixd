@@ -25,12 +25,12 @@ import uvloop
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 
+from . import _optional
 from .build_job import JOB_NAME, KEY_NAME, Job
 from .cli.base import load_settings, setup_logging
 from .config import LocalSocketStoreSpec, ReverseInitiatorSettings, SSHSubprocessStoreSpec
 from .instance import Server
 from .recursive import RecursiveNix
-from .reverse_client import ReverseInitiator
 from .service import Forward, Goals
 from .store.daemon import DaemonStore
 
@@ -83,7 +83,9 @@ async def build_pod(job_dir: Path) -> int:
                 raise SystemExit("pynixd build-pod: central is not a daemon store")
             recursive = nest(server.ctx, sandbox, central)
         arm(sandbox, job, recursive)
-        initiator = ReverseInitiator(server.ctx, ReverseInitiatorSettings(max_jobs=1), ticket=job.ticket)
+        initiator = _optional.reverse_client.ReverseInitiator(
+            server.ctx, ReverseInitiatorSettings(max_jobs=1), ticket=job.ticket
+        )
         await initiator.serve_once()
         log.info("build_pod_released")
     return 0

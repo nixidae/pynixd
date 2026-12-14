@@ -213,6 +213,7 @@ class SessionBuilders:
                 if spec.store_id is None:
                     raise SessionBuilderError(f"no store id for '{machine.store_uri}'")
                 if spec.store_id not in self._open:
+                    await anyio.to_thread.run_sync(spec.load_backend)
                     store = spec.to_store(spec.store_id)
                     store.session_only = True
                     if not await self._add_store(store):

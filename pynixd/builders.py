@@ -38,7 +38,7 @@ from .execution import (
 )
 from .placement import ms_since
 from .pod_size import size_pod
-from .store.build_pods import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_references, farm_text, runner_references
+from .store.build_pod_parts import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_references, farm_text, runner_references
 from .tracing import Phase
 
 if TYPE_CHECKING:

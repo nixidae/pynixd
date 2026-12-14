@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
@@ -502,6 +502,17 @@ class StoreSpecBase(BaseModel):
         """
         return None
 
+    store_class: ClassVar[str | None] = None
+    """The `pynixd.store` name `to_store` builds, for `load_backend`; `None` for a store no client names."""
+
+    def load_backend(self) -> None:
+        """Import the module of `store_class`. It blocks: a store a client names loads in a worker thread, not on the
+        event loop, and a daemon loads no backend that neither its settings nor a client name."""
+        if self.store_class is not None:
+            from .store import load  # noqa: PLC0415 -- `store` imports this module
+
+            load(self.store_class)
+
     def to_store(self, store_id: str) -> Store:
         raise NotImplementedError(f"{type(self).__name__} must implement to_store()")
 
@@ -987,6 +998,8 @@ class ExternalUnixStoreSpec(StoreSpecBase):
     Used as a substitution source only — builds and GC are disabled.
     """
 
+    store_class = "ExternalUnixStore"
+
     type: Literal["external-unix"] = "external-unix"
     socket_path: Path = Path("/nix/var/nix/daemon-socket/socket")
     monitor: bool = False
@@ -1013,6 +1026,8 @@ class LocalStoreSubstituterSpec(StoreSpecBase):
 
     Only a substituter URL makes one (`store_url`), so no configuration file names this type.
     """
+
+    store_class = "LocalStoreSubstituter"
 
     type: Literal["local-store-substituter"] = "local-store-substituter"
     no_schedule: bool = True
@@ -1536,6 +1551,8 @@ class SSHSubprocessStoreSpec(StoreSpecBase):
     Spawns a new ``nix-daemon`` process per connection over SSH.
     """
 
+    store_class = "SSHSubprocessStore"
+
     type: Literal["ssh-subprocess"] = "ssh-subprocess"
     host: str
     port: int | None = 22
@@ -1642,6 +1659,8 @@ class SSHSocketStoreSpec(StoreSpecBase):
     tunnel, avoiding per-connection daemon startup overhead.
     """
 
+    store_class = "SSHSocketStore"
+
     type: Literal["ssh-socket"] = "ssh-socket"
     host: str
     port: int = 22
@@ -1742,6 +1761,8 @@ class BinaryCacheSpecBase(StoreSpecBase):
 class HTTPBinaryCacheSpec(BinaryCacheSpecBase):
     """A remote binary cache accessed via HTTP, with a concurrency limit."""
 
+    store_class = "HTTPBinaryCacheStore"
+
     type: Literal["http-binary-cache"] = "http-binary-cache"
     url: str
     max_concurrent: int | None = None
@@ -1764,6 +1785,8 @@ class HTTPBinaryCacheSpec(BinaryCacheSpecBase):
 
 class LocalBinaryCacheSpec(BinaryCacheSpecBase):
     """A binary cache in a directory, Nix's `file://` store."""
+
+    store_class = "LocalBinaryCacheStore"
 
     type: Literal["local-binary-cache"] = "local-binary-cache"
     path: Path
@@ -1801,6 +1824,8 @@ class LocalBinaryCacheSpec(BinaryCacheSpecBase):
 
 class S3BinaryCacheSpec(BinaryCacheSpecBase):
     """A binary cache in an S3 bucket, Nix's `s3://` store: HTTP with SigV4 signatures (`filetransfer.cc:728`)."""
+
+    store_class = "S3BinaryCacheStore"
 
     type: Literal["s3-binary-cache"] = "s3-binary-cache"
     bucket: str
@@ -1920,6 +1945,8 @@ class GhaCacheSpec(BinaryCacheSpecBase):
     nixidae/nixidae#1377. The runner gives the credentials only to an action, so a step writes
     them to *credentials_file* before pynixd starts; without the file the cache stays closed.
     """
+
+    store_class = "GhaCacheStore"
 
     type: Literal["gha-cache"] = "gha-cache"
     credentials_file: Path = Path("/etc/pynixd/gha-cache.json")
@@ -2076,7 +2103,7 @@ class PynixdSettings(BaseSettings):
     http_host: str = ""
     http_port: int | None = None
     warm_start: bool = True
-    """Load every module a configuration may use, and compile every wire codec of each protocol pair, in worker
+    """Load every module the settings run, and compile every wire codec of each protocol pair, in worker
     threads ahead of use (`instance.preload`, `wire.warm_codecs`).
 
     A long-lived server gains: none of that work lands on its event loop later. A process that serves one

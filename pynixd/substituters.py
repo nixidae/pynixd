@@ -209,6 +209,7 @@ class ClientSubstituters:
             spec = await anyio.to_thread.run_sync(lambda: substituter_spec(url, self._settings, prefix="client-"))
             if spec is None:
                 return None
+            await anyio.to_thread.run_sync(spec.load_backend)
             if isinstance(spec, BinaryCacheSpecBase):
                 spec = spec.model_copy(update={"drop_unopened": True})
             store = spec.to_store(str(spec.store_id))

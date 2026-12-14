@@ -33,7 +33,6 @@ from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
 from . import _optional, metrics, wire
-from .cold_tier import ColdTier, ColdUploader
 from .config import (
     LocalSocketStoreSpec,
     PynixdSettings,
@@ -41,28 +40,21 @@ from .config import (
 from .context import PynixdContext
 from .exceptions import GCNotPermittedError, error_text
 from .execution import output_paths
-from .gc import Collector
+from .gc import Collector, cold_tier_of
 from .goals import GoalEngine
 from .goals.substitute_paths import valid_substituting
 from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
 from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMonitor
 from .liveness_watch import DirtyFlag, StableRootsWatch
 from .placement import StartFailure
-from .provisioning.ec2 import Ec2Provider
-from .provisioning.gha import GhaProvider
-from .provisioning.kubernetes import KubernetesProvider, OwnerPod
-from .provisioning.nomac import NomacProvider
-from .provisioning.provisioner import Provisioner
-from .provisioning.vivarium import VivariumProvider
 from .recursive import RecursiveNix
 from .scheduler import Scheduler
 from .serde.protocol import PynixdGCAction
 from .session_builders import SessionBuilders
 from .signer import Signer
 from .state import upstream_in_flight
-from .store import LocalStore, Store, preload as preload_stores
+from .store import LocalStore, Store, is_build_pod_store, is_s3_binary_cache
 from .store.abilities import SignatureStore
-from .store.build_pods import BuildPodStore
 from .store.engine_store import EngineStore
 from .store.served import ServedLocalStore
 from .store_url import reference_key, substituter_spec
@@ -71,7 +63,7 @@ from .tracing import NO_TRACING
 from .unix_server import UnixServer, bind_unix_server, serve_unix_clients
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
     from types import TracebackType
 
     import asyncssh
@@ -81,10 +73,12 @@ if TYPE_CHECKING:
     from pynixd_store.store_path import StorePath
 
     from .build_queue import QueuedBuild
+    from .cold_tier import ColdUploader
     from .daemon_extensions.pynixd_collect_garbage import PynixdCollectGarbageResponse
     from .handover import Inherited, Offer
     from .http_server import PynixdHttpServer
     from .provisioning.provider import Provider
+    from .provisioning.provisioner import Provisioner
     from .reverse_server import Joiner
     from .serde import BuildDerivationResponse
     from .tracing import Tracing
@@ -208,15 +202,29 @@ _START_PAIRS: Final = ((wire.PROTOCOL_VERSION, frozenset[str]()), (UNVERSIONED_P
 unversioned `AddMultipleToStore` stream."""
 
 
-def preload() -> None:
+def optional_modules(settings: PynixdSettings, stores: Iterable[Store]) -> frozenset[str]:
+    """The `_optional` modules a server with *settings* and *stores* runs."""
+    wanted = {
+        "ssh_server": settings.ssh_port is not None,
+        "http_server": settings.http_port is not None or settings.https_port is not None,
+        "reverse_server": settings.reverse_acceptor.enabled,
+        "reverse_client": settings.reverse_initiator.enabled,
+        "tracing_otel": settings.tracing.endpoint is not None,
+        "cold_tier": settings.gc_enabled and any(is_s3_binary_cache(store) and store.gc_cold for store in stores),
+    }
+    return frozenset(name for name, used in wanted.items() if used)
+
+
+def preload(modules: Iterable[str]) -> None:
     """Load what a server needs later, so its first use does not load it on the event loop. It blocks.
 
-    Every module a configuration may load (an import reads files), the codecs
-    of `_START_PAIRS` (a codec compiles at its first message), and a build's
-    default cores (they come from cgroup files).
+    The `_optional` *modules* (an import reads files), the codecs of
+    `_START_PAIRS` (a codec compiles at its first message), and a build's
+    default cores (they come from cgroup files). A server names only the
+    modules its settings run (`optional_modules`): all of them are 35 MiB of a
+    node agent that runs none (nixidae/nixidae#1931).
     """
-    preload_stores()
-    _optional.preload()
+    _optional.preload(modules)
     default_cores()
     for version, features in _START_PAIRS:
         wire.compile_codecs(version, features)
@@ -528,6 +536,8 @@ class Server:
         kubernetes = self.settings.provisioning.kubernetes
         if kubernetes is None:
             return
+        from .provisioning.kubernetes import KubernetesProvider, OwnerPod  # noqa: PLC0415 -- kr8s, for build pods only
+
         settings = self.settings
         owner_pod = None
         if settings.pod_name is not None and settings.pod_uid is not None:
@@ -539,7 +549,7 @@ class Server:
             # Not `local.execute` with `substitute=1`: an engine store ignores the flag, so nothing would substitute.
             return await valid_substituting(GoalEngine(self.ctx), local, queue, paths)
 
-        stores = [store for store in self.ctx.stores.values() if isinstance(store, BuildPodStore)]
+        stores = [store for store in self.ctx.stores.values() if is_build_pod_store(store)]
         if not stores:
             return
         # One for every store: one watch of the nodes and one of the build pods (nixidae/nixidae#1827).
@@ -558,18 +568,31 @@ class Server:
             return None
         if self.ctx.instance_state is None or self.ctx.scheduler is None:
             raise RuntimeError("provisioning pools need the store database and the scheduler: the rows outlive pynixd")
+        # Imported here: each provider loads its client library (botocore, aiohttp, kr8s), and most daemons run none.
+        from .provisioning.provisioner import Provisioner  # noqa: PLC0415
+
         providers: list[Provider] = []
         for name in sorted(settings.providers):
             match name:
                 case "vivarium":
+                    from .provisioning.vivarium import VivariumProvider  # noqa: PLC0415
+
                     providers.append(VivariumProvider(str(settings.vivarium_socket)))
                 case "ec2" if settings.ec2 is not None:
+                    from .provisioning.ec2 import Ec2Provider  # noqa: PLC0415
+
                     providers.append(Ec2Provider(settings.ec2))
                 case "gha" if settings.gha is not None:
+                    from .provisioning.gha import GhaProvider  # noqa: PLC0415
+
                     providers.append(GhaProvider(settings.gha))
                 case "nomac" if settings.nomac is not None:
+                    from .provisioning.nomac import NomacProvider  # noqa: PLC0415
+
                     providers.append(NomacProvider(settings.nomac))
                 case "kubernetes" if settings.kubernetes is not None:
+                    from .provisioning.kubernetes import KubernetesProvider  # noqa: PLC0415
+
                     providers.append(KubernetesProvider(settings.kubernetes))
                 case other:
                     raise RuntimeError(f"provider {other!r} has no settings")
@@ -1117,7 +1140,7 @@ class Server:
             )
 
         if s.warm_start:
-            await anyio.to_thread.run_sync(preload)
+            await anyio.to_thread.run_sync(preload, optional_modules(s, self.ctx.stores.values()))
         else:
             wire.compile_on_use()
         if s.tracing.endpoint is not None:
@@ -1198,8 +1221,10 @@ class Server:
         if self.ctx.db and self.ctx.settings.gc_enabled:
             self._spawn_singleton(self._gc_tick)
             settings = self.ctx.settings
-            if (tier := ColdTier.of(self.ctx)) is not None and settings.gc_cold_workers:
-                uploader = ColdUploader(tier, workers=settings.gc_cold_workers, poll=settings.gc_poll_interval)
+            if (tier := cold_tier_of(self.ctx)) is not None and settings.gc_cold_workers:
+                uploader = _optional.cold_tier.ColdUploader(
+                    tier, workers=settings.gc_cold_workers, poll=settings.gc_poll_interval
+                )
                 self.cold_uploader = uploader
                 self._spawn_singleton(self._cold_upload, uploader)
             liveness_interval = self.ctx.settings.gc_liveness_interval
@@ -1248,7 +1273,7 @@ class Server:
         # **The `enabled` check belongs here as well as in the function.**
         # `start_reverse_acceptor` answers `None` for a set that is off, and
         # reaching it at all imports `asyncssh`. Issue #30.
-        pod_stores = [store for store in self.ctx.stores.values() if isinstance(store, BuildPodStore)]
+        pod_stores = [store for store in self.ctx.stores.values() if is_build_pod_store(store)]
         if s.reverse_acceptor.enabled:
             host_key = _optional.reverse_server.client_key(s.reverse_acceptor)
             self.provisioner = self.ctx.provisioner = self._provisioner(host_key.export_public_key().decode())

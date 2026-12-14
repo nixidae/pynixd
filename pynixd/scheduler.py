@@ -54,8 +54,7 @@ from .serde import (
 )
 from .service import served
 from .session import detached
-from .store import DaemonStore, ScheduledStore
-from .store.build_pods import BuildPodStore
+from .store import DaemonStore, ScheduledStore, is_build_pod_store
 from .store.engine_store import EngineStore, write_router
 from .store.served import ServedLocalStore
 from .store.transfer import Flights, stream_paths_store_to_store
@@ -261,7 +260,7 @@ class Scheduler:
         if builder is None or builder.store is not store:
             builder = self._builders[store.store_id] = (
                 PodBuilder(store, builds_into, self.local_store if isinstance(self.local_store, EngineStore) else None)
-                if isinstance(store, BuildPodStore)
+                if is_build_pod_store(store)
                 else Builder(store, builds_into)
             )
         return builder

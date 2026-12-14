@@ -47,12 +47,7 @@ from .serde import (
     SetOptionsRequest,
 )
 from .store.base import get_current_system
-from .store.build_pods import (
-    PodAttempt,
-    PodDisrupted,
-    PodUnplaced,
-    checked_result,
-)
+from .store.build_pod_parts import PodDisrupted, PodUnplaced, checked_result
 from .system_features import effective_required_features
 from .tracing import Phase
 from .trust import warning_text
@@ -78,6 +73,7 @@ if TYPE_CHECKING:
     from .placement_trace import PlacementTrace
     from .serde import BuildDerivationRequest, BuildResult
     from .service import StoreService
+    from .store.build_pods import PodAttempt
 
 log = structlog.get_logger(__name__)
 

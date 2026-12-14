@@ -13,7 +13,7 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.serde import BuildResultStatus, StorePath
-from pynixd.store.build_pods import PodDisrupted, PodUnplaced
+from pynixd.store.build_pod_parts import PodDisrupted, PodUnplaced
 from tests._conftest.execution import FakeLocal, FakePods, Streamed, answering, fake_executor, queued
 from tests._conftest.placement import FakeStore
 

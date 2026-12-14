@@ -47,8 +47,7 @@ from pynixd_store.gc import (
 from pynixd_store.gc_sql import Bound, SqlPlan, referrer_first
 from pynixd_store.local_store_db import DatabaseError
 
-from . import metrics
-from .cold_tier import ColdTier
+from . import _optional, metrics
 from .daemon_extensions import (
     PynixdCollectGarbageResponse,
     PynixdGCAction,
@@ -56,18 +55,27 @@ from .daemon_extensions import (
 from .exceptions import CacheFault, GCNotPermittedError
 from .psi import ReclaimSample
 from .session import current
+from .store import is_s3_binary_cache
 from .store.abilities import IndexedStore, PolicyGcStore, require
 from .store.base import unmarked
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from .cold_tier import ColdTier
     from .context import PynixdContext
     from .store.base import Store
 
 log = structlog.get_logger(__name__)
 
 _MAX_FREED = 2**63 - 1
+
+
+def cold_tier_of(ctx: PynixdContext) -> ColdTier | None:
+    """`ColdTier.of`, without loading `botocore` and `aiohttp` for settings that hold no `s3://` store."""
+    if not any(is_s3_binary_cache(store) for store in ctx.stores.values()):
+        return None
+    return _optional.cold_tier.ColdTier.of(ctx)
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,7 +225,7 @@ class Collector:
             lines.append(line)
             await _send(line)
             return self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
-        tier = ColdTier.of(self.ctx)
+        tier = cold_tier_of(self.ctx)
         response, before = await self._pass(action, limit, target, usage, lines, tier)
         if action == PynixdGCAction.EXECUTE and target is not None and before is not None and limit is None:
             response = await self._until_under_target(response, before, target, lines, tier)
