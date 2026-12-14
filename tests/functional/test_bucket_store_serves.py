@@ -210,6 +210,23 @@ async def test_a_bucket_store_substitutes_into_the_bucket(tmp_path: Path) -> Non
     assert (valid, narinfo) == (leaf, True)
 
 
+async def test_a_bucket_store_substitutes_from_a_local_store(tmp_path: Path) -> None:
+    """A `local?root=` substituter seeds the bucket from a store on disk. Its files are a fast path for a store
+    that keeps files; the bucket takes the NAR. sg1, 2026-12-14: central's old PVC store as the seed."""
+    root = tmp_path / "old"
+    old = f"local?root={root}"
+    leaf = await _nix("build", "--store", old, "--impure", "--no-link", "--print-out-paths", "--expr", LEAF)
+    # The store's own list, as central's nix.conf names it; no client names it.
+    seed = f"{old}&trusted=1"
+    async with _bucket(tmp_path, nix_config=for_test_store(substituters=(seed,))) as bucket:
+        ensured = await bucket.call(EnsurePathRequest(path=StorePath(path=leaf)))
+        valid = await _nix("path-info", "--store", bucket.uri, leaf)
+        narinfo = bucket.narinfo(leaf).is_file()
+    assert ensured.value == 1, ensured  # type: ignore[attr-defined]  # a response
+    assert (valid, narinfo) == (leaf, True)
+    assert not any((tmp_path / "central" / "nix" / "store").glob("*-*"))
+
+
 async def test_a_bucket_store_refuses_active_builds(tmp_path: Path) -> None:
     """QueryActiveBuilds (op 48): a bucket store runs no build and no daemon, so no store answers it."""
     async with _bucket(tmp_path) as bucket:

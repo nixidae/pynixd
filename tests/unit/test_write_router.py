@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -53,11 +54,16 @@ def _info(ca: str = "") -> ValidPathInfo:
 class _Engine:
     read_only = False
 
-    def __init__(self, *, writable: bool = True, **settings: Any) -> None:
+    def __init__(self, *, writable: bool = True, keeps_files: bool = True, **settings: Any) -> None:
         self.writable = writable
+        self.keeps_files = keeps_files
         self._settings = ImportSettings(**settings)
         self.added: list[str] = []
         self.forgotten: list[str] = []
+        self.trees: list[Path | None] = []
+
+    async def import_nar(self, info: ValidPathInfo, source: Source, *, tree: Path | None = None, **_: Any) -> None:
+        self.trees.append(tree)
 
     async def settings(self) -> ImportSettings:
         return self._settings
@@ -177,6 +183,18 @@ async def test_add_multiple_refuses_a_path_the_engine_cannot_write() -> None:
     engine = router.engine
     assert isinstance(engine, _Engine)
     assert engine.added == []
+
+
+@pytest.mark.parametrize(("keeps_files", "given"), [(True, Path("/data/nix/store/x")), (False, None)])
+async def test_an_import_offers_the_tree_only_to_an_engine_that_keeps_files(
+    keeps_files: bool, given: Path | None
+) -> None:
+    """A bucket store's engine refuses a tree; a substitution from a local store gives one. sg1, 2026-12-14."""
+    router = _router(keeps_files=keeps_files)
+    await router.import_nar(_info(), _Bytes(96), dont_check_sigs=True, tree=Path("/data/nix/store/x"))
+    engine = router.engine
+    assert isinstance(engine, _Engine)
+    assert engine.trees == [given]
 
 
 async def test_pynixd_imports_follow_add_to_store_nar() -> None:

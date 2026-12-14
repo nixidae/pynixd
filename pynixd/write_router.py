@@ -489,10 +489,17 @@ class EngineWrites:
         """A NAR pynixd itself fetched or received: a substitution, or the HTTP cache's upload.
 
         *tree* is the path's files in a store on this machine. The engine copies them and reads
-        nothing from *source*.
+        nothing from *source*. An engine that keeps no files, a bucket store's, reads *source* instead: the
+        tree is a fast path the substitution queue offers for any local substituter.
         """
         await self.refuse(pynixd_import(info, repair=repair))
-        await self.engine.import_nar(info, source, dont_check_sigs=dont_check_sigs, repair=repair, tree=tree)
+        await self.engine.import_nar(
+            info,
+            source,
+            dont_check_sigs=dont_check_sigs,
+            repair=repair,
+            tree=tree if self.engine.keeps_files else None,
+        )
 
 
 @dataclass(frozen=True)
