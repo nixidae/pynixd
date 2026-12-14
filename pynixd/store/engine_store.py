@@ -48,6 +48,7 @@ from .marks import referenced_paths
 from .nar_reader import NarReader
 from .no_daemon import NoDaemonStore
 from .sandbox_builder import input_rejected
+from .seed import Seed
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterable, Mapping, Set as AbstractSet
@@ -163,6 +164,8 @@ class EngineStore(Store):
             self.add_path_info,
             before_import=None if self.auto_gc is None else self.auto_gc.before_import,
         )
+        #: The store whose paths this one takes in when a read names one (`docs/design/store-seed.md`).
+        self.seed = None if spec.seed is None else Seed.from_url(spec.seed, str(self.store_id), spec.settings)
 
     # ── The host ───────────────────────────────────────────────────
 
@@ -286,7 +289,25 @@ class EngineStore(Store):
     async def query_path_infos(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
         """The info of each of *paths* the store holds: the database, never the path-info cache."""
         names = [str(path) for path in paths]
-        return await self.engine.query_path_infos(names) if names else []
+        if not names:
+            return []
+        infos = await self.engine.query_path_infos(names)
+        if self.seed is not None and len(infos) < len(names):
+            found = {str(info.path) for info in infos}
+            if taken := await self._from_seed([name for name in names if name not in found]):
+                infos.extend(await self.engine.query_path_infos(sorted(taken)))
+        return infos
+
+    async def _from_seed(self, paths: Iterable[str]) -> set[str]:
+        """Of *paths*, which the store lacks, those its seed holds, taken in now; none without a seed."""
+        if self.seed is None:
+            return set()
+
+        async def own(names: Iterable[StorePath]) -> set[StorePath]:
+            return await self.engine.query_valid_paths(str(name) for name in names)
+
+        held = await self.seed.take_in([StorePath(path=path) for path in paths], self.router, own)
+        return {str(path) for path in held}
 
     async def query_all_valid_paths(self) -> set[StorePath]:
         """`queryAllValidPaths`."""
@@ -507,9 +528,9 @@ class EngineStore(Store):
         `aiosqlite` thread hop, which is most of the cost, and one build asks once for each derivation of its closure."""
         from pynixd.serde import IsValidPathResponse
 
-        return IsValidPathResponse.fast(
-            valid=await self.engine.is_valid_path(str(request.path), reader=self._session_reader())
-        )
+        path = str(request.path)
+        valid = await self.engine.is_valid_path(path, reader=self._session_reader())
+        return IsValidPathResponse.fast(valid=valid or path in await self._from_seed([path]))
 
     async def own_query_path_info(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathInfo: the engine's database, never the path-info cache.
@@ -523,7 +544,10 @@ class EngineStore(Store):
         """
         from pynixd.serde import QueryPathInfoResponse
 
-        info = await self.engine.query_path_info(str(request.path), reader=self._session_reader())
+        path = str(request.path)
+        info = await self.engine.query_path_info(path, reader=self._session_reader())
+        if info is None and await self._from_seed([path]):
+            info = await self.engine.query_path_info(path)
         if info is None:
             return QueryPathInfoResponse.fast(valid=False)
         return QueryPathInfoResponse.fast(valid=True, info=info.info)
@@ -721,7 +745,14 @@ class EngineStore(Store):
         """
         from pynixd.serde import QueryValidPathsResponse
 
-        return QueryValidPathsResponse(paths=await self.engine.query_valid_paths(str(path) for path in request.paths))
+        names = [str(path) for path in request.paths]
+        valid = await self.engine.query_valid_paths(names)
+        if self.seed is not None and len(valid) < len(names):
+            valid |= {
+                StorePath(path=path)
+                for path in await self._from_seed(n for n in names if StorePath(path=n) not in valid)
+            }
+        return QueryValidPathsResponse(paths=valid)
 
     async def own_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathFromHashPart: the valid path whose hash part this is (`local-store.cc:958`).
@@ -734,13 +765,19 @@ class EngineStore(Store):
         if len(request.path) != _HASH_PART_LENGTH:
             return None
         found = await self.engine.query_path_from_hash_part(str(request.path))
+        if found is None and self.seed is not None:
+            seeded = await self.seed.path_from_hash_part(str(request.path))
+            if seeded is not None and await self._from_seed([str(seeded)]):
+                found = await self.engine.query_path_from_hash_part(str(request.path))
         return QueryPathFromHashPartResponse.fast(value=found)
 
     async def op_query_closure(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryClosure, from the engine."""
         from pynixd.serde import QueryClosureResponse
 
-        return QueryClosureResponse(paths=await self.engine.query_closure(str(path) for path in request.paths))
+        names = [str(path) for path in request.paths]
+        await self._roots_from_seed(names)
+        return QueryClosureResponse(paths=await self.engine.query_closure(names))
 
     async def op_query_closure_with_info(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryClosureWithInfo, from the engine."""
@@ -748,9 +785,15 @@ class EngineStore(Store):
 
         if not request.paths:
             return QueryClosureWithInfoResponse(infos=[])
-        return QueryClosureWithInfoResponse(
-            infos=await self.engine.query_closure_with_info(str(path) for path in request.paths)
-        )
+        names = [str(path) for path in request.paths]
+        await self._roots_from_seed(names)
+        return QueryClosureWithInfoResponse(infos=await self.engine.query_closure_with_info(names))
+
+    async def _roots_from_seed(self, names: list[str]) -> None:
+        """Take in from the seed each of *names* the store lacks, before a closure query walks from them."""
+        if self.seed is not None:
+            valid = await self.engine.query_valid_paths(names)
+            await self._from_seed(name for name in names if StorePath(path=name) not in valid)
 
     async def op_query_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryPathInfos: the engine's database, never the path-info cache (`own_query_path_info` says why)."""
@@ -863,6 +906,8 @@ class EngineStore(Store):
         """Open the store database. The host is running."""
         if self.bucket is not None:
             await self.bucket.start()
+        if self.seed is not None:
+            await self.seed.start()
         refusal = self.refuses_a_database()
         if refusal is not None:
             log.warning("local_store_db_refused", store_id=str(self.store_id), reason=refusal)
@@ -956,6 +1001,8 @@ class EngineStore(Store):
             await self.engine.lower.close()
         if self.bucket is not None:
             await self.bucket.close()
+        if self.seed is not None:
+            await self.seed.close()
         # The lock file is a regular file: its close may flush on a network mount. Teardown, so shielded.
         with anyio.CancelScope(shield=True):
             while self._big_locks:

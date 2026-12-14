@@ -654,6 +654,21 @@ class LocalSocketStoreSpec(StoreSpecBase):
     store, and it builds nothing itself: a build runs on a remote builder. One pynixd writes a bucket.
     """
 
+    seed: Annotated[
+        str | None,
+        Experiment(
+            replaces="a store answers only for the paths it holds",
+            issue=1922,
+            tests=("tests/unit/test_store_seed.py", "tests/functional/test_store_seed.py"),
+        ),
+    ] = None
+    """A Nix store URL, such as `local?root=/data`: a store whose paths this one takes in when a read names one.
+
+    The store takes in the path's closure, NARs and infos, then answers from its own catalog alone
+    (`docs/design/store-seed.md`). It trusts the seed as configuration, so it checks no signature. A store moving to
+    a bucket names its old store here, and drops it once the old store is no longer needed.
+    """
+
     store_dir: Path | None = None
     """The directory in a store path, for a relocated store.
 
@@ -850,6 +865,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             "overlay": self.overlay is not None,
             "lower_store": self.lower_store is not None,
             "bucket": self.bucket is not None,
+            "seed": self.seed is not None,
             "postgres": self.postgres is not None,
             "roots_host_root": self.roots_host_root is not None,
             "gc_target_usage": self.gc_target_usage is not None,
@@ -885,6 +901,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
             self.overlay is not None or read_only or self.postgres is not None or self.store_dir is not None
         ):
             raise ValueError("lower_store needs a writable chroot store with SQLite, and no overlay")
+        if self.seed is not None and (read_only or self.overlay is not None or self.lower_store is not None):
+            raise ValueError("seed takes no read_only, overlay or lower_store: pynixd writes each path it takes in")
         return self
 
     @model_validator(mode="after")

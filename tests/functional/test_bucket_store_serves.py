@@ -130,6 +130,7 @@ async def _bucket(
     nix_config: NixConfig | None = None,
     settings: PynixdSettings | None = None,
     gc_max_age: int | None = None,
+    seed: str | None = None,
 ) -> AsyncIterator[Bucket]:
     key = tmp_path / "bucket.sec"
     key.write_text(await _nix("key", "generate-secret", "--key-name", "bucket-serves"))  # noqa: ASYNC240 -- test setup
@@ -146,6 +147,7 @@ async def _bucket(
         bucket=LocalBinaryCacheSpec(path=cache, secret_key=key),
         gc_max_age=gc_max_age,
         gc_allow_execute=gc_max_age is not None,
+        seed=seed,
     )
     if settings is not None:
         spec.settings = settings

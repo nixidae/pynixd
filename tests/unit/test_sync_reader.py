@@ -52,6 +52,7 @@ def _store(db: LocalStoreDB, root: Path) -> EngineStore:
     )
     store.engine.db = db
     store.path_info_cache = TTLCache[str, ValidPathInfo](maxsize=10000, ttl=300)
+    store.seed = None
     return store
 
 
