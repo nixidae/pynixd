@@ -38,7 +38,7 @@ from pynixd_store.source import Pieces
 
 from .. import metrics, store as store_package, substitutable
 from ..auto_gc import AutoGcService
-from ..serde import StorePath
+from ..serde import DrvOutput, StorePath
 from ..session import current, detached
 from ..write_router import Dump, EngineWrites, RelayWrites, StoreWrites, Write, WriteClient
 from .abilities import DeadDeleted
@@ -590,10 +590,13 @@ class EngineStore(Store):
         by_path = FEATURE_REALISATION_WITH_PATH in self.features
         if by_path:
             keyed = shaped.keyed_drv_output
-            found = await self.engine.query_realisation(keyed.drv_path.name, keyed.output_name, by_path=True)
+            drv, output_name = keyed.drv_path.name, keyed.output_name
         else:
             drv_output = shaped.drv_output
-            found = await self.engine.query_realisation(drv_output.drv_hash, drv_output.output_name, by_path=False)
+            drv, output_name = drv_output.drv_hash, drv_output.output_name
+        found = await self.engine.query_realisation(drv, output_name, by_path=by_path)
+        if found is None:
+            found = await self._realisation_from_seed(shaped, drv, output_name, by_path=by_path)
         if found is None:
             return QueryRealisationResponse()
         out_path, signatures = found
@@ -606,6 +609,32 @@ class EngineStore(Store):
                 realisations=[Realisation(id=shaped.drv_output, out_path=out_path, signatures=signatures)]
             )
         return answer_in_both_shapes(response, request)
+
+    async def _realisation_from_seed(
+        self, shaped: Any, drv: str, output_name: str, *, by_path: bool
+    ) -> tuple[StorePath, list[Signature]] | None:
+        """The seed's realisation of an output the catalog lacks, taken in with its output path; `None` without one.
+
+        A path read takes a seed path in (`_from_seed`), and a realisation must come the same way: the seed's database
+        holds the build trace of every floating content-addressed output, and a catalog without it builds each one
+        again (sg1, 2026-12-14: 433 builds in one deploy). The output path comes in first, so the catalog never names
+        a path it lacks. nixidae/nixidae#1925.
+
+        The seed is asked as a substituter is (`find_realisation`), which needs the derivation's path: a request in
+        the old shape alone, which carries only the hash, gets the catalog's answer.
+        """
+        keyed = shaped.keyed_drv_output
+        if self.seed is None or keyed is None:
+            return None
+        key = shaped.drv_output or DrvOutput(drv_hash="", output_name=output_name)
+        found = await self.seed.realisation(key, keyed.drv_path, by_path=by_path)
+        if found is None or found.out_path is None:
+            return None
+        out_path, signatures = found.out_path, found.signatures
+        if not await self.engine.query_valid_paths([str(out_path)]) and not await self._from_seed([str(out_path)]):
+            return None
+        await self.engine.register_drv_output(drv, output_name, str(out_path), signatures, by_path=by_path)
+        return await self.engine.query_realisation(drv, output_name, by_path=by_path)
 
     async def own_register_drv_output(self, request: Any, suppress_last: bool = False) -> Any:
         """RegisterDrvOutput: record one build-trace entry, as `LocalStore::registerDrvOutput` does.

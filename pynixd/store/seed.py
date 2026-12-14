@@ -23,6 +23,8 @@ from ..store_url import spec_for
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 
+    from nix_daemon_protocol.drv_output import DrvOutput
+    from nix_daemon_protocol.realisation import Realisation
     from nix_daemon_protocol.store_path import StorePath
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
@@ -87,6 +89,14 @@ class Seed:
         except Exception as error:  # noqa: BLE001 -- any store's failure; the read answers "not held", logged here
             log.warning("seed_lookup_failed", store=self._owner, seed=str(self.store.store_id), error=str(error))
             return set()
+
+    async def realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
+        """The seed's realisation of *key*, asked as a substituter is; `None` when it holds none or cannot say."""
+        try:
+            return await self.store.find_realisation(key, drv_path, by_path=by_path)
+        except Exception as error:  # noqa: BLE001 -- as `held`
+            log.warning("seed_lookup_failed", store=self._owner, seed=str(self.store.store_id), error=str(error))
+            return None
 
     async def path_from_hash_part(self, hash_part: str) -> StorePath | None:
         """The seed's path of *hash_part*, or `None`, also when it cannot say."""

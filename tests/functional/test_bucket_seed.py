@@ -6,6 +6,7 @@ a path that only the old store held. `docs/design/store-seed.md`.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from nix_daemon_protocol.is_valid_path import IsValidPathRequest
@@ -14,7 +15,8 @@ from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartR
 from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.store_path import StorePath
-from tests.functional.test_bucket_store_serves import LEAF, _bucket, _nix
+from tests._conftest.nix_config import for_test_store
+from tests.functional.test_bucket_store_serves import CA, CA_FEATURES, LEAF, _bucket, _nix
 
 # A path with a reference: its closure is two paths.
 TOP = (
@@ -67,6 +69,31 @@ async def test_each_read_that_names_a_path_asks_the_seed(tmp_path: Path) -> None
     assert {str(path) for path in paths.paths} == {top}, paths  # type: ignore[attr-defined]  # a response
     assert str(found.value) == top, found  # type: ignore[attr-defined]  # a response
     assert holds == top
+
+
+async def test_a_realisation_query_takes_the_seed_s_realisation_in(tmp_path: Path) -> None:
+    """QueryRealisation of a floating output only the seed built answers the seed's realisation, and its output
+    path and the realisation are the bucket's own from then on. Without it, every such output builds again (sg1,
+    2026-12-14: 433 builds in one deploy). nixidae/nixidae#1925."""
+    config = for_test_store(substituters=(), experimental_features=("ca-derivations",))
+    config.sandbox = "false"
+    old = f"local?root={tmp_path / 'old'}"
+    expr = tmp_path / "ca.nix"
+    expr.write_text(CA)  # noqa: ASYNC240 -- test setup
+    build = ("--option", "sandbox", "false", *CA_FEATURES)
+    out = await _nix("build", "--store", old, *build, "--no-link", "--print-out-paths", "--file", expr)
+    async with _bucket(tmp_path, nix_config=config, seed=old) as bucket:
+        # The client sends its derivation before it asks: `realisation info` reads it in the store it asks.
+        await _nix("copy", *CA_FEATURES, "--derivation", "--to", bucket.uri, "--from", old, "--file", expr)
+        before = await bucket.call(QueryAllValidPathsRequest())
+        info = json.loads(
+            await _nix("realisation", "info", *CA_FEATURES, "--store", bucket.ssh_ng(), "--json", "--file", expr)
+        )
+        after = await bucket.call(QueryAllValidPathsRequest())
+    traced = [entry["value"]["outPath"] for entry in info if "key" in entry]
+    assert [path.endswith(Path(out).name) for path in traced] == [True], info
+    assert out not in {str(path) for path in before.paths}, before  # type: ignore[attr-defined]  # a response
+    assert out in {str(path) for path in after.paths}, after  # type: ignore[attr-defined]  # a response
 
 
 async def test_an_add_of_a_seed_path_takes_the_client_s_bytes(tmp_path: Path) -> None:
