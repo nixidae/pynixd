@@ -104,6 +104,8 @@ class Collection:
                 await self._specific(self.options.paths)
         except _LimitReached:
             pass
+        if self.deletes:
+            await self.engine.db.nix.forget_dead_drv_traces()
         if self.options.action == GCAction.RETURN_LIVE:
             self.results.paths = set(self.alive)
         elif self.options.action == GCAction.RETURN_DEAD:

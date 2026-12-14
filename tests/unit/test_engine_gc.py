@@ -177,6 +177,37 @@ async def test_the_whole_store_loses_what_no_root_keeps(tmp_path: Path) -> None:
     assert info.index(f"deleting '{A}'") < info.index(f"deleting '{B}'")
 
 
+async def test_a_collection_forgets_the_trace_of_a_produced_drv_it_deleted(tmp_path: Path) -> None:
+    """The trace row naming a deleted `.drv` goes with it; a live `.drv`'s row and a gone output's row stay (#1837).
+
+    Nix's resolution trusts the row and reads the `.drv` without substituting it ("store path ... does not exist").
+    """
+    store = _Store(tmp_path)
+    store.add(DRV)
+    store.add(C)
+    store.root(C)
+    live_drv = "/nix/store/00000000000000000000000000000005-live.drv"
+    store.add(live_drv)
+    store.root(live_drv, "live")
+    gone_output = "/nix/store/00000000000000000000000000000006-gone"
+    with closing(sqlite3.connect(store.layout.db_path)) as conn, conn:
+        conn.executescript(
+            "create table BuildTraceV3 (id integer primary key autoincrement not null, drvPath text not null,"
+            " outputName text not null, outputPath text not null, signatures text);"
+        )
+        conn.executemany(
+            "insert into BuildTraceV3 (drvPath, outputName, outputPath, signatures) values (?, 'out', ?, '')",
+            [("a.drv.drv", DRV), ("b.drv.drv", live_drv), ("c.drv", gone_output)],
+        )
+
+    paths, _ = await _collect(store, GCOptions(GCAction.DELETE_DEAD), _Lines())
+
+    assert DRV in paths
+    with closing(sqlite3.connect(store.layout.db_path)) as conn:
+        left = dict(conn.execute("select drvPath, outputPath from BuildTraceV3").fetchall())
+    assert left == {"b.drv.drv": live_drv, "c.drv": gone_output}
+
+
 async def test_dying_links_free_only_what_the_deletes_leave_unshared(tmp_path: Path) -> None:
     """`LinksCleanup.DYING` frees the entries of the deleted files, and lists no other entry."""
     store = _Store(tmp_path)

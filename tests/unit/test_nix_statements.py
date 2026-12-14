@@ -122,3 +122,24 @@ async def test_the_writes_change_what_the_reads_answer(store_db: LocalStoreDB) -
     await store_db.nix.invalidate_path(DRV)
     assert not await store_db.nix.is_valid_path(DRV)
     assert await store_db.nix.valid_derivers(HELLO) == set()
+
+
+async def test_a_collection_forgets_the_trace_of_a_produced_drv_it_deleted(store_db: LocalStoreDB) -> None:
+    """A trace row naming a gone `.drv` goes; one naming a valid `.drv` or a gone output stays (#1837)."""
+    await _store(store_db)
+    produced_gone = "/nix/store/00000000000000000000000000000004-gone.drv"
+    output_gone = "/nix/store/00000000000000000000000000000005-gone"
+    await store_db.nix.register_drv_output("a.drv.drv", "out", produced_gone, [], by_path=True)
+    await store_db.nix.register_drv_output("b.drv.drv", "out", DRV, [], by_path=True)
+    await store_db.nix.register_drv_output("c.drv", "out", output_gone, [], by_path=True)
+
+    assert await store_db.nix.forget_dead_drv_traces() == 1
+    assert await store_db.nix.realisation("a.drv.drv", "out", by_path=True) is None
+    kept = await store_db.nix.realisation("b.drv.drv", "out", by_path=True)
+    assert kept is not None and str(kept[0]) == DRV
+    gone_output = await store_db.nix.realisation("c.drv", "out", by_path=True)
+    assert gone_output is not None and str(gone_output[0]) == output_gone
+
+    await store_db.nix.invalidate_path(DRV)
+    assert await store_db.nix.forget_dead_drv_traces() == 1
+    assert await store_db.nix.realisation("b.drv.drv", "out", by_path=True) is None

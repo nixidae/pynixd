@@ -414,6 +414,21 @@ async def invalidate_path(session: Session, path: str) -> None:
     await session.execute(session.sql.nix.invalidate_path, (path,))
 
 
+async def forget_dead_drv_traces(session: Session) -> int:
+    """Delete each build-trace row whose output is a `.drv` the store no longer holds; the count deleted.
+
+    pynixd deviates from Nix here. `BuildTraceV3.outputPath` is text with no foreign key, so a collection keeps the
+    row of a path it deletes. For a dynamic derivation's produced `.drv` that row is harmful: Nix's resolution
+    (`derivation-resolution-goal.cc`, `outputs-query.cc`) trusts it, reads the `.drv` without substituting it, and
+    fails with "store path ... does not exist". Without the row, the producer is realised again, from a substituter
+    or by a build. A row for any other output stays: a goal checks that path and substitutes it.
+    nixidae/nixidae#1837. One statement over the table, not one per path: `outputPath` has no index.
+    """
+    if not ((row := await session.fetchone(session.sql.liveness.has_build_trace)) and row[0]):
+        return 0
+    return await session.execute(session.sql.nix.forget_dead_drv_traces)
+
+
 async def update_path_hashes(session: Session, path: str, *, nar_hash: bytes, nar_size: int) -> None:
     """`verifyStore`'s fix-up of a missing hash or size (`local-store.cc:1444`): write them, keep the rest.
 

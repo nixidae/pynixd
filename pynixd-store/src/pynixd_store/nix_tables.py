@@ -161,6 +161,10 @@ class NixTables:
         async with self._db.transaction() as session:
             await register.invalidate_path(session, path)
 
+    async def forget_dead_drv_traces(self) -> int:
+        async with self._db.transaction() as session:
+            return await register.forget_dead_drv_traces(session)
+
     async def update_path_hashes(self, path: str, *, nar_hash: bytes, nar_size: int) -> None:
         async with self._db.transaction() as session:
             await register.update_path_hashes(session, path, nar_hash=nar_hash, nar_size=nar_size)

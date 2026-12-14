@@ -47,6 +47,7 @@ class NixSql:
     update_path_info: str
     path_info_for_update: str
     invalidate_path: str
+    forget_dead_drv_traces: str
     add_reference: str
     add_derivation_output: str
     valid_path_id: str
@@ -189,6 +190,11 @@ WHERE vp_drv.path IN (SELECT value FROM json_each(?))
         # `LocalStore::invalidatePath` (`local-store.cc:1016`). The `Refs` foreign keys
         # cascade the referrer's entries away, so the connection must enforce them.
         invalidate_path="delete from ValidPaths where path = ?;",
+        # A build-trace row whose output is a `.drv` the store no longer holds (`register.forget_dead_drv_traces`).
+        forget_dead_drv_traces=(
+            "delete from BuildTraceV3 where substr(outputPath, -4) = '.drv' "
+            "and not exists (select 1 from ValidPaths where path = BuildTraceV3.outputPath)"
+        ),
         add_reference="insert or replace into Refs (referrer, reference) values (?, ?);",
         add_derivation_output="insert or replace into DerivationOutputs (drv, id, path) values (?, ?, ?);",
         valid_path_id="select id from ValidPaths where path = ?;",
@@ -300,6 +306,10 @@ WHERE vp_drv.path = ANY(%s)
     update_path_info="update ValidPaths set narSize = %s, hash = %s, ultimate = %s, sigs = %s, ca = %s where path = %s",
     path_info_for_update="select narSize, hash, ultimate, sigs, ca from ValidPaths where path = %s",
     invalidate_path="delete from ValidPaths where path = %s",
+    forget_dead_drv_traces=(
+        "delete from BuildTraceV3 where right(outputPath, 4) = '.drv' "
+        "and not exists (select 1 from ValidPaths where path = BuildTraceV3.outputPath)"
+    ),
     # SQLite's `insert or replace`: a `Refs` row holds only its key, and a `DerivationOutputs` row takes the new path.
     add_reference="insert into Refs (referrer, reference) values (%s, %s) on conflict do nothing",
     add_derivation_output=(
