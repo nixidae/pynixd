@@ -76,6 +76,13 @@ def sent_url(url: str) -> URL:
     return URL(_canonical(url), encoded=True)
 
 
+_UNSIGNED_AUTO_HEADERS = ("Content-Type",)
+"""aiohttp adds `Content-Type: application/octet-stream` to any request with a body, `b""` included, after
+the signature is made. Ceph RGW answers such a request `AccessDenied` (measured on sg1, 2026-12-14: a GET of
+`nix-cache-info` 403, the same signature without the header 404); R2 and moto accept it. A content type the
+caller names is in the signed headers and still goes."""
+
+
 class S3Bucket:
     """The objects under *url*, the HTTP base of a prefix *key* in one bucket; names are relative to it."""
 
@@ -171,6 +178,7 @@ class S3Bucket:
                 sent_url(url),
                 data=body,
                 headers=signed,
+                skip_auto_headers=_UNSIGNED_AUTO_HEADERS,
                 raise_for_status=False,
                 timeout=_UPLOAD_TIMEOUT,
             ) as response:
@@ -335,7 +343,12 @@ class S3Bucket:
         signed = await self.signed("PUT", url, part)
         try:
             async with self._session().put(
-                sent_url(url), data=part, headers=signed, raise_for_status=False, timeout=_UPLOAD_TIMEOUT
+                sent_url(url),
+                data=part,
+                headers=signed,
+                skip_auto_headers=_UNSIGNED_AUTO_HEADERS,
+                raise_for_status=False,
+                timeout=_UPLOAD_TIMEOUT,
             ) as response:
                 body = await response.read()
                 etag = response.headers.get("ETag")
