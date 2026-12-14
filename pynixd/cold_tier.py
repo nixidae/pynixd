@@ -19,6 +19,7 @@ import structlog
 
 from nix_daemon_protocol import StorePath
 from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
+from pynixd_store.errors import BucketObjectGone
 from pynixd_store.gc_sql import referrer_first
 from pynixd_store.local_store_db import DatabaseError
 
@@ -276,10 +277,10 @@ class ColdUploader:
             except DatabaseError as e:
                 # A busy or locked database: the record could not be read or written, so the work stands.
                 self._fault(work, e)
-            except BackendError as e:
-                # The path's own files fail to read, as when a hard reset left them short of their path info.
-                # It is that path's failure, not the uploader's: escaping here ended the daemon on every
-                # restart. nixidae/nixidae#1698.
+            except (BackendError, BucketObjectGone) as e:
+                # The path's own files fail to read, as when a hard reset left them short of their path info, or
+                # a bucket store's object for it is gone. It is that path's failure, not the uploader's: escaping
+                # here ended the daemon on every restart. nixidae/nixidae#1698; sg1's bucket central, 2026-12-14.
                 self._damaged(work.path, e)
             finally:
                 self._changed()
@@ -319,7 +320,7 @@ class ColdUploader:
         self._resume_at = max(self._resume_at, time.monotonic() + self._backoff)
         log.warning("cold_upload_fault", path=work.path, backoff=self._backoff, error=str(fault))
 
-    def _damaged(self, path: str, error: BackendError) -> None:
+    def _damaged(self, path: str, error: BackendError | BucketObjectGone) -> None:
         """Park a path whose local files cannot be read. Not a refusal: the bucket did nothing wrong, so it does
         not count toward stopping the tier."""
         metrics.COLD_UPLOAD_FAULTS.labels(kind="damaged").inc()

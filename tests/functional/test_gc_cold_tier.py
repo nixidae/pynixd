@@ -23,7 +23,7 @@ from pynixd.cold_tier import ColdTier, ColdUploader
 from pynixd.config import S3BinaryCacheSpec
 from pynixd.connection import Connection
 from pynixd.daemon_extensions import PynixdGCAction
-from pynixd.exceptions import BackendError, CacheFault
+from pynixd.exceptions import BackendError, CacheFault, NarGone
 from pynixd.gc import Collector
 from pynixd.store import S3BinaryCacheStore, Store, local_store_for
 from pynixd.unix_socket import open_unix_connection
@@ -352,11 +352,21 @@ async def test_a_path_gone_before_its_upload_skips_only_itself(tmp_path: Path, m
             }
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        BackendError("pynixd: the NAR of the path broke off: the store's files dump to 0 bytes"),
+        # A bucket store's object for the path is gone. sg1, 2026-12-14: it ended central at every start.
+        NarGone("file 'nar/x.nar.zst' does not exist in binary cache 'http://rgw/central/'"),
+    ],
+    ids=["files", "bucket-object"],
+)
 async def test_a_damaged_path_is_parked_and_the_uploader_goes_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    """A path whose files no longer match its path info (a hard reset left them zero-length) fails its own
-    upload, not the uploader: on sg1 it ended the daemon on every restart. nixidae/nixidae#1698."""
+    """A path whose files no longer match its path info (a hard reset left them zero-length), or whose bucket
+    object is gone, fails its own upload, not the uploader: on sg1 each ended the daemon on every restart.
+    nixidae/nixidae#1698."""
     lab = await _lab(tmp_path)
     with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
         async with _pynixd(lab, tmp_path, bucket.endpoint, target=1e-9) as (_server, tier):
@@ -364,7 +374,7 @@ async def test_a_damaged_path_is_parked_and_the_uploader_goes_on(
 
             async def damaged(local: Store, path: StorePath) -> object:
                 if str(path) == lab.fresh:
-                    raise BackendError(f"pynixd: the NAR of '{path}' broke off: the store's files dump to 0 bytes")
+                    raise error
                 return await stage(local, path)
 
             monkeypatch.setattr(tier.cold, "stage", damaged)
