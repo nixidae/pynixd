@@ -260,7 +260,7 @@ class Scheduler:
         builder = self._builders.get(store.store_id)
         if builder is None or builder.store is not store:
             builder = self._builders[store.store_id] = (
-                PodBuilder(store, builds_into, self.local_store.sandbox_builder)
+                PodBuilder(store, builds_into, self.local_store if isinstance(self.local_store, EngineStore) else None)
                 if isinstance(store, BuildPodStore)
                 else Builder(store, builds_into)
             )

@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from .serde import BuildDerivationResponse, SetOptionsRequest
     from .store.base import Store
     from .store.build_pods import BuildPodStore, PodAttempt, PodTimes
-    from .store.sandbox_builder import SandboxBuilder
+    from .store.engine_store import EngineStore
     from .store.scheduled import ScheduledStore
 
 __all__ = ["Builder", "PodBuilder", "RemoteBuild"]
@@ -179,11 +179,12 @@ class PodBuilder(Builder):
     builder holds what a build here learns: the fixed cost of a pod.
     """
 
-    def __init__(self, pods: BuildPodStore, builds_into: Store, farm: SandboxBuilder | None) -> None:
+    def __init__(self, pods: BuildPodStore, builds_into: Store, farm: EngineStore | None) -> None:
         super().__init__(pods, builds_into)
         self.pods = pods
         self.farm = farm
-        """The local sandbox's store, which roots the paths a pod's `/nix` is a farm of."""
+        """Central's own store, which roots the paths a pod's `/nix` is a farm of. A bucket store serves too: it
+        builds nothing, and the node realises the farm from central either way."""
 
     @contextlib.asynccontextmanager
     async def pod_for(self, build: QueuedBuild) -> AsyncIterator[PodAttempt]:
@@ -230,8 +231,8 @@ class PodBuilder(Builder):
         if self.pods.spec.farm is None:
             return None, None
         if self.farm is None:
-            raise InfrastructureError(f"{self.store_id}: a build pod's farm needs a local store pynixd builds into")
-        local = self.farm.target
+            raise InfrastructureError(f"{self.store_id}: a build pod's farm needs central's store to be pynixd's own")
+        local = self.farm
         references = farm_references(build.request, self.pods.template_paths[template])
         runner_root = None
         if (runner := self.pods.runners.get(template)) is not None:
