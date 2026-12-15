@@ -160,7 +160,8 @@ async def _async_prefetch(dest: Path, data: bytes, frame: int, depth: int) -> in
 
     async with Pieces(_pieces(data, frame)) as source, receive, anyio.create_task_group() as group:
         group.start_soon(produce, source)
-        return await anyio.to_thread.run_sync(_restore, dest, _PrefetchReader(receive))
+        size = await anyio.to_thread.run_sync(_restore, dest, _PrefetchReader(receive))
+    return size
 
 
 async def _zstd(dest: Path, compressed: Path) -> int:
