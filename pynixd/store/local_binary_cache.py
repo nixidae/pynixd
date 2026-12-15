@@ -21,7 +21,15 @@ import structlog
 from pynixd_store.source import CHUNK
 
 from ..exceptions import CacheFault, NarGone
-from .binary_cache import BinaryCacheStore, CacheWrites, default_cache_info, open_codec, parse_cache_info, pull
+from .binary_cache import (
+    BinaryCacheStore,
+    CacheWrites,
+    default_cache_info,
+    open_codec,
+    parse_cache_info,
+    pull,
+    read_ahead,
+)
 from .s3_upload import FileDigest, cache_info_text, compressor
 
 if TYPE_CHECKING:
@@ -90,7 +98,10 @@ class LocalBinaryCacheStore(BinaryCacheStore):
             handle = await anyio.to_thread.run_sync(_open, nar)
         except FileNotFoundError as exc:
             raise NarGone(f"file '{url}' does not exist in binary cache") from exc
-        async with contextlib.aclosing(pull(open_codec(compression, handle))) as pieces:
+        pieces = pull(open_codec(compression, handle))
+        if compression != "none":
+            pieces = read_ahead(pieces, self._background)
+        async with contextlib.aclosing(pieces):
             async for piece in pieces:
                 yield piece
 

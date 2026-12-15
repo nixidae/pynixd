@@ -20,7 +20,7 @@ from pynixd_store.url import display_url
 from ..config import HTTPBinaryCacheSpec
 from ..cooldown import Cooldown
 from ..exceptions import CacheFault, CacheUnopened, NarGone, StoreDirMismatch
-from .binary_cache import BinaryCacheStore, default_cache_info, open_codec, parse_cache_info, pull
+from .binary_cache import BinaryCacheStore, default_cache_info, open_codec, parse_cache_info, pull, read_ahead
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Buffer, Callable, Mapping
@@ -242,7 +242,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
                     yield chunk
                 return
             codec = open_codec(compression, io.BufferedReader(_SocketReader(response.content), _HTTP_CHUNK_SIZE))
-            async with contextlib.aclosing(pull(codec)) as pieces:
+            async with contextlib.aclosing(read_ahead(pull(codec), self._background)) as pieces:
                 async for piece in pieces:
                     yield piece
 

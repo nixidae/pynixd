@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
+    from pynixd_store.background import Background
     from pynixd_store.bucket_nar_tables import BucketNar
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.source import Source
@@ -733,6 +734,74 @@ async def pull(codec: _Codec) -> AsyncGenerator[bytes]:
         raise BucketObjectDamaged(str(ex)) from ex
     finally:
         codec.close()
+
+
+READ_AHEAD: Final = 2
+"""The pieces a `read_ahead` task holds ready. Depth 1, 2 and 4 took the same time (723 MiB, zstd: 0.68-0.74 s)."""
+
+_STOP_SECONDS: Final = 30
+"""How long a reader waits for its `read_ahead` task to stop. A cancel reaches a codec that waits on its socket."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Failed:
+    error: Exception
+
+
+async def read_ahead(
+    pieces: AsyncGenerator[bytes], background: Background, depth: int = READ_AHEAD
+) -> AsyncGenerator[bytes]:
+    """*pieces*, pulled up to *depth* ahead of the reader by a task of *background*, which closes them.
+
+    For a codec's `pull`: the next piece decodes on a worker thread while the
+    reader unpacks this one. A cache NAR of 723 MiB unpacked in 0.7 s, not
+    1.2-1.6 s, with zstd; 3.4-3.9 s, not 4.2 s, with xz (nixidae/nixidae#1942).
+    An uncompressed stream has nothing to overlap: a queue made it 8-10%
+    slower. The task is *background*'s, not a group in this generator: a
+    group must not stay open across a `yield`. An error of *pieces* reaches
+    the reader as itself. Outside its owner's `async with`, *background*
+    takes no task, and the reader pulls *pieces* itself.
+    """
+    if not background.open:
+        async with contextlib.aclosing(pieces):
+            async for piece in pieces:
+                yield piece
+        return
+    send, receive = anyio.create_memory_object_stream[bytes | _Failed](depth)
+    ended = anyio.Event()
+    whole = False
+
+    async def produce() -> None:
+        nonlocal whole
+        try:
+            with send:
+                try:
+                    async with contextlib.aclosing(pieces):
+                        async for piece in pieces:
+                            try:
+                                await send.send(piece)
+                            except anyio.BrokenResourceError:
+                                return
+                    whole = True
+                except Exception as error:  # noqa: BLE001 -- the reader raises it, as from `pieces` itself
+                    with contextlib.suppress(anyio.BrokenResourceError):
+                        await send.send(_Failed(error))
+        finally:
+            ended.set()
+
+    scope = background.spawn(produce, name="read_ahead")
+    try:
+        with receive:
+            async for item in receive:
+                if isinstance(item, _Failed):
+                    raise item.error
+                yield item
+        if not whole:
+            raise RuntimeError(f"{background.owner} closed before its NAR stream ended")
+    finally:
+        scope.cancel()
+        with anyio.move_on_after(_STOP_SECONDS, shield=True):
+            await ended.wait()
 
 
 def parse_narinfo(

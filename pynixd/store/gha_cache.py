@@ -30,7 +30,16 @@ from pynixd_store.store_path import StorePath
 
 from .. import metrics
 from ..exceptions import CacheFault, NarGone
-from .binary_cache import BinaryCacheStore, CacheWrites, NarInfo, StagedNar, default_cache_info, open_codec, pull
+from .binary_cache import (
+    BinaryCacheStore,
+    CacheWrites,
+    NarInfo,
+    StagedNar,
+    default_cache_info,
+    open_codec,
+    pull,
+    read_ahead,
+)
 from .gha_cache_api import GhaCacheApi, GhaCredentials, RateLimited, SignedUrl
 from .http_binary_cache import _SocketReader
 from .s3_upload import FileDigest, compressor, narinfo_text
@@ -231,7 +240,7 @@ class GhaCacheStore(BinaryCacheStore):
         end = located.nar_start + located.file_size - 1
         async with api.open_range(located.url, located.nar_start, end) as body:
             codec = open_codec("zstd", io.BufferedReader(_SocketReader(body), 256 * 1024))
-            async with contextlib.aclosing(pull(codec)) as pieces:
+            async with contextlib.aclosing(read_ahead(pull(codec), self._background)) as pieces:
                 async for piece in pieces:
                     yield piece
 
