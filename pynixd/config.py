@@ -670,7 +670,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
         Experiment(
             replaces="a store answers only for the paths it holds",
             issue=1922,
-            tests=("tests/unit/test_store_seed.py", "tests/functional/test_store_seed.py"),
+            tests=("tests/unit/test_store_seed.py", "tests/functional/test_bucket_seed.py"),
         ),
     ] = None
     """A Nix store URL, such as `local?root=/data`: a store whose paths this one takes in when a read names one.
