@@ -1,0 +1,200 @@
+"""NAR files on disk, named by NAR hash, kept across mounts within a byte budget.
+
+A file here is only a copy: whoever reads it checks it against a signed NAR hash first, so a file another process
+damaged costs a download, never a wrong byte. A file being written has a `.part-` name; one left by a crash goes at
+the next scan.
+
+`OpenFiles` shares one descriptor per NAR among the reads. It closes a descriptor only when no read holds it: a
+read on a worker thread that outlives its descriptor would read whatever file the number names next.
+"""
+
+from __future__ import annotations
+
+import collections
+import contextlib
+import os
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Final
+
+import anyio
+import structlog
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Iterable
+    from pathlib import Path
+
+    from pynixd_store.nar_info import NarInfo
+
+_log = structlog.get_logger()
+
+CACHE_BYTES: Final = 8 * 2**30
+OPEN_FILES: Final = 64
+"""Descriptors kept open with no read on them. A read in flight holds its own past this bound."""
+
+PART_PREFIX: Final = ".part-"
+SUFFIX: Final = ".nar"
+
+
+def cache_key(info: NarInfo) -> str:
+    algorithm, digest = info.nar_hash
+    return f"{algorithm}-{digest.hex()}"
+
+
+@dataclass(frozen=True, slots=True)
+class Identity:
+    """The file a descriptor names. A file put in a NAR's place by name has another identity."""
+
+    device: int
+    inode: int
+
+    @classmethod
+    def of(cls, fd: int) -> Identity:
+        st = os.fstat(fd)
+        return cls(st.st_dev, st.st_ino)
+
+
+class NarCache:
+    """*directory*'s NAR files, least recently used first, at most about *budget* bytes.
+
+    The budget is soft: a file in use stays, and so does the newest file, even past it.
+    """
+
+    def __init__(self, directory: Path, budget: int = CACHE_BYTES) -> None:
+        self.directory = directory
+        self.budget = budget
+        self._sizes: collections.OrderedDict[str, int] = collections.OrderedDict()
+        self._reserved = 0
+
+    def file(self, key: str) -> Path:
+        return self.directory / f"{key}{SUFFIX}"
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._sizes
+
+    @property
+    def used(self) -> int:
+        return sum(self._sizes.values()) + self._reserved
+
+    async def scan(self) -> None:
+        found = await anyio.to_thread.run_sync(self._scan)
+        self._sizes = collections.OrderedDict((key, size) for _, key, size in sorted(found))
+
+    def _scan(self) -> list[tuple[int, str, int]]:
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        found = []
+        for entry in os.scandir(self.directory):
+            if entry.name.startswith(PART_PREFIX):
+                with contextlib.suppress(FileNotFoundError):  # another scan of the same directory took it
+                    os.unlink(entry.path)
+            elif entry.name.endswith(SUFFIX) and entry.is_file(follow_symlinks=False):
+                st = entry.stat(follow_symlinks=False)
+                found.append((st.st_mtime_ns, entry.name.removesuffix(SUFFIX), st.st_size))
+        return found
+
+    def use(self, key: str) -> None:
+        if key in self._sizes:
+            self._sizes.move_to_end(key)
+
+    def reserve(self, size: int, busy: Callable[[str], bool]) -> list[str]:
+        """Room for a NAR of *size* bytes about to be written; the keys that go to make it."""
+        self._reserved += size
+        return self._evict(busy, keep=None)
+
+    def release(self, size: int) -> None:
+        self._reserved -= size
+
+    def add(self, key: str, size: int, busy: Callable[[str], bool]) -> list[str]:
+        """*key*'s file is in place, *size* bytes of what `reserve` held; the keys that go to make room."""
+        self._reserved -= size
+        self._sizes[key] = size
+        self._sizes.move_to_end(key)
+        return self._evict(busy, keep=key)
+
+    def discard(self, key: str) -> None:
+        self._sizes.pop(key, None)
+
+    def _evict(self, busy: Callable[[str], bool], keep: str | None) -> list[str]:
+        gone: list[str] = []
+        for key in list(self._sizes):
+            if self.used <= self.budget:
+                break
+            if key == keep or busy(key):
+                continue
+            del self._sizes[key]
+            gone.append(key)
+        return gone
+
+    def remove(self, keys: Iterable[str]) -> None:
+        """Unlink *keys*' files. Blocking: a caller runs it on a worker thread."""
+        for key in keys:
+            with contextlib.suppress(FileNotFoundError):  # gone already, by hand say
+                self.file(key).unlink()
+
+
+class Gone(Exception):
+    """The NAR's file is not the one that was checked: removed, or replaced by name."""
+
+
+class OpenFiles:
+    def __init__(self, capacity: int = OPEN_FILES) -> None:
+        self._capacity = capacity
+        self._fds: collections.OrderedDict[str, int] = collections.OrderedDict()
+        self._holds: collections.Counter[str] = collections.Counter()
+        self._stale: set[str] = set()
+
+    def busy(self, key: str) -> bool:
+        return self._holds[key] > 0
+
+    @contextlib.asynccontextmanager
+    async def reading(self, key: str, path: Path, identity: Identity) -> AsyncIterator[int]:
+        """A descriptor of *path* that no other task closes until the block ends."""
+        fd = self._fds.get(key)
+        if fd is None:
+            fd = await anyio.to_thread.run_sync(_open, path, identity)
+            if key in self._fds:
+                os.close(fd)
+                fd = self._fds[key]
+            else:
+                self._fds[key] = fd
+                self._stale.discard(key)
+        self._fds.move_to_end(key)
+        self._holds[key] += 1
+        try:
+            yield fd
+        finally:
+            self._holds[key] -= 1
+            self._trim()
+
+    def forget(self, key: str) -> None:
+        """Close *key*'s descriptor once no read holds it."""
+        self._stale.add(key)
+        self._trim()
+
+    def _trim(self) -> None:
+        for key in [key for key in self._stale if not self.busy(key)]:
+            if key in self._fds:
+                self._close(key)
+            self._stale.discard(key)
+        idle = [key for key in self._fds if not self.busy(key)]
+        for key in idle[: max(0, len(self._fds) - self._capacity)]:
+            self._close(key)
+
+    def _close(self, key: str) -> None:
+        os.close(self._fds.pop(key))
+        self._holds.pop(key, None)
+        self._stale.discard(key)
+
+    def close(self) -> None:
+        for key in list(self._fds):
+            self._close(key)
+
+
+def _open(path: Path, identity: Identity) -> int:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise Gone(str(path)) from None
+    if Identity.of(fd) != identity:
+        os.close(fd)
+        raise Gone(str(path))
+    return fd

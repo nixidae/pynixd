@@ -2,7 +2,7 @@
 
 A path is visible only when a trusted key signs its narinfo, as Nix substitutes only such a path. The listing gives
 names, types, sizes and the executable bit before any NAR arrives. A symlink's target and a file's contents come from
-the NAR once its hash checks, never from the unsigned listing.
+the NAR once its hash checks, never from the unsigned listing, and never from a cached file not checked by this view.
 
 The store directory itself lists nothing: no binary cache can list its paths.
 """
@@ -17,7 +17,7 @@ import os
 import stat
 import tempfile
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, BinaryIO, Final
+from typing import TYPE_CHECKING, Final, Self
 
 import anyio
 import pyfuse3
@@ -27,6 +27,7 @@ from nix_daemon_protocol.store_path import check_base
 from pynixd_store.signing import check_signatures
 
 from .mount import Operations
+from .nar_cache import CACHE_BYTES, PART_PREFIX, SUFFIX, Gone, Identity, NarCache, OpenFiles, cache_key
 from .negative import Misses
 from .retry import NIX_RETRY, Retry, SingleFlight, retrying
 from .source import SourceFault
@@ -102,14 +103,44 @@ def absent(timeout: float) -> pyfuse3.EntryAttributes:
 
 @dataclass(frozen=True, slots=True)
 class _Nar:
-    file: BinaryIO
-    """The verified NAR, uncompressed."""
+    key: str
+    identity: Identity
+    """The file whose hash checked. Another file put in its place is not served."""
     nodes: tuple[Node, ...]
     """The NAR's own tree: the same shape as the listing's, with offsets and targets that the hash covers."""
 
 
+CHUNK: Final = 2**20
+
+
+def _check_file(info: NarInfo, file: Path, listed: tuple[Node, ...]) -> tuple[Identity, tuple[Node, ...]]:
+    """The identity and tree of *file*, a NAR on disk, once its hash checks. Blocking."""
+    with file.open("rb") as nar:
+        identity = Identity.of(nar.fileno())
+        verifier = Verifier(info)
+        while piece := nar.read(CHUNK):
+            verifier.feed(piece)
+        nodes = verifier.finish(listed)
+        # The mtime orders the files for eviction at the next scan.
+        os.utime(nar.fileno())
+    return identity, nodes
+
+
+def _install(part: Path, file: Path) -> None:
+    part.chmod(0o444)
+    part.replace(file)
+
+
+def _discard(part: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):  # a scan of the same directory took it
+        part.unlink()
+
+
 class StoreFS(Operations):
-    """*cache* holds each NAR as an unnamed file while the view runs; `close` drops them."""
+    """*cache* holds the NARs by NAR hash, at most about *cache_bytes*, and keeps them for the next view.
+
+    Enter it before the mount, and leave it after.
+    """
 
     def __init__(
         self,
@@ -118,16 +149,20 @@ class StoreFS(Operations):
         cache: Path,
         retry: Retry = NIX_RETRY,
         misses: Misses | None = None,
+        *,
+        cache_bytes: int = CACHE_BYTES,
     ) -> None:
         super().__init__()
         self._misses = Misses() if misses is None else misses
         self._source = source
         self._keys = keys
-        self._cache = cache
+        self._disk = NarCache(cache, cache_bytes)
+        self._files = OpenFiles()
         self._retry = retry
-        self._nars: dict[int, _Nar] = {}
+        self._nars: dict[str, _Nar] = {}
         self._refused: set[int] = set()
-        self._verifying = SingleFlight[int, _Nar]()
+        """The paths whose source served a NAR that does not check."""
+        self._verifying = SingleFlight[str, _Nar]()
         self._by_name: dict[str, _Path] = {}
         self._bases: list[int] = []
         self._paths: list[_Path] = []
@@ -186,56 +221,105 @@ class StoreFS(Operations):
         self._by_name[base_name] = path
         return path
 
-    def close(self) -> None:
-        for nar in self._nars.values():
-            nar.file.close()
-        self._nars.clear()
+    async def __aenter__(self) -> Self:
+        await self._disk.scan()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self._files.close()
 
     async def _nar(self, path: _Path) -> _Nar:
         """The path's verified NAR. A refused NAR is EIO for good; a failed download is EIO, and the next open
         downloads again."""
-        nar = self._nars.get(path.base)
+        key = cache_key(path.info)
+        nar = self._nars.get(key)
         if nar is not None:
+            self._disk.use(key)
             return nar
         if path.base in self._refused:
             raise pyfuse3.FUSEError(errno.EIO)
-        return await self._verifying.run(path.base, lambda: self._verify(path))
+        return await self._verifying.run(key, lambda: self._verify(path, key))
 
-    async def _verify(self, path: _Path) -> _Nar:
-        # Each attempt starts over: a NAR's hash covers the whole stream, and no source resumes one.
-        nar = await self._ask("nar", path.info.path.name, lambda: self._download(path))
-        self._nars[path.base] = nar
+    async def _verify(self, path: _Path, key: str) -> _Nar:
+        nar = await self._reuse(path, key)
+        if nar is None:
+            nar = await self._fetch_nar(path, key)
+        self._nars[key] = nar
         return nar
 
-    async def _download(self, path: _Path) -> _Nar:
-        # O_TMPFILE: the NAR has no name, so nothing can open it before its hash checks, and it goes on close.
+    async def _reuse(self, path: _Path, key: str) -> _Nar | None:
+        """The NAR from the cache's file, if one is there and its hash checks."""
+        if key not in self._disk:
+            return None
         try:
-            file = await anyio.to_thread.run_sync(
-                lambda: tempfile.TemporaryFile(dir=self._cache)  # noqa: SIM115 -- `_Nar` holds it until `close`
+            identity, nodes = await anyio.to_thread.run_sync(_check_file, path.info, self._disk.file(key), path.nodes)
+        except (NarRefused, OSError) as e:
+            # A damaged copy says nothing of the source: download the NAR again.
+            _log.warning("fuse_cache_file_bad", path=path.info.path.name, error=str(e))
+            self._disk.discard(key)
+            await anyio.to_thread.run_sync(self._disk.remove, [key])
+            return None
+        self._disk.use(key)
+        return _Nar(key, identity, nodes)
+
+    async def _fetch_nar(self, path: _Path, key: str) -> _Nar:
+        size = path.info.nar_size
+        await self._evict(self._disk.reserve(size, self._files.busy))
+        try:
+            # Each attempt starts over: a NAR's hash covers the whole stream, and no source resumes one.
+            nar = await self._ask("nar", path.info.path.name, lambda: self._download(path, key))
+        except BaseException:
+            self._disk.release(size)
+            raise
+        await self._evict(self._disk.add(key, size, self._files.busy))
+        return nar
+
+    async def _evict(self, keys: list[str]) -> None:
+        if not keys:
+            return
+        for key in keys:
+            self._nars.pop(key, None)
+            self._files.forget(key)
+        await anyio.to_thread.run_sync(self._disk.remove, keys)
+
+    async def _download(self, path: _Path, key: str) -> _Nar:
+        directory = self._disk.directory
+        try:
+            fd, name = await anyio.to_thread.run_sync(
+                lambda: tempfile.mkstemp(prefix=PART_PREFIX, suffix=SUFFIX, dir=directory)
             )
         except OSError as e:
-            _log.warning("fuse_cache_unwritable", cache=str(self._cache), error=str(e))
+            _log.warning("fuse_cache_unwritable", cache=str(directory), error=str(e))
             raise pyfuse3.FUSEError(errno.EIO) from None
+        part = directory / name
         try:
-            verifier = Verifier(path.info, file)
-            async with contextlib.aclosing(self._source.nar(path.info)) as pieces:
-                async for piece in pieces:
-                    await anyio.to_thread.run_sync(verifier.feed, piece)
-            nodes = await anyio.to_thread.run_sync(verifier.finish, path.nodes)
+            with os.fdopen(fd, "wb") as file:
+                verifier = Verifier(path.info, file)
+                async with contextlib.aclosing(self._source.nar(path.info)) as pieces:
+                    async for piece in pieces:
+                        await anyio.to_thread.run_sync(verifier.feed, piece)
+                nodes = await anyio.to_thread.run_sync(verifier.finish, path.nodes)
+                identity = Identity.of(file.fileno())
+            await anyio.to_thread.run_sync(_install, part, self._disk.file(key))
         except NarRefused as e:
-            file.close()
+            await self._drop_part(part)
             self._refused.add(path.base)
             _log.warning("fuse_nar_refused", path=path.info.path.name, error=str(e))
             raise pyfuse3.FUSEError(errno.EIO) from None
         except OSError as e:
-            # The source's own errors arrive as `SourceFault`: this is the cache file, a full disk say.
-            file.close()
-            _log.warning("fuse_cache_unwritable", cache=str(self._cache), error=str(e))
+            # The source's own errors arrive as `SourceFault`: this is the cache's disk, full say.
+            await self._drop_part(part)
+            _log.warning("fuse_cache_unwritable", cache=str(directory), error=str(e))
             raise pyfuse3.FUSEError(errno.EIO) from None
         except BaseException:
-            file.close()
+            await self._drop_part(part)
             raise
-        return _Nar(file, nodes)
+        return _Nar(key, identity, nodes)
+
+    @staticmethod
+    async def _drop_part(part: Path) -> None:
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(_discard, part)
 
     async def _verified(self, inode: int) -> tuple[_Nar, Node]:
         path, _ = self._resolve(inode)
@@ -284,11 +368,21 @@ class StoreFS(Operations):
         return pyfuse3.FileInfo(fh=pyfuse3.FileHandleT(inode), keep_cache=True)
 
     async def read(self, fh: pyfuse3.FileHandleT, off: int, size: int) -> bytes:
-        nar, node = await self._verified(fh)
-        if node.nar_offset is None:
-            raise TypeError("a NAR's regular file has no offset")
-        length = max(0, min(size, node.size - off))
-        return await anyio.to_thread.run_sync(os.pread, nar.file.fileno(), length, node.nar_offset + off)
+        # A second try: eviction or a hand can take a NAR's file between the check and the read.
+        for _ in range(2):
+            nar, node = await self._verified(fh)
+            if node.nar_offset is None:
+                raise TypeError("a NAR's regular file has no offset")
+            length = max(0, min(size, node.size - off))
+            try:
+                async with self._files.reading(nar.key, self._disk.file(nar.key), nar.identity) as fd:
+                    return await anyio.to_thread.run_sync(os.pread, fd, length, node.nar_offset + off)
+            except Gone:
+                _log.warning("fuse_cache_file_gone", key=nar.key)
+                if self._nars.get(nar.key) is nar:
+                    del self._nars[nar.key]
+                self._disk.discard(nar.key)
+        raise pyfuse3.FUSEError(errno.EIO)
 
     async def opendir(self, inode: pyfuse3.InodeT, ctx: pyfuse3.RequestContext) -> pyfuse3.FileHandleT:
         if self._node(inode).kind is not Kind.DIRECTORY:

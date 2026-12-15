@@ -19,6 +19,14 @@ lookup downloads no NAR. The first `open` or `readlink` in a path downloads
 its whole NAR once. The NAR must match the signed `NarHash` and `NarSize`, and
 the listing must describe it, before the view serves any byte of it.
 
+The NARs stay on disk, named by NAR hash, for the next view. A view checks a
+file's hash again before it uses the file, so a damaged copy costs a download
+and serves no wrong byte. The cache keeps to a byte budget (8 GiB by default)
+and evicts the least recently used NAR that no read holds.
+
+A path the cache does not have stays absent for an hour, Nix's
+`narinfo-cache-negative-ttl`. A fault of the cache is EIO and is asked again.
+
 The process that serves the mount deadlocks when it enters the mount on the
 loop thread, or from a thread that holds the GIL. `subprocess` starts a
 program with `os.posix_spawn`, which holds the GIL until the child's `execve`

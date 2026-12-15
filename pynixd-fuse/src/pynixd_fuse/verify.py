@@ -73,11 +73,11 @@ def agrees(listed: tuple[Node, ...], nar: tuple[Node, ...]) -> bool:
 class Verifier:
     """*info*'s NAR, uncompressed: `feed` each piece the source gives, then `finish`.
 
-    Each NAR byte goes to *out* once it is parsed and hashed; nothing in *out* is trustworthy before `finish`
-    returns.
+    Each NAR byte goes to *out*, if any, once it is parsed and hashed; nothing in *out* is trustworthy before
+    `finish` returns. With no *out* it checks a NAR that is already on disk.
     """
 
-    def __init__(self, info: NarInfo, out: BinaryIO) -> None:
+    def __init__(self, info: NarInfo, out: BinaryIO | None = None) -> None:
         self._tree = _Tree()
         self._check = NarCheck(info.path_info(), positions=True, observe=self._tree.take)
         self._left = info.nar_size
@@ -97,7 +97,8 @@ class Verifier:
             raise NarRefused(str(e)) from e
         if taken < len(piece):
             raise NarRefused("data follows the NAR")
-        self._out.write(piece)
+        if self._out is not None:
+            self._out.write(piece)
 
     def finish(self, listed: tuple[Node, ...]) -> tuple[Node, ...]:
         """The NAR's tree, once every check passes and *listed* agrees with it."""
@@ -105,7 +106,8 @@ class Verifier:
             self._check.finish()
         except AddError as e:
             raise NarRefused(str(e)) from e
-        self._out.flush()
+        if self._out is not None:
+            self._out.flush()
         nodes = tuple(self._tree.nodes)
         if not agrees(listed, nodes):
             raise NarRefused("the listing does not describe the NAR")

@@ -7,6 +7,7 @@ Needs `/dev/fuse` and a setuid `fusermount3`, which a build sandbox lacks.
 from __future__ import annotations
 
 import collections
+import contextlib
 import errno
 import hashlib
 import json
@@ -18,6 +19,7 @@ import pytest
 
 from pynixd_fuse import mounted
 from pynixd_fuse.fs import StoreFS
+from pynixd_fuse.nar_cache import CACHE_BYTES
 from pynixd_fuse.negative import Misses
 from pynixd_fuse.retry import Retry
 from pynixd_fuse.source import STORE_DIR, SourceFault
@@ -39,6 +41,7 @@ OTHER_KEY: Final = SecretKey.generate("test-1")
 SIGNED: Final = "1" * 32 + "-demo"
 FORGED: Final = "2" * 32 + "-forged"
 DAMAGED: Final = "3" * 32 + "-damaged"
+SECOND: Final = "5" * 32 + "-second"
 FAST: Final = Retry(delay=0.001, rate_limited_delay=0.001)
 LISTING: Final = json.dumps(
     {
@@ -54,9 +57,9 @@ LISTING: Final = json.dumps(
 ).encode()
 
 
-def _nar(at: Path) -> bytes:
+def _nar(at: Path, contents: bytes = b"hello") -> bytes:
     (at / "bin").mkdir(parents=True)
-    (at / "bin" / "demo").write_bytes(b"hello")
+    (at / "bin" / "demo").write_bytes(contents)
     (at / "bin" / "demo").chmod(0o755)
     (at / "lib").symlink_to("bin")
     return b"".join(dump_path(at))
@@ -89,12 +92,14 @@ class Memory:
 
     store_dir = STORE_DIR
 
-    def __init__(self, nar: bytes) -> None:
+    def __init__(self, nar: bytes, second: bytes) -> None:
         self._nar = nar
+        self._second = second
         self.infos = {
             SIGNED[:32]: _narinfo(SIGNED, KEY, nar),
             FORGED[:32]: _narinfo(FORGED, OTHER_KEY, nar),
             DAMAGED[:32]: _narinfo(DAMAGED, KEY, nar),
+            SECOND[:32]: _narinfo(SECOND, KEY, second),
         }
         self.calls: collections.Counter[str] = collections.Counter()
         self.faults: dict[str, list[SourceFault]] = collections.defaultdict(list)
@@ -117,7 +122,7 @@ class Memory:
 
     async def nar(self, info: NarInfo) -> AsyncGenerator[bytes]:
         fault = self._take("nar")
-        nar = self._nar
+        nar = self._second if info.path.name == SECOND else self._nar
         if info.path.name == DAMAGED:
             at = nar.index(b"hello")
             nar = nar[:at] + b"j" + nar[at + 1 :]
@@ -134,7 +139,7 @@ class Memory:
 
 @pytest.fixture
 def source(tmp_path: Path) -> Memory:
-    return Memory(_nar(tmp_path / "tree"))
+    return Memory(_nar(tmp_path / "tree"), _nar(tmp_path / "second", b"world"))
 
 
 @pytest.fixture
@@ -143,15 +148,20 @@ def cache(tmp_path: Path) -> Path:
     return tmp_path / "cache"
 
 
+@contextlib.asynccontextmanager
+async def _view(
+    at: Path, source: Memory, cache: Path, misses: Misses | None = None, cache_bytes: int = CACHE_BYTES
+) -> AsyncIterator[anyio.Path]:
+    at.mkdir(exist_ok=True)
+    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST, misses, cache_bytes=cache_bytes)
+    async with fs, mounted(fs, at, ["ro"]):
+        yield anyio.Path(at)
+
+
 @pytest.fixture
 async def store(tmp_path: Path, source: Memory, cache: Path) -> AsyncIterator[anyio.Path]:
-    (tmp_path / "mnt").mkdir()
-    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST)
-    try:
-        async with mounted(fs, tmp_path / "mnt", ["ro"]):
-            yield anyio.Path(tmp_path / "mnt")
-    finally:
-        fs.close()
+    async with _view(tmp_path / "mnt", source, cache) as mnt:
+        yield mnt
 
 
 async def _eio(path: anyio.Path) -> None:
@@ -203,18 +213,53 @@ async def test_a_missing_path_is_asked_for_once(store: anyio.Path, source: Memor
     assert source.calls["nar_info"] == 2
 
 
-async def test_without_a_ttl_a_missing_path_is_asked_for_each_time(
-    tmp_path: Path, source: Memory, cache: Path
-) -> None:
-    (tmp_path / "mnt").mkdir()
-    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST, Misses(ttl=0))
-    try:
-        async with mounted(fs, tmp_path / "mnt", ["ro"]):
-            for _ in range(3):
-                assert not await (anyio.Path(tmp_path / "mnt") / ("4" * 32 + "-missing")).exists()
-    finally:
-        fs.close()
+async def test_without_a_ttl_a_missing_path_is_asked_for_each_time(tmp_path: Path, source: Memory, cache: Path) -> None:
+    async with _view(tmp_path / "mnt", source, cache, Misses(ttl=0)) as mnt:
+        for _ in range(3):
+            assert not await (mnt / ("4" * 32 + "-missing")).exists()
     assert source.calls["nar_info"] == 3
+
+
+async def test_a_new_view_reads_the_cache_without_a_download(tmp_path: Path, source: Memory, cache: Path) -> None:
+    for _ in range(2):
+        async with _view(tmp_path / "mnt", source, cache) as mnt:
+            assert await (mnt / SIGNED / "lib").readlink() == anyio.Path("bin")
+            assert await (mnt / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+    assert source.calls["nar"] == 1
+
+
+async def test_a_damaged_cache_file_is_downloaded_again(tmp_path: Path, source: Memory, cache: Path) -> None:
+    async with _view(tmp_path / "mnt", source, cache) as mnt:
+        assert await (mnt / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+    (file,) = cache.glob("*.nar")
+    file.chmod(0o644)
+    file.write_bytes(file.read_bytes().replace(b"hello", b"jello"))
+    async with _view(tmp_path / "mnt", source, cache) as mnt:
+        assert await (mnt / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+    assert source.calls["nar"] == 2
+    assert b"hello" in file.read_bytes()
+
+
+async def test_a_file_swapped_in_after_the_check_is_not_served(store: anyio.Path, source: Memory, cache: Path) -> None:
+    """A file put in a checked NAR's place by name has another identity: the view checks the NAR again."""
+    demo = store / SIGNED / "bin" / "demo"
+    await (store / SIGNED / "lib").readlink()
+    (file,) = cache.glob("*.nar")
+    forged = cache / "forged"
+    forged.write_bytes(file.read_bytes().replace(b"hello", b"jello"))
+    forged.replace(file)
+    assert await demo.read_bytes() == b"hello"
+    assert source.calls["nar"] == 2
+
+
+async def test_the_cache_keeps_to_its_budget(tmp_path: Path, source: Memory, cache: Path) -> None:
+    one = source.infos[SIGNED[:32]].nar_size
+    async with _view(tmp_path / "mnt", source, cache, cache_bytes=one) as mnt:
+        assert await (mnt / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+        assert await (mnt / SECOND / "bin" / "demo").read_bytes() == b"world"
+        assert len(list(cache.glob("*.nar"))) == 1
+        assert await (mnt / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+    assert source.calls["nar"] == 3
 
 
 @pytest.mark.parametrize("op", ["nar_info", "listing", "nar"])
@@ -269,12 +314,12 @@ async def test_unmount_during_a_download_ends_the_reader(tmp_path: Path, source:
             failures.append(e.errno)
 
     with anyio.fail_after(30):
-        async with anyio.create_task_group() as tg, mounted(fs, tmp_path / "mnt", ["ro"]):
+        async with fs, anyio.create_task_group() as tg, mounted(fs, tmp_path / "mnt", ["ro"]):
             tg.start_soon(read)
             await source.stalled.wait()
-    fs.close()
     assert len(failures) == 1
     assert failures[0] in {errno.ENOTCONN, errno.ECONNABORTED, errno.EIO}
+    assert [p.name for p in cache.iterdir()] == []
 
 
 def _public(key: SecretKey) -> PublicKey:
