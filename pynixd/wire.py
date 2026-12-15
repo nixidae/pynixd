@@ -723,7 +723,19 @@ async def stream_parse_nar(
             chunks.append(struct.pack("<Q", length))
 
         data: bytes = b""
-        if length > 0:
+        if length > _CHUNK_SIZE:
+            # A file's contents, read whole, took its size in memory (#1702). A token this long is never one
+            # `NarDepth` looks at, so it gets `b""`.
+            remaining = length
+            while remaining:
+                piece = await src.readexactly(min(remaining, _CHUNK_SIZE))
+                remaining -= len(piece)
+                dst.write(piece)
+                if chunks is not None:
+                    chunks.append(piece)
+                await dst.drain()
+                await checkpoint()
+        elif length > 0:
             data = await src.readexactly(length)
             dst.write(data)
             if chunks is not None:

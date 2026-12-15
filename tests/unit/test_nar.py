@@ -22,7 +22,7 @@ from pynixd.nar import (
     write_nar,
     write_nar_to_path,
 )
-from pynixd.wire import BytesReader, BytesWriter, stream_parse_nar
+from pynixd.wire import _CHUNK_SIZE, BytesReader, BytesWriter, stream_parse_nar
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -445,6 +445,28 @@ async def test_stream_parse_nar_reads_data_that_looks_like_a_token_as_data(node:
     dst = BytesWriter()
     await stream_parse_nar(BytesReader(data + b"TRAILING"), dst)
     assert dst.get_bytes() == data
+
+
+class _RecordingReader(BytesReader):
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.largest = 0
+
+    async def readexactly(self, n: int) -> bytes:
+        self.largest = max(self.largest, n)
+        return await super().readexactly(n)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+async def test_stream_parse_nar_reads_a_large_file_in_chunks(capture: bool) -> None:
+    """#1702: a file's contents were one read, so a 10 GiB file took 10 GiB of memory."""
+    contents = bytes(range(256)) * (3 * _CHUNK_SIZE // 256 + 7)
+    data = write_nar(NarDirectory(entries=[NarDirectoryEntry(name="big", node=NarRegular(contents=contents))]))
+    src, dst = _RecordingReader(data + b"TRAILING"), BytesWriter()
+    captured = await stream_parse_nar(src, dst, capture=capture)
+    assert dst.get_bytes() == data
+    assert captured == (data if capture else None)
+    assert src.largest <= _CHUNK_SIZE
 
 
 class TestNarPath:
