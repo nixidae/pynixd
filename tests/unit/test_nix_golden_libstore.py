@@ -19,6 +19,7 @@ from tests.unit import (
     test_nix_golden_derived_path as derived_path,
     test_nix_golden_downstream_placeholder as downstream_placeholder,
     test_nix_golden_filetransfer_request as filetransfer_request,
+    test_nix_golden_filetransfer_retry as filetransfer_retry,
     test_nix_golden_machines as machines,
     test_nix_golden_outputs_query as outputs_query,
     test_nix_golden_outputs_spec as outputs_spec,
@@ -43,6 +44,7 @@ PORTS: list[ModuleType] = [
     derived_path,
     downstream_placeholder,
     filetransfer_request,
+    filetransfer_retry,
     machines,
     outputs_query,
     outputs_spec,
@@ -62,7 +64,6 @@ SUBSTITUTION = (
     "snapshots of dummy stores around one substitution goal; pynixd has no dummy store, and its substitution "
     "runs against real caches in `tests/functional`"
 )
-NO_RETRY = "pynixd's caches do not retry a failed request, so they have no retry delay: nixidae/nixidae#1700"
 NO_DISK_CACHE = (
     "pynixd keeps narinfo answers in in-memory TTL caches (`substitution_queue.py`), not in Nix's SQLite cache"
 )
@@ -81,24 +82,6 @@ WHOLE_FILE: dict[str, tuple[str, frozenset[str]]] = {
                 "floatingDerivationOutput",
                 "floatingDerivationOutputWithDepDrv",
             )
-        ),
-    ),
-    "filetransfer-retry.cc": (
-        NO_RETRY,
-        frozenset(
-            {
-                "RetryDelayDeterministicTest.yieldsExpectedDelay",
-                *(
-                    f"computeRetryDelayMs.{n}"
-                    for n in (
-                        "jitter_stays_in_bounds",
-                        "jitter_with_retry_after_floor",
-                        "zero_base_jitter_returns_zero",
-                        "jitter_with_ceil_zero",
-                        "jitter_ceiled_one",
-                    )
-                ),
-            }
         ),
     ),
     "ref-scan-bench.cc": (BENCH, frozenset({"BENCHMARK.BM_RefScanSinkRandom"})),

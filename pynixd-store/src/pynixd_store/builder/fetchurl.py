@@ -20,7 +20,6 @@ import random
 import re
 import sys
 import time
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,6 +28,7 @@ import pycurl
 from .. import s3_url
 from ..hintfmt import ANSI_NORMAL, magenta, show_error
 from ..nar_fs import restore_path
+from ..transfer_retry import ErrorKind, retry_after_ms, retry_delay_ms, s3_retryable, status_kind
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -66,24 +66,6 @@ HOPELESS = frozenset(
     }
 )
 
-#: S3's retryable XML error codes (`filetransfer.cc:794`).
-S3_RETRYABLE = frozenset(
-    {
-        "IncompleteBody",
-        "InternalError",
-        "InternalFailure",
-        "InternalServerError",
-        "RequestExpired",
-        "RequestTimeout",
-        "RequestTimeTooSkewed",
-        "RequestThrottled",
-        "SlowDown",
-        "ServiceUnavailable",
-        "Throttling",
-        "ThrottledException",
-    }
-)
-S3_ERROR_CODE = re.compile(r"<Error>.*?<Code>([^<]+)</Code>", re.DOTALL)
 STATUS_LINE = re.compile(r"HTTP/[^ ]+ +([0-9]+)(.*)", re.IGNORECASE | re.DOTALL)
 
 
@@ -145,41 +127,17 @@ def strerror(code: int) -> str:
     return message.decode()
 
 
-def retry_delay_ms(
-    attempt: int, base_ms: int, ceil_ms: int, retry_after_ms: int | None, *, jitter: bool, rng: random.Random
-) -> int:
-    """`computeRetryDelayMs` (`filetransfer.cc:64`) over `clampedExponential` (`filetransfer-impl.hh:23`)."""
-    shift = min(attempt - 1 if attempt else 0, 31)
-    backoff = min(base_ms << shift, ceil_ms)
-    floor = retry_after_ms or 0
-    if not jitter:
-        return max(floor, backoff)
-    ceiling = min(floor + backoff, 2**32 - 1)
-    if ceiling <= floor:
-        return floor
-    return rng.randint(floor, ceiling)
-
-
 def error_kind(status: int, code: int, body: str | None) -> str:
     """The `FileTransfer::Error` of a failed transfer (`filetransfer.cc:787`)."""
-    s3 = None
-    if status in (400, 403, 500, 503) and body is not None and (match := S3_ERROR_CODE.search(body)):
-        s3 = match.group(1)
-    if s3 in S3_RETRYABLE:
-        return "Transient"
-    if status in (404, 410) or code == pycurl.E_FILE_COULDNT_READ_FILE:
-        return "NotFound"
-    if status in (401, 407):
-        return "Unauthorized"
-    if status == 403:
-        return "Forbidden"
-    if 400 <= status < 500 and status not in (408, 429):
-        return "Misc"
-    if status in (501, 505, 511):
-        return "Misc"
+    if s3_retryable(status, body):
+        return ErrorKind.TRANSIENT
+    if code == pycurl.E_FILE_COULDNT_READ_FILE:
+        return ErrorKind.NOT_FOUND
+    if (kind := status_kind(status)) is not None:
+        return kind
     if code in HOPELESS:
-        return "Misc"
-    return "Transient"
+        return ErrorKind.MISC
+    return ErrorKind.TRANSIENT
 
 
 def display_uri(url: str) -> str:
@@ -204,17 +162,6 @@ def error_message(url: str, status: int, code: int, errbuf: str, body: str | Non
     if body is not None and (len(body) < 1024 or "<html>" in body):
         return f"{hint}\n\nresponse body:\n\n{magenta(body.rstrip(' \n\r\t'))}"
     return hint
-
-
-def _retry_after_ms(value: str) -> int | None:
-    """`Retry-After`: seconds, or an HTTP date (`filetransfer.cc:440`)."""
-    if value.isdigit():
-        return min(int(value) * 1000, 2**32 - 1)
-    try:
-        date = parsedate_to_datetime(value).timestamp()
-    except (TypeError, ValueError):
-        return None
-    return min(max(int(date - time.time()), 0) * 1000, 2**32 - 1)
 
 
 class _S3Signing:
@@ -318,7 +265,7 @@ class _Transfer:
             elif name == "accept-ranges" and value.lower() == "bytes":
                 self.accept_ranges = True
             elif name == "retry-after":
-                self.retry_after_ms = _retry_after_ms(value)
+                self.retry_after_ms = retry_after_ms(value)
         except BaseException as e:  # noqa: BLE001 -- `callbackException`: kept, then raised after `perform`
             self.callback_error = e
             return

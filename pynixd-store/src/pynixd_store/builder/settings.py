@@ -103,6 +103,43 @@ class TransferSettings:
     retry_max_delay_ms: int = 60000
     retry_jitter: bool = True
 
+    @classmethod
+    def from_nix_config(cls, config: Mapping[str, Any], overrides: Mapping[str, str]) -> TransferSettings:
+        """The settings `nix config show --json` names in *config*, with a client's *overrides* first."""
+
+        def value(name: str, default: Any, alias: str | None = None) -> Any:
+            for key in (name, alias):
+                if key is not None and key in overrides:
+                    return overrides[key]
+            entry = config.get(name)
+            return entry["value"] if entry is not None else default
+
+        def words(raw: Any) -> list[str]:
+            return raw.split() if isinstance(raw, str) else list(raw or ())
+
+        def boolean(raw: Any) -> bool:
+            return raw in (True, "true", "1")
+
+        d = cls()
+        return cls(
+            netrc_file=str(value("netrc-file", d.netrc_file)),
+            ssl_cert_file=value("ssl-cert-file", None) or None,
+            hashed_mirrors=tuple(words(value("hashed-mirrors", ()))),
+            http2=boolean(value("http2", d.http2)),
+            http3=boolean(value("http3", d.http3)),
+            user_agent_suffix=str(value("user-agent-suffix", d.user_agent_suffix)),
+            connect_timeout=int(value("connect-timeout", d.connect_timeout)),
+            stalled_download_timeout=int(value("stalled-download-timeout", d.stalled_download_timeout)),
+            download_speed=int(value("download-speed", d.download_speed)),
+            tries=int(value("filetransfer-retry-attempts", d.tries, alias="download-attempts")),
+            retry_delay_ms=int(value("filetransfer-retry-delay", d.retry_delay_ms)),
+            retry_delay_rate_limited_ms=int(
+                value("filetransfer-retry-delay-rate-limited", d.retry_delay_rate_limited_ms)
+            ),
+            retry_max_delay_ms=int(value("filetransfer-retry-max-delay", d.retry_max_delay_ms)),
+            retry_jitter=boolean(value("filetransfer-retry-jitter", d.retry_jitter)),
+        )
+
 
 @dataclass(frozen=True)
 class BuildSettings:
@@ -214,27 +251,6 @@ class BuildSettings:
                 env = string_map(overrides.get("extra-impure-env", ())) | env
             return env
 
-        def transfer() -> TransferSettings:
-            d = TransferSettings()
-            return TransferSettings(
-                netrc_file=str(value("netrc-file", d.netrc_file)),
-                ssl_cert_file=value("ssl-cert-file") or None,
-                hashed_mirrors=tuple(words(value("hashed-mirrors", ()))),
-                http2=boolean(value("http2", d.http2)),
-                http3=boolean(value("http3", d.http3)),
-                user_agent_suffix=str(value("user-agent-suffix", d.user_agent_suffix)),
-                connect_timeout=int(value("connect-timeout", d.connect_timeout)),
-                stalled_download_timeout=int(value("stalled-download-timeout", d.stalled_download_timeout)),
-                download_speed=int(value("download-speed", d.download_speed)),
-                tries=int(value("filetransfer-retry-attempts", d.tries, alias="download-attempts")),
-                retry_delay_ms=int(value("filetransfer-retry-delay", d.retry_delay_ms)),
-                retry_delay_rate_limited_ms=int(
-                    value("filetransfer-retry-delay-rate-limited", d.retry_delay_rate_limited_ms)
-                ),
-                retry_max_delay_ms=int(value("filetransfer-retry-max-delay", d.retry_max_delay_ms)),
-                retry_jitter=boolean(value("filetransfer-retry-jitter", d.retry_jitter)),
-            )
-
         def system_features() -> frozenset[str]:
             return granted(words(_own(config, "system-features", ())), words(_own(config, "experimental-features", ())))
 
@@ -285,7 +301,7 @@ class BuildSettings:
             log_lines=int(value("log-lines", 25)),
             keep_build_log=boolean(value("keep-build-log", True, alias="build-keep-log")),
             nix_command="nix-command" in features,
-            transfer=transfer(),
+            transfer=TransferSettings.from_nix_config(config, overrides),
             nix_version=nix_version,
             build_users_group=str(_own(config, "build-users-group", "") or ""),
             auto_allocate_uids=boolean(_own(config, "auto-allocate-uids", False)),

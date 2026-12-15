@@ -57,6 +57,7 @@ from .state import upstream_in_flight
 from .store import LocalStore, Store, is_build_pod_store, is_s3_binary_cache
 from .store.abilities import SignatureStore
 from .store.engine_store import EngineStore
+from .store.http_binary_cache import configure_transfer
 from .store.served import ServedLocalStore
 from .store_url import reference_key, substituter_spec
 from .tcp_listen import adopt_tcp
@@ -1191,6 +1192,7 @@ class Server:
 
         self.ctx.trust = await local_store.trust_policy()
         set_experimental_features(self.ctx.trust.experimental_features)
+        configure_transfer(self.ctx.trust.transfer)
         self.ctx.daemon_header = await local_store.daemon_header()
         log.info(
             "trust_policy",

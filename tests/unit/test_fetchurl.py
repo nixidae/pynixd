@@ -14,6 +14,7 @@ from pynixd_store.builder.local import _aws_credentials, _mirror_urls, unsupport
 from pynixd_store.builder.settings import BuildSettings
 from pynixd_store.builder.spec import AwsCredentials
 from pynixd_store.hintfmt import magenta
+from pynixd_store.transfer_retry import retry_delay_ms
 
 HEX = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
 
@@ -172,8 +173,8 @@ def test_the_message_of_a_curl_error_names_the_code_and_the_buffer() -> None:
 def test_the_retry_delay_doubles_up_to_its_ceiling() -> None:
     """`computeRetryDelayMs` (`filetransfer.cc:64`) without jitter, and `Retry-After` as its floor."""
     rng = random.Random(0)
-    delays = [fetchurl.retry_delay_ms(n, 100, 500, None, jitter=False, rng=rng) for n in range(1, 6)]
+    delays = [retry_delay_ms(n, 100, 500, None, jitter=False, rng=rng) for n in range(1, 6)]
     assert delays == [100, 200, 400, 500, 500]
-    assert fetchurl.retry_delay_ms(1, 100, 500, 3000, jitter=False, rng=rng) == 3000
-    jittered = fetchurl.retry_delay_ms(3, 100, 500, 1000, jitter=True, rng=rng)
+    assert retry_delay_ms(1, 100, 500, 3000, jitter=False, rng=rng) == 3000
+    jittered = retry_delay_ms(3, 100, 500, 1000, jitter=True, rng=rng)
     assert 1000 <= jittered <= 1400

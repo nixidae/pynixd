@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import io
-from typing import TYPE_CHECKING, Any
+import random
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urljoin
 
 import aiohttp
@@ -12,6 +13,8 @@ import anyio
 import structlog
 from yarl import URL
 
+from pynixd_store.builder.settings import TransferSettings
+from pynixd_store.transfer_retry import ErrorKind, http_error_kind, next_delay_ms, retry_after_ms
 from pynixd_store.url import display_url
 
 from ..config import HTTPBinaryCacheSpec
@@ -20,12 +23,72 @@ from ..exceptions import CacheFault, CacheUnopened, NarGone, StoreDirMismatch
 from .binary_cache import BinaryCacheStore, default_cache_info, open_codec, parse_cache_info, pull
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Buffer, Mapping
+    from collections.abc import AsyncGenerator, Awaitable, Buffer, Callable, Mapping
 
     from ..config import S3BinaryCacheSpec
     from .binary_cache import NarInfo
 
 log = structlog.get_logger(__name__)
+
+_transfer = TransferSettings()
+_rng: Final = random.Random()  # noqa: S311 -- jitter spreads retries; no secret
+
+
+def configure_transfer(settings: TransferSettings) -> None:
+    """Nix's `fileTransferSettings`, read once from the daemon's nix.conf: one for every binary cache."""
+    global _transfer  # noqa: PLW0603 -- Nix's settings are global too
+    _transfer = settings
+
+
+class _Refused(CacheFault):
+    """A request the cache answered with a failure status, with what decides whether to ask again."""
+
+    def __init__(self, message: str, status: int, body: str | None, retry_after: int | None) -> None:
+        super().__init__(message, status)
+        self.body = body
+        self.retry_after = retry_after
+
+
+async def _refusal(url: str, response: aiohttp.ClientResponse) -> _Refused:
+    body = await response.text(errors="replace")
+    after = response.headers.get("Retry-After")
+    return _Refused(
+        f"{display_url(url)}: HTTP {response.status}",
+        response.status,
+        body,
+        None if after is None else retry_after_ms(after),
+    )
+
+
+async def _retrying[T](url: str, attempt: Callable[[], Awaitable[T]]) -> T:
+    """*attempt*, asked again after a transient failure as `maybeRetry` (`filetransfer.cc:942`) does.
+
+    NIX-DEVIATION (#27): Nix resumes a NAR with a `Range` request once bytes reached the sink. pynixd asks
+    again only before the first byte: the decompressor and the reader hold what came. nixidae/nixidae#1700.
+    """
+    tries = 0
+    while True:
+        error: Exception
+        try:
+            return await attempt()
+        except _Refused as e:
+            status, body, after, error = e.status or 0, e.body, e.retry_after, e
+        except (TimeoutError, aiohttp.ClientError, OSError) as e:
+            status, body, after, error = 0, None, None, e
+        tries += 1
+        if http_error_kind(status, body) is not ErrorKind.TRANSIENT or tries >= _transfer.tries:
+            raise error
+        delay = next_delay_ms(_transfer, tries, status, after, _rng)
+        log.warning(
+            "http_cache_retry",
+            url=display_url(url),
+            error=str(error),
+            delay_ms=delay,
+            attempt=tries,
+            tries=_transfer.tries,
+        )
+        await anyio.sleep(delay / 1000)
+
 
 _HTTP_CHUNK_SIZE = 1024 * 1024
 """What one hop to the event loop takes of a NAR's body, and half of what aiohttp buffers before it stops reading.
@@ -155,16 +218,25 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
     async def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
         session = self._require_session()
         nar_url = self.object_url(url)
-        async with session.get(
-            self._sent(nar_url),
-            headers=await self._headers(nar_url),
-            raise_for_status=False,
-            timeout=_TRANSFER_TIMEOUT,
-        ) as response:
-            if response.status in (403, 404):
-                raise NarGone(f"file '{url}' does not exist in binary cache '{display_url(self.url)}'")
-            if response.status != 200:
-                raise CacheFault(f"{display_url(nar_url)}: HTTP {response.status}", response.status)
+
+        async def opened() -> aiohttp.ClientResponse:
+            response = await session.get(
+                self._sent(nar_url),
+                headers=await self._headers(nar_url),
+                raise_for_status=False,
+                timeout=_TRANSFER_TIMEOUT,
+            )
+            if response.status == 200:
+                return response
+            try:
+                if response.status in (403, 404):
+                    raise NarGone(f"file '{url}' does not exist in binary cache '{display_url(self.url)}'")
+                raise await _refusal(nar_url, response)
+            finally:
+                response.release()
+
+        response = await _retrying(nar_url, opened)
+        async with response:
             if compression == "none":
                 async for chunk in response.content.iter_chunked(_HTTP_CHUNK_SIZE):
                     yield chunk
@@ -199,19 +271,23 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
     async def _get_file(self, name: str) -> str | None:
         session = self._require_session()
         url = urljoin(self.url, name)
+
+        async def fetched() -> str | None:
+            async with session.get(
+                self._sent(url),
+                headers=await self._headers(url),
+                raise_for_status=False,
+                timeout=_TRANSFER_TIMEOUT,
+            ) as response:
+                if response.status == 404:
+                    return None
+                if response.status != 200:
+                    raise await _refusal(url, response)
+                return await response.text()
+
         async with self._semaphore:
             try:
-                async with session.get(
-                    self._sent(url),
-                    headers=await self._headers(url),
-                    raise_for_status=False,
-                    timeout=_TRANSFER_TIMEOUT,
-                ) as response:
-                    if response.status == 404:
-                        return None
-                    if response.status != 200:
-                        raise CacheFault(f"{display_url(url)}: HTTP {response.status}", response.status)
-                    return await response.text()
+                return await _retrying(url, fetched)
             except (TimeoutError, aiohttp.ClientError, OSError) as ex:
                 raise CacheFault(f"{display_url(url)}: {ex!r}") from ex
 
