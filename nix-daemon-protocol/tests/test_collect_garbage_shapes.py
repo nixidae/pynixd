@@ -14,7 +14,9 @@ import pytest
 from nix_daemon_protocol import (
     FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS,
     PROTOCOL_VERSION,
+    STDERR_LAST,
     CollectGarbageRequest,
+    CollectGarbageResponse,
     GCAction,
     GCPaths,
     StorePath,
@@ -167,3 +169,23 @@ async def test_a_field_nix_refuses_is_refused_in_nix_words(
             ReadContext(reader=BytesReader(raw), version=PROTOCOL_VERSION, features=features)
         )
     assert ANSI.sub("", str(refused.value)) == words
+
+
+def _string(text: str) -> bytes:
+    data = text.encode()
+    return _u64(len(data)) + data + b"\0" * (-len(data) % 8)
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("codec")
+async def test_a_dead_path_answer_names_entries_that_are_not_store_paths() -> None:
+    """`GCResults::paths` is a `StringSet` (`gc-store.hh:69`): `--print-dead` lists `.tmp-link-N` too."""
+    link = "/nix/store/.tmp-link-1234-5678"
+    raw = _u64(STDERR_LAST) + _u64(2) + _string(PATH) + _string(link) + _u64(42) + _u64(0)
+
+    read = await CollectGarbageResponse.from_reader(
+        ReadContext(reader=BytesReader(raw), version=PROTOCOL_VERSION),
+    )
+
+    assert read.paths_deleted == {PATH, link}
+    assert read.bytes_freed == 42

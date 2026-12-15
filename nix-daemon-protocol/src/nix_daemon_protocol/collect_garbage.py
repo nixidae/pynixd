@@ -38,9 +38,13 @@ class GCPaths(WireModel):
 
 
 class CollectGarbageResponse(WireResponse):
-    """CollectGarbage response — paths deleted + bytes freed."""
+    """CollectGarbage response — paths deleted + bytes freed.
 
-    paths_deleted: set[StorePath] = WireField(default_factory=set)
+    The paths are `GCResults::paths`, a `StringSet` (`gc-store.hh`), not store paths: a dead-path answer names
+    every entry of the store directory, a `.tmp-link-N` of `optimise` too (nixidae/nixidae#1817).
+    """
+
+    paths_deleted: set[str] = WireField(default_factory=set)
     bytes_freed: int
     obsolete: int
 

@@ -23,7 +23,6 @@ from nix_daemon_protocol.collect_garbage import CollectGarbageResponse
 from nix_daemon_protocol.logs import LogNext
 from nix_daemon_protocol.optimise_store import OptimiseStoreResponse
 from nix_daemon_protocol.protocol import GCAction, Verbosity
-from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.verify_store import VerifyStoreResponse
 from pynixd_store.add import AddError
 from pynixd_store.collect import GCOptions, LinksCleanup
@@ -474,7 +473,7 @@ class EngineWrites:
             report=partial(_client_log, current().client),
         )
         return CollectGarbageResponse.fast(
-            paths_deleted={StorePath(path=path) for path in results.paths}, bytes_freed=results.bytes_freed, obsolete=0
+            paths_deleted=set(results.paths), bytes_freed=results.bytes_freed, obsolete=0
         )
 
     async def import_nar(

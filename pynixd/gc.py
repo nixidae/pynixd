@@ -693,7 +693,9 @@ class Collector:
 
         mirror = await self._mirror_live()
         if mirror is None:
-            live: set[StorePath] = (await local.call(_request(GCAction.RETURN_LIVE, set()))).paths_deleted
+            live: set[StorePath] = {
+                StorePath(path) for path in (await local.call(_request(GCAction.RETURN_LIVE, set()))).paths_deleted
+            }
         else:
             live = {StorePath(path) for path in mirror}
         droppable = all_paths - keep - live
