@@ -210,6 +210,18 @@ def test_a_compressor_fed_one_byte_at_a_time_writes_the_stream(compression: str)
     assert decompress(compression, out) == data
 
 
+@pytest.mark.parametrize("read", [0, 1])
+@pytest.mark.parametrize("compression", sorted(COMPRESS))
+def test_closing_a_codec_closes_the_cache_object(compression: str, read: int) -> None:
+    """Not left to the garbage collector: a traceback that holds the codec holds the file open too."""
+    raw = io.BufferedReader(io.BytesIO(COMPRESS[compression](DUMMY)))
+    codec = open_codec(compression, raw)  # type: ignore[arg-type]  # a BytesIO reads as a file does
+    if read:
+        codec.read(read)
+    codec.close()
+    assert raw.closed
+
+
 @pytest.mark.parametrize("compression", LIBARCHIVE_ONLY)
 def test_a_compression_only_libarchive_reads_is_refused_by_name(compression: str) -> None:
     with pytest.raises(CacheFault, match=compression):

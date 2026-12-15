@@ -677,7 +677,13 @@ class _EmptyIsEmpty:
         return self._codec.read(size)
 
     def close(self) -> None:
-        (self._codec if self._codec is not None else self._raw).close()
+        """The codec, and *raw* after it: `BZ2File`, `GzipFile`, `LZMAFile`, `ZstdFile` and `LZ4FrameFile` leave
+        open a file they did not open."""
+        try:
+            if self._codec is not None:
+                self._codec.close()
+        finally:
+            self._raw.close()
 
 
 class _BrotliReader:
