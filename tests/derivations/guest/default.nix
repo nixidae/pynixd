@@ -230,6 +230,10 @@ vivariumLib.mkTest (
       // lib.optionalAttrs (nixFunctionalTests != [ ]) {
         NIX_FUNCTIONAL_TESTS = lib.concatStringsSep ":" nixFunctionalTests;
       }
+      // lib.optionalAttrs (name == "fuse") {
+        # `pynixd-fuse/tests/conftest.py`: no skipped mount test passes here.
+        PYNIXD_FUSE_REQUIRED = "1";
+      }
       // lib.optionalAttrs (config.resolved.storeDatabase.value != "") {
         # `tests/_conftest/postgres.py`: the lane of every store pynixd manages on PostgreSQL.
         PYNIXD_STORE_DATABASE = config.resolved.storeDatabase.value;
@@ -276,9 +280,16 @@ vivariumLib.mkTest (
       # daemon too.
       // lib.optionalAttrs (name == "root" && config.resolved.backend.value == "container") {
         backend = "qemu";
+      }
+      # vivarium refuses `programs.fuse` in a container guest: it has no /dev/fuse.
+      // lib.optionalAttrs (name == "fuse" && config.resolved.backend.value == "container") {
+        backend = "qemu";
       };
 
       environment.variables = krunVariables;
+
+      # The setuid fusermount3 that an unprivileged mount needs.
+      programs.fuse.enable = name == "fuse";
 
       environment.systemPackages = [
         (envOf suite)
