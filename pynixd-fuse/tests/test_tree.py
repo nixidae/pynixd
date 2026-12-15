@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from pynixd_fuse.tree import ROOT, Kind, ListingError, Node, parse_listing
+from pynixd_fuse.tree import NO_CHILDREN, ROOT, Kind, ListingError, Node, parse_listing
 
 
 def _listing(root: object) -> bytes:
@@ -37,6 +37,9 @@ def test_hello() -> None:
     assert hello == Node(Kind.REGULAR, size=64440, executable=True, nar_offset=400)
     doc = nodes[nodes[root.children[b"share"]].children[b"doc"]]
     assert doc == Node(Kind.SYMLINK, size=6, target=b"../bin")
+    # Files and symlinks share one empty mapping; each directory has its own.
+    assert hello.children is doc.children is NO_CHILDREN
+    assert len({id(node.children) for node in nodes if node.kind is Kind.DIRECTORY}) == 3
 
 
 def test_single_file_path() -> None:

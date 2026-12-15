@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import enum
 import json
+import types
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
@@ -42,8 +43,12 @@ class Node:
     nar_offset: int | None = None
     """Where the file's contents start in the uncompressed NAR."""
     target: bytes = b""
-    children: Mapping[bytes, int] = field(default_factory=dict)
-    """Entry name to node index, in name order."""
+    children: Mapping[bytes, int] = field(default_factory=lambda: NO_CHILDREN)
+    """Entry name to node index, in name order. Every file and symlink shares one empty mapping: a node keeps 283
+    bytes, and an empty dict of its own would add 64."""
+
+
+NO_CHILDREN: Final[Mapping[bytes, int]] = types.MappingProxyType({})
 
 
 def _name(text: object) -> bytes:
