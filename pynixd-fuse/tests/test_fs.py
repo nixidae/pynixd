@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import anyio
+import pyfuse3
 import pytest
 
 import pynixd_fuse.fs
@@ -237,6 +238,32 @@ async def test_a_directory_lists_dot_entries(store: anyio.Path) -> None:
     bin_ = (await (path / "bin").stat()).st_ino
     assert (await anyio.to_thread.run_sync(_raw_entries, path))[:2] == [(b".", top), (b"..", 1)]
     assert (await anyio.to_thread.run_sync(_raw_entries, path / "bin"))[:2] == [(b".", bin_), (b"..", top)]
+
+
+async def test_a_listing_resumes_where_the_reader_stopped(
+    tmp_path: Path, source: Memory, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader's buffer holds two entries here, so the kernel asks again from each offset; closing the directory
+    leaves no listing behind."""
+    reply = pyfuse3.readdir_reply
+    # Keyed by the token itself, which keeps it alive: a freed token's id can come back.
+    taken: collections.Counter[pyfuse3.ReaddirToken] = collections.Counter()
+
+    def two_at_a_time(token: pyfuse3.ReaddirToken, name: bytes, attrs: pyfuse3.EntryAttributes, offset: int) -> bool:
+        if taken[token] == 2:
+            return False
+        taken[token] += 1
+        return reply(token, name, attrs, offset)
+
+    monkeypatch.setattr(pyfuse3, "readdir_reply", two_at_a_time)
+    at = tmp_path / "mnt"
+    at.mkdir()
+    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST, prefetch=False)
+    async with fs, mounted(fs, at, ["ro"]):
+        entries = await anyio.to_thread.run_sync(_raw_entries, anyio.Path(at / SIGNED))
+        assert [name for name, _ in entries] == [b".", b"..", b"bin", b"doc", b"empty", b"lib"]
+        assert len(taken) == 3
+        assert fs._listings == {}
 
 
 async def test_statfs_reports_a_read_only_view(store: anyio.Path) -> None:
@@ -473,6 +500,9 @@ _LIBC.readdir.argtypes = [ctypes.c_void_p]
 _LIBC.closedir.argtypes = [ctypes.c_void_p]
 
 
+MAX_ENTRIES: Final = 1000
+
+
 def _raw_entries(path: anyio.Path) -> list[tuple[bytes, int]]:
     """Each entry `readdir` gives, `.` and `..` included, which `os.scandir` hides. Blocking."""
     handle = _LIBC.opendir(os.fsencode(path))
@@ -482,6 +512,9 @@ def _raw_entries(path: anyio.Path) -> list[tuple[bytes, int]]:
         entries = []
         while entry := _LIBC.readdir(handle):
             entries.append((entry.contents.d_name, entry.contents.d_ino))
+            # A listing that resumes at the wrong offset never ends.
+            if len(entries) > MAX_ENTRIES:
+                raise AssertionError(f"{path} lists more than {MAX_ENTRIES} entries: {entries[-4:]}")
         return entries
     finally:
         _LIBC.closedir(handle)
