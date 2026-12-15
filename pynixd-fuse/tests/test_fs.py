@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import ctypes
 import errno
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -50,6 +53,8 @@ LISTING: Final = json.dumps(
             "type": "directory",
             "entries": {
                 "bin": {"type": "directory", "entries": {"demo": {"type": "regular", "executable": True, "size": 5}}},
+                "doc": {"type": "regular", "size": 0},
+                "empty": {"type": "directory", "entries": {}},
                 "lib": {"type": "symlink", "target": "bin"},
             },
         },
@@ -61,6 +66,8 @@ def _nar(at: Path, contents: bytes = b"hello") -> bytes:
     (at / "bin").mkdir(parents=True)
     (at / "bin" / "demo").write_bytes(contents)
     (at / "bin" / "demo").chmod(0o755)
+    (at / "doc").write_bytes(b"")
+    (at / "empty").mkdir()
     (at / "lib").symlink_to("bin")
     return b"".join(dump_path(at))
 
@@ -172,13 +179,54 @@ async def _eio(path: anyio.Path) -> None:
 
 async def test_signed_path_shows_its_tree(store: anyio.Path, source: Memory) -> None:
     path = store / SIGNED
-    assert sorted([p.name async for p in path.iterdir()]) == ["bin", "lib"]
+    assert [p.name async for p in path.iterdir()] == ["bin", "doc", "empty", "lib"]
     demo = await (path / "bin" / "demo").stat()
     assert demo.st_size == 5
     assert demo.st_mode & 0o777 == 0o555
     assert await (path / "lib").is_symlink()
     assert [p.name async for p in store.iterdir()] == []
     assert (source.calls["nar_info"], source.calls["nar"]) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("entry", "mode", "size"),
+    [
+        ("", stat.S_IFDIR | 0o555, 0),
+        ("bin", stat.S_IFDIR | 0o555, 0),
+        ("empty", stat.S_IFDIR | 0o555, 0),
+        ("bin/demo", stat.S_IFREG | 0o555, 5),
+        ("doc", stat.S_IFREG | 0o444, 0),
+        ("lib", stat.S_IFLNK | 0o777, 3),
+    ],
+)
+async def test_an_entry_shows_what_nix_writes(store: anyio.Path, entry: str, mode: int, size: int) -> None:
+    """The NAR's type, executable bit and size; Nix's canonical mtime and owner; no time or link the NAR lacks."""
+    st = await (store / SIGNED / entry).lstat()
+    assert (st.st_mode, st.st_size) == (mode, size)
+    assert (st.st_uid, st.st_gid, st.st_nlink) == (0, 0, 1)
+    assert st.st_mtime_ns == st.st_atime_ns == st.st_ctime_ns == 1_000_000_000
+    assert await anyio.to_thread.run_sync(lambda: os.listxattr(store / SIGNED / entry, follow_symlinks=False)) == []
+    with pytest.raises(OSError) as raised:
+        await anyio.to_thread.run_sync(lambda: os.getxattr(store / SIGNED / entry, "user.x", follow_symlinks=False))
+    assert raised.value.errno == errno.ENODATA
+
+
+async def test_a_directory_lists_dot_entries(store: anyio.Path) -> None:
+    """`.` and `..` name the directory and its parent, as on any filesystem; the store directory lists only them."""
+    path = store / SIGNED
+    assert await anyio.to_thread.run_sync(_raw_entries, store) == [(b".", 1), (b"..", 1)]
+    top = (await path.stat()).st_ino
+    bin_ = (await (path / "bin").stat()).st_ino
+    assert (await anyio.to_thread.run_sync(_raw_entries, path))[:2] == [(b".", top), (b"..", 1)]
+    assert (await anyio.to_thread.run_sync(_raw_entries, path / "bin"))[:2] == [(b".", bin_), (b"..", top)]
+
+
+async def test_statfs_reports_a_read_only_view(store: anyio.Path) -> None:
+    await (store / SIGNED).stat()
+    st = await anyio.to_thread.run_sync(os.statvfs, store)
+    assert st.f_flag & os.ST_RDONLY
+    assert (st.f_namemax, st.f_bavail, st.f_ffree) == (255, 0, 0)
+    assert st.f_files > 0
 
 
 async def test_reads_come_from_the_verified_nar(store: anyio.Path, source: Memory) -> None:
@@ -320,6 +368,40 @@ async def test_unmount_during_a_download_ends_the_reader(tmp_path: Path, source:
     assert len(failures) == 1
     assert failures[0] in {errno.ENOTCONN, errno.ECONNABORTED, errno.EIO}
     assert [p.name for p in cache.iterdir()] == []
+
+
+class _Dirent(ctypes.Structure):
+    """glibc's `struct dirent` on a 64-bit Linux."""
+
+    _fields_ = (
+        ("d_ino", ctypes.c_uint64),
+        ("d_off", ctypes.c_int64),
+        ("d_reclen", ctypes.c_ushort),
+        ("d_type", ctypes.c_ubyte),
+        ("d_name", ctypes.c_char * 256),
+    )
+
+
+_LIBC: Final = ctypes.CDLL(None, use_errno=True)
+_LIBC.opendir.restype = ctypes.c_void_p
+_LIBC.opendir.argtypes = [ctypes.c_char_p]
+_LIBC.readdir.restype = ctypes.POINTER(_Dirent)
+_LIBC.readdir.argtypes = [ctypes.c_void_p]
+_LIBC.closedir.argtypes = [ctypes.c_void_p]
+
+
+def _raw_entries(path: anyio.Path) -> list[tuple[bytes, int]]:
+    """Each entry `readdir` gives, `.` and `..` included, which `os.scandir` hides. Blocking."""
+    handle = _LIBC.opendir(os.fsencode(path))
+    if not handle:
+        raise OSError(ctypes.get_errno(), str(path))
+    try:
+        entries = []
+        while entry := _LIBC.readdir(handle):
+            entries.append((entry.contents.d_name, entry.contents.d_ino))
+        return entries
+    finally:
+        _LIBC.closedir(handle)
 
 
 def _public(key: SecretKey) -> PublicKey:

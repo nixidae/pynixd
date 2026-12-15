@@ -24,6 +24,7 @@ import pyfuse3
 import structlog
 
 from nix_daemon_protocol.store_path import check_base
+from pynixd_store.nar_parse import MAX_NAME
 from pynixd_store.signing import check_signatures
 
 from .mount import Operations
@@ -35,7 +36,7 @@ from .tree import ROOT, Kind, ListingError, Node, parse_listing
 from .verify import NarRefused, Verifier
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from pynixd_store.nar_info import NarInfo
@@ -49,7 +50,9 @@ ENTRY_TIMEOUT: Final = 86400.0
 """Seconds the kernel keeps an entry and its attributes. A store path never changes."""
 
 MTIME_NS: Final = 1_000_000_000
-"""Nix sets every store file's mtime to 1 (`canonicaliseTimestampAndPermissions`)."""
+"""Nix sets every store file's mtime to 1 (`canonicaliseTimestampAndPermissions`, `posix-fs-canonicalise.cc:29`).
+It keeps the atime, and the ctime is when the store wrote the file: no NAR holds either, so the view gives 1 to all
+three."""
 
 HASH_LENGTH: Final = 32
 
@@ -60,8 +63,13 @@ def trusted(info: NarInfo, keys: Mapping[str, PublicKey], store_dir: str) -> boo
 
 
 def attributes(inode: int, node: Node) -> pyfuse3.EntryAttributes:
+    """What a store path Nix wrote shows. A NAR holds only the type, the executable bit, a file's size and a
+    symlink's target; the rest is Nix's canonical value. Owner root, as a multi-user store's. A link count of 1:
+    hard links are the store's optimisation, not the NAR's, and 1 on a directory tells `find` it cannot count
+    subdirectories."""
     attrs = pyfuse3.EntryAttributes()
     attrs.st_ino = pyfuse3.InodeT(inode)
+    attrs.st_uid = attrs.st_gid = 0
     attrs.st_nlink = 1
     attrs.st_size = node.size
     attrs.st_blksize = 4096
@@ -87,6 +95,16 @@ class _Path:
     """The inode of the path's root node; node *i* has inode `base + i`."""
     info: NarInfo
     nodes: tuple[Node, ...]
+    parents: tuple[int, ...]
+    """The inode of each node's directory: the store directory's for the root."""
+
+
+def parents(base: int, nodes: tuple[Node, ...]) -> tuple[int, ...]:
+    found = [pyfuse3.ROOT_INODE] * len(nodes)
+    for index, node in enumerate(nodes):
+        for child in node.children.values():
+            found[child] = base + index
+    return tuple(found)
 
 
 def _not_found() -> pyfuse3.FUSEError:
@@ -214,7 +232,7 @@ class StoreFS(Operations):
         except ListingError as e:
             _log.warning("fuse_bad_listing", path=base_name, error=str(e))
             return None
-        path = _Path(self._next_inode, info, nodes)
+        path = _Path(self._next_inode, info, nodes, parents(self._next_inode, nodes))
         self._next_inode += len(nodes)
         self._bases.append(path.base)
         self._paths.append(path)
@@ -391,9 +409,32 @@ class StoreFS(Operations):
 
     async def readdir(self, fh: pyfuse3.FileHandleT, start_id: int, token: pyfuse3.ReaddirToken) -> None:
         if fh == pyfuse3.ROOT_INODE:
-            return
-        path, node = self._resolve(fh)
-        entries = itertools.islice(node.children.items(), start_id, None)
-        for offset, (name, index) in enumerate(entries, start_id + 1):
-            if not pyfuse3.readdir_reply(token, name, attributes(path.base + index, path.nodes[index]), offset):
+            # The kernel answers `..` of the mount's root itself.
+            dots = [(b".", fh), (b"..", fh)]
+            entries: Iterable[tuple[bytes, int]] = dots
+        else:
+            path, node = self._resolve(fh)
+            dots = [(b".", fh), (b"..", path.parents[fh - path.base])]
+            entries = itertools.chain(dots, ((name, path.base + index) for name, index in node.children.items()))
+        for offset, (name, inode) in enumerate(itertools.islice(entries, start_id, None), start_id + 1):
+            if not pyfuse3.readdir_reply(token, pyfuse3.FileNameT(name), attributes(inode, self._node(inode)), offset):
                 return
+
+    async def statfs(self, ctx: pyfuse3.RequestContext) -> pyfuse3.StatvfsData:
+        """A NAR holds no free space and no inode count: the view reports what it serves, and nothing free."""
+        stats = pyfuse3.StatvfsData()
+        stats.f_bsize = stats.f_frsize = 4096
+        stats.f_blocks = stats.f_bfree = stats.f_bavail = 0
+        stats.f_files = self._next_inode - 1
+        stats.f_ffree = stats.f_favail = 0
+        stats.f_namemax = MAX_NAME
+        return stats
+
+    async def listxattr(self, inode: pyfuse3.InodeT, ctx: pyfuse3.RequestContext) -> Sequence[pyfuse3.XAttrNameT]:
+        self._node(inode)
+        return []
+
+    async def getxattr(self, inode: pyfuse3.InodeT, name: pyfuse3.XAttrNameT, ctx: pyfuse3.RequestContext) -> bytes:
+        """A NAR holds no extended attributes: every name is absent, as on a store path Nix wrote."""
+        self._node(inode)
+        raise pyfuse3.FUSEError(errno.ENODATA)
