@@ -10,9 +10,12 @@ Each stage adds one layer of the import path (`add.nar_stage`) to the one before
 - `restore-links`: `restore` with `InlineLinks` into an empty `.links`: every file hashed, none linked.
 - `async`: `Pieces` on the event loop, `BlockingReader` on a worker thread: the whole of `nar_stage`.
 - `async-prefetch`: `async` with a task on the loop that reads up to two MiB ahead into a queue.
-- `zstd`: the cache path: `open_codec` and `pull` on worker threads, then `async`.
-- `zstd-thread`: the codec read on the restore's own thread, with no hop to the loop.
-- `nix`, `nix-zstd`: `nix-store --restore`, and `zstd -dc` into it.
+- `decode`: the cache path for `--codec`: `open_codec` and `pull` on worker threads, then `async`.
+- `decode-thread`: the codec read on the restore's own thread, with no hop to the loop.
+- `decode-ahead`: a thread of its own decodes `--depth` pieces ahead of the restore into a queue on the loop.
+- `decode-only`: the codec read to its end on one thread, nothing written: the floor of the `decode` stages.
+- `read-ahead`: `decode`, with a task on the loop that pulls `pull` `--depth` pieces ahead of the restore.
+- `nix`, `nix-decode`: `nix-store --restore`, and `zstd -dc` or `xz -dc` into it.
 
 The NAR is read into memory first, so no stage reads a disk. `wall` ends when the stage returns; `synced`
 also counts a `sync`. stdout: one JSON object per run.
@@ -34,13 +37,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import anyio.from_thread
 import anyio.to_thread
 
-from pynixd.store.binary_cache import open_codec, pull
+from pynixd.store.binary_cache import NAR_PIECE, open_codec, pull
 from pynixd_store import nar_fs, nar_parse
 from pynixd_store.add import HashingReader
 from pynixd_store.nar_fs import InlineLinks, restore_path
@@ -49,7 +52,7 @@ from pynixd_store.source import CHUNK, BlockingReader, Pieces, read_up_to
 from pynixd_store.utils import nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
 
     from anyio.streams.memory import MemoryObjectReceiveStream
 
@@ -64,10 +67,13 @@ STAGES = (
     "restore-links",
     "async",
     "async-prefetch",
-    "zstd",
-    "zstd-thread",
+    "decode",
+    "decode-thread",
+    "decode-ahead",
+    "decode-only",
+    "read-ahead",
     "nix",
-    "nix-zstd",
+    "nix-decode",
 )
 
 
@@ -169,21 +175,84 @@ async def _async_prefetch(dest: Path, data: bytes, frame: int, depth: int) -> in
     return size
 
 
-async def _zstd(dest: Path, compressed: Path) -> int:
-    codec = open_codec("zstd", compressed.open("rb"))
+SUFFIXES: Final = {"zstd": ".zst", "xz": ".xz"}
+
+
+async def _decode(dest: Path, compressed: Path, codec_name: str) -> int:
+    codec = open_codec(codec_name, compressed.open("rb"))
     async with Pieces(pull(codec)) as source:
         return await anyio.to_thread.run_sync(_restore, dest, BlockingReader(source))
 
 
-def _zstd_thread(dest: Path, compressed: Path) -> int:
-    codec = open_codec("zstd", compressed.open("rb"))
+def _decode_thread(dest: Path, compressed: Path, codec_name: str) -> int:
+    codec = open_codec(codec_name, compressed.open("rb"))
     try:
         return _restore(dest, codec.read)
     finally:
         codec.close()
 
 
-def run_stage(stage: str, nar: Path, data: bytes, dest: Path, frame: int) -> int:
+def _decode_only(compressed: Path, codec_name: str) -> int:
+    codec = open_codec(codec_name, compressed.open("rb"))
+    size = 0
+    try:
+        while piece := codec.read(NAR_PIECE):
+            size += len(piece)
+    finally:
+        codec.close()
+    return size
+
+
+async def _read_ahead(dest: Path, compressed: Path, codec_name: str, depth: int) -> int:
+    """A task on the loop pulls the unchanged `pull` up to *depth* pieces ahead of the restore."""
+    send, receive = anyio.create_memory_object_stream[bytes](depth)
+
+    async def produce(pieces: AsyncGenerator[bytes]) -> None:
+        async with send, contextlib.aclosing(pieces):
+            async for piece in pieces:
+                await send.send(piece)
+
+    async def ahead() -> AsyncIterator[bytes]:
+        async with receive:
+            async for piece in receive:
+                yield piece
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(produce, pull(open_codec(codec_name, compressed.open("rb"))))
+        async with Pieces(ahead()) as source:
+            size = await anyio.to_thread.run_sync(_restore, dest, BlockingReader(source))
+    return size
+
+
+async def _decode_ahead(dest: Path, compressed: Path, codec_name: str, depth: int) -> int:
+    """A thread of its own decodes up to *depth* pieces ahead of the restore, through the loop as today."""
+    codec = open_codec(codec_name, compressed.open("rb"))
+    send, receive = anyio.create_memory_object_stream[bytes](depth)
+
+    def produce() -> None:
+        with send:
+            while piece := codec.read(NAR_PIECE):
+                anyio.from_thread.run(send.send, piece)
+
+    async def pieces() -> AsyncIterator[bytes]:
+        async with receive:
+            async for piece in receive:
+                yield piece
+
+    try:
+        async with anyio.create_task_group() as group:
+            group.start_soon(anyio.to_thread.run_sync, produce)
+            async with Pieces(pieces()) as source:
+                size = await anyio.to_thread.run_sync(_restore, dest, BlockingReader(source))
+    finally:
+        codec.close()
+    return size
+
+
+def run_stage(  # noqa: PLR0911 -- one return per stage
+    stage: str, nar: Path, data: bytes, dest: Path, frame: int, codec: str = "zstd", depth: int = 4
+) -> int:
+    compressed = nar.with_name(f"{nar.name}{SUFFIXES[codec]}")
     match stage:
         case "read":
             return sum(len(piece) for piece in frames(data, frame))
@@ -210,16 +279,22 @@ def run_stage(stage: str, nar: Path, data: bytes, dest: Path, frame: int) -> int
             return anyio.run(_async, dest, data, frame)
         case "async-prefetch":
             return anyio.run(_async_prefetch, dest, data, frame, 2)
-        case "zstd":
-            return anyio.run(_zstd, dest, nar.with_name(f"{nar.name}.zst"))
-        case "zstd-thread":
-            return _zstd_thread(dest, nar.with_name(f"{nar.name}.zst"))
+        case "decode":
+            return anyio.run(_decode, dest, compressed, codec)
+        case "decode-thread":
+            return _decode_thread(dest, compressed, codec)
+        case "decode-ahead":
+            return anyio.run(_decode_ahead, dest, compressed, codec, depth)
+        case "decode-only":
+            return _decode_only(compressed, codec)
+        case "read-ahead":
+            return anyio.run(_read_ahead, dest, compressed, codec, depth)
         case "nix":
             subprocess.run(["nix-store", "--restore", dest], input=data, check=True)
             return len(data)
-        case "nix-zstd":
-            zst = nar.with_name(f"{nar.name}.zst")
-            subprocess.run(f"zstd -dc {zst} | nix-store --restore {dest}", shell=True, check=True)  # noqa: S602 -- fixed command over our own paths
+        case "nix-decode":
+            tool = {"zstd": "zstd -dc", "xz": "xz -dc -T0"}[codec]
+            subprocess.run(f"{tool} {compressed} | nix-store --restore {dest}", shell=True, check=True)  # noqa: S602 -- fixed command over our own paths
             return len(data)
     raise ValueError(f"unknown stage {stage}")
 
@@ -241,12 +316,14 @@ def _clear(out: Path) -> None:
     out.mkdir(parents=True)
 
 
-def measure(stage: str, nar: Path, data: bytes, out: Path, frame: int) -> dict[str, object]:
+def measure(  # noqa: PLR0913 -- the knobs of one run
+    stage: str, nar: Path, data: bytes, out: Path, frame: int, codec: str = "zstd", depth: int = 4
+) -> dict[str, object]:
     _clear(out)
     os.sync()
     dest = out / "x"
     cpu, start = _cpu(), time.monotonic()
-    size = run_stage(stage, nar, data, dest, frame)
+    size = run_stage(stage, nar, data, dest, frame, codec, depth)
     wall = time.monotonic() - start
     os.sync()
     synced, cpu = time.monotonic() - start, _cpu() - cpu
@@ -254,6 +331,8 @@ def measure(stage: str, nar: Path, data: bytes, out: Path, frame: int) -> dict[s
     _clear(out)
     return {
         "stage": stage,
+        "codec": codec,
+        "depth": depth,
         "nar": nar.name,
         "frame": frame,
         "bytes": size,
@@ -294,7 +373,8 @@ def main(args: argparse.Namespace) -> None:
                 # `restore_path` and the `parse` stage look the name up at each call.
                 setattr(nar_fs, "parse_nar", parser)  # noqa: B010 -- a module global the checker sees as final
                 globals()["parse_nar"] = parser
-                print(json.dumps({**measure(stage, args.nar, data, args.out, args.frame), "parser": name}), flush=True)
+                result = measure(stage, args.nar, data, args.out, args.frame, args.codec, args.depth)
+                print(json.dumps({**result, "parser": name}), flush=True)
 
 
 def parse(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -303,6 +383,8 @@ def parse(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--out", type=Path, required=True, help="a scratch directory on the target file system")
     parser.add_argument("--stage", action="append", choices=STAGES, required=True)
     parser.add_argument("--frame", type=int, default=32 * 1024, help="bytes per piece of the source")
+    parser.add_argument("--codec", choices=sorted(SUFFIXES), default="zstd", help="what the `decode` stages read")
+    parser.add_argument("--depth", type=int, default=4, help="pieces the `-ahead` stages hold ready")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--other-parser", type=Path, help="another `nar_parse.py` to run each stage with, in turn")
     return parser.parse_args(argv)
