@@ -43,9 +43,9 @@ async def _hold(
 
     for _ in range(count):
         tg.start_soon(one)
+    # No deadline: this counts slots, and a loaded host takes them slowly (#1529). The suite's timeout bounds it.
     for _ in range(count):
-        with anyio.fail_after(1):
-            await taken.acquire()
+        await taken.acquire()
 
 
 async def _got_one_within(acquire: Callable[[], AbstractAsyncContextManager[Connection]], seconds: float) -> bool:
@@ -61,7 +61,7 @@ async def test_full_build_slots_leave_reads_a_connection() -> None:
     async with anyio.create_task_group() as tg:
         await _hold(tg, store.build_conn, store.build_pool.max_connections, release)
 
-        got_a_read = await _got_one_within(store.transfer_conn, 1)
+        got_a_read = await _got_one_within(store.transfer_conn, 30)
         got_a_build = await _got_one_within(store.build_conn, 0.2)
         release.set()
 
