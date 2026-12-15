@@ -27,7 +27,7 @@ let
     which does not apply to the fork's tree; a fix the fork needs is a commit
     on the fork.
   */
-  anyioVersion = "4.14.2+lillecarl.1";
+  anyioVersion = "4.14.2+lillecarl.2";
   anyio = pkgs.python3Packages.anyio.overridePythonAttrs {
     version = anyioVersion;
     src = sources.anyio;
