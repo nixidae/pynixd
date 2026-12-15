@@ -19,17 +19,31 @@ LEFT_PROCESS: Final = "test_child_process_left_running"
 
 _PROC: Final = Path("/proc")
 
-_SESSION_LIVED: set[int] = set()
+Process = tuple[int, int]
+"""A pid and its start time (field 22 of `/proc/PID/stat`): the kernel gives a pid again, never both (#1689)."""
+
+_SESSION_LIVED: set[Process] = set()
+
+
+def _started(stat: str) -> tuple[str, int, int]:
+    """The state, the parent and the start time of a `/proc/PID/stat`."""
+    # `comm` may hold spaces and parentheses; the fields after its last `)` are fixed, from field 3.
+    fields = stat.rsplit(")", 1)[1].split()
+    return fields[0], int(fields[1]), int(fields[19])
 
 
 def outlives_tests(pid: int) -> None:
     """Mark *pid* as a child that lives past the test that started it, on purpose: a session fixture's."""
-    _SESSION_LIVED.add(pid)
+    try:
+        _, _, start = _started((_PROC / str(pid) / "stat").read_text())
+    except OSError:
+        return  # it has exited, and nothing can outlive a test as it
+    _SESSION_LIVED.add((pid, start))
 
 
-def _children(parent: int) -> dict[int, str]:
+def _children(parent: int) -> dict[Process, str]:
     """The live children of *parent*, with their command lines."""
-    found: dict[int, str] = {}
+    found: dict[Process, str] = {}
     for entry in _PROC.iterdir():
         if not entry.name.isdigit():
             continue
@@ -38,22 +52,21 @@ def _children(parent: int) -> dict[int, str]:
             cmdline = (entry / "cmdline").read_bytes()
         except OSError:
             continue  # it exited while we read
-        # `comm` may hold spaces and parentheses; the fields after its last `)` are fixed.
-        state, ppid = stat.rsplit(")", 1)[1].split()[:2]
-        if int(ppid) == parent and state != "Z":
-            found[int(entry.name)] = cmdline.replace(b"\0", b" ").decode(errors="replace").strip()
+        state, ppid, start = _started(stat)
+        if ppid == parent and state != "Z":
+            found[int(entry.name), start] = cmdline.replace(b"\0", b" ").decode(errors="replace").strip()
     return found
 
 
-def begin() -> set[int]:
+def begin() -> set[Process]:
     """The worker's live children now."""
     return set(_children(os.getpid()))
 
 
-def end(before: set[int]) -> list[dict[str, Any]]:
+def end(before: set[Process]) -> list[dict[str, Any]]:
     """The worker's live children that were not in *before*, as events."""
     return [
-        {"event": LEFT_PROCESS, "pid": pid, "cmdline": cmdline[:300]}
-        for pid, cmdline in _children(os.getpid()).items()
-        if pid not in before and pid not in _SESSION_LIVED
+        {"event": LEFT_PROCESS, "pid": process[0], "cmdline": cmdline[:300]}
+        for process, cmdline in _children(os.getpid()).items()
+        if process not in before and process not in _SESSION_LIVED
     ]

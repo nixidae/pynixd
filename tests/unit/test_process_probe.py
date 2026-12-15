@@ -5,6 +5,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
+
+import pytest
 
 from tests._conftest import process_probe
 
@@ -40,6 +43,27 @@ def test_a_child_that_outlives_tests_on_purpose_is_not_recorded() -> None:
             assert process_probe.end(before) == []
         finally:
             child.kill()
+
+
+def _fake_child(proc: Path, pid: int, start: int, command: str) -> None:
+    entry = proc / str(pid)
+    entry.mkdir(exist_ok=True)
+    # Fields 3 and 4 are the state and the parent; field 22 is the start time, 17 fields after the parent.
+    entry.joinpath("stat").write_text(f"{pid} (x) S {os.getpid()} {' '.join(['0'] * 17)} {start} 0 0\n")
+    entry.joinpath("cmdline").write_bytes(command.encode())
+
+
+def test_a_reused_pid_is_a_new_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1689: a pid the kernel gave again to a new child matched the old one, and the leak went unseen."""
+    # Undone before teardown: the suite's own probe reads `/proc` then.
+    with monkeypatch.context() as patch:
+        patch.setattr(process_probe, "_PROC", tmp_path)
+        patch.setattr(process_probe, "_SESSION_LIVED", set())
+        _fake_child(tmp_path, 100, 5000, "session-server")
+        process_probe.outlives_tests(100)
+        before = process_probe.begin()
+        _fake_child(tmp_path, 100, 9000, "leaked")
+        assert [event["cmdline"] for event in process_probe.end(before)] == ["leaked"]
 
 
 def test_a_child_from_before_begin_is_not_recorded() -> None:
