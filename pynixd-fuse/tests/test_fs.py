@@ -159,7 +159,7 @@ def source(tmp_path: Path) -> Memory:
 
 @pytest.fixture
 def cache(tmp_path: Path) -> Path:
-    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache").mkdir(mode=0o700)
     return tmp_path / "cache"
 
 

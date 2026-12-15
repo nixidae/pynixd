@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_fuse.nar_cache import Gone, Identity, NarCache, OpenFiles
+from pynixd_fuse.nar_cache import CacheRefused, Gone, Identity, NarCache, OpenFiles
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -43,6 +43,17 @@ async def test_a_scan_orders_by_mtime_and_takes_leftover_parts(tmp_path: Path) -
     assert not (tmp_path / ".part-1.nar").exists()
     assert cache.used == 30
     assert _put(cache, "d", 0) == ["b"]
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o707, 0o777])
+async def test_a_scan_refuses_a_directory_others_can_write(tmp_path: Path, mode: int) -> None:
+    directory = tmp_path / "cache"
+    directory.mkdir()
+    directory.chmod(mode)
+    with pytest.raises(CacheRefused):
+        await NarCache(directory).scan()
+    directory.chmod(0o755)
+    await NarCache(directory).scan()
 
 
 async def test_eviction_takes_the_least_recently_used(tmp_path: Path) -> None:

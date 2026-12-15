@@ -21,9 +21,11 @@ whole NAR download in the background, at most four at once; an `open` or
 the listing must describe it, before the view serves any byte of it.
 
 The NARs stay on disk, named by NAR hash, for the next view. A view checks a
-file's hash again before it uses the file, so a damaged copy costs a download
-and serves no wrong byte. The cache keeps to a byte budget (8 GiB by default)
-and evicts the least recently used NAR that no read holds.
+file's hash again before it uses the file, so a damaged copy costs a download.
+A file put in a checked file's place is not served. A write into a checked
+file is, so the view refuses a cache directory that another user owns or can
+write to. The cache keeps to a byte budget (8 GiB by default) and evicts the
+least recently used NAR that no read holds. A prefetch evicts nothing.
 
 A path the cache does not have stays absent for an hour, Nix's
 `narinfo-cache-negative-ttl`. A fault of the cache is EIO and is asked again.

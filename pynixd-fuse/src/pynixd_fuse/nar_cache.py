@@ -1,8 +1,9 @@
 """NAR files on disk, named by NAR hash, kept across mounts within a byte budget.
 
-A file here is only a copy: whoever reads it checks it against a signed NAR hash first, so a file another process
-damaged costs a download, never a wrong byte. A file being written has a `.part-` name; one left by a crash goes at
-the next scan.
+A file here is only a copy: a view checks it against a signed NAR hash before its first read, so a damaged file costs
+a download. The check holds only until another write: so the directory must be the view's user's alone, and the
+scan refuses one that another user owns or can write to. A file being written has a `.part-` name; one left by a
+crash goes at the next scan.
 
 `OpenFiles` shares one descriptor per NAR among the reads. It closes a descriptor only when no read holds it: a
 read on a worker thread that outlives its descriptor would read whatever file the number names next.
@@ -53,6 +54,10 @@ class Identity:
         return cls(st.st_dev, st.st_ino)
 
 
+class CacheRefused(Exception):
+    """A cache directory another user could change files in."""
+
+
 class NarCache:
     """*directory*'s NAR files, least recently used first, at most about *budget* bytes.
 
@@ -81,6 +86,9 @@ class NarCache:
 
     def _scan(self) -> list[tuple[int, str, int]]:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        st = self.directory.stat()
+        if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            raise CacheRefused(f"{self.directory} is not the view's alone: another user owns it or can write to it")
         found = []
         for entry in os.scandir(self.directory):
             if entry.name.startswith(PART_PREFIX):
