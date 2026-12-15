@@ -411,6 +411,34 @@ async def test_the_uploader_retries_a_transient_fault(tmp_path: Path, monkeypatc
             assert dead <= await tier.covered(dead | {lab.rooted})
 
 
+async def test_a_path_the_bucket_keeps_failing_holds_back_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One object R2 refused 106 times paused every path, so GC freed nothing (sg1; nixidae/nixidae#1823)."""
+    lab = await _lab(tmp_path)
+    faults: list[str] = []
+    stage = S3BinaryCacheStore.stage
+
+    async def refuses_stale(self: S3BinaryCacheStore, local: Store, path: StorePath) -> object:
+        if str(path) == lab.stale:
+            faults.append(str(path))
+            raise CacheFault("Reduce your concurrent request rate for the same object", status=429)
+        return await stage(self, local, path)
+
+    monkeypatch.setattr(S3BinaryCacheStore, "stage", refuses_stale)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _pynixd(lab, tmp_path, bucket.endpoint) as (_server, tier), _uploading(tier, workers=2) as uploader:
+            await uploader.urge({lab.stale})
+            with anyio.fail_after(1):
+                while not faults:
+                    await uploader.progress()
+            # The backoffs of `stale` are 1, 2 and 4 s by now: a shared pause outlasts this wait.
+            with anyio.fail_after(3):
+                await _cover(uploader, {lab.parent, lab.child})
+            assert {lab.parent, lab.child} <= await tier.covered({lab.parent, lab.child})
+            assert lab.stale in uploader.queue.pending({lab.stale})
+
+
 async def test_a_narinfo_waits_for_its_references(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`child`'s NAR is held back while `parent`'s goes up: `parent` gets no narinfo and no record until then.
 

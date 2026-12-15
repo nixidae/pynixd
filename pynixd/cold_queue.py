@@ -49,6 +49,8 @@ class UploadQueue:
         """A reference and the gated paths that wait on it."""
         self._publishable: dict[Lane, dict[str, None]] = {Lane.URGENT: {}, Lane.BACKGROUND: {}}
         self._parked: set[str] = set()
+        self._deferred: dict[str, Work] = {}
+        """Work that waits out its own backoff, out of every lane until `resume`."""
         self._covered: set[str] = set()
         """What this process saw covered. A query of the record that ran before the cover lands can name it."""
 
@@ -64,6 +66,7 @@ class UploadQueue:
             "gated": len(self._gated),
             "publishable": sum(len(lane) for lane in self._publishable.values()),
             "parked": len(self._parked),
+            "deferred": len(self._deferred),
         }
 
     def pending(self, paths: Iterable[str]) -> set[str]:
@@ -159,6 +162,17 @@ class UploadQueue:
         lane = lanes[self._lane[work.path]]
         lanes[self._lane[work.path]] = {work.path: None, **lane}
 
+    def defer(self, work: Work) -> None:
+        """Hold *work* out of the lanes after a fault of its own, until `resume`: the other paths go on."""
+        self._busy.discard(work.path)
+        self._deferred[work.path] = work
+
+    def resume(self, path: str) -> None:
+        """Put deferred work for *path* back at the head of its lane; nothing if it left the queue meanwhile."""
+        work = self._deferred.pop(path, None)
+        if work is not None and path in self._lane:
+            self.retry(work)
+
     def drop(self, path: str) -> list[str]:
         """*path* left the local store: it goes, and what waits on it is parked. Answers the parked paths.
 
@@ -187,6 +201,7 @@ class UploadQueue:
         return parked
 
     def _forget(self, path: str) -> None:
+        self._deferred.pop(path, None)
         lane = self._lane.pop(path, None)
         if lane is not None:
             self._lanes[lane].pop(path, None)

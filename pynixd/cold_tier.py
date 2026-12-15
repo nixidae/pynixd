@@ -34,6 +34,8 @@ from .store.s3_upload import Uploaded
 if TYPE_CHECKING:
     from collections.abc import Collection
 
+    from anyio.abc import TaskGroup
+
     from nix_daemon_protocol.query_path_infos import QueryPathInfosResponse
     from pynixd_store.local_store_db import LocalStoreDB
 
@@ -173,6 +175,10 @@ _BACKOFF_FIRST_S: Final = 1.0
 _BACKOFF_MAX_S: Final = 300.0
 
 
+def _next_backoff(last: float) -> float:
+    return min(max(last * 2, _BACKOFF_FIRST_S), _BACKOFF_MAX_S)
+
+
 class ColdUploader:
     """The cold tier's upload queue and its workers: every uncovered local path goes up. nixidae/nixidae#1600.
 
@@ -192,14 +198,19 @@ class ColdUploader:
         self._staged: dict[str, StagedNar] = {}
         self._wake = anyio.Event()
         self._backoff = 0.0
+        """The pause of every worker after a database fault: the database is shared."""
         self._resume_at = 0.0
+        self._path_backoff: dict[str, float] = {}
+        """The last backoff of each path the bucket failed: its fault pauses that path alone."""
         self._refused: set[str] = set()
         self._scope: anyio.CancelScope | None = None
+        self._tg: TaskGroup | None = None
 
     async def run(self) -> None:
         log.info("cold_uploader_started", store_id=self.tier.cold.store_id, workers=self._workers)
         async with anyio.create_task_group() as tg:
             self._scope = tg.cancel_scope
+            self._tg = tg
             await self.refill()
             tg.start_soon(self._follow)
             for _ in range(self._workers):
@@ -250,6 +261,7 @@ class ColdUploader:
     def _covers(self, path: str) -> None:
         self.queue.covered(path)
         self._backoff = 0.0
+        self._path_backoff.pop(path, None)
         self._refused.clear()
 
     async def _work(self) -> None:
@@ -271,12 +283,12 @@ class ColdUploader:
                 self._parked(self.queue.drop(work.path))
             except CacheFault as e:
                 if e.transient:
-                    self._fault(work, e)
+                    self._bucket_fault(work, e)
                 else:
                     self._refuse(work.path, e)
             except DatabaseError as e:
                 # A busy or locked database: the record could not be read or written, so the work stands.
-                self._fault(work, e)
+                self._database_fault(work, e)
             except (BackendError, BucketObjectGone) as e:
                 # The path's own files fail to read, as when a hard reset left them short of their path info, or
                 # a bucket store's object for it is gone. It is that path's failure, not the uploader's: escaping
@@ -310,13 +322,31 @@ class ColdUploader:
     def _parked(self, paths: list[str]) -> None:
         for path in paths:
             self._staged.pop(path, None)
+            self._path_backoff.pop(path, None)
         if paths:
             log.warning("cold_paths_parked", paths=len(paths), first=paths[:3])
 
-    def _fault(self, work: Work, fault: CacheFault | DatabaseError) -> None:
+    def _bucket_fault(self, work: Work, fault: CacheFault) -> None:
+        """Back off *work*'s path alone. One object R2 refused 106 times paused every path, and GC freed
+        nothing while the store filled (sg1, 2026-12-02; nixidae/nixidae#1823)."""
+        metrics.COLD_UPLOAD_FAULTS.labels(kind="transient").inc()
+        backoff = _next_backoff(self._path_backoff.get(work.path, 0.0))
+        self._path_backoff[work.path] = backoff
+        self.queue.defer(work)
+        if self._tg is None:
+            raise RuntimeError("the cold uploader defers work only while it runs")
+        self._tg.start_soon(self._resume, work.path, backoff)
+        log.warning("cold_upload_fault", path=work.path, backoff=backoff, error=str(fault))
+
+    async def _resume(self, path: str, delay: float) -> None:
+        await anyio.sleep(delay)
+        self.queue.resume(path)
+        self._changed()
+
+    def _database_fault(self, work: Work, fault: DatabaseError) -> None:
         metrics.COLD_UPLOAD_FAULTS.labels(kind="transient").inc()
         self.queue.retry(work)
-        self._backoff = min(max(self._backoff * 2, _BACKOFF_FIRST_S), _BACKOFF_MAX_S)
+        self._backoff = _next_backoff(self._backoff)
         self._resume_at = max(self._resume_at, time.monotonic() + self._backoff)
         log.warning("cold_upload_fault", path=work.path, backoff=self._backoff, error=str(fault))
 
