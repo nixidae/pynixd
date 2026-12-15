@@ -24,7 +24,7 @@ from .nar_parse import ArchiveError, Contents, Directory, End, Entry, NarEvent, 
 from .utils import nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
@@ -199,11 +199,15 @@ class _GitHash:
 class NarCheck:
     """`addToStore`'s checks of *info*'s NAR, fed its bytes: `feed` each piece, then `finish`.
 
-    *positions* is the store's `hashes_self_reference_positions`.
+    *positions* is the store's `hashes_self_reference_positions`. *observe* sees each entry with the NAR's size at
+    that point: the contents of a `Regular` start at that offset.
     """
 
-    def __init__(self, info: ValidPathInfo, *, positions: bool) -> None:
+    def __init__(
+        self, info: ValidPathInfo, *, positions: bool, observe: Callable[[NarEvent, int], None] | None = None
+    ) -> None:
         self._info = info
+        self._observe = observe
         self._path = str(info.path)
         self._parser = NarParser()
         self._sha256 = hashlib.sha256()
@@ -259,6 +263,8 @@ class NarCheck:
         except ArchiveError as error:
             raise AddError(str(error)) from error
         for event in events:
+            if self._observe is not None:
+                self._observe(event, self.size)
             if self._root is None:
                 self._root = event
             if self._git is not None:
