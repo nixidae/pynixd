@@ -306,8 +306,8 @@ async def test_a_missing_path_is_asked_for_once(store: anyio.Path, source: Memor
     assert source.calls["nar_info"] == 2
 
 
-async def test_a_listing_parses_off_the_loop(store: anyio.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A path with a large listing does not hold other requests while its listing parses."""
+async def _beside_a_held_lookup(store: anyio.Path, monkeypatch: pytest.MonkeyPatch, other: anyio.Path) -> list[str]:
+    """Look up *other* while SIGNED's lookup waits in its listing's parse: the order the two finish in."""
     entered, released = threading.Event(), threading.Event()
     order: list[str] = []
 
@@ -318,16 +318,25 @@ async def test_a_listing_parses_off_the_loop(store: anyio.Path, monkeypatch: pyt
         order.append("parsed")
         return parse_listing(listing)
 
-    await (store / SECOND).stat()
     monkeypatch.setattr(pynixd_fuse.fs, "parse_listing", held)
     async with anyio.create_task_group() as tg:
         tg.start_soon((store / SIGNED).stat)
         await anyio.to_thread.run_sync(entered.wait, 5)
-        # Not in the store directory: the kernel holds its lock for the lookup in flight there.
-        assert not await (store / SECOND / "nothing").exists()
+        assert not await other.exists()
         order.append("answered")
         released.set()
-    assert order == ["answered", "parsed"]
+    return order
+
+
+async def test_a_listing_parses_off_the_loop(store: anyio.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A path with a large listing does not hold other requests while its listing parses."""
+    await (store / SECOND).stat()
+    assert await _beside_a_held_lookup(store, monkeypatch, store / SECOND / "nothing") == ["answered", "parsed"]
+
+
+async def test_lookups_in_the_store_directory_run_at_once(store: anyio.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kernel sends a second lookup in the store directory while the first waits: `enable_parallel_dirops`."""
+    assert await _beside_a_held_lookup(store, monkeypatch, store / "not-a-store-path") == ["answered", "parsed"]
 
 
 async def test_without_a_ttl_a_missing_path_is_asked_for_each_time(tmp_path: Path, source: Memory, cache: Path) -> None:

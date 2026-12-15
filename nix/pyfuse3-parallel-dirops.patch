@@ -1,0 +1,51 @@
+pyfuse3: let a filesystem ask for FUSE_PARALLEL_DIROPS (nixidae/nixidae#1846, libfuse/pyfuse3#157).
+
+Since libfuse 3.17 the flag is off unless the filesystem asks for it, and
+pyfuse3 gives no way to ask. The kernel then serialises every lookup in a
+directory (`fuse_lock_inode`). Over cache.nixos.org, 16 lookups in
+/nix/store at once took 0.292 s, and one at a time 0.290 s.
+
+diff --git a/rst/operations.rst b/rst/operations.rst
+index 6f6a3ff8b5..da7e515c6b 100644
+--- a/rst/operations.rst
++++ b/rst/operations.rst
+@@ -33,3 +33,13 @@
+ 
+       Enabling this feature implicitly turns on the
+       ``default_permissions`` option.
++
++  .. attribute:: enable_parallel_dirops = False
++
++     Allow the kernel to send `~Operations.lookup` and `~Operations.readdir`
++     requests for the same directory concurrently, if available. Without it,
++     the kernel holds a lock on the directory for each such request, so a
++     slow `~Operations.lookup` delays every other lookup in that directory.
++     Enable it only if the handlers are safe to run concurrently for the same
++     directory. This requires libfuse 3.17 or newer: earlier versions never
++     pass the capability to the kernel.
+diff --git a/src/pyfuse3/_pyfuse3.py b/src/pyfuse3/_pyfuse3.py
+index 6f9bfeb5c0..7c3ebb5705 100644
+--- a/src/pyfuse3/_pyfuse3.py
++++ b/src/pyfuse3/_pyfuse3.py
+@@ -80,6 +80,7 @@
+     supports_dot_lookup: bool = True
+     enable_writeback_cache: bool = False
+     enable_acl: bool = False
++    enable_parallel_dirops: bool = False
+ 
+     def init(self) -> None:
+         '''Initialize operations.
+diff --git a/src/pyfuse3/handlers.pxi b/src/pyfuse3/handlers.pxi
+index 50114e061e..6dd9258c1b 100644
+--- a/src/pyfuse3/handlers.pxi
++++ b/src/pyfuse3/handlers.pxi
+@@ -44,6 +44,9 @@
+     if (operations.enable_acl and
+         conn.capable & FUSE_CAP_POSIX_ACL):
+         conn.want |= FUSE_CAP_POSIX_ACL
++    if (operations.enable_parallel_dirops and
++        conn.capable & FUSE_CAP_PARALLEL_DIROPS):
++        conn.want |= FUSE_CAP_PARALLEL_DIROPS
+ 
+     # Blocking rather than async, in case we decide to let the
+     # init handler modify `conn` in the future.

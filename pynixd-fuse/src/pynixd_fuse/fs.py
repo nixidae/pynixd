@@ -194,6 +194,10 @@ class StoreFS(Operations):
     Enter it before the mount, and leave it after.
     """
 
+    enable_parallel_dirops = True
+    """Every path is a lookup in the store directory: without it, the kernel holds one lookup there while the
+    cache answers another. Each handler is safe beside another in the same directory."""
+
     def __init__(
         self,
         source: Source,

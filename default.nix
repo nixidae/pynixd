@@ -41,6 +41,12 @@ let
     patches = (old.patches or [ ]) ++ uvloopPatches;
   });
 
+  # Until libfuse/pyfuse3 takes `enable_parallel_dirops`: the patch says why.
+  pyfuse3Patches = [ ./nix/pyfuse3-parallel-dirops.patch ];
+  pyfuse3 = pkgs.python3Packages.pyfuse3.overridePythonAttrs (old: {
+    patches = (old.patches or [ ]) ++ pyfuse3Patches;
+  });
+
   daemon-protocol = pkgs.python3Packages.callPackage ./nix/nix-daemon-protocol.nix {
     pythonBuilder = pkgs.python3Packages.buildPythonPackage;
   };
@@ -450,6 +456,11 @@ let
             patches = (old.patches or [ ]) ++ uvloopPatches;
           })
         );
+        pyfuse3 = ps.liftNixpkgsPackage nanopynix.lib.pythonSet.python (
+          nanopynix.lib.pythonSet.python.pkgs.pyfuse3.overridePythonAttrs (old: {
+            patches = (old.patches or [ ]) ++ pyfuse3Patches;
+          })
+        );
         pynixd = pySelf.callPackage (own "pynixd" ./.) { };
         nix-daemon-protocol = pySelf.callPackage (own "nix-daemon-protocol" ./nix-daemon-protocol) { };
         pynixd-store = pySelf.callPackage (own "pynixd-store" ./pynixd-store) { };
@@ -645,7 +656,7 @@ let
         ps.moto
         ps.hypothesis
         # pynixd-fuse's: no packaged first-party project carries it.
-        ps.pyfuse3
+        pyfuse3
         vivarium-runner
       ];
   };
