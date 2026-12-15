@@ -118,6 +118,11 @@ def _signature(value: object) -> str:
     return f"{name}:{base64.b64encode(raw).decode()}"
 
 
+def _signature_string(value: object) -> str:
+    """2.34's signature: `Signature::parse` of a string, and nothing else."""
+    return parse_signature(_get_string(value))
+
+
 def _refuse_constant(token: str) -> object:
     raise JSONError(f"[json.exception.parse_error.101] parse error: syntax error - invalid literal '{token}'")
 
@@ -164,7 +169,7 @@ def _parse(text: str) -> object:
 def parse_build_trace_value(text: str) -> BuildTraceValue:
     """`UnkeyedRealisation` from the JSON of *text*. `JSONError` for what nlohmann refuses, `ValueError` in Nix's
     words for a field Nix refuses."""
-    return _value(_get_object(_parse(text)))
+    return _value(_get_object(_parse(text)), signature_objects=True)
 
 
 def parse_drv_output(text: str) -> DrvOutputKey:
@@ -182,12 +187,16 @@ def parse_build_trace_entry(text: str) -> BuildTraceEntry:
     (`common-protocol.cc:56` of 2.34) reads the one string of the daemon protocol. The value first, then the key
     (`realisation.cc:111`). Raises as `parse_build_trace_value` does."""
     obj = _get_object(_parse(text))
-    value = _value(obj)
+    value = _value(obj, signature_objects=False)
     return BuildTraceEntry(key=parse_drv_output(_get_string(_value_at(obj, "id"))), value=value)
 
 
-def _value(obj: dict[str, Any]) -> BuildTraceValue:
-    """`adl_serializer<UnkeyedRealisation>::from_json` of an object."""
+def _value(obj: dict[str, Any], *, signature_objects: bool) -> BuildTraceValue:
+    """`adl_serializer<UnkeyedRealisation>::from_json` of an object.
+
+    *signature_objects*: 2.35 reads a signature as a string or an object (`_signature`); 2.34's `Realisation` reads a
+    string alone (`realisation.cc:111` of 2.34), so an object refuses before the key is read (#1771).
+    """
     base = _get_string(_value_at(obj, "outPath"))
     check_base(base)
     signatures: frozenset[str] = frozenset()
@@ -195,5 +204,6 @@ def _value(obj: dict[str, Any]) -> BuildTraceValue:
         listed = obj["signatures"]
         if not isinstance(listed, list):
             raise JSONError(f"[json.exception.type_error.302] type must be array, but is {_type_name(listed)}")
-        signatures = frozenset(_signature(item) for item in listed)
+        read = _signature if signature_objects else _signature_string
+        signatures = frozenset(read(item) for item in listed)
     return BuildTraceValue(out_path=StorePath(base), signatures=signatures)
