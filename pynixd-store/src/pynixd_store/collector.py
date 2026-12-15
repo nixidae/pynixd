@@ -425,14 +425,17 @@ class Collection:
     async def _unlink_dying_links(self) -> None:
         """`LinksCleanup.DYING`: the `.links` entries of the deleted files that no store file shares any more.
 
-        It runs after a failed delete too, for the paths that went before it. An entry it cannot read stays
-        for the next sweep, so its failure fails nothing.
+        It runs after a failed or cancelled delete too, for the paths that went before it: an automatic
+        collection never sweeps, so an entry it skips stays until a manual one. An entry it cannot read
+        stays for the next sweep, so its failure fails nothing.
         """
         if not self.shared:
             return
         links_dir = self.engine.layout.links_dir
         try:
-            unlinked = await anyio.to_thread.run_sync(collect.unlink_unshared_links, links_dir, self.shared)
+            # One listing in a thread, which a cancel cannot stop anyway: 6.0 s cold for 3.5M entries on dynhetz.
+            with anyio.CancelScope(shield=True):
+                unlinked = await anyio.to_thread.run_sync(collect.unlink_unshared_links, links_dir, self.shared)
         except OSError as exc:
             await self.report(Verbosity.ERROR, f"cannot free the links in {collect.path_fmt(links_dir)}: {exc}")
             return

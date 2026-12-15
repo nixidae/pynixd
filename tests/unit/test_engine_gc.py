@@ -7,6 +7,7 @@ is a runtime root, and a copied package would never be dead.
 
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import os
 import sqlite3
@@ -18,7 +19,7 @@ import anyio
 import pytest
 
 from nix_daemon_protocol.protocol import GCAction, Verbosity
-from pynixd_store import verify
+from pynixd_store import collect, verify
 from pynixd_store.collect import (
     SYNC_AFTER_LOCK,
     SYNC_AFTER_ROOTS,
@@ -240,6 +241,53 @@ async def test_dying_links_free_only_what_the_deletes_leave_unshared(tmp_path: P
     assert unused.exists()
     assert lines.at(Verbosity.TALKATIVE) == [f'deleting unused link "{dying}"']
     assert "deleting unused links..." not in lines.at(Verbosity.INFO)
+
+
+@pytest.mark.parametrize("stop", ["limit", "failure"])
+async def test_a_collection_that_stops_early_frees_the_links_of_what_it_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """`max-freed` reached, or a failed delete: the entries of the paths that went before go too."""
+    store = _Store(tmp_path)
+    store.add(A, size=100)
+    store.add(B, size=200)
+    stats = OptimiseStats()
+    entries = {}
+    for path in (A, B):
+        entries[path] = store.layout.links_dir / link_name(store.real(path) / "data")
+        optimise_path(
+            store.real(path),
+            set(),
+            real_store_dir=store.layout.real_store_dir,
+            links_dir=store.layout.links_dir,
+            stats=stats,
+        )
+    real_delete = collect.delete_path
+    calls = 0
+
+    def delete_once(path: Path, shared: set[int] | None = None) -> int:
+        # The collection also deletes `db/reserved` through this function.
+        nonlocal calls
+        calls += path.parent == store.layout.real_store_dir
+        if calls > 1:
+            raise collect.DeleteError("refused by the test")
+        return real_delete(path, shared)
+
+    options = GCOptions(GCAction.DELETE_SPECIFIC, paths=frozenset({A, B}), links=LinksCleanup.DYING)
+    if stop == "limit":
+        options = dataclasses.replace(options, max_freed=1)
+        paths, _ = await _collect(store, options, _Lines())
+    else:
+        monkeypatch.setattr(collect, "delete_path", delete_once)
+        with pytest.raises(collect.DeleteError):
+            await _collect(store, options, _Lines())
+        paths = {path for path in (A, B) if not store.real(path).exists()}
+
+    assert len(paths) == 1
+    (gone,) = paths
+    (kept,) = {A, B} - paths
+    assert not entries[gone].exists()
+    assert entries[kept].exists()
 
 
 @pytest.mark.parametrize("rooted", [False, True])
