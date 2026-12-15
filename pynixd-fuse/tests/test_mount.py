@@ -13,6 +13,7 @@ from typing import Final
 import anyio
 import pyfuse3
 import pytest
+
 from pynixd_fuse import Operations, mounted
 
 pytestmark = [

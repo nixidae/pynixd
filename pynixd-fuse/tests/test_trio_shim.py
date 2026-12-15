@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pyfuse3
 import pytest
+
 from pynixd_fuse import trio_shim
 
 _CALL = re.compile(r"\btrio\.((?:lowlevel\.)?[A-Za-z_]+)")

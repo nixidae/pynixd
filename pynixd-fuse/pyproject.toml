@@ -15,8 +15,13 @@ license = "Apache-2.0"
 license-files = [ "LICENSE" ]
 dependencies = [
     "anyio",
+    "httpx",
+    "nix-daemon-protocol>=0.1.0",
     "pyfuse3",
+    "pynixd-store>=0.1.0",
     "structlog",
+    # httpx decodes a zstd Content-Encoding only with it; cache.nixos.org serves `.ls` so.
+    "zstandard",
 ]
 
 [project.optional-dependencies]
