@@ -11,15 +11,18 @@ from typing import TYPE_CHECKING
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
+from nix_daemon_protocol.logs import ActivityField, LogResult
+from nix_daemon_protocol.protocol import FieldType, ResultType
 from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.serde import BuildResultStatus, StorePath
 from pynixd.store.build_pod_parts import PodDisrupted, PodUnplaced
-from tests._conftest.execution import FakeLocal, FakePods, Streamed, answering, fake_executor, queued
+from tests._conftest.execution import FakeLocal, FakePods, Logs, Streamed, answering, fake_executor, queued
 from tests._conftest.placement import FakeStore
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from nix_daemon_protocol.context import LogSink
     from pynixd.connection import ClientConn
 
 OUTPUT = "/nix/store/00000000000000000000000000000001-out"
@@ -37,11 +40,11 @@ class _Holding(FakeLocal):
         return set(paths)
 
 
-async def _run(pods: FakePods, stream: Streamed | None = None) -> QueuedBuild:
+async def _run(pods: FakePods, stream: Streamed | None = None, logs: Logs | None = None) -> QueuedBuild:
     queue = BuildQueue()
     build = await queued(queue, outputs={"out": OUTPUT})
     store = FakeStore(PODS)
-    executor = fake_executor(queue, {PODS: store}, local=_Holding(), stream=stream, pods={PODS: pods})
+    executor = fake_executor(queue, {PODS: store}, local=_Holding(), stream=stream, pods={PODS: pods}, logs=logs)
     await executor.run(build, store)
     return build
 
@@ -88,3 +91,25 @@ async def test_the_pull_from_a_pod_takes_its_outputs_alone() -> None:
 
     assert build.answer.result().result.status == BuildResultStatus.BUILT
     assert [call.only for call in stream.calls] == [frozenset({StorePath(OUTPUT)})]
+
+
+@pytest.mark.anyio
+async def test_a_failed_build_in_a_pod_leaves_the_lines_it_printed_here() -> None:
+    """The local store keeps the log a client saw, as for any builder (nixidae/nixidae#1760)."""
+
+    async def prints(sink: LogSink) -> None:
+        for text in ("line-one", "line-two"):
+            await sink.send(
+                LogResult(
+                    act_id=1,
+                    result_type=ResultType.BUILD_LOG_LINE,
+                    fields=[ActivityField(type=FieldType.STRING, valstr=text)],
+                )
+            )
+
+    logs = Logs()
+
+    build = await _run(FakePods(PODS, answering(BuildResultStatus.PERMANENT_FAILURE), during=prints), logs=logs)
+
+    assert build.answer.result().result.status == BuildResultStatus.PERMANENT_FAILURE
+    assert [text for _, text in logs.written] == [b"line-one\nline-two\n"]

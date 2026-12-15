@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     import anyio
     from anyio.abc import TaskGroup
 
+    from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.drv_output import DrvOutput
     from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.realisation import Realisation
@@ -195,7 +196,10 @@ class FakeSandbox:
 
 
 class FakePods:
-    """A pod builder whose pod registers at once and answers *answer*, or whose attempt raises *raises*."""
+    """A pod builder whose pod registers at once and answers *answer*, or whose attempt raises *raises*.
+
+    *during* sends the pod's log messages before it answers.
+    """
 
     def __init__(
         self,
@@ -203,10 +207,12 @@ class FakePods:
         answer: Callable[[WireRequest], Awaitable[Any]] | None = None,
         *,
         raises: Exception | None = None,
+        during: Callable[[LogSink], Awaitable[None]] | None = None,
     ) -> None:
         self.store_id = store_id
         self.answer = answer or answering(BuildResultStatus.BUILT)
         self.raises = raises
+        self.during = during
         self.pods: list[FakeStore] = []
 
     @contextlib.asynccontextmanager
@@ -216,6 +222,7 @@ class FakePods:
             raise self.raises
         pod = FakeStore(StoreId(f"{self.store_id}/pynixd-build-0"))
         pod.conn.answer = self.answer
+        pod.conn.during = self.during
         self.pods.append(pod)
         yield PodAttempt("pynixd-build-0", cast("Any", pod), BuildPodWatch("pynixd"), PodTimes(asked=0.0))
 
