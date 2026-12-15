@@ -78,6 +78,26 @@ async def test_eviction_spares_a_busy_file_and_the_newest(tmp_path: Path) -> Non
     assert cache.add("c", 0, _idle) == ["a", "b"]
 
 
+async def test_the_used_bytes_follow_every_change(tmp_path: Path) -> None:
+    """`used` is a running total: each way a file enters or leaves the cache moves it."""
+    cache = NarCache(tmp_path, budget=25)
+    await cache.scan()
+    _put(cache, "a", 10)
+    _put(cache, "b", 10)
+    assert cache.used == 20
+    cache.discard("a")
+    cache.discard("a")
+    cache.remove(["a"])
+    assert cache.used == 10
+    _put(cache, "b", 4)
+    assert cache.used == 4
+    assert _put(cache, "c", 25) == ["b"]
+    cache.remove(["b"])
+    assert cache.used == 25
+    await cache.scan()
+    assert cache.used == 25
+
+
 async def test_a_reservation_makes_room_before_the_download(tmp_path: Path) -> None:
     cache = NarCache(tmp_path, budget=15)
     await cache.scan()
