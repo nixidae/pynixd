@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import bz2
 import dataclasses
 import hashlib
 import io
 import json
-import lzma
 from typing import TYPE_CHECKING, Final
 
 import pytest
-import zstandard
 
 from pynixd_fuse.source import STORE_DIR
 from pynixd_fuse.tree import Kind, Node, parse_listing
@@ -50,10 +47,10 @@ def _tree(at: Path) -> bytes:
     return b"".join(dump_path(at))
 
 
-def _info(nar: bytes, compression: str = "none", *, nar_hash: bytes | None = None, size: int | None = None) -> NarInfo:
-    digest = nix32_encode(nar_hash if nar_hash is not None else hashlib.sha256(nar).digest())
+def _info(nar: bytes, *, size: int | None = None) -> NarInfo:
+    digest = nix32_encode(hashlib.sha256(nar).digest())
     text = (
-        f"StorePath: {STORE_DIR}/{BASE}\nURL: nar/x.nar\nCompression: {compression}\n"
+        f"StorePath: {STORE_DIR}/{BASE}\nURL: nar/x.nar\nCompression: none\n"
         f"NarHash: sha256:{digest}\nNarSize: {len(nar) if size is None else size}\nReferences: \n"
     )
     return parse_nar_info(text, STORE_DIR, "test")
@@ -68,25 +65,9 @@ def _verify(info: NarInfo, data: bytes, listing: object = LISTING, piece: int = 
     return nodes, out.getvalue()
 
 
-def _compress(nar: bytes, compression: str) -> bytes:
-    match compression:
-        case "xz":
-            return lzma.compress(nar)
-        case "bzip2":
-            return bz2.compress(nar)
-        case "zstd":
-            # Two frames, as Nix's `ZstdMultiFrameCompressionSink` writes a large NAR.
-            half = len(nar) // 2
-            c = zstandard.ZstdCompressor()
-            return c.compress(nar[:half]) + c.compress(nar[half:])
-        case _:
-            return nar
-
-
-@pytest.mark.parametrize("compression", ["none", "xz", "bzip2", "zstd"])
-def test_accepts_the_signed_nar(tmp_path: Path, compression: str) -> None:
+def test_accepts_the_signed_nar(tmp_path: Path) -> None:
     nar = _tree(tmp_path / "t")
-    nodes, written = _verify(_info(nar, compression), _compress(nar, compression))
+    nodes, written = _verify(_info(nar), nar)
     assert written == nar
     demo = nodes[2]
     assert (demo.kind, demo.size, demo.executable) == (Kind.REGULAR, 5, True)
@@ -121,23 +102,10 @@ def test_refuses_a_nar_that_is_not_the_signed_one(tmp_path: Path, change: Callab
         _verify(_info(nar), change(nar))
 
 
-@pytest.mark.parametrize("compression", ["none", "xz", "bzip2", "zstd"])
-def test_refuses_output_past_the_signed_size(compression: str) -> None:
-    bomb = b"\0" * (64 * 1024 * 1024)
+def test_refuses_output_past_the_signed_size(tmp_path: Path) -> None:
+    nar = _tree(tmp_path / "t")
     with pytest.raises(NarRefused, match="past its size"):
-        _verify(_info(bomb, compression, size=64), _compress(bomb, compression), piece=1 << 20)
-
-
-def test_refuses_data_after_the_compressed_stream(tmp_path: Path) -> None:
-    nar = _tree(tmp_path / "t")
-    with pytest.raises(NarRefused):
-        _verify(_info(nar, "xz"), lzma.compress(nar) + b"junk")
-
-
-def test_refuses_a_compression_it_cannot_read(tmp_path: Path) -> None:
-    nar = _tree(tmp_path / "t")
-    with pytest.raises(NarRefused, match="lz4"):
-        _verify(_info(nar, "lz4"), nar)
+        _verify(_info(nar, size=64), nar, piece=1 << 20)
 
 
 def _entry(listing: dict[str, object], *names: str) -> dict[str, object]:

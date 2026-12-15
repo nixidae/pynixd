@@ -10,6 +10,10 @@ group on the same event loop as pynixd.
 
 pyfuse3 holds one FUSE session for each process, so a process has one mount.
 
+The view reads a binary cache through pynixd's own stores (`open_cache`), so
+it reads every substituter URL pynixd reads: `http(s)://`, `s3://` (botocore's
+credential chain, SigV4) and `file://`.
+
 Names, sizes and modes come from the cache's unsigned `.ls` listing, so a
 lookup downloads no NAR. The first `open` or `readlink` in a path downloads
 its whole NAR once. The NAR must match the signed `NarHash` and `NarSize`, and

@@ -106,11 +106,6 @@ class Memory:
 
 
 @pytest.fixture
-def anyio_backend() -> tuple[str, dict[str, bool]]:
-    return ("asyncio", {"use_uvloop": True})
-
-
-@pytest.fixture
 def source(tmp_path: Path) -> Memory:
     return Memory(_nar(tmp_path / "tree"))
 

@@ -27,11 +27,6 @@ NAMES: Final = {b"hello": HELLO, b"broken": BROKEN}
 TEXT: Final = b"hello\n"
 
 
-@pytest.fixture
-def anyio_backend() -> tuple[str, dict[str, bool]]:
-    return ("asyncio", {"use_uvloop": True})
-
-
 class Hello(Operations):
     async def getattr(
         self, inode: pyfuse3.InodeT, ctx: pyfuse3.RequestContext | None = None

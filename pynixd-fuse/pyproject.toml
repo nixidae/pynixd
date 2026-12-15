@@ -15,19 +15,27 @@ license = "Apache-2.0"
 license-files = [ "LICENSE" ]
 dependencies = [
     "anyio",
-    "httpx",
     "nix-daemon-protocol>=0.1.0",
     "pyfuse3",
+    # Its binary-cache stores: every cache kind it substitutes from, `s3://` included.
+    "pynixd>=0.1.0",
     "pynixd-store>=0.1.0",
     "structlog",
-    # httpx decodes a zstd Content-Encoding only with it; cache.nixos.org serves `.ls` so.
-    "zstandard",
 ]
 
 [project.optional-dependencies]
 test = [
+    "botocore",
+    # An S3 server that checks signatures. moto's `s3` and `server` extras by name, as pynixd's test extra
+    # names them: the environment resolves no extra of a lifted nixpkgs package.
+    "moto",
+    "pyyaml",
+    "py-partiql-parser",
+    "flask",
+    "flask-cors",
     "pytest",
     "uvloop",
+    "zstandard",
 ]
 
 [tool.hatch.build.targets.wheel]
