@@ -365,6 +365,11 @@ class BinaryCacheStore(Store):
             return None
         return info
 
+    async def get_listing(self, hash_part: str) -> str | None:
+        """The NAR listing `<hash_part>.ls` (`listNar`, `nar-accessor.cc`), unsigned; `None` when the cache has
+        none, `CacheFault` when the read fails."""
+        return await self._get_file(f"{hash_part}.ls")
+
     async def fetch_narinfo(self, hash_part: str) -> tuple[str, NarInfo] | None:
         """One `.narinfo` by hash, raw text and parsed answer together.
 
