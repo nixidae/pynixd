@@ -87,6 +87,9 @@ class FakeEnsureGoal:
         # `GoalResult.failing_derivation` carries it out of the real goal.
         self.blamed = blamed
         self.unsubscribed: list[Any] = []
+        # What the request's trace of a slow goal reads off the real goal.
+        self.outcome: str | None = None
+        self.steps: dict[str, float] = {}
 
     def take_a_turn(self, turn: DispatchTurn) -> None:
         """Accept the place of this goal in the order, and hold nobody.
@@ -291,6 +294,16 @@ async def test_max_jobs_of_zero_still_runs_every_goal() -> None:
 @pytest.mark.anyio
 async def test_a_client_with_no_option_set_keeps_the_fan_out() -> None:
     """A client that sent no `SetOptions` reads the behaviour of before."""
+    started, answered = await _run(failing=set(), options=None)
+
+    assert sorted(started) == sorted(_PATHS)
+    assert answered == _PATHS
+
+
+@pytest.mark.anyio
+async def test_a_goal_slower_than_the_trace_threshold_is_traced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1812: a goal past `SLOW_ROOT_GOAL_SECONDS` reads its outcome and steps; on a loaded host every goal is one."""
+    monkeypatch.setattr("pynixd.goals.requests.SLOW_ROOT_GOAL_SECONDS", 0)
     started, answered = await _run(failing=set(), options=None)
 
     assert sorted(started) == sorted(_PATHS)
