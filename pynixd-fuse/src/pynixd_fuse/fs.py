@@ -102,15 +102,28 @@ class _Path:
     info: NarInfo
     nodes: tuple[Node, ...]
     parents: tuple[int, ...]
-    """The inode of each node's directory: the store directory's for the root."""
+    """The index of each node's directory: `NO_PARENT` for the root, whose directory is the store directory."""
+
+    def parent_inode(self, index: int) -> int:
+        parent = self.parents[index]
+        return pyfuse3.ROOT_INODE if parent == NO_PARENT else self.base + parent
 
 
-def parents(base: int, nodes: tuple[Node, ...]) -> tuple[int, ...]:
-    found = [pyfuse3.ROOT_INODE] * len(nodes)
+NO_PARENT: Final = -1
+
+
+def parents(nodes: tuple[Node, ...]) -> tuple[int, ...]:
+    found = [NO_PARENT] * len(nodes)
     for index, node in enumerate(nodes):
         for child in node.children.values():
-            found[child] = base + index
+            found[child] = index
     return tuple(found)
+
+
+def _read_listing(listing: bytes) -> tuple[tuple[Node, ...], tuple[int, ...]]:
+    """Blocking: about 3 µs a node, so 10 ms for python3's 3,700 files."""
+    nodes = parse_listing(listing)
+    return nodes, parents(nodes)
 
 
 def _not_found() -> pyfuse3.FUSEError:
@@ -239,11 +252,11 @@ class StoreFS(Operations):
             _log.warning("fuse_no_listing", path=base_name)
             return None
         try:
-            nodes = parse_listing(listing)
+            nodes, up = await anyio.to_thread.run_sync(_read_listing, listing)
         except ListingError as e:
             _log.warning("fuse_bad_listing", path=base_name, error=str(e))
             return None
-        path = _Path(self._next_inode, info, nodes, parents(self._next_inode, nodes))
+        path = _Path(self._next_inode, info, nodes, up)
         self._next_inode += len(nodes)
         self._bases.append(path.base)
         self._paths.append(path)
@@ -471,7 +484,7 @@ class StoreFS(Operations):
             entries: Iterable[tuple[bytes, int]] = dots
         else:
             path, node = self._resolve(fh)
-            dots = [(b".", fh), (b"..", path.parents[fh - path.base])]
+            dots = [(b".", fh), (b"..", path.parent_inode(fh - path.base))]
             entries = itertools.chain(dots, ((name, path.base + index) for name, index in node.children.items()))
         for offset, (name, inode) in enumerate(itertools.islice(entries, start_id, None), start_id + 1):
             if not pyfuse3.readdir_reply(token, pyfuse3.FileNameT(name), attributes(inode, self._node(inode)), offset):

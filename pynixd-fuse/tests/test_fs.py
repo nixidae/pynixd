@@ -14,18 +14,21 @@ import hashlib
 import json
 import os
 import stat
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import anyio
 import pytest
 
+import pynixd_fuse.fs
 from pynixd_fuse import mounted
 from pynixd_fuse.fs import StoreFS
 from pynixd_fuse.nar_cache import CACHE_BYTES
 from pynixd_fuse.negative import Misses
 from pynixd_fuse.retry import Retry
 from pynixd_fuse.source import STORE_DIR, SourceFault
+from pynixd_fuse.tree import Node, parse_listing
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.nar_info import NarInfo, parse_nar_info
 from pynixd_store.signing import PublicKey, SecretKey, sign_path_info
@@ -274,6 +277,30 @@ async def test_a_missing_path_is_asked_for_once(store: anyio.Path, source: Memor
         assert not await missing.exists()
     assert not await (store / SIGNED / "nothing").exists()
     assert source.calls["nar_info"] == 2
+
+
+async def test_a_listing_parses_off_the_loop(store: anyio.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A path with a large listing does not hold other requests while its listing parses."""
+    entered, released = threading.Event(), threading.Event()
+    order: list[str] = []
+
+    def held(listing: bytes) -> tuple[Node, ...]:
+        entered.set()
+        if not released.wait(5):
+            order.append("timed out")
+        order.append("parsed")
+        return parse_listing(listing)
+
+    await (store / SECOND).stat()
+    monkeypatch.setattr(pynixd_fuse.fs, "parse_listing", held)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon((store / SIGNED).stat)
+        await anyio.to_thread.run_sync(entered.wait, 5)
+        # Not in the store directory: the kernel holds its lock for the lookup in flight there.
+        assert not await (store / SECOND / "nothing").exists()
+        order.append("answered")
+        released.set()
+    assert order == ["answered", "parsed"]
 
 
 async def test_without_a_ttl_a_missing_path_is_asked_for_each_time(tmp_path: Path, source: Memory, cache: Path) -> None:
