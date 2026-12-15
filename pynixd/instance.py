@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import importlib
 import os
+import random
 import socket
 import sys
 import time
@@ -102,6 +103,9 @@ SILENT_UPSTREAM_WARN = 600.0
 """Seconds of silence after which an upstream operation is logged once."""
 SILENT_UPSTREAM_CHECK = 60.0
 DRAIN_POLL = 1.0
+STORE_START_BACKOFF: Final = (1.0, 60.0)
+"""Seconds before the first restart of a store whose start failed, and the most between two: `SSHStore`'s
+`INITIAL_BACKOFF` and `MAX_BACKOFF`, so a store that never started and one that lost its link wait alike."""
 
 _SUN_PATH_LIMIT = {"linux": 108, "darwin": 104}
 _SUN_PATH_LIMIT_DEFAULT = 104
@@ -424,10 +428,13 @@ class Server:
         try:
             host = await self._background.start(self._host_store, store, dynamic, admit, False)
         except Exception as exc:
+            # The traceback once: a store that keeps failing logs each attempt, and the cause rarely changes.
+            again = store.store_id in self.ctx.failed_starts
             log.warning(
                 "store_start_failed",
                 store_id=store.store_id,
-                exc_info=True,
+                error=error_text(exc),
+                exc_info=not again,
             )
             # A configured store sits in `_stores` from construction. Left there, placement priced it and sent it
             # builds, which failed on its unopened task group and hid this error (nixidae/nixidae#1572).
@@ -775,10 +782,38 @@ class Server:
             async with anyio.create_task_group() as tg:
                 for store_id, store in list(self.ctx._stores.items()):
                     if store_id != LOCAL_STORE_ID:
-                        tg.start_soon(self.add_store, store, False, None)
+                        tg.start_soon(self._open_configured, store)
         finally:
             opened.set()
         log.info("stores_opened", stores=len(self.ctx._stores) - 1, seconds=round(time.monotonic() - started, 3))
+
+    async def _open_configured(self, store: Store) -> None:
+        """Start a configured *store*; one whose start fails starts again in the background (`_restart`)."""
+        if not await self.add_store(store, False, None) and self._failed(store):
+            self._spawn_singleton(self._restart, store)
+
+    def _failed(self, store: Store) -> bool:
+        """Whether the last start of *store*'s id was *store*'s, and it failed."""
+        failure = self.ctx.failed_starts.get(store.store_id)
+        return failure is not None and failure.store is store
+
+    async def _restart(self, failed: Store) -> None:
+        """Start a fresh store from *failed*'s spec until one starts, with `SSHStore`'s backoff.
+
+        Without it, a configured store whose first start fails, as on a network that is not up yet, stays out
+        until pynixd restarts (nixidae/nixidae#1789). A store is not opened twice, so each attempt is a new
+        one. The loop ends when another start of the id succeeds, and a drain stops it: the successor opens
+        its own stores.
+        """
+        delay = STORE_START_BACKOFF[0]
+        store = failed
+        while self._failed(store):
+            # Jitter, so stores that failed together do not retry together; not cryptographic.
+            await anyio.sleep(delay * random.uniform(0.5, 1.0))  # noqa: S311
+            delay = min(delay * 2, STORE_START_BACKOFF[1])
+            store = store.spec.to_store(str(store.store_id))
+            if await self.add_store(store, False, None):
+                log.info("store_start_recovered", store_id=store.store_id)
 
     async def _sweep_memos(self) -> None:
         """Free memo entries idle past their lifetime: with no request, nothing else would, and memory would stay held."""

@@ -16,7 +16,8 @@ import pytest
 import structlog.testing
 
 from nix_daemon_protocol.ids import StoreId
-from pynixd import Server
+from pynixd import Server, instance
+from pynixd.config import StoreSpecBase
 from tests.functional.mock_store import MockStore
 
 
@@ -62,6 +63,55 @@ async def test_a_store_that_fails_to_start_leaves_the_stores() -> None:
         assert StoreId("broken") not in server.scheduler.stores
         failure = server.scheduler.placer.start_failures()[StoreId("broken")]
         assert "managed nix daemon exited" in failure.error
+
+
+_STARTS: list[bool] = []
+"""Whether each start of `_Flaky` succeeds, in order. A module list, because a spec field is a copy."""
+
+
+class _Flaky(MockStore):
+    """Starts as `_STARTS` says; a fresh one comes from its spec, as a configured store's does."""
+
+    def __init__(self) -> None:
+        super().__init__("flaky", feature_matrix={"x86_64-linux": set()})
+        self.spec = _FlakySpec(store_id=StoreId("flaky"))
+
+    async def __aenter__(self) -> Self:
+        if not _STARTS.pop(0):
+            raise OSError(-3, "Temporary failure in name resolution")
+        return await super().__aenter__()
+
+
+class _FlakySpec(StoreSpecBase):
+    def to_store(self, store_id: str) -> _Flaky:
+        del store_id
+        return _Flaky()
+
+
+@pytest.mark.anyio
+async def test_a_configured_store_whose_start_fails_starts_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A builder whose first start met no network stayed out until pynixd restarted. nixidae/nixidae#1789."""
+    monkeypatch.setattr(instance, "STORE_START_BACKOFF", (0.01, 0.02))
+    _STARTS[:] = [False, False, True]
+    server = Server(
+        stores={
+            StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}),
+            StoreId("flaky"): _Flaky(),
+        },
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    with structlog.testing.capture_logs() as logs:
+        async with server:
+            await server._stores_opened()
+            assert server.scheduler is not None
+            with anyio.fail_after(5):
+                while StoreId("flaky") not in server.scheduler.stores:  # noqa: ASYNC110 -- no event says a store came
+                    await anyio.sleep(0.01)
+            assert StoreId("flaky") not in server.scheduler.placer.start_failures()
+    failed = [entry for entry in logs if entry["event"] == "store_start_failed"]
+    assert [entry["exc_info"] for entry in failed] == [True, False]
 
 
 @pytest.mark.anyio
