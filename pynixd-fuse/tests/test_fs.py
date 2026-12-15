@@ -296,6 +296,17 @@ async def test_a_lookup_starts_the_download(tmp_path: Path, source: Memory, cach
         assert source.calls["nar_info"] == 1
 
 
+async def test_a_prefetch_evicts_nothing(tmp_path: Path, source: Memory, cache: Path) -> None:
+    one = source.infos[SIGNED[:32]].nar_size
+    async with _view(tmp_path / "mnt", source, cache, cache_bytes=one, prefetch=True) as mnt:
+        assert await (mnt / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+        await (mnt / SECOND).stat()
+        await anyio.wait_all_tasks_blocked()
+    assert source.calls["nar"] == 1
+    (file,) = cache.glob("*.nar")
+    assert b"hello" in file.read_bytes()
+
+
 @pytest.mark.parametrize("fault", [_permanent(), RuntimeError("a bug")], ids=["fault", "bug"])
 async def test_a_failed_prefetch_leaves_the_view_serving(
     tmp_path: Path, source: Memory, cache: Path, fault: Exception

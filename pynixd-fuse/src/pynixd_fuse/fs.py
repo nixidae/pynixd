@@ -291,6 +291,9 @@ class StoreFS(Operations):
 
     async def _prefetch_nar(self, path: _Path) -> None:
         async with self._prefetching:
+            # Only a download an open asks for evicts: a guess must not take a NAR that open files read.
+            if cache_key(path.info) not in self._disk and not self._disk.fits(path.info.nar_size):
+                return
             # `_nar` logs why it failed; an open asks again.
             with contextlib.suppress(pyfuse3.FUSEError):
                 await self._nar(path)

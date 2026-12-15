@@ -91,6 +91,10 @@ class NarCache:
                 found.append((st.st_mtime_ns, entry.name.removesuffix(SUFFIX), st.st_size))
         return found
 
+    def fits(self, size: int) -> bool:
+        """Whether *size* more bytes fit the budget with no file evicted."""
+        return self.used + size <= self.budget
+
     def use(self, key: str) -> None:
         if key in self._sizes:
             self._sizes.move_to_end(key)
