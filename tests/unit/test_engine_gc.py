@@ -755,6 +755,20 @@ async def test_a_locked_tmp_dir_survives(tmp_path: Path) -> None:
     assert tmp.exists()
 
 
+async def test_a_dead_importers_tmp_dir_goes(tmp_path: Path) -> None:
+    """A process killed mid-import leaves its `tmp-` directory, and the kernel drops its lock: a collection deletes
+    it (`gc.cc:549`)."""
+    store = _Store(tmp_path)
+    tmp = store.layout.real_store_dir / "tmp-1-1"
+    (tmp / "x").mkdir(parents=True)
+    (tmp / "x" / "half-written").write_bytes(b"x" * 4096)
+    (tmp / "x").chmod(0o555)
+
+    await _collect(store, GCOptions(GCAction.DELETE_DEAD), _Lines())
+
+    assert not tmp.exists()
+
+
 async def test_the_walk_of_the_roots_says_what_it_skipped(tmp_path: Path) -> None:
     """`findRoots` (`gc.cc:223`) and `findTempRoots` (`gc.cc:190`) print what they skip and reap."""
     store = _Store(tmp_path)
