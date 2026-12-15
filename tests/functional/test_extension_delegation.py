@@ -11,9 +11,11 @@ from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest
 from pynixd import Server, wire
 from pynixd.config import SSHSubprocessStoreSpec
 from pynixd.serde import QueryAllValidPathsRequest
-from pynixd.store import LocalSocketStore, SSHSubprocessStore
+from pynixd.store import SSHSubprocessStore
 from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd_store.store_path import StorePath
+from tests._conftest.nix_config import for_test_store
+from tests._conftest.reference_daemon import relayed_daemon
 from tests._conftest.ssh_keys import SESSION_SSH_KEYS
 from tests.conftest import (
     NIX_BIN,
@@ -92,41 +94,41 @@ async def test_extension_delegation(tmp_path: Path) -> None:
             ),
         )
 
-        # Server A's local store relays to the guest's own daemon: no database, no extensions
-        store_a = LocalSocketStore(
-            make_test_spec(
-                store_id="a-local",
-                store_path=Path("/"),
-                no_probe=True,
-                managed=False,
-            ),
+        # Server A's local store relays to a plain Nix daemon: no database, no extensions. Not the daemon at `/`,
+        # which is pynixd itself on a host that runs it (#1750).
+        spec_a = make_test_spec(
+            store_id="a-local",
+            store_path=tmp_path / "store-a",
+            no_probe=True,
+            nix_config=for_test_store(substituters=()),
         )
+        async with relayed_daemon(spec_a) as relay_a:
+            store_a = relay_a.to_store("a-local")
+            unix_path_a = tmp_path / "server-a.sock"
 
-        unix_path_a = tmp_path / "server-a.sock"
+            async with Server(
+                stores={StoreId("local"): store_a, StoreId("builder-b"): store_a_b},
+                ssh_port=0,
+                unix_path=unix_path_a,
+            ) as server_a:
+                log.info("server_a_started", port=server_a.port, unix=unix_path_a)
 
-        async with Server(
-            stores={StoreId("local"): store_a, StoreId("builder-b"): store_a_b},
-            ssh_port=0,
-            unix_path=unix_path_a,
-        ) as server_a:
-            log.info("server_a_started", port=server_a.port, unix=unix_path_a)
+                # Trigger feature detection
+                await store_a_b.execute(QueryAllValidPathsRequest())
 
-            # Trigger feature detection
-            await store_a_b.execute(QueryAllValidPathsRequest())
+                log.info("server_b_features", features=store_a_b.features)
+                assert wire.FEATURE_QUERY_PATH_INFOS in store_a_b.features
 
-            log.info("server_b_features", features=store_a_b.features)
-            assert wire.FEATURE_QUERY_PATH_INFOS in store_a_b.features
+                # Now try to execute QueryPathInfos on store_a_b
+                req = QueryPathInfosRequest(paths={path})
+                resp = await store_a_b.execute(req)
 
-            # Now try to execute QueryPathInfos on store_a_b
-            req = QueryPathInfosRequest(paths={path})
-            resp = await store_a_b.execute(req)
+                assert any(str(info.path) == str(path) for info in resp.infos)
+                log.info("query_path_infos_success", path=path)
 
-            assert any(str(info.path) == str(path) for info in resp.infos)
-            log.info("query_path_infos_success", path=path)
-
-            # 3. Verify feature gating: store_a (upstream Nix's daemon at /) does not name
-            # `queryPathInfos`, so the executor decomposes locally into N QueryPathInfo calls.
-            # store_a_b (SSH to pynixd) names it, so it sends a single op 50.
-            assert wire.FEATURE_QUERY_PATH_INFOS not in store_a.features
-            assert wire.FEATURE_QUERY_PATH_INFOS in store_a_b.features
-            log.info("feature_gating_verified")
+                # 3. Verify feature gating: store_a (a plain Nix daemon) does not name
+                # `queryPathInfos`, so the executor decomposes locally into N QueryPathInfo calls.
+                # store_a_b (SSH to pynixd) names it, so it sends a single op 50.
+                assert wire.FEATURE_QUERY_PATH_INFOS not in store_a.features
+                assert wire.FEATURE_QUERY_PATH_INFOS in store_a_b.features
+                log.info("feature_gating_verified")
