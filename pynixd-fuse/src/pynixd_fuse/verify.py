@@ -60,14 +60,17 @@ class _Tree:
         self._open.append(children)
 
 
-def agrees(listed: tuple[Node, ...], nar: tuple[Node, ...]) -> bool:
-    """Whether *listed* describes *nar*. A listing may leave out a file's offset."""
+def merged(listed: tuple[Node, ...], nar: list[Node]) -> tuple[Node, ...] | None:
+    """*nar*'s tree, made of *listed*'s nodes wherever the two are equal, so a view keeps one tree per path;
+    `None` when *listed* does not describe *nar*. A listing may leave out a file's offset."""
     if len(listed) != len(nar):
-        return False
-    return all(
-        claim == (node if claim.nar_offset is not None else dataclasses.replace(node, nar_offset=None))
-        for claim, node in zip(listed, nar, strict=True)
-    )
+        return None
+    for index, (claim, node) in enumerate(zip(listed, nar, strict=True)):
+        if claim == node:
+            nar[index] = claim
+        elif claim.nar_offset is not None or claim != dataclasses.replace(node, nar_offset=None):
+            return None
+    return listed if all(claim is node for claim, node in zip(listed, nar, strict=True)) else tuple(nar)
 
 
 class Verifier:
@@ -108,7 +111,7 @@ class Verifier:
             raise NarRefused(str(e)) from e
         if self._out is not None:
             self._out.flush()
-        nodes = tuple(self._tree.nodes)
-        if not agrees(listed, nodes):
+        nodes = merged(listed, self._tree.nodes)
+        if nodes is None:
             raise NarRefused("the listing does not describe the NAR")
         return nodes

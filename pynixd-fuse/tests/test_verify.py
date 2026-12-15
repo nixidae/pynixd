@@ -139,3 +139,20 @@ def test_the_listing_may_leave_out_offsets(tmp_path: Path) -> None:
     nodes, _ = _verify(_info(nar), nar)
     listed = parse_listing(json.dumps(LISTING).encode())
     assert listed[2] == dataclasses.replace(nodes[2], nar_offset=None)
+
+
+def test_the_tree_reuses_the_listing_where_they_agree(tmp_path: Path) -> None:
+    """A view keeps one tree per path: the listing's nodes, unless the NAR adds a file's offset."""
+    nar = _tree(tmp_path / "t")
+    without = parse_listing(json.dumps(LISTING).encode())
+    verifier = Verifier(_info(nar))
+    verifier.feed(nar)
+    nodes = verifier.finish(without)
+    assert [node is claim for node, claim in zip(nodes, without, strict=True)] == [True, True, False, False, True]
+    listing = json.loads(json.dumps(LISTING))
+    _entry(listing, "bin", "demo")["narOffset"] = nodes[2].nar_offset
+    _entry(listing, "empty")["narOffset"] = nodes[3].nar_offset
+    full = parse_listing(json.dumps(listing).encode())
+    verifier = Verifier(_info(nar))
+    verifier.feed(nar)
+    assert verifier.finish(full) is full
