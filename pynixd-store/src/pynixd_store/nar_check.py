@@ -199,8 +199,8 @@ class _GitHash:
 class NarCheck:
     """`addToStore`'s checks of *info*'s NAR, fed its bytes: `feed` each piece, then `finish`.
 
-    *positions* is the store's `hashes_self_reference_positions`. *observe* sees each entry with the NAR's size at
-    that point: the contents of a `Regular` start at that offset.
+    *positions* is the store's `hashes_self_reference_positions`. *observe* sees each entry with an offset in the
+    NAR: for a `Regular`, where its contents start; for any other entry, the bytes taken so far.
     """
 
     def __init__(
@@ -261,10 +261,16 @@ class NarCheck:
         try:
             events = self._parser.feed(piece)
         except ArchiveError as error:
+            # The entries before the error first: the git hash or a FUSE listing may refuse one of them.
+            self._take(error.events)
             raise AddError(str(error)) from error
+        self._take(events)
+
+    def _take(self, events: Iterable[NarEvent]) -> None:
         for event in events:
             if self._observe is not None:
-                self._observe(event, self.size)
+                # One feed carries many words: only the parser knows where a file's contents start.
+                self._observe(event, event.offset if isinstance(event, Regular) else self.size)
             if self._root is None:
                 self._root = event
             if self._git is not None:
