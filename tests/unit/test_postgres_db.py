@@ -104,6 +104,19 @@ async def test_a_snapshot_reads_one_state_and_holds_temporary_tables(
         assert await session.fetchone(IS_VALID, (HELLO,)) == (1,)
 
 
+async def test_a_pooled_connection_comes_back_without_temporary_tables(valid_paths: str) -> None:
+    """#1401: a block cancelled before its DROP returned the connection with the table, and the next CREATE failed."""
+    backend = PostgresBackend(valid_paths, POSTGRES, max_conns=1)
+    await backend.open()
+    try:
+        async with backend.connection() as session:
+            await session.execute("CREATE TEMP TABLE _left (id BIGINT)")
+        async with backend.connection() as session:
+            await session.execute("CREATE TEMP TABLE _left (id BIGINT)")
+    finally:
+        await backend.close()
+
+
 def test_a_thread_session_writes_only_when_asked(valid_paths: str) -> None:
     database = PostgresDatabase(valid_paths, POSTGRES)
     with pytest.raises(DatabaseError, match="read-only transaction"), database.sync_session() as session:

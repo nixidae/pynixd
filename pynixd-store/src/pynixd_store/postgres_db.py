@@ -12,7 +12,7 @@ psycopg's placeholder parser, because the parameters default to `()` and not to 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import psycopg
@@ -166,6 +166,12 @@ class PostgresDatabase:
             conn.close()
 
 
+# `Any`: the pool's connections use psycopg's default tuple rows, typed `AsyncConnection[Any]` by psycopg_pool.
+async def _discard_temporary_tables(conn: psycopg.AsyncConnection[Any]) -> None:
+    """A block's own DROP does not run when it is cancelled, and the next CREATE on the connection fails (#1401)."""
+    await conn.execute("DISCARD TEMP")
+
+
 class PostgresBackend:
     """The engine half of `LocalStoreDB` for a PostgreSQL database: a pool of autocommit connections.
 
@@ -188,6 +194,7 @@ class PostgresBackend:
             open=False,
             kwargs={"autocommit": True},
             name="pynixd-store",
+            reset=_discard_temporary_tables,
         )
 
     async def open(self) -> None:
