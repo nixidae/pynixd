@@ -28,7 +28,7 @@ from pynixd_store.nar_parse import MAX_NAME
 from pynixd_store.signing import check_signatures
 
 from .mount import Operations
-from .nar_cache import CACHE_BYTES, PART_PREFIX, SUFFIX, Gone, Identity, NarCache, OpenFiles, cache_key
+from .nar_cache import CACHE_BYTES, PART_PREFIX, SUFFIX, Gone, Identity, NarCache, OpenFiles, cache_key, pread
 from .negative import Misses
 from .retry import NIX_RETRY, Retry, SingleFlight, retrying
 from .source import SourceFault
@@ -446,13 +446,17 @@ class StoreFS(Operations):
                 raise TypeError("a NAR's regular file has no offset")
             length = max(0, min(size, node.size - off))
             try:
-                async with self._files.reading(nar.key, self._disk.file(nar.key), nar.identity) as fd:
-                    return await anyio.to_thread.run_sync(os.pread, fd, length, node.nar_offset + off)
+                fd = await self._files.hold(nar.key, self._disk.file(nar.key), nar.identity)
             except Gone:
                 _log.warning("fuse_cache_file_gone", key=nar.key)
                 if self._nars.get(nar.key) is nar:
                     del self._nars[nar.key]
                 self._disk.discard(nar.key)
+                continue
+            try:
+                return await pread(fd, length, node.nar_offset + off)
+            finally:
+                self._files.release(nar.key)
         raise pyfuse3.FUSEError(errno.EIO)
 
     async def opendir(self, inode: pyfuse3.InodeT, ctx: pyfuse3.RequestContext) -> pyfuse3.FileHandleT:

@@ -21,7 +21,7 @@ import anyio
 import structlog
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
     from pynixd_store.nar_info import NarInfo
@@ -31,6 +31,11 @@ _log = structlog.get_logger()
 CACHE_BYTES: Final = 8 * 2**30
 OPEN_FILES: Final = 64
 """Descriptors kept open with no read on them. A read in flight holds its own past this bound."""
+
+INLINE_READ: Final = 2**17
+"""Bytes a read copies on the loop from the page cache. Measured on btrfs: 1 µs for 4 KiB and 12 µs for 128 KiB
+inline, against 26 and 37 µs through a worker thread. A larger copy runs on a thread, so it does not delay the small
+reads behind it: 1 MiB takes 97 µs."""
 
 PART_PREFIX: Final = ".part-"
 SUFFIX: Final = ".nar"
@@ -157,9 +162,8 @@ class OpenFiles:
     def busy(self, key: str) -> bool:
         return self._holds[key] > 0
 
-    @contextlib.asynccontextmanager
-    async def reading(self, key: str, path: Path, identity: Identity) -> AsyncIterator[int]:
-        """A descriptor of *path* that no other task closes until the block ends."""
+    async def hold(self, key: str, path: Path, identity: Identity) -> int:
+        """A descriptor of *path* that no other task closes until `release`."""
         fd = self._fds.get(key)
         if fd is None:
             fd = await anyio.to_thread.run_sync(_open, path, identity)
@@ -171,11 +175,11 @@ class OpenFiles:
                 self._stale.discard(key)
         self._fds.move_to_end(key)
         self._holds[key] += 1
-        try:
-            yield fd
-        finally:
-            self._holds[key] -= 1
-            self._trim()
+        return fd
+
+    def release(self, key: str) -> None:
+        self._holds[key] -= 1
+        self._trim()
 
     def forget(self, key: str) -> None:
         """Close *key*'s descriptor once no read holds it."""
@@ -199,6 +203,26 @@ class OpenFiles:
     def close(self) -> None:
         for key in list(self._fds):
             self._close(key)
+
+
+async def pread(fd: int, length: int, offset: int) -> bytes:
+    """*length* bytes of *fd* at *offset*, or fewer at its end.
+
+    A read the page cache holds, up to `INLINE_READ`, runs on the loop: `RWF_NOWAIT` makes the kernel refuse it
+    rather than wait for the disk. Every other read runs on a worker thread.
+    """
+    if length <= INLINE_READ:
+        buffer = bytearray(length)
+        try:
+            done = os.preadv(fd, [buffer], offset, os.RWF_NOWAIT)
+        except BlockingIOError:
+            done = 0
+        if done == length:
+            return bytes(buffer)
+        # Part of the range is not in the page cache.
+        rest = await anyio.to_thread.run_sync(os.pread, fd, length - done, offset + done)
+        return bytes(buffer[:done]) + rest
+    return await anyio.to_thread.run_sync(os.pread, fd, length, offset)
 
 
 def _open(path: Path, identity: Identity) -> int:

@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_fuse.nar_cache import CacheRefused, Gone, Identity, NarCache, OpenFiles
+from pynixd_fuse.nar_cache import INLINE_READ, CacheRefused, Gone, Identity, NarCache, OpenFiles, pread
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 pytestmark = pytest.mark.anyio
@@ -91,10 +92,11 @@ async def test_a_held_descriptor_stays_open_past_forget_and_capacity(tmp_path: P
     path = tmp_path / "a.nar"
     path.write_bytes(b"abc")
     identity = _identity(path)
-    async with files.reading("a", path, identity) as fd:
-        files.forget("a")
-        assert files.busy("a")
-        assert os.pread(fd, 3, 0) == b"abc"
+    fd = await files.hold("a", path, identity)
+    files.forget("a")
+    assert files.busy("a")
+    assert os.pread(fd, 3, 0) == b"abc"
+    files.release("a")
     assert not files.busy("a")
     with pytest.raises(OSError):
         os.fstat(fd)
@@ -107,9 +109,40 @@ async def test_a_replaced_file_is_gone(tmp_path: Path) -> None:
     (tmp_path / "b").write_bytes(b"abd")
     (tmp_path / "b").replace(path)
     with pytest.raises(Gone):
-        async with OpenFiles().reading("a", path, identity):
-            pass
+        await OpenFiles().hold("a", path, identity)
     path.unlink()
     with pytest.raises(Gone):
-        async with OpenFiles().reading("a", path, identity):
-            pass
+        await OpenFiles().hold("a", path, identity)
+
+
+def _nowait(cached: int | None) -> Callable[[int, list[bytearray], int, int], int]:
+    """`os.preadv` as the kernel answers `RWF_NOWAIT` when only *cached* bytes of the range are in the page cache:
+    all of them with `None`, and EAGAIN with 0."""
+    real = os.preadv
+
+    def preadv(fd: int, buffers: list[bytearray], offset: int, flags: int) -> int:
+        assert flags == os.RWF_NOWAIT
+        if cached == 0:
+            raise BlockingIOError
+        [buffer] = buffers
+        view = memoryview(buffer)[: len(buffer) if cached is None else cached]
+        return real(fd, [view], offset, flags)
+
+    return preadv
+
+
+@pytest.mark.parametrize("cached", [None, 0, 3])
+@pytest.mark.parametrize("length", [0, 5, INLINE_READ, INLINE_READ + 1])
+async def test_a_read_returns_the_range_however_much_is_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length: int, cached: int | None
+) -> None:
+    path = tmp_path / "a.nar"
+    data = os.urandom(3 * INLINE_READ)
+    path.write_bytes(data)
+    monkeypatch.setattr(os, "preadv", _nowait(cached))
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        assert await pread(fd, length, 7) == data[7 : 7 + length]
+        assert await pread(fd, length, len(data) - 2) == data[-2:][:length]
+    finally:
+        os.close(fd)
