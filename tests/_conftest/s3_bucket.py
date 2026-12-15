@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING
 
 import botocore.session
 from moto import settings as moto_settings
-from moto.core.authorization import ActionAuthenticatorMixin
+from moto.core.models import DEFAULT_ACCOUNT_ID
+from moto.iam.models import iam_backends
 from moto.server import ThreadedMotoServer
 
 if TYPE_CHECKING:
@@ -33,16 +34,17 @@ def s3_bucket(
 ) -> Iterator[S3Server]:
     """An S3 server that checks each signature, *buckets*, and keys for them in the environment.
 
-    moto checks a signature only once its first requests are spent (`INITIAL_NO_AUTH_ACTION_COUNT`): those make
-    the users and their keys. A request without a valid signature then gets 403, so a pass proves pynixd signed.
+    moto checks every signature (`INITIAL_NO_AUTH_ACTION_COUNT` 0): the users and their keys are made in its IAM
+    backend, in the process, with no request. A request without a valid signature gets 403, so a pass proves pynixd
+    signed. Not by unsigned requests that moto lets through first: its count of them is the process's, and any other
+    request that reached the server took one (#1695).
 
     *cache_home* holds Nix's narinfo disk cache. Nix keys it by `s3://cache` alone, whatever the endpoint
     (`http-binary-cache-store.cc:76`), so with a shared one `nix copy` takes the last test's bucket for this one
     and uploads nothing (Lillecarl/nix#406).
     """
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
-    monkeypatch.setattr(moto_settings, "INITIAL_NO_AUTH_ACTION_COUNT", 6)
-    monkeypatch.setattr(ActionAuthenticatorMixin, "request_count", 0)
+    monkeypatch.setattr(moto_settings, "INITIAL_NO_AUTH_ACTION_COUNT", 0)
     for name, value in {
         "AWS_ACCESS_KEY_ID": "bootstrap",
         "AWS_SECRET_ACCESS_KEY": "bootstrap",
@@ -59,24 +61,20 @@ def s3_bucket(
     reset = urllib.request.Request(f"{endpoint}/moto-api/reset", method="POST")
     try:
         urllib.request.urlopen(reset).close()  # noqa: S310 -- the test's own loopback server
-        iam = botocore.session.get_session().create_client("iam", endpoint_url=endpoint, region_name="us-east-1")
-        keys = {}
+        iam = iam_backends[DEFAULT_ACCOUNT_ID]["global"]
+        keys: dict[str, tuple[str, str]] = {}
         for user, actions in {"cache": ["s3:*"], "reader": ["s3:GetObject", "s3:ListBucket"]}.items():
-            iam.create_user(UserName=user)
+            iam.create_user("us-east-1", user)
             statement = {"Effect": "Allow", "Action": actions, "Resource": "*"}
-            iam.put_user_policy(
-                UserName=user,
-                PolicyName=user,
-                PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [statement]}),
-            )
-            keys[user] = iam.create_access_key(UserName=user)["AccessKey"]
-        key = keys["cache"]
-        monkeypatch.setenv("AWS_ACCESS_KEY_ID", key["AccessKeyId"])
-        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", key["SecretAccessKey"])
+            iam.put_user_policy(user, user, json.dumps({"Version": "2012-10-17", "Statement": [statement]}))
+            made = iam.create_access_key(user)
+            keys[user] = (made.access_key_id, made.secret_access_key)
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", keys["cache"][0])
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", keys["cache"][1])
         s3 = botocore.session.get_session().create_client("s3", endpoint_url=endpoint, region_name="us-east-1")
         for bucket in buckets:
             s3.create_bucket(Bucket=bucket)
-        yield S3Server(endpoint, (keys["reader"]["AccessKeyId"], keys["reader"]["SecretAccessKey"]))
+        yield S3Server(endpoint, keys["reader"])
     finally:
         urllib.request.urlopen(reset).close()  # noqa: S310 -- as above
         server.stop()
