@@ -299,9 +299,22 @@ async def restart_instead(unit: str | None, reason: str) -> int:
         print(f"pynixd handover: {reason}; no --unit to restart", file=sys.stderr)
         return 1
     print(f"pynixd handover: {reason}; restarting {unit} instead", file=sys.stderr)
-    # `--no-block`: this reload job holds the unit, and a blocking restart would wait on itself.
+    # This process is the reload job's control process. A restart queued now replaces that job and kills this
+    # process with SIGTERM, which fails the unit's reload in the journal (#1525). A timer starts it once the job
+    # has ended; a blocking restart would wait on itself.
     result = await anyio.run_process(
-        ["systemctl", "--no-block", "restart", unit], check=False, stdout=None, stderr=None
+        [
+            "systemd-run",
+            "--no-block",
+            "--on-active=1",
+            "--timer-property=AccuracySec=100ms",
+            "systemctl",
+            "restart",
+            unit,
+        ],
+        check=False,
+        stdout=None,
+        stderr=None,
     )
     return result.returncode
 

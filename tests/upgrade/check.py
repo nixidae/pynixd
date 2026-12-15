@@ -264,11 +264,16 @@ async def rollout(vm: Machine, _builder: Machine, _settings: Mapping[str, str], 
     journal = (await vm.succeed("journalctl --no-pager -o cat -u pynixd.service")).stdout
     if "no pynixd answers on" not in journal:
         problems.append("the switch from the legacy pynixd did not fall back to a restart")
+    # #1525: a restart queued from the reload's own control process killed it, and the switch still passed.
+    if failed := [line for line in journal.splitlines() if "Failed with result" in line]:
+        problems.append(f"the fallback restart failed the reload: {failed}")
 
 
 async def _moved(vm: Machine, pid: str) -> bool:
+    """A new main pid that is up: the fallback restart runs after the switch has returned."""
     current = await main_pid(vm, "pynixd.service")
-    return current not in ("0", pid)
+    state = (await vm.succeed("systemctl show -P ActiveState pynixd.service")).stdout.strip()
+    return current not in ("0", pid) and state == "active"
 
 
 PHASES = {
