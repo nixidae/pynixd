@@ -45,6 +45,7 @@ SIGNED: Final = "1" * 32 + "-demo"
 FORGED: Final = "2" * 32 + "-forged"
 DAMAGED: Final = "3" * 32 + "-damaged"
 SECOND: Final = "5" * 32 + "-second"
+MISSING: Final = "4" * 32 + "-missing"
 FAST: Final = Retry(delay=0.001, rate_limited_delay=0.001)
 LISTING: Final = json.dumps(
     {
@@ -72,10 +73,11 @@ def _nar(at: Path, contents: bytes = b"hello") -> bytes:
     return b"".join(dump_path(at))
 
 
-def _narinfo(base_name: str, key: SecretKey, nar: bytes) -> NarInfo:
+def _narinfo(base_name: str, key: SecretKey, nar: bytes, references: tuple[str, ...] = ()) -> NarInfo:
     text = (
         f"StorePath: {STORE_DIR}/{base_name}\nURL: nar/{base_name}.nar\nCompression: none\n"
-        f"NarHash: sha256:{nix32_encode(hashlib.sha256(nar).digest())}\nNarSize: {len(nar)}\nReferences: \n"
+        f"NarHash: sha256:{nix32_encode(hashlib.sha256(nar).digest())}\nNarSize: {len(nar)}\n"
+        f"References: {' '.join(references)}\n"
     )
     unsigned = parse_nar_info(text, STORE_DIR, "test")
     return parse_nar_info(f"{text}Sig: {sign_path_info(key, unsigned.path_info())}\n", STORE_DIR, "test")
@@ -103,17 +105,21 @@ class Memory:
         self._nar = nar
         self._second = second
         self.infos = {
-            SIGNED[:32]: _narinfo(SIGNED, KEY, nar),
+            SIGNED[:32]: _narinfo(SIGNED, KEY, nar, (SIGNED, SECOND, MISSING)),
             FORGED[:32]: _narinfo(FORGED, OTHER_KEY, nar),
             DAMAGED[:32]: _narinfo(DAMAGED, KEY, nar),
             SECOND[:32]: _narinfo(SECOND, KEY, second),
         }
         self.calls: collections.Counter[str] = collections.Counter()
-        self.faults: dict[str, list[SourceFault]] = collections.defaultdict(list)
+        self.faults: dict[str, list[Exception]] = collections.defaultdict(list)
         self.stalled = anyio.Event()
         self.stall = False
+        self.streamed = anyio.Event()
+        """Set when a NAR stream ends."""
+        self.failed = anyio.Event()
+        """Set when a NAR stream raises its fault."""
 
-    def _take(self, op: str) -> SourceFault | None:
+    def _take(self, op: str) -> Exception | None:
         self.calls[op] += 1
         return self.faults[op].pop(0) if self.faults[op] else None
 
@@ -137,11 +143,13 @@ class Memory:
             await anyio.lowlevel.checkpoint()
             if at >= len(nar) // 2:
                 if fault is not None:
+                    self.failed.set()
                     raise fault
                 if self.stall:
                     self.stalled.set()
                     await anyio.sleep_forever()
             yield nar[at : at + 64]
+        self.streamed.set()
 
 
 @pytest.fixture
@@ -157,10 +165,17 @@ def cache(tmp_path: Path) -> Path:
 
 @contextlib.asynccontextmanager
 async def _view(
-    at: Path, source: Memory, cache: Path, misses: Misses | None = None, cache_bytes: int = CACHE_BYTES
+    at: Path,
+    source: Memory,
+    cache: Path,
+    misses: Misses | None = None,
+    cache_bytes: int = CACHE_BYTES,
+    *,
+    prefetch: bool = False,
 ) -> AsyncIterator[anyio.Path]:
+    """A view that downloads nothing on its own unless asked, so each test counts only what it asks for."""
     at.mkdir(exist_ok=True)
-    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST, misses, cache_bytes=cache_bytes)
+    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST, misses, cache_bytes=cache_bytes, prefetch=prefetch)
     async with fs, mounted(fs, at, ["ro"]):
         yield anyio.Path(at)
 
@@ -266,6 +281,36 @@ async def test_without_a_ttl_a_missing_path_is_asked_for_each_time(tmp_path: Pat
         for _ in range(3):
             assert not await (mnt / ("4" * 32 + "-missing")).exists()
     assert source.calls["nar_info"] == 3
+
+
+async def test_a_lookup_starts_the_download(tmp_path: Path, source: Memory, cache: Path) -> None:
+    async with _view(tmp_path / "mnt", source, cache, prefetch=True) as mnt:
+        await (mnt / SIGNED).stat()
+        with anyio.fail_after(10):
+            await source.streamed.wait()
+        await anyio.wait_all_tasks_blocked()
+        assert source.calls["nar"] == 1
+        assert await (mnt / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+        assert source.calls["nar"] == 1
+        # SIGNED refers to SECOND and MISSING: the view looks up neither on its own.
+        assert source.calls["nar_info"] == 1
+
+
+@pytest.mark.parametrize("fault", [_permanent(), RuntimeError("a bug")], ids=["fault", "bug"])
+async def test_a_failed_prefetch_leaves_the_view_serving(
+    tmp_path: Path, source: Memory, cache: Path, fault: Exception
+) -> None:
+    """The view goes on serving and leaves cleanly: leaving waits for every prefetch, so an escaped bug fails here."""
+    source.faults["nar"] = [fault]
+    async with _view(tmp_path / "mnt", source, cache, prefetch=True) as mnt:
+        await (mnt / SIGNED).stat()
+        with anyio.fail_after(10):
+            await source.failed.wait()
+        assert (await (mnt / SIGNED / "bin").stat()).st_mode & stat.S_IFDIR
+    assert source.calls["nar"] == 1
+    async with _view(tmp_path / "mnt", source, cache) as mnt:
+        assert await (mnt / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+    assert source.calls["nar"] == 2
 
 
 async def test_a_new_view_reads_the_cache_without_a_download(tmp_path: Path, source: Memory, cache: Path) -> None:

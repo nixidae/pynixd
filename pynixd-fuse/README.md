@@ -15,8 +15,9 @@ it reads every substituter URL pynixd reads: `http(s)://`, `s3://` (botocore's
 credential chain, SigV4) and `file://`.
 
 Names, sizes and modes come from the cache's unsigned `.ls` listing, so a
-lookup downloads no NAR. The first `open` or `readlink` in a path downloads
-its whole NAR once. The NAR must match the signed `NarHash` and `NarSize`, and
+lookup answers before any NAR arrives. The first lookup of a path starts its
+whole NAR download in the background, at most four at once; an `open` or
+`readlink` waits for it, or starts it. The NAR must match the signed `NarHash` and `NarSize`, and
 the listing must describe it, before the view serves any byte of it.
 
 The NARs stay on disk, named by NAR hash, for the next view. A view checks a

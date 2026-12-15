@@ -38,6 +38,9 @@ from .verify import NarRefused, Verifier
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
     from pathlib import Path
+    from types import TracebackType
+
+    from anyio.abc import TaskGroup
 
     from pynixd_store.nar_info import NarInfo
     from pynixd_store.signing import PublicKey
@@ -55,6 +58,9 @@ It keeps the atime, and the ctime is when the store wrote the file: no NAR holds
 three."""
 
 HASH_LENGTH: Final = 32
+
+PREFETCH_LIMIT: Final = 4
+"""Downloads a view starts on its own at once. A read never waits for this limit."""
 
 
 def trusted(info: NarInfo, keys: Mapping[str, PublicKey], store_dir: str) -> bool:
@@ -169,8 +175,13 @@ class StoreFS(Operations):
         misses: Misses | None = None,
         *,
         cache_bytes: int = CACHE_BYTES,
+        prefetch: bool = True,
     ) -> None:
         super().__init__()
+        self._prefetch = prefetch
+        self._prefetching = anyio.CapacityLimiter(PREFETCH_LIMIT)
+        self._prefetched: set[int] = set()
+        self._group: TaskGroup | None = None
         self._misses = Misses() if misses is None else misses
         self._source = source
         self._keys = keys
@@ -241,10 +252,48 @@ class StoreFS(Operations):
 
     async def __aenter__(self) -> Self:
         await self._disk.scan()
+        group = anyio.create_task_group()
+        await group.__aenter__()
+        self._group = group
         return self
 
-    async def __aexit__(self, *exc: object) -> None:
-        self._files.close()
+    async def __aexit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
+    ) -> None:
+        group, self._group = self._group, None
+        try:
+            if group is not None:
+                group.cancel_scope.cancel()
+                await group.__aexit__(kind, error, trace)
+        finally:
+            self._files.close()
+
+    def _start_prefetch(self, path: _Path) -> None:
+        """Start the NAR download that an open of *path* would start.
+
+        Not the references' narinfos and listings: over cache.nixos.org, looking them up slowed bash-interactive's
+        first read from 61 to 81 ms, as it competes with the NAR the read waits for.
+        """
+        if not self._prefetch or path.base in self._prefetched:
+            return
+        if self._group is None:
+            raise RuntimeError("StoreFS serves a mount only inside `async with`")
+        self._prefetched.add(path.base)
+        self._group.start_soon(self._contained, self._prefetch_nar, path)
+
+    @staticmethod
+    async def _contained(op: Callable[[_Path], Awaitable[None]], path: _Path) -> None:
+        """Run *op* in the view's task group, where an exception would end every other task: log it instead."""
+        try:
+            await op(path)
+        except Exception:
+            _log.exception("fuse_prefetch_failed", path=path.info.path.name)
+
+    async def _prefetch_nar(self, path: _Path) -> None:
+        async with self._prefetching:
+            # `_nar` logs why it failed; an open asks again.
+            with contextlib.suppress(pyfuse3.FUSEError):
+                await self._nar(path)
 
     async def _nar(self, path: _Path) -> _Nar:
         """The path's verified NAR. A refused NAR is EIO for good; a failed download is EIO, and the next open
@@ -364,6 +413,7 @@ class StoreFS(Operations):
             if path is None:
                 self._misses.add(base_name)
                 return absent(self._misses.ttl)
+            self._start_prefetch(path)
             return attributes(path.base, path.nodes[ROOT])
         path, node = self._resolve(parent_inode)
         index = node.children.get(name)
