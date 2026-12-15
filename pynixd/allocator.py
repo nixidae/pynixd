@@ -25,8 +25,6 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-# Duration threshold for tiny-build heuristics (2.5s).
-TINY_BUILD_THRESHOLD_MS = 2500
 SHORT_OF_DISK = "short of disk"
 SILENT = "its health samples stopped"
 UNDER_MIN_SCORE = "score under min_schedule_score"

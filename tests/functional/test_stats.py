@@ -18,6 +18,7 @@ from nix_daemon_protocol.ids import BuildId, StoreId
 from pynixd import Server
 from pynixd.answer import Answer
 from pynixd.build_queue import QueuedBuild
+from pynixd.config import PynixdSettings, StoreRankingSettings
 from pynixd.psi import CpuUtil
 from pynixd.serde import (
     BasicDerivation,
@@ -265,8 +266,16 @@ async def test_build_stats_recording(tmp_path: Path) -> None:
 
 
 @pytest.mark.allows(Invariant.DIRTY_CONNECTION, reason="the server stops while the remote store still builds")
-async def test_scheduler_local_fasttrack(tmp_path: Path) -> None:
-    """Verify that the scheduler fast-tracks tiny builds to the local store."""
+@pytest.mark.parametrize(("remote_busy", "placed"), [(False, "remote"), (True, "local")], ids=["free", "busy"])
+async def test_a_faster_remote_takes_a_build_while_its_slot_is_free(
+    tmp_path: Path, remote_busy: bool, placed: str
+) -> None:
+    """Ranked by expected time, a build goes to the remote that builds it in 0.1 s rather than the local store
+    that takes 60 s, and to the local store while the remote's only slot is busy.
+
+    The free case is the control: placement ranks the expected times only with `time_penalty_per_second`, and
+    without it both cases went local (#1897).
+    """
     pynixd_local_path = STORE_PREFIX / "fasttrack-local"
     pynixd_remote_path = STORE_PREFIX / "fasttrack-remote"
     rmtree_robust(pynixd_local_path)
@@ -275,67 +284,62 @@ async def test_scheduler_local_fasttrack(tmp_path: Path) -> None:
     pynixd_remote_path.mkdir(parents=True, exist_ok=True)
 
     pynixd_local = local_store_for(make_test_spec(store_id="local", store_path=pynixd_local_path, no_probe=True))
+    settings = PynixdSettings(
+        ssh_port=None,
+        unix_path=pynixd_local_path / "socket",
+        ranking=StoreRankingSettings(time_penalty_per_second=10.0),
+    )
 
     async with (
-        _remote(pynixd_remote_path, feature_matrix={"x86_64-linux": {_REMOTE_ONLY}}) as pynixd_remote,
-        Server(
-            stores={StoreId("local"): pynixd_local, StoreId("remote"): pynixd_remote},
-            ssh_port=None,
-            unix_path=pynixd_local_path / "socket",
-        ) as server,
+        # One build slot: two connections, one of them for transfers.
+        _remote(
+            pynixd_remote_path,
+            feature_matrix={"x86_64-linux": {_REMOTE_ONLY}},
+            max_connections=2,
+            transfer_connections=1,
+        ) as pynixd_remote,
+        Server(stores={StoreId("local"): pynixd_local, StoreId("remote"): pynixd_remote}, settings=settings) as server,
     ):
         # The server's own records: the scheduler reads its estimates there, and not through the local store.
         records = server.ctx.instance_state
         assert records is not None
-        # Pre-seed the DB with "tiny" stats
-        await records.record_build_observation(
-            identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "tiny-pkg"})),
-            BuildObservation(store_id="remote", status=0, build_ms=100),
-        )
+        tiny = identity_of(BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "tiny-pkg"}))
+        await records.record_build_observation(tiny, BuildObservation(store_id="remote", status=0, build_ms=100))
+        await records.record_build_observation(tiny, BuildObservation(store_id="local", status=0, build_ms=60_000))
         scheduler = server.scheduler
         assert scheduler is not None
 
-        # 1. Occupy the only remote slot with a build only the remote takes
-        pynixd_remote.build_delays["blocker"] = 10.0
-        blocker_drv = BasicDerivation(
-            platform="x86_64-linux", builder="", env={"pname": "blocker", "requiredSystemFeatures": _REMOTE_ONLY}
-        )
-        blocker_req = BuildDerivationRequest(
-            drv_path=serde_path(
-                StorePath(
-                    "/nix/store/00000000000000000000000000000000-blocker.drv",
-                ),
-            ),
-            derivation=blocker_drv,
-            build_mode=BuildMode.NORMAL,
-        )
-        blocker_id, _ = await scheduler.build_derivation(blocker_req)
-        blocker = scheduler.queue.by_id[blocker_id]
+        if remote_busy:
+            # Occupy the only remote slot with a build only the remote takes.
+            pynixd_remote.build_delays["blocker"] = 10.0
+            blocker_drv = BasicDerivation(
+                platform="x86_64-linux", builder="", env={"pname": "blocker", "requiredSystemFeatures": _REMOTE_ONLY}
+            )
+            blocker_req = BuildDerivationRequest(
+                drv_path=serde_path(StorePath("/nix/store/00000000000000000000000000000000-blocker.drv")),
+                derivation=blocker_drv,
+                build_mode=BuildMode.NORMAL,
+            )
+            blocker_id, _ = await scheduler.build_derivation(blocker_req)
+            blocker = scheduler.queue.by_id[blocker_id]
+            with anyio.fail_after(30):
+                while not blocker.is_building:
+                    await anyio.sleep(0.1)
+            assert blocker.assigned_store_id == StoreId("remote")
 
-        # Wait for blocker to start on REMOTE
-        while not blocker.is_building:
-            await anyio.sleep(0.1)
-        assert blocker.assigned_store_id == StoreId("remote")
-
-        # 2. Enqueue tiny-pkg
-        # It should be fast-tracked to LOCAL because remote is full
-        tiny_drv = BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "tiny-pkg"})
         tiny_req = BuildDerivationRequest(
             drv_path=serde_path(StorePath("/nix/store/00000000000000000000000000000003-tiny.drv")),
-            derivation=tiny_drv,
+            derivation=BasicDerivation(platform="x86_64-linux", builder="", env={"pname": "tiny-pkg"}),
             build_mode=BuildMode.NORMAL,
         )
-        id_tiny, tiny_answer = await scheduler.build_derivation(
-            tiny_req,
-        )
+        id_tiny, tiny_answer = await scheduler.build_derivation(tiny_req)
         tiny_build = scheduler.queue.by_id[id_tiny]
 
-        # 3. Verify it ran on LOCAL
         # pynixd's builder refuses a derivation with no outputs: the refusal is an answer, and only the placement
         # matters here.
         with anyio.fail_after(30), contextlib.suppress(Exception):
             await tiny_answer.wait()
-        assert tiny_build.assigned_store_id == StoreId("local")
+        assert tiny_build.assigned_store_id == StoreId(placed)
 
 
 async def _peak(db: LocalStoreDB, identity: DerivationIdentity) -> int:
