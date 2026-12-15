@@ -1214,12 +1214,13 @@ async def test_fsync_store_paths_syncs_each_path_before_pynixd_registers_it(
     before = _all_fallthroughs()
     here = await _synced_writes(tmp_path, Side.pynixd)
     assert _all_fallthroughs() == before, "the daemon took a write of the pynixd route"
-    mine = list(synced)
+    real = here["real"]
+    # `os.fsync` is the process's: another task's sync between two of this store's breaks the order (#1861).
+    mine = [path for path in synced if path == str(real) or path.startswith(f"{real}/")]
     there = await _synced_writes(tmp_path, Side.daemon)
 
     for key in ("paths", "errors", "valid", "refs"):
         assert here[key] == there[key], (key, here[key], there[key])
-    real = here["real"]
     tree = str(real / here["paths"]["added"].rsplit("/", 1)[-1])
     expected = [f"{tree}/top", f"{tree}/a/middle", f"{tree}/a/b/deep", f"{tree}/a/b", f"{tree}/a", tree, str(real)]
     assert [path for path in mine if path.startswith(tree) or path == str(real)][: len(expected)] == expected, mine
