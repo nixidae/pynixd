@@ -24,12 +24,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import json
 import mmap
 import os
 import resource
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -39,6 +41,7 @@ import anyio.from_thread
 import anyio.to_thread
 
 from pynixd.store.binary_cache import open_codec, pull
+from pynixd_store import nar_fs, nar_parse
 from pynixd_store.add import HashingReader
 from pynixd_store.nar_fs import InlineLinks, restore_path
 from pynixd_store.nar_parse import Contents, Regular, parse_nar
@@ -49,6 +52,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 
     from anyio.streams.memory import MemoryObjectReceiveStream
+
+    from pynixd_store.nar_parse import NarEvent
 
 STAGES = (
     "read",
@@ -260,11 +265,36 @@ def measure(stage: str, nar: Path, data: bytes, out: Path, frame: int) -> dict[s
     }
 
 
+def _parsers(other: Path | None) -> dict[str, Callable[[Callable[[int], bytes]], Iterator[NarEvent]]]:
+    """`nar_parse.parse_nar` as `current`, and with *other* a second version of `nar_parse.py` as `other`."""
+    parsers: dict[str, Callable[[Callable[[int], bytes]], Iterator[NarEvent]]] = {"current": nar_parse.parse_nar}
+    if other is not None:
+        spec = importlib.util.spec_from_file_location("other_nar_parse", other)
+        if spec is None or spec.loader is None:
+            raise ValueError(f"cannot load {other}")
+        module = importlib.util.module_from_spec(spec)
+        # `dataclass` looks its module up here.
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        # Its entries must be the classes `restore_path` matches on, or the restore writes nothing.
+        for name in ("Directory", "Entry", "Regular", "Contents", "Symlink", "End"):
+            setattr(module, name, getattr(nar_parse, name))
+        parsers["other"] = module.parse_nar
+    return parsers
+
+
 def main(args: argparse.Namespace) -> None:
     data = args.nar.read_bytes()
+    parsers = _parsers(args.other_parser)
     for stage in args.stage:
-        for _ in range(args.repeat):
-            print(json.dumps(measure(stage, args.nar, data, args.out, args.frame)), flush=True)
+        for round_ in range(args.repeat):
+            # In turn and in alternating order, so both see the same load on the host and neither always goes first.
+            order = list(parsers.items())
+            for name, parser in order if round_ % 2 == 0 else reversed(order):
+                # `restore_path` and the `parse` stage look the name up at each call.
+                setattr(nar_fs, "parse_nar", parser)  # noqa: B010 -- a module global the checker sees as final
+                globals()["parse_nar"] = parser
+                print(json.dumps({**measure(stage, args.nar, data, args.out, args.frame), "parser": name}), flush=True)
 
 
 def parse(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -274,6 +304,7 @@ def parse(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--stage", action="append", choices=STAGES, required=True)
     parser.add_argument("--frame", type=int, default=32 * 1024, help="bytes per piece of the source")
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--other-parser", type=Path, help="another `nar_parse.py` to run each stage with, in turn")
     return parser.parse_args(argv)
 
 
