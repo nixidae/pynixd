@@ -49,7 +49,7 @@ from .nar_check import (
     refuse_ca,
     refuse_nar,
 )
-from .nar_fs import ArchiveError, copy_path, dump_path, restore_path
+from .nar_fs import ArchiveError, InlineLinks, copy_path, dump_path, restore_path
 from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
 from .source import BlockingReader, Prefixed, read_up_to
@@ -65,8 +65,8 @@ if TYPE_CHECKING:
     from .source import Source
 
     Report = Callable[[Verbosity, str], Awaitable[None]]
-    # Makes a path's files at the path it is given, and answers the SHA-256 and size of their NAR. Blocking.
-    Stage = Callable[[Path], tuple[bytes, int]]
+    # Makes a path's files at the path it is given, with hits from the `.links` directory it is given. Blocking.
+    type Stage = Callable[[Path, Path | None], Staged]
 
 log = structlog.get_logger(__name__)
 
@@ -489,13 +489,32 @@ def check_import_signatures(
         raise AddError(f"cannot add path '{magenta(info.path)}' because it lacks a signature by a trusted key")
 
 
-def nar_stage(source: Source) -> Stage:
-    """The NAR from *source*, restored and hashed as it is read: `addToStore`'s `TeeSource` (`local-store.cc:1080`)."""
+@dataclass(frozen=True, slots=True)
+class Staged:
+    """A stage's files: the SHA-256 and size of their NAR, and what the restore did about `.links`."""
 
-    def stage(staged: Path) -> tuple[bytes, int]:
-        reader = HashingReader(BlockingReader(source))
-        restore_path(staged, reader)
-        return reader.hasher.digest(), reader.size
+    nar_hash: bytes
+    nar_size: int
+    links: InlineLinks | None = None
+    """Set when the stage named every file it created; `_move_into_place` then links them without reading."""
+
+
+def stage_nar(staged: Path, read: Callable[[int], bytes], links_dir: Path | None) -> Staged:
+    """The NAR *read* gives, restored and hashed as it is read: `addToStore`'s `TeeSource` (`local-store.cc:1080`).
+
+    With *links_dir* the restore takes its hits from `.links` (`nar_fs.InlineLinks`).
+    """
+    reader = HashingReader(read)
+    links = InlineLinks(os.fsencode(links_dir)) if links_dir is not None else None
+    restore_path(staged, reader, links)
+    return Staged(reader.hasher.digest(), reader.size, links)
+
+
+def nar_stage(source: Source) -> Stage:
+    """The NAR from *source* (`stage_nar`)."""
+
+    def stage(staged: Path, links_dir: Path | None) -> Staged:
+        return stage_nar(staged, BlockingReader(source), links_dir)
 
     return stage
 
@@ -504,12 +523,13 @@ def tree_stage(tree: Path) -> Stage:
     """*tree*'s files copied by the kernel (`nar_fs.copy_path`), then the copy hashed.
 
     The copy is hashed, not *tree*: a source that changed between a hash and the copy would
-    register the copy under a hash that is not its own.
+    register the copy under a hash that is not its own. A copy reads no `.links`.
     """
 
-    def stage(staged: Path) -> tuple[bytes, int]:
+    def stage(staged: Path, links_dir: Path | None) -> Staged:
+        del links_dir
         copy_path(tree, staged)
-        return _nar_hash(staged)
+        return Staged(*_nar_hash(staged))
 
     return stage
 
@@ -526,10 +546,10 @@ async def stage_into_place(
     try:
         staged = temp.path / "x"
         try:
-            got, size = await anyio.to_thread.run_sync(stage, staged)
+            done = await anyio.to_thread.run_sync(stage, staged, placement.inline_links_dir)
         except ArchiveError as error:
             raise AddError(str(error)) from error
-        refuse_nar(path, parse_any_sha256(str(info.info.nar_hash)), got, size, info.info.nar_size)
+        refuse_nar(path, parse_any_sha256(str(info.info.nar_hash)), done.nar_hash, done.nar_size, info.info.nar_size)
         if info.info.ca:
             specified_ca = ContentAddress.parse(str(info.info.ca))
             hash_part = path.rsplit("/", 1)[-1][:32]
@@ -538,7 +558,7 @@ async def stage_into_place(
                 lambda: content_hash(specified_ca, staged, hash_part, dump_path, positions=positions)
             )
             refuse_ca(path, specified_ca, actual)
-        await anyio.to_thread.run_sync(_move_into_place, staged, real, placement)
+        await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, done.links)
     finally:
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(temp.remove)
@@ -631,7 +651,7 @@ async def add_dump(
             if repair or not await engine.is_valid_path_uncached(path):
                 placement = await placement_for(engine, ignored_acls, repair, auto_optimise, fsync)
                 async with one_unit(engine, {path: real}):
-                    await anyio.to_thread.run_sync(_move_into_place, staged, real, placement)
+                    await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, None)
                     # A NAR dump hashed with SHA-256 is the NAR hash already (`local-store.cc:1304`).
                     if method is Method.NAR and algo == "sha256":
                         nar_hash, nar_size = ca.digest, reader.size
@@ -869,23 +889,32 @@ def _fsync(path: Path, flags: int, *, follow: bool = False) -> None:
         os.close(fd)
 
 
-def _move_into_place(staged: Path, real: Path, settings: Placement) -> None:
+def _move_into_place(staged: Path, real: Path, settings: Placement, named: InlineLinks | None = None) -> None:
     """Into place, then `canonicalisePathMetaData`, `optimisePath`, and with `fsync-store-paths` the sync
-    (`local-store.cc:1131`, `:1293`)."""
+    (`local-store.cc:1131`, `:1293`).
+
+    *named* is what a restore with `Placement.inline_links_dir` did: its misses are linked by name, unread.
+    """
     # A path left by an import that crashed before it registered: Nix deletes it even without repair.
     delete_path(real)
     os.rename(staged, real)
     canonicalise(real, settings.ignored_acls)
     if settings.links_dir is not None:
         settings.links_dir.mkdir(parents=True, exist_ok=True)
-        optimise.optimise_path(
-            real,
-            set(),
-            real_store_dir=real.parent,
-            links_dir=settings.links_dir,
-            stats=optimise.OptimiseStats(),
-            repair=settings.repair,
-        )
+        stats = optimise.OptimiseStats()
+        if named is not None:
+            optimise.link_named(
+                real, named.missed, real_store_dir=real.parent, links_dir=settings.links_dir, stats=stats
+            )
+        else:
+            optimise.optimise_path(
+                real,
+                set(),
+                real_store_dir=real.parent,
+                links_dir=settings.links_dir,
+                stats=stats,
+                repair=settings.repair,
+            )
     if settings.fsync:
         sync_store_path(real)
 
@@ -899,3 +928,8 @@ class Placement:
     links_dir: Path | None = None
     repair: bool = False
     fsync: bool = False
+
+    @property
+    def inline_links_dir(self) -> Path | None:
+        """Where a restore looks for hits: none with repair, which must check every entry it would share."""
+        return None if self.repair else self.links_dir

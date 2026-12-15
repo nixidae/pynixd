@@ -44,6 +44,7 @@ from .nar_parse import (
     parse_nar,
     text as _text,
 )
+from .utils import nix32_encode
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
@@ -159,14 +160,43 @@ def nar_sha256(path: Path) -> hashlib._Hash:
     return digest
 
 
-def restore_path(dest: Path, read: Callable[[int], bytes]) -> None:
+INLINE_LINK_LIMIT: Final = 64 * 1024
+"""The largest file a restore holds in memory to look up in `.links` before it writes a byte.
+
+On dynhetz 98% of the duplicate copies under `.links` are this size or smaller (nixidae/nixidae#1937)."""
+
+
+@dataclass(slots=True)
+class InlineLinks:
+    """What a restore into a store with `auto-optimise-store` did about `.links`.
+
+    A file of at most `INLINE_LINK_LIMIT` bytes and a symlink are looked up in *links_dir* before they are
+    created: a hit becomes a hard link to the entry, and its bytes are never written. Every other file is
+    hashed as it is written, and `missed` keeps its link name, so the placement links it without reading it
+    again. A restore only reads `.links`: it runs before the NAR hash is checked, and an entry a failed
+    import made would have no store file for a collection to find it by.
+    """
+
+    links_dir: bytes
+    missed: dict[bytes, str] = field(default_factory=dict)
+    """Each created file or symlink, by its path below the restored root (`b""` for the root), to its link name."""
+    hits: int = 0
+    hit_bytes: int = 0
+
+
+def restore_path(dest: Path, read: Callable[[int], bytes], links: InlineLinks | None = None) -> None:
     """Unpack the NAR that *read* gives into *dest*, which must not exist.
 
     `RestoreSink` (`fs-sink.cc:146-328`) over `nar_parse`'s entries. It reads no byte past the NAR's end.
+    With *links* it shares content with `.links` as `InlineLinks` says.
     """
     at = os.fsencode(dest)
-    # Each node still open: a directory, a file being written, or a symbolic link (`None`).
-    open_nodes: list[_OpenDirectory | BinaryIO | None] = []
+    root_length = len(at)
+    # Each node still open: a directory, a file being written, a file held for a `.links` lookup, or a
+    # symbolic link (`None`).
+    open_nodes: list[_OpenDirectory | BinaryIO | _HashedFile | _HeldFile | None] = []
+    # The small files and symlinks of this NAR by link name: a later copy is a hard link to the first.
+    held_names: dict[str, bytes] = {}
     try:
         for event in parse_nar(read):
             match event:
@@ -180,24 +210,146 @@ def restore_path(dest: Path, read: Callable[[int], bytes]) -> None:
                     if archive_settings.use_case_hack:
                         name = _case_hacked(name, directory.seen)
                     at = os.path.join(directory.path, name)
-                case Regular(executable=executable):
-                    open_nodes.append(_create(at, executable=executable))
+                case Regular(executable=executable, size=size):
+                    if links is None:
+                        open_nodes.append(_create(at, executable=executable))
+                    elif size <= INLINE_LINK_LIMIT:
+                        open_nodes.append(_HeldFile(at, executable, size))
+                    else:
+                        created = _create(at, executable=executable)
+                        open_nodes.append(_HashedFile(at, created, _file_hasher(executable, size), size))
                 case Contents(data=data):
                     file = open_nodes[-1]
                     if file is None or isinstance(file, _OpenDirectory):
                         raise TypeError(f"contents outside a file: {event!r}")
                     file.write(data)
                 case Symlink(target=target):
-                    os.symlink(target, at)
+                    if links is None:
+                        os.symlink(target, at)
+                    else:
+                        _place_held(at, _symlink_name(target), len(target), links, held_names, root_length, target)
                     open_nodes.append(None)
                 case End():
                     node = open_nodes.pop()
-                    if node is not None and not isinstance(node, _OpenDirectory):
+                    if isinstance(node, _HeldFile):
+                        if links is None:
+                            raise TypeError("a held file without `.links`")
+                        link = _file_name(node.executable, node.size, node.pieces)
+                        _place_held(node.at, link, node.size, links, held_names, root_length, node)
+                    elif isinstance(node, _HashedFile):
+                        node.file.close()
+                        if links is None:
+                            raise TypeError("a hashed file without `.links`")
+                        node.hasher.update(_file_trailer(node.size))
+                        links.missed[node.at[root_length:]] = nix32_encode(node.hasher.digest())
+                    elif node is not None and not isinstance(node, _OpenDirectory):
                         node.close()
     finally:
         for node in open_nodes:
-            if node is not None and not isinstance(node, _OpenDirectory):
+            if isinstance(node, _HashedFile):
+                node.file.close()
+            elif node is not None and not isinstance(node, (_OpenDirectory, _HeldFile)):
                 node.close()
+
+
+@dataclass(slots=True)
+class _HeldFile:
+    at: bytes
+    executable: bool
+    size: int
+    pieces: list[bytes] = field(default_factory=list)
+
+    def write(self, data: bytes) -> None:
+        self.pieces.append(data)
+
+
+@dataclass(slots=True)
+class _HashedFile:
+    at: bytes
+    file: BinaryIO
+    hasher: hashlib._Hash
+    size: int
+
+    def write(self, data: bytes) -> None:
+        self.file.write(data)
+        self.hasher.update(data)
+
+
+_REGULAR_HEAD: Final = b"".join(map(_string, (NAR_MAGIC, b"(", b"type", b"regular")))
+_EXECUTABLE: Final = _string(b"executable") + _string(b"")
+_CONTENTS: Final = _string(b"contents")
+_CLOSE: Final = _string(b")")
+_SYMLINK_HEAD: Final = b"".join(map(_string, (NAR_MAGIC, b"(", b"type", b"symlink", b"target")))
+
+
+def _file_hasher(executable: bool, size: int) -> hashlib._Hash:
+    """SHA-256 over the single-file NAR of a file, up to its first byte: what `optimise.link_name` hashes."""
+    return hashlib.sha256(_REGULAR_HEAD + (_EXECUTABLE if executable else b"") + _CONTENTS + struct.pack("<Q", size))
+
+
+def _file_trailer(size: int) -> bytes:
+    return b"\0" * (-size % 8) + _CLOSE
+
+
+def _file_name(executable: bool, size: int, pieces: Iterable[bytes]) -> str:
+    hasher = _file_hasher(executable, size)
+    for piece in pieces:
+        hasher.update(piece)
+    hasher.update(_file_trailer(size))
+    return nix32_encode(hasher.digest())
+
+
+def _symlink_name(target: bytes) -> str:
+    return nix32_encode(hashlib.sha256(_SYMLINK_HEAD + _string(target) + _CLOSE).digest())
+
+
+_HIT_REFUSED: Final = frozenset({errno.ENOENT, errno.EMLINK, errno.ENOSPC})
+"""Why a hard link to a `.links` entry fails and the restore writes the bytes instead: a collector removed the
+entry, the entry holds the most links the file system allows (empty files reach it), or the directory is full."""
+
+
+def _place_held(  # noqa: PLR0913 -- one node's coordinates and the restore's state
+    at: bytes,
+    name: str,
+    size: int,
+    links: InlineLinks,
+    held_names: dict[str, bytes],
+    root_length: int,
+    content: _HeldFile | bytes,
+) -> None:
+    """A small file or symlink: a hard link to its `.links` entry or to its first copy in this NAR, else created."""
+    is_symlink = isinstance(content, bytes)
+    entry = os.path.join(links.links_dir, name.encode())
+    try:
+        st = os.lstat(entry)
+    except FileNotFoundError:
+        st = None
+    # A wrong size or type is a corrupt entry; the placement replaces it (`optimise_path`).
+    if st is not None and st.st_size == size and stat.S_ISLNK(st.st_mode) == is_symlink and _link(entry, at):
+        links.hits += 1
+        links.hit_bytes += size
+        return
+    first = held_names.get(name)
+    if first is not None and _link(first, at):
+        return
+    if isinstance(content, bytes):
+        os.symlink(content, at)
+    else:
+        with _create(at, executable=content.executable) as file:
+            for piece in content.pieces:
+                file.write(piece)
+    held_names[name] = at
+    links.missed[at[root_length:]] = name
+
+
+def _link(existing: bytes, at: bytes) -> bool:
+    try:
+        os.link(existing, at, follow_symlinks=False)
+    except OSError as error:
+        if error.errno in _HIT_REFUSED:
+            return False
+        raise
+    return True
 
 
 @dataclass(slots=True)

@@ -20,6 +20,7 @@ import os
 import random
 import stat
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
@@ -28,7 +29,7 @@ from .nar_fs import nar_sha256
 from .utils import MTIME_STORE, nix32_encode
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Mapping
 
 log = structlog.get_logger(__name__)
 
@@ -150,7 +151,47 @@ def optimise_path(
     if st.st_nlink > 1 and st.st_ino in inode_hash:
         return
 
-    name = link_name(path)
+    _share(
+        path,
+        st,
+        link_name(path),
+        inode_hash,
+        real_store_dir=real_store_dir,
+        links_dir=links_dir,
+        stats=stats,
+        repair=repair,
+    )
+
+
+def link_named(
+    root: Path, names: Mapping[bytes, str], *, real_store_dir: Path, links_dir: Path, stats: OptimiseStats
+) -> None:
+    """`optimise_path` for the files under *root* whose link names a restore computed (`nar_fs.InlineLinks`).
+
+    Reads no file: each name is the hash of the bytes the restore wrote.
+    """
+    inode_hash: set[int] = set()
+    base = os.fsencode(root)
+    for below, name in names.items():
+        path = Path(os.fsdecode(base + below))
+        st = os.lstat(path)
+        if st.st_ino in inode_hash:
+            continue
+        _share(path, st, name, inode_hash, real_store_dir=real_store_dir, links_dir=links_dir, stats=stats)
+
+
+def _share(  # noqa: PLR0913 -- `optimisePath_`'s state, past the hash
+    path: Path,
+    st: os.stat_result,
+    name: str,
+    inode_hash: set[int],
+    *,
+    real_store_dir: Path,
+    links_dir: Path,
+    stats: OptimiseStats,
+    repair: bool = False,
+) -> None:
+    """*path*, a file whose link name is *name*: the `.links` entry, or a hard link to it."""
     link_path = links_dir / name
 
     st_link = _maybe_lstat(link_path)
