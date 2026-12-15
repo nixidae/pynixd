@@ -75,8 +75,8 @@ async def _fetch_nix_log(client_store_path: Path, out_path: str) -> str:
         str(client_store_path),
         out_path,
     ]
-    _rc, _stdout, _stderr, combined = await run_subproc(cmd, expected_retcode=None)
-    return combined
+    _rc, stdout, _stderr, _combined = await run_subproc(cmd, expected_retcode=None)
+    return stdout
 
 
 async def test_build_log_pubsub_real_nix(
@@ -130,6 +130,8 @@ async def test_build_log_pubsub_real_nix(
     log.info("nix_log_client2", log=log2)
 
     # Both clients must have identical, complete logs.
+    # stderr's "got build log for ..." lands before or after the log, as the two pipes race (#1548).
+    assert "got build log" not in log1, log1
     assert log1 == log2, f"client logs differ:\nclient1:\n{log1}\n---\nclient2:\n{log2}"
     for i in range(1, 11):
         assert str(i) in log1, f"client1 nix log missing line '{i}':\n{log1}"
