@@ -347,6 +347,7 @@ let
     ./docs
     ./nix-daemon-protocol
     ./pynixd-store
+    ./pynixd-fuse
     ./loadtest
   ];
   filesOf =
@@ -436,6 +437,7 @@ let
         ./.
         ./nix-daemon-protocol
         ./pynixd-store
+        ./pynixd-fuse
         vivariumLib.runnerSource
         vivariumLib.agentSource
         # For its build system: the overlay builds anyio from this source.
@@ -451,6 +453,7 @@ let
         pynixd = pySelf.callPackage (own "pynixd" ./.) { };
         nix-daemon-protocol = pySelf.callPackage (own "nix-daemon-protocol" ./nix-daemon-protocol) { };
         pynixd-store = pySelf.callPackage (own "pynixd-store" ./pynixd-store) { };
+        pynixd-fuse = pySelf.callPackage (own "pynixd-fuse" ./pynixd-fuse) { };
         vivarium-runner = pySelf.callPackage (mkProject "vivarium-runner" vivariumLib.runnerSource) { };
         reapi-proto = pySelf.callPackage (ps.mkProject {
           projectRoot = ./nix/reapi/python;
@@ -528,6 +531,7 @@ let
       huggorm = [ ];
       vivarium-runner = [ ];
       reapi-proto = [ ];
+      pynixd-fuse = [ "test" ];
     };
   shellEnv = devEnvFrom (devPythonSetAt "stable" (toString ./.));
   guestEnv = devEnvFrom (devPythonSetAt "stable" "/work");
@@ -640,6 +644,8 @@ let
         ps.pytest
         ps.moto
         ps.hypothesis
+        # pynixd-fuse's: no packaged first-party project carries it.
+        ps.pyfuse3
         vivarium-runner
       ];
   };
@@ -650,7 +656,7 @@ let
   # errexit is off.
   typeCheck = ''
     failed=0
-    for project in . nix-daemon-protocol pynixd-store; do
+    for project in . nix-daemon-protocol pynixd-store pynixd-fuse; do
       (cd "$project" && env -u PYTHONPATH zuban mypy --python-executable ${typeEnv}/lib/venv/bin/python) || failed=1
     done
     test "$failed" = 0
@@ -934,6 +940,27 @@ let
         touch $out
       '';
     format = mkCheck "format" [ pkgs.ruff ] "ruff format --check .";
+    # The shim against the pyfuse3 source it stands in for. The mount tests need /dev/fuse, which the sandbox lacks.
+    fuse-shim =
+      pkgs.runCommand "pynixd-check-fuse-shim"
+        {
+          nativeBuildInputs = [
+            (pkgs.python3.withPackages (ps: [
+              ps.anyio
+              ps.pyfuse3
+              ps.pytest
+              ps.structlog
+            ]))
+          ];
+          PYFUSE3_SRC = pkgs.python3Packages.pyfuse3.src;
+        }
+        ''
+          cp -r ${checkSrc}/pynixd-fuse src
+          chmod -R +w src
+          cd src
+          PYTHONPATH=src python -m pytest -p no:cacheprovider tests/test_trio_shim.py
+          touch "$out"
+        '';
     lint = mkCheck "lint" [ pkgs.ruff ] "ruff check .";
     types = mkCheck "types" [ pkgs.zuban ] typeCheck;
     # Sphinx treats a warning as an error, and the exported repository's Pages

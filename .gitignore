@@ -22,6 +22,7 @@
 !/nix-daemon-protocol/
 !/pynixd/
 !/pynixd-store/
+!/pynixd-fuse/
 !/pyproject.toml
 !/ruff-strict.toml
 !/ruff.toml

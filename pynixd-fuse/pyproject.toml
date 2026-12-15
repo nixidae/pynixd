@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pynixd-fuse"
+version = "0.1.0"
+description = "A FUSE view of a Nix store, on anyio"
+readme = "README.md"
+requires-python = ">=3.13"
+# PEP 639. The file is a copy of the one at the root of the repository: the
+# source root of this project is this directory, and a path above it is not
+# in the sdist.
+license = "Apache-2.0"
+license-files = [ "LICENSE" ]
+dependencies = [
+    "anyio",
+    "pyfuse3",
+    "structlog",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "uvloop",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pynixd_fuse"]
+
+[tool.pytest.ini_options]
+addopts = "--tb=short --strict-markers"
+testpaths = ["tests"]
