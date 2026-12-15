@@ -645,17 +645,15 @@ async def _export_references(
     return exported
 
 
-def _optimise(real_store_dir: Path, links_dir: Path, names: Iterable[str]) -> None:
-    """`LocalStore::optimisePath` (`optimise-store.cc:331`): a fresh inode set for each path."""
+def _optimise(real_store_dir: Path, links_dir: Path, names: Iterable[str]) -> list[tuple[int, str]]:
+    """`LocalStore::optimisePath` (`optimise-store.cc:331`): a fresh inode set for each path. The entries it created."""
     links_dir.mkdir(parents=True, exist_ok=True)
+    stats = optimise.OptimiseStats()
     for name in names:
         optimise.optimise_path(
-            real_store_dir / name,
-            set(),
-            real_store_dir=real_store_dir,
-            links_dir=links_dir,
-            stats=optimise.OptimiseStats(),
+            real_store_dir / name, set(), real_store_dir=real_store_dir, links_dir=links_dir, stats=stats
         )
+    return stats.created
 
 
 def _sync(real_store_dir: Path, names: Iterable[str]) -> None:
@@ -1187,7 +1185,9 @@ async def build(
             ]
             async with one_unit(engine, {f"{store_dir}/{name}": layout.real_store_dir / name for name in fresh}):
                 if settings.auto_optimise_store:
-                    await anyio.to_thread.run_sync(_optimise, layout.real_store_dir, layout.links_dir, fresh)
+                    await engine.db.links.record(
+                        await anyio.to_thread.run_sync(_optimise, layout.real_store_dir, layout.links_dir, fresh)
+                    )
                 if settings.fsync_store_paths or (await engine.settings()).fsync_metadata:
                     # NIX-DEFECT (#23): `registerOutputs` (`derivation-builder.cc:1600`) registers an output with no
                     # `recursiveSync`, so a crash after the build can leave a valid output with lost contents; only a

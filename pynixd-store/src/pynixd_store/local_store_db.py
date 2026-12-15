@@ -42,6 +42,7 @@ from .bucket_nar_tables import BucketNarTables
 from .database import Backend, DatabaseError, Params, Row, Session
 from .db_migrations import SchemaState
 from .held_by_tables import HeldByTables
+from .links_tables import LinkTables
 from .nix_tables import NixTables
 from .sql import SQLITE
 from .sqlite_db import SqliteBackend, SyncReader as SyncReader
@@ -178,6 +179,9 @@ class LocalStoreDB:
 
         self.bucket_nar = BucketNarTables(self)
         """Where a bucket store keeps the NAR of each path."""
+
+        self.links = LinkTables(self)
+        """The `.links` entry of each inode."""
 
     async def __aenter__(self) -> Self:
         return self

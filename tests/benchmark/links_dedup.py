@@ -20,9 +20,11 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import enum
+import itertools
 import json
 import os
 import resource
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -30,10 +32,13 @@ from typing import TYPE_CHECKING
 
 from pynixd_store import collect, optimise
 from pynixd_store.add import IGNORED_ACLS, Placement, _move_into_place, stage_nar
+from pynixd_store.db_migrations import MIGRATIONS
 from pynixd_store.nar_fs import _PieceReader, dump_path
+from pynixd_store.sql.links import SQLITE as LINKS
+from pynixd_store.utils import nix32_decode, nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -108,21 +113,63 @@ def import_paths(store: Path, paths: Sequence[Path], dedup: Dedup) -> dict[str, 
     return {"paths": imported, "hits": hits, "hit_bytes": hit_bytes}
 
 
-def gc_paths(store: Path, paths: Sequence[Path], cleanup: collect.LinksCleanup) -> dict[str, float | int]:
-    """The deletes, then the `.links` cleanup; `cleanup_s` is the cleanup's share of the wall time."""
+def gc_paths(
+    store: Path, paths: Sequence[Path], cleanup: collect.LinksCleanup, index: Path | None
+) -> dict[str, float | int]:
+    """The deletes, then the `.links` cleanup; `cleanup_s` is the cleanup's share of the wall time.
+
+    DYING with *index* looks the entries up in that database, as the collector does with `PynixdLink`, and lists
+    `.links` only for the inodes it has no row for. Without one it lists `.links` for every inode.
+    """
     freed = 0
-    shared: set[int] | None = set() if cleanup is collect.LinksCleanup.DYING else None
+    shared: dict[int, int] | None = {} if cleanup is collect.LinksCleanup.DYING else None
     for source in paths:
         real = store / source.name
         if real.exists():
             freed += collect.delete_path(real, shared)
+    links = _links_dir(store)
     started = time.monotonic()
+    result: dict[str, float | int] = {"freed_bytes": freed}
     if shared is None:
-        unlinked = len(collect.sweep_unused_links(_links_dir(store)).unlinked)
+        result["links_unlinked"] = len(collect.sweep_unused_links(links).unlinked)
     else:
-        unlinked = len(collect.unlink_unshared_links(_links_dir(store), shared))
-    cleanup_s = time.monotonic() - started
-    return {"freed_bytes": freed, "links_unlinked": unlinked, "cleanup_s": round(cleanup_s, 3)}
+        dying = {inode for inode, left in shared.items() if left == 1}
+        missed = dying
+        result["links_unlinked"] = 0
+        if index is not None:
+            with sqlite3.connect(index, isolation_level=None) as conn:
+                rows = conn.execute(LINKS.named, {"inodes": json.dumps(sorted(dying))}).fetchall()
+                names = {int(inode): nix32_encode(bytes(digest)) for inode, digest in rows}
+                found = collect.unlink_named(links, names)
+                conn.execute("BEGIN IMMEDIATE")
+                conn.executemany(LINKS.forget, _rows([*found.unlinked, *found.stale]))
+                conn.execute("COMMIT")
+            missed = (dying - names.keys()) | {inode for inode, _ in found.stale}
+            result |= {"index_hits": len(names), "index_stale": len(found.stale)}
+            result["links_unlinked"] += len(found.unlinked)
+        result["listed_for"] = len(missed)
+        if missed:
+            result["links_unlinked"] += len(collect.unlink_unshared_links(links, missed).unlinked)
+    result["cleanup_s"] = round(time.monotonic() - started, 3)
+    return result
+
+
+def _rows(links: Iterable[tuple[int, str]]) -> list[dict[str, object]]:
+    return [{"inode": inode, "digest": nix32_decode(name)} for inode, name in links]
+
+
+def index_links(store: Path, index: Path) -> dict[str, float | int]:
+    """`PynixdLink` for every entry of `.links`, written as the collector's backfill writes it."""
+    with sqlite3.connect(index, isolation_level=None) as conn:
+        for statement in MIGRATIONS[-1].statements:
+            conn.execute(statement)
+        rows = 0
+        for chunk in itertools.batched(collect.link_entries(_links_dir(store)), 50_000, strict=False):
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany(LINKS.record, _rows(chunk))
+            conn.execute("COMMIT")
+            rows += len(chunk)
+    return {"rows": rows, "index_bytes": index.stat().st_size}
 
 
 def optimise_store(store: Path) -> dict[str, int]:
@@ -158,10 +205,12 @@ def main(args: argparse.Namespace) -> None:
         _measured(store, args.label, lambda: import_paths(store, paths, Dedup(args.dedup)))
     elif args.command == "optimise":
         _measured(store, args.label, lambda: optimise_store(store))
+    elif args.command == "index":
+        _measured(store, args.label, lambda: index_links(store, args.index))
     else:
         paths = _read_list(args.paths)
         cleanup = collect.LinksCleanup(args.cleanup)
-        _measured(store, args.label, lambda: gc_paths(store, paths, cleanup))
+        _measured(store, args.label, lambda: gc_paths(store, paths, cleanup, args.index))
 
 
 def parse(argv: Sequence[str]) -> argparse.Namespace:
@@ -171,8 +220,11 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     imports.add_argument("--dedup", choices=list(Dedup), default=Dedup.INLINE)
     collects = commands.add_parser("gc", help="delete each listed path, then free the dead `.links` entries")
     collects.add_argument("--cleanup", choices=[c.value for c in collect.LinksCleanup], required=True)
+    collects.add_argument("--index", type=Path, help="a `PynixdLink` database for `--cleanup dying`")
     optimises = commands.add_parser("optimise", help="optimise the whole store; report what it still linked")
-    for sub in (imports, collects, optimises):
+    indexes = commands.add_parser("index", help="write a `PynixdLink` row for every `.links` entry")
+    indexes.add_argument("--index", type=Path, required=True, help="the SQLite database to write")
+    for sub in (imports, collects, optimises, indexes):
         sub.add_argument("--store", type=Path, required=True, help="a directory that stands in for the store")
         sub.add_argument("--label", required=True)
     for sub in (imports, collects):

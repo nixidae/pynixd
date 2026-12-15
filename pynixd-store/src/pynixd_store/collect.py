@@ -25,7 +25,7 @@ from .temp_roots import COLLECTOR_ACK
 from .utils import NIX32_CHARS
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
     from pathlib import Path
     from typing import Any
 
@@ -49,7 +49,8 @@ class LinksCleanup(Enum):
 
     #: Nix's: list every `.links` entry after the collection (`gc.cc:846`).
     SWEEP = "sweep"
-    #: The deletes note each shared inode; one listing finds their entries (`unlink_unshared_links`).
+    #: The deletes note each inode they leave with one link; the index names its entry (`unlink_named`), and one
+    #: listing finds the entries it does not name (`unlink_unshared_links`).
     DYING = "dying"
 
 
@@ -197,7 +198,7 @@ def lock_tmp_dir(path: Path) -> int | None:
     return fd
 
 
-def delete_path(path: Path, shared: set[int] | None = None) -> int:
+def delete_path(path: Path, shared: dict[int, int] | None = None) -> int:
     """`deletePath` with its count of bytes freed (`unix/file-system.cc:155`).
 
     A file counts its size when it has one or two links: two is an optimised
@@ -206,7 +207,8 @@ def delete_path(path: Path, shared: set[int] | None = None) -> int:
     The first failure to unlink is raised after the walk finishes; any other
     failure at once. Each raises Nix's `SysError` text.
 
-    *shared* gets the inode of each file with more than one link, for `unlink_unshared_links`.
+    *shared* maps the inode of each file with more than one link to the links its unlink leaves, the last
+    unlink's count winning: an inode left with one link is a `.links` entry that may be dying.
     """
     try:
         parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -223,7 +225,7 @@ def delete_path(path: Path, shared: set[int] | None = None) -> int:
             raise failures[0]
 
 
-def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError], shared: set[int] | None) -> int:
+def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError], shared: dict[int, int] | None) -> int:
     try:
         st = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
@@ -233,7 +235,7 @@ def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError], 
     if not is_dir and st.st_nlink in {1, 2}:
         freed += st.st_size
     if not is_dir and st.st_nlink > 1 and shared is not None:
-        shared.add(st.st_ino)
+        shared[st.st_ino] = st.st_nlink - 1
     if is_dir:
         mask = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
         if st.st_mode & mask != mask:
@@ -310,35 +312,99 @@ def _base_name(path: str) -> str:
     return path.rsplit("/", 1)[-1]
 
 
-def unlink_unshared_links(links_dir: Path, shared: Collection[int]) -> list[Path]:
-    """Unlink each `.links` entry whose inode is in *shared* and that has one link left.
+@dataclass
+class NamedLinks:
+    """What `unlink_named` did with each entry the index named."""
+
+    unlinked: list[tuple[int, str]] = field(default_factory=list)
+    #: Rows whose entry is gone, or holds another inode: the inode's entry, if any, has a name the index lacks.
+    stale: list[tuple[int, str]] = field(default_factory=list)
+
+
+def unlink_named(links_dir: Path, names: Mapping[int, str]) -> NamedLinks:
+    """Unlink each `.links` entry of *names* (inode to name, from `LinkTables.named`) that has one link left.
 
     A deduplicated file has two links: its store name and its `.links` entry.
     Deleting the store name leaves the entry with one link, and the data stays
     on disk. Nix finds those entries with a stat of every entry after every
     collection (`gc.cc:846`): 4.6 s for 439k entries on dynhetz, 21-25 s for
-    4.4M. The listing alone gives each entry's inode (`d_ino`) in 0.2 s for
-    439k, so only the entries of the files the deletes saw get a stat. One
-    path often holds a file twice (128 of 3000 paths on dynhetz), and the link
-    count after all the deletes answers for that.
+    4.4M. The index names them, so only those entries get a stat. Each is
+    checked on disk: the index is not the truth.
     """
-    unlinked: list[Path] = []
+    found = NamedLinks()
+    if not names:
+        return found
+    # Names under the directory's descriptor, with no `Path` each: 0.3 s of 1.8 s for 32k entries.
+    try:
+        directory = os.open(links_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        found.stale.extend(names.items())
+        return found
+    try:
+        for inode, name in names.items():
+            try:
+                st = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                found.stale.append((inode, name))
+                continue
+            if st.st_ino != inode:
+                found.stale.append((inode, name))
+                continue
+            if st.st_nlink != 1:
+                continue
+            try:
+                os.unlink(name, dir_fd=directory)
+            except FileNotFoundError:
+                found.stale.append((inode, name))
+                continue
+            found.unlinked.append((inode, name))
+    finally:
+        os.close(directory)
+    return found
+
+
+@dataclass
+class ListedLinks:
+    """What `unlink_unshared_links` did, and what the listing saw."""
+
+    unlinked: list[Path] = field(default_factory=list)
+    #: `(inode, name)` of each entry of the inodes asked for that stays: rows the index lacks.
+    kept: list[tuple[int, str]] = field(default_factory=list)
+    entries: int = 0
+
+
+def unlink_unshared_links(links_dir: Path, inodes: Collection[int]) -> ListedLinks:
+    """`unlink_named` for *inodes*, whose names the index lacks: one listing of `.links`.
+
+    The listing gives each entry's inode (`d_ino`) with no stat: 0.2 s for 439k
+    entries on dynhetz, and for 3.5M 6.0 s cold and 0.86 s warm.
+    """
+    listed = ListedLinks()
     try:
         listing = os.scandir(links_dir)
     except FileNotFoundError:
-        return unlinked
+        return listed
     with listing as entries:
         for entry in entries:
-            if entry.inode() not in shared:
+            listed.entries += 1
+            if entry.inode() not in inodes:
                 continue
             try:
                 if entry.stat(follow_symlinks=False).st_nlink != 1:
+                    listed.kept.append((entry.inode(), entry.name))
                     continue
                 os.unlink(entry.path)
             except FileNotFoundError:
                 continue
-            unlinked.append(links_dir / entry.name)
-    return unlinked
+            listed.unlinked.append(links_dir / entry.name)
+    return listed
+
+
+def link_entries(links_dir: Path) -> Iterator[tuple[int, str]]:
+    """`(inode, name)` of every `.links` entry, from one listing."""
+    with os.scandir(links_dir) as entries:
+        for entry in entries:
+            yield entry.inode(), entry.name
 
 
 @dataclass
@@ -346,6 +412,8 @@ class LinksSweep:
     """What the `.links` sweep of `collectGarbage` (`gc.cc:896`) removed and measured."""
 
     unlinked: list[Path] = field(default_factory=list)
+    #: `(inode, name)` of each unlinked entry, for `LinkTables.forget`.
+    gone: list[tuple[int, str]] = field(default_factory=list)
     actual_size: int = 0
     unshared_size: int = 0
     overhead: int = 0
@@ -371,6 +439,7 @@ def sweep_unused_links(links_dir: Path) -> LinksSweep:
             continue
         os.unlink(path)
         sweep.unlinked.append(path)
+        sweep.gone.append((st.st_ino, name))
     sweep.overhead = os.stat(links_dir).st_blocks * 512
     return sweep
 

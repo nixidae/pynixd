@@ -29,6 +29,7 @@ from pynixd_store.collect import (
     path_fmt,
     try_gc_lock_exclusive,
 )
+from pynixd_store.db_migrations import LINK_TABLE, SchemaState
 from pynixd_store.engine import StoreEngine
 from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
@@ -36,6 +37,7 @@ from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.optimise import OptimiseStats, link_name, optimise_path
 from pynixd_store.store_layout import StoreLayout
 from pynixd_store.temp_roots import GC_SOCKET_PATH, RootWriter, TempRoots
+from pynixd_store.utils import nix32_encode
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -239,8 +241,105 @@ async def test_dying_links_free_only_what_the_deletes_leave_unshared(tmp_path: P
     assert not dying.exists()
     assert shared.stat().st_nlink == 2
     assert unused.exists()
-    assert lines.at(Verbosity.TALKATIVE) == [f'deleting unused link "{dying}"']
+    # No placement recorded these entries, so the listing indexes them.
+    assert lines.at(Verbosity.TALKATIVE) == [f'deleting unused link "{dying}"', "indexing 3 links..."]
     assert "deleting unused links..." not in lines.at(Verbosity.INFO)
+
+
+def _optimised(store: _Store, *paths: str) -> OptimiseStats:
+    stats = OptimiseStats()
+    for path in paths:
+        optimise_path(
+            store.real(path),
+            set(),
+            real_store_dir=store.layout.real_store_dir,
+            links_dir=store.layout.links_dir,
+            stats=stats,
+        )
+    return stats
+
+
+def _index(store: _Store) -> dict[int, str]:
+    with closing(sqlite3.connect(store.layout.db_path)) as conn:
+        rows = conn.execute(f"select inode, digest from {LINK_TABLE}").fetchall()
+    return {inode: nix32_encode(digest) for inode, digest in rows}
+
+
+async def _record(store: _Store, links: list[tuple[int, str]]) -> None:
+    async with _engine(store) as engine:
+        await engine.db.links.record(links)
+
+
+def _no_listing(links_dir: Path, inodes: object) -> collect.ListedLinks:
+    raise AssertionError(f"listed {links_dir} for {inodes}")
+
+
+async def test_an_indexed_entry_goes_with_no_listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The entries an optimise recorded: the collection frees the dying one by its row, and drops the row."""
+    store = _Store(tmp_path)
+    store.add(A)
+    store.add(C, size=200)
+    store.root(C)
+    await _record(store, _optimised(store, A, C).created)
+    dying = store.layout.links_dir / link_name(store.real(A) / "data")
+    kept = store.layout.links_dir / link_name(store.real(C) / "data")
+    monkeypatch.setattr(collect, "unlink_unshared_links", _no_listing)
+
+    lines = _Lines()
+    await _collect(store, GCOptions(GCAction.DELETE_SPECIFIC, paths=frozenset({A}), links=LinksCleanup.DYING), lines)
+
+    assert not dying.exists()
+    assert lines.at(Verbosity.TALKATIVE) == [f'deleting unused link "{dying}"']
+    assert _index(store) == {kept.stat().st_ino: kept.name}
+
+
+async def test_a_stale_row_goes_and_the_listing_frees_the_entry(tmp_path: Path) -> None:
+    """A row naming an entry another inode holds now: the row goes, and the listing finds the dying entry."""
+    store = _Store(tmp_path)
+    store.add(A)
+    ((inode, name),) = _optimised(store, A).created
+    other = store.layout.links_dir / nix32_encode(bytes(range(32)))
+    other.write_bytes(b"an entry Nix made under the old name's inode")
+    await _record(store, [(inode, other.name)])
+
+    await _collect(store, GCOptions(GCAction.DELETE_SPECIFIC, paths=frozenset({A}), links=LinksCleanup.DYING), _Lines())
+
+    assert not (store.layout.links_dir / name).exists()
+    assert other.exists()
+    assert inode not in _index(store)
+
+
+async def test_a_listing_indexes_every_entry_when_rows_are_missing(tmp_path: Path) -> None:
+    """Entries Nix's optimiser made have no rows: the first listing writes one for each, so the next needs none."""
+    store = _Store(tmp_path)
+    store.add(A)
+    store.add(B, size=200)
+    store.add(C, size=300)
+    store.root(C)
+    _optimised(store, A, B, C)
+
+    await _collect(store, GCOptions(GCAction.DELETE_SPECIFIC, paths=frozenset({A}), links=LinksCleanup.DYING), _Lines())
+
+    left = {entry.stat().st_ino: entry.name for entry in store.layout.links_dir.iterdir()}
+    assert len(left) == 2
+    assert _index(store) == left
+
+
+async def test_dying_links_need_no_index(tmp_path: Path) -> None:
+    """A database without pynixd's tables: the listing frees the entry, and nothing is indexed."""
+    store = _Store(tmp_path)
+    store.add(A)
+    ((_, name),) = _optimised(store, A).created
+    async with _engine(store) as engine:
+        engine.db.schema = SchemaState(version=0, usable=False, reason="the test")
+        await engine.collect_garbage(
+            GCOptions(GCAction.DELETE_SPECIFIC, paths=frozenset({A}), links=LinksCleanup.DYING),
+            settings=GCSettings(),
+            report=_Lines().report,
+        )
+
+    assert not (store.layout.links_dir / name).exists()
+    assert _index(store) == {}
 
 
 @pytest.mark.parametrize("stop", ["limit", "failure"])
@@ -265,7 +364,7 @@ async def test_a_collection_that_stops_early_frees_the_links_of_what_it_deleted(
     real_delete = collect.delete_path
     calls = 0
 
-    def delete_once(path: Path, shared: set[int] | None = None) -> int:
+    def delete_once(path: Path, shared: dict[int, int] | None = None) -> int:
         # The collection also deletes `db/reserved` through this function.
         nonlocal calls
         calls += path.parent == store.layout.real_store_dir

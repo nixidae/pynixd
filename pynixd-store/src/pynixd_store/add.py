@@ -558,7 +558,8 @@ async def stage_into_place(
                 lambda: content_hash(specified_ca, staged, hash_part, dump_path, positions=positions)
             )
             refuse_ca(path, specified_ca, actual)
-        await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, done.links)
+        created = await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, done.links)
+        await engine.db.links.record(created)
     finally:
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(temp.remove)
@@ -651,7 +652,8 @@ async def add_dump(
             if repair or not await engine.is_valid_path_uncached(path):
                 placement = await placement_for(engine, ignored_acls, repair, auto_optimise, fsync)
                 async with one_unit(engine, {path: real}):
-                    await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, None)
+                    created = await anyio.to_thread.run_sync(_move_into_place, staged, real, placement, None)
+                    await engine.db.links.record(created)
                     # A NAR dump hashed with SHA-256 is the NAR hash already (`local-store.cc:1304`).
                     if method is Method.NAR and algo == "sha256":
                         nar_hash, nar_size = ca.digest, reader.size
@@ -781,12 +783,11 @@ async def add_placed(
 
         placing = [path for path in wanted if path not in taken]
 
-        def place() -> None:
-            for path in placing:
-                _move_into_place(by_path[path].staged, real[path], placement)
+        def place() -> list[tuple[int, str]]:
+            return [link for path in placing for link in _move_into_place(by_path[path].staged, real[path], placement)]
 
         async with one_unit(engine, {path: real[path] for path in placing}):
-            await anyio.to_thread.run_sync(place)
+            await engine.db.links.record(await anyio.to_thread.run_sync(place))
             if placing:
                 with anyio.CancelScope(shield=True):
                     await register([by_path[path].registration for path in placing])
@@ -889,9 +890,11 @@ def _fsync(path: Path, flags: int, *, follow: bool = False) -> None:
         os.close(fd)
 
 
-def _move_into_place(staged: Path, real: Path, settings: Placement, named: InlineLinks | None = None) -> None:
+def _move_into_place(
+    staged: Path, real: Path, settings: Placement, named: InlineLinks | None = None
+) -> list[tuple[int, str]]:
     """Into place, then `canonicalisePathMetaData`, `optimisePath`, and with `fsync-store-paths` the sync
-    (`local-store.cc:1131`, `:1293`).
+    (`local-store.cc:1131`, `:1293`). The `.links` entries it created, for `LinkTables.record`.
 
     *named* is what a restore with `Placement.inline_links_dir` did: its misses are linked by name, unread.
     """
@@ -899,9 +902,9 @@ def _move_into_place(staged: Path, real: Path, settings: Placement, named: Inlin
     delete_path(real)
     os.rename(staged, real)
     canonicalise(real, settings.ignored_acls)
+    stats = optimise.OptimiseStats()
     if settings.links_dir is not None:
         settings.links_dir.mkdir(parents=True, exist_ok=True)
-        stats = optimise.OptimiseStats()
         if named is not None:
             optimise.link_named(
                 real, named.missed, real_store_dir=real.parent, links_dir=settings.links_dir, stats=stats
@@ -917,6 +920,7 @@ def _move_into_place(staged: Path, real: Path, settings: Placement, named: Inlin
             )
     if settings.fsync:
         sync_store_path(real)
+    return stats.created
 
 
 @dataclass(frozen=True)

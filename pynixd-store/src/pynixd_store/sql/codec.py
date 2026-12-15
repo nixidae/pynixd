@@ -23,6 +23,10 @@ class Codec(Protocol):
         """A set of store paths, bound as one parameter."""
         ...
 
+    def integers(self, values: Iterable[int]) -> object:
+        """A set of integers, bound as one parameter."""
+        ...
+
     def path_signatures(self, sigs: Sequence[str]) -> object:
         """`ValidPaths.sigs`, in the order the caller gives."""
         ...
@@ -57,6 +61,9 @@ class SqliteCodec:
     def path_set(self, paths: Iterable[str]) -> object:
         return json.dumps(list(paths))
 
+    def integers(self, values: Iterable[int]) -> object:
+        return json.dumps(list(values))
+
     def path_signatures(self, sigs: Sequence[str]) -> object:
         return " ".join(sigs) or None
 
@@ -87,6 +94,9 @@ class SqliteCodec:
 class PostgresCodec:
     def path_set(self, paths: Iterable[str]) -> object:
         return list(paths)
+
+    def integers(self, values: Iterable[int]) -> object:
+        return list(values)
 
     def path_signatures(self, sigs: Sequence[str]) -> object:
         return list(sigs)

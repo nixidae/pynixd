@@ -31,6 +31,7 @@ from .optimise import render_size
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from .collect import Report
     from .engine import StoreEngine
@@ -67,8 +68,8 @@ class Collection:
     #: Paths whose whole closure is in `alive`, so marking them again adds nothing.
     closed: set[str] = field(default_factory=set)
     referrers: dict[str, set[str]] = field(default_factory=dict)
-    #: The inode of each deleted file that had more than one link, for `LinksCleanup.DYING`.
-    shared: set[int] = field(default_factory=set)
+    #: The links each deleted file with more than one link left, by inode, for `LinksCleanup.DYING`.
+    shared: dict[int, int] = field(default_factory=dict)
 
     @property
     def whole_store(self) -> bool:
@@ -429,25 +430,48 @@ class Collection:
         collection never sweeps, so an entry it skips stays until a manual one. An entry it cannot read
         stays for the next sweep, so its failure fails nothing.
         """
-        if not self.shared:
+        dying = {inode for inode, left in self.shared.items() if left == 1}
+        self.shared.clear()
+        if not dying:
             return
         links_dir = self.engine.layout.links_dir
+        links = self.engine.db.links
         try:
-            # One listing in a thread, which a cancel cannot stop anyway: 6.0 s cold for 3.5M entries on dynhetz.
             with anyio.CancelScope(shield=True):
-                unlinked = await anyio.to_thread.run_sync(collect.unlink_unshared_links, links_dir, self.shared)
+                unlinked, entries = await self._unlink_dying(links_dir, dying)
+            for link in unlinked:
+                await self.report(Verbosity.TALKATIVE, f'deleting unused link "{link}"')
+            rows = await links.count() if entries else None
+            if rows is not None and rows < entries:
+                # The rows Nix's optimiser, or a pynixd that delegated its writes, never wrote.
+                await self.report(Verbosity.TALKATIVE, f"indexing {entries} links...")
+                await anyio.to_thread.run_sync(links.record_all, collect.link_entries(links_dir))
         except OSError as exc:
             await self.report(Verbosity.ERROR, f"cannot free the links in {collect.path_fmt(links_dir)}: {exc}")
-            return
-        finally:
-            self.shared.clear()
-        for link in unlinked:
-            await self.report(Verbosity.TALKATIVE, f'deleting unused link "{link}"')
+
+    async def _unlink_dying(self, links_dir: Path, dying: set[int]) -> tuple[list[Path], int]:
+        """The entries of *dying* the index names, then one listing for the rest.
+
+        The entries it unlinked, and the count of entries the listing saw: 0 when the index named every one.
+        A listing costs 6.0 s cold for 3.5M entries on dynhetz, and an index lookup a stat per entry.
+        """
+        links = self.engine.db.links
+        names = await links.named(dying)
+        found = await anyio.to_thread.run_sync(collect.unlink_named, links_dir, names)
+        await links.forget([*found.unlinked, *found.stale])
+        unlinked = [links_dir / name for _, name in found.unlinked]
+        missed = (dying - names.keys()) | {inode for inode, _ in found.stale}
+        if not missed:
+            return unlinked, 0
+        listed = await anyio.to_thread.run_sync(collect.unlink_unshared_links, links_dir, missed)
+        await links.record(listed.kept)
+        return unlinked + listed.unlinked, listed.entries
 
     async def _sweep_links(self) -> None:
         """The `.links` sweep (`gc.cc:896`): an entry with one link is no file's any more."""
         await self.report(Verbosity.INFO, "deleting unused links...")
         sweep = await anyio.to_thread.run_sync(collect.sweep_unused_links, self.engine.layout.links_dir)
+        await self.engine.db.links.forget(sweep.gone)
         for link in sweep.unlinked:
             await self.report(Verbosity.TALKATIVE, f'deleting unused link "{link}"')
         await self.report(Verbosity.INFO, f"note: hard linking is currently saving {render_size(sweep.saving)}")

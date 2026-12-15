@@ -96,7 +96,7 @@ class OverlayContent(DiskContent):
         #: `_remountRequired`: a delete went through the upper layer, and the mount does not see it yet.
         self.remount_required = False
 
-    async def remove(self, base_name: str, shared: set[int] | None = None) -> int:
+    async def remove(self, base_name: str, shared: dict[int, int] | None = None) -> int:
         """`LocalOverlayStore::deleteStorePath` (`local-overlay-store.cc:214`).
 
         A path the upper layer lacks keeps its files. A path both layers hold

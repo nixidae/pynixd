@@ -291,7 +291,7 @@ class StoreEngine:
         """The names in the store directory, as the collector's walk reads them (`gc.cc:829`)."""
         return await self.content.entries()
 
-    async def delete_store_path(self, base_name: str, shared: set[int] | None = None) -> int:
+    async def delete_store_path(self, base_name: str, shared: dict[int, int] | None = None) -> int:
         """`LocalStore::deleteStorePath` (`local-store.cc:408`): delete one name of the store directory; the bytes freed.
 
         A farm path's files are the farm's: this store frees nothing of them.

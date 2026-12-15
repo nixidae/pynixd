@@ -85,6 +85,18 @@ def test_two_files_of_one_content_share_an_inode(tmp_path: Path) -> None:
     assert stats.bytes_freed == len(HELLO)
 
 
+def test_each_entry_made_is_listed_once_for_the_index(tmp_path: Path) -> None:
+    """`created` holds the entry the first file made; the second file links to it and adds nothing."""
+    store_dir, links_dir = _store(tmp_path)
+    first = _write(store_dir, "aaa-one", HELLO)
+    _write(store_dir, "bbb-two", HELLO)
+
+    stats = _optimise(store_dir, links_dir)
+
+    assert stats.created == [(first.stat().st_ino, _links_name(HELLO, tmp_path))]
+    assert _optimise(store_dir, links_dir).created == []
+
+
 def test_the_links_name_is_nix_s_nar_hash(tmp_path: Path) -> None:
     """The discriminating check: a link pynixd makes must match the daemon's name."""
     store_dir, links_dir = _store(tmp_path)

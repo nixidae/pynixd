@@ -179,7 +179,7 @@ class BucketContent(Attached):
         names.update(path.rsplit("/", 1)[-1] for path, _url in await engine.db.bucket_nar.unfinished())
         return sorted(names)
 
-    async def remove(self, base_name: str, shared: set[int] | None = None) -> int:  # noqa: ARG002 -- a bucket has no `.links`
+    async def remove(self, base_name: str, shared: dict[int, int] | None = None) -> int:  # noqa: ARG002 -- a bucket has no `.links`
         """`LocalStore::deleteStorePath` (`local-store.cc:408`) in the bucket: the narinfo, then the NAR object.
 
         The object goes only when no other row names it. The row goes last, so a delete that stops part way

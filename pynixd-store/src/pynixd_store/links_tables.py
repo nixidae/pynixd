@@ -1,0 +1,111 @@
+"""The `.links` entry of each inode, in the store database: `PynixdLink`. nixidae/nixidae#1937.
+
+An index the collector reads in place of a listing of `.links`. Every failure here is a missing row, never an
+error of the operation that wrote or read it: the collector lists `.links` for each inode it finds no row for.
+"""
+
+from __future__ import annotations
+
+from itertools import batched
+from typing import TYPE_CHECKING
+
+import structlog
+
+from .database import DatabaseError
+from .utils import NIX32_CHARS, nix32_decode, nix32_encode
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Iterable
+
+    from .local_store_db import LocalStoreDB
+
+log = structlog.get_logger(__name__)
+
+_BACKFILL_ROWS = 50_000
+"""Rows per transaction when a thread writes the whole listing, so the write lock is never held for long."""
+
+
+_NAME_LEN = 52
+"""A SHA-256 in Nix32: the name of every entry `optimise` makes."""
+_NIX32 = frozenset(NIX32_CHARS)
+
+
+def _digest(name: str) -> bytes | None:
+    if len(name) != _NAME_LEN or not _NIX32.issuperset(name):
+        return None
+    try:
+        return nix32_decode(name)
+    except ValueError:
+        return None
+
+
+def _rows(links: Iterable[tuple[int, str]]) -> list[dict[str, object]]:
+    """The rows of *links*. A name no optimiser made gets none: only the listing finds that entry."""
+    return [{"inode": inode, "digest": digest} for inode, name in links if (digest := _digest(name)) is not None]
+
+
+class LinkTables:
+    def __init__(self, db: LocalStoreDB) -> None:
+        self._db = db
+
+    @property
+    def usable(self) -> bool:
+        db = self._db
+        return db.active and not db.read_only and db.schema.usable
+
+    async def record(self, links: Collection[tuple[int, str]]) -> None:
+        """Each `(inode, name)` of an entry a placement created."""
+        if not links or not self.usable:
+            return
+        try:
+            async with self._db.transaction() as session:
+                await session.executemany(session.sql.links.record, _rows(links))
+        except DatabaseError:
+            log.warning("links_not_recorded", count=len(links), exc_info=True)
+
+    async def named(self, inodes: Collection[int]) -> dict[int, str]:
+        """The entry name of each of *inodes* that has a row."""
+        if not inodes or not self.usable:
+            return {}
+        try:
+            async with self._db.connection() as session:
+                rows = await session.fetchall(
+                    session.sql.links.named, {"inodes": session.sql.codec.integers(sorted(inodes))}
+                )
+        except DatabaseError:
+            log.warning("links_not_read", count=len(inodes), exc_info=True)
+            return {}
+        return {int(inode): nix32_encode(bytes(digest)) for inode, digest in rows}
+
+    async def forget(self, links: Collection[tuple[int, str]]) -> None:
+        """The rows of entries that are gone, or that another inode holds now."""
+        if not links or not self.usable:
+            return
+        try:
+            async with self._db.transaction() as session:
+                await session.executemany(session.sql.links.forget, _rows(links))
+        except DatabaseError:
+            log.warning("links_not_forgotten", count=len(links), exc_info=True)
+
+    async def count(self) -> int | None:
+        if not self.usable:
+            return None
+        try:
+            async with self._db.connection() as session:
+                row = await session.fetchone(session.sql.links.count)
+        except DatabaseError:
+            log.warning("links_not_counted", exc_info=True)
+            return None
+        return None if row is None else int(row[0])
+
+    def record_all(self, links: Iterable[tuple[int, str]]) -> None:
+        """`record` from a worker thread, for a whole listing: one transaction per `_BACKFILL_ROWS`."""
+        if not self.usable:
+            return
+        try:
+            with self._db.sync_session(write=True) as session:
+                for chunk in batched(links, _BACKFILL_ROWS, strict=False):
+                    with session.transaction():
+                        session.executemany(session.sql.links.record, _rows(chunk))
+        except DatabaseError:
+            log.warning("links_not_backfilled", exc_info=True)

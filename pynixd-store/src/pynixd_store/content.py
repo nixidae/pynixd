@@ -123,7 +123,7 @@ class Content(Protocol):
         """Retire *path*, whose bytes verify did not find: *invalidate* drops its row."""
         ...
 
-    async def remove(self, base_name: str, shared: set[int] | None = None) -> int:
+    async def remove(self, base_name: str, shared: dict[int, int] | None = None) -> int:
         """Delete the bytes of one name; the bytes freed (`LocalStore::deleteStorePath`).
 
         *shared* gets the inode of each deleted file with more than one link (`collect.delete_path`).
@@ -246,7 +246,7 @@ class DiskContent(Attached):
             collect.store_dir_entries, self.layout.real_store_dir, self.layout.links_dir.name
         )
 
-    async def remove(self, base_name: str, shared: set[int] | None = None) -> int:
+    async def remove(self, base_name: str, shared: dict[int, int] | None = None) -> int:
         return await anyio.to_thread.run_sync(collect.delete_path, self.layout.real_store_dir / base_name, shared)
 
     async def present(self) -> set[str]:
@@ -333,6 +333,8 @@ class DiskContent(Attached):
                     stats=stats,
                 )
             )
+            await engine.db.links.record(stats.created)
+            stats.created.clear()
         if report is not None:
             await report(
                 Verbosity.INFO,

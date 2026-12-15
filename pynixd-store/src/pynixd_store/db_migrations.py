@@ -116,6 +116,13 @@ BUCKET_NAR_TABLE = f"{TABLE_PREFIX}BucketNar"
 A row is written before the NAR's first byte goes to the bucket, with no file hash. A row whose path is not valid
 is an add that did not finish, or a delete that did not finish: the sweep removes its narinfo, and its NAR when
 no other row names the same object. Two paths with one NAR hash share one object, so a delete counts by `url`."""
+LINK_TABLE = f"{TABLE_PREFIX}Link"
+"""The `.links` entry of each inode: its name as the 32-byte digest. nixidae/nixidae#1937.
+
+An automatic collection looks up the entries of the files it deleted here, in place of a listing of `.links`
+(6.0 s cold for 3.5M entries). The key is the inode alone: btrfs gives each subvolume its own device number. A
+row is an index, never the truth: Nix's own collector and optimiser change `.links` without it, so each reader
+checks the entry on disk, and a stale or missing row costs one listing."""
 BUILD_ACCESS_TABLE = f"{TABLE_PREFIX}BuildAccess"
 """When each store path was last named as a build input.
 
@@ -468,6 +475,14 @@ MIGRATIONS: tuple[Migration, ...] = (
             f"CREATE INDEX IF NOT EXISTS idx_pynixd_bucket_nar_url ON {BUCKET_NAR_TABLE}(url)",
         ),
         creates=(BUCKET_NAR_TABLE,),
+    ),
+    Migration(
+        version=18,
+        name="links",
+        statements=(
+            f"CREATE TABLE IF NOT EXISTS {LINK_TABLE} (inode INTEGER PRIMARY KEY, digest BLOB NOT NULL CHECK (length(digest) = 32))",
+        ),
+        creates=(LINK_TABLE,),
     ),
 )
 

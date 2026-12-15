@@ -19,7 +19,7 @@ import errno
 import os
 import random
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -40,6 +40,8 @@ class OptimiseStats:
 
     files_linked: int = 0
     bytes_freed: int = 0
+    created: list[tuple[int, str]] = field(default_factory=list)
+    """`(inode, name)` of each `.links` entry this run created, for `LinkTables.record`."""
 
 
 # `SizeUnit` suffixes (`util.hh:130`): `Base` and `Kilo` both render as `K`.
@@ -205,6 +207,7 @@ def _share(  # noqa: PLR0913 -- `optimisePath_`'s state, past the hash
         try:
             os.link(path, link_path, follow_symlinks=False)
             inode_hash.add(st.st_ino)
+            stats.created.append((st.st_ino, name))
         except FileExistsError:
             # Another process created the link first; use it.
             pass

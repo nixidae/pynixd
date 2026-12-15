@@ -33,6 +33,7 @@ from .db_migrations import (
     BUILD_OBSERVATION_TABLE,
     DERIVATION_SHAPE_TABLE,
     HELD_BY_TABLE,
+    LINK_TABLE,
     LIVENESS_ROOT_TABLE,
     LIVENESS_STREAK_TABLE,
     LIVENESS_TABLE,
@@ -282,6 +283,15 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
     fileSize BIGINT
 )""",
             f"CREATE INDEX IF NOT EXISTS idx_pynixd_bucket_nar_url ON {BUCKET_NAR_TABLE}(url)",
+        ),
+    ),
+    (
+        18,
+        (
+            f"""CREATE TABLE IF NOT EXISTS {LINK_TABLE} (
+    inode BIGINT PRIMARY KEY,
+    digest BYTEA NOT NULL CHECK (octet_length(digest) = 32)
+)""",
         ),
     ),
 )

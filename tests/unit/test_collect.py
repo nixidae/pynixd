@@ -86,6 +86,7 @@ def test_the_sweep_unlinks_what_no_file_shares(tmp_path: Path) -> None:
     sweep = collect.sweep_unused_links(links)
 
     assert sweep.unlinked == [links / "lonely"]
+    assert [name for _, name in sweep.gone] == ["lonely"]
     assert sorted(os.listdir(links)) == ["shared"]
     assert sweep.actual_size == 50
     assert sweep.unshared_size == 100
@@ -107,12 +108,16 @@ def test_a_delete_notes_each_inode_with_another_link(tmp_path: Path) -> None:
     (tree / "target").write_bytes(b"t")
     os.symlink("target", tree / "symlink")
     os.link(tree / "symlink", tmp_path / "symlink-entry", follow_symlinks=False)
-    expected = {os.lstat(tree / "sub" / "linked").st_ino, os.lstat(tree / "symlink").st_ino}
+    linked, symlink = os.lstat(tree / "sub" / "linked").st_ino, os.lstat(tree / "symlink").st_ino
 
-    shared: set[int] = set()
+    shared: dict[int, int] = {}
     collect.delete_path(tree, shared)
 
-    assert shared == expected
+    assert shared == {linked: 1, symlink: 1}
+
+
+def _dying(shared: dict[int, int]) -> set[int]:
+    return {inode for inode, left in shared.items() if left == 1}
 
 
 def test_only_the_entries_the_deletes_leave_unshared_go(tmp_path: Path) -> None:
@@ -129,10 +134,11 @@ def test_only_the_entries_the_deletes_leave_unshared_go(tmp_path: Path) -> None:
     lonely = links / "lonely"
     lonely.write_bytes(b"dead before this collection")
 
-    shared: set[int] = set()
+    shared: dict[int, int] = {}
     collect.delete_path(tree, shared)
 
-    assert collect.unlink_unshared_links(links, shared) == [dying]
+    assert _dying(shared) == {os.lstat(dying).st_ino}
+    assert collect.unlink_unshared_links(links, _dying(shared)).unlinked == [dying]
     assert sorted(os.listdir(links)) == sorted([shared_entry.name, lonely.name])
 
 
@@ -149,28 +155,90 @@ def test_a_file_the_path_holds_twice_frees_its_entry(tmp_path: Path) -> None:
     entry = _linked(links, tree / "LICENSE")
     os.link(tree / "LICENSE", tree / "COPYING")
 
-    shared: set[int] = set()
+    shared: dict[int, int] = {}
     collect.delete_path(tree, shared)
 
-    assert collect.unlink_unshared_links(links, shared) == [entry]
+    assert _dying(shared) == {os.lstat(entry).st_ino}
+    assert collect.unlink_unshared_links(links, _dying(shared)).unlinked == [entry]
 
 
 def test_an_entry_shared_again_after_the_delete_stays(tmp_path: Path) -> None:
-    """An import that links a new file to the entry between the delete and the cleanup keeps it."""
+    """An import that links a new file to the entry between the delete and the cleanup keeps it, in both lookups."""
     links = tmp_path / ".links"
     links.mkdir()
     (tmp_path / "file").write_bytes(b"shared again")
     entry = _linked(links, tmp_path / "file")
-    shared: set[int] = set()
+    inode = os.lstat(entry).st_ino
+    shared: dict[int, int] = {}
     collect.delete_path(tmp_path / "file", shared)
     os.link(entry, tmp_path / "new-file")
 
-    assert collect.unlink_unshared_links(links, shared) == []
+    named = collect.unlink_named(links, {inode: entry.name})
+    listed = collect.unlink_unshared_links(links, _dying(shared))
+
+    assert named == collect.NamedLinks()
+    assert listed.unlinked == []
+    assert listed.kept == [(inode, entry.name)]
     assert entry.exists()
 
 
 def test_no_links_directory_frees_nothing(tmp_path: Path) -> None:
-    assert collect.unlink_unshared_links(tmp_path / ".links", {1}) == []
+    assert collect.unlink_unshared_links(tmp_path / ".links", {1}) == collect.ListedLinks()
+
+
+def test_the_index_names_the_entry_it_frees(tmp_path: Path) -> None:
+    """A row names the entry: it goes with no listing."""
+    links = tmp_path / ".links"
+    links.mkdir()
+    (tmp_path / "file").write_bytes(b"indexed")
+    entry = _linked(links, tmp_path / "file")
+    inode = os.lstat(entry).st_ino
+    os.unlink(tmp_path / "file")
+
+    found = collect.unlink_named(links, {inode: entry.name})
+
+    assert found == collect.NamedLinks(unlinked=[(inode, entry.name)])
+    assert not entry.exists()
+
+
+def test_a_row_whose_entry_is_gone_is_stale(tmp_path: Path) -> None:
+    """Nix's collector removed the entry: the row goes, and nothing else does."""
+    links = tmp_path / ".links"
+    links.mkdir()
+
+    assert collect.unlink_named(links, {42: "gone"}) == collect.NamedLinks(stale=[(42, "gone")])
+
+
+def test_a_row_whose_name_holds_another_inode_is_stale(tmp_path: Path) -> None:
+    """The name now holds another inode: that entry stays, and the dying inode needs the listing."""
+    links = tmp_path / ".links"
+    links.mkdir()
+    (links / "reused").write_bytes(b"another file, one link")
+    other = os.lstat(links / "reused").st_ino
+    (tmp_path / "dying").write_bytes(b"its entry has another name")
+    entry = _linked(links, tmp_path / "dying")
+    inode = os.lstat(entry).st_ino
+    os.unlink(tmp_path / "dying")
+
+    found = collect.unlink_named(links, {inode: "reused"})
+    listed = collect.unlink_unshared_links(links, {inode for inode, _ in found.stale})
+
+    assert other != inode
+    assert found == collect.NamedLinks(stale=[(inode, "reused")])
+    assert listed.unlinked == [entry]
+    assert (links / "reused").exists()
+
+
+def test_the_listing_counts_every_entry(tmp_path: Path) -> None:
+    links = tmp_path / ".links"
+    links.mkdir()
+    for name in ("a", "b", "c"):
+        (links / name).write_bytes(name.encode())
+
+    assert collect.unlink_unshared_links(links, set()).entries == 3
+    assert sorted(collect.link_entries(links)) == sorted(
+        (os.lstat(links / name).st_ino, name) for name in ("a", "b", "c")
+    )
 
 
 def test_the_sweep_needs_the_links_directory(tmp_path: Path) -> None:
