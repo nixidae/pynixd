@@ -9,6 +9,7 @@ Each stage adds one layer of the import path (`add.nar_stage`) to the one before
 - `restore-mmap`: the NAR's first file written through `mmap`, its `.links` name hashed as it goes.
 - `restore-links`: `restore` with `InlineLinks` into an empty `.links`: every file hashed, none linked.
 - `async`: `Pieces` on the event loop, `BlockingReader` on a worker thread: the whole of `nar_stage`.
+- `async-prefetch`: `async` with a task on the loop that reads up to two MiB ahead into a queue.
 - `zstd`: the cache path: `open_codec` and `pull` on worker threads, then `async`.
 - `zstd-thread`: the codec read on the restore's own thread, with no hop to the loop.
 - `nix`, `nix-zstd`: `nix-store --restore`, and `zstd -dc` into it.
@@ -34,17 +35,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
+import anyio.from_thread
 import anyio.to_thread
 
 from pynixd.store.binary_cache import open_codec, pull
 from pynixd_store.add import HashingReader
 from pynixd_store.nar_fs import InlineLinks, restore_path
 from pynixd_store.nar_parse import Contents, Regular, parse_nar
-from pynixd_store.source import BlockingReader, Pieces
+from pynixd_store.source import CHUNK, BlockingReader, Pieces, read_up_to
 from pynixd_store.utils import nix32_encode
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+
+    from anyio.streams.memory import MemoryObjectReceiveStream
 
 STAGES = (
     "read",
@@ -54,6 +58,7 @@ STAGES = (
     "restore-mmap",
     "restore-links",
     "async",
+    "async-prefetch",
     "zstd",
     "zstd-thread",
     "nix",
@@ -126,6 +131,38 @@ async def _async(dest: Path, data: bytes, frame: int) -> int:
         return await anyio.to_thread.run_sync(_restore, dest, BlockingReader(source))
 
 
+class _PrefetchReader:
+    """`BlockingReader` with a queue in front: a task on the loop reads ahead while the thread unpacks."""
+
+    def __init__(self, receive: MemoryObjectReceiveStream[bytes]) -> None:
+        self._receive = receive
+        self._buffer = memoryview(b"")
+        self._ended = False
+
+    def __call__(self, n: int) -> bytes:
+        if not self._buffer and not self._ended:
+            piece = anyio.from_thread.run(self._receive.receive)
+            self._ended = not piece
+            self._buffer = memoryview(piece)
+        out = bytes(self._buffer[:n])
+        self._buffer = self._buffer[n:]
+        return out
+
+
+async def _async_prefetch(dest: Path, data: bytes, frame: int, depth: int) -> int:
+    send, receive = anyio.create_memory_object_stream[bytes](depth)
+
+    async def produce(source: Pieces) -> None:
+        async with send:
+            while piece := (await read_up_to(source, CHUNK))[0]:
+                await send.send(piece)
+            await send.send(b"")
+
+    async with Pieces(_pieces(data, frame)) as source, receive, anyio.create_task_group() as group:
+        group.start_soon(produce, source)
+        return await anyio.to_thread.run_sync(_restore, dest, _PrefetchReader(receive))
+
+
 async def _zstd(dest: Path, compressed: Path) -> int:
     codec = open_codec("zstd", compressed.open("rb"))
     async with Pieces(pull(codec)) as source:
@@ -165,6 +202,8 @@ def run_stage(stage: str, nar: Path, data: bytes, dest: Path, frame: int) -> int
             return reader.size
         case "async":
             return anyio.run(_async, dest, data, frame)
+        case "async-prefetch":
+            return anyio.run(_async_prefetch, dest, data, frame, 2)
         case "zstd":
             return anyio.run(_zstd, dest, nar.with_name(f"{nar.name}.zst"))
         case "zstd-thread":
