@@ -42,5 +42,7 @@ test = [
 packages = ["src/pynixd_fuse"]
 
 [tool.pytest.ini_options]
-addopts = "--tb=short --strict-markers"
+# `-m 'not extended'`: the guest's `fuse` suite runs the standard set, as every suite does (nixidae/nixidae#1247).
+addopts = "--tb=short --strict-markers -m 'not extended'"
 testpaths = ["tests"]
+markers = ["extended: the extended set: slow or exhaustive, run on the schedule (nixidae/nixidae#1247)"]
