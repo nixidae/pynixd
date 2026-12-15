@@ -10,11 +10,14 @@ The store directory itself lists nothing: no binary cache can list its paths.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import errno
 import itertools
+import os
 import stat
+import tempfile
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, BinaryIO, Final
 
 import anyio
 import pyfuse3
@@ -25,9 +28,11 @@ from pynixd_store.signing import check_signatures
 
 from .mount import Operations
 from .tree import ROOT, Kind, ListingError, Node, parse_listing
+from .verify import NarRefused, Verifier
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
     from pynixd_store.nar_info import NarInfo
     from pynixd_store.signing import PublicKey
@@ -84,11 +89,25 @@ def _not_found() -> pyfuse3.FUSEError:
     return pyfuse3.FUSEError(errno.ENOENT)
 
 
+@dataclass(frozen=True, slots=True)
+class _Nar:
+    file: BinaryIO
+    """The verified NAR, uncompressed."""
+    nodes: tuple[Node, ...]
+    """The NAR's own tree: the same shape as the listing's, with offsets and targets that the hash covers."""
+
+
 class StoreFS(Operations):
-    def __init__(self, source: Source, keys: Mapping[str, PublicKey]) -> None:
+    """*cache* holds each NAR as an unnamed file while the view runs; `close` drops them."""
+
+    def __init__(self, source: Source, keys: Mapping[str, PublicKey], cache: Path) -> None:
         super().__init__()
         self._source = source
         self._keys = keys
+        self._cache = cache
+        self._nars: dict[int, _Nar] = {}
+        self._refused: set[int] = set()
+        self._verifying: dict[int, anyio.Lock] = {}
         self._by_name: dict[str, _Path] = {}
         self._bases: list[int] = []
         self._paths: list[_Path] = []
@@ -145,6 +164,52 @@ class StoreFS(Operations):
         self._paths.append(path)
         return path
 
+    def close(self) -> None:
+        for nar in self._nars.values():
+            nar.file.close()
+        self._nars.clear()
+
+    async def _nar(self, path: _Path) -> _Nar:
+        nar = self._nars.get(path.base)
+        if nar is not None:
+            return nar
+        lock = self._verifying.setdefault(path.base, anyio.Lock())
+        async with lock:
+            nar = self._nars.get(path.base)
+            if nar is None:
+                if path.base in self._refused:
+                    raise pyfuse3.FUSEError(errno.EIO)
+                nar = await self._verify(path)
+                self._nars[path.base] = nar
+        self._verifying.pop(path.base, None)
+        return nar
+
+    async def _verify(self, path: _Path) -> _Nar:
+        # O_TMPFILE: the NAR has no name, so nothing can open it before its hash checks, and it goes on close.
+        file = await anyio.to_thread.run_sync(
+            lambda: tempfile.TemporaryFile(dir=self._cache)  # noqa: SIM115 -- `_Nar` holds it until `close`
+        )
+        try:
+            verifier = Verifier(path.info, file)
+            async with contextlib.aclosing(self._source.nar(path.info)) as pieces:
+                async for piece in pieces:
+                    await anyio.to_thread.run_sync(verifier.feed, piece)
+            nodes = await anyio.to_thread.run_sync(verifier.finish, path.nodes)
+        except NarRefused as e:
+            file.close()
+            self._refused.add(path.base)
+            _log.warning("fuse_nar_refused", path=path.info.path.name, error=str(e))
+            raise pyfuse3.FUSEError(errno.EIO) from None
+        except BaseException:
+            file.close()
+            raise
+        return _Nar(file, nodes)
+
+    async def _verified(self, inode: int) -> tuple[_Nar, Node]:
+        path, _ = self._resolve(inode)
+        nar = await self._nar(path)
+        return nar, nar.nodes[inode - path.base]
+
     async def getattr(
         self, inode: pyfuse3.InodeT, ctx: pyfuse3.RequestContext | None = None
     ) -> pyfuse3.EntryAttributes:
@@ -168,6 +233,27 @@ class StoreFS(Operations):
         if index is None:
             raise _not_found()
         return attributes(path.base + index, path.nodes[index])
+
+    async def readlink(self, inode: pyfuse3.InodeT, ctx: pyfuse3.RequestContext) -> pyfuse3.FileNameT:
+        _, node = await self._verified(inode)
+        if node.kind is not Kind.SYMLINK:
+            raise pyfuse3.FUSEError(errno.EINVAL)
+        return pyfuse3.FileNameT(node.target)
+
+    async def open(self, inode: pyfuse3.InodeT, flags: pyfuse3.FlagT, ctx: pyfuse3.RequestContext) -> pyfuse3.FileInfo:
+        if flags & os.O_ACCMODE != os.O_RDONLY:
+            raise pyfuse3.FUSEError(errno.EROFS)
+        if self._node(inode).kind is not Kind.REGULAR:
+            raise pyfuse3.FUSEError(errno.EISDIR)
+        await self._verified(inode)
+        return pyfuse3.FileInfo(fh=pyfuse3.FileHandleT(inode), keep_cache=True)
+
+    async def read(self, fh: pyfuse3.FileHandleT, off: int, size: int) -> bytes:
+        nar, node = await self._verified(fh)
+        if node.nar_offset is None:
+            raise TypeError("a NAR's regular file has no offset")
+        length = max(0, min(size, node.size - off))
+        return await anyio.to_thread.run_sync(os.pread, nar.file.fileno(), length, node.nar_offset + off)
 
     async def opendir(self, inode: pyfuse3.InodeT, ctx: pyfuse3.RequestContext) -> pyfuse3.FileHandleT:
         if self._node(inode).kind is not Kind.DIRECTORY:

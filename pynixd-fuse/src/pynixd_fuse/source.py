@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Final, Protocol
 from pynixd_store.nar_info import parse_nar_info
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     import httpx
 
     from pynixd_store.nar_info import NarInfo
@@ -23,6 +25,10 @@ class Source(Protocol):
 
     async def listing(self, info: NarInfo) -> bytes | None:
         """The path's NAR listing as JSON; `None` when the source publishes none."""
+        ...
+
+    def nar(self, info: NarInfo) -> AsyncGenerator[bytes]:
+        """The bytes of the file *info*'s `URL` names, compressed as its `Compression` says."""
         ...
 
 
@@ -51,3 +57,9 @@ class HttpBinaryCache:
 
     async def listing(self, info: NarInfo) -> bytes | None:
         return await self._get(f"{info.path.hash_part()}.ls")
+
+    async def nar(self, info: NarInfo) -> AsyncGenerator[bytes]:
+        async with self._client.stream("GET", f"{self._url}/{info.url}") as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                yield chunk

@@ -941,24 +941,23 @@ let
       '';
     format = mkCheck "format" [ pkgs.ruff ] "ruff format --check .";
     # The shim against the pyfuse3 source it stands in for. The mount tests need /dev/fuse, which the sandbox lacks.
-    fuse-shim =
-      pkgs.runCommand "pynixd-check-fuse-shim"
+    # pynixd-fuse's tests that need no /dev/fuse; the mount tests skip here. The
+    # environment is editable from /build/src, where the build copies the tree.
+    fuse =
+      pkgs.runCommand "pynixd-check-fuse"
         {
-          nativeBuildInputs = [
-            (pkgs.python3.withPackages (ps: [
-              ps.anyio
-              ps.pyfuse3
-              ps.pytest
-              ps.structlog
-            ]))
-          ];
+          nativeBuildInputs = [ (devEnvFrom (devPythonSetAt "stable" "/build/src")) ];
           PYFUSE3_SRC = pkgs.python3Packages.pyfuse3.src;
         }
         ''
-          cp -r ${checkSrc}/pynixd-fuse src
-          chmod -R +w src
-          cd src
-          PYTHONPATH=src python -m pytest -p no:cacheprovider tests/test_trio_shim.py
+          if [ "$NIX_BUILD_TOP" != /build ]; then
+            echo "the editable environment expects the build at /build, not $NIX_BUILD_TOP" >&2
+            exit 1
+          fi
+          cp -r ${checkSrc} /build/src
+          chmod -R +w /build/src
+          cd /build/src/pynixd-fuse
+          python -m pytest -p no:cacheprovider tests
           touch "$out"
         '';
     lint = mkCheck "lint" [ pkgs.ruff ] "ruff check .";

@@ -9,3 +9,14 @@ names it calls, answered by anyio. The mount then runs in an anyio task
 group on the same event loop as pynixd.
 
 pyfuse3 holds one FUSE session for each process, so a process has one mount.
+
+Names, sizes and modes come from the cache's unsigned `.ls` listing, so a
+lookup downloads no NAR. The first `open` or `readlink` in a path downloads
+its whole NAR once. The NAR must match the signed `NarHash` and `NarSize`, and
+the listing must describe it, before the view serves any byte of it.
+
+The process that serves the mount deadlocks when it enters the mount on the
+loop thread, or from a thread that holds the GIL. `subprocess` starts a
+program with `os.posix_spawn`, which holds the GIL until the child's `execve`
+returns, so it cannot start a program from the mount. uvloop's spawn blocks
+the loop the same way. A forked child, or another process, can.
