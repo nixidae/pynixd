@@ -11,7 +11,8 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass
 
-from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
+from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress, parse_method_prefix
+from nix_daemon_protocol.experimental_features import experimental_features
 from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.signature import Signature
@@ -19,7 +20,7 @@ from nix_daemon_protocol.store_path import check_base
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 
-from .content_address import ContentAddress, parse_any, parse_hash_algo
+from .content_address import ContentAddress, parse_any, parse_digest, parse_hash_algo
 from .hintfmt import magenta
 from .signing import parse_signature
 from .store_path import StorePath
@@ -182,7 +183,10 @@ def parse_nar_info(text: str, store_dir: str, whence: str) -> NarInfo:
         elif name == b"CA":
             if ca is not None:
                 raise corrupt("extra CA")
-            ca = ContentAddress.parse(value) if value else None
+            if value:
+                # `ContentAddress::parse` requires `git-hashing` and `blake3-hashes` of the process (#1732).
+                method, algo, digest = parse_method_prefix(value, experimental_features())
+                ca = ContentAddress(method, algo, parse_digest(digest, algo))
         elif name == b"Provenance":
             # Only Determinate reads the line, and only with `provenance`; text that is no UTF-8 is no JSON.
             with contextlib.suppress(UnicodeDecodeError):

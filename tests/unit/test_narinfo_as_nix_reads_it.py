@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+from nix_daemon_protocol.experimental_features import reading_experimental_features
 from nix_daemon_protocol.ids import StoreId
 from pynixd.config import HTTPBinaryCacheSpec
 from pynixd.store.binary_cache import parse_narinfo
@@ -145,3 +146,20 @@ def test_the_nar_url_stays_under_the_cache() -> None:
 
     assert info is not None
     assert store.nar_url(info) == "https://cache.example/sub/evil.example/x.nar"
+
+
+GIT_CA = "CA: fixed:git:sha1:" + "0" * 40 + "\n"
+
+
+def test_a_git_hashed_address_needs_git_hashing() -> None:
+    """#1732: `ContentAddress::parse` requires `git-hashing` for `fixed:git:` (`content-address.cc:154`); a cache's
+    narinfo is untrusted, so the line refuses without it, in Nix's words."""
+    with (
+        reading_experimental_features(()),
+        pytest.raises(ValueError, match=r"experimental Nix feature .*git-hashing.* is disabled"),
+    ):
+        read(NARINFO + GIT_CA)
+    with reading_experimental_features(("git-hashing",)):
+        info = parse_nar_info(NARINFO + GIT_CA, STORE, "t.narinfo")
+    assert info.ca is not None
+    assert info.ca.render().startswith("fixed:git:sha1:")
