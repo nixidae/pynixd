@@ -258,11 +258,14 @@ async def test_a_listing_resumes_where_the_reader_stopped(
     monkeypatch.setattr(pyfuse3, "readdir_reply", two_at_a_time)
     at = tmp_path / "mnt"
     at.mkdir()
-    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST, prefetch=False)
+    fs = _Watched(source, cache)
     async with fs, mounted(fs, at, ["ro"]):
         entries = await anyio.to_thread.run_sync(_raw_entries, anyio.Path(at / SIGNED))
         assert [name for name, _ in entries] == [b".", b"..", b"bin", b"doc", b"empty", b"lib"]
         assert len(taken) == 3
+        # The kernel sends the release without waiting for it.
+        with anyio.fail_after(10):
+            await fs.released.wait()
         assert fs._listings == {}
 
 
@@ -474,6 +477,11 @@ class _Watched(StoreFS):
         super().__init__(source, {"test-1": _public(KEY)}, cache, FAST, prefetch=False)
         self.forgot = anyio.Event()
         self.dropped = anyio.Event()
+        self.released = anyio.Event()
+
+    async def releasedir(self, fh: pyfuse3.FileHandleT) -> None:
+        await super().releasedir(fh)
+        self.released.set()
 
     async def forget(self, inode_list: Sequence[tuple[pyfuse3.InodeT, int]]) -> None:
         await super().forget(inode_list)
