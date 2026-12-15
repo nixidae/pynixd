@@ -27,11 +27,13 @@ from nix_daemon_protocol.store_path import check_base
 from pynixd_store.signing import check_signatures
 
 from .mount import Operations
+from .retry import NIX_RETRY, Retry, SingleFlight, retrying
+from .source import SourceFault
 from .tree import ROOT, Kind, ListingError, Node, parse_listing
 from .verify import NarRefused, Verifier
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
     from pathlib import Path
 
     from pynixd_store.nar_info import NarInfo
@@ -100,19 +102,20 @@ class _Nar:
 class StoreFS(Operations):
     """*cache* holds each NAR as an unnamed file while the view runs; `close` drops them."""
 
-    def __init__(self, source: Source, keys: Mapping[str, PublicKey], cache: Path) -> None:
+    def __init__(self, source: Source, keys: Mapping[str, PublicKey], cache: Path, retry: Retry = NIX_RETRY) -> None:
         super().__init__()
         self._source = source
         self._keys = keys
         self._cache = cache
+        self._retry = retry
         self._nars: dict[int, _Nar] = {}
         self._refused: set[int] = set()
-        self._verifying: dict[int, anyio.Lock] = {}
+        self._verifying = SingleFlight[int, _Nar]()
         self._by_name: dict[str, _Path] = {}
         self._bases: list[int] = []
         self._paths: list[_Path] = []
         self._next_inode = pyfuse3.ROOT_INODE + 1
-        self._loading: dict[str, anyio.Lock] = {}
+        self._loading = SingleFlight[str, _Path | None]()
 
     def _resolve(self, inode: int) -> tuple[_Path, Node]:
         at = bisect.bisect_right(self._bases, inode) - 1
@@ -128,28 +131,29 @@ class StoreFS(Operations):
         return STORE_DIR_NODE if inode == pyfuse3.ROOT_INODE else self._resolve(inode)[1]
 
     async def _load(self, base_name: str) -> _Path | None:
+        """The path *base_name* names, `None` when the source has no such path. A miss is asked again on the next
+        lookup; so is a fault, which is EIO."""
         loaded = self._by_name.get(base_name)
         if loaded is not None:
             return loaded
-        lock = self._loading.setdefault(base_name, anyio.Lock())
-        async with lock:
-            loaded = self._by_name.get(base_name)
-            if loaded is None:
-                loaded = await self._fetch(base_name)
-            if loaded is not None:
-                self._by_name[base_name] = loaded
-        self._loading.pop(base_name, None)
-        return loaded
+        return await self._loading.run(base_name, lambda: self._fetch(base_name))
+
+    async def _ask[V](self, what: str, path: str, op: Callable[[], Awaitable[V]]) -> V:
+        try:
+            return await retrying(self._retry, op, what=what, path=path)
+        except SourceFault as e:
+            _log.warning("fuse_source_failed", what=what, path=path, transient=e.transient, error=str(e))
+            raise pyfuse3.FUSEError(errno.EIO) from None
 
     async def _fetch(self, base_name: str) -> _Path | None:
-        info = await self._source.nar_info(base_name[:HASH_LENGTH])
+        info = await self._ask("narinfo", base_name, lambda: self._source.nar_info(base_name[:HASH_LENGTH]))
         # `.name` is the whole base name; `base_name()` is only the part after the hash.
         if info is None or info.path.name != base_name:
             return None
         if not trusted(info, self._keys, self._source.store_dir):
             _log.warning("fuse_untrusted_narinfo", path=base_name)
             return None
-        listing = await self._source.listing(info)
+        listing = await self._ask("listing", base_name, lambda: self._source.listing(info))
         if listing is None:
             _log.warning("fuse_no_listing", path=base_name)
             return None
@@ -162,6 +166,7 @@ class StoreFS(Operations):
         self._next_inode += len(nodes)
         self._bases.append(path.base)
         self._paths.append(path)
+        self._by_name[base_name] = path
         return path
 
     def close(self) -> None:
@@ -170,25 +175,30 @@ class StoreFS(Operations):
         self._nars.clear()
 
     async def _nar(self, path: _Path) -> _Nar:
+        """The path's verified NAR. A refused NAR is EIO for good; a failed download is EIO, and the next open
+        downloads again."""
         nar = self._nars.get(path.base)
         if nar is not None:
             return nar
-        lock = self._verifying.setdefault(path.base, anyio.Lock())
-        async with lock:
-            nar = self._nars.get(path.base)
-            if nar is None:
-                if path.base in self._refused:
-                    raise pyfuse3.FUSEError(errno.EIO)
-                nar = await self._verify(path)
-                self._nars[path.base] = nar
-        self._verifying.pop(path.base, None)
-        return nar
+        if path.base in self._refused:
+            raise pyfuse3.FUSEError(errno.EIO)
+        return await self._verifying.run(path.base, lambda: self._verify(path))
 
     async def _verify(self, path: _Path) -> _Nar:
+        # Each attempt starts over: a NAR's hash covers the whole stream, and no source resumes one.
+        nar = await self._ask("nar", path.info.path.name, lambda: self._download(path))
+        self._nars[path.base] = nar
+        return nar
+
+    async def _download(self, path: _Path) -> _Nar:
         # O_TMPFILE: the NAR has no name, so nothing can open it before its hash checks, and it goes on close.
-        file = await anyio.to_thread.run_sync(
-            lambda: tempfile.TemporaryFile(dir=self._cache)  # noqa: SIM115 -- `_Nar` holds it until `close`
-        )
+        try:
+            file = await anyio.to_thread.run_sync(
+                lambda: tempfile.TemporaryFile(dir=self._cache)  # noqa: SIM115 -- `_Nar` holds it until `close`
+            )
+        except OSError as e:
+            _log.warning("fuse_cache_unwritable", cache=str(self._cache), error=str(e))
+            raise pyfuse3.FUSEError(errno.EIO) from None
         try:
             verifier = Verifier(path.info, file)
             async with contextlib.aclosing(self._source.nar(path.info)) as pieces:
@@ -199,6 +209,11 @@ class StoreFS(Operations):
             file.close()
             self._refused.add(path.base)
             _log.warning("fuse_nar_refused", path=path.info.path.name, error=str(e))
+            raise pyfuse3.FUSEError(errno.EIO) from None
+        except OSError as e:
+            # The source's own errors arrive as `SourceFault`: this is the cache file, a full disk say.
+            file.close()
+            _log.warning("fuse_cache_unwritable", cache=str(self._cache), error=str(e))
             raise pyfuse3.FUSEError(errno.EIO) from None
         except BaseException:
             file.close()

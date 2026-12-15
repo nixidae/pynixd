@@ -9,14 +9,17 @@ from __future__ import annotations
 import contextlib
 from typing import TYPE_CHECKING, Final, Protocol
 
+import aiohttp
 import anyio.to_thread
 
+from pynixd.exceptions import CacheFault
 from pynixd.store import is_binary_cache
 from pynixd.store_url import spec_for
+from pynixd_store.errors import BucketObjectDamaged, BucketObjectGone
 from pynixd_store.nar_info import parse_nar_info
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 
     from pynixd.store.binary_cache import BinaryCacheStore
     from pynixd_store.nar_info import NarInfo
@@ -24,7 +27,19 @@ if TYPE_CHECKING:
 STORE_DIR: Final = "/nix/store"
 
 
+class SourceFault(Exception):
+    """A read the source could not answer. *transient*: asking again can succeed, as Nix's `isTransientError`
+    judges a transfer (connection errors, HTTP 408, 429, 5xx); *status* is the HTTP status, if one came."""
+
+    def __init__(self, message: str, *, transient: bool, status: int | None = None) -> None:
+        super().__init__(message)
+        self.transient = transient
+        self.status = status
+
+
 class Source(Protocol):
+    """Each read raises `SourceFault` when it fails; a miss is `None`, not a fault."""
+
     store_dir: str
 
     async def nar_info(self, hash_part: str) -> NarInfo | None:
@@ -40,6 +55,21 @@ class Source(Protocol):
         ...
 
 
+@contextlib.contextmanager
+def _faults() -> Iterator[None]:
+    """pynixd's store errors as `SourceFault`."""
+    try:
+        yield
+    except (BucketObjectGone, BucketObjectDamaged) as e:
+        # An answer about the object, not a fault of the cache: asking again gets the same answer.
+        raise SourceFault(str(e), transient=False) from e
+    except CacheFault as e:
+        raise SourceFault(str(e), transient=e.transient, status=e.status) from e
+    except (aiohttp.ClientError, TimeoutError, ConnectionError) as e:
+        # A transfer cut short after its status: `stream_object` passes these on.
+        raise SourceFault(f"{type(e).__name__}: {e}", transient=True) from e
+
+
 class CacheSource:
     """*store*, a binary cache of pynixd's, as a `Source`."""
 
@@ -48,20 +78,25 @@ class CacheSource:
         self.store_dir = store.store_dir
 
     async def nar_info(self, hash_part: str) -> NarInfo | None:
-        fetched = await self._store.fetch_narinfo(hash_part)
-        if fetched is None:
+        with _faults():
+            text = await self._store.read_narinfo(hash_part)
+        if text is None:
             return None
-        # The raw text again: the view reads pynixd-store's `NarInfo`, and pynixd's parse gives another type.
-        return parse_nar_info(fetched[0], self.store_dir, f"{hash_part}.narinfo")
+        try:
+            return parse_nar_info(text, self.store_dir, f"{hash_part}.narinfo")
+        except ValueError as e:
+            raise SourceFault(str(e), transient=False) from e
 
     async def listing(self, info: NarInfo) -> bytes | None:
-        text = await self._store.get_listing(info.path.hash_part())
+        with _faults():
+            text = await self._store.get_listing(info.path.hash_part())
         return None if text is None else text.encode(errors="surrogateescape")
 
     async def nar(self, info: NarInfo) -> AsyncGenerator[bytes]:
-        async with contextlib.aclosing(self._store.stream_object(info.url, info.compression)) as pieces:
-            async for piece in pieces:
-                yield piece
+        with _faults():
+            async with contextlib.aclosing(self._store.stream_object(info.url, info.compression)) as pieces:
+                async for piece in pieces:
+                    yield piece
 
 
 @contextlib.asynccontextmanager

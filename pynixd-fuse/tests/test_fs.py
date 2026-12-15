@@ -1,11 +1,12 @@
-"""`StoreFS` mounted over an in-memory source: what a signed path shows, that an unsigned one stays hidden, and that
-a NAR whose hash does not check gives EIO.
+"""`StoreFS` mounted over an in-memory source: what a signed path shows, that an unsigned one stays hidden, that a
+NAR whose hash does not check gives EIO, and how each failure of the source is retried or answered.
 
 Needs `/dev/fuse` and a setuid `fusermount3`, which a build sandbox lacks.
 """
 
 from __future__ import annotations
 
+import collections
 import errno
 import hashlib
 import json
@@ -17,7 +18,8 @@ import pytest
 
 from pynixd_fuse import mounted
 from pynixd_fuse.fs import StoreFS
-from pynixd_fuse.source import STORE_DIR
+from pynixd_fuse.retry import Retry
+from pynixd_fuse.source import STORE_DIR, SourceFault
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.nar_info import NarInfo, parse_nar_info
 from pynixd_store.signing import PublicKey, SecretKey, sign_path_info
@@ -36,6 +38,7 @@ OTHER_KEY: Final = SecretKey.generate("test-1")
 SIGNED: Final = "1" * 32 + "-demo"
 FORGED: Final = "2" * 32 + "-forged"
 DAMAGED: Final = "3" * 32 + "-damaged"
+FAST: Final = Retry(delay=0.001, rate_limited_delay=0.001)
 LISTING: Final = json.dumps(
     {
         "version": 1,
@@ -67,8 +70,21 @@ def _narinfo(base_name: str, key: SecretKey, nar: bytes) -> NarInfo:
     return parse_nar_info(f"{text}Sig: {sign_path_info(key, unsigned.path_info())}\n", STORE_DIR, "test")
 
 
+def _transient(status: int | None = 503) -> SourceFault:
+    return SourceFault(f"HTTP {status}", transient=True, status=status)
+
+
+def _permanent() -> SourceFault:
+    return SourceFault("HTTP 403", transient=False, status=403)
+
+
 class Memory:
-    """Serves one NAR for every path; DAMAGED's narinfo is signed, and its NAR has one byte flipped."""
+    """Serves one NAR for every path; DAMAGED's narinfo is signed, and its NAR has one byte flipped.
+
+    `faults[op]` scripts the next calls of *op* (`nar_info`, `listing`, `nar`): each takes the first fault left.
+    A NAR fault cuts the stream halfway, as a dropped connection does. `stall`, set, holds every NAR stream
+    halfway until it is cleared.
+    """
 
     store_dir = STORE_DIR
 
@@ -79,29 +95,39 @@ class Memory:
             FORGED[:32]: _narinfo(FORGED, OTHER_KEY, nar),
             DAMAGED[:32]: _narinfo(DAMAGED, KEY, nar),
         }
-        self.fetches = 0
-        self.nar_fetches = 0
-        self.break_next = False
-        """Whether the next NAR stream fails halfway, as a dropped connection does."""
+        self.calls: collections.Counter[str] = collections.Counter()
+        self.faults: dict[str, list[SourceFault]] = collections.defaultdict(list)
+        self.stalled = anyio.Event()
+        self.stall = False
+
+    def _take(self, op: str) -> SourceFault | None:
+        self.calls[op] += 1
+        return self.faults[op].pop(0) if self.faults[op] else None
 
     async def nar_info(self, hash_part: str) -> NarInfo | None:
-        self.fetches += 1
+        if fault := self._take("nar_info"):
+            raise fault
         return self.infos.get(hash_part)
 
     async def listing(self, info: NarInfo) -> bytes | None:
+        if fault := self._take("listing"):
+            raise fault
         return LISTING
 
     async def nar(self, info: NarInfo) -> AsyncGenerator[bytes]:
-        self.nar_fetches += 1
+        fault = self._take("nar")
         nar = self._nar
         if info.path.name == DAMAGED:
             at = nar.index(b"hello")
             nar = nar[:at] + b"j" + nar[at + 1 :]
-        broken, self.break_next = self.break_next, False
         for at in range(0, len(nar), 64):
             await anyio.lowlevel.checkpoint()
-            if broken and at >= len(nar) // 2:
-                raise ConnectionResetError("the cache went away")
+            if at >= len(nar) // 2:
+                if fault is not None:
+                    raise fault
+                if self.stall:
+                    self.stalled.set()
+                    await anyio.sleep_forever()
             yield nar[at : at + 64]
 
 
@@ -111,15 +137,26 @@ def source(tmp_path: Path) -> Memory:
 
 
 @pytest.fixture
-async def store(tmp_path: Path, source: Memory) -> AsyncIterator[anyio.Path]:
-    (tmp_path / "mnt").mkdir()
+def cache(tmp_path: Path) -> Path:
     (tmp_path / "cache").mkdir()
-    fs = StoreFS(source, {"test-1": _public(KEY)}, tmp_path / "cache")
+    return tmp_path / "cache"
+
+
+@pytest.fixture
+async def store(tmp_path: Path, source: Memory, cache: Path) -> AsyncIterator[anyio.Path]:
+    (tmp_path / "mnt").mkdir()
+    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST)
     try:
         async with mounted(fs, tmp_path / "mnt", ["ro"]):
             yield anyio.Path(tmp_path / "mnt")
     finally:
         fs.close()
+
+
+async def _eio(path: anyio.Path) -> None:
+    with pytest.raises(OSError) as raised:
+        await path.read_bytes()
+    assert raised.value.errno == errno.EIO
 
 
 async def test_signed_path_shows_its_tree(store: anyio.Path, source: Memory) -> None:
@@ -130,7 +167,7 @@ async def test_signed_path_shows_its_tree(store: anyio.Path, source: Memory) -> 
     assert demo.st_mode & 0o777 == 0o555
     assert await (path / "lib").is_symlink()
     assert [p.name async for p in store.iterdir()] == []
-    assert (source.fetches, source.nar_fetches) == (1, 0)
+    assert (source.calls["nar_info"], source.calls["nar"]) == (1, 0)
 
 
 async def test_reads_come_from_the_verified_nar(store: anyio.Path, source: Memory) -> None:
@@ -140,26 +177,14 @@ async def test_reads_come_from_the_verified_nar(store: anyio.Path, source: Memor
         for _ in range(8):
             tg.start_soon((path / "bin" / "demo").read_bytes)
     assert await (path / "lib" / "demo").read_bytes() == b"hello"
-    assert source.nar_fetches == 1
+    assert source.calls["nar"] == 1
 
 
-async def test_a_damaged_nar_is_eio_and_the_mount_survives(store: anyio.Path, source: Memory) -> None:
+async def test_a_damaged_nar_is_eio_for_good(store: anyio.Path, source: Memory) -> None:
     for _ in range(2):
-        with pytest.raises(OSError) as raised:
-            await (store / DAMAGED / "bin" / "demo").read_bytes()
-        assert raised.value.errno == errno.EIO
-    assert source.nar_fetches == 1
+        await _eio(store / DAMAGED / "bin" / "demo")
+    assert source.calls["nar"] == 1
     assert await (store / SIGNED / "bin" / "demo").read_bytes() == b"hello"
-
-
-async def test_a_failed_download_is_tried_again(store: anyio.Path, source: Memory) -> None:
-    source.break_next = True
-    demo = store / SIGNED / "bin" / "demo"
-    with pytest.raises(OSError) as raised:
-        await demo.read_bytes()
-    assert raised.value.errno == errno.EIO
-    assert await demo.read_bytes() == b"hello"
-    assert source.nar_fetches == 2
 
 
 async def test_unsigned_and_unknown_paths_are_absent(store: anyio.Path) -> None:
@@ -167,6 +192,66 @@ async def test_unsigned_and_unknown_paths_are_absent(store: anyio.Path) -> None:
         with pytest.raises(FileNotFoundError) as raised:
             await (store / name).stat()
         assert raised.value.errno == errno.ENOENT
+
+
+@pytest.mark.parametrize("op", ["nar_info", "listing", "nar"])
+@pytest.mark.parametrize("status", [None, 429, 503])
+async def test_a_transient_fault_is_retried(store: anyio.Path, source: Memory, op: str, status: int | None) -> None:
+    source.faults[op] = [_transient(status), _transient(status)]
+    assert await (store / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+    assert source.calls[op] == 3
+
+
+@pytest.mark.parametrize("op", ["nar_info", "listing", "nar"])
+async def test_a_permanent_fault_is_eio_at_once_and_asked_again_later(
+    store: anyio.Path, source: Memory, op: str
+) -> None:
+    source.faults[op] = [_permanent()]
+    await _eio(store / SIGNED / "bin" / "demo")
+    assert source.calls[op] == 1
+    assert await (store / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+    assert source.calls[op] == 2
+
+
+@pytest.mark.parametrize("op", ["nar_info", "nar"])
+async def test_retries_run_out_as_eio_not_absence(store: anyio.Path, source: Memory, op: str) -> None:
+    """A cache that fails is EIO: ENOENT would tell a build the path does not exist."""
+    source.faults[op] = [_transient() for _ in range(FAST.attempts)]
+    await _eio(store / SIGNED / "bin" / "demo")
+    assert source.calls[op] == FAST.attempts
+    assert await (store / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+
+
+async def test_an_unwritable_cache_is_eio(store: anyio.Path, source: Memory, cache: Path) -> None:
+    cache.chmod(0o500)
+    try:
+        await _eio(store / SIGNED / "bin" / "demo")
+        assert source.calls["nar"] == 0
+    finally:
+        cache.chmod(0o700)
+    assert await (store / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+
+
+async def test_unmount_during_a_download_ends_the_reader(tmp_path: Path, source: Memory, cache: Path) -> None:
+    """A reader that waits on a download the mount abandons gets an error, not a hang."""
+    (tmp_path / "mnt").mkdir()
+    source.stall = True
+    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST)
+    failures: list[int | None] = []
+
+    async def read() -> None:
+        try:
+            await (anyio.Path(tmp_path / "mnt") / SIGNED / "bin" / "demo").read_bytes()
+        except OSError as e:
+            failures.append(e.errno)
+
+    with anyio.fail_after(30):
+        async with anyio.create_task_group() as tg, mounted(fs, tmp_path / "mnt", ["ro"]):
+            tg.start_soon(read)
+            await source.stalled.wait()
+    fs.close()
+    assert len(failures) == 1
+    assert failures[0] in {errno.ENOTCONN, errno.ECONNABORTED, errno.EIO}
 
 
 def _public(key: SecretKey) -> PublicKey:
