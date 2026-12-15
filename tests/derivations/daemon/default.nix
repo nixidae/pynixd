@@ -216,6 +216,9 @@ vivariumLib.mkTest (
             username = "root";
             client_keys = [ "/etc/ssh/delegator_key" ];
             systems = [ pkgs.stdenv.hostPlatform.system ];
+            # `systems` alone declares no features, as a machines line does. The
+            # produced `.drv` is floating, so it asks for `ca-derivations`.
+            system_features = [ "ca-derivations" ];
           };
         };
         system.activationScripts.delegatorKey = lib.stringAfter [ "users" "etc" ] ''
