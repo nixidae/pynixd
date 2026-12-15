@@ -164,7 +164,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
             if response.status in (403, 404):
                 raise NarGone(f"file '{url}' does not exist in binary cache '{display_url(self.url)}'")
             if response.status != 200:
-                raise RuntimeError(f"HTTP cache returned {response.status} for {nar_url}")
+                raise CacheFault(f"{display_url(nar_url)}: HTTP {response.status}", response.status)
             if compression == "none":
                 async for chunk in response.content.iter_chunked(_HTTP_CHUNK_SIZE):
                     yield chunk
@@ -210,7 +210,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
                     if response.status == 404:
                         return None
                     if response.status != 200:
-                        raise CacheFault(f"{display_url(url)}: HTTP {response.status}")
+                        raise CacheFault(f"{display_url(url)}: HTTP {response.status}", response.status)
                     return await response.text()
             except (TimeoutError, aiohttp.ClientError, OSError) as ex:
                 raise CacheFault(f"{display_url(url)}: {ex!r}") from ex

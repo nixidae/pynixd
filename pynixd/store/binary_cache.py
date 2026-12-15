@@ -365,6 +365,13 @@ class BinaryCacheStore(Store):
             return None
         return info
 
+    async def read_narinfo(self, hash_part: str) -> str | None:
+        """The text of `<hash_part>.narinfo`; `None` when the cache has none, `CacheFault` when the read fails.
+
+        `fetch_narinfo` takes a fault for a miss, as a substitution does; a reader that must tell them apart
+        reads here."""
+        return await self._get_file(f"{hash_part}.narinfo")
+
     async def get_listing(self, hash_part: str) -> str | None:
         """The NAR listing `<hash_part>.ls` (`listNar`, `nar-accessor.cc`), unsigned; `None` when the cache has
         none, `CacheFault` when the read fails."""
