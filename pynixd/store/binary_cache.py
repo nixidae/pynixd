@@ -32,7 +32,7 @@ import anyio.to_thread
 import brotli
 import lz4.frame
 import structlog
-import zstandard as zstd
+from compression import zstd as stdlib_zstd
 
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_dir
@@ -58,7 +58,7 @@ from .s3_upload import NARINFO_TYPE, Uploaded, nar_object, narinfo_text
 
 if TYPE_CHECKING:
     import io
-    from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Set as AbstractSet
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Set as AbstractSet
     from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
@@ -629,30 +629,55 @@ class _Codec(Protocol):
 
 
 def open_codec(compression: str, raw: io.BufferedReader) -> _Codec:
-    """A blocking reader of the NAR inside *raw*, compressed with *compression*."""
+    """A blocking reader of the NAR inside *raw*, compressed with *compression*.
+
+    A stream that ends early is an error with every algorithm (`truncatedInputIsRejected`, `compression.cc` of Nix's
+    tests), and an empty one has no bytes (`emptyInputDecompressesToEmpty`).
+    """
     match compression:
         case "none":
             return raw
         case "bzip2":
-            return bz2.BZ2File(raw)
+            return _EmptyIsEmpty(raw, bz2.BZ2File)
         case "gzip":
-            return gzip.GzipFile(fileobj=raw)
+            return _EmptyIsEmpty(raw, lambda r: gzip.GzipFile(fileobj=r))
         case "xz":
-            return lzma.LZMAFile(raw)
+            return _EmptyIsEmpty(raw, lzma.LZMAFile)
         case "lzma":
-            return lzma.LZMAFile(raw, format=lzma.FORMAT_ALONE)
+            return _EmptyIsEmpty(raw, lambda r: lzma.LZMAFile(r, format=lzma.FORMAT_ALONE))
         case "zstd":
-            # Nix writes independent frames (`ZstdMultiFrameCompressionSink`);
-            # without `read_across_frames` the NAR ends at the first.
-            return zstd.ZstdDecompressor().stream_reader(raw, read_across_frames=True)
+            # Nix writes independent frames (`ZstdMultiFrameCompressionSink`), which `ZstdFile` reads in turn. Not
+            # zstandard's `stream_reader`: it answers a stream cut inside a frame with the bytes it decoded, and no error.
+            return _EmptyIsEmpty(raw, stdlib_zstd.ZstdFile)
         case "br":
-            return _BrotliReader(raw)
+            return _EmptyIsEmpty(raw, _BrotliReader)
         case "lz4":
-            lz4_reader: _Codec = lz4.frame.LZ4FrameFile(raw)  # lz4 ships no type hints
-            return lz4_reader
+            return _EmptyIsEmpty(raw, lz4.frame.LZ4FrameFile)
         case _:
             # libarchive decodes these for Nix (`ArchiveDecompressionSource`); pynixd has no reader for them.
             raise CacheFault(f"pynixd cannot decompress a NAR compressed with '{compression}'")
+
+
+class _EmptyIsEmpty:
+    """A codec opened at the first read, which answers a stream with no bytes at all with no bytes.
+
+    Nix reads an empty stream as an empty one with every algorithm: libarchive's `archive_read_support_format_empty`,
+    and `BrotliDecompressionSink::finish` (`compression.cc:254`). Python's codecs raise `EOFError` for it. The first
+    read decides, so `open_codec` reads nothing on the event loop.
+    """
+
+    def __init__(self, raw: io.BufferedReader, open_: Callable[[io.BufferedReader], _Codec]) -> None:
+        self._raw = raw
+        self._open = open_
+        self._codec: _Codec | None = None
+
+    def read(self, size: int = -1, /) -> bytes:
+        if self._codec is None:
+            self._codec = self._open(self._raw) if self._raw.peek(1) else self._raw
+        return self._codec.read(size)
+
+    def close(self) -> None:
+        (self._codec if self._codec is not None else self._raw).close()
 
 
 class _BrotliReader:
@@ -681,7 +706,7 @@ class _BrotliReader:
         self._raw.close()
 
 
-_DAMAGED: Final = (lzma.LZMAError, zstd.ZstdError, brotli.error, gzip.BadGzipFile, EOFError)
+_DAMAGED: Final = (lzma.LZMAError, stdlib_zstd.ZstdError, brotli.error, gzip.BadGzipFile, EOFError)
 """What a codec raises for bytes that do not decode, or that end early. Not bz2's or lz4's: they raise `OSError` and
 `RuntimeError`, which also mean a read that failed."""
 

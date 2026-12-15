@@ -2,7 +2,8 @@
 
 The texts are Nix's golden `.drv` files, mutated. Each side parses the text and prints the derivation again, so the
 comparison covers every part the ATerm holds. On a refusal the message must match as well, on a lane with master's
-words (`MASTER_WORDS`, NixOS/nix#16580). The git lane's pin predates them, so no lane compares the words yet.
+words (`MASTER_WORDS`, NixOS/nix#16580): the git lane. A refusal of `__json` compares up to the colon, after which
+the words are the JSON parser's.
 
 pynixd parses as Nix master does on every lane. Before 2.36 Nix accepts more: other spellings of one derivation,
 and outputs and inputs master refuses. It also prints `__json` in its own encoding. Both are the NIX-DEFECT of
@@ -85,6 +86,9 @@ def _differ_in_json_encoding(ours: str, theirs: str, name: str) -> bool:
     return json.loads(mine_json) == json.loads(other_json) and mine.unparse() == other.unparse()
 
 
+_JSON = "cannot process __json attribute: "
+
+
 def compare(store: huggorm.Store, text: str, name: str) -> None:
     ours, parsed = pynixd(text, name), nix(store, text, name)
     if not CANONICAL_ATERM and isinstance(ours, Refused) and isinstance(parsed, Accepted):
@@ -103,7 +107,11 @@ def compare(store: huggorm.Store, text: str, name: str) -> None:
         and MASTER_WORDS
         and theirs.why != NOT_TEXT
     ):
-        assert ours.why == theirs.why
+        if theirs.why.startswith(_JSON):
+            # The words after the colon are the JSON parser's: msgspec's against nlohmann's.
+            assert ours.why.startswith(_JSON), (ours.why, theirs.why)
+        else:
+            assert ours.why == theirs.why
 
 
 @pytest.mark.parametrize("text", GOLDEN, ids=range(len(GOLDEN)))

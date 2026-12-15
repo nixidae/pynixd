@@ -16,6 +16,7 @@ from tests.unit import (
     test_nix_golden_derivation_invariants as invariants,
     test_nix_golden_derivation_masked as masked,
     test_nix_golden_derivation_parser_bench as parser_bench,
+    test_nix_golden_derivation_path as path,
     test_nix_golden_derivation_resolution as resolution,
     test_nix_golden_derivation_write as write,
 )
@@ -30,6 +31,7 @@ PORTS: list[ModuleType] = [
     invariants,
     masked,
     parser_bench,
+    path,
     resolution,
     write,
 ]

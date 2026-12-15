@@ -52,7 +52,7 @@ class BuildDerivationRequest(WireRequest):
     async def from_reader(cls, ctx: ReadContext) -> Self:
         """`daemon.cc:584`: the path names the derivation before a byte of it is read."""
         with deserialization_scope(ctx, cls):
-            drv_path = StorePath.from_wire(await ctx.reader.read_string(), ctx)
+            drv_path = await StorePath.read_wire(ctx)
             derivation = await BasicDerivation.read(ctx, derivation_name(drv_path))
             build_mode = BuildMode.from_wire_number(await ctx.reader.read_uint64())
             return cls(drv_path=drv_path, derivation=derivation, build_mode=build_mode)

@@ -17,3 +17,12 @@ def check_padding(padding: bytes) -> None:
     """`readPadding` (`serialise.cc:577`)."""
     if padding.count(0) != len(padding):
         raise SerialisationError("non-zero padding")
+
+
+def check_length(length: int, limit: int | None) -> None:
+    """`readString(source, max)` (`serialise.cc:607`): a string longer than *limit* is refused before its bytes are read.
+
+    `None` is no limit, which is every string but a store path's (`StorePath.max_wire_length`).
+    """
+    if limit is not None and length > limit:
+        raise SerialisationError("string is too long")

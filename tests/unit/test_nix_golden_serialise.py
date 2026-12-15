@@ -7,13 +7,16 @@ it (nixidae/nixidae#1706).
 
 from __future__ import annotations
 
+import socket
 import struct
 
+import anyio
 import pytest
 
 from nix_daemon_protocol.exceptions import SerialisationError
 from nix_daemon_protocol.io import BytesReader as ProtocolReader
-from pynixd.wire import BytesReader, BytesWriter
+from pynixd.unix_socket import link_socket
+from pynixd.wire import BytesReader, BytesWriter, UnixNixReader
 from tests._conftest.nix_golden import unaccounted
 
 SOURCE = "libutil-tests/serialise.cc"
@@ -23,6 +26,7 @@ PORTED = {
     "readString.roundTrip",
     "readString.bogusLengthDoesNotPreallocate",
     "readPadding.works",
+    "readString.veryLargeString",
 }
 
 PASSED_ON = (
@@ -34,6 +38,10 @@ NOT_PORTED: dict[str, str] = {
     "readError.bogusLevelIsClamped": PASSED_ON,
     "readError.uint64LevelError": PASSED_ON,
     "sourceToSink.forcedUnwindUcaughtExceptions": "a regression of Boost.Context coroutines, which pynixd has none of",
+    "sourceToSink.empty": (
+        "`sourceToSink` runs its function as a Boost.Context coroutine, and a sink finished with no data still runs it "
+        "once; pynixd has no coroutines"
+    ),
 }
 
 DATA: dict[str, str | None] = {}
@@ -87,3 +95,35 @@ async def test_non_zero_padding_is_refused(reader: type[BytesReader]) -> None:
         for padding in cases:
             with pytest.raises(SerialisationError, match="non-zero padding"):
                 await reader(string(length, padding)).read_bytes()
+
+
+LARGE = 64 * 1024 * 1024
+"""Nix's case reads 1 GiB. Through `UnixNixReader` that peaks at 2.1 GiB resident (measured 2026-12-15: the parts,
+then their join), and the unit suite runs a worker per core in a 3 GiB guest. 64 MiB is 512 times the reader's
+read-ahead and many socket buffers, which is what the case is about: a string that arrives in pieces reads whole."""
+
+
+async def test_a_very_large_string_that_arrives_in_pieces_reads_whole() -> None:
+    """`readString.veryLargeString` (`serialise.cc:41`): the length, then the bytes in 64 KiB pieces, from a stream."""
+    write_end, read_end = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    writer, reader = await link_socket(write_end), await link_socket(read_end)
+    got: dict[str, bytes] = {}
+    try:
+
+        async def send() -> None:
+            await writer.stream.send(struct.pack("<Q", LARGE))
+            piece = b"a" * (64 * 1024)
+            for _ in range(LARGE // len(piece)):
+                await writer.stream.send(piece)
+
+        async def receive() -> None:
+            got["text"] = await UnixNixReader(reader).read_bytes()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(send)
+            tg.start_soon(receive)
+    finally:
+        await writer.stream.aclose()
+        await reader.stream.aclose()
+    assert len(got["text"]) == LARGE
+    assert got["text"] == b"a" * LARGE

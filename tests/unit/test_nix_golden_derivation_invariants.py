@@ -242,7 +242,7 @@ async def test_a_deferred_output_on_a_floating_input_stays_deferred(tmp_path: Pa
     assert await store.check(drv, "depends-on-drv") == ({}, [])
 
 
-@ports("FillInOutputPathsTest.throwsOnPatWhenShouldBeDeffered")
+@ports("FillInOutputPathsTest.throwsOnPatWhenShouldBeDeferred")
 async def test_an_input_address_on_a_floating_input_is_refused(tmp_path: Path) -> None:
     store = Store(tmp_path)
     await store.write(dependency(), "dependency")

@@ -9,6 +9,7 @@ pynixd uses `os`, `pathlib` and `tempfile`.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -35,6 +36,8 @@ PORTED = {
     "isDirOrInDir.falseForDisjunctPaths",
     "isDirOrInDir.relativePaths",
     "isDirOrInDir.relativePathsTwice",
+    "canonPath.resolvesSymlinks",
+    "replaceSymlink.replacesSymlink",
 }
 
 HELPER = "a C++ file helper; pynixd uses `os`, `pathlib` and `tempfile`"
@@ -134,3 +137,30 @@ def test_a_relative_path_has_no_canonical_form(
 )
 def test_a_path_is_the_directory_or_below_it(path: str, directory: str, expected: bool) -> None:
     assert darwin._in_dir(darwin.canon_path(path), darwin.canon_path(directory)) is expected
+
+
+def test_a_link_replaced_twice_leaves_only_the_link(tmp_path: Path) -> None:
+    """pynixd replaces a link with `roots.make_symlink` (`IndirectRootStore::makeSymlink`): a temporary link, then a
+    rename over the old one, as `replaceSymlink` does."""
+    link = str(tmp_path / "link")
+    roots.make_symlink(link, "first")
+    assert os.readlink(link) == "first"
+    roots.make_symlink(link, "second")
+    roots.make_symlink(link, "third")
+    assert os.readlink(link) == "third"
+    assert os.listdir(tmp_path) == ["link"]
+
+
+def test_a_canonical_path_resolves_symlinks_only_when_asked(tmp_path: Path) -> None:
+    """`canonPath.resolvesSymlinks`: pynixd's resolving `canonPath` is `os.path.realpath` (`builder/buildenv.py`), and
+    `roots.canon_path` resolves nothing."""
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "file").write_bytes(b"contents")
+    (tmp_path / "relative").symlink_to("target")
+    (tmp_path / "absolute").symlink_to(target)
+    expected = os.path.realpath(target / "file")
+    assert os.path.realpath(tmp_path / "relative" / "file") == expected
+    assert os.path.realpath(tmp_path / "absolute" / "file") == expected
+    assert Path(expected).read_bytes() == b"contents"
+    assert roots.canon_path(f"{tmp_path}/relative/file") == f"{roots.canon_path(str(tmp_path))}/relative/file"

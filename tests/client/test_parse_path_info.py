@@ -37,6 +37,7 @@ from tests.client.parsers import (
     Lengths,
     enc,
     frame,
+    master_only_wire_refusal,
     text_of,
     words_compare,
 )
@@ -145,6 +146,8 @@ class Refusal:
     why: str
     longest: int = field(default=0, compare=False)
     """pynixd's alone: the longest string length its reader met."""
+    master_only: bool = field(default=False, compare=False)
+    """pynixd's alone: whether only a master lane reads the store path it refused so (`master_only_wire_refusal`)."""
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -195,7 +198,7 @@ def pynixd(case: Case) -> Read | Refusal:
     except EOFError:
         return Refusal("EOF", reader.longest)
     except (ValueError, DaemonProtocolError) as error:
-        return Refusal(ANSI.sub("", str(error)), reader.longest)
+        return Refusal(ANSI.sub("", str(error)), reader.longest, master_only_wire_refusal(error))
     info = read.info
     return Read(
         (
@@ -220,6 +223,10 @@ def compare(case: Case) -> None:
     ours = pynixd(case)
     if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
         reject()
+    if isinstance(ours, Refusal) and ours.master_only:
+        # This lane reads a store path off the wire as Nix before 2.37 did. Nix is not asked: it reads on past
+        # where pynixd stopped.
+        return
     if EMPTY_PATH_ABORTS and isinstance(ours, Refusal) and ours.why == "empty path is not a valid store path":
         # pynixd reads in Nix's order, so Nix 2.34 reaches the same empty path, and its `canonPath` asserts.
         reject()

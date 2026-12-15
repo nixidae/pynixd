@@ -129,7 +129,7 @@ class BasicDerivation(WireModel):
             digest = await reader.read_string()
             check_output(name, output_name, path, method, digest, ctx.experimental_features)
             outputs.setdefault(output_name, DerivationOutput(path=path, method=method, hash_digest=digest))
-        input_srcs = {StorePath.from_wire(await reader.read_string(), ctx) for _ in range(await reader.read_uint64())}
+        input_srcs = {await StorePath.read_wire(ctx) for _ in range(await reader.read_uint64())}
         platform = await reader.read_string()
         builder = await reader.read_string()
         args = [await reader.read_string() for _ in range(await reader.read_uint64())]

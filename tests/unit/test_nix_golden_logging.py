@@ -53,10 +53,7 @@ NOT_PORTED: dict[str, str] = {
     "addTrace.showTracesWithShowTrace": RENDERED,
     "addTrace.hideTracesWithoutShowTrace": RENDERED,
     "errpos.invalidPos": RENDERED,
-    "HintFmt.percentStringWithoutArgs": FORMAT,
-    "HintFmt.fmtToHintfmt": FORMAT,
-    "HintFmt.tooFewArguments": FORMAT,
-    "HintFmt.tooManyArguments": FORMAT,
+    "HintFmt.hintFmtArgument": FORMAT,
 }
 
 MASTER_OUTPUT = "the output of the pinned master's handler with `trusted = true`; see the module docstring"

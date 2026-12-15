@@ -83,6 +83,7 @@ from tests.client.parsers import (
     base_skips_the_dash,
     enc,
     frame,
+    master_only_wire_refusal,
     skips_the_dash,
     text_of,
     words_compare,
@@ -159,6 +160,8 @@ class Refusal:
     why: str
     longest: int = field(default=0, compare=False)
     """pynixd's alone: the longest string length its reader met."""
+    master_only: bool = field(default=False, compare=False)
+    """pynixd's alone: whether only a master lane reads the store path it refused so (`master_only_wire_refusal`)."""
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -232,7 +235,7 @@ def _pynixd_reads[R: WireRequest](
     except EOFError:
         return Refusal("EOF", reader.longest)
     except (ValueError, DaemonProtocolError) as error:
-        return Refusal(ANSI.sub("", str(error)), reader.longest)
+        return Refusal(ANSI.sub("", str(error)), reader.longest, master_only_wire_refusal(error))
     return Read(fields(request), len(reader.remaining()))
 
 
@@ -292,6 +295,10 @@ def compare(
     ours = pynixd(case, codecs)
     if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
         reject()
+    if isinstance(ours, Refusal) and ours.master_only:
+        # This lane reads a store path off the wire as Nix before 2.37 did. Nix is not asked: it reads on past
+        # where pynixd stopped.
+        return
     if EMPTY_PATH_ABORTS and isinstance(ours, Refusal) and ours.why == "empty path is not a valid store path":
         # pynixd reads in Nix's order, so Nix 2.34 reaches the same empty path, and its `canonPath` asserts.
         reject()
@@ -681,6 +688,9 @@ def test_a_set_options_reads_the_same_sample(case: Case) -> None:
 
 
 def _same_verdict(ours: Read | Refusal, theirs: Read | Refusal) -> None:
+    if isinstance(ours, Refusal) and ours.master_only:
+        # This lane reads a store path off the wire as Nix before 2.37 did, so its verdict is not pynixd's.
+        return
     assert type(ours) is type(theirs), (ours, theirs)
     if isinstance(ours, Refusal) and isinstance(theirs, Refusal):
         if words_compare(theirs.why):
@@ -726,17 +736,15 @@ def test_an_add_perm_root_reads_the_same(path: str, root: str) -> None:
         pytest.skip("the NIX-DEFECT of `check_base`: this Nix reads a hash with no `-` after it")
     case = Case(frame(enc(path)) + frame(enc(root)), V38, frozenset())
 
+    if EMPTY_PATH_ABORTS and not path:
+        pytest.skip("Nix 2.34's `canonPath` asserts on the empty path, which ends the process")
+
     def read(source: Give | Numbers) -> tuple[object, ...]:
-        store_path = STORE.parse_store_path(huggorm.read_string(source).decode(errors="surrogateescape"))
+        store_path = STORE.read_store_path_wire(source, V38, [])
         return (STORE.print_store_path(store_path), huggorm.read_string(source))
 
     ours = _both_codecs(case, AddPermRootRequest, lambda r: (str(r.store_path), enc(r.gc_root)))
     theirs = nix(case, read, Numbers)
-    if not path:
-        # huggorm's `parse_store_path` refuses "" in its own words before Nix, whose 2.34 asserts on it.
-        assert isinstance(ours, Refusal), ours
-        assert isinstance(theirs, Refusal), theirs
-        return
     _same_verdict(ours, theirs)
 
 
@@ -925,7 +933,7 @@ def pynixd_by_hash[T](
     and then a port of Nix's reader."""
     reader = Lengths(case.data)
     try:
-        value = parse(anyio.run(reader.read_bytes).decode(errors="surrogateescape"))
+        value = parse(anyio.run(reader.read_bytes, None).decode(errors="surrogateescape"))
     except EOFError:
         return Refusal("EOF")
     except build_trace.JSONError:

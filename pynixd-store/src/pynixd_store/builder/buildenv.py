@@ -15,6 +15,7 @@ import stat
 from typing import TYPE_CHECKING
 
 from ..hintfmt import WARNING_PREFIX, magenta, show_error
+from ..nar_parse import MAX_DEPTH
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -116,8 +117,15 @@ def _symlink(target: str, link: str) -> None:
         raise _system_error(e, f"creating symlink {path_fmt(link)} -> {path_fmt(target)}") from e
 
 
-def _create_links(priorities: dict[str, int], src_dir: str, dst_dir: str, priority: int) -> None:
-    """`createLinks` (`buildenv.cc:33`). Entries come in directory order, as `DirectoryIterator` gives them."""
+def _create_links(
+    priorities: dict[str, int], src_dir: str, dst_dir: str, priority: int, *, root: str, depth: int = 0
+) -> None:
+    """`createLinks` (`buildenv.cc:36`). Entries come in directory order, as `DirectoryIterator` gives them.
+
+    *root* is the profile's directory and *depth* the number of directories between it and *dst_dir*. Nix since
+    2.37 builds the profile in memory and refuses an entry as deep as `narMaxDepth` (`buildenv.cc:78`): such a
+    profile has no NAR. Nix before it built the tree on disk and failed when it dumped the output.
+    """
     try:
         with os.scandir(src_dir) as it:
             names = [entry.name for entry in it]
@@ -137,10 +145,14 @@ def _create_links(priorities: dict[str, int], src_dir: str, dst_dir: str, priori
             continue
         if src_file.endswith(SKIPPED):
             continue
+        if depth + 1 >= MAX_DEPTH:
+            # The path in the profile, a `CanonPath` in Nix.
+            shown = "/" + dst_file[len(root) :].lstrip("/")
+            raise BuildenvError(f"path '{magenta(shown)}' exceeds maximum NAR directory depth of {MAX_DEPTH}")
         if stat.S_ISDIR(src_st.st_mode):
             dst_st = _maybe(os.lstat, dst_file)
             if dst_st is not None and stat.S_ISDIR(dst_st.st_mode):
-                _create_links(priorities, src_file, dst_file, priority)
+                _create_links(priorities, src_file, dst_file, priority, root=root, depth=depth + 1)
                 continue
             if dst_st is not None and stat.S_ISLNK(dst_st.st_mode):
                 target = os.path.realpath(dst_file)
@@ -153,8 +165,10 @@ def _create_links(priorities: dict[str, int], src_dir: str, dst_dir: str, priori
                     os.mkdir(dst_file, 0o755)
                 except OSError as e:
                     raise _system_error(e, f"creating directory '{magenta(dst_file)}'") from e
-                _create_links(priorities, target, dst_file, priorities.setdefault(dst_file, 0))
-                _create_links(priorities, src_file, dst_file, priority)
+                _create_links(
+                    priorities, target, dst_file, priorities.setdefault(dst_file, 0), root=root, depth=depth + 1
+                )
+                _create_links(priorities, src_file, dst_file, priority, root=root, depth=depth + 1)
                 continue
         else:
             dst_st = _maybe(os.lstat, dst_file)
@@ -186,7 +200,7 @@ def build_profile(out: str, pkgs: list[Package]) -> None:
         if _key(pkg_dir) in done:
             return
         done.add(_key(pkg_dir))
-        _create_links(priorities, pkg_dir, out, priority)
+        _create_links(priorities, pkg_dir, out, priority, root=out)
         propagated = os.path.join(pkg_dir, "nix-support", "propagated-user-env-packages")
         try:
             with open(propagated, "rb") as file:

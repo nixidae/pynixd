@@ -22,9 +22,10 @@ def test_a_path_outside_the_store_is_named_whole() -> None:
     assert _refusal(f"/other/{BASE}") == f"path '/other/{BASE}' is not in the Nix store"
 
 
-def test_a_path_with_no_slash_after_the_store_is_named_without_it() -> None:
-    """The NIX-DEFECT of `parse_store_path_canonical` (Lillecarl/nix#444): Nix cut the directory off first."""
-    assert _refusal(f"/nix/store\0{BASE}") == f"path '\0{BASE}' is not in the Nix store"
+def test_a_path_with_no_slash_after_the_store_is_named_whole() -> None:
+    """Nix master names the path it was given (`store-dir-config.cc:37`). Nix 2.35 cut the store directory off first
+    and named the rest (Lillecarl/nix#444)."""
+    assert _refusal(f"/nix/store\0{BASE}") == f"path '/nix/store\0{BASE}' is not in the Nix store"
 
 
 def test_a_name_of_a_byte_that_is_no_text_is_refused_as_a_name() -> None:

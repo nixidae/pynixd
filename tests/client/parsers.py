@@ -14,6 +14,7 @@ import string
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import huggorm  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
 from huggorm.errors import NixError  # type: ignore[import-not-found]  # the type gate has no huggorm; see default.nix
@@ -21,7 +22,10 @@ from hypothesis import HealthCheck, settings, strategies as st
 from hypothesis.database import DirectoryBasedExampleDatabase
 
 from nix_daemon_protocol.io import BytesReader
-from nix_daemon_protocol.store_path import HASH_LEN, canon_path, check_base
+from nix_daemon_protocol.store_path import HASH_LEN, StorePath, canon_path, check_base
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 STORE = "/nix/store"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -197,11 +201,59 @@ class Lengths(BytesReader):
 
     longest = 0
 
-    async def read_bytes(self) -> bytes:
+    async def read_bytes(self, limit: int | None = None) -> bytes:
         head = self.remaining()[:8]
         if len(head) == 8:
             self.longest = max(self.longest, struct.unpack("<Q", head)[0])
-        return await super().read_bytes()
+        return await super().read_bytes(limit)
+
+
+def _reads_canonical_wire_paths() -> bool:
+    try:
+        huggorm.Store("dummy://").read_store_path_wire(Give(frame(enc(f"{STORE}//{'a' * 32}-x"))), (1 << 8) | 38, [])
+    except NixError:
+        return True
+    return False
+
+
+CANONICAL_WIRE_PATHS = _reads_canonical_wire_paths()
+"""Whether this lane's Nix reads a store path off the wire as master does, and as pynixd does on every lane:
+`parseStorePathCanonical`, after a string capped at `maxCanonicalStorePathLen` (`common-protocol.cc:30`, Nix 2.37).
+Before, `parseStorePath` cleaned a spelling such as `/nix/store//x` with `canonPath`, and the string had any length."""
+
+
+def _wire_verdict(read: Callable[[], StorePath]) -> tuple[str, str]:
+    try:
+        return ("accepted", read().name)
+    except ValueError as error:
+        return ("refused", ANSI.sub("", str(error)))
+
+
+def canonical_only_refuses(path: str) -> bool:
+    """Whether pynixd's wire reader refuses *path* where `parseStorePath` reads it, or refuses it in other words."""
+    lenient = _wire_verdict(lambda: StorePath.in_store(path, STORE))
+    if len(enc(path)) > StorePath.max_wire_length():
+        return True
+    return lenient != _wire_verdict(lambda: StorePath.canonical_in_store(path, STORE))
+
+
+def master_only_wire_refusal(error: BaseException) -> bool:
+    """Whether *error*, pynixd's refusal, is of a store path read off the wire where this lane reads it otherwise.
+
+    True only off a `CANONICAL_WIRE_PATHS` lane: a string past the cap (`check_length`), or a spelling
+    `canonical_only_refuses`. Such a lane's Nix reads on past where pynixd stopped, so it is not asked.
+    """
+    if CANONICAL_WIRE_PATHS:
+        return False
+    trace = error.__traceback__
+    while trace is not None:
+        frame_ = trace.tb_frame
+        if frame_.f_code.co_name == "check_length":
+            return True
+        if frame_.f_code.co_name == "canonical_in_store":
+            return canonical_only_refuses(frame_.f_locals["path"])
+        trace = trace.tb_next
+    return False
 
 
 NO_DASH = "can't name a store path because the hash part is not followed by a '-'"

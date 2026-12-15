@@ -6,7 +6,7 @@ import builtins
 import struct
 from typing import TYPE_CHECKING, Protocol, overload
 
-from .exceptions import check_padding
+from .exceptions import check_length, check_padding
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -25,12 +25,12 @@ class NixReader(Protocol):
 
     async def read_bool(self) -> bool: ...
 
-    async def read_bytes(self) -> bytes: ...
+    async def read_bytes(self, limit: int | None = None) -> bytes: ...
 
     @overload
     async def read_string(self) -> str: ...
     @overload
-    async def read_string[T](self, tp: Callable[[str], T]) -> T: ...
+    async def read_string[T](self, tp: Callable[[str], T], limit: int | None = None) -> T: ...
 
 
 class NixWriter(Protocol):
@@ -125,9 +125,10 @@ class BytesReader:
         """Read a Nix boolean."""
         return bool(await self.read_uint64())
 
-    async def read_bytes(self) -> bytes:
-        """Read an aligned Nix byte string."""
+    async def read_bytes(self, limit: int | None = None) -> bytes:
+        """Read an aligned Nix byte string, refused unread when it is longer than *limit* (`check_length`)."""
         length = await self.read_uint64()
+        check_length(length, limit)
         position = self._position
         end = position + length
         padding = (-length) % 8
@@ -145,10 +146,10 @@ class BytesReader:
     @overload
     async def read_string(self) -> str: ...
     @overload
-    async def read_string[T](self, tp: Callable[[str], T]) -> T: ...
-    async def read_string(self, tp: Callable[[str], object] = str) -> object:
+    async def read_string[T](self, tp: Callable[[str], T], limit: int | None = None) -> T: ...
+    async def read_string(self, tp: Callable[[str], object] = str, limit: int | None = None) -> object:
         """Read a Nix string, bytes to Nix, losslessly, and convert it with *tp*. nixidae/nixidae#1010."""
-        return tp((await self.read_bytes()).decode("utf-8", "surrogateescape"))
+        return tp((await self.read_bytes(limit)).decode("utf-8", "surrogateescape"))
 
     def tell(self) -> int:
         """Return the current read offset."""

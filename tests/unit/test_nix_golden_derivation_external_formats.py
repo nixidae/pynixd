@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_store.drv_parser import parse_drv
-from tests._conftest.nix_golden import gtest_cases, unit_test_data
+from pynixd_store.drv_parser import drv_bytes, drv_text, parse_drv
+from pynixd_store.store_path import DrvOutput, StorePath
+from tests._conftest.nix_golden import gtest_cases, nix_src, unit_test_data
 from tests._conftest.nix_golden_derivation import comparable, load
 
 if TYPE_CHECKING:
@@ -32,6 +33,9 @@ UNIX_ONLY = (
 )
 
 NOT_PORTED: dict[str, str] = {
+    "DerivationTest.BadJSON_inputDrvNotDerivation": NO_JSON,
+    "DerivationTest.BadJSON_inputDrvNoOutputs": NO_JSON,
+    "DerivationTest.BadJSON_basicInputsNotArray": NO_JSON,
     "MAKE_OUTPUT_JSON_TEST_P.DerivationOutputJsonTest": NO_JSON,
     "MAKE_OUTPUT_JSON_TEST_P.DynDerivationOutputJsonTest": NO_JSON,
     "MAKE_OUTPUT_JSON_TEST_P.CaDerivationOutputJsonTest": NO_JSON,
@@ -48,7 +52,8 @@ ROUND_TRIP = ["simple-derivation", "dyn-dep-derivation"]
 
 DATA: dict[str, str | None] = {
     **{f"{stem}{suffix}": None for stem in ROUND_TRIP for suffix in (".drv", ".json")},
-    "bad-version.drv": None,
+    "aterm-encoding.drv": None,
+    "bad-input-drv-not-derivation.drv": None,
     "bad-ca-fixed-path.drv": None,
     "bad-old-version-dyn-deps.drv": None,
     "windows-store-dir.drv": UNIX_ONLY,
@@ -104,17 +109,112 @@ def test_pynixd_writes_the_aterm_of_nix(stem: str) -> None:
     assert expected.serialize() == data(f"{stem}.drv")
 
 
-@ports("DerivationTest.BadATerm_version")
-def test_an_unknown_aterm_version_is_refused() -> None:
-    """Nix says `Unknown` (`aterm.cc:472`), pynixd `unknown`: a case of the first letter only."""
-    message = refusal(data("bad-version.drv"), "whatever")
-    assert message.lower() == "unknown derivation aterm format version 'invalid-version'"
+CXX_TOKEN = re.compile(
+    r'(?P<comment>/\*.*?\*/|//[^\n]*)|R"(?P<delim>[^(\s]*)\((?P<raw>.*?)\)(?P=delim)"|"(?P<plain>(?:[^"\\]|\\.)*)"s?'
+    r"|(?P<open>[{(\[])|(?P<close>[})\]])|(?P<comma>,)|(?P<other>[^\s])",
+    re.DOTALL,
+)
+C_ESCAPE = re.compile(rb"\\(x[0-9a-fA-F]+|[0-7]{1,3}|.)", re.DOTALL)
+C_SIMPLE = {b"n": b"\n", b"t": b"\t", b"r": b"\r", b'"': b'"', b"\\": b"\\", b"'": b"'", b"?": b"?"}
 
 
-@ports("DerivationTest.UnterminatedString")
-def test_an_unterminated_string_is_refused() -> None:
-    text = 'Derive([("out","/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo'
-    assert refusal(text, "bar") == "unterminated string in derivation"
+def c_bytes(body: str) -> bytes:
+    """The bytes of a C++ string literal's *body*: `\\xff` is one byte, as the compiler makes it."""
+
+    def one(escape: re.Match[bytes]) -> bytes:
+        code = escape[1]
+        if code[:1] == b"x":
+            return bytes([int(code[1:], 16)])
+        if code[:1].isdigit():
+            return bytes([int(code, 8)])
+        return C_SIMPLE[code]
+
+    return C_ESCAPE.sub(one, body.encode())
+
+
+def malformed_aterms() -> list[tuple[bytes, str, str]]:
+    """`(aterm, msg, description)` of each `MalformedATermTestCase` in the pinned source, in order.
+
+    An argument is the string literals in it: a raw string, a plain one, or the one a lambda returns.
+    """
+    text = (nix_src() / SOURCE).read_text(encoding="utf-8")
+    result: list[tuple[bytes, str, str]] = []
+    for start in (m.end() for m in re.finditer(r"MalformedATermTestCase\{", text)):
+        args: list[bytes] = [b""]
+        depth = 1
+        for token in CXX_TOKEN.finditer(text, start):
+            if token["open"]:
+                depth += 1
+            elif token["close"]:
+                depth -= 1
+                if depth == 0:
+                    break
+            elif token["comma"] and depth == 1:
+                args.append(b"")
+            elif token["raw"] is not None:
+                args[-1] += token["raw"].encode()
+            elif token["plain"] is not None:
+                args[-1] += c_bytes(token["plain"])
+        if args[-1] == b"":
+            args.pop()  # a trailing comma
+        aterm, msg, description = args
+        result.append((aterm, msg.decode(), description.decode()))
+    return result
+
+
+MALFORMED = malformed_aterms()
+
+
+def test_the_scan_finds_each_malformed_aterm() -> None:
+    text = (nix_src() / SOURCE).read_text(encoding="utf-8")
+    assert len(MALFORMED) == text.count("MalformedATermTestCase{") > 0
+    assert len({description for *_, description in MALFORMED}) == len(MALFORMED)
+
+
+@ports("MalformedATermTest.throwsFormatError")
+@pytest.mark.parametrize(
+    ("aterm", "msg"),
+    [(aterm, msg) for aterm, msg, _description in MALFORMED],
+    ids=[description for *_, description in MALFORMED],
+)
+def test_a_malformed_aterm_is_refused_in_nix_words(aterm: bytes, msg: str) -> None:
+    """`MalformedATermTest` (`external-formats.cc:29`): the message holds Nix's, without colours."""
+    assert msg in refusal(drv_text(aterm), "foo")
+
+
+@ports("DerivationTest.BadATerm_inputDrvNotDerivation")
+def test_an_input_derivation_that_is_no_drv_is_refused() -> None:
+    """`StorePath::requireDerivation` (`path.cc:97`) names the base name."""
+    assert refusal(data("bad-input-drv-not-derivation.drv"), "simple-derivation") == (
+        "store path 'c015dhfh5l0lp6wxyvdn7bmwhbbr6hr9-dep2' is not a valid derivation path"
+    )
+
+
+@ports("RoundtripATermTest.everythingGoes")
+def test_every_byte_reads_and_writes_as_nix_encodes_it() -> None:
+    """`RoundtripATermTest.everythingGoes` (`external-formats.cc:177`): the derivation the test builds, read from and
+    written to `aterm-encoding.drv`. The platform is written raw, so a byte the parser takes as an escape is a NUL in
+    it; every other string holds each byte."""
+    every = bytes(range(256))
+    platform = bytes(0 if byte in b'\\\n\t\r"' else byte for byte in every)
+    output_name = "+_-._?=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890"
+    output_path = f"/nix/store/j5v9jrrqr8yn981qi5x5dvcx075j29gm-foo-{output_name}"
+    raw = (unit_test_data(SOURCE) / "derivation" / "aterm-encoding.drv").read_bytes()
+
+    parsed = parse_drv(drv_text(raw), "foo")
+
+    assert parsed.outputs == [DrvOutput(hash_algo="", hash_value="", output_name=output_name, path=output_path)]
+    assert parsed.input_drvs == {}
+    assert parsed.input_srcs == set()
+    assert drv_bytes(parsed.platform) == platform
+    assert drv_bytes(parsed.builder) == every
+    assert [drv_bytes(a) for a in parsed.args] == [every, every]
+    assert {drv_bytes(k): drv_bytes(v) for k, v in parsed.env.items()} == {
+        every: every,
+        output_name.encode(): output_path.encode(),
+    }
+    assert StorePath(output_path).base_name() == f"foo-{output_name}"
+    assert drv_bytes(parsed.unparse()) == raw
 
 
 @ports("DerivationTest.CAFixedPathMismatch")

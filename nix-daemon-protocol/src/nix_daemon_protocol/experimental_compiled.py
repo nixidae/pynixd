@@ -28,7 +28,7 @@ from .logging import deserialization_scope
 from .wire_integer import BOOL, WireIntEnum, WireUInt64, strict_bool
 from .wire_message import WireModel, _nested_context, _wire_fields, emplaced_map, narrow_int
 from .wire_ops import WireRequest, write_request_prelude
-from .wire_scalar import WireScalarLike, is_wire_scalar
+from .wire_scalar import WireScalarLike, is_wire_scalar, wire_limit
 
 Writer = Callable[[Any, WriteContext], Awaitable[None]]
 Reader = Callable[[ReadContext], Awaitable[Any]]
@@ -278,7 +278,13 @@ class _AstLowerer:
         self.version = version
         self.direction = direction
         self.features = features
-        self.adapters: list[Writer | Reader | Callable[[int], Any] | Callable[[str, ReadContext], WireScalarLike]] = []
+        self.adapters: list[
+            Writer
+            | Reader
+            | Callable[[int], Any]
+            | Callable[[str, ReadContext], WireScalarLike]
+            | Callable[[], int | None]
+        ] = []
         self.codecs: list[CompiledCodec] = []
         self.enums: list[type[IntEnum]] = []
         self._counter = 0
@@ -290,11 +296,25 @@ class _AstLowerer:
         return _name(result, ast.Store())
 
     def _adapter(
-        self, adapter: Writer | Reader | Callable[[int], Any] | Callable[[str, ReadContext], WireScalarLike]
+        self,
+        adapter: Writer
+        | Reader
+        | Callable[[int], Any]
+        | Callable[[str, ReadContext], WireScalarLike]
+        | Callable[[], int | None],
     ) -> ast.Subscript:
         index = len(self.adapters)
         self.adapters.append(adapter)
         return _subscript(f"{self.direction}_adapters", index)
+
+    def _limit(self, node: _Scalar) -> ast.Call:
+        """The scalar's `wire_limit`, asked at each read: the store directory it depends on is a global."""
+        scalar = node.scalar
+
+        def limit() -> int | None:
+            return wire_limit(scalar)
+
+        return _call(self._adapter(limit))
 
     def _codec(self, codec: CompiledCodec) -> ast.Subscript:
         index = len(self.codecs)
@@ -408,7 +428,7 @@ class _AstLowerer:
                     [target],
                     _call(
                         self._adapter(node.scalar.from_wire),
-                        ast.Await(_call(_reader_method("string"), _name("str"))),
+                        ast.Await(_call(_reader_method("string"), _name("str"), self._limit(node))),
                         _name("ctx"),
                     ),
                 )
@@ -418,7 +438,7 @@ class _AstLowerer:
             # `None` before `from_wire`, as the generic codec does.
             text = self.local("text")
             return [
-                ast.Assign([text], ast.Await(_call(_reader_method("string"), _name("str")))),
+                ast.Assign([text], ast.Await(_call(_reader_method("string"), _name("str"), self._limit(node.value)))),
                 ast.Assign(
                     [target],
                     ast.IfExp(

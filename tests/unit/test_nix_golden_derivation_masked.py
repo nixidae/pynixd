@@ -26,21 +26,39 @@ if TYPE_CHECKING:
 SOURCE = "libstore-tests/derivation/masked.cc"
 
 STEMS = ["source-first", "source-second", "intermediate-first", "intermediate-second", "parent-split", "parent-joined"]
-"""`MaskedHashTest::stems` (`masked.cc:52`)."""
+"""`MaskedHashTest::stems` (`masked.cc:56`)."""
 
 MASKED = ["intermediate-first", "intermediate-second", "parent-split", "parent-joined"]
-"""The stems of `MaskedHashFullyMasked` (`masked.cc:297`): a fixed output has no single masked text."""
+"""The stems of `MaskedHashFullyMasked` (`masked.cc:327`): a fixed output has no single masked text."""
+
+INPUT_MASKED = ["intermediate-first", "intermediate-second"]
+"""The stems of `MaskedHashInputMasked` (`masked.cc:408`): input-addressed, with input derivations to mask."""
 
 NO_JSON = "pynixd has no codec for Nix's derivation JSON: the JSON is the expected value of the ATerm cases here"
+NO_MASKED_READER = (
+    "pynixd only writes a masked derivation, to hash it (`hash_derivation_modulo`), and never reads one back: "
+    "`parse_drv` takes an input derivation's store path, not its hash"
+)
 
 NOT_PORTED: dict[str, str] = {
     "MaskedHashJsonTest.from_json": NO_JSON,
     "MaskedHashJsonTest.to_json": NO_JSON,
+    "MaskedHashFullyMaskedJsonTest.from_json": NO_JSON,
+    "MaskedHashFullyMaskedJsonTest.to_json": NO_JSON,
+    "MaskedHashInputMaskedTest.from_json": NO_JSON,
+    "MaskedHashInputMaskedTest.to_json": NO_JSON,
+    "MaskedHashTest.inputDrvWithoutOutputsRejectedInJson": NO_JSON,
+    "MaskedHashFullyMaskedTest.from_aterm": NO_MASKED_READER,
+    "MaskedHashInputMaskedTest.from_aterm": NO_MASKED_READER,
+    "MaskedHashTest.nonCanonicalInputDrvHashRejected": NO_MASKED_READER,
 }
 
 DATA: dict[str, str | None] = {
     **{f"masked/{stem}{suffix}": None for stem in STEMS for suffix in (".drv", ".json")},
     **{f"masked/{stem}-fully-masked.drv": None for stem in MASKED},
+    **{f"masked/{stem}-fully-masked.json": NO_JSON for stem in MASKED},
+    **{f"masked/{stem}-input-masked.drv": None for stem in INPUT_MASKED},
+    **{f"masked/{stem}-input-masked.json": NO_JSON for stem in INPUT_MASKED},
 }
 """The files of `data/derivation` this file reads: `None` for a port, else the reason there is none."""
 
@@ -68,7 +86,7 @@ def name_of(stem: str) -> str:
 
 
 class Written:
-    """The derivations a test has handed out paths to: `MaskedHashTest::Written` (`masked.cc:83`)."""
+    """The derivations a test has handed out paths to: `MaskedHashTest::Written` (`masked.cc:87`)."""
 
     def __init__(self) -> None:
         self.by_path: dict[str, Derivation] = {}
@@ -90,7 +108,7 @@ def every_golden() -> Written:
 
 
 async def masked(written: Written, drv: Derivation) -> str:
-    """`fullyMaskDerivation` (`masked.cc:186`), unparsed: the text whose hash is the input address."""
+    """`fullyMaskDerivation` (`masked.cc:190`), unparsed: the text whose hash is the input address."""
     inputs = await input_hashes(drv, written.read, hashes_memo())
     assert inputs is not None, "an input derivation is missing"
     return drv.unparse(maskOutputs=True, actualInputs={digest: (outs, {}) for digest, outs in inputs.items()})
@@ -108,7 +126,7 @@ async def filled_in(written: Written, drv: Derivation, name: str) -> Derivation:
 
 
 def parent(inputs: dict[StorePath, list[str]]) -> Derivation:
-    """`makeParent` (`masked.cc:150`)."""
+    """`makeParent` (`masked.cc:154`)."""
     return Derivation(
         outputs=[DrvOutput(hash_algo="", hash_value="", output_name="out", path="")],
         input_drvs=inputs,
@@ -125,20 +143,20 @@ def test_every_case_is_ported_or_has_a_reason() -> None:
     assert sorted(HAND_PORTED & NOT_PORTED.keys()) == [], "a case is both ported and not"
 
 
-@ports("MaskedHashATermTest.parse")
+@ports("MaskedHashATermTest.from_aterm")
 @pytest.mark.parametrize("stem", STEMS)
 def test_pynixd_reads_the_aterm_of_nix(stem: str) -> None:
     assert comparable(parse_drv(data(f"{stem}.drv"), name=name_of(stem))) == comparable(named(stem))
 
 
-@ports("MaskedHashATermTest.unparse")
+@ports("MaskedHashATermTest.to_aterm")
 @pytest.mark.parametrize("stem", STEMS)
 def test_pynixd_writes_the_aterm_of_nix(stem: str) -> None:
     assert named(stem).serialize() == data(f"{stem}.drv")
 
 
 def test_each_input_is_the_path_nix_computed() -> None:
-    """`drvRef` (`masked.cc:170`): each golden derivation names its inputs by the path `computeStorePath` gives."""
+    """`drvRef` (`masked.cc:174`): each golden derivation names its inputs by the path `computeStorePath` gives."""
     paths = {stem: str(named(stem).compute_store_path(name_of(stem))) for stem in STEMS}
     inputs = {stem: sorted(map(str, named(stem).input_drvs)) for stem in STEMS}
     assert inputs["intermediate-first"] == [paths["source-first"]]
@@ -147,15 +165,31 @@ def test_each_input_is_the_path_nix_computed() -> None:
     assert inputs["parent-joined"] == [paths["intermediate-second"]]
 
 
-@ports("MaskedHashFullyMaskedTest.unparse")
+@ports("MaskedHashFullyMaskedTest.to_aterm")
 @pytest.mark.parametrize("stem", MASKED)
 async def test_pynixd_masks_as_nix_masks(stem: str) -> None:
     assert await masked(every_golden(), named(stem)) == data(f"{stem}-fully-masked.drv")
 
 
+@ports("MaskedHashInputMaskedTest.to_aterm")
+@pytest.mark.parametrize("stem", INPUT_MASKED)
+async def test_pynixd_masks_the_inputs_as_nix_masks_them(stem: str) -> None:
+    """`inputMaskDerivation` (`masked.cc:200`): the input derivations masked, the outputs kept. Its hash is what a
+    dependent takes as this derivation's hash (`_compute_closure_hashes`)."""
+    drv = named(stem)
+    inputs = await input_hashes(drv, every_golden().read, hashes_memo())
+    assert inputs is not None, "an input derivation is missing"
+    text = drv.unparse(maskOutputs=False, actualInputs={digest: (outs, {}) for digest, outs in inputs.items()})
+    assert text == data(f"{stem}-input-masked.drv")
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    assert drv.hash_derivation_modulo(mask_outputs=False, input_drv_hashes=inputs) == dict.fromkeys(
+        ("dev", "out"), digest
+    )
+
+
 @pytest.mark.parametrize("stem", ["intermediate-first", "intermediate-second"])
 async def test_the_masked_hash_gives_the_output_paths_nix_wrote(stem: str) -> None:
-    """`fillInOutputPaths` (`masked.cc:140`) wrote the paths of the golden intermediates from this hash.
+    """`fillInOutputPaths` (`masked.cc:144`) wrote the paths of the golden intermediates from this hash.
 
     `makeIntermediate` names no output variable: fill-in hashes the text with none, then adds them
     (`derivations.cc:410`).

@@ -9,7 +9,7 @@ from .content_address import Method
 from .hash import nix32_encode
 from .hintfmt import magenta
 from .store_dir import store_dir
-from .store_path import StorePath, check_base, check_name
+from .store_path import StorePath, check_name
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -101,20 +101,8 @@ def content_addressed_path(
 
 
 def parse_store_path_canonical(path: str) -> StorePath:
-    """`StoreDirConfig::parseStorePathCanonical` (`store-dir-config.cc:30`) and `StorePath::StorePath` (`path.cc:49`).
+    """`StoreDirConfig::parseStorePathCanonical` (`store-dir-config.cc:34`) of the global store: `canonical_in_store`.
 
     NixOS/nix#16287: a store path in a derivation has one spelling, so `/nix/store/x/../y` is refused.
-
-    NIX-DEFECT (#23): the second check (`store-dir-config.cc:37`) names the path after `remove_prefix` cut the store
-    directory off, so `/nix/store\0a-x` is refused as `path '\0a-x'`. pynixd names it as Nix does, for parity.
-    Lillecarl/nix#444.
     """
-    directory = store_dir()
-    if not path.startswith(directory):
-        raise ValueError(f"path '{magenta(path)}' is not in the Nix store")
-    rest = path[len(directory) :]
-    if not rest.startswith("/"):
-        raise ValueError(f"path '{magenta(rest)}' is not in the Nix store")
-    base = rest[1:]
-    check_base(base)
-    return StorePath(base)
+    return StorePath.canonical_in_store(path, store_dir())

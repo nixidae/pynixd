@@ -13,6 +13,7 @@ import pytest
 
 from tests._conftest.nix_golden import cases, gtest_cases, nix_src, unit_test_data
 from tests.unit import (
+    test_nix_golden_buildenv as buildenv,
     test_nix_golden_common_protocol as common_protocol,
     test_nix_golden_content_address as content_address,
     test_nix_golden_derivation_data as derivation_data,
@@ -25,6 +26,7 @@ from tests.unit import (
     test_nix_golden_outputs_spec as outputs_spec,
     test_nix_golden_path as path,
     test_nix_golden_path_info as path_info,
+    test_nix_golden_pathlocks as pathlocks,
     test_nix_golden_realisation as realisation,
     test_nix_golden_references as references,
     test_nix_golden_s3_url as s3_url,
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
 ROOT = "libstore-tests"
 
 PORTS: list[ModuleType] = [
+    buildenv,
     content_address,
     derived_path,
     downstream_placeholder,
@@ -49,6 +52,7 @@ PORTS: list[ModuleType] = [
     outputs_query,
     outputs_spec,
     path,
+    pathlocks,
     realisation,
     references,
     s3_url,
@@ -83,6 +87,11 @@ WHOLE_FILE: dict[str, tuple[str, frozenset[str]]] = {
                 "floatingDerivationOutputWithDepDrv",
             )
         ),
+    ),
+    "daemon.cc": (
+        "Nix's process-wide interrupt flag (`setInterrupted`), which an interrupted handshake must clear; pynixd "
+        "has no such flag: a stopped connection is the cancellation of its anyio task",
+        frozenset({"DaemonConnection.interruptedHandshakeClearsInterrupt"}),
     ),
     "ref-scan-bench.cc": (BENCH, frozenset({"BENCHMARK.BM_RefScanSinkRandom"})),
     "register-valid-paths-bench.cc": (BENCH, frozenset({"BENCHMARK.BM_RegisterValidPathsDerivations"})),

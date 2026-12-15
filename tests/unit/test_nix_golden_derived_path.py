@@ -42,7 +42,7 @@ DATA: dict[str, str | None] = {
         "single_built",
         "single_built_built",
         "multi_opaque",
-        "mutli_built",
+        "multi_built",
         "multi_built_built",
         "multi_built_built_wildcard",
     )

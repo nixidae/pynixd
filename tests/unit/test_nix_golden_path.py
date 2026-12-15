@@ -16,7 +16,7 @@ import pytest
 from hypothesis import assume, given, strategies as st
 from pydantic import TypeAdapter
 
-from nix_daemon_protocol.store_path import canon_path, check_base
+from nix_daemon_protocol.store_path import HASH_LEN, MAX_NAME_LEN, canon_path, check_base
 from pynixd_store.content_address import check_name
 from pynixd_store.drv_parser import parse_store_path_canonical
 from pynixd_store.store_path import StorePath
@@ -182,6 +182,15 @@ def test_the_hash_part_is_followed_by_a_dash() -> None:
         with pytest.raises(ValueError, match="not followed by a '-'"):
             check_base(f"575s52sh487i0ylmbs9pvi606ljdszr0{char}name")
     check_base("575s52sh487i0ylmbs9pvi606ljdszr0-name")
+
+
+@ports("StorePathTest.maximumLength")
+def test_a_name_of_211_bytes_is_the_longest() -> None:
+    longest = f"{'f' * HASH_LEN}-{'x' * MAX_NAME_LEN}"
+    check_base(longest)
+    assert len(StorePath(longest).name) == HASH_LEN + 1 + MAX_NAME_LEN == 244
+    with pytest.raises(ValueError, match="must be no longer than 211 characters"):
+        check_base(f"{'f' * HASH_LEN}-{'x' * (MAX_NAME_LEN + 1)}")
 
 
 GOLDEN = "store-path/simple.json"

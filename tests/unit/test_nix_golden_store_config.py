@@ -11,11 +11,21 @@ from __future__ import annotations
 import io
 import os
 import stat
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+import anyio
+import anyio.to_thread
 import pytest
 
+from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
+from nix_daemon_protocol.nar_hash import NARHash
+from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
+from nix_daemon_protocol.signature import Signature
+from nix_daemon_protocol.store_path import StorePath
+from nix_daemon_protocol.valid_path_info import ValidPathInfo
+from nix_daemon_protocol.wire_time import Time
 from pynixd.config import (
     ExternalUnixStoreSpec,
     HTTPBinaryCacheSpec,
@@ -27,11 +37,17 @@ from pynixd.config import (
 from pynixd.store.http_binary_cache import HTTPBinaryCacheStore
 from pynixd.store_url import SCHEMES, spec_for
 from pynixd_store.add import canonicalise
+from pynixd_store.create_store import open_local_store
+from pynixd_store.engine import StoreEngine
+from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path, restore_path
+from pynixd_store.register import RegistrationError
+from pynixd_store.roots import RootError, add_perm_root
+from pynixd_store.store_layout import StoreLayout
 from tests._conftest.nix_golden import unaccounted
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
 
 DUMMY = "pynixd has no dummy store: its tests run against real stores in a guest"
 HTTPS_SERVER = (
@@ -263,6 +279,7 @@ def assert_canonical(path: Path) -> None:
             assert_canonical(child)
     else:
         assert stat.S_ISLNK(st.st_mode)
+        assert mode == 0o777
 
 
 def restored(source: Path, dest: Path) -> Path:
@@ -295,3 +312,158 @@ def test_an_added_path_is_canonical(shape: str, tmp_path: Path) -> None:
                 os.chmod(os.path.join(at, d), 0o755)
         if (tmp_path / "added").is_dir():
             (tmp_path / "added").chmod(0o755)
+
+
+# ── The path info the store answers, after each write ─────────────────────────────────────────────────────────────
+#
+# `LocalStorePathInfoCacheTest` (`local-store.cc:236`) holds Nix's in-process cache to its database. pynixd's
+# engine reads the database each time, and its cache sits in the store above it (`Store.path_info_cache`), which
+# forgets a path when the engine calls `on_change`. Each case holds the engine to the database, as a fresh engine on
+# the same store reads it, and holds `on_change` to every write that changed a path.
+
+DUMMY_PATH = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-foo"
+MISSING = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-missing"
+SIG1 = Signature("key1:" + "A" * 86 + "==")
+SIG2 = Signature("key2:" + "A" * 86 + "==")
+ENGINE_CONFIG: dict[str, Any] = {
+    name: {"value": value}
+    for name, value in {
+        "require-sigs": False,
+        "trusted-public-keys": [],
+        "secret-key-files": [],
+        "auto-optimise-store": False,
+        "fsync-store-paths": False,
+        "fsync-metadata": False,
+        "experimental-features": [],
+    }.items()
+}
+
+
+async def engine_config() -> dict[str, Any]:
+    return ENGINE_CONFIG
+
+
+@asynccontextmanager
+async def engine_at(root: Path, changed: list[str] | None = None) -> AsyncIterator[StoreEngine]:
+    """A store engine on the store at *root*; each path it reports changed goes to *changed*."""
+    layout = StoreLayout.chroot(root)
+    big_lock = await anyio.to_thread.run_sync(open_local_store, layout, {}, "2.34.0")
+    sink = changed if changed is not None else []
+    try:
+        engine = StoreEngine(
+            layout, writes=True, read_config=engine_config, on_change=lambda p: sink.append(str(p)), name="test"
+        )
+        async with await LocalStoreDB.open(layout) as engine.db:
+            yield engine
+    finally:
+        os.close(big_lock)
+
+
+def make_info(
+    path: str, *, references: frozenset[str] = frozenset(), sigs: frozenset[Signature] = frozenset()
+) -> ValidPathInfo:
+    """`makeInfo` of the fixture: `Hash::dummy`, a NAR size of 1."""
+    return ValidPathInfo(
+        path=StorePath(path),
+        info=UnkeyedValidPathInfo(
+            nar_hash=NARHash(hash="0" * 64),
+            references={StorePath(r) for r in references},
+            registration_time=Time(ts=0),
+            nar_size=1,
+            ultimate=False,
+            sigs=set(sigs),
+            ca=WireContentAddress(value=""),
+        ),
+    )
+
+
+@ports("local-store.cc", "LocalStorePathInfoCacheTest.rollbackLeavesNoCachedHit")
+async def test_a_refused_registration_leaves_the_path_invalid(tmp_path: Path) -> None:
+    changed: list[str] = []
+    async with engine_at(tmp_path, changed) as engine:
+        with pytest.raises(RegistrationError, match="is not valid"):
+            await engine.register_valid_paths([make_info(DUMMY_PATH, references=frozenset({MISSING}))])
+        async with engine_at(tmp_path) as fresh:
+            assert not await fresh.is_valid_path(DUMMY_PATH)
+        assert not await engine.is_valid_path(DUMMY_PATH)
+        assert await engine.query_path_info(DUMMY_PATH) is None
+    assert changed == []
+
+
+@ports("local-store.cc", "LocalStorePathInfoCacheTest.registrationClearsCachedMiss")
+async def test_a_path_another_process_registered_registers_again(tmp_path: Path) -> None:
+    changed: list[str] = []
+    async with engine_at(tmp_path, changed) as engine:
+        assert await engine.query_path_info(DUMMY_PATH) is None
+        async with engine_at(tmp_path) as other:
+            await other.register_valid_paths([make_info(DUMMY_PATH)])
+        await engine.register_valid_paths([make_info(DUMMY_PATH)])
+        assert await engine.is_valid_path(DUMMY_PATH)
+    assert changed == [DUMMY_PATH]
+
+
+@ports("local-store.cc", "LocalStorePathInfoCacheTest.cachedInfoMatchesDatabase")
+async def test_the_registration_time_is_the_one_the_database_holds(tmp_path: Path) -> None:
+    async with engine_at(tmp_path) as engine:
+        await engine.register_valid_paths([make_info(DUMMY_PATH)])
+        ours = await engine.query_path_info(DUMMY_PATH)
+        async with engine_at(tmp_path) as fresh:
+            theirs = await fresh.query_path_info(DUMMY_PATH)
+    assert ours is not None
+    assert theirs is not None
+    assert ours.info.registration_time == theirs.info.registration_time
+    assert ours.info.registration_time.ts > 0
+
+
+@ports("local-store.cc", "LocalStorePathInfoCacheTest.signatureUpdatesAreVisible")
+async def test_each_signature_write_is_read_back(tmp_path: Path) -> None:
+    changed: list[str] = []
+    async with engine_at(tmp_path, changed) as engine:
+
+        async def sigs() -> set[Signature]:
+            info = await engine.query_path_info(DUMMY_PATH)
+            assert info is not None
+            return set(info.info.sigs)
+
+        await engine.register_valid_paths([make_info(DUMMY_PATH)])
+        assert await sigs() == set()
+        await engine.register_valid_paths([make_info(DUMMY_PATH, sigs=frozenset({SIG1}))])
+        assert await sigs() == {SIG1}
+        await engine.add_signatures(DUMMY_PATH, [SIG2])
+        assert await sigs() == {SIG1, SIG2}
+    assert changed == [DUMMY_PATH] * 3
+
+
+@ports("local-store.cc", "LocalStorePathInfoCacheTest.addSignaturesToInvalidPath")
+async def test_signing_an_invalid_path_is_refused(tmp_path: Path) -> None:
+    """Nix throws `InvalidPath`; Nix before it dereferenced a null pointer (the NIX-DEFECT of `add_signatures`)."""
+    changed: list[str] = []
+    async with engine_at(tmp_path, changed) as engine:
+        with pytest.raises(RegistrationError, match="it is not a valid store path"):
+            await engine.add_signatures(DUMMY_PATH, [])
+        assert not await engine.is_valid_path(DUMMY_PATH)
+    assert changed == []
+
+
+# ── Permanent roots ────────────────────────────────────────────────────────────────────────────────────────────
+#
+# `LocalStoreGcRootTest` (`local-store.cc:320`): `addPermRoot` after its temporary root, which is `add_perm_root`.
+
+
+@ports("local-store.cc", "LocalStoreGcRootTest.addPermRootReplacesRoot")
+def test_a_permanent_root_replaces_the_root_it_finds(tmp_path: Path) -> None:
+    """Like `result` from `nix-build`, which a second build replaces."""
+    gc_root = str(tmp_path / "result")
+    bar = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-bar"
+    add_perm_root(DUMMY_PATH, gc_root, Path("/nix/store"), tmp_path / "state")
+    add_perm_root(bar, gc_root, Path("/nix/store"), tmp_path / "state")
+    assert os.readlink(gc_root) == bar
+
+
+@ports("local-store.cc", "LocalStoreGcRootTest.addPermRootKeepsOtherFiles")
+def test_a_permanent_root_keeps_a_file_that_is_no_root(tmp_path: Path) -> None:
+    gc_root = tmp_path / "result"
+    gc_root.write_text("not a root")
+    with pytest.raises(RootError, match="already exists"):
+        add_perm_root(DUMMY_PATH, str(gc_root), Path("/nix/store"), tmp_path / "state")
+    assert gc_root.read_text() == "not a root"

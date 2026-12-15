@@ -119,6 +119,11 @@ class DerivedPath:
     def unchecked(cls, value: str) -> DerivedPath:
         return cls(value)
 
+    @classmethod
+    def max_wire_length(cls) -> int | None:
+        """No limit: `WorkerProto::Serialise<DerivedPath>::read` reads the string whole."""
+        return None
+
     def to_wire(self) -> str:
         return str(self)
 

@@ -46,6 +46,7 @@ from tests.client.parsers import (
     Lengths,
     enc,
     frame,
+    master_only_wire_refusal,
     text_of,
     words_compare,
 )
@@ -103,8 +104,9 @@ _MASTER_ONLY = re.compile(
     r"hash specified without hash algorithm|is not in the Nix store|which does not match its content address"
     r"|store path basename|illegal base-32 character|can't name a store path|too short to be|is not a valid store path"
 )
-"""pynixd's refusals of an output that only master's reader shares. An input source's path is read alike on every lane,
-so the same words there are compared (`Refusal.in_output`)."""
+"""pynixd's refusals of an output that only master's reader shares. An input source's path is read alike on every lane
+that reads store paths canonically (`CANONICAL_WIRE_PATHS`), so the same words there are compared
+(`Refusal.in_output`, `Refusal.master_only`)."""
 
 
 @dataclass(frozen=True)
@@ -194,6 +196,8 @@ class Refusal:
     """pynixd's alone: the longest string length its reader met."""
     in_output: bool = field(default=False, compare=False)
     """pynixd's alone: whether `check_output` refused, and not the read of another part."""
+    master_only: bool = field(default=False, compare=False)
+    """pynixd's alone: whether only a master lane reads the store path it refused so (`master_only_wire_refusal`)."""
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -275,7 +279,7 @@ def pynixd(case: Case) -> Read | Refusal:
         return Refusal("EOF", reader.longest)
     except (ValueError, DaemonProtocolError) as error:
         in_output = any(frame.name == "check_output" for frame in traceback.extract_tb(error.__traceback__))
-        return Refusal(ANSI.sub("", str(error)), reader.longest, in_output)
+        return Refusal(ANSI.sub("", str(error)), reader.longest, in_output, master_only_wire_refusal(error))
     env = dict(drv.env)
     attrs = env.pop(STRUCTURED_ATTRS, None)
     return Read(
@@ -299,6 +303,10 @@ def compare(case: Case) -> None:
     ours = pynixd(case)
     if isinstance(ours, Refusal) and ours.longest in TOO_BIG:
         reject()
+    if isinstance(ours, Refusal) and ours.master_only:
+        # This lane reads a store path off the wire as Nix before 2.37 did. Nix is not asked: it reads on past
+        # where pynixd stopped.
+        return
     if EMPTY_PATH_ABORTS and isinstance(ours, Refusal) and ours.why == "empty path is not a valid store path":
         # pynixd reads in Nix's order, so Nix 2.34 reaches the same empty path, and its `canonPath` asserts.
         reject()

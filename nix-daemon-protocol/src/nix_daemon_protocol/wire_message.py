@@ -24,7 +24,7 @@ from pydantic_core import PydanticUndefined
 from .context import ReadContext, WriteContext
 from .logging import deserialization_scope
 from .wire_integer import BOOL, NixNum, WireIntEnum, WireUInt64, strict_bool
-from .wire_scalar import is_wire_scalar
+from .wire_scalar import is_wire_scalar, wire_limit
 
 
 class ReadStep(NamedTuple):
@@ -222,7 +222,7 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
                 # `std::optional<StorePath>` the same way (`common-protocol.cc:53`),
                 # and `StorePath.from_wire` refuses the empty string. Issue nixidae/nixidae#233.
                 async def _read_optional_scalar(ctx: Any) -> Any:
-                    raw = await ctx.reader.read_string(str)
+                    raw = await ctx.reader.read_string(str, wire_limit(scalar))
                     return scalar.from_wire(raw, ctx) if raw else None
 
                 return _read_optional_scalar
@@ -301,7 +301,7 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
     if is_wire_scalar(ann):
 
         async def _read_scalar(ctx: ReadContext) -> Any:
-            return ann.from_wire(await ctx.reader.read_string(str), ctx)
+            return ann.from_wire(await ctx.reader.read_string(str, wire_limit(ann)), ctx)
 
         return _read_scalar
 

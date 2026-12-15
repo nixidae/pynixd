@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 class WireScalarLike(Protocol):
     """One Python value, one string on the wire.
 
-    **The codec tests for this pair of methods, not for a base class.**
+    **The codec tests for these methods, not for a base class.**
     `StorePath` has to stop being a `str` (nixidae/nixidae#393: Nix's own holds the base
     name and the store directory belongs to the store), and it still has to
     travel through the same codec. Only `WireScalar` satisfies this today, so
@@ -32,12 +32,23 @@ class WireScalarLike(Protocol):
     @classmethod
     def unchecked(cls, value: str) -> Self: ...
 
+    @classmethod
+    def max_wire_length(cls) -> int | None:
+        """The longest string `from_wire` takes, refused unread when longer (`readString(source, max)`); `None` is
+        no limit. Only a store path has one (`StorePath.max_wire_length`)."""
+        ...
+
     def to_wire(self) -> str: ...
 
 
 def is_wire_scalar(ann: object) -> TypeIs[type[WireScalarLike]]:
     """Does this annotation encode as one wire string?"""
     return isinstance(ann, type) and issubclass(ann, WireScalarLike)
+
+
+def wire_limit(scalar: type[WireScalarLike]) -> int | None:
+    """The longest wire string *scalar* reads: its `max_wire_length`; `None` is no limit."""
+    return scalar.max_wire_length()
 
 
 class WireScalar(str):
@@ -59,6 +70,11 @@ class WireScalar(str):
     def unchecked(cls, value: str) -> Self:
         """A value pynixd built itself."""
         return cls(value)
+
+    @classmethod
+    def max_wire_length(cls) -> int | None:
+        """No limit: Nix reads these strings whole."""
+        return None
 
     def to_wire(self) -> str:
         """Return the canonical daemon-protocol string."""

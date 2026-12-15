@@ -44,6 +44,10 @@ class Tag:
     def unchecked(cls, value: str) -> Self:
         return cls(value)
 
+    @classmethod
+    def max_wire_length(cls) -> int | None:
+        return None
+
     def to_wire(self) -> str:
         return self.value
 

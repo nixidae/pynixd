@@ -21,7 +21,7 @@ import anyio
 import anyio.to_thread
 from anyio.lowlevel import checkpoint
 
-from nix_daemon_protocol.exceptions import check_padding
+from nix_daemon_protocol.exceptions import check_length, check_padding
 from nix_daemon_protocol.logs import LogMessage, drain as drain_log_stream, read_stream as read_log_stream
 from nix_daemon_protocol.wire_message import precompile
 
@@ -182,8 +182,9 @@ class NixReader:
             return None
         return await self.read_uint64()
 
-    async def read_bytes(self) -> bytes:
+    async def read_bytes(self, limit: int | None = None) -> bytes:
         length = await self.read_uint64()
+        check_length(length, limit)
         data = await self.readexactly(length)
         pad = _nar_pad(length)
         if pad:
@@ -193,10 +194,10 @@ class NixReader:
     @overload
     async def read_string(self) -> str: ...
     @overload
-    async def read_string[T](self, tp: Callable[[str], T]) -> T: ...
-    async def read_string(self, tp: Callable[[str], object] = str) -> object:
+    async def read_string[T](self, tp: Callable[[str], T], limit: int | None = None) -> T: ...
+    async def read_string(self, tp: Callable[[str], object] = str, limit: int | None = None) -> object:
         # Bytes to Nix: each one round-trips through `str`. nixidae/nixidae#1010.
-        return tp((await self.read_bytes()).decode("utf-8", "surrogateescape"))
+        return tp((await self.read_bytes(limit)).decode("utf-8", "surrogateescape"))
 
     @overload
     async def read_string_list(self) -> list[str]: ...

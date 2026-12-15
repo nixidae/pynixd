@@ -10,6 +10,7 @@ from __future__ import annotations
 import bz2
 import io
 import lzma
+import random
 
 import brotli
 import lz4.frame
@@ -34,9 +35,25 @@ PORTED = {
     "decompress.decompressZstdMultiFrameLargeInput",
     "compress.zstdExactFrameBoundary",
     "makeCompressionSink.noneSinkDoesNothingToInput",
+    "CompressionDecompressionTest.emptyInputDecompressesToEmpty",
+    "CompressionDecompressionTest.truncatedInputIsRejected",
+    "decompress.brotliWaitsForInputUntilFinish",
+    "CompressionDecompressionTest.compressionSource",
 }
 
-NOT_PORTED: dict[str, str] = {}
+COROUTINE = (
+    "Nix's codecs run as coroutines (`sinkToSource`, `sourceToSink`), which a dropped one unwinds with "
+    "`forced_unwind`; pynixd's codecs are plain objects that a dropped reference frees"
+)
+
+NOT_PORTED: dict[str, str] = {
+    "DecompressionSink.abandonCoroutine": COROUTINE,
+    "CompressionSink.abandonedCompressionSource": COROUTINE,
+    "CompressionDecompressionTest.failingSink": (
+        "a compression sink whose next sink fails as a full disk does; pynixd's compressor (`s3_upload.compressor`) "
+        "returns bytes to its caller and writes to no sink"
+    ),
+}
 
 DATA: dict[str, str | None] = {}
 
@@ -135,6 +152,62 @@ def test_brotli_comes_out_in_pieces() -> None:
 def test_a_truncated_brotli_stream_is_refused() -> None:
     with pytest.raises(EOFError):
         decompress("br", brotli.compress(DUMMY * 100)[:-4])
+
+
+@pytest.mark.parametrize("compression", sorted(COMPRESS))
+def test_an_empty_input_is_an_empty_stream(compression: str) -> None:
+    """`emptyInputDecompressesToEmpty` (`compression.cc:59`): no bytes at all, not a stream cut before its start."""
+    assert decompress(compression, b"") == b""
+
+
+@pytest.mark.parametrize("compression", sorted(set(COMPRESS) - {"none"}))
+def test_a_truncated_stream_is_refused(compression: str) -> None:
+    """`truncatedInputIsRejected` (`compression.cc:69`): the first byte, half, all but the last."""
+    compressed = COMPRESS[compression](b"hello world")
+    for size in (1, len(compressed) // 2, len(compressed) - 1):
+        with pytest.raises(EOFError):
+            decompress(compression, compressed[:size])
+
+
+class OneByte:
+    """A raw stream that gives one byte for each read, as Nix's case feeds the sink one byte at a time."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def read(self, size: int = -1, /) -> bytes:
+        piece, self._data = self._data[:1], self._data[1:]
+        return piece
+
+    def peek(self, size: int = 0, /) -> bytes:
+        return self._data[:1]
+
+    def close(self) -> None:
+        pass
+
+
+def test_brotli_waits_for_the_end_of_the_input() -> None:
+    """`brotliWaitsForInputUntilFinish` (`compression.cc:92`): each prefix decodes with no error until the input
+    ends; a prefix short of the whole stream is refused there, and the whole stream gives the input."""
+    compressed = brotli.compress(b"hello world")
+    for size in range(1, len(compressed) + 1):
+        codec = open_codec("br", OneByte(compressed[:size]))  # type: ignore[arg-type]  # reads as a file does
+        if size < len(compressed):
+            with pytest.raises(EOFError):
+                while codec.read(NAR_PIECE):
+                    pass
+        else:
+            assert codec.read() == b"hello world"
+
+
+@pytest.mark.parametrize("compression", ["none", "xz", "zstd"])
+def test_a_compressor_fed_one_byte_at_a_time_writes_the_stream(compression: str) -> None:
+    """`compressionSource` (`compression.cc:172`): 1 MiB of a seeded generator's bytes, one at a time."""
+    data = random.Random(13).randbytes(1024 * 1024)
+    sink = compressor(compression)  # type: ignore[arg-type]  # the test passes each name of `NarCompression`
+    out = b"".join(sink.compress(data[i : i + 1]) for i in range(len(data))) + sink.flush()
+    assert out
+    assert decompress(compression, out) == data
 
 
 @pytest.mark.parametrize("compression", LIBARCHIVE_ONLY)

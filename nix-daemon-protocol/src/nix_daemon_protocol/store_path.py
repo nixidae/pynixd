@@ -165,6 +165,21 @@ class StorePath:
         check_base(base)
         return cls(base)
 
+    @classmethod
+    def canonical_in_store(cls, path: str, directory: str) -> Self:
+        """*path* of the store at *directory*, as `StoreDirConfig::parseStorePathCanonical` (`store-dir-config.cc:34`).
+
+        Only the spelling `printStorePath` writes: the store directory, one `/`, a base name `check_base` takes.
+        `/nix/store//x-foo` and `/nix/store/../x-foo` are refused, where `in_store` cleans them first. Both
+        refusals name the whole path, as Nix master does; Nix 2.35 named the text after the store directory in the
+        second one (Lillecarl/nix#444).
+        """
+        if not path.startswith(directory) or path[len(directory) : len(directory) + 1] != "/":
+            raise ValueError(f"path '{magenta(path)}' is not in the Nix store")
+        base = path[len(directory) + 1 :]
+        check_base(base)
+        return cls(base)
+
     # ── the wire ───────────────────────────────────────────────────
 
     @classmethod
@@ -174,13 +189,32 @@ class StorePath:
 
     @classmethod
     def from_wire(cls, value: str, ctx: ReadContext) -> Self:  # noqa: ARG003 -- the store directory is still a global
-        """A path off the daemon wire, as `CommonProto::Serialise<StorePath>::read` reads it: `parseStorePath`.
+        """A path off the daemon wire, as `CommonProto::Serialise<StorePath>::read` (`common-protocol.cc:30`) reads it:
+        `parseStorePathCanonical`.
 
         `ValueError` in Nix's words for anything else. A client names paths here, and pynixd names files after
         them. An absent path (`std::optional<StorePath>`) is the empty string, which the optional reader answers
-        before this.
+        before this. Nix before 2.37 read with `parseStorePath`, which cleans `/nix/store/x/../y-foo` to a path;
+        every Nix writes `printStorePath`, so a client never sends a spelling only the old reader takes.
+
+        The reader of the string caps it first (`max_wire_length`).
         """
-        return cls.in_store(value, store_dir())
+        return cls.canonical_in_store(value, store_dir())
+
+    @classmethod
+    def max_wire_length(cls) -> int:
+        """`maxCanonicalStorePathLen` (`store-dir-config.hh:51`): the store directory, `/`, the longest base name.
+
+        `CommonProto::Serialise<StorePath>::read` reads no longer string: it refuses one ("string is too long")
+        before its bytes are read, so a client cannot make the daemon take a store path of any length. Nix 2.35
+        read the string whole.
+        """
+        return len(store_dir().encode()) + 1 + HASH_LEN + 1 + MAX_NAME_LEN
+
+    @classmethod
+    async def read_wire(cls, ctx: ReadContext) -> Self:
+        """`CommonProto::Serialise<StorePath>::read`: the string, capped, then `from_wire`."""
+        return cls.from_wire(await ctx.reader.read_string(str, cls.max_wire_length()), ctx)
 
     def to_wire(self) -> str:
         """The whole path, which is what the daemon wire carries.

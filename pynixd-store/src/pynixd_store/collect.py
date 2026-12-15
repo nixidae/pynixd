@@ -10,6 +10,7 @@ from __future__ import annotations
 import fcntl
 import os
 import stat
+import sys
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -198,12 +199,36 @@ def lock_tmp_dir(path: Path) -> int | None:
     return fd
 
 
+CAP_DAC_OVERRIDE = 1
+"""The capability that lets a process read, search and write a directory whatever its mode (`capability.h`)."""
+
+
+def overrides_directory_modes() -> bool:
+    """Whether the calling thread may empty a directory whatever its mode: `forceDontChmod` (`unix/file-system.cc:116`).
+
+    On Linux, `CAP_DAC_OVERRIDE` in the thread's effective set; uid 0 alone does not grant it. On Darwin, uid 0. A
+    thread whose capabilities cannot be read changes the modes, as Nix does when `capget` fails.
+    """
+    if sys.platform == "darwin":
+        return os.geteuid() == 0
+    try:
+        with open("/proc/thread-self/status", encoding="ascii") as status:
+            for line in status:
+                if line.startswith("CapEff:"):
+                    return bool(int(line.split()[1], 16) >> CAP_DAC_OVERRIDE & 1)
+    except OSError:
+        return False
+    return False
+
+
 def delete_path(path: Path, shared: dict[int, int] | None = None) -> int:
     """`deletePath` with its count of bytes freed (`unix/file-system.cc:155`).
 
     A file counts its size when it has one or two links: two is an optimised
     file whose `.links` entry the sweep removes next. A directory gets
-    `u+rwx` before the descent. A name that is already gone counts nothing.
+    `u+rwx` before the descent, unless the process may empty it as it is (`overrides_directory_modes`): without
+    `CAP_FOWNER` the `chmod` of another user's directory fails where the delete succeeds. A name that is already gone
+    counts nothing.
     The first failure to unlink is raised after the walk finishes; any other
     failure at once. Each raises Nix's `SysError` text.
 
@@ -218,14 +243,16 @@ def delete_path(path: Path, shared: dict[int, int] | None = None) -> int:
         raise sys_error("opening directory", path.parent, exc) from exc
     failures: list[DeleteError] = []
     try:
-        return _delete_at(parent, path.name, path, failures, shared)
+        return _delete_at(parent, path.name, path, failures, shared, chmod=not overrides_directory_modes())
     finally:
         os.close(parent)
         if failures:
             raise failures[0]
 
 
-def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError], shared: dict[int, int] | None) -> int:
+def _delete_at(
+    parent: int, name: str, path: Path, failures: list[DeleteError], shared: dict[int, int] | None, *, chmod: bool
+) -> int:
     try:
         st = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
@@ -238,7 +265,7 @@ def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError], 
         shared[st.st_ino] = st.st_nlink - 1
     if is_dir:
         mask = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
-        if st.st_mode & mask != mask:
+        if chmod and st.st_mode & mask != mask:
             try:
                 os.chmod(name, st.st_mode | mask, dir_fd=parent, follow_symlinks=False)
             except OSError as exc:
@@ -250,7 +277,7 @@ def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError], 
             raise sys_error("opening directory", path, exc) from exc
         try:
             for child in os.listdir(fd):
-                freed += _delete_at(fd, child, path / child, failures, shared)
+                freed += _delete_at(fd, child, path / child, failures, shared, chmod=chmod)
         finally:
             os.close(fd)
     try:
