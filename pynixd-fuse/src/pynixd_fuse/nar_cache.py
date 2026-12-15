@@ -187,7 +187,9 @@ class OpenFiles:
 
     def release(self, key: str) -> None:
         self._holds[key] -= 1
-        self._trim()
+        # `_trim` walks every descriptor: 4 µs a read with 64 open, against a read's 5 µs.
+        if self._stale or len(self._fds) > self._capacity:
+            self._trim()
 
     def forget(self, key: str) -> None:
         """Close *key*'s descriptor once no read holds it."""

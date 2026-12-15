@@ -122,6 +122,20 @@ async def test_a_held_descriptor_stays_open_past_forget_and_capacity(tmp_path: P
         os.fstat(fd)
 
 
+async def test_idle_descriptors_past_the_capacity_close(tmp_path: Path) -> None:
+    files = OpenFiles(capacity=1)
+    held = []
+    for key in ("a", "b"):
+        path = tmp_path / f"{key}.nar"
+        path.write_bytes(b"abc")
+        held.append(await files.hold(key, path, _identity(path)))
+        files.release(key)
+    with pytest.raises(OSError):
+        os.fstat(held[0])
+    os.fstat(held[1])
+    files.close()
+
+
 async def test_a_replaced_file_is_gone(tmp_path: Path) -> None:
     path = tmp_path / "a.nar"
     path.write_bytes(b"abc")
