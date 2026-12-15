@@ -10,6 +10,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+import pytest
+
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.config import ExternalUnixStoreSpec
@@ -26,9 +28,20 @@ BUILDS = (
     'derivation { name = "build-times"; system = builtins.currentSystem; builder = "/bin/sh"; '
     'args = [ "-c" "echo > $out" ]; }'
 )
+FAILS = (
+    'derivation { name = "build-times-failed"; system = builtins.currentSystem; builder = "/bin/sh"; '
+    'args = [ "-c" "exit 3" ]; }'
+)
 
 
-async def test_a_build_on_a_nix_daemon_answers_when_it_ran(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("expr", "status"),
+    [(BUILDS, BuildResultStatus.BUILT), (FAILS, BuildResultStatus.PERMANENT_FAILURE)],
+    ids=["built", "failed"],
+)
+async def test_a_build_on_a_nix_daemon_answers_when_it_ran(
+    tmp_path: Path, expr: str, status: BuildResultStatus
+) -> None:
     root = tmp_path / "store"
     socket = tmp_path / "pynixd.sock"
     spec = make_test_spec(
@@ -50,7 +63,7 @@ async def test_a_build_on_a_nix_daemon_answers_when_it_ran(tmp_path: Path) -> No
                 "--impure",
                 "--raw",
                 "--expr",
-                f"({BUILDS}).drvPath",
+                f"({expr}).drvPath",
             ]
         )
         before = int(time.time())
@@ -64,7 +77,8 @@ async def test_a_build_on_a_nix_daemon_answers_when_it_ran(tmp_path: Path) -> No
 
     [keyed] = response.results
     result = keyed.result
-    assert result.status == BuildResultStatus.BUILT, result
-    assert result.times_built == 1, result
+    assert result.status == status, result
+    if status == BuildResultStatus.BUILT:
+        assert result.times_built == 1, result
     assert result.start_time is not None and result.stop_time is not None, result
     assert before <= result.start_time <= result.stop_time <= after, (before, result, after)

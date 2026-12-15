@@ -340,21 +340,37 @@ async def _hold(roots: Roots, paths: Iterable[StorePath], store_id: StoreId) -> 
             raise BackendError(f"pynixd: store {store_id} cannot hold '{path}' against its collector")
 
 
+_BUILDER_RAN: Final = frozenset(
+    {
+        BuildResultStatus.PERMANENT_FAILURE,
+        BuildResultStatus.OUTPUT_REJECTED,
+        BuildResultStatus.TRANSIENT_FAILURE,
+        BuildResultStatus.TIMED_OUT,
+        BuildResultStatus.LOG_LIMIT_EXCEEDED,
+        BuildResultStatus.NOT_DETERMINISTIC,
+        BuildResultStatus.HASH_MISMATCH,
+    }
+)
+"""The failures that a builder answers after it ran: each one has a start and a stop."""
+
+
 def with_build_times(resp: BuildDerivationResponse, start: int, stop: int) -> BuildDerivationResponse:
     """*resp* with the times pynixd measured where a builder left Nix's zero.
 
     NIX-DEFECT (#23): `Store::buildDerivation` (`entry-points.cc:85`) runs a `DerivationTrampolineGoal`,
     whose `doneSuccess` (`derivation-trampoline-goal.cc:227`) answers with a new `BuildResult` that holds the
     status and the outputs alone. A build that ran answers `timesBuilt`, `startTime` and `stopTime` of 0, so
-    a client cannot tell how long it took. pynixd fills each field that still holds 0, and only for `Built`:
-    a builder that fills one keeps its own value, so pynixd follows Nix again once Nix fixes it.
-    Lillecarl/nix#283 merges the stats in the trampoline goal. nixidae/nixidae#1217.
+    a client cannot tell how long it took. pynixd fills each field that still holds 0: all three for `Built`,
+    the times for a failure of a builder that ran, as the local daemon's own failed build answers them
+    (nixidae/nixidae#1355). A builder that fills one keeps its own value, so pynixd follows Nix again once Nix
+    fixes it. Lillecarl/nix#283 merges the stats in the trampoline goal. nixidae/nixidae#1217.
     """
     result = resp.result
-    if result.status != BuildResultStatus.BUILT:
+    built = result.status == BuildResultStatus.BUILT
+    if not built and result.status not in _BUILDER_RAN:
         return resp
     update: dict[str, int] = {}
-    if not result.times_built:
+    if built and not result.times_built:
         update["times_built"] = 1
     if not result.start_time:
         update["start_time"] = start
