@@ -98,24 +98,45 @@ def _linked(links: Path, path: Path) -> Path:
     return entry
 
 
-def test_dying_links_names_only_files_a_delete_leaves_unshared(tmp_path: Path) -> None:
-    links = tmp_path / ".links"
-    links.mkdir()
+def test_a_delete_notes_each_inode_with_another_link(tmp_path: Path) -> None:
     tree = tmp_path / "tree"
     (tree / "sub").mkdir(parents=True)
     (tree / "alone").write_bytes(b"never optimised")
-    (tree / "sub" / "dying").write_bytes(b"only this path uses it")
-    _linked(links, tree / "sub" / "dying")
+    (tree / "sub" / "linked").write_bytes(b"optimised")
+    os.link(tree / "sub" / "linked", tmp_path / "entry")
+    (tree / "target").write_bytes(b"t")
+    os.symlink("target", tree / "symlink")
+    os.link(tree / "symlink", tmp_path / "symlink-entry", follow_symlinks=False)
+    expected = {os.lstat(tree / "sub" / "linked").st_ino, os.lstat(tree / "symlink").st_ino}
+
+    shared: set[int] = set()
+    collect.delete_path(tree, shared)
+
+    assert shared == expected
+
+
+def test_only_the_entries_the_deletes_leave_unshared_go(tmp_path: Path) -> None:
+    """An entry another path shares stays, and so does an entry of no deleted file: that is the sweep's."""
+    links = tmp_path / ".links"
+    links.mkdir()
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "dying").write_bytes(b"only this path uses it")
+    dying = _linked(links, tree / "dying")
     (tree / "shared").write_bytes(b"another store path uses it")
-    _linked(links, tree / "shared")
+    shared_entry = _linked(links, tree / "shared")
     os.link(tree / "shared", tmp_path / "other-path-file")
+    lonely = links / "lonely"
+    lonely.write_bytes(b"dead before this collection")
 
-    st = os.lstat(tree / "sub" / "dying")
-    assert collect.dying_links(tree) == [collect.DyingLink(link_name(tree / "sub" / "dying"), st.st_dev, st.st_ino)]
-    assert collect.dying_links(tmp_path / "gone") == []
+    shared: set[int] = set()
+    collect.delete_path(tree, shared)
+
+    assert collect.unlink_unshared_links(links, shared) == [dying]
+    assert sorted(os.listdir(links)) == sorted([shared_entry.name, lonely.name])
 
 
-def test_dying_links_counts_a_file_the_path_holds_twice(tmp_path: Path) -> None:
+def test_a_file_the_path_holds_twice_frees_its_entry(tmp_path: Path) -> None:
     """Two names in one path and the `.links` entry: three links, and the delete leaves the entry alone.
 
     Measured on dynhetz: 128 of 3000 store paths hold a non-empty file twice.
@@ -128,37 +149,28 @@ def test_dying_links_counts_a_file_the_path_holds_twice(tmp_path: Path) -> None:
     entry = _linked(links, tree / "LICENSE")
     os.link(tree / "LICENSE", tree / "COPYING")
 
-    dying = collect.dying_links(tree)
-    collect.delete_path(tree)
+    shared: set[int] = set()
+    collect.delete_path(tree, shared)
 
-    assert collect.unlink_dead_links(links, dying) == [entry]
+    assert collect.unlink_unshared_links(links, shared) == [entry]
 
 
-def test_unlink_dead_links_spares_a_shared_or_remade_entry(tmp_path: Path) -> None:
+def test_an_entry_shared_again_after_the_delete_stays(tmp_path: Path) -> None:
+    """An import that links a new file to the entry between the delete and the cleanup keeps it."""
     links = tmp_path / ".links"
     links.mkdir()
-    store = tmp_path / "store"
-    store.mkdir()
-    entries = {}
-    for name in ("dying", "remade"):
-        (store / name).write_bytes(name.encode())
-        entries[name] = _linked(links, store / name)
-    dying = collect.dying_links(store)
-    assert {link.name for link in dying} == {entry.name for entry in entries.values()}
-    for name in entries:
-        (store / name).unlink()
-    # After the walk, an optimiser makes the entry again as a new inode: one link, and still not this walk's.
-    entries["remade"].unlink()
-    entries["remade"].write_bytes(b"remade")
+    (tmp_path / "file").write_bytes(b"shared again")
+    entry = _linked(links, tmp_path / "file")
+    shared: set[int] = set()
+    collect.delete_path(tmp_path / "file", shared)
+    os.link(entry, tmp_path / "new-file")
 
-    assert collect.unlink_dead_links(links, dying) == [entries["dying"]]
-    assert os.listdir(links) == [entries["remade"].name]
-    # The same inode, shared again, is spared too.
-    shared = links / "shared"
-    shared.write_bytes(b"shared")
-    os.link(shared, tmp_path / "user")
-    st = os.lstat(shared)
-    assert collect.unlink_dead_links(links, [collect.DyingLink("shared", st.st_dev, st.st_ino)]) == []
+    assert collect.unlink_unshared_links(links, shared) == []
+    assert entry.exists()
+
+
+def test_no_links_directory_frees_nothing(tmp_path: Path) -> None:
+    assert collect.unlink_unshared_links(tmp_path / ".links", {1}) == []
 
 
 def test_the_sweep_needs_the_links_directory(tmp_path: Path) -> None:

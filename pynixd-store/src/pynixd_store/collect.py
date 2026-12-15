@@ -21,12 +21,11 @@ from nix_daemon_protocol.protocol import GCAction, Verbosity
 
 from .errors import PynixdError
 from .hintfmt import magenta
-from .optimise import link_name
 from .temp_roots import COLLECTOR_ACK
 from .utils import NIX32_CHARS
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Mapping
     from pathlib import Path
     from typing import Any
 
@@ -50,7 +49,7 @@ class LinksCleanup(Enum):
 
     #: Nix's: list every `.links` entry after the collection (`gc.cc:846`).
     SWEEP = "sweep"
-    #: Hash each file a delete leaves unshared before it goes, and unlink only that entry (`dying_links`).
+    #: The deletes note each shared inode; one listing finds their entries (`unlink_unshared_links`).
     DYING = "dying"
 
 
@@ -198,7 +197,7 @@ def lock_tmp_dir(path: Path) -> int | None:
     return fd
 
 
-def delete_path(path: Path) -> int:
+def delete_path(path: Path, shared: set[int] | None = None) -> int:
     """`deletePath` with its count of bytes freed (`unix/file-system.cc:155`).
 
     A file counts its size when it has one or two links: two is an optimised
@@ -206,6 +205,8 @@ def delete_path(path: Path) -> int:
     `u+rwx` before the descent. A name that is already gone counts nothing.
     The first failure to unlink is raised after the walk finishes; any other
     failure at once. Each raises Nix's `SysError` text.
+
+    *shared* gets the inode of each file with more than one link, for `unlink_unshared_links`.
     """
     try:
         parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -215,14 +216,14 @@ def delete_path(path: Path) -> int:
         raise sys_error("opening directory", path.parent, exc) from exc
     failures: list[DeleteError] = []
     try:
-        return _delete_at(parent, path.name, path, failures)
+        return _delete_at(parent, path.name, path, failures, shared)
     finally:
         os.close(parent)
         if failures:
             raise failures[0]
 
 
-def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError]) -> int:
+def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError], shared: set[int] | None) -> int:
     try:
         st = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
@@ -231,6 +232,8 @@ def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError]) 
     is_dir = stat.S_ISDIR(st.st_mode)
     if not is_dir and st.st_nlink in {1, 2}:
         freed += st.st_size
+    if not is_dir and st.st_nlink > 1 and shared is not None:
+        shared.add(st.st_ino)
     if is_dir:
         mask = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
         if st.st_mode & mask != mask:
@@ -245,7 +248,7 @@ def _delete_at(parent: int, name: str, path: Path, failures: list[DeleteError]) 
             raise sys_error("opening directory", path, exc) from exc
         try:
             for child in os.listdir(fd):
-                freed += _delete_at(fd, child, path / child, failures)
+                freed += _delete_at(fd, child, path / child, failures, shared)
         finally:
             os.close(fd)
     try:
@@ -307,63 +310,34 @@ def _base_name(path: str) -> str:
     return path.rsplit("/", 1)[-1]
 
 
-@dataclass(frozen=True, slots=True)
-class DyingLink:
-    """A `.links` entry that a delete leaves with no store file: its name, and the inode it must still be."""
-
-    name: str
-    device: int
-    inode: int
-
-
-def dying_links(path: Path) -> list[DyingLink]:
-    """The `.links` entries that deleting *path* leaves unshared, named while the files still exist.
+def unlink_unshared_links(links_dir: Path, shared: Collection[int]) -> list[Path]:
+    """Unlink each `.links` entry whose inode is in *shared* and that has one link left.
 
     A deduplicated file has two links: its store name and its `.links` entry.
     Deleting the store name leaves the entry with one link, and the data stays
-    on disk. Nix finds those entries by listing all of `.links` after every
-    collection (`gc.cc:846`): 21-25 s for 4.4M entries on dynhetz. Hashing
-    only these files costs the bytes the delete frees. The names are counted
-    per inode, because one path often holds a file twice: 128 of 3000 paths on
-    dynhetz. A file with a name outside the path keeps that store name, and a
-    later delete of that name finds the entry alone.
-    """
-    names: dict[tuple[int, int], int] = {}
-    first: dict[tuple[int, int], tuple[Path, int]] = {}
-    pending = [path]
-    while pending:
-        current = pending.pop()
-        try:
-            st = os.lstat(current)
-        except FileNotFoundError:
-            # Gone already: nothing of it is left to free.
-            continue
-        if stat.S_ISDIR(st.st_mode):
-            pending.extend(current / name for name in os.listdir(current))
-        elif (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)) and st.st_nlink >= 2:
-            key = (st.st_dev, st.st_ino)
-            names[key] = names.get(key, 0) + 1
-            first.setdefault(key, (current, st.st_nlink))
-    return [DyingLink(link_name(current), *key) for key, (current, nlink) in first.items() if nlink - names[key] == 1]
-
-
-def unlink_dead_links(links_dir: Path, dying: Iterable[DyingLink]) -> list[Path]:
-    """Unlink each entry of *dying* that is still the same inode, and now has one link.
-
-    The inode check spares an entry that an optimiser made again under the
-    same name. A link count above one spares an entry a new file shares.
+    on disk. Nix finds those entries with a stat of every entry after every
+    collection (`gc.cc:846`): 4.6 s for 439k entries on dynhetz, 21-25 s for
+    4.4M. The listing alone gives each entry's inode (`d_ino`) in 0.2 s for
+    439k, so only the entries of the files the deletes saw get a stat. One
+    path often holds a file twice (128 of 3000 paths on dynhetz), and the link
+    count after all the deletes answers for that.
     """
     unlinked: list[Path] = []
-    for link in dying:
-        entry = links_dir / link.name
-        try:
-            st = os.lstat(entry)
-            if (st.st_dev, st.st_ino) != (link.device, link.inode) or st.st_nlink != 1:
+    try:
+        listing = os.scandir(links_dir)
+    except FileNotFoundError:
+        return unlinked
+    with listing as entries:
+        for entry in entries:
+            if entry.inode() not in shared:
                 continue
-            os.unlink(entry)
-        except FileNotFoundError:
-            continue
-        unlinked.append(entry)
+            try:
+                if entry.stat(follow_symlinks=False).st_nlink != 1:
+                    continue
+                os.unlink(entry.path)
+            except FileNotFoundError:
+                continue
+            unlinked.append(links_dir / entry.name)
     return unlinked
 
 

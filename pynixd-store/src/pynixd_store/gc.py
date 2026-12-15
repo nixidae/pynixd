@@ -141,7 +141,7 @@ def take_until_freed(ordered: Iterable[str], store_dir: Path, need: int) -> tupl
     17.2 GB of NAR and 144 MB of blocks, and a file `.links` shares with a
     live path frees nothing. So the walk counts `st_blocks` of each inode
     once the prefix holds every name of it but one: the last is its `.links`
-    entry, which the collector unlinks with it (`dying_links`). Compression
+    entry, which the collector unlinks with it (`unlink_unshared_links`). Compression
     still overstates the bytes; the run's settled reading answers for that.
     Reads the file system: call it in a thread.
     """

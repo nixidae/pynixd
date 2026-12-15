@@ -96,7 +96,7 @@ class OverlayContent(DiskContent):
         #: `_remountRequired`: a delete went through the upper layer, and the mount does not see it yet.
         self.remount_required = False
 
-    async def remove(self, base_name: str) -> int:
+    async def remove(self, base_name: str, shared: set[int] | None = None) -> int:
         """`LocalOverlayStore::deleteStorePath` (`local-overlay-store.cc:214`).
 
         A path the upper layer lacks keeps its files. A path both layers hold
@@ -111,10 +111,10 @@ class OverlayContent(DiskContent):
         if not await anyio.to_thread.run_sync(os.path.lexists, self.overlay.upper_path(base_name)):
             return 0
         if await self._lower_holds(f"{self.layout.store_dir}/{base_name}"):
-            freed = await anyio.to_thread.run_sync(collect.delete_path, self.overlay.upper_path(base_name))
+            freed = await anyio.to_thread.run_sync(collect.delete_path, self.overlay.upper_path(base_name), shared)
             self.remount_required = True
             return freed
-        return await super().remove(base_name)
+        return await super().remove(base_name, shared)
 
     async def _lower_holds(self, path: str) -> bool:
         lower = self.engine.lower

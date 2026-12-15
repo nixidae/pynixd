@@ -31,7 +31,6 @@ from .optimise import render_size
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from .collect import Report
     from .engine import StoreEngine
@@ -68,6 +67,8 @@ class Collection:
     #: Paths whose whole closure is in `alive`, so marking them again adds nothing.
     closed: set[str] = field(default_factory=set)
     referrers: dict[str, set[str]] = field(default_factory=dict)
+    #: The inode of each deleted file that had more than one link, for `LinksCleanup.DYING`.
+    shared: set[int] = field(default_factory=set)
 
     @property
     def whole_store(self) -> bool:
@@ -104,6 +105,8 @@ class Collection:
                 await self._specific(self.options.paths)
         except _LimitReached:
             pass
+        finally:
+            await self._unlink_dying_links()
         if self.deletes:
             await self.engine.db.nix.forget_dead_drv_traces()
         if self.options.action == GCAction.RETURN_LIVE:
@@ -401,9 +404,8 @@ class Collection:
         try:
             await self.report(Verbosity.INFO, f"deleting '{path}'")
             self.results.paths.add(path)
-            dying = await self._dying_links(real_path)
             try:
-                freed = await self.engine.delete_store_path(base_name)
+                freed = await self.engine.delete_store_path(base_name, self.shared if self._frees_dying else None)
             except collect.DeleteError as exc:
                 what = "store path" if known else "garbage in store directory"
                 exc.with_trace(f"While deleting {what} {collect.path_fmt(real_path)}")
@@ -411,27 +413,33 @@ class Collection:
         finally:
             if held is not None:
                 os.close(held)
-        if dying:
-            unlinked = await anyio.to_thread.run_sync(collect.unlink_dead_links, layout.links_dir, dying)
-            for link in unlinked:
-                await self.report(Verbosity.TALKATIVE, f'deleting unused link "{link}"')
         self.results.bytes_freed += freed
         if self.results.bytes_freed > self.options.max_freed:
             await self.report(Verbosity.INFO, f"deleted more than {self.options.max_freed} bytes; stopping")
             raise _LimitReached
 
-    async def _dying_links(self, real_path: Path) -> list[collect.DyingLink]:
-        """The `.links` entries deleting *real_path* frees, when this collection frees them one by one.
+    @property
+    def _frees_dying(self) -> bool:
+        return self.options.links is collect.LinksCleanup.DYING and self.engine.keeps_files
 
-        A file the walk cannot read keeps its entry: the next full sweep frees it, so the delete goes on.
+    async def _unlink_dying_links(self) -> None:
+        """`LinksCleanup.DYING`: the `.links` entries of the deleted files that no store file shares any more.
+
+        It runs after a failed delete too, for the paths that went before it. An entry it cannot read stays
+        for the next sweep, so its failure fails nothing.
         """
-        if self.options.links is not collect.LinksCleanup.DYING or not self.engine.keeps_files:
-            return []
+        if not self.shared:
+            return
+        links_dir = self.engine.layout.links_dir
         try:
-            return await anyio.to_thread.run_sync(collect.dying_links, real_path)
+            unlinked = await anyio.to_thread.run_sync(collect.unlink_unshared_links, links_dir, self.shared)
         except OSError as exc:
-            await self.report(Verbosity.ERROR, f"cannot name the links of {collect.path_fmt(real_path)}: {exc}")
-            return []
+            await self.report(Verbosity.ERROR, f"cannot free the links in {collect.path_fmt(links_dir)}: {exc}")
+            return
+        finally:
+            self.shared.clear()
+        for link in unlinked:
+            await self.report(Verbosity.TALKATIVE, f'deleting unused link "{link}"')
 
     async def _sweep_links(self) -> None:
         """The `.links` sweep (`gc.cc:896`): an entry with one link is no file's any more."""

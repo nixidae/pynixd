@@ -291,14 +291,15 @@ class StoreEngine:
         """The names in the store directory, as the collector's walk reads them (`gc.cc:829`)."""
         return await self.content.entries()
 
-    async def delete_store_path(self, base_name: str) -> int:
+    async def delete_store_path(self, base_name: str, shared: set[int] | None = None) -> int:
         """`LocalStore::deleteStorePath` (`local-store.cc:408`): delete one name of the store directory; the bytes freed.
 
         A farm path's files are the farm's: this store frees nothing of them.
+        *shared* gets the inode of each deleted file with more than one link.
         """
         if self.lower is not None and self.lower.holds_name(base_name):
             return 0
-        return await self.content.remove(base_name)
+        return await self.content.remove(base_name, shared)
 
     async def query_valid_derivers(self, path: str) -> set[StorePath]:
         """`LocalStore::queryValidDerivers`: the valid derivations that name *path* as an output; both stores."""
@@ -805,7 +806,7 @@ class StoreEngine:
             return collect.GCResults()
         state_dir = self.layout.state_dir
         if options.action in {GCAction.DELETE_DEAD, GCAction.DELETE_SPECIFIC}:
-            await anyio.to_thread.run_sync(collect.delete_path, state_dir / "db" / "reserved")
+            await anyio.to_thread.run_sync(collect.delete_path, state_dir / "db" / "reserved", None)
         gc_lock = await anyio.to_thread.run_sync(verify.open_gc_lock, state_dir)
         try:
             if not await anyio.to_thread.run_sync(collect.try_gc_lock_exclusive, gc_lock):

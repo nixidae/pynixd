@@ -109,28 +109,19 @@ def import_paths(store: Path, paths: Sequence[Path], dedup: Dedup) -> dict[str, 
 
 
 def gc_paths(store: Path, paths: Sequence[Path], cleanup: collect.LinksCleanup) -> dict[str, float | int]:
-    """The deletes, then the `.links` cleanup; `cleanup_s` is the cleanup's share of the wall time.
-
-    DYING names its links before each delete, so that hashing counts in `cleanup_s` too.
-    """
+    """The deletes, then the `.links` cleanup; `cleanup_s` is the cleanup's share of the wall time."""
     freed = 0
-    cleanup_s = 0.0
-    dying: list[collect.DyingLink] = []
+    shared: set[int] | None = set() if cleanup is collect.LinksCleanup.DYING else None
     for source in paths:
         real = store / source.name
-        if not real.exists():
-            continue
-        if cleanup is collect.LinksCleanup.DYING:
-            started = time.monotonic()
-            dying.extend(collect.dying_links(real))
-            cleanup_s += time.monotonic() - started
-        freed += collect.delete_path(real)
+        if real.exists():
+            freed += collect.delete_path(real, shared)
     started = time.monotonic()
-    if cleanup is collect.LinksCleanup.DYING:
-        unlinked = len(collect.unlink_dead_links(_links_dir(store), dying))
-    else:
+    if shared is None:
         unlinked = len(collect.sweep_unused_links(_links_dir(store)).unlinked)
-    cleanup_s += time.monotonic() - started
+    else:
+        unlinked = len(collect.unlink_unshared_links(_links_dir(store), shared))
+    cleanup_s = time.monotonic() - started
     return {"freed_bytes": freed, "links_unlinked": unlinked, "cleanup_s": round(cleanup_s, 3)}
 
 
