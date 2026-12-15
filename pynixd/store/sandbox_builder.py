@@ -338,12 +338,12 @@ class SandboxBuilder:
         through *service*, the service of the build's job; a build no front asked for (`None`) serves the
         instance's.
         """
+        drv_path = str(request.drv_path)
         recursive = None
         if self.recursive is not None:
             recursive = self.recursive.server(
-                service if service is not None else self.recursive.instance_service, self.target.engine
+                service if service is not None else self.recursive.instance_service, self.target.engine, drv_path
             )
-        drv_path = str(request.drv_path)
         realised = await self._realised(request)
         checking = request.build_mode == BuildMode.CHECK
         repairing = request.build_mode == BuildMode.REPAIR

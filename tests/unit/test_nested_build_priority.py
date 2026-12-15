@@ -7,16 +7,28 @@ no slot free, and every build waits for ever.
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
+
 import anyio
 import pytest
 
-from nix_daemon_protocol.ids import BuildId, RequestId
+from nix_daemon_protocol.ids import BuildId, RequestId, StoreId
 from pynixd.answer import Answer
 from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.build_result import failure
+from pynixd.config import PynixdSettings
 from pynixd.connection import ClientConn
-from pynixd.scheduler import nest, waits_on_nested
+from pynixd.context import PynixdContext
+from pynixd.recursive import RestrictedProxy
+from pynixd.scheduler import nest, running_builds, waits_on_nested
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildDerivationResponse, BuildMode, StorePath
+from pynixd.wire import BytesReader, BytesWriter
+from pynixd_store.builder.restriction import RestrictionContext
+
+if TYPE_CHECKING:
+    from pynixd.service import StoreService
+    from pynixd_store.engine import StoreEngine
 
 
 def _build(build_id: int, name: str) -> QueuedBuild:
@@ -65,6 +77,29 @@ async def test_a_nested_build_goes_first_and_frees_its_outer_builds_slot() -> No
     queue._queue.extend([_build(6, "aardvark"), deep])
     # Nix's order is by name; depth comes before it.
     assert [b.build_id for b in await queue.get_pending()] == [deep.build_id, BuildId(6)]
+
+
+@pytest.mark.anyio
+async def test_a_local_recursive_session_frees_its_outer_builds_slot() -> None:
+    """#1616: only a build pod's session named its outer build, so a local recursive-nix build held its slot."""
+    outer = _running(_build(1, "outer"))
+    outer.assigned_store_id = StoreId("local")
+    nested = _build(2, "inner")
+    restriction = RestrictionContext(set(), None, lambda path: Path("/nix/store") / path.name, submitting=False)
+    proxy = RestrictedProxy(
+        BytesReader(b""),
+        BytesWriter(),
+        PynixdContext(settings=PynixdSettings(), _stores={}),
+        restriction,
+        cast("StoreService", None),
+        cast("StoreEngine", None),
+        str(outer.request.drv_path),
+    )
+
+    nest(nested, [outer, nested], [proxy.client])
+
+    assert nested.nested_in == {outer.build_id}
+    assert running_builds([outer, nested]) == {}
 
 
 @pytest.mark.anyio

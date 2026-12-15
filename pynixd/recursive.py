@@ -138,11 +138,14 @@ class RestrictedProxy(DaemonProxy):
         restriction: RestrictionContext,
         service: StoreService,
         engine: StoreEngine,
+        serves: str,
     ):
         self._service = service
         self._target = engine
         # `processConnection` watches no hangup in recursive mode (`daemon.cc:1016`).
         super().__init__(reader, writer, ctx, role=Role.USER, username="recursive-nix", transport="recursive")
+        # The outer build: a build this session asks for is nested in it, and its slot is free meanwhile (#1616).
+        self.client.serves_build = serves
         self.restriction = restriction
         self._adding: list[str] | None = None
 
@@ -461,8 +464,9 @@ class RecursiveNix:
     def __init__(self, ctx: PynixdContext) -> None:
         self._ctx = ctx
 
-    def server(self, service: StoreService, engine: StoreEngine) -> RecursiveServer:
-        return restricted_server(self._ctx, service, engine)
+    def server(self, service: StoreService, engine: StoreEngine, serves: str) -> RecursiveServer:
+        """The server of the recursive-nix build of the derivation *serves*."""
+        return restricted_server(self._ctx, service, engine, serves)
 
     @property
     def instance_service(self) -> StoreService:
@@ -470,7 +474,7 @@ class RecursiveNix:
         return served(self._ctx)
 
 
-def restricted_server(ctx: PynixdContext, service: StoreService, engine: StoreEngine) -> RecursiveServer:
+def restricted_server(ctx: PynixdContext, service: StoreService, engine: StoreEngine, serves: str) -> RecursiveServer:
     """The `RecursiveServer` for one recursive-nix build into *engine*: its nested builds go through *service*'s
     `builds`."""
 
@@ -486,6 +490,7 @@ def restricted_server(ctx: PynixdContext, service: StoreService, engine: StoreEn
                     restriction,
                     service,
                     engine,
+                    serves,
                 )
                 await proxy.run()
             except Exception:

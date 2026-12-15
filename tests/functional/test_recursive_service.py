@@ -43,7 +43,8 @@ class _Servers:
     def __init__(self) -> None:
         self.instance_service = INSTANCE
 
-    def server(self, service: StoreService, engine: StoreEngine) -> tuple[str, StoreService, StoreEngine]:
+    def server(self, service: StoreService, engine: StoreEngine, serves: str) -> tuple[str, StoreService, StoreEngine]:
+        assert serves == str(_request().drv_path)
         return ("server", service, engine)
 
 
