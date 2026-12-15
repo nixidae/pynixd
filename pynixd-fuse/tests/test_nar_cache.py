@@ -3,7 +3,9 @@ holds."""
 
 from __future__ import annotations
 
+import errno
 import os
+import tempfile
 from typing import TYPE_CHECKING
 
 import pytest
@@ -157,7 +159,7 @@ def _nowait(cached: int | None) -> Callable[[int, list[bytearray], int, int], in
     def preadv(fd: int, buffers: list[bytearray], offset: int, flags: int) -> int:
         assert flags == os.RWF_NOWAIT
         if cached == 0:
-            raise BlockingIOError
+            raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
         [buffer] = buffers
         view = memoryview(buffer)[: len(buffer) if cached is None else cached]
         return real(fd, [view], offset, flags)
@@ -180,3 +182,16 @@ async def test_a_read_returns_the_range_however_much_is_cached(
         assert await pread(fd, length, len(data) - 2) == data[-2:][:length]
     finally:
         os.close(fd)
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/shm"), reason="no tmpfs at /dev/shm")
+async def test_a_read_works_where_the_filesystem_refuses_nowait() -> None:
+    """tmpfs answers `RWF_NOWAIT` with EOPNOTSUPP, not EAGAIN: the read goes to a thread."""
+    data = os.urandom(64)
+    fd, name = tempfile.mkstemp(dir="/dev/shm")
+    try:
+        os.write(fd, data)
+        assert await pread(fd, 16, 8) == data[8:24]
+    finally:
+        os.close(fd)
+        os.unlink(name)

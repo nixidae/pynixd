@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import errno
 import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
@@ -225,7 +226,10 @@ async def pread(fd: int, length: int, offset: int) -> bytes:
         buffer = bytearray(length)
         try:
             done = os.preadv(fd, [buffer], offset, os.RWF_NOWAIT)
-        except BlockingIOError:
+        except OSError as e:
+            # EAGAIN: not in the page cache. EOPNOTSUPP: a filesystem without `RWF_NOWAIT`, tmpfs among them.
+            if e.errno not in {errno.EAGAIN, errno.EOPNOTSUPP}:
+                raise
             done = 0
         if done == length:
             return bytes(buffer)
