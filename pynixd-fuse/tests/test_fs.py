@@ -24,7 +24,7 @@ import pytest
 
 import pynixd_fuse.fs
 from pynixd_fuse import mounted
-from pynixd_fuse.fs import StoreFS
+from pynixd_fuse.fs import StoreFS, _Path
 from pynixd_fuse.nar_cache import CACHE_BYTES
 from pynixd_fuse.negative import Misses
 from pynixd_fuse.retry import Retry
@@ -36,7 +36,7 @@ from pynixd_store.signing import PublicKey, SecretKey, sign_path_info
 from pynixd_store.utils import nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 
 pytestmark = [
     pytest.mark.anyio,
@@ -456,6 +456,65 @@ async def test_an_unwritable_cache_is_eio(store: anyio.Path, source: Memory, cac
     finally:
         cache.chmod(0o700)
     assert await (store / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+
+
+class _Watched(StoreFS):
+    """A view that tells a test when the kernel's `forget` arrives, and when the view drops a path."""
+
+    def __init__(self, source: Memory, cache: Path) -> None:
+        super().__init__(source, {"test-1": _public(KEY)}, cache, FAST, prefetch=False)
+        self.forgot = anyio.Event()
+        self.dropped = anyio.Event()
+
+    async def forget(self, inode_list: Sequence[tuple[pyfuse3.InodeT, int]]) -> None:
+        await super().forget(inode_list)
+        self.forgot.set()
+
+    def _drop(self, path: _Path) -> None:
+        super()._drop(path)
+        self.dropped.set()
+
+
+async def _invalidate(parent: int, name: str) -> None:
+    """Make the kernel drop *name*'s entry, and with it the inode, which it then forgets."""
+    await anyio.to_thread.run_sync(pyfuse3.invalidate_entry, parent, name.encode(), 0)
+
+
+async def test_a_forgotten_path_leaves_nothing_behind(tmp_path: Path, source: Memory, cache: Path) -> None:
+    at = anyio.Path(tmp_path / "mnt")
+    await at.mkdir()
+    fs = _Watched(source, cache)
+    async with fs, mounted(fs, Path(at), ["ro"]):
+        top = (await (at / SIGNED).stat()).st_ino
+        bin_ = (await (at / SIGNED / "bin").stat()).st_ino
+        assert await (at / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+        await anyio.to_thread.run_sync(_raw_entries, at / SIGNED)
+        await _invalidate(bin_, "demo")
+        for name in ("bin", "doc", "empty", "lib"):
+            await _invalidate(top, name)
+        await _invalidate(pyfuse3.ROOT_INODE, SIGNED)
+        with anyio.fail_after(10):
+            await fs.dropped.wait()
+        assert (fs._by_name, fs._paths, fs._bases, fs._lookups, fs._nars) == ({}, [], [], {}, {})
+        # Asked again, the path comes back under new inodes, and its NAR from the disk cache.
+        assert (await (at / SIGNED).stat()).st_ino != top
+        assert await (at / SIGNED / "bin" / "demo").read_bytes() == b"hello"
+        assert (source.calls["nar_info"], source.calls["nar"]) == (2, 1)
+
+
+async def test_a_listed_entry_holds_its_path(tmp_path: Path, source: Memory, cache: Path) -> None:
+    """Each entry a listing gives the kernel is a lookup: forgetting one of them keeps the rest of the path."""
+    at = anyio.Path(tmp_path / "mnt")
+    await at.mkdir()
+    fs = _Watched(source, cache)
+    async with fs, mounted(fs, Path(at), ["ro"]):
+        top = (await (at / SIGNED).stat()).st_ino
+        await anyio.to_thread.run_sync(_raw_entries, at / SIGNED)
+        await _invalidate(top, "doc")
+        with anyio.fail_after(10):
+            await fs.forgot.wait()
+        assert not fs.dropped.is_set()
+        assert await (at / SIGNED / "lib").readlink() == anyio.Path("bin")
 
 
 async def test_unmount_during_a_download_ends_the_reader(tmp_path: Path, source: Memory, cache: Path) -> None:

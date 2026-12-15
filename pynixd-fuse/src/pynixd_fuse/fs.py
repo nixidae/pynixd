@@ -217,12 +217,14 @@ class StoreFS(Operations):
         self._files = OpenFiles()
         self._retry = retry
         self._nars: dict[str, _Nar] = {}
-        self._refused: set[int] = set()
-        """The paths whose source served a NAR that does not check."""
+        self._refused: set[str] = set()
+        """The paths whose source served a NAR that does not check, by base name: it outlives their inodes."""
         self._verifying = SingleFlight[str, _Nar]()
         self._by_name: dict[str, _Path] = {}
         self._bases: list[int] = []
         self._paths: list[_Path] = []
+        self._lookups: dict[int, int] = {}
+        """The kernel's lookup count of each path's inodes together, by base: the view forgets a path at zero."""
         self._next_inode = pyfuse3.ROOT_INODE + 1
         self._loading = SingleFlight[str, _Path | None]()
         self._listings: dict[int, _Listing] = {}
@@ -278,7 +280,18 @@ class StoreFS(Operations):
         self._bases.append(path.base)
         self._paths.append(path)
         self._by_name[base_name] = path
+        self._lookups[path.base] = 0
         return path
+
+    def _drop(self, path: _Path) -> None:
+        """Forget *path*: the kernel holds none of its inodes. A later lookup gives it new ones."""
+        del self._lookups[path.base]
+        at = bisect.bisect_left(self._bases, path.base)
+        del self._bases[at], self._paths[at]
+        if self._by_name.get(path.info.path.name) is path:
+            del self._by_name[path.info.path.name]
+        self._prefetched.discard(path.base)
+        self._nars.pop(cache_key(path.info), None)
 
     async def __aenter__(self) -> Self:
         await self._disk.scan()
@@ -336,7 +349,7 @@ class StoreFS(Operations):
         if nar is not None:
             self._disk.use(key)
             return nar
-        if path.base in self._refused:
+        if path.info.path.name in self._refused:
             raise pyfuse3.FUSEError(errno.EIO)
         return await self._verifying.run(key, lambda: self._verify(path, key))
 
@@ -344,7 +357,9 @@ class StoreFS(Operations):
         nar = await self._reuse(path, key)
         if nar is None:
             nar = await self._fetch_nar(path, key)
-        self._nars[key] = nar
+        # A path the kernel forgot during the download keeps its NAR on disk, not its tree in memory.
+        if path.base in self._lookups:
+            self._nars[key] = nar
         return nar
 
     async def _reuse(self, path: _Path, key: str) -> _Nar | None:
@@ -403,7 +418,7 @@ class StoreFS(Operations):
             await anyio.to_thread.run_sync(_install, part, self._disk.file(key))
         except NarRefused as e:
             await self._drop_part(part)
-            self._refused.add(path.base)
+            self._refused.add(path.info.path.name)
             _log.warning("fuse_nar_refused", path=path.info.path.name, error=str(e))
             raise pyfuse3.FUSEError(errno.EIO) from None
         except OSError as e:
@@ -443,16 +458,32 @@ class StoreFS(Operations):
             if base_name in self._misses:
                 return absent(self._misses.ttl)
             path = await self._load(base_name)
+            # The kernel can forget a path while a lookup waits for it to load.
+            while path is not None and path.base not in self._lookups:
+                path = await self._load(base_name)
             if path is None:
                 self._misses.add(base_name)
                 return absent(self._misses.ttl)
             self._start_prefetch(path)
+            self._lookups[path.base] += 1
             return attributes(path.base, path.nodes[ROOT])
         path, node = self._resolve(parent_inode)
         index = node.children.get(name)
         if index is None:
             return absent(ENTRY_TIMEOUT)
+        self._lookups[path.base] += 1
         return attributes(path.base + index, path.nodes[index])
+
+    async def forget(self, inode_list: Sequence[tuple[pyfuse3.InodeT, int]]) -> None:
+        for inode, count in inode_list:
+            try:
+                path, _ = self._resolve(inode)
+            except pyfuse3.FUSEError:
+                # The store directory, or a path forgotten already.
+                continue
+            self._lookups[path.base] -= count
+            if self._lookups[path.base] <= 0:
+                self._drop(path)
 
     async def readlink(self, inode: pyfuse3.InodeT, ctx: pyfuse3.RequestContext) -> pyfuse3.FileNameT:
         _, node = await self._verified(inode)
@@ -519,6 +550,10 @@ class StoreFS(Operations):
                 inode, node = listing.base + index, listing.nodes[index]
             if not pyfuse3.readdir_reply(token, pyfuse3.FileNameT(name), attributes(inode, node), offset + 1):
                 return
+            # Each entry the reply takes is a lookup, but `.` and `..`: `fuse_direntplus_link` (`fs/fuse/readdir.c`)
+            # returns before it counts those.
+            if offset >= DOTS:
+                self._lookups[listing.base] += 1
 
     async def statfs(self, ctx: pyfuse3.RequestContext) -> pyfuse3.StatvfsData:
         """A NAR holds no free space and no inode count: the view reports what it serves, and nothing free."""

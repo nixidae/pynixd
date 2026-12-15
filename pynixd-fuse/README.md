@@ -27,6 +27,10 @@ file is, so the view refuses a cache directory that another user owns or can
 write to. The cache keeps to a byte budget (8 GiB by default) and evicts the
 least recently used NAR that no read holds. A prefetch evicts nothing.
 
+The view keeps a path's tree in memory, about 280 bytes a file, while the
+kernel holds an inode of it. When the kernel forgets the last one, the view
+forgets the path, and the next lookup asks the cache for it again.
+
 A path the cache does not have stays absent for an hour, Nix's
 `narinfo-cache-negative-ttl`. A fault of the cache is EIO and is asked again.
 
