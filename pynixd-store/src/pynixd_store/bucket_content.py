@@ -363,11 +363,18 @@ class BucketContent(Attached):
         No path's NAR needs hashing again: an object commits whole, after its check, and a path is valid only
         after that. A row whose path is not valid goes with its narinfo, and with its object when no other row
         names it. It answers the removed paths, and keeps none.
+
+        A bucket that refuses one remove leaves that row for the next start: the store starts and serves what is
+        whole. Raising instead stopped every start the same way.
         """
         del since
         removed: list[str] = []
         for path, _url in await self.engine.db.bucket_nar.unfinished():
-            await self.remove(path.rsplit("/", 1)[-1])
+            try:
+                await self.remove(path.rsplit("/", 1)[-1])
+            except BucketFault as fault:
+                log.warning("bucket_recover_refused", path=path, error=str(fault))
+                continue
             removed.append(path)
         return removed, []
 

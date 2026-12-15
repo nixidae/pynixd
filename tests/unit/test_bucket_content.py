@@ -510,6 +510,23 @@ async def test_a_delete_that_stops_is_finished_by_the_sweep(tmp_path: Path) -> N
         assert _objects(cache) == []
 
 
+async def test_a_sweep_the_bucket_refuses_keeps_the_row_and_the_store_starts(tmp_path: Path) -> None:
+    # A refused DELETE in recovery made every start of central fail again: CrashLoopBackOff.
+    nar = _nar(b"half deleted\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        _content(engine).bucket = _Failing(cache, "delete_nar")
+        await engine.db.nix.invalidate_path(HELLO)
+        with pytest.raises(BucketFault, match="on purpose"):
+            await engine.delete_store_path(StorePath(path=HELLO).name)
+        _content(engine).bucket = _Failing(cache, "delete_nar")
+        assert await engine.check_after_unclean_stop(0) == ([], [])
+        assert await engine.db.bucket_nar.find(HELLO) is not None
+        # The next start, with a bucket that answers, finishes it.
+        assert await engine.check_after_unclean_stop(0) == ([HELLO], [])
+        assert _objects(cache) == []
+
+
 @asynccontextmanager
 async def _disk(root: Path) -> AsyncIterator[StoreEngine]:
     """A store with files, the oracle of a dump add."""
