@@ -19,10 +19,10 @@ if TYPE_CHECKING:
     from types import TracebackType
 
 CHUNK = 1024 * 1024
-"""What `BlockingReader` asks for at once: one hop to the event loop per frame or decoded piece, not per NAR token.
+"""What `BlockingReader` gathers per hop to the event loop: one hop per MiB, not per NAR token or client frame.
 
-A source answers with what it has, at most this: a client's frame (32 KiB from Nix), or one piece of a decoded
-cache NAR (`NAR_PIECE`, 1 MiB). At 64 KiB, a piece took 16 hops, and a busy loop made each one wait its turn.
+A source answers with what it has, at most what is asked: a client's frame (32 KiB from Nix), or one piece of a
+decoded cache NAR (`NAR_PIECE`, 1 MiB). At 64 KiB, a piece took 16 hops, and a busy loop made each one wait its turn.
 """
 
 
@@ -160,9 +160,10 @@ class Pieces:
 class BlockingReader:
     """The sync `read` that `restore_path` takes, over a source, for a worker thread.
 
-    It asks the event loop for `CHUNK` bytes at a time and serves the parser's
-    small reads from that. What it reads ahead past the archive is lost, so a
-    source shared with a next record goes in `Bounded` first.
+    It asks the event loop for `CHUNK` bytes at a time, gathered from as many reads of the source as that takes,
+    and serves the parser's small reads from that. One hop per 32 KiB client frame halved an import's speed
+    (723 MiB: 520 against 1250 MiB/s, nixidae/nixidae#1942). What it reads ahead past the archive is lost, so
+    a source shared with a next record goes in `Bounded` first.
     """
 
     def __init__(self, source: Source) -> None:
@@ -171,7 +172,10 @@ class BlockingReader:
 
     def __call__(self, n: int) -> bytes:
         if not self._buffer:
-            self._buffer = memoryview(anyio.from_thread.run(self._source.read, CHUNK))
+            self._buffer = memoryview(anyio.from_thread.run(self._fill))
         out = bytes(self._buffer[:n])
         self._buffer = self._buffer[n:]
         return out
+
+    async def _fill(self) -> bytes:
+        return (await read_up_to(self._source, CHUNK))[0]
