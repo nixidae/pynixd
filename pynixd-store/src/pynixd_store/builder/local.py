@@ -803,6 +803,14 @@ async def build(
         redirected = {path: scratch[name] for name, path in known.items() if path != scratch[name]}
         for path in redirected.values():
             await anyio.to_thread.run_sync(delete_path, layout.real_path(path))
+        # A floating output builds at a fixed fallback path that no output lock covers, and a build killed mid-way
+        # leaves it in the store: Nix then fails every later build of the derivation (Lillecarl/nix#433, #1400).
+        # The lock keeps a concurrent build of the same derivation from losing its scratch output to this delete.
+        floating = [PathLock(layout.real_path(scratch[name])) for name in drv.outputs if name not in known]
+        await acquire_all(floating)
+        locks.extend(floating)
+        for lock in floating:
+            await anyio.to_thread.run_sync(delete_path, lock.path)
         inputs = await engine.query_closure(sorted(str(p) for p in drv.input_srcs))
         # An invalid path drops out of the closure, as Nix ignores `InvalidPath` here.
         sandbox_closure = await engine.query_closure(sorted(_sandbox_store_paths(settings, store_dir)))

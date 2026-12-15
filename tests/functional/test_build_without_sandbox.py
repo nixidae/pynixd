@@ -19,8 +19,10 @@ import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_dir import real_store_dir, set_real_store_dir, set_store_dir, store_dir
+from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.store import local_store_for
+from pynixd_store.builder.outputs import fallback_path
 from tests._conftest.config import NIX_GIT_BIN
 from tests._conftest.constants import _NO_PROBE_FEATURE_MATRIX
 from tests._conftest.helpers import rmtree_robust
@@ -178,6 +180,32 @@ async def test_an_unsandboxed_build_runs_on_the_host_as_the_daemons_does(tmp_pat
         assert here["valid"] == there["valid"]
         assert here["refs"] == there["refs"]
         assert here["log"] == there["log"] == ["unsandboxed-probe> built on host"]
+
+
+async def test_a_stale_scratch_path_of_a_floating_output_is_deleted_before_the_build(tmp_path: Path) -> None:
+    """#1400: a build killed mid-way leaves its floating output's scratch path in the store, unregistered."""
+    floating = _drv(
+        "floating-scratch",
+        "echo $out\necho built > $out",
+        '__contentAddressed = true; outputHashMode = "recursive"; outputHashAlgo = "sha256";',
+    )
+    async with _serve(tmp_path, Side.pynixd, "false", experimental_features=("ca-derivations",)) as (nix, env, state):
+        _rc, drv, _err, _both = await run_subproc(
+            [*nix[:1], "eval", *nix[1:], "--raw", "--expr", f"({floating}).drvPath"], env=dict(env), nix_config=ALONE
+        )
+        store = state.parent.parent / "store"
+        drv_path = StorePath(drv.strip())
+        scratch = fallback_path(drv_path, "out", drv_path.base_name().removesuffix(".drv"), str(store))
+        (store / scratch.name / "bin").mkdir(parents=True)
+        rc, out, _err, both = await run_subproc(
+            [*nix[:1], "build", *nix[1:], "--no-link", "--print-out-paths", "--print-build-logs", "--expr", floating],
+            env=dict(env),
+            nix_config=ALONE,
+            expected_retcode=None,
+        )
+        assert f"floating-scratch> {store / scratch.name}" in both, both
+        assert rc == 0, f"a stale scratch path failed the build:\n{both}"
+        assert (store / out.strip().rsplit("/", 1)[-1]).read_text() == "built\n"
 
 
 # `dev` refers to itself, and `out` to itself and to `dev`: each hash the build sees moves back.
