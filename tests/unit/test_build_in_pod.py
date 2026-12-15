@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
-from nix_daemon_protocol.logs import ActivityField, LogResult
-from nix_daemon_protocol.protocol import FieldType, ResultType
+from nix_daemon_protocol.logs import ActivityField, LogResult, LogStartActivity
+from nix_daemon_protocol.protocol import ActivityType, FieldType, ResultType, Verbosity
 from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.serde import BuildResultStatus, StorePath
 from pynixd.store.build_pod_parts import PodDisrupted, PodUnplaced
@@ -98,6 +98,7 @@ async def test_a_failed_build_in_a_pod_leaves_the_lines_it_printed_here() -> Non
     """The local store keeps the log a client saw, as for any builder (nixidae/nixidae#1760)."""
 
     async def prints(sink: LogSink) -> None:
+        await sink.send(LogStartActivity(act_id=1, level=Verbosity.INFO, type=ActivityType.BUILD, text="building"))
         for text in ("line-one", "line-two"):
             await sink.send(
                 LogResult(

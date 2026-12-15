@@ -9,12 +9,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 import anyio
+import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.logs import ActivityField, LogResult, LogStartActivity, LogStopActivity
 from nix_daemon_protocol.protocol import ActivityType, FieldType, ResultType, Verbosity
-from pynixd import wire
+from pynixd import builders, wire
 from pynixd.build_queue import BuildQueue
+from pynixd.builders import _OutputClock
 from pynixd.serde import BuildDerivationResponse, BuildResult, BuildResultStatus
 from pynixd.serde.context import WriteContext
 from tests._conftest.execution import FakeLocal, Logs, fake_executor, queued
@@ -29,6 +31,8 @@ if TYPE_CHECKING:
 BUILDER = StoreId("builder1")
 LINE = "compiling chrome"
 ACTIVITY = 7
+LOCAL = 42
+"""The id this daemon gives the builder's activity."""
 
 
 class Client:
@@ -42,12 +46,16 @@ class Client:
             self.got_line.set()
 
 
-def _line() -> LogResult:
+def _line(act_id: int = ACTIVITY, text: str = LINE) -> LogResult:
     return LogResult(
-        act_id=ACTIVITY,
+        act_id=act_id,
         result_type=ResultType.BUILD_LOG_LINE,
-        fields=[ActivityField(type=FieldType.STRING, valstr=LINE)],
+        fields=[ActivityField(type=FieldType.STRING, valstr=text)],
     )
+
+
+def _start(act_id: int = ACTIVITY) -> LogStartActivity:
+    return LogStartActivity(act_id=act_id, level=Verbosity.INFO, type=ActivityType.BUILD, text="x")
 
 
 async def _serialized(message: LogMessage) -> bytes:
@@ -60,6 +68,7 @@ async def test_a_line_reaches_the_client_before_the_build_ends() -> None:
     ends = anyio.Event()
 
     async def prints(sink: LogSink) -> None:
+        await sink.send(_start())
         await sink.send(_line())
 
     async def builds(request: WireRequest) -> BuildDerivationResponse:
@@ -86,9 +95,11 @@ async def test_a_line_reaches_the_client_before_the_build_ends() -> None:
     assert logs.written[0][1] == f"{LINE}\n".encode()
 
 
-async def test_an_attempt_that_raises_closes_the_activities_it_opened() -> None:
+async def test_an_attempt_that_raises_closes_the_activities_it_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(builders, "next_activity_id", lambda: LOCAL)
+
     async def starts(sink: LogSink) -> None:
-        await sink.send(LogStartActivity(act_id=ACTIVITY, level=Verbosity.INFO, type=ActivityType.BUILD, text="x"))
+        await sink.send(_start())
 
     async def drops(request: WireRequest) -> BuildDerivationResponse:
         del request
@@ -104,4 +115,31 @@ async def test_an_attempt_that_raises_closes_the_activities_it_opened() -> None:
     await executor.run(build, store)
 
     assert not build.answer.done(), "the build goes back to the queue"
-    assert await _serialized(LogStopActivity(act_id=ACTIVITY)) in build.log_bytes()
+    assert await _serialized(LogStopActivity(act_id=LOCAL)) in build.log_bytes()
+
+
+async def test_two_builders_with_the_same_activity_id_reach_a_client_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two build pods share a pid, so their ids collide; a stop of one ended the other's activity in the client,
+    which aborted on its next result (nixidae/nixidae#1856)."""
+    ids = iter((100, 101))
+    monkeypatch.setattr(builders, "next_activity_id", lambda: next(ids))
+    one, two = await queued(BuildQueue()), await queued(BuildQueue())
+    first, second = _OutputClock(one), _OutputClock(two)
+
+    await first.send(_start())
+    await second.send(_start())
+    await first.send(LogStopActivity(act_id=ACTIVITY))
+    await second.send(_line(text="still building"))
+
+    assert one.log_bytes() == await _serialized(_start(100)) + await _serialized(LogStopActivity(act_id=100))
+    assert two.log_bytes() == await _serialized(_start(101)) + await _serialized(_line(101, "still building"))
+
+
+async def test_a_result_for_an_activity_that_never_started_is_dropped() -> None:
+    """`handleJSONLogMessage` (`logging.cc:461`) drops it too: a client's progress bar aborts on it."""
+    queue = BuildQueue()
+    build = await queued(queue)
+
+    await _OutputClock(build).send(_line())
+
+    assert build.log_bytes() == b""

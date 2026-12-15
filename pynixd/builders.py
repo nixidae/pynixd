@@ -16,11 +16,12 @@ from typing import TYPE_CHECKING
 import anyio
 import structlog
 
-from nix_daemon_protocol.logs import LogStartActivity, LogStopActivity
+from nix_daemon_protocol.logs import LogResult, LogStartActivity, LogStartActivityStringly, LogStopActivity
 from pynixd_store.build_stats import BuildObservation
 from pynixd_store.store_path import StorePath
 
 from . import metrics
+from .activity import next_activity_id
 from .build_result import result_succeeded
 from .exceptions import BackendError, BuilderGone, InfrastructureError, error_text
 from .execution import (
@@ -278,16 +279,41 @@ class _OutputClock:
         """The text of the log the local store keeps, as bytes: as `LogResult` models a long build log was hundreds
         of thousands of objects for the garbage collector to walk (nixidae/nixidae#1632)."""
         self.open_activities: set[int] = set()
+        """The local ids of the builder's activities that have started and not stopped."""
+        self._local_ids: dict[int, int] = {}
+        """The builder's activity id, and the id this daemon gave it."""
 
     async def send(self, msg: LogMessage) -> None:
         self._build.last_output_at = time.monotonic()
-        if isinstance(msg, LogStartActivity):
-            self.open_activities.add(msg.act_id)
-        elif isinstance(msg, LogStopActivity):
-            self.open_activities.discard(msg.act_id)
-        if self.log_file is not None and (line := log_file_line(msg)) is not None:
+        local = self._local(msg)
+        if local is None:
+            return
+        if self.log_file is not None and (line := log_file_line(local)) is not None:
             self.log_file += line
-        await self._build.post_log(msg)
+        await self._build.post_log(local)
+
+    def _local(self, msg: LogMessage) -> LogMessage | None:
+        """*msg* with this daemon's activity ids, or `None` for a result or stop of an activity it never saw start.
+
+        A builder's ids are unique on the builder alone: build pods run pynixd in pid namespaces of their own, so
+        two pods give the same `pid << 32` ids (`next_activity_id`). A client that reads both saw one stop end the
+        other's activity, and then aborted on its next result (`progress-bar.cc:348`, nixidae/nixidae#1856). The
+        build hook takes the same rule: `handleJSONLogMessage` (`logging.cc:446`) starts a local activity for
+        each one, and drops a result for an id it never saw.
+        """
+        if isinstance(msg, (LogStartActivity, LogStartActivityStringly)):
+            started = self._local_ids[msg.act_id] = next_activity_id()
+            self.open_activities.add(started)
+            return msg.model_copy(update={"act_id": started, "parent": self._local_ids.get(msg.parent, 0)})
+        if isinstance(msg, (LogStopActivity, LogResult)):
+            known = self._local_ids.get(msg.act_id)
+            if known is None:
+                return None
+            if isinstance(msg, LogStopActivity):
+                del self._local_ids[msg.act_id]
+                self.open_activities.discard(known)
+            return msg.model_copy(update={"act_id": known})
+        return msg
 
     async def stop_open_activities(self) -> None:
         """Close the activities of an attempt that ended without the builder closing them, so no client shows a
@@ -295,6 +321,7 @@ class _OutputClock:
         for act_id in sorted(self.open_activities):
             await self._build.post_log(LogStopActivity(act_id=act_id))
         self.open_activities.clear()
+        self._local_ids.clear()
 
 
 class RemoteBuild[T: Talks, L: Answers]:
