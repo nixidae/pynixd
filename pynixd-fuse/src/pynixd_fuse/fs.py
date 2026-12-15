@@ -27,6 +27,7 @@ from nix_daemon_protocol.store_path import check_base
 from pynixd_store.signing import check_signatures
 
 from .mount import Operations
+from .negative import Misses
 from .retry import NIX_RETRY, Retry, SingleFlight, retrying
 from .source import SourceFault
 from .tree import ROOT, Kind, ListingError, Node, parse_listing
@@ -91,6 +92,14 @@ def _not_found() -> pyfuse3.FUSEError:
     return pyfuse3.FUSEError(errno.ENOENT)
 
 
+def absent(timeout: float) -> pyfuse3.EntryAttributes:
+    """A negative entry: the kernel answers ENOENT for the name for *timeout* seconds without asking again."""
+    attrs = pyfuse3.EntryAttributes()
+    attrs.st_ino = pyfuse3.InodeT(0)
+    attrs.entry_timeout = timeout
+    return attrs
+
+
 @dataclass(frozen=True, slots=True)
 class _Nar:
     file: BinaryIO
@@ -102,8 +111,16 @@ class _Nar:
 class StoreFS(Operations):
     """*cache* holds each NAR as an unnamed file while the view runs; `close` drops them."""
 
-    def __init__(self, source: Source, keys: Mapping[str, PublicKey], cache: Path, retry: Retry = NIX_RETRY) -> None:
+    def __init__(
+        self,
+        source: Source,
+        keys: Mapping[str, PublicKey],
+        cache: Path,
+        retry: Retry = NIX_RETRY,
+        misses: Misses | None = None,
+    ) -> None:
         super().__init__()
+        self._misses = Misses() if misses is None else misses
         self._source = source
         self._keys = keys
         self._cache = cache
@@ -131,8 +148,8 @@ class StoreFS(Operations):
         return STORE_DIR_NODE if inode == pyfuse3.ROOT_INODE else self._resolve(inode)[1]
 
     async def _load(self, base_name: str) -> _Path | None:
-        """The path *base_name* names, `None` when the source has no such path. A miss is asked again on the next
-        lookup; so is a fault, which is EIO."""
+        """The path *base_name* names, `None` when the source has no such path. A fault is EIO, and the next lookup
+        asks again."""
         loaded = self._by_name.get(base_name)
         if loaded is not None:
             return loaded
@@ -238,15 +255,18 @@ class StoreFS(Operations):
                 base_name = name.decode()
                 check_base(base_name)
             except ValueError:
-                raise _not_found() from None
+                return absent(ENTRY_TIMEOUT)
+            if base_name in self._misses:
+                return absent(self._misses.ttl)
             path = await self._load(base_name)
             if path is None:
-                raise _not_found()
+                self._misses.add(base_name)
+                return absent(self._misses.ttl)
             return attributes(path.base, path.nodes[ROOT])
         path, node = self._resolve(parent_inode)
         index = node.children.get(name)
         if index is None:
-            raise _not_found()
+            return absent(ENTRY_TIMEOUT)
         return attributes(path.base + index, path.nodes[index])
 
     async def readlink(self, inode: pyfuse3.InodeT, ctx: pyfuse3.RequestContext) -> pyfuse3.FileNameT:

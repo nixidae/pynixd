@@ -18,6 +18,7 @@ import pytest
 
 from pynixd_fuse import mounted
 from pynixd_fuse.fs import StoreFS
+from pynixd_fuse.negative import Misses
 from pynixd_fuse.retry import Retry
 from pynixd_fuse.source import STORE_DIR, SourceFault
 from pynixd_store.nar_fs import dump_path
@@ -192,6 +193,28 @@ async def test_unsigned_and_unknown_paths_are_absent(store: anyio.Path) -> None:
         with pytest.raises(FileNotFoundError) as raised:
             await (store / name).stat()
         assert raised.value.errno == errno.ENOENT
+
+
+async def test_a_missing_path_is_asked_for_once(store: anyio.Path, source: Memory) -> None:
+    missing = store / ("4" * 32 + "-missing")
+    for _ in range(3):
+        assert not await missing.exists()
+    assert not await (store / SIGNED / "nothing").exists()
+    assert source.calls["nar_info"] == 2
+
+
+async def test_without_a_ttl_a_missing_path_is_asked_for_each_time(
+    tmp_path: Path, source: Memory, cache: Path
+) -> None:
+    (tmp_path / "mnt").mkdir()
+    fs = StoreFS(source, {"test-1": _public(KEY)}, cache, FAST, Misses(ttl=0))
+    try:
+        async with mounted(fs, tmp_path / "mnt", ["ro"]):
+            for _ in range(3):
+                assert not await (anyio.Path(tmp_path / "mnt") / ("4" * 32 + "-missing")).exists()
+    finally:
+        fs.close()
+    assert source.calls["nar_info"] == 3
 
 
 @pytest.mark.parametrize("op", ["nar_info", "listing", "nar"])
