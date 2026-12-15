@@ -1082,7 +1082,9 @@ class BuildQueue:
                         metrics.BUILD_DURATION.observe(b.build_time)
 
                     return
-        raise ValueError(f"Build {build_id} not found")
+        # A sandbox can finish after its build left the queue (cancel_unwanted, a client gone). The output is
+        # valid and nobody waits for the answer; a raise here would end the build worker that delivers it.
+        log.info("build_completed_after_leaving_queue", build_id=build_id, status=int(response.result.status))
 
     async def _stop_waiting(self, build_id: BuildId) -> None:
         """Close the BUILD_WAITING activities of a build that is ending.

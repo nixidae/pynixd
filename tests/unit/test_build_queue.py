@@ -270,6 +270,16 @@ async def test_a_build_that_a_second_request_wants_stays_wanted() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_result_for_a_build_that_left_the_queue_is_dropped() -> None:
+    """A sandbox can finish after its build left the queue, as after `cancel_unwanted`.
+
+    A raise here would end the build worker that delivers the result.
+    """
+    queue = BuildQueue()
+    await queue.complete(BuildId(424242), _built())
+
+
+@pytest.mark.anyio
 async def test_a_build_that_succeeds_ends_no_request() -> None:
     """Only a failure stops a request, so a success leaves the queue alone."""
     queue = BuildQueue()
