@@ -20,6 +20,12 @@ let
     meta.mainProgram = "pynixd";
   };
 
+  # The builder guest's host key. An acceptor that pins no key refuses a builder that is not on loopback.
+  builderKey = pkgs.runCommand "upgrade-builder-key" { nativeBuildInputs = [ pkgs.openssh ]; } ''
+    mkdir $out
+    ssh-keygen -q -t ed25519 -N "" -C upgrade-builder -f $out/id_ed25519
+  '';
+
   # A successor that cannot start: `pynixd handover` works, `pynixd daemon` exits at once.
   pynixdBroken = pkgs.writeShellScriptBin "pynixd" ''
     if [ "$1" = daemon ]; then
@@ -67,11 +73,10 @@ let
             stall_traceback_path = "/var/lib/pynixd/stall-${cfg.tag}.txt";
             # A keep-alive client holds a connection here across a switch.
             http_port = 8080;
-            # The builder guest registers here; its key is nobody's to pin in a test.
             reverse_acceptor = {
               enabled = true;
               port = acceptorPort;
-              authorized_builder_keys = null;
+              authorized_builder_keys = [ "${builderKey}/id_ed25519.pub" ];
             };
           };
         };
@@ -138,6 +143,7 @@ vivariumLib.mkTest {
           enabled = true;
           acceptor_host = "10.9.0.1";
           acceptor_port = acceptorPort;
+          server_host_key_paths = [ "${builderKey}/id_ed25519" ];
           systems = [ pkgs.stdenv.hostPlatform.system ];
           system_features = [ remoteFeature ];
           max_jobs = 1;
