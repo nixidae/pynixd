@@ -322,8 +322,14 @@ class S3Bucket:
             await self.expect(
                 "POST", name, complete_body([etags[n] for n in sorted(etags)]), query=f"uploadId={multipart}"
             )
-        except BaseException:
+        except BaseException as cause:
             if multipart is not None:
+                # What ended the upload: a cancelled client, a failed part and a shutdown abort alike (#1926).
+                why = {
+                    "cause": type(cause).__name__,
+                    "error": str(cause)[:300],
+                    "cancelled": isinstance(cause, anyio.get_cancelled_exc_class()),
+                }
                 with anyio.CancelScope(shield=True), anyio.move_on_after(_ABORT_TIMEOUT_S):
                     try:
                         async with self.writing(name):
@@ -331,9 +337,9 @@ class S3Bucket:
                     except (CacheFault, RuntimeError):
                         # The bucket keeps the parts until its lifecycle rule ends the upload. RuntimeError: a
                         # shutdown closed the owner's session under the cancelled upload.
-                        log.warning("s3_multipart_abort_failed", store_id=self.label, object=name, exc_info=True)
+                        log.warning("s3_multipart_abort_failed", store_id=self.label, object=name, exc_info=True, **why)
                     else:
-                        log.warning("s3_multipart_aborted", store_id=self.label, object=name, status=status)
+                        log.warning("s3_multipart_aborted", store_id=self.label, object=name, status=status, **why)
             raise
         return digest
 

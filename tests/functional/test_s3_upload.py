@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Final
 import anyio
 import botocore.session
 import pytest
+import structlog.testing
 
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
@@ -341,9 +342,13 @@ async def test_a_refused_part_aborts_the_upload(lab: _Lab, monkeypatch: pytest.M
             return await put_part(name, multipart, number, part)
 
         monkeypatch.setattr(cold.bucket, "put_part", refuse_second)
-        with pytest.raises(CacheFault, match="refused by the test"):
+        with structlog.testing.capture_logs() as logs, pytest.raises(CacheFault, match="refused by the test"):
             await ColdTier(cold, [], local).upload_closure({StorePath(lab.big)})
         assert 2 in sent
+        # #1926: the abort names what ended the upload.
+        [aborted] = [entry for entry in logs if entry["event"] == "s3_multipart_aborted"]
+        assert (aborted["cause"], aborted["cancelled"]) == ("CacheFault", False), aborted
+        assert "refused by the test" in aborted["error"]
         assert await ColdTier(cold, [], local).covered({lab.big}) == set()
     assert _left_behind(lab) == (set(), [])
 
@@ -409,13 +414,16 @@ async def test_a_cancelled_upload_aborts_too(lab: _Lab, monkeypatch: pytest.Monk
             return await put_part(name, multipart, number, part)
 
         monkeypatch.setattr(cold.bucket, "put_part", stall_second)
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(cold.upload, local, StorePath(lab.big))
-            await first.wait()
-            # The control: part 1 is in the bucket, in an open upload.
-            assert len(_left_behind(lab)[1]) == 1
-            tg.cancel_scope.cancel()
+        with structlog.testing.capture_logs() as logs:
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(cold.upload, local, StorePath(lab.big))
+                await first.wait()
+                # The control: part 1 is in the bucket, in an open upload.
+                assert len(_left_behind(lab)[1]) == 1
+                tg.cancel_scope.cancel()
     assert _left_behind(lab) == (set(), [])
+    [aborted] = [entry for entry in logs if entry["event"] == "s3_multipart_aborted"]
+    assert aborted["cancelled"] is True, aborted
 
 
 async def test_a_refused_narinfo_leaves_the_path_unseen_and_a_retry_completes_it(
