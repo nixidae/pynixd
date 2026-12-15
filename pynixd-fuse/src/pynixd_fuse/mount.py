@@ -28,6 +28,9 @@ _log = structlog.get_logger()
 CLOSE_TIMEOUT: Final = 10.0
 """Seconds `mounted` waits for the unmount when it leaves. `fusermount3 -u` returns in milliseconds."""
 
+TERMINATE_GRACE: Final = 5.0
+"""Seconds `mounted` lets requests in flight finish when it leaves, before it cancels their handlers."""
+
 MAX_WORKERS: Final = 99
 """pyfuse3's default. A request holds its worker until it is answered, so this bounds the requests in flight."""
 
@@ -80,6 +83,10 @@ async def mounted(
                 yield
             finally:
                 pyfuse3.terminate()
+                # `terminate` wakes only the idle workers. A handler that waits, on a stalled download say, keeps
+                # `main` running and the unmount never starts. Its caller's syscall then fails when `close` ends
+                # the session.
+                tg.cancel_scope.deadline = anyio.current_time() + TERMINATE_GRACE
     finally:
         with anyio.CancelScope(shield=True), anyio.move_on_after(CLOSE_TIMEOUT):
             await anyio.to_thread.run_sync(pyfuse3.close, True)  # noqa: FBT003 -- run_sync passes positionals only
