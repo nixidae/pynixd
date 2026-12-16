@@ -33,6 +33,8 @@
   krunVariables,
   # Each Nix functional suite `tests/unit/test_nix_script_lines.py` resolves a reference in.
   nixFunctionalTests ? [ ],
+  # The Containerfile builds of `tests/root/test_containerfile.py` (`tests/derivations/containerfile.nix`).
+  containerfileCases ? null,
   # The extended set (`@pytest.mark.extended`, nixidae/nixidae#1247) in place of the standard one.
   extended ? false,
   # Each lane a suite in `tests/suites.toml` names: `{ devEnv; nix; }`, the environment with that lane's
@@ -234,6 +236,9 @@ vivariumLib.mkTest (
         # `pynixd-fuse/tests/conftest.py`: no skipped mount test passes here.
         PYNIXD_FUSE_REQUIRED = "1";
       }
+      // lib.optionalAttrs (name == "root" && containerfileCases != null) {
+        PYNIXD_CONTAINERFILE_CASES = "${containerfileCases}";
+      }
       // lib.optionalAttrs (config.resolved.storeDatabase.value != "") {
         # `tests/_conftest/postgres.py`: the lane of every store pynixd manages on PostgreSQL.
         PYNIXD_STORE_DATABASE = config.resolved.storeDatabase.value;
@@ -299,7 +304,9 @@ vivariumLib.mkTest (
         pkgs.util-linux
       ];
       # A lane's `nix daemon` is `NIX_BIN`, off the PATH: it would collide with the guest's own `nix`.
-      system.extraDependencies = lib.optional (suite ? lane) (laneOf suite).nix;
+      system.extraDependencies =
+        lib.optional (suite ? lane) (laneOf suite).nix
+        ++ lib.optional (name == "root" && containerfileCases != null) containerfileCases;
 
       /*
         Not root, which is what the suites run as everywhere else.

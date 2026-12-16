@@ -241,6 +241,19 @@ let
     httpx-ws = onAnyio pkgs.python3Packages.httpx-ws { inherit httpcore httpx; };
   };
   containerfileBuilder = pkgs.callPackage ./nix/containerfile/package.nix { };
+  containerfile = import ./nix/containerfile {
+    inherit (pkgs)
+      lib
+      stdenv
+      runCommand
+      buildah
+      buildkit
+      runc
+      skopeo
+      cacert
+      ;
+    pynixd-containerfile = containerfileBuilder;
+  };
   reapiProto = pkgs.callPackage ./nix/reapi/proto.nix { };
   reapiRunner = pkgs.callPackage ./nix/reapi/runner.nix { };
   # The same fork for a test's phases, on nixpkgs' anyio: vivarium's runner brings that one.
@@ -1048,6 +1061,10 @@ let
   };
 
   guestArgs = {
+    containerfileCases = pkgs.callPackage ./tests/derivations/containerfile.nix {
+      inherit containerfile;
+      pynixd-containerfile = containerfileBuilder;
+    };
     pynixd-lib = library;
     src = testSrc;
     inherit vivariumLib;
@@ -1371,6 +1388,7 @@ in
     inherit remoteCompile;
     chromium = sisoChromium;
   };
+  lib.containerfile = containerfile;
   lib.reapi = {
     toolchain = import ./nix/reapi/toolchain.nix { inherit lib; };
     chromium = import ./nix/reapi/chromium.nix {
