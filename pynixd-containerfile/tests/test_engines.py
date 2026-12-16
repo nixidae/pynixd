@@ -9,11 +9,13 @@ from pynixd_containerfile.__main__ import ENGINES, engine_for
 from pynixd_containerfile.engine import (
     CACHE_MAX_VARIABLE,
     CACHE_VARIABLE,
+    DEFAULT_MAX_BYTES,
     REGISTRIES,
     SIGNATURE_POLICY,
     EngineError,
     Workspace,
     cache_max_bytes,
+    default_max_bytes,
     environment,
 )
 from pynixd_containerfile.request import Request, RequestError, parse
@@ -139,10 +141,10 @@ def test_buildkit_prunes_to_the_cap_least_recently_used_first(workspace: Workspa
     assert "--oci-worker-gc=false" in buildkit.daemon_args(request, workspace)
 
 
-def test_buildkit_caps_an_unset_cache_as_buildkitd_does(tmp_path: Path) -> None:
-    cap = buildkit.default_max_bytes(tmp_path)
+def test_an_unset_cache_cap_is_buildkitds_own(tmp_path: Path) -> None:
+    cap = default_max_bytes(tmp_path)
 
-    assert 0 < cap <= buildkit.DEFAULT_MAX_BYTES
+    assert 0 < cap <= DEFAULT_MAX_BYTES
 
 
 @pytest.mark.parametrize(("value", "expected"), [(None, None), ("", None), ("4096", 4096)])

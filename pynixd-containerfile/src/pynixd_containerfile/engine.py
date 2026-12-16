@@ -7,6 +7,7 @@ same whichever engine wrote it. A new engine is a class with `name` and `build`,
 
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
 import anyio
+import anyio.to_thread
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -27,8 +29,12 @@ CACHE_VARIABLE: Final = "PYNIXD_CONTAINERFILE_CACHE"
 store: the engine then keeps its layers in the build directory, and they go with it."""
 
 CACHE_MAX_VARIABLE: Final = "PYNIXD_CONTAINERFILE_CACHE_MAX_BYTES"
-"""The most the cache keeps after a build, which the plugin's `cache_max_bytes` sets. Unset: the engine's own
-default."""
+"""The most the cache keeps after a build, which the plugin's `cache_max_bytes` sets. Unset: `default_max_bytes`."""
+
+DEFAULT_MAX_PERCENT: Final = 80
+DEFAULT_MAX_BYTES: Final = 100 * 10**9
+"""BuildKit's own cap when nothing sets one: 80 % of the disk, at most 100 GB (`DetectDefaultGCCap`,
+`cmd/buildkitd/config/gcpolicy_unix.go`). buildah has none, so both engines use BuildKit's."""
 
 HOST_CA_FILE: Final = Path("/etc/ssl/certs/ca-certificates.crt")
 """Where a sandbox with the network finds the host's CA file, as a fixed-output build does. It wins over the
@@ -97,6 +103,19 @@ def cache_max_bytes(environ: Mapping[str, str]) -> int | None:
     if not text.isdigit() or int(text) <= 0:
         raise EngineError(f"{CACHE_MAX_VARIABLE} must be a count of bytes above zero, not {text!r}")
     return int(text)
+
+
+def default_max_bytes(cache: Path) -> int:
+    """The cap for a cache on the disk of *cache* when the configuration sets none."""
+    vfs = os.statvfs(cache)
+    return min(vfs.f_blocks * vfs.f_frsize * DEFAULT_MAX_PERCENT // 100, DEFAULT_MAX_BYTES)
+
+
+async def max_cache_bytes(workspace: Workspace) -> int:
+    """What the engine prunes its cache to after the build."""
+    if workspace.cache_max_bytes is not None:
+        return workspace.cache_max_bytes
+    return await anyio.to_thread.run_sync(default_max_bytes, workspace.cache)
 
 
 def environment(

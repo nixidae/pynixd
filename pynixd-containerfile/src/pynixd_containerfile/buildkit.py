@@ -21,16 +21,14 @@ cannot rely on it.
 from __future__ import annotations
 
 import contextlib
-import os
 import signal
 import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 import anyio
-import anyio.to_thread
 
-from .engine import EngineError, executable, run, say
+from .engine import EngineError, executable, max_cache_bytes, run, say
 from .layout import manifest_digest, read_index
 
 if TYPE_CHECKING:
@@ -47,10 +45,6 @@ START_SECONDS: Final = 60.0
 STOP_SECONDS: Final = 30.0
 PRUNE_SECONDS: Final = 300.0
 SOCKET_POLL_SECONDS: Final = 0.05
-DEFAULT_MAX_PERCENT: Final = 80
-DEFAULT_MAX_BYTES: Final = 100 * 10**9
-"""BuildKit's own cap when nothing sets one: 80 % of the disk, at most 100 GB (`DetectDefaultGCCap`,
-`cmd/buildkitd/config/gcpolicy_unix.go`)."""
 
 
 def socket_path(workspace: Workspace) -> Path:
@@ -80,12 +74,6 @@ def daemon_args(request: Request, workspace: Workspace) -> list[str]:
         "--oci-worker-binary",
         str(executable(request, "runc")),
     ]
-
-
-def default_max_bytes(cache: Path) -> int:
-    """BuildKit's own cap for a cache on the disk of *cache*."""
-    vfs = os.statvfs(cache)
-    return min(vfs.f_blocks * vfs.f_frsize * DEFAULT_MAX_PERCENT // 100, DEFAULT_MAX_BYTES)
 
 
 def prune_args(request: Request, workspace: Workspace, max_bytes: int) -> list[str]:
@@ -198,10 +186,7 @@ class BuildKit:
 
 
 async def _prune(request: Request, workspace: Workspace) -> None:
-    max_bytes = workspace.cache_max_bytes
-    if max_bytes is None:
-        max_bytes = await anyio.to_thread.run_sync(default_max_bytes, workspace.cache)
     try:
-        await run(prune_args(request, workspace, max_bytes), workspace)
+        await run(prune_args(request, workspace, await max_cache_bytes(workspace)), workspace)
     except EngineError as e:
         say(f"the cache stays as it is: {e}")
