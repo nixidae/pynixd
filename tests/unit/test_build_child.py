@@ -44,6 +44,7 @@ def _spec(root: Path, script: str, **over: object) -> ChildSpec:
             ("/dev/null", "/dev/null", False),
         ],
         "private_network": True,
+        "host_sys": False,
         "reapi_handoff": None,
         "pid_namespace": True,
         "sandbox_uid": 1000,

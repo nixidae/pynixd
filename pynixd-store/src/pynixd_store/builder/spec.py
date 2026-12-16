@@ -127,6 +127,8 @@ class ChildSpec(TypedDict):
     binds: list[tuple[str, str, bool]]
     """(path in the sandbox, source on the host, optional)."""
     private_network: bool
+    host_sys: bool
+    """With *id_range*, bind the host's `/sys` instead of a fresh sysfs: a plugin's networked build (`child.py`)."""
     reapi_handoff: str | None
     """With *private_network*, the socket where pynixd takes a listener on `REAPI_PORT` of the sandbox's loopback."""
     pid_namespace: bool

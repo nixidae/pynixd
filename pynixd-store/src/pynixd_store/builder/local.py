@@ -913,6 +913,7 @@ async def build(
                 else []
             ),
             "private_network": not networked,
+            "host_sys": shape.network,
             "reapi_handoff": None,
             "pid_namespace": True,
             "sandbox_uid": 0 if id_range else SANDBOX_UID,

@@ -110,3 +110,34 @@ async def test_a_uid_range_build_writes_what_the_daemons_writes(tmp_path: Path) 
 
     assert here[0] == there[0]
     assert (here[2].st_uid, here[2].st_gid) == (there[2].st_uid, there[2].st_gid)
+
+
+FIXED = (
+    'derivation { name = "range-fixed"; system = builtins.currentSystem; builder = "/bin/sh"; '
+    'requiredSystemFeatures = [ "uid-range" ]; outputHashMode = "flat"; outputHashAlgo = "sha256"; '
+    'outputHash = "96cb2f272d519ff60e8963d1431afd3c4b78b42224e2c22cee01bf075cc7ec63"; '
+    'args = [ "-c" "test -d /sys/kernel && echo fod > $out" ]; }'
+)
+
+
+async def _build_fixed(tmp_path: Path, side: Side) -> tuple[int, str]:
+    async with _serve(tmp_path, side) as url:
+        rc, _out, err, _both = await run_subproc(
+            [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--expr", FIXED], expected_retcode=None
+        )
+    return rc, err
+
+
+async def test_a_fixed_output_uid_range_build_fails_on_sys_as_nixs_does(tmp_path: Path) -> None:
+    """NIX-DEFECT (#23): `linux-derivation-builder.cc:841` mounts a sysfs for every `uid-range` build, and a
+    fixed-output build keeps the host's network (`:576`). The kernel mounts a sysfs only for the owner of the
+    network namespace, so Nix fails such a build with EPERM. pynixd copies the failure: it binds the host's
+    `/sys` only for a build that a derivation plugin gave the network, an experiment a store turns on
+    (`child.py`; the network cases of `test_containerfile.py`). Lillecarl/nix#453."""
+    rc, err = await _build_fixed(tmp_path, Side.daemon)
+    assert rc != 0, "Nix built it: the defect is fixed, and this test can compare the two"
+    assert "mounting /sys" in err, err
+
+    rc, err = await _build_fixed(tmp_path, Side.pynixd)
+    assert rc != 0, "pynixd gave the host's /sys to a build that no plugin opened"
+    assert "/sys': Operation not permitted" in err, err

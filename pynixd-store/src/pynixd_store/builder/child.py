@@ -415,7 +415,16 @@ def _enter_chroot(spec: ChildSpec) -> None:
         _mount("/proc", str(root / "proc"), None, MS_BIND | MS_REC)
     if spec["id_range"]:
         (root / "sys").mkdir(exist_ok=True)
-        _mount("none", str(root / "sys"), "sysfs", 0)
+        if spec["host_sys"]:
+            # NIX-DEFECT (#23): `linux-derivation-builder.cc:841` mounts a sysfs for every `uid-range` build, and the
+            # kernel mounts one only for the owner of the caller's network namespace (`sysfs_get_tree`). A build
+            # with the host's network does not own it, so Nix fails a fixed-output `uid-range` build with EPERM.
+            # pynixd copies the failure, except for a build a derivation plugin gave the network: it binds the
+            # host's `/sys` with its submounts, which a user namespace may bind only together. Lillecarl/nix#453;
+            # `tests/root/test_uid_range.py` holds both sides.
+            _mount("/sys", str(root / "sys"), None, MS_BIND | MS_REC)
+        else:
+            _mount("none", str(root / "sys"), "sysfs", 0)
     if Path("/dev/shm").exists():
         (root / "dev/shm").mkdir(parents=True, exist_ok=True)
         _mount("none", str(root / "dev/shm"), "tmpfs", 0, f"size={spec['shm_size']}")
