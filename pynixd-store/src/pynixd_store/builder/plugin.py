@@ -13,6 +13,9 @@ A plugin answers three questions, in this order:
 
 A plugin is deployment code that the administrator configures, as nix.conf is. A client never loads one, and a
 plugin that raises fails the build.
+
+A plugin that keeps state between builds (an engine's layer cache) is also a `ReclaimingPlugin`: pynixd's
+collector deletes that state by the rules it deletes store paths by (nixidae/nixidae#1946).
 """
 
 from __future__ import annotations
@@ -108,6 +111,37 @@ class DerivationPlugin(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class Reclaimable:
+    """State a plugin keeps between builds, which the collector may delete as one piece."""
+
+    name: str
+    """The piece's name in the log, unique within its plugin."""
+    last_used: float
+    """When a build last used it, in seconds since the epoch."""
+    device: int
+    """`st_dev` of the file system that a delete frees: pressure on the store's disk takes only its own."""
+    garbage: bool = False
+    """No build uses it again, such as what an interrupted delete left: it goes at every pass, whatever the rules."""
+
+
+@runtime_checkable
+class ReclaimingPlugin(Protocol):
+    """A plugin whose state the collector reclaims. Optional: a plugin without state is no `ReclaimingPlugin`."""
+
+    @property
+    def name(self) -> str: ...
+
+    async def reclaimable(self) -> list[Reclaimable]:
+        """Every piece the plugin holds now, in any order."""
+        ...
+
+    async def reclaim(self, piece: Reclaimable, need: int | None) -> int | None:
+        """Delete *piece*, or at least *need* bytes of it; `None` needs all. Answers the bytes freed, or `None`
+        when a build uses the piece: it stays, and the next pass asks again."""
+        ...
+
+
 type PluginFactory = Callable[[Mapping[str, Any], PluginContext], DerivationPlugin]
 """What a plugin module exports: it takes the plugin's options, which are the configuration's JSON as it is
 (each plugin owns their shape, so `Any`), and the store's context."""
@@ -134,6 +168,11 @@ class DerivationPlugins:
     @property
     def features(self) -> frozenset[str]:
         return frozenset(self.by_feature)
+
+    @property
+    def reclaiming(self) -> tuple[ReclaimingPlugin, ...]:
+        """The plugins whose state the collector reclaims."""
+        return tuple(plugin for plugin in self.by_feature.values() if isinstance(plugin, ReclaimingPlugin))
 
     def for_derivation(self, drv: BasicDerivation) -> DerivationPlugin | None:
         """The plugin that builds *drv*: the one whose feature it requires, or `None`.

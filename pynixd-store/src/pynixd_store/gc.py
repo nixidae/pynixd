@@ -26,6 +26,7 @@ from .local_store_db import LocalStoreDB
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
 
+    from .builder.plugin import Reclaimable
     from .collect import GCSettings
     from .store_layout import StoreLayout
 
@@ -132,6 +133,43 @@ def take_until_below_target(ordered: Sequence[tuple[str, int]], used: int, total
         batch.append(path)
         freed += size
     return batch
+
+
+@dataclass(frozen=True, slots=True)
+class PluginPlan[T]:
+    """Which pieces of plugin state a pass deletes, each paired with its owner.
+
+    `aged` goes whole. `pressed` goes oldest first, while the store's disk stays over the target.
+    """
+
+    aged: list[tuple[T, Reclaimable]]
+    pressed: list[tuple[T, Reclaimable]]
+
+
+def plan_plugin_state[T](
+    pieces: Iterable[tuple[T, Reclaimable]],
+    *,
+    now: float,
+    max_age: int | None,
+    target: float | None,
+    store_device: int | None,
+) -> PluginPlan[T]:
+    """The store paths' rules over plugin state (nixidae/nixidae#1946).
+
+    With a target, a piece on the store's file system yields to pressure alone, as a dead path does: an idle
+    piece stays while the disk is under the target. A piece on another file system frees nothing the target
+    measures, so the age rule decides it, as it decides every piece without a target. Garbage goes first, always.
+    """
+    aged: list[tuple[T, Reclaimable]] = []
+    pressed: list[tuple[T, Reclaimable]] = []
+    for owner, piece in sorted(pieces, key=lambda pair: (not pair[1].garbage, pair[1].last_used)):
+        if piece.garbage:
+            aged.append((owner, piece))
+        elif target is not None and piece.device == store_device:
+            pressed.append((owner, piece))
+        elif max_age is not None and now - piece.last_used > max_age:
+            aged.append((owner, piece))
+    return PluginPlan(aged, pressed)
 
 
 def take_until_freed(ordered: Iterable[str], store_dir: Path, need: int) -> tuple[list[str], int]:
@@ -289,6 +327,16 @@ class GarbagePlanner:
             return pressure_usage(directory)
         except Exception:
             log.warning("gc_disk_usage_failed", exc_info=True)
+            return None
+
+    def device(self) -> int | None:
+        """`st_dev` of the file system `disk_usage` measures, or `None` without a store directory. Blocks."""
+        if self.real_store_dir is None:
+            return None
+        try:
+            return os.stat(self.real_store_dir).st_dev
+        except OSError:
+            log.warning("gc_store_device_failed", exc_info=True)
             return None
 
     def take_until_freed(self, ordered: Iterable[str], need: int) -> tuple[list[str], int] | None:

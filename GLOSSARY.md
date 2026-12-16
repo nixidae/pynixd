@@ -77,6 +77,9 @@ Where the sandbox helper of a local build runs: `HostSite` on the host's kernel,
 ### Derivation Plugin
 Deployment code that owns one system feature and changes how pynixd's sandbox builds a derivation that requires it (`pynixd_store/builder/plugin.py`, nixidae/nixidae#1918). It can refuse the build, give the sandbox the network or drop the syscall filter (`SandboxShape`), and add binds and variables for the length of the build (`prepare`). The derivation does not change, so a store without the plugin refuses it as a missing system feature. The store's `derivation_plugins` setting loads them; one plugin owns a feature.
 
+### Plugin State
+What a derivation plugin keeps between builds, such as an engine's layer cache (nixidae/nixidae#1946). A `ReclaimingPlugin` lists it in pieces, each with the time a build last used it and its file system. The collector deletes pieces after the store paths in the same pass, by the same rules (`plan_plugin_state`): `gc_max_age` without a target, oldest first under pressure with one. A piece that a build uses stays.
+
 ### Containerfile Build
 A derivation that runs a container engine in pynixd's sandbox and writes the image to `$out` as an OCI image layout (`docs/design/containerfile.md`, nixidae/nixidae#1944). It requires `containerfile`, the feature of the `containerfile` derivation plugin, and `uid-range`. Its output path names its inputs, not the image.
 

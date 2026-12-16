@@ -14,6 +14,9 @@ dead path is planned, the way `nix store gc --max-freed` plans. Every
 pass deletes in a `DeleteOrder`, by default bytes times idle seconds
 (`SPACE_TIME`). `gc_target_usage` bounds a pass by pressure instead of
 emptying the plan at once: pressure decides how much goes, never the order.
+
+After the paths, the same rules delete the derivation plugins' state
+(`_reclaim_plugin_state`, nixidae/nixidae#1946).
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from pynixd_store.gc import (
     by_weight,
     over_target,
     physical_batch_total,
+    plan_plugin_state,
     take_until_below_target,
 )
 from pynixd_store.gc_sql import Bound, SqlPlan, referrer_first
@@ -61,6 +65,8 @@ from .store.base import unmarked
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from pynixd_store.builder.plugin import Reclaimable, ReclaimingPlugin
 
     from .cold_tier import ColdTier
     from .context import PynixdContext
@@ -194,6 +200,9 @@ class Collector:
         line per path, in the words `gc.cc:574` uses, plus the veto line
         and the outcome. The same lines buffer into the response, which is
         what a client that reads at the end prints.
+
+        A pass without `limit` then deletes the derivation plugins' state,
+        and its bytes count in the response's.
         """
         if limit is not None and limit < 0:
             raise ValueError(f"limit deletes at most N paths, and {limit} is not a count")
@@ -224,11 +233,17 @@ class Collector:
             )
             lines.append(line)
             await _send(line)
-            return self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
+            # Plugin state on another file system ages out even when this disk is under its target.
+            empty = self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
+            return await self._reclaim_plugin_state(action, empty, target, lines)
         tier = cold_tier_of(self.ctx)
         response, before = await self._pass(action, limit, target, usage, lines, tier)
         if action == PynixdGCAction.EXECUTE and target is not None and before is not None and limit is None:
             response = await self._until_under_target(response, before, target, lines, tier)
+        if limit is None:
+            # After the store paths and before the cold tier's verdict: what is left over target goes from the
+            # plugins' state, which no build needs to substitute back.
+            response = await self._reclaim_plugin_state(action, response, target, lines)
         if tier is None or action != PynixdGCAction.EXECUTE or target is None or local.gc_max_age is None:
             return response
         usage = await run_sync(self._disk_usage, local)
@@ -304,6 +319,95 @@ class Collector:
         # A fresh response: `_answered` appends, and `response` already carries the lines up to `said`.
         merged = PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in deleted}, bytes=freed_bytes)
         return self._answered(merged, lines)
+
+    async def _reclaim_plugin_state(
+        self,
+        action: PynixdGCAction,
+        response: PynixdCollectGarbageResponse,
+        target: float | None,
+        lines: list[LogNext],
+    ) -> PynixdCollectGarbageResponse:
+        """Delete the derivation plugins' state by the store paths' rules (`plan_plugin_state`).
+
+        Store paths go first: plugin state is what a build rebuilds on its own, a path is what a client asks
+        for. A dry run lists what the whole plan takes, as it does for paths. A plugin that fails costs its own
+        state's turn, never the paths the pass already deleted. nixidae/nixidae#1946.
+        """
+        local = self.ctx.local_store
+        builder = local.sandbox_builder
+        said = len(lines)
+        pieces: list[tuple[ReclaimingPlugin, Reclaimable]] = []
+        for plugin in () if builder is None else builder.plugins.reclaiming:
+            try:
+                pieces.extend((plugin, piece) for piece in await plugin.reclaimable())
+            except Exception:  # noqa: BLE001 -- plugin code: its failure is logged and the pass goes on
+                log.warning("gc_plugin_list_failed", plugin=plugin.name, exc_info=True)
+                await self._say(f"failed to list {plugin.name} state", lines)
+        now = time.time()
+        plan = plan_plugin_state(
+            pieces,
+            now=now,
+            max_age=local.gc_max_age,
+            target=target,
+            store_device=await run_sync(self.planner().device) if pieces else None,
+        )
+        freed = 0
+        for plugin, piece in plan.aged:
+            freed += await self._reclaim(action, plugin, piece, None, now, lines)
+        last: tuple[int, int] | None = None
+        for plugin, piece in plan.pressed:
+            if action != PynixdGCAction.EXECUTE:
+                await self._reclaim(action, plugin, piece, None, now, lines)
+                continue
+            # Settled only once something here freed blocks: `syncfs` before the first reading buys nothing.
+            usage = await run_sync(self._settled_usage if freed else self._disk_usage, local)
+            if target is None or usage is None or not over_target(usage, target):
+                break
+            if last is not None and usage[0] >= last[0]:
+                # A snapshot holds the blocks, or a writer outran the delete: more deletes would empty every cache
+                # for nothing, as `_until_under_target` stops for paths.
+                log.warning("gc_plugin_freed_nothing", before=last[0], used=usage[0], total=usage[1])
+                await self._say(f"usage {usage[0] / usage[1]:.3f}: deleting plugin state freed nothing on disk", lines)
+                break
+            got = await self._reclaim(action, plugin, piece, usage[0] - int(usage[1] * target), now, lines)
+            last = usage if got else None
+            freed += got
+        if len(lines) == said:
+            return response
+        # A fresh response: `_answered` appends, and `response` already carries the lines up to `said`.
+        merged = PynixdCollectGarbageResponse(store_paths=response.store_paths, bytes=response.bytes + freed)
+        return self._answered(merged, lines)
+
+    async def _reclaim(
+        self,
+        action: PynixdGCAction,
+        plugin: ReclaimingPlugin,
+        piece: Reclaimable,
+        need: int | None,
+        now: float,
+        lines: list[LogNext],
+    ) -> int:
+        """Delete one piece of plugin state, or say a dry run would; the bytes freed."""
+        idle = int(now - piece.last_used)
+        what = f"{plugin.name} state '{piece.name}', " + (
+            "left by an interrupted delete" if piece.garbage else f"idle {idle} s"
+        )
+        if action != PynixdGCAction.EXECUTE:
+            await self._say(f"would delete {what}", lines)
+            return 0
+        try:
+            freed = await plugin.reclaim(piece, need)
+        except Exception:  # noqa: BLE001 -- plugin code: its failure is logged and the pass goes on
+            log.warning("gc_plugin_reclaim_failed", plugin=plugin.name, piece=piece.name, exc_info=True)
+            await self._say(f"failed to delete {plugin.name} state '{piece.name}'", lines)
+            return 0
+        if freed is None:
+            log.info("gc_plugin_state_busy", plugin=plugin.name, piece=piece.name)
+            await self._say(f"kept {plugin.name} state '{piece.name}': a build uses it", lines)
+            return 0
+        log.info("gc_plugin_state_deleted", plugin=plugin.name, piece=piece.name, idle=idle, bytes=freed)
+        await self._say(f"deleted {what}: {freed} bytes freed", lines)
+        return freed
 
     @classmethod
     def _settled_usage(cls, local: Store) -> tuple[int, int] | None:

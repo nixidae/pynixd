@@ -7,12 +7,21 @@
 from __future__ import annotations
 
 import contextlib
+import shutil
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 import anyio
+import anyio.to_thread
 
-from pynixd_store.builder.plugin import PluginBuild, PluginContext, SandboxAdditions, SandboxBind, SandboxShape
+from pynixd_store.builder.plugin import (
+    PluginBuild,
+    PluginContext,
+    Reclaimable,
+    SandboxAdditions,
+    SandboxBind,
+    SandboxShape,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -55,6 +64,23 @@ class MarkingPlugin:
 
     def directory(self, drv_name: str) -> Path:
         return self.state_dir / "marking" / drv_name
+
+    async def reclaimable(self) -> list[Reclaimable]:
+        """Each build's marks: the collector reclaims them as it reclaims an engine's cache."""
+        pieces: list[Reclaimable] = []
+        root = anyio.Path(self.state_dir / "marking")
+        if not await root.exists():
+            return pieces
+        async for mark in root.iterdir():
+            st = await mark.stat()
+            pieces.append(Reclaimable(mark.name, st.st_mtime, st.st_dev))
+        return pieces
+
+    async def reclaim(self, piece: Reclaimable, need: int | None) -> int | None:
+        del need
+        mark = self.directory(piece.name)
+        await anyio.to_thread.run_sync(lambda: shutil.rmtree(mark))
+        return 1
 
 
 def make(options: Mapping[str, Any], context: PluginContext) -> MarkingPlugin:

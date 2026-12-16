@@ -412,7 +412,8 @@ class StoreSpecBase(BaseModel):
     substituter: dead and unreferenced for that long goes, live and fresh
     stays. Setting it is the operator taking ownership of the store's old
     paths, on a store whose losses do not matter or whose caches can replace
-    them.
+    them. The same age deletes the derivation plugins' state when no target
+    applies to it (GLOSSARY, Plugin State).
     """
     gc_target_usage: float | None = None
     """Disk usage fraction at which a collection pass stops early.
@@ -422,7 +423,9 @@ class StoreSpecBase(BaseModel):
     usage under the fraction. The hourly loop then relieves a full disk over
     several passes rather than emptying the plan in one. A number at or above
     one deletes nothing until the disk is fuller than full, which is a way
-    of saying dry-run on a schedule.
+    of saying dry-run on a schedule. Over the target after the paths, the
+    derivation plugins' state on the same disk goes, oldest first (GLOSSARY,
+    Plugin State).
     """
     gc_allow_execute: bool = False
     """Whether the collector may delete: the operator's signature, nothing else.
