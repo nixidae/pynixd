@@ -28,6 +28,7 @@ from pynixd.serde import (
     IsValidPathRequest,
     IsValidPathResponse,
 )
+from pynixd.serde.auth import Role
 from tests._conftest.not_a_store import NotAStore
 from tests._conftest.wire_answers import valid_path_over_execute
 
@@ -72,7 +73,7 @@ class RecordingStore(NotAStore):
 
 def _engine(store: RecordingStore) -> GoalEngine:
     ctx = cast("PynixdContext", SimpleNamespace(local_store=store, scheduler=None, stores={}))
-    return GoalEngine(ctx)
+    return GoalEngine(ctx, Role.ADMIN)
 
 
 def _derived_paths() -> list[DerivedPath]:

@@ -39,6 +39,7 @@ from pynixd.serde import (
     BuildPathsWithResultsRequest,
     DerivedPath,
 )
+from pynixd.serde.auth import Role
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
 from tests._conftest.config import make_test_spec
@@ -150,7 +151,7 @@ async def _build_with_pynixd(root: Path, drv_path: str, case: Case) -> Any:
         http_port=0,
         unix_path=root.parent / "pynixd.sock",
     ) as server:
-        engine = GoalEngine(server.ctx)
+        engine = GoalEngine(server.ctx, Role.ADMIN)
         # `!` and not `^`: the request carries the wire spelling of a derived
         # path, and `DerivedPath` is what reads it.
         request = BuildPathsWithResultsRequest(
@@ -197,7 +198,7 @@ async def _build_with_pynixd_fleet(
         http_port=0,
         unix_path=local_root.parent / "pynixd.sock",
     ) as server:
-        engine = GoalEngine(server.ctx)
+        engine = GoalEngine(server.ctx, Role.ADMIN)
         request = BuildPathsWithResultsRequest(
             derived_paths=cast("Any", {DerivedPath(f"{drv_path}!*")}),
             build_mode=BuildMode.NORMAL,
@@ -503,7 +504,7 @@ async def test_a_client_fetches_a_backend_built_output_through_pynixd(
             unix_path=socket_path,
         ) as server,
     ):
-        engine = GoalEngine(server.ctx)
+        engine = GoalEngine(server.ctx, Role.ADMIN)
         response_a = await engine.build_paths_with_results(
             BuildPathsWithResultsRequest(
                 derived_paths=cast("Any", {DerivedPath(f"{drv}!*")}),

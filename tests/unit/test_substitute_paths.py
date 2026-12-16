@@ -25,6 +25,7 @@ from pynixd.goals.results import goal_failure, goal_success
 from pynixd.goals.substitute import SubstituteAttempt, SubstitutePathGoal
 from pynixd.goals.substitute_paths import ensure_path, no_substituter, pynixd_substitutes, substitute_paths
 from pynixd.serde import IsValidPathRequest, IsValidPathResponse, QueryValidPathsResponse, StorePath as WirePath
+from pynixd.serde.auth import Role
 from pynixd.store import local_store_for
 from pynixd.store.local_daemon import LocalStore
 from pynixd.store.served import ServedLocalStore
@@ -225,7 +226,7 @@ class TestWithoutSubstitutes:
         with `--no-substitute`, and nix-shell sends EnsurePath for its valid
         derivation.
         """
-        engine = GoalEngine(SimpleNamespace(local_store=_ValidStore(), scheduler=None))  # type: ignore[arg-type]  # the store is all this reads
+        engine = GoalEngine(SimpleNamespace(local_store=_ValidStore(), scheduler=None), Role.ADMIN)  # type: ignore[arg-type]  # the store is all this reads
         holds = _Holds()
         attempts = await engine.substitute_paths([HELD, MISSING], hold=holds, substitutes=False)
         assert attempts[HELD].found
@@ -246,7 +247,7 @@ class TestHeldPaths:
 
         monkeypatch.setattr(GoalEngine, "get_substitute_path_goal", no_goal)
         store = _ValidStore()
-        engine = GoalEngine(SimpleNamespace(local_store=store, scheduler=None))  # type: ignore[arg-type]  # the store is all this reads
+        engine = GoalEngine(SimpleNamespace(local_store=store, scheduler=None), Role.ADMIN)  # type: ignore[arg-type]  # the store is all this reads
         holds = _Holds()
         attempts = await engine.substitute_paths([HELD], hold=holds, ids=())
         assert attempts[HELD].result.produced_paths == {HELD}
@@ -284,7 +285,7 @@ class TestGoalRoots:
 
     async def test_a_valid_reference_is_rooted_before_the_check(self) -> None:
         journal = _Journal()
-        engine = GoalEngine(SimpleNamespace(local_store=journal, scheduler=None))  # type: ignore[arg-type]  # the store is all this reads
+        engine = GoalEngine(SimpleNamespace(local_store=journal, scheduler=None), Role.ADMIN)  # type: ignore[arg-type]  # the store is all this reads
         engine.hold = journal.hold
         async with engine.running():
             attempt = await SubstitutePathGoal(engine, HELD, ()).result()
@@ -293,7 +294,7 @@ class TestGoalRoots:
 
     async def test_a_request_gives_its_goals_the_session_root(self) -> None:
         journal = _Journal()
-        engine = GoalEngine(SimpleNamespace(local_store=journal, scheduler=None, stores={}))  # type: ignore[arg-type]  # the store is all this reads
+        engine = GoalEngine(SimpleNamespace(local_store=journal, scheduler=None, stores={}), Role.ADMIN)  # type: ignore[arg-type]  # the store is all this reads
         attempts = await engine.substitute_paths([MISSING], hold=journal.hold, ids=())
         assert not attempts[MISSING].result.produced_paths
         assert journal.events == [

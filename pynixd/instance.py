@@ -50,6 +50,7 @@ from .liveness_watch import DirtyFlag, StableRootsWatch
 from .placement import StartFailure
 from .recursive import RecursiveNix
 from .scheduler import Scheduler
+from .serde.auth import Role
 from .serde.protocol import PynixdGCAction
 from .session_builders import SessionBuilders
 from .signer import Signer
@@ -555,7 +556,7 @@ class Server:
 
         async def held(paths: set[StorePath]) -> set[StorePath]:
             # Not `local.execute` with `substitute=1`: an engine store ignores the flag, so nothing would substitute.
-            return await valid_substituting(GoalEngine(self.ctx), local, queue, paths)
+            return await valid_substituting(GoalEngine(self.ctx, Role.ADMIN), local, queue, paths)
 
         stores = [store for store in self.ctx.stores.values() if is_build_pod_store(store)]
         if not stores:

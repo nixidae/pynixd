@@ -125,7 +125,7 @@ async def test_a_cancelled_request_lets_go_of_its_builds(monkeypatch: pytest.Mon
             await anyio.sleep_forever()
 
     monkeypatch.setattr(engine_module, "BuildPathsWithResultsGoal", HoldingGoal)
-    engine = GoalEngine(ctx)
+    engine = GoalEngine(ctx, Role.ADMIN)
 
     async with anyio.create_task_group() as tg:
         tg.start_soon(

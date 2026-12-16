@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from ..connection import ClientConn
     from ..context import PynixdContext
     from ..serde import BasicDerivation, BuildPathsWithResultsResponse
+    from ..serde.auth import Role
     from ..substitution_queue import SubstitutionQueue
     from .goal import Goal
     from .results import GoalResult
@@ -103,8 +104,11 @@ def _derivation_fingerprint(request: BuildDerivationRequest) -> str:
 class GoalEngine:
     """Request-local active-goal registry and request entrypoint."""
 
-    def __init__(self, ctx: PynixdContext) -> None:
+    def __init__(self, ctx: PynixdContext, role: Role) -> None:
         self.ctx = ctx
+        self.role = role
+        """The role of the client whose request this is. Fixed here, not read from the clients a goal still
+        serves: a client that hangs up leaves none, and its builds must not then count as trusted."""
         # What the build queue calls this request. `proxy.py` makes one engine
         # for one request, so the engine *is* the request, and the queue needs
         # a name for it to answer "does any live request still want this

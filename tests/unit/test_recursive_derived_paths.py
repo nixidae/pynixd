@@ -78,7 +78,8 @@ class _Builds:
     def __init__(self) -> None:
         self.asked: list[WireRequest] = []
 
-    def request(self) -> BuildRequest:
+    def request(self, role: Role) -> BuildRequest:
+        del role
         return cast("BuildRequest", self)
 
     @property

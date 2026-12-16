@@ -271,7 +271,7 @@ class DaemonProxy:
     @property
     def goal_engine(self) -> GoalEngine:
         """Goal engine for client-facing build operations."""
-        return GoalEngine(self.ctx)
+        return GoalEngine(self.ctx, self.role)
 
     @property
     def scheduler_trigger(self) -> Callable[[], None] | None:
@@ -638,7 +638,7 @@ class DaemonProxy:
             # `daemon.cc:554,572`, before `startWork`, so Nix closes the connection.
             raise ClosingError("repairing is not allowed because you are not in 'trusted-users'")
         if isinstance(request, BuildPathsWithResultsRequest | BuildPathsRequest | QueryMissingRequest):
-            build = self.service.builds.request()
+            build = self.service.builds.request(self.role)
             self.request_id = build.request_id
             try:
                 if isinstance(request, BuildPathsWithResultsRequest):

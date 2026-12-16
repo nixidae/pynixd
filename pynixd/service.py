@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from .connection import ClientConn
     from .context import PynixdContext
     from .serde import BuildPathsRequest, QueryMissingRequest, QueryMissingResponse
+    from .serde.auth import Role
     from .store.abilities import BuildingStore
     from .store.base import Store
 
@@ -52,8 +53,9 @@ class BuildRequest(Protocol):
 class Builds(Protocol):
     """What builds for a served store: configuration, not an ability of the store."""
 
-    def request(self) -> BuildRequest:
-        """A new request. Each op is one: the build queue tells the requests that still want a build apart."""
+    def request(self, role: Role) -> BuildRequest:
+        """A new request of a client of *role*. Each op is one: the build queue tells the requests that still want
+        a build apart."""
         ...
 
 
@@ -63,9 +65,9 @@ class Goals:
     def __init__(self, ctx: PynixdContext) -> None:
         self.ctx = ctx
 
-    def request(self) -> GoalEngine:
+    def request(self, role: Role) -> GoalEngine:
         """A `GoalEngine` of its own: the engine is the request."""
-        return GoalEngine(self.ctx)
+        return GoalEngine(self.ctx, role)
 
 
 class Forward:
@@ -83,8 +85,8 @@ class Forward:
         self.missing = missing
         """What answers QueryMissing: the served store's goals, which hold the derivations."""
 
-    def request(self) -> Forwarded:
-        return Forwarded(self, self.missing.request())
+    def request(self, role: Role) -> Forwarded:
+        return Forwarded(self, self.missing.request(role))
 
     async def build_paths_with_results(self, request: BuildPathsWithResultsRequest) -> BuildPathsWithResultsResponse:
         """BuildPathsWithResults (op 46) on the daemon, between the two copies."""

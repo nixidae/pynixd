@@ -11,6 +11,7 @@ import pytest
 from pynixd.goals.engine import GoalEngine
 from pynixd.goals.goal import ExecutionGoal, Goal
 from pynixd.goals.requests import _the_result_unless_it_stops
+from pynixd.serde.auth import Role
 
 if TYPE_CHECKING:
     from pynixd.context import PynixdContext
@@ -43,7 +44,7 @@ class ParentGoal(ExecutionGoal[list[str | None]]):
 
 def _engine() -> GoalEngine:
     """A real engine. Nothing touches the context."""
-    return GoalEngine(cast("PynixdContext", None))
+    return GoalEngine(cast("PynixdContext", None), Role.ADMIN)
 
 
 @pytest.mark.anyio

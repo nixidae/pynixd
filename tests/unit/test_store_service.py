@@ -23,6 +23,7 @@ from pynixd.serde import (
     QueryMissingRequest,
     QueryMissingResponse,
 )
+from pynixd.serde.auth import Role
 from pynixd.service import Builds, Forward, Goals
 from pynixd_store.store_path import StorePath
 
@@ -44,11 +45,12 @@ def test_each_request_to_the_goals_is_its_own_engine() -> None:
     ctx = cast("PynixdContext", SimpleNamespace())
     goals = Goals(ctx)
 
-    first, second = goals.request(), goals.request()
+    first, second = goals.request(Role.ADMIN), goals.request(Role.USER)
 
     assert isinstance(first, GoalEngine)
     assert first is not second
     assert first.request_id != second.request_id
+    assert (first.role, second.role) == (Role.ADMIN, Role.USER)
     assert first.ctx is ctx
 
 
@@ -58,7 +60,8 @@ class _Missing:
     def __init__(self) -> None:
         self.asked: list[QueryMissingRequest] = []
 
-    def request(self) -> BuildRequest:
+    def request(self, role: Role) -> BuildRequest:
+        del role
         return cast("BuildRequest", self)
 
     @property
@@ -134,7 +137,7 @@ async def test_a_forwarded_request_builds_on_the_daemon_and_asks_the_goals_what_
     missing = _Missing()
     central = _Central([])
     builds: Builds = Forward(cast("Store", object()), cast("BuildingStore", central), missing)
-    request = builds.request()
+    request = builds.request(Role.ADMIN)
 
     asked = QueryMissingRequest(derived_paths={DerivedPath(f"{BUILT_DRV}!out")})
     await request.query_missing(asked)

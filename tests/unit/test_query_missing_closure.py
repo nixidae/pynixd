@@ -23,6 +23,7 @@ from pynixd.serde import (
     QueryMissingRequest,
     SetOptionsRequest,
 )
+from pynixd.serde.auth import Role
 from pynixd.substitution_queue import SubstitutionAvailability
 from pynixd_store.drv_parser import Derivation
 from pynixd_store.store_path import DrvOutput
@@ -82,7 +83,7 @@ async def _plan(
         SimpleNamespace(local_store=store or Store(), scheduler=SimpleNamespace(substitution_queue=Queue(known))),
     )
     request = QueryMissingRequest(derived_paths={DerivedPath(path)})
-    return await GoalEngine(ctx).query_missing(request, client)
+    return await GoalEngine(ctx, Role.ADMIN).query_missing(request, client)
 
 
 def _multi() -> Derivation:
