@@ -123,12 +123,15 @@ and the options, never the image. These are the consequences.
   stores, or two slots, can give different images for one derivation.
 - **Signatures are not checked.** The engine's signature policy accepts any
   image. A registry that is compromised gives a compromised base.
-- **Any derivation can ask for this sandbox.** The plugin checks the
-  features a derivation requires, not its builder. Every derivation that
-  requires `containerfile` and `uid-range`, whatever it runs, gets the host's
-  network, no syscall filter and a writable directory that outlives the
-  build. A client that can send a derivation can use all three. Enable the
-  plugin only on a store whose every client you would give that.
+- **Any trusted client's derivation can ask for this sandbox.** The plugin
+  checks the features a derivation requires, not its builder. Every
+  derivation that requires `containerfile` and `uid-range`, whatever it runs,
+  gets the host's network, no syscall filter and a writable directory that
+  outlives the build. Only a trusted client (`trusted-users`, an admin key)
+  may build one, directly or as the input of another derivation. An
+  untrusted client gets `only trusted users may build with the features
+  'containerfile'`, before the build is queued (nixidae/nixidae#1945). A
+  store that already holds the output gives it to any client.
 - **The cache is shared by every build of a slot.** A build can change the
   layers that a later build of another user's derivation reuses.
 - **The sandbox is weaker.** The builder has the network and no syscall
@@ -140,8 +143,11 @@ If an image must be reproducible, build it with `dockerTools` or
 
 ## Open
 
-- No role gate: a client that is not trusted gets the plugin's sandbox as a
-  trusted one does (nixidae/nixidae#1945).
+- The trust check knows only the plugins of the instance's own store. A
+  front instance without the plugin sends a `containerfile` build to a
+  pynixd builder that has it, and the builder sees the front's trusted key,
+  not the client. Until the front knows its builders' plugin features, keep
+  untrusted clients off a front with such builders (nixidae/nixidae#1953).
 - buildah's ledger reads the `--> Using cache` line, which is buildah's human
   output. If the line changes, a reused image goes sooner: a step builds
   again, and the image stays correct. buildah's `rmi` also deletes an

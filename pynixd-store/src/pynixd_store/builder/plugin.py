@@ -12,7 +12,8 @@ A plugin answers three questions, in this order:
   directory, a lock, a server) last as long as the builder runs.
 
 A plugin is deployment code that the administrator configures, as nix.conf is. A client never loads one, and a
-plugin that raises fails the build.
+plugin that raises fails the build. Only a trusted client builds a derivation that requires a plugin's feature:
+pynixd refuses an untrusted one before the build is queued (`pynixd.trust.plugin_refusal`, nixidae/nixidae#1945).
 
 A plugin that keeps state between builds (an engine's layer cache) is also a `ReclaimingPlugin`: pynixd's
 collector deletes that state by the rules it deletes store paths by (nixidae/nixidae#1946).
