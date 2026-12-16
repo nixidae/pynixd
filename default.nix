@@ -240,6 +240,7 @@ let
     inherit anyio httpx;
     httpx-ws = onAnyio pkgs.python3Packages.httpx-ws { inherit httpcore httpx; };
   };
+  containerfileBuilder = pkgs.callPackage ./nix/containerfile/package.nix { };
   reapiProto = pkgs.callPackage ./nix/reapi/proto.nix { };
   reapiRunner = pkgs.callPackage ./nix/reapi/runner.nix { };
   # The same fork for a test's phases, on nixpkgs' anyio: vivarium's runner brings that one.
@@ -354,6 +355,7 @@ let
     ./nix-daemon-protocol
     ./pynixd-store
     ./pynixd-fuse
+    ./pynixd-containerfile
     ./loadtest
   ];
   filesOf =
@@ -683,7 +685,7 @@ let
   # errexit is off.
   typeCheck = ''
     failed=0
-    for project in . nix-daemon-protocol pynixd-store pynixd-fuse; do
+    for project in . nix-daemon-protocol pynixd-store pynixd-fuse pynixd-containerfile; do
       (cd "$project" && env -u PYTHONPATH zuban mypy --python-executable ${typeEnv}/lib/venv/bin/python) || failed=1
     done
     test "$failed" = 0
@@ -967,6 +969,8 @@ let
         touch $out
       '';
     format = mkCheck "format" [ pkgs.ruff ] "ruff format --check .";
+    # The Containerfile builder's unit tests run in its build.
+    containerfile = containerfileBuilder;
     # The shim against the pyfuse3 source it stands in for. The mount tests need /dev/fuse, which the sandbox lacks.
     # pynixd-fuse's tests that need no /dev/fuse; the mount tests skip here. The
     # environment is editable from /build/src, where the build copies the tree.
@@ -1358,6 +1362,7 @@ in
     pynixd-launcher = launcher;
     nix-daemon-protocol = daemon-protocol;
     pynixd-store = store;
+    pynixd-containerfile = containerfileBuilder;
     # The seccomp profile of a build pod's sandbox container; nixkube's node DaemonSet installs it.
     builder-seccomp = import ./nix/builder-seccomp.nix { inherit pkgs; };
     inherit (buildbarn) bb-storage bb-remote-execution siso;

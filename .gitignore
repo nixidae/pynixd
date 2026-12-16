@@ -23,6 +23,7 @@
 !/pynixd/
 !/pynixd-store/
 !/pynixd-fuse/
+!/pynixd-containerfile/
 !/pyproject.toml
 !/ruff-strict.toml
 !/ruff.toml
