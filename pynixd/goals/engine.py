@@ -33,6 +33,7 @@ from ..serde import (
 )
 from ..store.engine_store import EngineStore
 from ..tracing import NO_OP_TRACE
+from ..trust import plugin_refusal
 from .build_derivation import BuildDerivationGoal
 from .ensure import EnsureDerivedPathGoal
 from .keys import BuildDerivationKey, EnsureDerivedPathKey, SubstitutePathKey, keys_for
@@ -199,7 +200,15 @@ class GoalEngine:
     ) -> bool:
         """`Scheduler.expect`: hold a build that waits for its inputs in the scheduler's backlog; whether it did."""
         scheduler = self.ctx.scheduler
+        if self.refusal(drv_path, derivation) is not None:
+            return False
         return scheduler is not None and await scheduler.expect(drv_path, derivation, build_mode, clients)
+
+    def refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
+        """Why this request may not build *derivation*: it requires a plugin's feature, and the client is untrusted."""
+        sandbox = self.ctx.local_store.sandbox_builder
+        features = sandbox.plugins.features if sandbox is not None else frozenset[str]()
+        return plugin_refusal(drv_path, derivation.required_system_features, features, self.role)
 
     def release_expected(self, drv_path: str) -> None:
         """Release what `expect` held: the build reached the queue, or its goal ended."""

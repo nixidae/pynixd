@@ -189,6 +189,10 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
     async def _run_and_let_the_next_goal_enqueue(self) -> GoalResult:
         if self.engine.ctx.scheduler is None:
             return goal_failure("pynixd: BuildDerivation requires a configured scheduler")
+        # Before the queue: an untrusted request must not join a trusted build of the same derivation either.
+        refused = self.engine.refusal(str(self.request.drv_path), self.request.derivation)
+        if refused is not None:
+            return goal_failure(refused, BuildResultStatus.INPUT_REJECTED)
 
         # **The build carries the options of the client that asked for it.**
         # A build runs after the request of the client returned, so the

@@ -292,6 +292,11 @@ class FakeEngine:
         # Issue nixidae/nixidae#325.
         self.request_id = RequestId(1)
 
+    def refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
+        """A trusted request's: nothing refused."""
+        del drv_path, derivation
+        return None
+
     async def subscribe_build(self, build_id: BuildId, client: ClientConn) -> bool:
         del build_id, client
         return True

@@ -17,12 +17,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from pynixd_store.builder.settings import TransferSettings
+from pynixd_store.hintfmt import ANSI_NORMAL, ANSI_RED, magenta
 
 from .exceptions import PynixdError
 from .serde.auth import Role
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence, Set as AbstractSet
 
 
 class PeerRefusedError(PynixdError):
@@ -216,3 +217,21 @@ def authorise(peer: Peer, policy: TrustPolicy) -> tuple[Role, str | None]:
     if refused or (policy.build_users_group and group == policy.build_users_group):
         raise PeerRefusedError(f"user '{user or '<unknown>'}' is not allowed to connect to the Nix daemon")
     return (Role.ADMIN if trusted else Role.USER), user
+
+
+def plugin_refusal(drv_path: str, required: Iterable[str], plugin_features: AbstractSet[str], role: Role) -> str | None:
+    """Why a client of *role* may not build a derivation that requires *required*, in Nix's words, or `None`.
+
+    A derivation plugin opens the sandbox: the host's network, no syscall filter, state that outlives the build.
+    Only a trusted client builds a derivation that requires a plugin's feature (nixidae/nixidae#1945).
+    """
+    if role >= Role.ADMIN:
+        return None
+    features = sorted(set(required) & plugin_features)
+    if not features:
+        return None
+    names = ", ".join(f"'{magenta(feature)}'" for feature in features)
+    return (
+        f"Cannot build '{magenta(drv_path)}'."
+        f"\nReason: {ANSI_RED}only trusted users may build with the features {names}{ANSI_NORMAL}"
+    )

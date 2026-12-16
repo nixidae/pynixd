@@ -7,6 +7,7 @@ probe-shaped derivation through the store's own op 36, so the sandbox builds it 
 from __future__ import annotations
 
 import contextlib
+import json
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -15,15 +16,18 @@ import pytest
 from nix_daemon_protocol import LogNext
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
+from pynixd.connection import Connection
 from pynixd.daemon_extensions import PynixdCollectGarbageResponse, PynixdGCAction
 from pynixd.gc import Collector
 from pynixd.serde import BuildResultStatus
 from pynixd.store import local_store_for
 from pynixd.store.base import get_current_system
 from pynixd.store.probe import probe_request
+from pynixd.unix_socket import open_unix_connection
+from pynixd.wire import UnixNixReader, UnixNixWriter
 from tests._conftest.derivation_plugin import FAIL, MOUNT, REFUSE, VARIABLE
 from tests._conftest.nix_config import for_test_store
-from tests.conftest import make_test_spec
+from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -165,6 +169,89 @@ async def test_a_store_without_the_plugin_misses_its_feature(tmp_path: Path) -> 
 
     assert response.result.status == BuildResultStatus.INPUT_REJECTED
     assert "missing system features" in response.result.error_msg
+
+
+MARKED = (
+    'derivation { name = "marked"; system = builtins.currentSystem; builder = "/bin/sh"; '
+    'requiredSystemFeatures = [ "marking" ]; args = [ "-c" "echo marked > $out" ]; }'
+)
+DEPENDENT = (
+    f'derivation {{ name = "dependent"; system = builtins.currentSystem; builder = "/bin/sh"; '
+    f'args = [ "-c" "cat ${{{MARKED}}} > $out" ]; }}'
+)
+REFUSED = "only trusted users may build with the features"
+
+
+@contextlib.asynccontextmanager
+async def _over_the_socket(tmp_path: Path, trusted_users: list[str]) -> AsyncIterator[tuple[str, Path]]:
+    """A store with the marking plugin, served on a socket whose clients the trusted users name: its URL and socket."""
+    root = tmp_path / "local"
+    nix_config = for_test_store(substituters=()).model_copy(update={"trusted_users": trusted_users})
+    spec = make_test_spec(
+        store_id="local",
+        store_path=root,
+        nix_config=nix_config,
+        managed=True,
+        derivation_plugins=[{"kind": "python", "factory": FACTORY}],
+    )
+    socket = tmp_path / "pynixd.sock"
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
+    ) as server:
+        if server.ctx.scheduler is not None and server.ctx.scheduler.stores_opened is not None:
+            await server.ctx.scheduler.stores_opened.wait()
+        url = f"unix://{socket}?root={root}"
+        _rc, info, _err, _both = await run_subproc([NIX_BIN, "store", "info", "--json", "--store", url])
+        expected = 1 if trusted_users == ["*"] else 0
+        assert json.loads(info).get("trusted") == expected, f"this test's client is not what it means to test: {info}"
+        yield url, socket
+
+
+async def _realise(url: str, expression: str) -> tuple[int, str]:
+    _rc, drv, _err, _both = await run_subproc(
+        [NIX_BIN, "eval", "--store", url, "--impure", "--raw", "--expr", f"({expression}).drvPath"]
+    )
+    rc, _out, err, _both = await run_subproc(
+        [NIX_BIN.with_name("nix-store"), "--store", url, "--realise", drv.strip()], expected_retcode=None
+    )
+    return rc, err
+
+
+@pytest.mark.parametrize("expression", [MARKED, DEPENDENT], ids=["plugin", "dependent"])
+async def test_an_untrusted_client_does_not_build_with_a_plugin(tmp_path: Path, expression: str) -> None:
+    """nixidae/nixidae#1945: a plugin opens the sandbox, so only a trusted client may build through it, directly or
+    as the input of a derivation that needs no plugin."""
+    async with _over_the_socket(tmp_path, ["root"]) as (url, _socket):
+        rc, err = await _realise(url, expression)
+
+    assert rc != 0
+    assert REFUSED in err, err
+    assert not await anyio.Path(tmp_path, "local/nix/var/nix/marking").exists(), "the plugin prepared a sandbox"
+
+
+async def test_an_untrusted_build_derivation_does_not_reach_the_plugin(tmp_path: Path) -> None:
+    """BuildDerivation (op 36) refuses before Nix's own checks for an untrusted client, so nothing is written."""
+    request = probe_request("marked", get_current_system(), "marking", ["-c", "echo > $out"])
+    async with _over_the_socket(tmp_path, ["root"]) as (_url, socket):
+        link = await open_unix_connection(socket)
+        conn = Connection(UnixNixReader(link, identifier="test"), UnixNixWriter(link, identifier="test"), "test")
+        await conn.connect()
+        try:
+            response = await conn.call(request, raise_on_error=True)
+        finally:
+            await conn.close()
+
+    assert response.result.status == BuildResultStatus.INPUT_REJECTED
+    assert REFUSED in response.result.error_msg
+    assert not await anyio.Path(tmp_path, "local/nix/var/nix/marking").exists(), "the plugin prepared a sandbox"
+
+
+async def test_a_trusted_client_builds_with_a_plugin(tmp_path: Path) -> None:
+    async with _over_the_socket(tmp_path, ["*"]) as (url, _socket):
+        rc, err = await _realise(url, MARKED)
+
+    assert rc == 0, err
+    assert await anyio.Path(tmp_path, "local/nix/var/nix/marking").is_dir(), "the plugin did not prepare the sandbox"
 
 
 async def test_a_derivation_that_needs_two_plugins_is_rejected(tmp_path: Path) -> None:

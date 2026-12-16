@@ -80,6 +80,11 @@ class FakeEngine:
         self.subscribed: list[tuple[BuildId, ClientConn]] = []
         self.unsubscribed: list[tuple[BuildId, ClientConn]] = []
 
+    def refusal(self, drv_path: str, derivation: BasicDerivation) -> str | None:
+        """A trusted request's: nothing refused."""
+        del drv_path, derivation
+        return None
+
     async def subscribe_build(self, build_id: BuildId, client: ClientConn) -> bool:
         self.subscribed.append((build_id, client))
         return True

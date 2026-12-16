@@ -14,6 +14,7 @@ from ..goals.resolution import _nix_drv_name, canonical_derivation, unparse_basi
 from ..serde import BuildDerivationRequest, BuildDerivationResponse
 from ..serde.auth import Role
 from ..serde.context import ReadContext
+from ..store.sandbox_builder import input_rejected
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:
@@ -35,6 +36,14 @@ class BuildDerivationHandler(Handler):
 
         self_req = await read_request(BuildDerivationRequest, ReadContext.from_request(ctx))
         if ctx.role < Role.ADMIN:
+            # Before Nix's own checks, so a refused derivation is never written. The path is the client's word,
+            # and only names the derivation in the refusal.
+            refused = ctx.proxy.goal_engine.refusal(str(self_req.drv_path), self_req.derivation)
+            if refused is not None:
+                rejected = input_rejected(refused)
+                return rejected.model_copy(
+                    update={"result": rejected.result.for_the_wire(ctx.proxy.standard_features)},
+                )
             outputs = self_req.derivation.outputs.values()
             if not (outputs and all(output.is_ca for output in outputs)):
                 # `daemon.cc:634`, after `startWork`, so the session goes on.

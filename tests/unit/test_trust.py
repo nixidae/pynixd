@@ -14,7 +14,16 @@ import pytest
 from nix_daemon_protocol.find_roots import FindRootsEntry
 from pynixd.handlers.find_roots import censor
 from pynixd.serde.auth import Role
-from pynixd.trust import Peer, PeerRefusedError, TrustPolicy, authorise, match_user, peer_of, restrict_overrides
+from pynixd.trust import (
+    Peer,
+    PeerRefusedError,
+    TrustPolicy,
+    authorise,
+    match_user,
+    peer_of,
+    plugin_refusal,
+    restrict_overrides,
+)
 
 USERS = {1000: "alice", 1001: "bob", 0: "root", 30001: "nixbld1"}
 GROUPS = {100: ("users", ["alice", "bob"]), 10: ("wheel", ["alice"]), 30000: ("nixbld", ["nixbld1"])}
@@ -202,3 +211,23 @@ def test_dropped_settings_warn_in_name_order() -> None:
 
     assert "'aaa-setting'" in warnings[0]
     assert "'zzz-setting'" in warnings[1]
+
+
+class TestPluginRefusal:
+    """Only a trusted client builds a derivation that requires a derivation plugin's feature (nixidae/nixidae#1945)."""
+
+    DRV = "/nix/store/00000000000000000000000000000001-marked.drv"
+
+    def test_an_untrusted_client_is_refused_each_plugin_feature(self) -> None:
+        refused = plugin_refusal(self.DRV, ["uid-range", "marking", "kvm"], {"marking", "other"}, Role.USER)
+
+        assert refused is not None
+        assert "only trusted users may build with the features" in refused
+        assert "marking" in refused
+        assert "uid-range" not in refused
+
+    def test_a_trusted_client_builds(self) -> None:
+        assert plugin_refusal(self.DRV, ["marking"], {"marking"}, Role.ADMIN) is None
+
+    def test_a_feature_no_plugin_serves_is_nix_s_to_judge(self) -> None:
+        assert plugin_refusal(self.DRV, ["kvm"], {"marking"}, Role.USER) is None
