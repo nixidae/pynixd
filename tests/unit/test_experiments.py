@@ -61,6 +61,7 @@ def test_the_store_spec_declares_its_experiments() -> None:
         "darwin_build_vm",
         "sibling_sandbox",
         "runner_sandbox",
+        "derivation_plugins",
         "postgres",
         "roots_host_root",
     ]

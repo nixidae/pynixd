@@ -71,6 +71,7 @@ from .outputs import (
     place_outputs,
     scratch_paths,
 )
+from .plugin import PluginBuild, SandboxShape
 from .restriction import REAPI_HANDOFF_NAME, REAPI_SOCKET_NAME, SOCKET_NAME, RestrictionContext
 from .runner import RunnerSandbox
 from .settings import SandboxPath
@@ -90,6 +91,7 @@ if TYPE_CHECKING:
     from .buildlog import Output
     from .darwin_vm import DarwinBuildVm
     from .outputs import Collected
+    from .plugin import DerivationPlugin
     from .restriction import ActionServer, RecursiveServer
     from .settings import BuildSettings, ExternalBuilder
     from .usage import BuildUsage, UsageSample
@@ -687,6 +689,7 @@ async def build(
     sample_seconds: float = 0,
     aws_credentials: Callable[[str | None], AwsCredentials | None] | None = None,
     helpers: Helpers | None = None,
+    plugin: DerivationPlugin | None = None,
 ) -> LocalBuildResult:
     """Build *drv*, whose inputs are valid, and register its outputs. `unsupported(drv)` must be `None`.
 
@@ -702,6 +705,8 @@ async def build(
     With *vm*, a sandboxed build for the store's own system runs in a microVM, and the helper inside it.
     *aws_credentials* resolves the credentials of an AWS profile for a `builtin:fetchurl` of `s3://`; it may block.
     *helpers* forks the sandbox helper of a build on the host; without it each build starts an interpreter.
+    *plugin* is the derivation plugin whose feature *drv* requires (`plugin.py`): it may refuse the build, relax
+    the sandbox, and add to it.
     """
     layout = engine.layout
     store_dir = str(layout.store_dir)
@@ -834,6 +839,10 @@ async def build(
             return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(str(e)))
         fixed = any(o.kind is OutputKind.CA_FIXED for o in drv.outputs.values())
         sandboxed = not (fixed or impure)
+        shape = plugin.shape(drv) if plugin is not None else SandboxShape()
+        # `sandboxed` stays the derivation type's (`isSandboxed`), which decides its environment; a plugin's network
+        # changes what the sandbox gives, as a fixed-output build's does, and makes a failure transient.
+        networked = not sandboxed or shape.network
         darwin_spec: DarwinSpec | None = None
         if darwin_host and external is None:
             # `DarwinDerivationBuilder::prepareSandbox` (`darwin-derivation-builder.cc:36`), with or without the sandbox.
@@ -899,11 +908,11 @@ async def build(
             "chroot": chroot,
             "root": "" if paths.root is None else str(paths.root),
             "binds": (
-                await anyio.to_thread.run_sync(_binds, engine, paths, inputs, sandbox_closure, settings, sandboxed)
+                await anyio.to_thread.run_sync(_binds, engine, paths, inputs, sandbox_closure, settings, not networked)
                 if chroot
                 else []
             ),
-            "private_network": sandboxed,
+            "private_network": not networked,
             "reapi_handoff": None,
             "pid_namespace": True,
             "sandbox_uid": 0 if id_range else SANDBOX_UID,
@@ -912,7 +921,10 @@ async def build(
             "shm_size": settings.sandbox_shm_size,
             # Linux's: `PR_SET_NO_NEW_PRIVS` and seccomp. darwin's profile denies setuid and setgid files itself.
             "no_new_privileges": not settings.allow_new_privileges and external is None and not darwin_host,
-            "filter_syscalls": settings.filter_syscalls and external is None and not darwin_host,
+            "filter_syscalls": settings.filter_syscalls
+            and shape.filter_syscalls
+            and external is None
+            and not darwin_host,
             "require_drop_groups": settings.require_drop_supplementary_groups,
             "fetchurl": fetch,
             "buildenv": _buildenv_spec(drv, builtin_out) if drv.builder == "builtin:buildenv" else None,
@@ -1004,7 +1016,7 @@ async def build(
             settings,
             vm,
             chroot=chroot,
-            sandboxed=sandboxed,
+            sandboxed=not networked,
             user=user,
             real_store_dir=layout.real_store_dir,
             visible=frozenset(inputs | sandbox_closure),
@@ -1013,7 +1025,22 @@ async def build(
         )
         if elsewhere is not None:
             _log.debug("build_site_host", drv=str(drv_path), reason=elsewhere)
+        plugin_build = PluginBuild(drv_path, drv, user, on_host=chroot and isinstance(site, HostSite))
+        if plugin is not None and (refused := plugin.refusal(plugin_build)) is not None:
+            return LocalBuildResult(BuildResultStatus.MISC_FAILURE, show_error(refused))
         async with contextlib.AsyncExitStack() as stack:
+            if plugin is not None:
+                try:
+                    additions = await stack.enter_async_context(plugin.prepare(plugin_build))
+                except Exception as e:
+                    # Deployment code that fails, as a failing hook program fails the build (`derivation-building-goal.cc:1105`).
+                    _log.exception("build_plugin_failed", drv=str(drv_path), plugin=plugin.name)
+                    return LocalBuildResult(
+                        BuildResultStatus.MISC_FAILURE, show_error(f"the plugin {plugin.name} failed: {e}")
+                    )
+                spec["binds"] = [*spec["binds"], *((b.target, str(b.source), False) for b in additions.binds)]
+                spec["env"].update(additions.env)
+                _log.info("build_plugin", drv=str(drv_path), plugin=plugin.name, network=shape.network)
             if submitting or "recursive-nix" in drv.required_system_features:
                 if recursive is None:
                     raise ValueError("a recursive-nix or builder-rpc-v0 build needs a server for its builder")
@@ -1045,7 +1072,7 @@ async def build(
                 await stack.enter_async_context(actions(listener, frozenset(inputs), drv_path, handoff))
             if (refused := site.refusal()) is not None:
                 return LocalBuildResult(BuildResultStatus.MISC_FAILURE, refused)
-            if chroot and not sandboxed and paths.root is not None:
+            if chroot and networked and paths.root is not None:
                 files = await anyio.to_thread.run_sync(_network_files, settings, spec["binds"])
                 spec["binds"] = [*spec["binds"], *await anyio.to_thread.run_sync(site.host_files, paths.root, files)]
             await site.start(stack, paths)
@@ -1111,9 +1138,7 @@ async def build(
         if isinstance(failure, BuilderFailed):
             disk_full = await anyio.to_thread.run_sync(_disk_full, layout.real_store_dir, paths.tmp)
             failure = BuildFailure(
-                BuildResultStatus.TRANSIENT_FAILURE
-                if not sandboxed or disk_full
-                else BuildResultStatus.PERMANENT_FAILURE,
+                BuildResultStatus.TRANSIENT_FAILURE if networked or disk_full else BuildResultStatus.PERMANENT_FAILURE,
                 builder_failure_message(drv_path, drv, failure.reason, list(lines.tail), settings, disk_full=disk_full),
             )
         if failure is not None:

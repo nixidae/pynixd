@@ -622,6 +622,22 @@ class PostgresSpec(BaseModel):
     """How long the start waits for the server. The store does not start without it."""
 
 
+class PythonPluginSpec(BaseModel):
+    """A derivation plugin from a module on pynixd's path (`pynixd.plugins.load_derivation_plugin`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["python"]
+    factory: str
+    """`module:callable`, a `pynixd_store.builder.plugin.PluginFactory`."""
+    options: dict[str, Any] = Field(default_factory=dict)
+    """Given to the factory as they are: each plugin owns their shape."""
+
+
+DerivationPluginSpec = PythonPluginSpec
+"""One entry of `derivation_plugins`, by its `kind`."""
+
+
 class LocalSocketStoreSpec(StoreSpecBase):
     """A store on this machine: one pynixd manages and serves with no daemon, or a relay to a Nix daemon.
 
@@ -811,6 +827,21 @@ class LocalSocketStoreSpec(StoreSpecBase):
     ] = None
     """Run each build in the pod's runner container, which nixkube's NRI plugin makes Nix's sandbox, and whose
     spec central wrote. `None` runs it here. Takes the place of `build_vm` and `sibling_sandbox`."""
+    derivation_plugins: Annotated[
+        tuple[DerivationPluginSpec, ...],
+        Experiment(
+            replaces="a derivation builds in Nix's sandbox, whatever system features it requires",
+            issue=1918,
+            tests=("tests/unit/test_derivation_plugins.py", "tests/functional/test_derivation_plugins.py"),
+        ),
+    ] = ()
+    """Plugins that change how pynixd's sandbox builds a derivation that requires their feature
+    (`pynixd_store.builder.plugin`). The store offers each plugin's feature where its sandbox runs on the host,
+    not in a pod's runner or sandbox container. A plugin that fails to load stops the start.
+
+    A tuple with a plain default, not `default_factory=list`: `experiments.active` reads every store's default on
+    the event loop, and pydantic finds a builtin factory's signature by parsing it (`ast.parse`), which the loop
+    audit refuses."""
     postgres: Annotated[
         PostgresSpec | None,
         Experiment(

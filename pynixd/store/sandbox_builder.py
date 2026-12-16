@@ -28,6 +28,7 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store.builder import capabilities, hooks, local as local_builder
 from pynixd_store.builder.darwin_vm import DarwinBuildVm
+from pynixd_store.builder.plugin import PluginContext, PluginError
 from pynixd_store.builder.runner import RunnerSandbox
 from pynixd_store.builder.settings import BuildSettings, NotBuiltHere
 from pynixd_store.builder.sibling import SiblingSandbox
@@ -40,6 +41,7 @@ from pynixd_store.signing import hash_keyed_realisation_fingerprint, read_secret
 from .. import store as store_package
 from ..activity import BuildActivity, PostBuildHookActivity
 from ..connection import KEPT_FROM_THE_DAEMON
+from ..plugins import derivation_plugins
 from ..serde import BuildDerivationRequest, BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from ..session import current
 from .probe import ACCEPTED, probe_features, probe_request, probe_systems, refusal
@@ -109,6 +111,7 @@ class SandboxBuilder:
             if runner is not None
             else None
         )
+        self.plugins = derivation_plugins(spec.derivation_plugins, PluginContext(target.engine.layout.state_dir))
 
     async def build_derivation(self, request: BuildDerivationRequest) -> BuildDerivationResponse | None:
         """pynixd's sandbox builds it (`docs/design/builder.md`), or refuses it.
@@ -177,6 +180,7 @@ class SandboxBuilder:
             or await self._realisations_unsupported(request)
             or await self._check_unsupported(request, settings)
             or self._recursive_unsupported(request)
+            or self._plugin_unsupported(request)
         )
         if reason is None:
             return settings if self.settings_override is None else self.settings_override(settings)
@@ -193,9 +197,34 @@ class SandboxBuilder:
         if request.derivation.builder == "builtin:fetchurl" and self._nix_version is None:
             nix_bin, extra_env = self._nix_version_command
             self._nix_version = await read_nix_version(nix_bin, nix_environment(self.target.engine.layout, extra_env))
-        return BuildSettings.from_nix_config(
-            await self.target.engine.nix_config(), build_overrides(options), nix_version=self._nix_version or ""
+        return self._with_plugins(
+            BuildSettings.from_nix_config(
+                await self.target.engine.nix_config(), build_overrides(options), nix_version=self._nix_version or ""
+            )
         )
+
+    @property
+    def plugin_features(self) -> frozenset[str]:
+        """The features this store's derivation plugins add: none where a pod's container is the sandbox."""
+        if self.runner_sandbox is not None or self.sibling_sandbox is not None:
+            return frozenset()
+        return self.plugins.features
+
+    def _with_plugins(self, settings: BuildSettings) -> BuildSettings:
+        """*settings* with the plugins' features: loading a plugin grants its feature, as nix.conf grants one."""
+        if not self.plugin_features:
+            return settings
+        return dataclasses.replace(settings, system_features=settings.system_features | self.plugin_features)
+
+    def _plugin_unsupported(self, request: BuildDerivationRequest) -> str | None:
+        """Why the plugins refuse *request* before it starts: it requires the features of two, or one is off here."""
+        try:
+            plugin = self.plugins.for_derivation(request.derivation)
+        except PluginError as e:
+            return str(e)
+        if plugin is not None and plugin.feature not in self.plugin_features:
+            return f"the plugin {plugin.name} builds nothing in a pod's container"
+        return None
 
     async def external_builder_systems(self, options: SetOptionsRequest | None) -> frozenset[str]:
         """The systems the target's external builders take under the session's settings, the daemon's or pynixd's."""
@@ -370,6 +399,7 @@ class SandboxBuilder:
                     sample_seconds=self.usage_sample_seconds,
                     aws_credentials=_aws_credentials,
                     helpers=self.target.daemon_client.helpers,
+                    plugin=self.plugins.for_derivation(request.derivation),
                 )
                 if (cores := fewer_cores_here(built.status, used, settings.build_cores)) is None:
                     break
@@ -449,7 +479,9 @@ class SandboxBuilder:
         (`Placer._fail_no_compatible_store`). sg1's pynixd-0 took every build
         and failed each in 0.33 s, as its sandbox could not mount `/proc`.
         """
-        settings = BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(None))
+        settings = self._with_plugins(
+            BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(None))
+        )
         systems = {settings.system, *settings.extra_platforms}
         features = capabilities.offered(settings, self.sandbox)
         built = {feature for feature in features if capabilities.kind_of(feature) is capabilities.FeatureKind.BUILT}
