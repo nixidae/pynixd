@@ -8,7 +8,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -652,6 +652,10 @@ class ContainerfilePluginSpec(BaseModel):
     """Where each slot of `auto-allocate-uids` keeps its engines' layers. `None`: `plugins/containerfile` in the
     store's state directory. The collector deletes a slot's cache whole, by the local store's `gc_max_age` and
     `gc_target_usage`; the target counts it only on the store's file system (nixidae/nixidae#1946)."""
+    cache_max_bytes: PositiveInt | None = None
+    """The most an engine's cache in one slot keeps after a build: the builder prunes it, least recently used
+    first, before the engine exits. `None`: the engine's own default (BuildKit: 80 % of the cache's disk, at most
+    100 GB). buildah prunes nothing yet (nixidae/nixidae#1946)."""
 
 
 DerivationPluginSpec = Annotated[ContainerfilePluginSpec | PythonPluginSpec, Field(discriminator="kind")]

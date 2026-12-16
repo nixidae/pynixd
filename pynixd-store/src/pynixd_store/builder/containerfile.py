@@ -56,6 +56,8 @@ CACHE_IN_SANDBOX: Final = "/containerfile-cache"
 engine writes under `/var`. A `uid-range` build owns `/` and may mount over `/var`."""
 CACHE_VARIABLE: Final = "PYNIXD_CONTAINERFILE_CACHE"
 """Where the builder finds the cache. Unset: the builder keeps its layers in its build directory."""
+CACHE_MAX_VARIABLE: Final = "PYNIXD_CONTAINERFILE_CACHE_MAX_BYTES"
+"""The most an engine's cache keeps after a build. Unset: the engine's own default."""
 
 SHAPE: Final = SandboxShape(network=True, filter_syscalls=False)
 
@@ -69,6 +71,8 @@ _TEARDOWN_SECONDS: Final = 10
 class ContainerfilePlugin:
     cache_root: Path
     """Holds `uid-<first uid of the slot>` and its `.lock` for each slot that built."""
+    cache_max_bytes: int | None = None
+    """What the builder prunes each engine's cache to after a build, or `None` for the engine's own default."""
 
     @property
     def name(self) -> str:
@@ -100,11 +104,11 @@ class ContainerfilePlugin:
         if user is None:
             raise ValueError("a containerfile build runs as a build user; refusal() says so first")
         lock, cache = await anyio.to_thread.run_sync(open_slot, self.cache_root, user)
+        env = {CACHE_VARIABLE: CACHE_IN_SANDBOX}
+        if self.cache_max_bytes is not None:
+            env[CACHE_MAX_VARIABLE] = str(self.cache_max_bytes)
         try:
-            yield SandboxAdditions(
-                binds=(SandboxBind(CACHE_IN_SANDBOX, cache),),
-                env=MappingProxyType({CACHE_VARIABLE: CACHE_IN_SANDBOX}),
-            )
+            yield SandboxAdditions(binds=(SandboxBind(CACHE_IN_SANDBOX, cache),), env=MappingProxyType(env))
         finally:
             # Shielded: a cancelled build still marks the cache used and frees the lock.
             with anyio.CancelScope(shield=True), anyio.move_on_after(_TEARDOWN_SECONDS):

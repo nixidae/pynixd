@@ -46,7 +46,9 @@ def derivation_plugins(specs: Iterable[DerivationPluginSpec], context: PluginCon
 def _derivation_plugin(spec: DerivationPluginSpec, context: PluginContext) -> DerivationPlugin:
     match spec:
         case ContainerfilePluginSpec():
-            return ContainerfilePlugin(spec.cache_dir or context.state_dir / "plugins" / containerfile.FEATURE)
+            return ContainerfilePlugin(
+                spec.cache_dir or context.state_dir / "plugins" / containerfile.FEATURE, spec.cache_max_bytes
+            )
         case PythonPluginSpec():
             return load_derivation_plugin(spec.factory, spec.options, context)
 

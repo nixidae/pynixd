@@ -26,6 +26,10 @@ CACHE_VARIABLE: Final = "PYNIXD_CONTAINERFILE_CACHE"
 """The cache pynixd's `containerfile` plugin binds (`pynixd_store.builder.containerfile`). Unset on any other
 store: the engine then keeps its layers in the build directory, and they go with it."""
 
+CACHE_MAX_VARIABLE: Final = "PYNIXD_CONTAINERFILE_CACHE_MAX_BYTES"
+"""The most the cache keeps after a build, which the plugin's `cache_max_bytes` sets. Unset: the engine's own
+default."""
+
 HOST_CA_FILE: Final = Path("/etc/ssl/certs/ca-certificates.crt")
 """Where a sandbox with the network finds the host's CA file, as a fixed-output build does. It wins over the
 derivation's: a host behind an intercepting proxy names the proxy's CA there."""
@@ -49,6 +53,8 @@ class Workspace:
     cache: Path
     env: Mapping[str, str]
     """The environment of every program the engine runs."""
+    cache_max_bytes: int | None = None
+    """What the engine prunes its cache to after the build, or `None` for its own default."""
 
     @property
     def policy(self) -> Path:
@@ -72,11 +78,25 @@ class Workspace:
         tmp = root / "tmp"
         for directory in (root, cache, tmp, root / "containerfile"):
             directory.mkdir(parents=True, exist_ok=True)
-        workspace = cls(root, cache, environment(environ, root, tmp, request.ca_file, request.executables.values()))
+        workspace = cls(
+            root,
+            cache,
+            environment(environ, root, tmp, request.ca_file, request.executables.values()),
+            cache_max_bytes(environ),
+        )
         workspace.policy.write_text(SIGNATURE_POLICY, encoding="utf-8")
         workspace.registries.write_text(REGISTRIES, encoding="utf-8")
         shutil.copyfile(request.containerfile, workspace.containerfile)
         return workspace
+
+
+def cache_max_bytes(environ: Mapping[str, str]) -> int | None:
+    text = environ.get(CACHE_MAX_VARIABLE)
+    if not text:
+        return None
+    if not text.isdigit() or int(text) <= 0:
+        raise EngineError(f"{CACHE_MAX_VARIABLE} must be a count of bytes above zero, not {text!r}")
+    return int(text)
 
 
 def environment(

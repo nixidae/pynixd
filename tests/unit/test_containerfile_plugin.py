@@ -16,7 +16,13 @@ from nix_daemon_protocol.store_path import StorePath
 from pynixd.config import ContainerfilePluginSpec, LocalSocketStoreSpec
 from pynixd.plugins import derivation_plugins
 from pynixd_store.builder import containerfile, users as build_users
-from pynixd_store.builder.containerfile import CACHE_IN_SANDBOX, CACHE_VARIABLE, FEATURE, ContainerfilePlugin
+from pynixd_store.builder.containerfile import (
+    CACHE_IN_SANDBOX,
+    CACHE_MAX_VARIABLE,
+    CACHE_VARIABLE,
+    FEATURE,
+    ContainerfilePlugin,
+)
 from pynixd_store.builder.plugin import DerivationPlugins, PluginBuild, PluginContext, SandboxBind, SandboxShape
 
 DRV_PATH = StorePath(path="/nix/store/00000000000000000000000000000000-image.drv")
@@ -85,6 +91,12 @@ async def test_each_slot_gets_its_own_cache(tmp_path: Path) -> None:
 
     async with plugin.prepare(_build()):
         assert (cache / "layer").exists(), "a second build of the slot lost the first one's cache"
+
+
+@pytest.mark.usefixtures("_no_world_writable_check")
+async def test_the_cache_cap_reaches_the_builder(tmp_path: Path) -> None:
+    async with ContainerfilePlugin(tmp_path / "cache", cache_max_bytes=4096).prepare(_build()) as additions:
+        assert additions.env == {CACHE_VARIABLE: CACHE_IN_SANDBOX, CACHE_MAX_VARIABLE: "4096"}
 
 
 @pytest.mark.usefixtures("_no_world_writable_check")
@@ -204,3 +216,13 @@ def test_the_configuration_may_move_the_cache(tmp_path: Path) -> None:
     assert derivation_plugins(specs, PluginContext(tmp_path)).by_feature[FEATURE] == containerfile.ContainerfilePlugin(
         tmp_path / "elsewhere"
     )
+
+
+def test_the_configuration_may_cap_the_cache(tmp_path: Path) -> None:
+    specs = [ContainerfilePluginSpec(kind="containerfile", cache_max_bytes=10**9)]
+
+    assert derivation_plugins(specs, PluginContext(tmp_path)).by_feature[FEATURE] == ContainerfilePlugin(
+        tmp_path / "plugins" / FEATURE, cache_max_bytes=10**9
+    )
+    with pytest.raises(ValueError, match="greater than 0"):
+        ContainerfilePluginSpec(kind="containerfile", cache_max_bytes=0)

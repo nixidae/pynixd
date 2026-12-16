@@ -6,7 +6,16 @@ import pytest
 
 from pynixd_containerfile import buildah, buildkit
 from pynixd_containerfile.__main__ import ENGINES, engine_for
-from pynixd_containerfile.engine import CACHE_VARIABLE, REGISTRIES, SIGNATURE_POLICY, Workspace, environment
+from pynixd_containerfile.engine import (
+    CACHE_MAX_VARIABLE,
+    CACHE_VARIABLE,
+    REGISTRIES,
+    SIGNATURE_POLICY,
+    EngineError,
+    Workspace,
+    cache_max_bytes,
+    environment,
+)
 from pynixd_containerfile.request import Request, RequestError, parse
 from tests.conftest import OUT, attrs
 
@@ -115,6 +124,33 @@ def test_buildkit_changes_nothing_a_host_buildkitd_uses(workspace: Workspace) ->
     assert _options(args, "--oci-worker-net") == ["host"]
     assert _options(args, "--containerd-worker") == ["false"]
     assert _options(args, "--config") == [str(workspace.root / "buildkitd.toml")]
+
+
+def test_buildkit_prunes_to_the_cap_least_recently_used_first(workspace: Workspace) -> None:
+    """The builder prunes, so the daemon's own GC, a minute apart at most, is off."""
+    request = parse(attrs(engine="buildkit"))
+    args = buildkit.prune_args(request, workspace, 2_500_000)
+
+    assert args[args.index("prune") :] == ["prune", "--all", "--keep-storage", "2.500000"]
+    assert _options(args, "--addr") == [f"unix://{workspace.root / 'buildkitd.sock'}"]
+    assert "--oci-worker-gc=false" in buildkit.daemon_args(request, workspace)
+
+
+def test_buildkit_caps_an_unset_cache_as_buildkitd_does(tmp_path: Path) -> None:
+    cap = buildkit.default_max_bytes(tmp_path)
+
+    assert 0 < cap <= buildkit.DEFAULT_MAX_BYTES
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, None), ("", None), ("4096", 4096)])
+def test_the_plugin_sets_the_cache_cap(value: str | None, expected: int | None) -> None:
+    assert cache_max_bytes({} if value is None else {CACHE_MAX_VARIABLE: value}) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1e9", "big"])
+def test_a_cache_cap_that_is_no_count_of_bytes_fails(value: str) -> None:
+    with pytest.raises(EngineError, match="a count of bytes above zero"):
+        cache_max_bytes({CACHE_MAX_VARIABLE: value})
 
 
 def test_buildkit_gives_each_store_image_as_a_named_context(workspace: Workspace) -> None:

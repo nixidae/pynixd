@@ -72,7 +72,9 @@ builds:
 
 - buildah: `vfs` storage and `chroot` isolation, in the cache.
 - BuildKit: `buildkitd` on the cache for the length of the build; runc runs
-  each `RUN` step.
+  each `RUN` step. Before the daemon stops, the builder prunes the cache to
+  `cache_max_bytes`, least recently used first. Unset, the cap is BuildKit's
+  own default: 80 % of the disk, at most 100 GB.
 
 One `buildkitd` per build, not one that stays up: the derivation names the
 engine, so the hash says which BuildKit built the image, and the daemon runs
@@ -135,9 +137,8 @@ If an image must be reproducible, build it with `dockerTools` or
 
 - No role gate: a client that is not trusted gets the plugin's sandbox as a
   trusted one does (nixidae/nixidae#1945).
-- The collector deletes a cache whole. BuildKit can prune its own cache
-  least recently used first, and a ledger of buildah's images could do the
-  same; both are next (nixidae/nixidae#1946).
+- buildah prunes nothing after a build. A ledger of its images could prune
+  it least recently used first, as BuildKit's does (nixidae/nixidae#1946).
 - One cache for all slots needs an idmapped mount; until then each slot has
   its own.
 - nixkube's build pods run the build as one uid, with no `uid-range`

@@ -12,17 +12,23 @@ its own `--addr`. The sandbox has its own `/run`, `/var`, `/etc` and cgroup name
 and runc's cgroups are the build's own. The network is the host's, so `daemon_args` sets every default that
 could change the host's: no CNI or bridge network (`auto` makes one when `/etc/buildkit/cni.json` exists or
 `BUILDKIT_NETWORK_BRIDGE_AUTO` is set), no containerd worker, no configuration file but an empty one.
+
+Before the daemon stops, the builder prunes the cache, least recently used first (`prune_args`). The daemon's
+own GC is off: it runs a minute apart at most (`control/control.go`), so a daemon that lives for one build
+cannot rely on it.
 """
 
 from __future__ import annotations
 
 import contextlib
+import os
 import signal
 import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 import anyio
+import anyio.to_thread
 
 from .engine import EngineError, executable, run, say
 from .layout import manifest_digest, read_index
@@ -39,7 +45,12 @@ if TYPE_CHECKING:
 START_SECONDS: Final = 60.0
 """How long `buildkitd` may take to open its socket. It took 0.3 s in the spike of nixidae/nixidae#1944."""
 STOP_SECONDS: Final = 30.0
+PRUNE_SECONDS: Final = 300.0
 SOCKET_POLL_SECONDS: Final = 0.05
+DEFAULT_MAX_PERCENT: Final = 80
+DEFAULT_MAX_BYTES: Final = 100 * 10**9
+"""BuildKit's own cap when nothing sets one: 80 % of the disk, at most 100 GB (`DetectDefaultGCCap`,
+`cmd/buildkitd/config/gcpolicy_unix.go`)."""
 
 
 def socket_path(workspace: Workspace) -> Path:
@@ -63,10 +74,31 @@ def daemon_args(request: Request, workspace: Workspace) -> list[str]:
         "false",
         "--oci-worker-net",
         "host",
+        "--oci-worker-gc=false",
         "--oci-worker-snapshotter",
         "native",
         "--oci-worker-binary",
         str(executable(request, "runc")),
+    ]
+
+
+def default_max_bytes(cache: Path) -> int:
+    """BuildKit's own cap for a cache on the disk of *cache*."""
+    vfs = os.statvfs(cache)
+    return min(vfs.f_blocks * vfs.f_frsize * DEFAULT_MAX_PERCENT // 100, DEFAULT_MAX_BYTES)
+
+
+def prune_args(request: Request, workspace: Workspace, max_bytes: int) -> list[str]:
+    """`buildctl prune` down to *max_bytes*, least recently used first, internal records included."""
+    return [
+        str(executable(request, "buildctl")),
+        "--addr",
+        f"unix://{socket_path(workspace)}",
+        "prune",
+        "--all",
+        # Megabytes, which buildctl multiplies by 1e6 again.
+        "--keep-storage",
+        f"{max_bytes / 1e6:.6f}",
     ]
 
 
@@ -157,4 +189,19 @@ class BuildKit:
         digests = {name: manifest_digest(read_index(layout)) for name, layout in request.bases.items()}
         await anyio.Path(config_path(workspace)).write_text("")
         async with _daemon(request, workspace):
-            await run(build_args(request, workspace, digests), workspace)
+            try:
+                await run(build_args(request, workspace, digests), workspace)
+            finally:
+                # Shielded and bounded: a failed build prunes too, and a prune that fails costs only the cache.
+                with anyio.CancelScope(shield=True), anyio.move_on_after(PRUNE_SECONDS):
+                    await _prune(request, workspace)
+
+
+async def _prune(request: Request, workspace: Workspace) -> None:
+    max_bytes = workspace.cache_max_bytes
+    if max_bytes is None:
+        max_bytes = await anyio.to_thread.run_sync(default_max_bytes, workspace.cache)
+    try:
+        await run(prune_args(request, workspace, max_bytes), workspace)
+    except EngineError as e:
+        say(f"the cache stays as it is: {e}")

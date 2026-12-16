@@ -145,6 +145,11 @@ async def _kept(cache: Path) -> bool:
     return await anyio.Path(cache).is_dir() and bool([p async for p in anyio.Path(cache).iterdir()])
 
 
+def _snapshots(cache: Path) -> list[Path]:
+    """BuildKit's layers in *cache*: its worker's native snapshotter keeps one directory per snapshot."""
+    return list(cache.glob("runc-*/snapshots/snapshots/*"))
+
+
 @pytest.mark.extended  # the engine builds took 306 s of the root suite, past the standard set's 300 s budget
 @pytest.mark.parametrize("engine", ["buildah", "buildkit"])
 async def test_an_engine_builds_a_containerfile_in_the_sandbox(tmp_path: Path, engine: str) -> None:
@@ -153,6 +158,21 @@ async def test_an_engine_builds_a_containerfile_in_the_sandbox(tmp_path: Path, e
     assert files["hello"] == b"hi from the context\n"
     assert files["ran"] == f"hi from the context\nhello from {engine}\n".encode(), "the RUN step did not run"
     assert await _kept(cache), "the engine kept nothing in the slot's cache"
+    if engine == "buildkit":
+        assert await anyio.to_thread.run_sync(_snapshots, cache), "the prune to BuildKit's default cap left no layer"
+
+
+@pytest.mark.extended
+async def test_buildkit_prunes_its_cache_to_the_cap_before_it_stops(tmp_path: Path) -> None:
+    """A cap of one byte keeps no layer: the prune ran, least recently used first, after the build (#1946)."""
+    async with _serve(tmp_path, [{"kind": "containerfile", "cache_max_bytes": 1}]) as (url, root):
+        await _copy_inputs(url, "buildkit")
+        out = (await _nix(*_build_args(url, "buildkit")[1:])).strip()
+    files = await anyio.to_thread.run_sync(_image_files, root / out.lstrip("/"))
+
+    assert files["ran"] == b"hi from the context\nhello from buildkit\n"
+    cache = root / "nix/var/nix/plugins/containerfile" / f"uid-{START_ID}" / "buildkit"
+    assert await anyio.to_thread.run_sync(_snapshots, cache) == []
 
 
 @pytest.mark.extended
