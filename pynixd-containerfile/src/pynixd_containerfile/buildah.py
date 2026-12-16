@@ -9,17 +9,33 @@ and untagged after it, so a later build's `FROM` of the same name reaches the re
 
 The built image gets no tag: the builder pushes it by the id `--iidfile` writes. `rmi` of a tag deletes the
 untagged images under it too, one parent after the other, and those are the layer cache of `--layers`.
+
+After the build, the builder prunes the cache to its cap, least recently used first (`buildah_cache`).
 """
 
 from __future__ import annotations
 
 import contextlib
+import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
+import anyio.to_thread
 
-from .engine import EngineError, executable, run, say
+from .buildah_cache import (
+    Ledger,
+    StorageError,
+    cache_hits,
+    eviction_order,
+    read_ledger,
+    read_storage,
+    sizes,
+    stamp,
+    used,
+    write_ledger,
+)
+from .engine import EngineError, executable, max_cache_bytes, run, say
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -29,17 +45,26 @@ if TYPE_CHECKING:
     from .request import Request
 
 IMAGE_REPOSITORY = "localhost/pynixd-containerfile"
+PRUNE_SECONDS: Final = 300.0
 
 
 def image_id_path(workspace: Workspace) -> Path:
     return workspace.root / "image-id"
 
 
+def storage_path(workspace: Workspace) -> Path:
+    return workspace.cache / "storage"
+
+
+def ledger_path(workspace: Workspace) -> Path:
+    return workspace.cache / "ledger.json"
+
+
 def global_args(buildah: Path, workspace: Workspace) -> list[str]:
     return [
         str(buildah),
         "--root",
-        str(workspace.cache / "storage"),
+        str(storage_path(workspace)),
         "--runroot",
         str(workspace.root / "runroot"),
         "--storage-driver",
@@ -89,12 +114,58 @@ class Buildah:
 
     async def build(self, request: Request, workspace: Workspace) -> None:
         base = global_args(executable(request, "buildah"), workspace)
-        async with _bases(base, request.bases, workspace):
-            await run([*base, *build_args(request, workspace)], workspace)
-            image_id = (await anyio.Path(image_id_path(workspace)).read_text()).strip()
-            if not image_id:
-                raise EngineError(f"buildah built and wrote no image id to {image_id_path(workspace)}")
-            await run([*base, *push_args(request, workspace, image_id)], workspace)
+        try:
+            before = set((await anyio.to_thread.run_sync(read_storage, storage_path(workspace))).images)
+        except StorageError as e:
+            # buildah reads the same records and says more; the prune after the build then keeps the cache as it is.
+            say(f"the cache's records are not readable: {e}")
+            before = set()
+        hits: set[str] = set()
+        try:
+            async with _bases(base, request.bases, workspace):
+                await run(
+                    [*base, *build_args(request, workspace)],
+                    workspace,
+                    on_line=lambda line: hits.update(cache_hits([line])),
+                )
+                image_id = (await anyio.Path(image_id_path(workspace)).read_text()).strip()
+                if not image_id:
+                    raise EngineError(f"buildah built and wrote no image id to {image_id_path(workspace)}")
+                await run([*base, *push_args(request, workspace, image_id)], workspace)
+        finally:
+            # Shielded and bounded: a failed build prunes too, and a prune that fails costs only the cache.
+            with anyio.CancelScope(shield=True), anyio.move_on_after(PRUNE_SECONDS):
+                await _prune(base, workspace, before, hits)
+
+
+async def _prune(base: list[str], workspace: Workspace, before: set[str], hits: set[str]) -> None:
+    """Record what the build used, then delete images least recently used first until the cache fits its cap."""
+    root = storage_path(workspace)
+    path = ledger_path(workspace)
+    try:
+        storage = await anyio.to_thread.run_sync(read_storage, root)
+        ledger = await anyio.to_thread.run_sync(read_ledger, path)
+        now_used = used(storage, (set(storage.images) - before) | hits)
+        images = stamp(ledger.images, storage, now_used, time.time())
+        layers = await anyio.to_thread.run_sync(sizes, root, ledger, list(storage.parents))
+        await anyio.to_thread.run_sync(write_ledger, path, Ledger(images, layers))
+        max_bytes = await max_cache_bytes(workspace)
+        total = sum(layers.values())
+        for image in eviction_order(images, storage):
+            if total <= max_bytes:
+                break
+            if image in storage.images:
+                await run([*base, "rmi", "--force", image], workspace)
+                storage = await anyio.to_thread.run_sync(read_storage, root)
+                total = sum(size for layer, size in layers.items() if layer in storage.parents)
+        kept = Ledger(
+            {image: last for image, last in images.items() if image in storage.images},
+            {layer: size for layer, size in layers.items() if layer in storage.parents},
+        )
+        await anyio.to_thread.run_sync(write_ledger, path, kept)
+        say(f"the cache holds {len(kept.images)} images in {total} bytes; its cap is {max_bytes}")
+    except (EngineError, OSError) as e:
+        say(f"the cache stays as it is: {e}")
 
 
 def local_name(name: str) -> str:

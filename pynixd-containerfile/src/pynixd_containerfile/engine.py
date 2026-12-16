@@ -20,7 +20,7 @@ import anyio
 import anyio.to_thread
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from .request import Request
 
@@ -138,10 +138,22 @@ def say(message: str) -> None:
     print(f"pynixd-containerfile: {message}", file=sys.stderr, flush=True)
 
 
-async def run(argv: Sequence[str | Path], workspace: Workspace, *, capture: bool = False) -> str:
-    """Run *argv* to its end: its output goes to the build log, or with *capture* its stdout comes back."""
+async def run(
+    argv: Sequence[str | Path],
+    workspace: Workspace,
+    *,
+    capture: bool = False,
+    on_line: Callable[[str], None] | None = None,
+) -> str:
+    """Run *argv* to its end: its output goes to the build log, or with *capture* its stdout comes back.
+
+    *on_line* also gets each line of its stdout, as the build log gets it.
+    """
     words = [str(word) for word in argv]
     say(shlex.join(words))
+    if on_line is not None:
+        await _run_teed(words, workspace, on_line)
+        return ""
     try:
         done = await anyio.run_process(
             words,
@@ -156,6 +168,30 @@ async def run(argv: Sequence[str | Path], workspace: Workspace, *, capture: bool
     if done.returncode != 0:
         raise EngineError(f"{Path(words[0]).name} exited with {done.returncode}")
     return done.stdout.decode() if capture else ""
+
+
+async def _run_teed(words: list[str], workspace: Workspace, on_line: Callable[[str], None]) -> None:
+    try:
+        process = await anyio.open_process(
+            words, env=dict(workspace.env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=None
+        )
+    except OSError as e:
+        raise EngineError(f"cannot run {words[0]}: {e.strerror}") from e
+    async with process:
+        if process.stdout is None:
+            raise EngineError(f"{words[0]} has no stdout pipe")
+        pending = b""
+        async for chunk in process.stdout:
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines:
+                on_line(line.decode(errors="replace"))
+        if pending:
+            on_line(pending.decode(errors="replace"))
+        returncode = await process.wait()
+    if returncode != 0:
+        raise EngineError(f"{Path(words[0]).name} exited with {returncode}")
 
 
 def executable(request: Request, name: str) -> Path:

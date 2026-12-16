@@ -70,11 +70,16 @@ With the network, pynixd's helper binds the host's `/sys`, because the kernel
 mounts a `sysfs` only in a network namespace the build owns. Then the engine
 builds:
 
-- buildah: `vfs` storage and `chroot` isolation, in the cache.
+- buildah: `vfs` storage and `chroot` isolation, in the cache. buildah
+  records no last use of an image, so the builder keeps a ledger in the
+  cache. It stamps each image the build made or reused (buildah's
+  `--> Using cache` lines), and each image under one of those.
 - BuildKit: `buildkitd` on the cache for the length of the build; runc runs
-  each `RUN` step. Before the daemon stops, the builder prunes the cache to
-  `cache_max_bytes`, least recently used first. Unset, the cap is BuildKit's
-  own default: 80 % of the disk, at most 100 GB.
+  each `RUN` step.
+
+After the build, the builder prunes the cache to `cache_max_bytes`, least
+recently used first. Unset, the cap is BuildKit's own default, for both
+engines: 80 % of the disk, at most 100 GB.
 
 One `buildkitd` per build, not one that stays up: the derivation names the
 engine, so the hash says which BuildKit built the image, and the daemon runs
@@ -137,8 +142,11 @@ If an image must be reproducible, build it with `dockerTools` or
 
 - No role gate: a client that is not trusted gets the plugin's sandbox as a
   trusted one does (nixidae/nixidae#1945).
-- buildah prunes nothing after a build. A ledger of its images could prune
-  it least recently used first, as BuildKit's does (nixidae/nixidae#1946).
+- buildah's ledger reads the `--> Using cache` line, which is buildah's human
+  output. If the line changes, a reused image goes sooner: a step builds
+  again, and the image stays correct. buildah's `rmi` also deletes an
+  untagged parent with no other child, even one a later build used
+  (nixidae/nixidae#1946).
 - One cache for all slots needs an idmapped mount; until then each slot has
   its own.
 - nixkube's build pods run the build as one uid, with no `uid-range`

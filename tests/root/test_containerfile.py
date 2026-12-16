@@ -169,19 +169,50 @@ async def test_an_engine_builds_a_containerfile_in_the_sandbox(tmp_path: Path, e
     else:
         images = await anyio.to_thread.run_sync(_buildah_images, cache)
         assert [image for image in images if not image.get("names")], "buildah kept no untagged image: no layer cache"
+        ledger = json.loads(await anyio.Path(cache / "ledger.json").read_text())
+        assert set(ledger["images"]) == {image["id"] for image in images}, "the ledger and the store disagree"
 
 
 @pytest.mark.extended
-async def test_buildkit_prunes_its_cache_to_the_cap_before_it_stops(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", ["buildah", "buildkit"])
+async def test_an_engine_prunes_its_cache_to_the_cap_after_the_build(tmp_path: Path, engine: str) -> None:
     """A cap of one byte keeps no layer: the prune ran, least recently used first, after the build (#1946)."""
     async with _serve(tmp_path, [{"kind": "containerfile", "cache_max_bytes": 1}]) as (url, root):
-        await _copy_inputs(url, "buildkit")
-        out = (await _nix(*_build_args(url, "buildkit")[1:])).strip()
+        await _copy_inputs(url, engine)
+        out = (await _nix(*_build_args(url, engine)[1:])).strip()
     files = await anyio.to_thread.run_sync(_image_files, root / out.lstrip("/"))
 
-    assert files["ran"] == b"hi from the context\nhello from buildkit\n"
-    cache = root / "nix/var/nix/plugins/containerfile" / f"uid-{START_ID}" / "buildkit"
-    assert await anyio.to_thread.run_sync(_snapshots, cache) == []
+    assert files["ran"] == f"hi from the context\nhello from {engine}\n".encode()
+    cache = root / "nix/var/nix/plugins/containerfile" / f"uid-{START_ID}" / engine
+    if engine == "buildkit":
+        assert await anyio.to_thread.run_sync(_snapshots, cache) == []
+    else:
+        assert await anyio.to_thread.run_sync(_buildah_images, cache) == []
+        layers = [path async for path in anyio.Path(cache / "storage" / "vfs" / "dir").iterdir()]
+        assert layers == [], "a layer outlived its images"
+
+
+async def _ledger(cache: Path) -> dict[str, float]:
+    images: dict[str, float] = json.loads(await anyio.Path(cache / "ledger.json").read_text())["images"]
+    return images
+
+
+@pytest.mark.extended
+async def test_buildah_stamps_each_image_a_second_build_reuses(tmp_path: Path) -> None:
+    """The second build runs no step again, so only buildah's `--> Using cache` lines, and the layers under the
+    images they name, can give its images a later time (#1946)."""
+    async with _serve(tmp_path, [{"kind": "containerfile"}]) as (url, root):
+        await _copy_inputs(url, "buildah")
+        first = (await _nix(*_build_args(url, "buildah")[1:])).strip()
+        cache = root / "nix/var/nix/plugins/containerfile" / f"uid-{START_ID}" / "buildah"
+        stamped = await _ledger(cache)
+        await _nix("store", "delete", "--store", url, first)
+        await _nix(*_build_args(url, "buildah")[1:])
+    restamped = await _ledger(cache)
+
+    assert stamped, "the first build stamped no image"
+    assert set(restamped) == set(stamped), "the second build made an image: a step ran again"
+    assert [image for image in stamped if restamped[image] <= stamped[image]] == []
 
 
 @pytest.mark.extended

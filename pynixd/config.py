@@ -654,8 +654,8 @@ class ContainerfilePluginSpec(BaseModel):
     `gc_target_usage`; the target counts it only on the store's file system (nixidae/nixidae#1946)."""
     cache_max_bytes: PositiveInt | None = None
     """The most an engine's cache in one slot keeps after a build: the builder prunes it, least recently used
-    first, before the engine exits. `None`: the engine's own default (BuildKit: 80 % of the cache's disk, at most
-    100 GB). buildah prunes nothing yet (nixidae/nixidae#1946)."""
+    first, before the engine exits. `None`: BuildKit's own default, for both engines: 80 % of the cache's disk, at
+    most 100 GB (nixidae/nixidae#1946)."""
 
 
 DerivationPluginSpec = Annotated[ContainerfilePluginSpec | PythonPluginSpec, Field(discriminator="kind")]
