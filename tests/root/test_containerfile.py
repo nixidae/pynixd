@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import anyio.to_thread
 import pytest
 
+from pynixd_store.builder.containerfile import ContainerfilePlugin
 from tests._conftest.constants import _NO_PROBE_FEATURE_MATRIX
 from tests._conftest.helpers import rmtree_robust
 from tests._conftest.nix_config import for_test_store
@@ -144,7 +145,7 @@ async def _kept(cache: Path) -> bool:
     return await anyio.Path(cache).is_dir() and bool([p async for p in anyio.Path(cache).iterdir()])
 
 
-@pytest.mark.extended  # the three tests here took 306 s of the root suite, past the standard set's 300 s budget
+@pytest.mark.extended  # the engine builds took 306 s of the root suite, past the standard set's 300 s budget
 @pytest.mark.parametrize("engine", ["buildah", "buildkit"])
 async def test_an_engine_builds_a_containerfile_in_the_sandbox(tmp_path: Path, engine: str) -> None:
     files, cache = await _build(tmp_path, engine)
@@ -152,6 +153,33 @@ async def test_an_engine_builds_a_containerfile_in_the_sandbox(tmp_path: Path, e
     assert files["hello"] == b"hi from the context\n"
     assert files["ran"] == f"hi from the context\nhello from {engine}\n".encode(), "the RUN step did not run"
     assert await _kept(cache), "the engine kept nothing in the slot's cache"
+
+
+@pytest.mark.extended
+@pytest.mark.parametrize("engine", ["buildah", "buildkit"])
+async def test_an_engine_builds_again_after_the_collector_deleted_its_cache(tmp_path: Path, engine: str) -> None:
+    """The plugin's reclaim on a tree the engine wrote, as root of the slot, and an engine that starts on nothing.
+
+    The collector's own pass over a plugin is `tests/functional/test_derivation_plugins.py`; here the plugin is
+    called as the collector calls it (nixidae/nixidae#1946).
+    """
+    async with _serve(tmp_path, [{"kind": "containerfile"}]) as (url, root):
+        await _copy_inputs(url, engine)
+        first = (await _nix(*_build_args(url, engine)[1:])).strip()
+        plugin = ContainerfilePlugin(root / "nix/var/nix/plugins/containerfile")
+        (piece,) = await plugin.reclaimable()
+
+        freed = await plugin.reclaim(piece, None)
+
+        assert freed is not None
+        assert freed > 0
+        assert not await anyio.Path(plugin.cache_root, piece.name).exists()
+        await _nix("store", "delete", "--store", url, first)
+        again = (await _nix(*_build_args(url, engine)[1:])).strip()
+    files = await anyio.to_thread.run_sync(_image_files, root / again.lstrip("/"))
+
+    assert files["ran"] == f"hi from the context\nhello from {engine}\n".encode()
+    assert await _kept(plugin.cache_root / piece.name / engine), "the second build kept nothing in a new cache"
 
 
 def _reaches(host: str) -> bool:

@@ -650,8 +650,8 @@ class ContainerfilePluginSpec(BaseModel):
     kind: Literal["containerfile"]
     cache_dir: Path | None = None
     """Where each slot of `auto-allocate-uids` keeps its engines' layers. `None`: `plugins/containerfile` in the
-    store's state directory. Nothing collects it yet: an engine's layers grow until the administrator deletes
-    them (nixidae/nixidae#1946)."""
+    store's state directory. The collector deletes a slot's cache whole, by the local store's `gc_max_age` and
+    `gc_target_usage`; the target counts it only on the store's file system (nixidae/nixidae#1946)."""
 
 
 DerivationPluginSpec = Annotated[ContainerfilePluginSpec | PythonPluginSpec, Field(discriminator="kind")]

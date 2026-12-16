@@ -77,6 +77,16 @@ builds:
 A new engine is a class in `pynixd-containerfile` and an entry in
 `engines` (`pynixd/nix/containerfile/default.nix`). pynixd needs no change.
 
+**The collector** deletes a slot's cache whole, by the rules it deletes store
+paths by (nixidae/nixidae#1946). Store paths go first. Without
+`gc_target_usage`, a cache idle past `gc_max_age` goes. With it, the caches
+on the store's file system go oldest first while the disk is over the
+target, and a cache elsewhere goes by age. A build holds `uid-<uid>.lock`
+beside its cache, so the collector skips a cache in use. The lock's
+modification time is when a build last ended; it sits outside the bind,
+where the build cannot change it. The next build of the slot starts with an
+empty cache.
+
 ## What the impurity costs
 
 A Containerfile build reads the network: base images by tag, package
@@ -117,8 +127,9 @@ If an image must be reproducible, build it with `dockerTools` or
 
 - No role gate: a client that is not trusted gets the plugin's sandbox as a
   trusted one does (nixidae/nixidae#1945).
-- Nothing collects the cache yet. It grows until the administrator deletes
-  `plugins/containerfile` under the state directory (nixidae/nixidae#1946).
+- The collector deletes a cache whole. BuildKit can prune its own cache
+  least recently used first, and a ledger of buildah's images could do the
+  same; both are next (nixidae/nixidae#1946).
 - One cache for all slots needs an idmapped mount; until then each slot has
   its own.
 - nixkube's build pods run the build as one uid, with no `uid-range`

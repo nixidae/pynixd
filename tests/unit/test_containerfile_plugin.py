@@ -1,4 +1,5 @@
-"""The `containerfile` derivation plugin (nixidae/nixidae#1944): what it refuses, relaxes and adds.
+"""The `containerfile` derivation plugin (nixidae/nixidae#1944): what it refuses, relaxes and adds, and how the
+collector reclaims its caches (nixidae/nixidae#1946).
 
 The end-to-end builds, with each engine, are `tests/root/test_containerfile.py`: they need build users.
 """
@@ -16,7 +17,7 @@ from pynixd.config import ContainerfilePluginSpec, LocalSocketStoreSpec
 from pynixd.plugins import derivation_plugins
 from pynixd_store.builder import containerfile, users as build_users
 from pynixd_store.builder.containerfile import CACHE_IN_SANDBOX, CACHE_VARIABLE, FEATURE, ContainerfilePlugin
-from pynixd_store.builder.plugin import PluginBuild, PluginContext, SandboxBind, SandboxShape
+from pynixd_store.builder.plugin import DerivationPlugins, PluginBuild, PluginContext, SandboxBind, SandboxShape
 
 DRV_PATH = StorePath(path="/nix/store/00000000000000000000000000000000-image.drv")
 
@@ -104,6 +105,89 @@ async def test_a_cache_under_a_world_writable_directory_fails_the_build(tmp_path
     with pytest.raises(build_users.BuildUserError, match="world-writable"):
         async with ContainerfilePlugin(shared / "cache").prepare(_build()):
             pass
+
+
+def test_the_collector_reclaims_the_plugins_state() -> None:
+    plugin = ContainerfilePlugin(Path("/c"))
+
+    assert DerivationPlugins.of([plugin]).reclaiming == (plugin,)
+
+
+@pytest.mark.usefixtures("_no_world_writable_check")
+async def test_a_build_marks_its_cache_used_when_it_ends(tmp_path: Path) -> None:
+    plugin = ContainerfilePlugin(tmp_path / "cache")
+    async with plugin.prepare(_build()):
+        pass
+    lock = tmp_path / "cache" / f"uid-{os.getuid()}.lock"
+    os.utime(lock, (0, 0))
+
+    async with plugin.prepare(_build()):
+        (piece,) = await plugin.reclaimable()
+        assert piece.last_used == 0, "the mark moved before the build ended"
+
+    (piece,) = await plugin.reclaimable()
+    assert piece.name == f"uid-{os.getuid()}"
+    assert piece.last_used == lock.stat().st_mtime > 0
+
+
+@pytest.mark.usefixtures("_no_world_writable_check")
+async def test_reclaim_deletes_an_idle_cache_and_counts_its_bytes(tmp_path: Path) -> None:
+    plugin = ContainerfilePlugin(tmp_path / "cache")
+    async with plugin.prepare(_build()) as additions:
+        cache = additions.binds[0].source
+        (cache / "layer").write_bytes(b"x" * 65536)
+        os.link(cache / "layer", cache / "same-layer")
+    (piece,) = await plugin.reclaimable()
+
+    freed = await plugin.reclaim(piece, None)
+
+    assert freed is not None
+    assert 65536 <= freed < 2 * 65536, "a hard link's blocks counted twice, or the file's not at all"
+    assert not cache.exists()
+    assert sorted(path.name for path in (tmp_path / "cache").iterdir()) == [f"uid-{os.getuid()}.lock"]
+    async with plugin.prepare(_build()):
+        assert cache.is_dir(), "the next build of the slot got no cache"
+
+
+@pytest.mark.usefixtures("_no_world_writable_check")
+async def test_reclaim_keeps_a_cache_that_a_build_uses(tmp_path: Path) -> None:
+    plugin = ContainerfilePlugin(tmp_path / "cache")
+    async with plugin.prepare(_build()) as additions:
+        (piece,) = await plugin.reclaimable()
+
+        assert await plugin.reclaim(piece, None) is None
+        assert additions.binds[0].source.is_dir()
+
+
+@pytest.mark.usefixtures("_no_world_writable_check")
+async def test_reclaim_follows_no_link_out_of_the_cache(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept").touch()
+    plugin = ContainerfilePlugin(tmp_path / "cache")
+    async with plugin.prepare(_build()) as additions:
+        (additions.binds[0].source / "escape").symlink_to(outside)
+    (piece,) = await plugin.reclaimable()
+
+    await plugin.reclaim(piece, None)
+
+    assert (outside / "kept").exists()
+
+
+async def test_a_half_deleted_cache_is_garbage(tmp_path: Path) -> None:
+    left = tmp_path / "cache" / ".deleting-uid-1-abcd"
+    (left / "layer").mkdir(parents=True)
+    (tmp_path / "cache" / "not-a-slot").mkdir()
+    plugin = ContainerfilePlugin(tmp_path / "cache")
+
+    (piece,) = await plugin.reclaimable()
+    assert (piece.name, piece.garbage) == (left.name, True)
+    assert await plugin.reclaim(piece, None) is not None
+    assert not left.exists()
+
+
+async def test_no_cache_root_holds_nothing(tmp_path: Path) -> None:
+    assert await ContainerfilePlugin(tmp_path / "absent").reclaimable() == []
 
 
 def test_the_configuration_names_the_plugin(tmp_path: Path) -> None:
