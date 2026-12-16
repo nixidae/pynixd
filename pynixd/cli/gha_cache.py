@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import anyio
-
 from ..daemon_extensions.pynixd_gha_cache_wait import PynixdGhaCacheWaitRequest
-from .base import add_socket_argument, load_settings, open_pynixd, setup_logging
+from .base import add_socket_argument, load_settings, open_pynixd, run_client, setup_logging
 
 if TYPE_CHECKING:
     import argparse
@@ -23,7 +21,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 def wait_main(args: argparse.Namespace) -> None:
-    anyio.run(_wait_main, args)
+    run_client(_wait_main, args)
 
 
 async def _wait_main(args: argparse.Namespace) -> None:

@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import anyio
 import structlog
 
 from ..daemon_extensions.pynixd_roots_report import PynixdRootsReportRequest
-from .base import add_socket_argument, load_settings, open_pynixd, setup_logging
+from .base import add_socket_argument, load_settings, open_pynixd, run_client, setup_logging
 
 if TYPE_CHECKING:
     import argparse
@@ -42,7 +41,7 @@ def roots_main(args: argparse.Namespace) -> None:
     """Entry point for ``pynixd roots`` — connect to daemon and issue a report request."""
     if args.top < 1:
         raise SystemExit(f"pynixd roots: error: --top takes a count, and {args.top} is not one")
-    anyio.run(_roots_main, args)
+    run_client(_roots_main, args)
 
 
 async def _roots_main(args: argparse.Namespace) -> None:

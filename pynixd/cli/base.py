@@ -14,12 +14,13 @@ import structlog
 from nix_daemon_protocol.ids import StoreId
 
 from ..config import LocalSocketStoreSpec, PynixdSettings
+from ..exceptions import PynixdError
 from ..plugins import import_plugin
 from ..store import LocalStore as LocalSocketStore
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 PYNIXD_SOCKET = Path("/run/pynixd/pynixd.sock")
 NIX_DAEMON_SOCKET = Path("/nix/var/nix/daemon-socket/socket")
@@ -61,6 +62,18 @@ def socket_candidates(settings: PynixdSettings, explicit: Path | None) -> list[P
     return list(dict.fromkeys(found))
 
 
+class PynixdNotFoundError(PynixdError):
+    """No candidate socket has a pynixd daemon that serves the operation."""
+
+
+def run_client(main: Callable[[argparse.Namespace], Awaitable[None]], args: argparse.Namespace) -> None:
+    """Run a client subcommand, and exit with the message when no daemon answers."""
+    try:
+        anyio.run(main, args)
+    except PynixdNotFoundError as exc:
+        raise SystemExit(str(exc)) from exc
+
+
 @contextlib.asynccontextmanager
 async def open_pynixd(
     settings: PynixdSettings, explicit: Path | None, operation: str
@@ -69,6 +82,7 @@ async def open_pynixd(
 
     The handshake names every extension operation pynixd serves, so a plain
     `nix-daemon` on the same path is told apart before any request goes out.
+    Raises :class:`PynixdNotFoundError` when no candidate serves it.
     """
     tried: list[str] = []
     for path in socket_candidates(settings, explicit):
@@ -91,7 +105,9 @@ async def open_pynixd(
                 return
         tried.append(f"{path}: a Nix daemon that does not serve {operation}, so not pynixd")
     lines = "\n  ".join(tried)
-    raise SystemExit(f"pynixd: no pynixd daemon found. Tried:\n  {lines}\nName one with --socket or PYNIXD_UNIX_PATH.")
+    raise PynixdNotFoundError(
+        f"pynixd: no pynixd daemon found. Tried:\n  {lines}\nName one with --socket or PYNIXD_UNIX_PATH."
+    )
 
 
 _DROP_SENTINEL = "_pynixd_drop"

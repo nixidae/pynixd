@@ -8,11 +8,20 @@ user, and `NIX_REMOTE` changed nothing.
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
+import anyio
 import pytest
 
-from pynixd.cli.base import NIX_DAEMON_SOCKET, PYNIXD_SOCKET, socket_candidates
+from pynixd.cli.base import (
+    NIX_DAEMON_SOCKET,
+    PYNIXD_SOCKET,
+    PynixdNotFoundError,
+    open_pynixd,
+    run_client,
+    socket_candidates,
+)
 from pynixd.config import PynixdSettings
 
 
@@ -43,3 +52,23 @@ def test_nix_remote_unix_comes_first(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_nix_daemon_socket_path_moves_nix_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NIX_DAEMON_SOCKET_PATH", "/moved.sock")
     assert socket_candidates(PynixdSettings(), None) == [PYNIXD_SOCKET, Path("/moved.sock")]
+
+
+def test_no_daemon_raises_for_a_library_caller(tmp_path: Path) -> None:
+    async def dial() -> None:
+        async with open_pynixd(PynixdSettings(), tmp_path / "absent.sock", "PynixdState"):
+            pass
+
+    with pytest.raises(PynixdNotFoundError, match=r"absent\.sock: no such socket"):
+        anyio.run(dial)
+
+
+def test_no_daemon_exits_the_cli_with_the_message(tmp_path: Path) -> None:
+    async def main(_args: argparse.Namespace) -> None:
+        async with open_pynixd(PynixdSettings(), tmp_path / "absent.sock", "PynixdState"):
+            pass
+
+    with pytest.raises(SystemExit) as exit_info:
+        run_client(main, argparse.Namespace())
+
+    assert str(exit_info.value.code).startswith("pynixd: no pynixd daemon found.")

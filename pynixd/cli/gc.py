@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import anyio
 import structlog
 
 from ..daemon_extensions.pynixd_collect_garbage import PynixdCollectGarbageRequest
 from ..serde.protocol import PynixdGCAction
-from .base import add_socket_argument, load_settings, open_pynixd, setup_logging
+from .base import add_socket_argument, load_settings, open_pynixd, run_client, setup_logging
 
 if TYPE_CHECKING:
     import argparse
@@ -45,7 +44,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 def gc_main(args: argparse.Namespace) -> None:
     """Entry point for ``pynixd gc`` — connect to daemon and issue a GC request."""
-    anyio.run(_gc_main, args)
+    run_client(_gc_main, args)
 
 
 async def _gc_main(args: argparse.Namespace) -> None:

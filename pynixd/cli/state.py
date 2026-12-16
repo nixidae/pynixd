@@ -5,13 +5,12 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-import anyio
 import structlog
 
 from ..daemon_extensions.pynixd_state import PynixdStateRequest
 from ..state import KNOWN_SECTIONS
 from ..state_models import StateReport
-from .base import add_socket_argument, load_settings, open_pynixd, setup_logging
+from .base import add_socket_argument, load_settings, open_pynixd, run_client, setup_logging
 
 if TYPE_CHECKING:
     import argparse
@@ -43,7 +42,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 def state_main(args: argparse.Namespace) -> None:
     """Entry point for ``pynixd state`` — connect to daemon and ask."""
-    anyio.run(_state_main, args)
+    run_client(_state_main, args)
 
 
 async def _state_main(args: argparse.Namespace) -> None:
