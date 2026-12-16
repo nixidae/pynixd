@@ -150,6 +150,12 @@ def _snapshots(cache: Path) -> list[Path]:
     return list(cache.glob("runc-*/snapshots/snapshots/*"))
 
 
+def _buildah_images(cache: Path) -> list[dict[str, Any]]:
+    """buildah's images in *cache*, as its `vfs` storage records them."""
+    images = cache / "storage" / "vfs-images" / "images.json"
+    return json.loads(images.read_text()) if images.exists() else []
+
+
 @pytest.mark.extended  # the engine builds took 306 s of the root suite, past the standard set's 300 s budget
 @pytest.mark.parametrize("engine", ["buildah", "buildkit"])
 async def test_an_engine_builds_a_containerfile_in_the_sandbox(tmp_path: Path, engine: str) -> None:
@@ -160,6 +166,9 @@ async def test_an_engine_builds_a_containerfile_in_the_sandbox(tmp_path: Path, e
     assert await _kept(cache), "the engine kept nothing in the slot's cache"
     if engine == "buildkit":
         assert await anyio.to_thread.run_sync(_snapshots, cache), "the prune to BuildKit's default cap left no layer"
+    else:
+        images = await anyio.to_thread.run_sync(_buildah_images, cache)
+        assert [image for image in images if not image.get("names")], "buildah kept no untagged image: no layer cache"
 
 
 @pytest.mark.extended

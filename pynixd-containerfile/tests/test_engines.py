@@ -87,9 +87,12 @@ def test_buildah_builds_with_chroot_isolation_on_the_cache(request_: Request, wo
     assert "--no-cache" not in buildah.build_args(request_, workspace)
 
 
-def test_buildah_names_each_build_and_each_store_image_by_its_hash(request_: Request, workspace: Workspace) -> None:
-    assert buildah.image_name(request_) == "localhost/pynixd-containerfile:" + Path(OUT).name.split("-")[0]
-    assert buildah.push_args(request_, workspace)[-2:] == [buildah.image_name(request_), f"oci:{OUT}"]
+def test_buildah_tags_no_build_and_names_each_store_image_by_its_hash(request_: Request, workspace: Workspace) -> None:
+    args = buildah.build_args(request_, workspace)
+
+    assert "--tag" not in args, "rmi of the tag would delete the layer cache under it"
+    assert _options(args, "--iidfile") == [str(buildah.image_id_path(workspace))]
+    assert buildah.push_args(request_, workspace, "sha256:abc")[-2:] == ["sha256:abc", f"oci:{OUT}"]
     assert buildah.store_image_name(LAYOUT) == "localhost/pynixd-containerfile/base:gggg"
 
 

@@ -6,6 +6,9 @@ namespace, with no OCI runtime.
 
 A store image a `FROM` line names (`bases`) is pulled into the cache and tagged with that name for the build,
 and untagged after it, so a later build's `FROM` of the same name reaches the registry again.
+
+The built image gets no tag: the builder pushes it by the id `--iidfile` writes. `rmi` of a tag deletes the
+untagged images under it too, one parent after the other, and those are the layer cache of `--layers`.
 """
 
 from __future__ import annotations
@@ -13,6 +16,8 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+import anyio
 
 from .engine import EngineError, executable, run, say
 
@@ -26,9 +31,8 @@ if TYPE_CHECKING:
 IMAGE_REPOSITORY = "localhost/pynixd-containerfile"
 
 
-def image_name(request: Request) -> str:
-    """The name the image has in the cache while it builds: the output's hash, so no two builds share it."""
-    return f"{IMAGE_REPOSITORY}:{request.out.name.partition('-')[0]}"
+def image_id_path(workspace: Workspace) -> Path:
+    return workspace.root / "image-id"
 
 
 def global_args(buildah: Path, workspace: Workspace) -> list[str]:
@@ -61,8 +65,8 @@ def build_args(request: Request, workspace: Workspace) -> list[str]:
         request.platform,
         "--file",
         str(workspace.containerfile),
-        "--tag",
-        image_name(request),
+        "--iidfile",
+        str(image_id_path(workspace)),
     ]
     for name, value in sorted(request.build_args.items()):
         args += ["--build-arg", f"{name}={value}"]
@@ -73,8 +77,8 @@ def build_args(request: Request, workspace: Workspace) -> list[str]:
     return [*args, str(request.context)]
 
 
-def push_args(request: Request, workspace: Workspace) -> list[str]:
-    return ["push", "--signature-policy", str(workspace.policy), image_name(request), f"oci:{request.out}"]
+def push_args(request: Request, workspace: Workspace, image_id: str) -> list[str]:
+    return ["push", "--signature-policy", str(workspace.policy), image_id, f"oci:{request.out}"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,10 +91,10 @@ class Buildah:
         base = global_args(executable(request, "buildah"), workspace)
         async with _bases(base, request.bases, workspace):
             await run([*base, *build_args(request, workspace)], workspace)
-            try:
-                await run([*base, *push_args(request, workspace)], workspace)
-            finally:
-                await run([*base, "rmi", image_name(request)], workspace)
+            image_id = (await anyio.Path(image_id_path(workspace)).read_text()).strip()
+            if not image_id:
+                raise EngineError(f"buildah built and wrote no image id to {image_id_path(workspace)}")
+            await run([*base, *push_args(request, workspace, image_id)], workspace)
 
 
 def local_name(name: str) -> str:
