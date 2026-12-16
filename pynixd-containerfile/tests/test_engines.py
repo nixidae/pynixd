@@ -108,6 +108,15 @@ def test_buildkit_runs_its_daemon_on_the_cache(workspace: Workspace) -> None:
     assert _options(args, "--oci-worker-snapshotter") == ["native"]
 
 
+def test_buildkit_changes_nothing_a_host_buildkitd_uses(workspace: Workspace) -> None:
+    """No CNI or bridge in the host's network, no containerd worker, and no host configuration."""
+    args = buildkit.daemon_args(parse(attrs(engine="buildkit")), workspace)
+
+    assert _options(args, "--oci-worker-net") == ["host"]
+    assert _options(args, "--containerd-worker") == ["false"]
+    assert _options(args, "--config") == [str(workspace.root / "buildkitd.toml")]
+
+
 def test_buildkit_gives_each_store_image_as_a_named_context(workspace: Workspace) -> None:
     request = parse(
         attrs(engine="buildkit", bases={"alpine:3": str(LAYOUT)}, buildArgs={"A": "1"}, target="t", noCache=True)

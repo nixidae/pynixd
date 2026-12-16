@@ -74,6 +74,14 @@ builds:
 - BuildKit: `buildkitd` on the cache for the length of the build; runc runs
   each `RUN` step.
 
+One `buildkitd` per build, not one that stays up: the derivation names the
+engine, so the hash says which BuildKit built the image, and the daemon runs
+inside the build's namespaces, cgroup and timeout. A `buildkitd` that the host
+runs does not meet it. BuildKit locks only its own state directory, and the
+sandbox has its own `/run`, `/var`, `/etc` and cgroup namespace. The network
+is the host's, so the builder turns off what could change it: no CNI or bridge
+network, no containerd worker, and an empty configuration file.
+
 A new engine is a class in `pynixd-containerfile` and an entry in
 `engines` (`pynixd/nix/containerfile/default.nix`). pynixd needs no change.
 

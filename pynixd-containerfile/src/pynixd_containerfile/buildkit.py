@@ -6,6 +6,12 @@ needs nothing more of the sandbox; runc runs each `RUN` step.
 
 A store image a `FROM` line names (`bases`) is a named context: `--oci-layout` gives buildctl the layout, and
 `context:<name>=oci-layout://<store>@<digest>` points the `FROM` at it. BuildKit refuses a tag there.
+
+A `buildkitd` the host runs does not meet this one. Each daemon locks only its own `--root`, and listens only on
+its own `--addr`. The sandbox has its own `/run`, `/var`, `/etc` and cgroup namespace, so the default paths
+and runc's cgroups are the build's own. The network is the host's, so `daemon_args` sets every default that
+could change the host's: no CNI or bridge network (`auto` makes one when `/etc/buildkit/cni.json` exists or
+`BUILDKIT_NETWORK_BRIDGE_AUTO` is set), no containerd worker, no configuration file but an empty one.
 """
 
 from __future__ import annotations
@@ -40,13 +46,23 @@ def socket_path(workspace: Workspace) -> Path:
     return workspace.root / "buildkitd.sock"
 
 
+def config_path(workspace: Workspace) -> Path:
+    return workspace.root / "buildkitd.toml"
+
+
 def daemon_args(request: Request, workspace: Workspace) -> list[str]:
     return [
         str(executable(request, "buildkitd")),
+        "--config",
+        str(config_path(workspace)),
         "--root",
         str(workspace.cache),
         "--addr",
         f"unix://{socket_path(workspace)}",
+        "--containerd-worker",
+        "false",
+        "--oci-worker-net",
+        "host",
         "--oci-worker-snapshotter",
         "native",
         "--oci-worker-binary",
@@ -139,5 +155,6 @@ class BuildKit:
 
     async def build(self, request: Request, workspace: Workspace) -> None:
         digests = {name: manifest_digest(read_index(layout)) for name, layout in request.bases.items()}
+        await anyio.Path(config_path(workspace)).write_text("")
         async with _daemon(request, workspace):
             await run(build_args(request, workspace, digests), workspace)
