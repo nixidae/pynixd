@@ -225,7 +225,7 @@ let
     doCheck = false;
   });
   /*
-    The kr8s fork nanopynix builds, on this anyio. httpcore, httpx and
+    The kr8s fork kappy packages, on this anyio. httpcore, httpx and
     httpx-ws depend on anyio too; each takes this one, or the venv holds two
     and `pythonCatchConflictsPhase` fails. Their suites are not this build's
     to run.
@@ -235,7 +235,7 @@ let
     (package.override ({ inherit anyio; } // extra)).overridePythonAttrs { doCheck = false; };
   httpcore = onAnyio pkgs.python3Packages.httpcore { };
   httpx = onAnyio pkgs.python3Packages.httpx { inherit httpcore; };
-  kr8s = pkgs.python3Packages.callPackage "${sources.nanopynix}/nix/kr8s.nix" {
+  kr8s = pkgs.python3Packages.callPackage "${sources.kappy}/nix/kr8s.nix" {
     src = sources.kr8s;
     inherit anyio httpx;
     httpx-ws = onAnyio pkgs.python3Packages.httpx-ws { inherit httpcore httpx; };
@@ -243,7 +243,7 @@ let
   reapiProto = pkgs.callPackage ./nix/reapi/proto.nix { };
   reapiRunner = pkgs.callPackage ./nix/reapi/runner.nix { };
   # The same fork for a test's phases, on nixpkgs' anyio: vivarium's runner brings that one.
-  phaseKr8s = pkgs.python3Packages.callPackage "${sources.nanopynix}/nix/kr8s.nix" {
+  phaseKr8s = pkgs.python3Packages.callPackage "${sources.kappy}/nix/kr8s.nix" {
     src = sources.kr8s;
   };
   library = pkgs.python3Packages.callPackage ./nix/pynixd.nix {
@@ -651,7 +651,7 @@ let
       ) (lib.filter (package: package ? pythonModule) (lib.unique dependencies))
       ++ [
         ps.anyio
-        (ps.callPackage "${sources.nanopynix}/nix/kr8s.nix" { src = sources.kr8s; })
+        (ps.callPackage "${sources.kappy}/nix/kr8s.nix" { src = sources.kr8s; })
         ps.pytest
         ps.moto
         ps.hypothesis
