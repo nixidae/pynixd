@@ -402,6 +402,10 @@ let
   };
 
   nanopynix = import sources.nanopynix { inherit sources; };
+  huggorm = import sources.huggorm { inherit sources; };
+  # The interpreter of every Python set here: huggorm's, which its bindings
+  # are compiled against.
+  devPython = huggorm.lanes.${huggorm.lib.defaultLane}.python3;
 
   /*
     The interpreter of the development shell, resolved by pyproject.nix.
@@ -413,12 +417,11 @@ let
     resolves the whole closure works, and mixing a package built in one set
     into another set's environment does not resolve either.
 
-    `pythonSetWith` and not `pythonSet.overrideScope`: a set lifts its
-    nixpkgs packages once, from the roots it was seeded with, so a project
-    this repository owns has no way in afterwards.  `projectRoots` reads each
-    `pyproject.toml` beside ours and resolves its dependencies the same way.
-    nanopynix documents this as the seam for a consumer, and easykubenix uses
-    it for `ekn`.
+    huggorm's `pythonSetWith` and not `pythonSet.overrideScope`: a set lifts
+    its nixpkgs packages once, from the roots it was seeded with, so a
+    project this repository owns has no way in afterwards.  `projectRoots`
+    reads each `pyproject.toml` beside ours and resolves its dependencies the
+    same way.
 
     Every root here is a real pyproject project, which is why this works at
     all: `vivarium-runner` carries one at `pkgs/vivarium-runner`, and it is what
@@ -431,14 +434,25 @@ let
 
     This repository's two projects are editable, from `root`: the checkout
     for the shell, and `/work` for a guest, which holds a copy of the tree
-    there. `lane` is a nanopynix lane: `stable` is the default one.
+    there. `lane` is a huggorm lane.
   */
   devPythonSetAt =
     lane: root:
     let
       own = _name: mkEditableProject root;
     in
-    nanopynix.lanes.${lane}.pythonSetWith {
+    huggorm.lanes.${lane}.pythonSetWith {
+      python = devPython;
+      # The kr8s fork, as for `library`.
+      nixpkgsRoots = [
+        (devPython.pkgs.callPackage "${sources.kappy}/nix/kr8s.nix" { src = sources.kr8s; })
+      ];
+      # The overlay's projects. Each directory is a store path named
+      # `source` or `python`, so no directory name excludes them.
+      exclude = [
+        "pynixd"
+        "reapi-proto"
+      ];
       projectRoots = [
         ./.
         ./nix-daemon-protocol
@@ -451,13 +465,13 @@ let
         ./nix/reapi/python
       ];
       overlay = pySelf: _pyPrev: {
-        uvloop = ps.liftNixpkgsPackage nanopynix.lib.pythonSet.python (
-          nanopynix.lib.pythonSet.python.pkgs.uvloop.overridePythonAttrs (old: {
+        uvloop = ps.liftNixpkgsPackage devPython (
+          devPython.pkgs.uvloop.overridePythonAttrs (old: {
             patches = (old.patches or [ ]) ++ uvloopPatches;
           })
         );
-        pyfuse3 = ps.liftNixpkgsPackage nanopynix.lib.pythonSet.python (
-          nanopynix.lib.pythonSet.python.pkgs.pyfuse3.overridePythonAttrs (old: {
+        pyfuse3 = ps.liftNixpkgsPackage devPython (
+          devPython.pkgs.pyfuse3.overridePythonAttrs (old: {
             patches = (old.patches or [ ]) ++ pyfuse3Patches;
           })
         );
@@ -468,7 +482,7 @@ let
         vivarium-runner = pySelf.callPackage (mkProject "vivarium-runner" vivariumLib.runnerSource) { };
         reapi-proto = pySelf.callPackage (ps.mkProject {
           projectRoot = ./nix/reapi/python;
-          inherit (nanopynix.lib.pythonSet) python;
+          python = devPython;
           extra = _rendered: {
             src = pkgs.runCommand "reapi-proto-source" { } ''
               mkdir $out
@@ -481,7 +495,7 @@ let
         # The fork, as for `library`. Every lifted package names anyio, so this one serves them all.
         anyio = pySelf.callPackage (ps.mkProject {
           projectRoot = sources.anyio;
-          inherit (nanopynix.lib.pythonSet) python;
+          python = devPython;
           extra = rendered: {
             env = (rendered.env or { }) // {
               SETUPTOOLS_SCM_PRETEND_VERSION = anyioVersion;
@@ -515,7 +529,7 @@ let
         );
       };
       root = root + lib.removePrefix (toString ./.) (toString dir);
-      inherit (nanopynix.lib.pythonSet) python;
+      python = devPython;
     };
 
   mkProject =
@@ -525,7 +539,7 @@ let
         src = projectRoot;
         name = "${name}-source";
       };
-      inherit (nanopynix.lib.pythonSet) python;
+      python = devPython;
     };
 
   /*
@@ -544,8 +558,8 @@ let
       reapi-proto = [ ];
       pynixd-fuse = [ "test" ];
     };
-  shellEnv = devEnvFrom (devPythonSetAt "stable" (toString ./.));
-  guestEnv = devEnvFrom (devPythonSetAt "stable" "/work");
+  shellEnv = devEnvFrom (devPythonSetAt huggorm.lib.defaultLane (toString ./.));
+  guestEnv = devEnvFrom (devPythonSetAt huggorm.lib.defaultLane "/work");
 
   # The `nix daemon` of each lane `tests/suites.toml` names: the release that lane's huggorm Nix
   # patches, unpatched (nixidae/nixidae#1249). `defaultNix`, the default lane's, carries one patch
@@ -591,7 +605,9 @@ let
   loadtest = pkgs.writeShellApplication {
     name = "pynixd-loadtest";
     runtimeInputs = [
-      ((nanopynix.lanes.stable.pythonSetWith { }).mkVirtualEnv "pynixd-loadtest-env" { huggorm = [ ]; })
+      ((huggorm.lanes.${huggorm.lib.defaultLane}.pythonSetWith { }).mkVirtualEnv "pynixd-loadtest-env" {
+        huggorm = [ ];
+      })
     ];
     text = ''
       exec python ${
@@ -957,7 +973,7 @@ let
     fuse =
       pkgs.runCommand "pynixd-check-fuse"
         {
-          nativeBuildInputs = [ (devEnvFrom (devPythonSetAt "stable" "/build/src")) ];
+          nativeBuildInputs = [ (devEnvFrom (devPythonSetAt huggorm.lib.defaultLane "/build/src")) ];
           PYFUSE3_SRC = pkgs.python3Packages.pyfuse3.src;
         }
         ''
