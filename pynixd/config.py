@@ -634,7 +634,24 @@ class PythonPluginSpec(BaseModel):
     """Given to the factory as they are: each plugin owns their shape."""
 
 
-DerivationPluginSpec = PythonPluginSpec
+class ContainerfilePluginSpec(BaseModel):
+    """The `containerfile` plugin: a container engine in the sandbox builds a Containerfile.
+
+    `pynixd_store.builder.containerfile`, nixidae/nixidae#1944. It gives the network and drops the syscall filter
+    for a derivation that requires `containerfile` and `uid-range`; nix.conf must grant `uid-range`
+    (`auto-allocate-uids`, `cgroups`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["containerfile"]
+    cache_dir: Path | None = None
+    """Where each slot of `auto-allocate-uids` keeps its engines' layers. `None`: `plugins/containerfile` in the
+    store's state directory. Nothing collects it yet: an engine's layers grow until the administrator deletes
+    them (nixidae/nixidae#1946)."""
+
+
+DerivationPluginSpec = Annotated[ContainerfilePluginSpec | PythonPluginSpec, Field(discriminator="kind")]
 """One entry of `derivation_plugins`, by its `kind`."""
 
 

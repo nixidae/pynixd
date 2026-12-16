@@ -1,0 +1,122 @@
+"""The `containerfile` derivation plugin (nixidae/nixidae#1944): what it refuses, relaxes and adds.
+
+The end-to-end builds, with each engine, are `tests/root/test_containerfile.py`: they need build users.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from nix_daemon_protocol.basic_derivation import BasicDerivation
+from nix_daemon_protocol.store_path import StorePath
+from pynixd.config import ContainerfilePluginSpec, LocalSocketStoreSpec
+from pynixd.plugins import derivation_plugins
+from pynixd_store.builder import containerfile, users as build_users
+from pynixd_store.builder.containerfile import CACHE_IN_SANDBOX, CACHE_VARIABLE, FEATURE, ContainerfilePlugin
+from pynixd_store.builder.plugin import PluginBuild, PluginContext, SandboxBind, SandboxShape
+
+DRV_PATH = StorePath(path="/nix/store/00000000000000000000000000000000-image.drv")
+
+
+def _drv(features: str = f"{FEATURE} uid-range") -> BasicDerivation:
+    return BasicDerivation(
+        outputs={},
+        input_srcs=set(),
+        platform="x86_64-linux",
+        builder="/bin/sh",
+        args=[],
+        env={"requiredSystemFeatures": features},
+    )
+
+
+def _user(count: int = build_users.IDS_PER_BUILD) -> build_users.BuildUser:
+    """A slot that starts at this process's own uid, so the test may chown to it."""
+    return build_users.BuildUser(uid=os.getuid(), gid=os.getgid(), fd=-1, count=count)
+
+
+def _build(
+    drv: BasicDerivation | None = None, user: build_users.BuildUser | None = None, *, on_host: bool = True
+) -> PluginBuild:
+    return PluginBuild(DRV_PATH, drv or _drv(), user if user is not None else _user(), on_host=on_host)
+
+
+@pytest.fixture
+def _no_world_writable_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `tmp_path` sits under the world-writable `/tmp`, which the check refuses; one test checks the check.
+    monkeypatch.setattr(build_users, "check_not_world_writable", lambda path: None)
+
+
+def test_a_build_of_a_slot_is_accepted() -> None:
+    assert ContainerfilePlugin(Path("/c")).refusal(_build()) is None
+
+
+@pytest.mark.parametrize(
+    ("build", "words"),
+    [
+        (_build(_drv(FEATURE)), "needs 'uid-range' too"),
+        (_build(on_host=False), "builds only in pynixd's sandbox on the host"),
+        (_build(user=_user(count=1)), "needs a build user of 65536 ids"),
+    ],
+)
+def test_a_build_without_a_slot_on_the_host_is_refused(build: PluginBuild, words: str) -> None:
+    refused = ContainerfilePlugin(Path("/c")).refusal(build)
+
+    assert refused is not None
+    assert words in refused.replace("\x1b[35;1m", "").replace("\x1b[0m", "")
+
+
+def test_the_sandbox_gets_the_network_and_no_syscall_filter() -> None:
+    assert ContainerfilePlugin(Path("/c")).shape(_drv()) == SandboxShape(network=True, filter_syscalls=False)
+
+
+@pytest.mark.usefixtures("_no_world_writable_check")
+async def test_each_slot_gets_its_own_cache(tmp_path: Path) -> None:
+    plugin = ContainerfilePlugin(tmp_path / "cache")
+    async with plugin.prepare(_build()) as additions:
+        cache = tmp_path / "cache" / f"uid-{os.getuid()}"
+        assert additions.binds == (SandboxBind(CACHE_IN_SANDBOX, cache),)
+        assert additions.env == {CACHE_VARIABLE: CACHE_IN_SANDBOX}
+    assert cache.stat().st_mode & 0o777 == 0o700
+    (cache / "layer").touch()
+
+    async with plugin.prepare(_build()):
+        assert (cache / "layer").exists(), "a second build of the slot lost the first one's cache"
+
+
+@pytest.mark.usefixtures("_no_world_writable_check")
+async def test_a_link_in_place_of_the_cache_fails_the_build(tmp_path: Path) -> None:
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / f"uid-{os.getuid()}").symlink_to(tmp_path)
+
+    with pytest.raises(RuntimeError, match="is not a directory of the slot's root"):
+        async with ContainerfilePlugin(tmp_path / "cache").prepare(_build()):
+            pass
+
+
+async def test_a_cache_under_a_world_writable_directory_fails_the_build(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+
+    with pytest.raises(build_users.BuildUserError, match="world-writable"):
+        async with ContainerfilePlugin(shared / "cache").prepare(_build()):
+            pass
+
+
+def test_the_configuration_names_the_plugin(tmp_path: Path) -> None:
+    spec = LocalSocketStoreSpec.model_validate({"store_path": "/tmp/s", "derivation_plugins": [{"kind": FEATURE}]})
+    plugins = derivation_plugins(spec.derivation_plugins, PluginContext(tmp_path))
+
+    assert spec.derivation_plugins == (ContainerfilePluginSpec(kind="containerfile"),)
+    assert plugins.by_feature[FEATURE] == ContainerfilePlugin(tmp_path / "plugins" / "containerfile")
+
+
+def test_the_configuration_may_move_the_cache(tmp_path: Path) -> None:
+    specs = [ContainerfilePluginSpec(kind="containerfile", cache_dir=tmp_path / "elsewhere")]
+
+    assert derivation_plugins(specs, PluginContext(tmp_path)).by_feature[FEATURE] == containerfile.ContainerfilePlugin(
+        tmp_path / "elsewhere"
+    )

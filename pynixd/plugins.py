@@ -22,9 +22,11 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from pynixd_store.builder import containerfile
+from pynixd_store.builder.containerfile import ContainerfilePlugin
 from pynixd_store.builder.plugin import DerivationPlugin, DerivationPlugins, PluginContext, PluginError
 
-from .config import PythonPluginSpec
+from .config import ContainerfilePluginSpec, PythonPluginSpec
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -43,6 +45,8 @@ def derivation_plugins(specs: Iterable[DerivationPluginSpec], context: PluginCon
 
 def _derivation_plugin(spec: DerivationPluginSpec, context: PluginContext) -> DerivationPlugin:
     match spec:
+        case ContainerfilePluginSpec():
+            return ContainerfilePlugin(spec.cache_dir or context.state_dir / "plugins" / containerfile.FEATURE)
         case PythonPluginSpec():
             return load_derivation_plugin(spec.factory, spec.options, context)
 
