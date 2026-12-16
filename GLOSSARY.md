@@ -74,6 +74,12 @@ A program in Nix's `external-builders` setting that runs the builds of the syste
 ### Build Site
 Where the sandbox helper of a local build runs: `HostSite` on the host's kernel, or `VmSite` in a libkrun microVM. The local builder prepares each build the same way and asks its site for what differs: the recursive builder's socket, the helper's command, how the helper reports its end, and how the build's use of the machine is measured. `choose_site` in `pynixd_store/builder/site.py` picks the site, and says why a build stays on the host.
 
+### Derivation Plugin
+Deployment code that owns one system feature and changes how pynixd's sandbox builds a derivation that requires it (`pynixd_store/builder/plugin.py`, nixidae/nixidae#1918). It can refuse the build, give the sandbox the network or drop the syscall filter (`SandboxShape`), and add binds and variables for the length of the build (`prepare`). The derivation does not change, so a store without the plugin refuses it as a missing system feature. The store's `derivation_plugins` setting loads them; one plugin owns a feature.
+
+### Containerfile Build
+A derivation that runs a container engine in pynixd's sandbox and writes the image to `$out` as an OCI image layout (`docs/design/containerfile.md`, nixidae/nixidae#1944). It requires `containerfile`, the feature of the `containerfile` derivation plugin, and `uid-range`. Its output path names its inputs, not the image.
+
 ### Zygote
 The process that forks the sandbox helper of each build on a Linux host (`pynixd_store/builder/zygote.py`). One per store, started by the store's first build. It holds the helper's imports and runs no thread and no event loop, so its fork is safe; pynixd has threads and never forks itself. It dies with pynixd, and each helper dies with it.
 

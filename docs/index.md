@@ -35,6 +35,7 @@ Designs: options weighed against measurements, and the one recommended.
 design/builder
 design/build-pods
 design/build-pod-isolation
+design/containerfile
 design/daemonless
 design/liveness
 design/store-architecture
