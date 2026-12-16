@@ -401,7 +401,7 @@ let
     ];
   };
 
-  nanopynix = import sources.nanopynix { inherit sources; };
+  nanopynix = import sources.pynix { inherit sources; };
   huggorm = import sources.huggorm { inherit sources; };
   # The interpreter of every Python set here: huggorm's, which its bindings
   # are compiled against.
