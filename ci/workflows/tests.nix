@@ -2,7 +2,8 @@
 #
 # nixidae renders it to `.github/workflows/pynixd-tests.yml`, with pynixd as
 # the working directory of every step. Tests run only in nixidae; pynixd's
-# own repository runs ci/workflows/pages.nix. nixidae/nixidae#4.
+# own repository runs no workflow. nixidae/nixidae#4. nixidae's own Pages
+# workflow serves the docs at https://nixidae.org/pynixd/.
 #
 # ghanix is the schema. It takes `lib` and nothing else, which is what lets
 # this repository use it while pinning its own nixpkgs.
@@ -156,12 +157,6 @@ ghalib.evalWorkflow {
         # fixed sample of generated operations. nixidae/nixidae#1249. 8
         # examples, 4 s in a guest.
         (pytestSuite "Client tests" [ "tests/client" ])
-        # After the suites: a drift in the Pages render must not hide them.
-        # Issue #49.
-        {
-          name = "The workflow render";
-          run = "nix build --file . checks.ciWorkflow --no-link --print-build-logs";
-        }
         # **The pytest output alone does not say why a suite went red here.**
         # Each test writes `filtered.log`, `unfiltered.log` and
         # `exceptions.jsonl` under this directory, and those hold the probe
