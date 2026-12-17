@@ -4,7 +4,7 @@
 # written in at build time.** A person runs three commands and gets a result:
 #
 #     nix build --file . internal.nixFunctionalTests.default --out-link result
-#     ./result/bin/nanopynix-nixft-nix_2_35 all
+#     ./result/bin/pynixd-nixft-nix_2_35 all
 #
 # The name of the program holds the version, so two versions can be on one
 # PATH and a person can see which one a command ran.
@@ -13,7 +13,7 @@
 # derivations. The store is shared with that machine, so the same store path
 # runs there:
 #
-#     vzrun /nix/store/...-nanopynix-nixft-nix_2_35/bin/nanopynix-nixft-nix_2_35 all
+#     vzrun /nix/store/...-pynixd-nixft-nix_2_35/bin/pynixd-nixft-nix_2_35 all
 #
 # `ci/steps.nix` explains why a body belongs in a package rather than in a
 # shell command that a person types. The same three reasons apply here:
@@ -141,7 +141,7 @@ let
   ];
 in
 writeShellApplication {
-  name = "nanopynix-nixft-${version}";
+  name = "pynixd-nixft-${version}";
 
   # **`busybox` is last on purpose.** meson looks for `ls` to state where
   # coreutils is, and busybox carries an `ls`. Before coreutils it wins that
@@ -201,7 +201,7 @@ writeShellApplication {
     # One work directory for each version, so two versions never share a build
     # directory or a store. `/tmp` and not `/scratch`: Nix refuses a store
     # under a symbolic link, and `setup.py` resolves this path for that reason.
-    WORK=''${NIXFT_WORK:-/tmp/nanopynix-nixft/$NIXFT_VERSION}
+    WORK=''${NIXFT_WORK:-/tmp/pynixd-nixft/$NIXFT_VERSION}
     export WORK
 
     # **A long `$WORK` makes the suite lie.** A Unix socket path takes 107
@@ -216,7 +216,7 @@ writeShellApplication {
     # `$TEST_ROOT/store/...` paths that are longer than a socket but bounded
     # the same way.
     if [ ''${#WORK} -gt 60 ]; then
-      echo "nanopynix-nixft: NIXFT_WORK is ''${#WORK} characters and 60 is the limit:" >&2
+      echo "pynixd-nixft: NIXFT_WORK is ''${#WORK} characters and 60 is the limit:" >&2
       echo "  $WORK" >&2
       echo "A Unix socket path takes 107 bytes, and a store under this directory needs one." >&2
       exit 1
@@ -238,7 +238,7 @@ writeShellApplication {
     else
       cache_root=/var/cache
     fi
-    CONTROL_CACHE=''${NIXFT_CONTROL_CACHE-$cache_root/nanopynix-nixft/control}
+    CONTROL_CACHE=''${NIXFT_CONTROL_CACHE-$cache_root/pynixd-nixft/control}
 
     # The recordings of the `streams` mode. They sit outside `$WORK/tmp`,
     # because `run.sh` wipes that directory when the next run starts, and the
@@ -256,7 +256,7 @@ writeShellApplication {
 
     usage() {
       cat >&2 <<USAGE
-    nanopynix-nixft-$NIXFT_VERSION -- Nix's functional tests against a daemon
+    pynixd-nixft-$NIXFT_VERSION -- Nix's functional tests against a daemon
 
       setup              prepare the suite. Run this first. It wipes \$WORK.
       control [ARGS]     run the suite against a plain nix daemon
@@ -279,11 +279,11 @@ writeShellApplication {
     and \`control gc fetchurl\` runs two tests.
 
     Environment:
-      NIXFT_WORK   the work directory. Default /tmp/nanopynix-nixft/$NIXFT_VERSION
+      NIXFT_WORK   the work directory. Default /tmp/pynixd-nixft/$NIXFT_VERSION
       JOBS         tests at a time. Default 1.
       NIXFT_CONTROL_CACHE  where \`all\` keeps the control log. Empty: off.
-                   Default \''${XDG_CACHE_HOME:-~/.cache}/nanopynix-nixft/control,
-                   or /var/cache/nanopynix-nixft/control with no HOME
+                   Default \''${XDG_CACHE_HOME:-~/.cache}/pynixd-nixft/control,
+                   or /var/cache/pynixd-nixft/control with no HOME
 
     Paths of this build:
       nix       $NIX_PKG
@@ -561,7 +561,7 @@ writeShellApplication {
         exit "$rc"
         ;;
       ""|-h|--help|help) usage; exit 1 ;;
-      *) echo "nanopynix-nixft: no command named '$command'" >&2; usage; exit 2 ;;
+      *) echo "pynixd-nixft: no command named '$command'" >&2; usage; exit 2 ;;
     esac
   '';
 

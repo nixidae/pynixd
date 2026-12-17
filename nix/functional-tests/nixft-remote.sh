@@ -182,7 +182,7 @@ if [[ ! -d "$runner/bin" ]]; then
     echo "NIXFT-DONE 3"
     exit 0
 fi
-runner_bin=$(echo "$runner"/bin/nanopynix-nixft-*)
+runner_bin=$(echo "$runner"/bin/pynixd-nixft-*)
 if [[ ! -x "$runner_bin" ]]; then
     say "the runner holds no program: $runner/bin"
     echo "NIXFT-DONE 3"

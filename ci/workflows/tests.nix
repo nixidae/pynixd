@@ -45,7 +45,7 @@ ghalib.evalWorkflow {
       harness, and it must not fail this job: `main:db-migration` is one, it
       wants an older Nix, and issue #45 holds it.
 
-      `nanopynix-nixft-<version> all` already ends in that comparison and exits
+      `pynixd-nixft-<version> all` already ends in that comparison and exits
       non-zero only on a regression, so the job is the program and its exit
       code.
 

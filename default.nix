@@ -401,7 +401,7 @@ let
     ];
   };
 
-  nanopynix = import sources.pynix { inherit sources; };
+  pynix = import sources.pynix { inherit sources; };
   huggorm = import sources.huggorm { inherit sources; };
   # The interpreter of every Python set here: huggorm's, which its bindings
   # are compiled against.
@@ -1263,7 +1263,7 @@ let
       pkgs.callPackage ./tests/derivations/provisioning {
         inherit package;
         inherit vivariumLib;
-        inherit (nanopynix.packages) pynix;
+        inherit (pynix.packages) pynix;
       }
     );
 
