@@ -11,7 +11,7 @@ daemon needs a change.
 
 **This module decodes nothing, and it must keep that property.** A recorder
 that reads the protocol can hold a defect of the codecs, and the recording
-then measures the recorder. `tests/wirelog/test_recorder_is_dumb.py` states
+then measures the recorder. `tests/test_wirelog_recorder.py` states
 the rule: this module imports `framing` from this package, and nothing else
 of it. Issue nixidae/nixidae#214.
 """
