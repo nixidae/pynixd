@@ -15,7 +15,7 @@
   nixMasterSrc,
   # The interpreter, resolved by pyproject.nix. `default.nix` says why it is
   # one environment and not several: the oracle of `tests/differential`
-  # reaches the nanopynix bindings, and a closure that deep does not survive
+  # reaches the huggorm bindings, and a closure that deep does not survive
   # being assembled on `PYTHONPATH`. It installs pynixd and
   # nix-daemon-protocol editable, so an edit reaches the next command.
   devEnv,

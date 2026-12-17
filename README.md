@@ -6,13 +6,12 @@
 
 A Nix daemon protocol proxy and distributed build cache implemented in Python using AsyncSSH. pynixd acts as an intermediary between Nix clients and remote builders, providing query caching, build deduplication, and intelligent scheduling across multiple build backends.
 
-## nanopynix umbrella
+## nixidae
 
-`pynixd` is preparing to be the daemon-service project under the broader
-`nanopynix` Python-and-Nix umbrella. It remains a standalone package and Nix
-project while the integration shape is decided. The intended ownership boundary
-and staged convergence plan are documented in [pynixd in the nanopynix
-umbrella](docs/umbrella.md).
+`pynixd` is the daemon-service project of the nixidae monorepo, beside huggorm
+and pynix. It stays a standalone package and Nix project, and nixidae exports
+it to its own repository. [pynixd in nixidae](docs/umbrella.md) gives the
+ownership boundary and the compatibility contract.
 
 ## Features
 

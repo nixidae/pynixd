@@ -110,7 +110,7 @@ No CLI can do it, in any version **[read]**:
 So `nix daemon --stdio --store daemon` relays builds upstream and runs no goals;
 the upstream daemon's own `max-jobs`/`builders` decide. That topology is a trap.
 
-The C++ entry points, which nanopynix can reach:
+The C++ entry points, which huggorm can reach:
 
 | Version | Call |
 |---|---|
@@ -351,7 +351,7 @@ Fact 4 records the consequence that already landed: 2.36 takes the builder from
 | | Scheduler runs on | Locks held | Who ingests | Needs |
 |---|---|---|---|---|
 | **A** | spawned `nix daemon --stdio`, `LocalStore` | yes | the hook must; pynixd must **not** register outputs | root |
-| **B** | in-process Worker over `UDSRemoteStore` | **no** | either | nanopynix |
+| **B** | in-process Worker over `UDSRemoteStore` | **no** | either | huggorm |
 | **C** | `LocalStore` + `external-builders` | yes (we are the child) | Nix itself | root, Xp feature |
 
 Under **A**, pynixd's nested endpoint degenerates to a virtual builder that
@@ -361,7 +361,7 @@ proxies one build to a chosen fleet machine — `BuildDerivation`,
 `architecture.md` disappears.
 
 Under **B**, no lock is ever held, so pynixd may register outputs itself and the
-existing puller stays. This is the topology nanopynix unlocks and it is the only
+existing puller stays. This is the topology huggorm unlocks and it is the only
 one that works unprivileged.
 
 ## Open questions

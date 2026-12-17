@@ -17,7 +17,7 @@
   src,
   vivariumLib,
   # The dev shell's environment, so a suite in a guest imports what it
-  # imports on the host, nanopynix's oracle for `tests/differential`
+  # imports on the host, huggorm (the oracle of `tests/differential`)
   # included.
   devEnv,
   # `pynixd-agent`, which `tests/unit/test_agent.py` runs against the parser.

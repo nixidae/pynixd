@@ -181,10 +181,9 @@ The pattern used to separate protocol IO from logic:
 
 ### Umbrella Repository
 A repository that composes related projects while their package ownership and
-physical source layout remain independent. For the nanopynix umbrella, this
-means composing `nanopynix` and `pynixd` through explicit versioned package or
-service boundaries first; it does not imply sibling-relative Python imports or
-an immediate source-tree merger.
+physical source layout remain independent. For nixidae, this means composing
+`huggorm` and `pynixd` through explicit versioned package or service
+boundaries; it does not imply sibling-relative Python imports.
 
 ### Daemon Protocol Package
 The reusable `nix_daemon_protocol` Python package. It contains the standard

@@ -34,7 +34,7 @@ comes off the PATH of the machine.
 
 ```sh
 nix build --file . internal.nixFunctionalTests.default --out-link result
-./result/bin/nanopynix-nixft-nix_2_35 all
+./result/bin/pynixd-nixft-nix_2_35 all
 ```
 
 `nix_2_34`, `nix_2_35` and `git` are the versions, and they are the versions
@@ -188,7 +188,7 @@ vzrun \
 # `/scratch` of the machine is on a disk. `/` is a tmpfs, and the stores of the
 # tests do not fit in it.
 vzrun env NIXFT_WORK=/scratch/nixft-2.35 \
-    /nix/store/...-nanopynix-nixft-nix_2_35/bin/nanopynix-nixft-nix_2_35 all
+    /nix/store/...-pynixd-nixft-nix_2_35/bin/pynixd-nixft-nix_2_35 all
 ```
 
 **Give the machine the fetch cache of the host, once for each start of the

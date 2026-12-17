@@ -1,19 +1,20 @@
-# pynixd in the nanopynix umbrella
+# pynixd in nixidae
 
-`nanopynix` is becoming the umbrella repository for Python implementations of
-the Nix stack: bindings, public APIs, protocol tooling, daemon services, and
-command-line interfaces. `pynixd` is the daemon-service project in that
-umbrella. Until a concrete merge plan is chosen, it remains an independently
-buildable and releasable project.
+nixidae is the monorepo for Python implementations of the Nix stack: bindings,
+public APIs, protocol tooling, daemon services, and command-line interfaces.
+`pynixd` is the daemon-service project in it. nixidae exports `pynixd/` to its
+own repository, and that repository builds and releases on its own.
 
 ## Ownership boundary
 
 ```text
-nanopynix umbrella
-├── nanopynix
+nixidae
+├── huggorm
 │   ├── native bindings and in-process Nix access
 │   ├── Python-facing Nix APIs
-│   └── worker RPC protocol and clients
+│   └── workers
+├── pynix
+│   └── the `pynix` command-line interface
 └── pynixd
     ├── Nix daemon-wire protocol implementation
     ├── daemon/proxy, store adapters, and server transports
@@ -23,12 +24,12 @@ nanopynix umbrella
 
 The boundary is by responsibility, not by a claim that every Nix-shaped type
 must immediately have one canonical implementation. In particular,
-`pynixd.serde` models the daemon wire contract, while the `nanopynix` public
-API and worker protocol serve different callers. Consolidation needs an
+`pynixd.serde` models the daemon wire contract, while the huggorm public
+API and its workers serve different callers. Consolidation needs an
 explicit compatibility decision for each shared concept, such as `StorePath`,
 `DerivedPath`, `ValidPathInfo`, and build results.
 
-## Compatibility contract during the transition
+## Compatibility contract
 
 `pynixd` must continue to provide all of the following from its own checkout:
 
@@ -37,11 +38,13 @@ explicit compatibility decision for each shared concept, such as `StorePath`,
 - standalone Hatch and Nix builds; and
 - Nix outputs named `pynixd`, `libpynixd`, and `pynixd-docs`.
 
-The umbrella must consume these as an external project boundary at first. It
-must not rely on relative imports into a sibling checkout, path-dependent test
-configuration, or unversioned copies of daemon protocol models. Any direct
-runtime dependency on `nanopynix` is a later, deliberate API decision with a
-declared minimum version and an integration test in both repositories.
+nixidae consumes these as an external project boundary. It must not rely on
+relative imports into a sibling checkout, path-dependent test configuration, or
+unversioned copies of daemon protocol models. The shipped proxy is pure Python
+and has no runtime dependency on huggorm. The tests use huggorm: it is the
+oracle of `tests/differential` and the client of `tests/client`. A runtime dependency on huggorm is a deliberate API
+decision, with a declared minimum version and an integration test on both
+sides.
 
 ## Daemon protocol package
 
@@ -64,38 +67,36 @@ without an import-rename flag day. New reusable callers should depend on the
 `nix-daemon-protocol` distribution and import from `nix_daemon_protocol`
 directly.
 
-## Staged convergence
+## Integration
 
 1. **Keep projects independently healthy.** Preserve the compatibility
    contract above and keep `pynixd`'s package, executable, documentation, and
    Nix outputs named explicitly.
-2. **Add umbrella composition.** Let the `nanopynix` flake/CI compose a pinned
-   `pynixd` input and run the existing package and focused protocol checks
-   without changing imports or publishing names.
+2. **Compose in nixidae's CI.** nixidae's CI builds `pynixd` and runs its
+   package and protocol checks, with no change to imports or published names.
 3. **Choose shared contracts one at a time.** For a candidate shared type,
    compare its wire semantics, ownership/lifetime model, and supported Nix
    versions. Publish an adapter or a versioned shared package only after that
    comparison; do not replace a wire type just because its name matches.
 4. **Introduce integration at a service seam.** Prefer an explicit adapter
-   between a `nanopynix` store/client API and a `pynixd` store or daemon
+   between a huggorm store/client API and a `pynixd` store or daemon
    service. The adapter belongs at the boundary; core daemon scheduling and
    protocol dispatch remain `pynixd` responsibilities.
-5. **Decide physical layout last.** Once package ownership, releases, and CI
-   are proven, the projects may remain sibling repositories under one umbrella,
-   become subdirectories in a monorepo, or use a split-source arrangement.
-   None of those layouts requires a Python import rename today.
+5. **Keep the layout split-source.** `pynixd` is a folder of the nixidae
+   monorepo, and nixidae exports it to its own repository. The layout
+   requires no Python import rename.
 
 ## Integration acceptance checks
 
-Each umbrella integration change should demonstrate all of these:
+Each integration change should demonstrate all of these:
 
 - `pynixd` still builds and runs from this checkout in isolation;
 - `import pynixd` and the `pynixd` command remain available from its installed
   package;
-- `nanopynix` and `pynixd` can be installed together without import or console
+- `huggorm` and `pynixd` can be installed together without import or console
   command collisions; and
 - any adapter is exercised against the Nix protocol versions supported by both
   projects, rather than only against in-memory test doubles.
 
-This keeps the eventual merger reversible: composition is established before
-code ownership is changed.
+This keeps each integration reversible: composition comes before a change of
+code ownership.

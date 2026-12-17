@@ -142,8 +142,7 @@ ghalib.evalWorkflow {
         (pytestSuite "Unit tests" [ "tests/unit" ])
         (pytestSuite "Protocol tests" [ "nix-daemon-protocol/tests" ])
         # The differential suite: pynixd's goal engine against Nix's own,
-        # which nanopynix calls in process. It ran nowhere until nixidae
-        # supplied nanopynix to the shell, and `tests/differential/conftest.py`
+        # which huggorm calls in process. `tests/differential/conftest.py`
         # skips the lot rather than failing where the oracle is absent -- so a
         # green run here is not proof on its own that it ran. 16 tests, 47 s.
         (pytestSuite "Differential tests" [ "tests/differential" ])
