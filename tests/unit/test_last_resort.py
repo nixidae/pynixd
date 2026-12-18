@@ -55,3 +55,34 @@ def test_a_full_regular_store_means_wait_not_move() -> None:
 
 def test_takes_a_build_every_regular_store_failed() -> None:
     assert _rank("builtin", failed_on={LOCAL_STORE_ID}) == [DARWIN]
+
+
+AARCH64 = "aarch64-linux"
+MACBOOK = StoreId("macbook")
+
+
+def _rank_emulated(platform: str, *, native: bool = True) -> list[StoreId]:
+    """The local store runs aarch64-linux under binfmt: last resort for that system only."""
+    local = FakeStore(
+        LOCAL_STORE_ID,
+        systems={"x86_64-linux", AARCH64},
+        last_resort_systems=frozenset({AARCH64}),
+        monitor=FakeMonitor(SystemHealth(disk=DiskSpace(free_bytes=100 * GIB, total_bytes=100 * GIB))),
+    )
+    stores: dict[StoreId, FakeStore] = {LOCAL_STORE_ID: local}
+    if native:
+        stores[MACBOOK] = Store(MACBOOK, {AARCH64})
+    allocator = BuildAllocator(stores, local, TelemetryStoreRanker(StoreRankingSettings()))
+    return [candidate.store_id for candidate in allocator.rank_stores(FakeBuild.on(platform), {})]
+
+
+def test_a_native_builder_takes_the_emulated_system() -> None:
+    assert _rank_emulated(AARCH64) == [MACBOOK]
+
+
+def test_the_emulated_system_builds_here_with_no_native_builder() -> None:
+    assert _rank_emulated(AARCH64, native=False) == [LOCAL_STORE_ID]
+
+
+def test_other_systems_rank_as_usual() -> None:
+    assert _rank_emulated("x86_64-linux") == [LOCAL_STORE_ID]

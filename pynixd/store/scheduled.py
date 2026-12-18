@@ -102,6 +102,7 @@ class ScheduledStore(Store):
         self.priority = spec.priority
         self.score_penalty = spec.score_penalty
         self.last_resort = spec.last_resort
+        self.last_resort_systems = frozenset(spec.last_resort_systems)
         self.mandatory_features = frozenset(spec.mandatory_features)
         self.gc_enabled = spec.gc_enabled
         self.gc_max_age = spec.gc_max_age

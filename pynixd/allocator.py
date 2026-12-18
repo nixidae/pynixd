@@ -75,6 +75,8 @@ class Candidate(SessionMember, Protocol):
     @property
     def last_resort(self) -> bool: ...
     @property
+    def last_resort_systems(self) -> frozenset[str]: ...
+    @property
     def disk_full_until(self) -> float: ...
     @property
     def cores(self) -> int | None: ...
@@ -661,13 +663,18 @@ class BuildAllocator[S: Candidate]:
                 excluded.append(ExcludedStore(store.store_id, reason))
         # A last-resort store is a candidate only when no other store can
         # build this at all; load and disk do not count. nixidae/nixidae#1018.
-        if any(not store.last_resort for store in capable):
+        platform = build.request.derivation.platform
+
+        def last_resort(store: S) -> bool:
+            return store.last_resort or platform in store.last_resort_systems
+
+        if any(not last_resort(store) for store in capable):
             excluded += [
                 ExcludedStore(store.store_id, "last resort, and another store can build it")
                 for store in capable
-                if store.last_resort
+                if last_resort(store)
             ]
-            capable = [store for store in capable if not store.last_resort]
+            capable = [store for store in capable if not last_resort(store)]
         now = time.monotonic()
         candidates: list[S] = []
         for store in capable:

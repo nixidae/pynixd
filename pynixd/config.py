@@ -403,6 +403,12 @@ class StoreSpecBase(BaseModel):
     regular store means wait, not move. For borrowed machines, such as the
     nix-community builders. nixidae/nixidae#1018.
     """
+    last_resort_systems: set[str] = Field(default_factory=set)
+    """Systems this store builds as `last_resort` does, and every other system as usual.
+
+    For a system the store runs slowly, such as aarch64-linux under QEMU
+    binfmt: a native builder takes it while one is registered.
+    """
     gc_enabled: bool = True
     gc_max_age: int | None = None
     """Seconds since last reference after which a dead path may be collected.

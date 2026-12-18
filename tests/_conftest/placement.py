@@ -103,6 +103,7 @@ class FakeStore:
         systems: set[str] | None = None,
         session_only: bool = False,
         last_resort: bool = False,
+        last_resort_systems: frozenset[str] = frozenset(),
         monitor: FakeMonitor | None = None,
         pool: str | None = None,
         mandatory_features: frozenset[str] = frozenset(),
@@ -120,6 +121,7 @@ class FakeStore:
         self.draining = False
         self.no_schedule = False
         self.last_resort = last_resort
+        self.last_resort_systems = last_resort_systems
         self.session_only = session_only
         self.disk_full_until = 0.0
         self.build_limit = BuildLimit(str(store_id), 1_000, PressureSettings())

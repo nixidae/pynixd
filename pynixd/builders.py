@@ -155,6 +155,10 @@ class Builder:
         return self.store.last_resort
 
     @property
+    def last_resort_systems(self) -> frozenset[str]:
+        return self.store.last_resort_systems
+
+    @property
     def build_limit(self) -> BuildLimit:
         return self.store.build_limit
 
