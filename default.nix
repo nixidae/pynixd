@@ -1197,6 +1197,14 @@ let
       }
     );
 
+    # A system a store builds slowly goes to a native builder that registers with two controllers.
+    last-resort-systems = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/last-resort-systems {
+        inherit package;
+        inherit vivariumLib;
+      }
+    );
+
     # A pod on a kubeadm node as a builder: the real provider and API server. nixidae/nixidae#1560.
     provisioning-kubernetes = withDefaultNix (
       pkgs.callPackage ./tests/derivations/provisioning-kubernetes {
