@@ -49,8 +49,6 @@ LOG: Final = b"L"
 EXIT: Final = b"E"
 #: How long the waiter tries the runner's socket: the sandbox container may start after the daemon's.
 CONNECT_SECONDS: Final = 60.0
-#: The namespaces `fresh_proc_allowed` tries, as the helper makes them.
-PROBE_NAMESPACES: Final = os.CLONE_NEWUSER | os.CLONE_NEWNS | os.CLONE_NEWPID
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
@@ -67,7 +65,9 @@ def fresh_proc_allowed(scratch: Path) -> bool:
         if pid == 0:
             code = 1
             try:
-                os.unshare(PROBE_NAMESPACES)
+                # The namespaces the helper makes. Read here, not at import: darwin's os has no CLONE_*, and
+                # darwin imports this module through builder.local.
+                os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS | os.CLONE_NEWPID)
                 # The new pid namespace takes the caller's next child as its pid 1, and only that one may mount it.
                 inner = os.fork()
                 if inner == 0:

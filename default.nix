@@ -839,6 +839,13 @@ let
       ${package.venv}/lib/venv/bin/python -c 'import sys, pynixd_store.builder.child; print(sys.executable)'
       touch $out
     '';
+    # The packaged daemon imports on every platform it ships to. On darwin a
+    # module-level `os.CLONE_*` stopped `import pynixd`, and launchd restarted
+    # the daemon for ten days.
+    packagedImport = pkgs.runCommand "pynixd-check-packaged-import" { } ''
+      ${package.venv}/lib/venv/bin/python -c 'import pynixd, pynixd.instance'
+      touch $out
+    '';
     # `lib.buildbarn.render`'s markers through real Jsonnet: `env` becomes the
     # value of the environment variable, a `*File` option the file's text.
     # The frontend's client-certificate check carries its expression.
