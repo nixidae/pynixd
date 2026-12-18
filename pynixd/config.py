@@ -2285,6 +2285,11 @@ class PynixdSettings(BaseSettings):
         default_factory=lambda: ReverseAcceptorSettings(authorized_builder_keys=None)
     )
     reverse_initiator: ReverseInitiatorSettings = Field(default_factory=ReverseInitiatorSettings)
+    more_reverse_initiators: dict[str, ReverseInitiatorSettings] = Field(default_factory=dict)
+    """Further controllers this builder registers with, each by its own dial, beside `reverse_initiator`.
+
+    A name is a label for the log. Each is off unless it sets `enabled`, as `reverse_initiator` is.
+    """
     provisioning: ProvisioningSettings = Field(default_factory=ProvisioningSettings)
     """Off while `pools` is empty. A pool needs the reverse acceptor and the store database."""
     pod_name: str | None = None
@@ -2456,6 +2461,15 @@ class PynixdSettings(BaseSettings):
         if self.stall_traceback_seconds is None:
             return self.health_loop_lag_max / 2
         return self.stall_traceback_seconds
+
+    @property
+    def reverse_initiators(self) -> list[ReverseInitiatorSettings]:
+        """Each enabled initiator: `reverse_initiator`, then `more_reverse_initiators` by name."""
+        every = [
+            self.reverse_initiator,
+            *(self.more_reverse_initiators[name] for name in sorted(self.more_reverse_initiators)),
+        ]
+        return [one for one in every if one.enabled]
 
     @model_validator(mode="after")
     def _one_cold_tier(self) -> Self:

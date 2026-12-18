@@ -214,7 +214,7 @@ def optional_modules(settings: PynixdSettings, stores: Iterable[Store]) -> froze
         "ssh_server": settings.ssh_port is not None,
         "http_server": settings.http_port is not None or settings.https_port is not None,
         "reverse_server": settings.reverse_acceptor.enabled,
-        "reverse_client": settings.reverse_initiator.enabled,
+        "reverse_client": bool(settings.reverse_initiators),
         "tracing_otel": settings.tracing.endpoint is not None,
         "cold_tier": settings.gc_enabled and any(is_s3_binary_cache(store) and store.gc_cold for store in stores),
     }
@@ -663,7 +663,7 @@ class Server:
         if self.ctx.local_store.managed:
             # Two processes would both manage one store. docs/design/upgrade-handover.md refuses that.
             return "pynixd manages the local store"
-        if self.settings.reverse_initiator.enabled:
+        if self.settings.reverse_initiators:
             return "a reverse initiator would register this builder twice"
         if offer.schema_version != TARGET_VERSION:
             return f"the database schema moves from version {TARGET_VERSION} to {offer.schema_version}"
@@ -1343,8 +1343,8 @@ class Server:
         elif pod_stores:
             raise RuntimeError("build pod stores need the reverse acceptor: each pod registers through it")
 
-        if s.reverse_initiator.enabled:
-            initiator = _optional.reverse_client.ReverseInitiator(self.ctx, s.reverse_initiator)
+        for initiator_settings in s.reverse_initiators:
+            initiator = _optional.reverse_client.ReverseInitiator(self.ctx, initiator_settings)
             self._spawn(initiator.run)
 
         if s.reapi is not None:
