@@ -390,6 +390,9 @@ class StoreSpecBase(BaseModel):
     (`binary-cache-store.cc:66`, which only sets the default).
     """
     score_penalty: int = 0
+    system_score_penalty: dict[str, int] = Field(default_factory=dict)
+    """`score_penalty` for one system's builds only, added to it: a store that should rank under another
+    for that system, and as usual for every other."""
     mandatory_features: set[str] = Field(default_factory=set)
     """Features a derivation must require to build here: column 7 of a machines line (`Machine::mandatoryMet`)."""
     pool: str | None = None

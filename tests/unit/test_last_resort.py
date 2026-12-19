@@ -86,3 +86,22 @@ def test_the_emulated_system_builds_here_with_no_native_builder() -> None:
 
 def test_other_systems_rank_as_usual() -> None:
     assert _rank_emulated("x86_64-linux") == [LOCAL_STORE_ID]
+
+
+def _rank_penalised(platform: str) -> list[StoreId]:
+    """`dynhetz` takes aarch64-linux, but ranks under the MacBook for it alone."""
+    dynhetz = Store(StoreId("dynhetz"), {"x86_64-linux", AARCH64})
+    dynhetz.system_score_penalty = {AARCH64: 500.0}
+    macbook = Store(MACBOOK, {AARCH64})
+    local = Store(LOCAL_STORE_ID, {"x86_64-linux"})
+    stores: dict[StoreId, FakeStore] = {LOCAL_STORE_ID: local, dynhetz.store_id: dynhetz, MACBOOK: macbook}
+    allocator = BuildAllocator(stores, local, TelemetryStoreRanker(StoreRankingSettings()))
+    return [candidate.store_id for candidate in allocator.rank_stores(FakeBuild.on(platform), {})]
+
+
+def test_a_system_penalty_ranks_the_store_under_the_others() -> None:
+    assert _rank_penalised(AARCH64) == [MACBOOK, StoreId("dynhetz")]
+
+
+def test_a_system_penalty_leaves_other_systems_alone() -> None:
+    assert _rank_penalised("x86_64-linux")[0] == StoreId("dynhetz")

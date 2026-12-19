@@ -101,6 +101,7 @@ class ScheduledStore(Store):
         """
         self.priority = spec.priority
         self.score_penalty = spec.score_penalty
+        self.system_score_penalty = dict(spec.system_score_penalty)
         self.last_resort = spec.last_resort
         self.last_resort_systems = frozenset(spec.last_resort_systems)
         self.mandatory_features = frozenset(spec.mandatory_features)

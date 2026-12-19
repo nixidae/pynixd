@@ -116,6 +116,7 @@ class FakeStore:
         self.monitor = monitor
         self.in_flight = 0
         self.score_penalty = 0.0
+        self.system_score_penalty: dict[str, float] = {}
         self.priority = 1.0
         self.is_healthy = True
         self.draining = False

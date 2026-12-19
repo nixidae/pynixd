@@ -65,6 +65,8 @@ class Candidate(SessionMember, Protocol):
     @property
     def score_penalty(self) -> float: ...
     @property
+    def system_score_penalty(self) -> Mapping[str, float]: ...
+    @property
     def priority(self) -> float: ...
     @property
     def is_healthy(self) -> bool: ...
@@ -151,12 +153,15 @@ def score_store(
     transfer_seconds: float | None,
     expected_seconds: float | None = None,
     expected_build_seconds: float | None = None,
+    system: str | None = None,
 ) -> ScoreBreakdown:
     """Score *store* for one build, term by term.
 
     *expected_seconds* is the whole build on this store, *expected_build_seconds*
     the build alone wherever it ran; both from history, `None` when unknown.
+    *system* is the build's, for the store's `system_score_penalty`.
     """
+    penalty = store.score_penalty + (store.system_score_penalty.get(system, 0) if system is not None else 0)
     cpu = store.cpu_util.utilization if store.cpu_util else None
     cpu_idle_points = (1.0 - cpu / 100.0) * settings.cpu_idle_weight if cpu is not None else 0.0
     psi = store.monitor.health.psi if store.monitor else None
@@ -183,7 +188,7 @@ def score_store(
         + unmonitored_points
         + concurrency_points
         + herd_points
-        - store.score_penalty
+        - penalty
     )
     # The time cost orders the stores and never drops one: it is the cost of
     # this build, not the load of the store. Under the threshold, a 366 MB
@@ -215,7 +220,7 @@ def score_store(
         concurrency_points=concurrency_points,
         assigned_this_pass=assigned_this_pass,
         herd_points=herd_points,
-        score_penalty=store.score_penalty,
+        score_penalty=penalty,
         load_score=load_score,
         threshold=settings.min_schedule_score,
         passed=load_score >= settings.min_schedule_score or not monitored,
@@ -384,6 +389,7 @@ class TelemetryStoreRanker(StoreRanker):
                 transfer_seconds.get(store.store_id) if transfer_seconds else None,
                 expected_seconds=estimate.total_seconds() if estimate else None,
                 expected_build_seconds=expected_build_seconds,
+                system=build.request.derivation.platform,
             )
             if terms.passed:
                 ranked.append(RankedStore(store.store_id, terms.final_score, store, terms))

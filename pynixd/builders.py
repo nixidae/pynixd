@@ -139,6 +139,10 @@ class Builder:
         return self.store.score_penalty
 
     @property
+    def system_score_penalty(self) -> Mapping[str, float]:
+        return self.store.system_score_penalty
+
+    @property
     def priority(self) -> float:
         return self.store.priority
 
