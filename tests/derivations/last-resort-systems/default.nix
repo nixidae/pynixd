@@ -19,6 +19,7 @@ let
   emulated = "i686-linux";
   native = pkgs.stdenv.hostPlatform.system;
   acceptorPort = 2235;
+  hubSshPort = 4327;
 
   pynixdNode =
     { address, settings }:
@@ -64,6 +65,13 @@ let
     ssh-keygen -q -t ed25519 -N "" -C builder -f $out/id_ed25519
   '';
 
+  # The controller's key on the hub's sshd: the hub is also an SSH store of
+  # the controller, as dynhetz is of shitbox.
+  controllerKey = pkgs.runCommand "controller-client-key" { nativeBuildInputs = [ pkgs.openssh ]; } ''
+    mkdir $out
+    ssh-keygen -q -t ed25519 -N "" -C controller -f $out/id_ed25519
+  '';
+
   acceptor = {
     enabled = true;
     port = acceptorPort;
@@ -106,6 +114,27 @@ vivariumLib.mkTest {
             ];
             last_resort_systems = [ emulated ];
           };
+          # Builds both systems, but ranks under the native builder for the
+          # emulated one: shitbox's dynhetz beside the MacBook. The bonus
+          # puts it first for every other system, so only the system penalty
+          # keeps emulated builds off it.
+          stores.hub = {
+            score_penalty = -3000;
+            type = "ssh-subprocess";
+            host = "10.9.0.2";
+            # vivarium moves each guest's sshd to its own port; 22 is closed.
+            port = hubSshPort;
+            username = "root";
+            client_keys = [ "${controllerKey}/id_ed25519" ];
+            known_hosts = null;
+            systems = [
+              native
+              emulated
+            ];
+            system_score_penalty.${emulated} = 5000;
+            monitor = false;
+            probe = false;
+          };
         };
       })
     ];
@@ -119,6 +148,10 @@ vivariumLib.mkTest {
         settings.reverse_acceptor = acceptor;
       })
     ];
+    vivarium.sshPort = hubSshPort;
+    networking.firewall.allowedTCPPorts = [ hubSshPort ];
+    users.users.root.openssh.authorizedKeys.keyFiles = [ "${controllerKey}/id_ed25519.pub" ];
+    nix.settings.extra-platforms = [ emulated ];
   };
 
   nodes.builder = {

@@ -36,3 +36,12 @@ async def build_emulated(controller: Machine, settings: Mapping[str, str], name:
     drv, out = await feature_drv(controller, settings, name, f"echo {name} > $out", "")
     await as_tester(controller, f"nix-store --realise {drv}", timeout=300)
     return out
+
+
+async def build_native(controller: Machine, settings: Mapping[str, str], name: str) -> str:
+    """Build a derivation of the controller's own system as tester; its output path."""
+    drv, out = await feature_drv(
+        controller, {**settings, "system": settings["native"]}, name, f"echo {name} > $out", ""
+    )
+    await as_tester(controller, f"nix-store --realise {drv}", timeout=300)
+    return out
