@@ -11,7 +11,7 @@ DELEGATION_FEATURE = "pynixd-delegation"
 """The feature a pynixd names when it connects to a store as a client.
 
 The store, when it is a pynixd, then knows that the builds of the session
-are delegated, which its loop guard reads: `DelegationLoopError`. Nix keeps
+are delegated, which its loop guard reads: :exc:`DelegationLoopError`. Nix keeps
 only the features it knows, so a plain daemon ignores the name.
 """
 

@@ -1,7 +1,7 @@
 """What placing a build reads: the local slots of each client, and what a delegation costs.
 
-The slot rules read a `BuildQueue` and the local store's id alone, so a test
-passes a real queue and no fake. `TransferEstimator` measures the cost.
+The slot rules read a :class:`BuildQueue` and the local store's id alone, so a test
+passes a real queue and no fake. :class:`TransferEstimator` measures the cost.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ _MISSING_BYTES_TIMEOUT = 5.0
 
 
 def slot_wait(queue: BuildQueue, store_id: StoreId) -> float | None:
-    """When the soonest running build on *store_id* is expected to end, or `None` when no estimate says."""
+    """When the soonest running build on *store_id* is expected to end, or ``None`` when no estimate says."""
     running = [
         (build.expected_duration, build.started_at) for build in queue.building if build.assigned_store_id == store_id
     ]
@@ -83,7 +83,7 @@ def slot_wait(queue: BuildQueue, store_id: StoreId) -> float | None:
 
 
 def request_has_a_local_slot(queue: BuildQueue, local_id: StoreId, request_id: RequestId) -> bool:
-    """Whether *request_id* runs fewer local builds than its `max-jobs`.
+    """Whether *request_id* runs fewer local builds than its ``max-jobs``.
 
     Counted from the queue on each call, not from the pass: a build that
     this pass assigned already has its task, so it counts as building.
@@ -106,46 +106,46 @@ def local_slot_is_full(
     running_builds: Mapping[StoreId, int],
     assigned_this_pass: Mapping[StoreId, int],
 ) -> bool:
-    """Answer whether `max-jobs` of the client leaves no local slot.
+    """Answer whether ``max-jobs`` of the client leaves no local slot.
 
-    This is `Worker::waitForBuildSlot` at `worker.cc:261`, which counts
-    `getNrLocalBuilds()` against `settings.maxBuildJobs` and starts no
+    This is ``Worker::waitForBuildSlot`` at ``worker.cc:261``, which counts
+    ``getNrLocalBuilds()`` against ``settings.maxBuildJobs`` and starts no
     further local build until one ends. A build on a backend costs no
     slot, and this function reaches only the local store for that reason.
 
     **The option set of the build decides, and not a setting of pynixd.**
-    `QueuedBuild.options` holds the set of the client that made the build,
-    which is the same rule that `store.build_conn` takes. A build with no
+    :attr:`QueuedBuild.options` holds the set of the client that made the build,
+    which is the same rule that :meth:`store.build_conn` takes. A build with no
     options is one that pynixd made itself, and it takes no limit: the
     request behind it named none.
 
-    `main:build` of the functional suite reads this. It builds four
-    fixed-output derivations that give the wrong hash, with `-j1`, and it
-    asserts one `error:` line. `_build_slots` of `goals/requests.py`
+    ``main:build`` of the functional suite reads this. It builds four
+    fixed-output derivations that give the wrong hash, with ``-j1``, and it
+    asserts one ``error:`` line. :meth:`_build_slots` of ``goals/requests.py``
     limited the root goals of one request already, and that is not the
     whole fan-out: a root goal realises the input derivations of its
     derivation at the same time, and each one is a separate build. Three
-    builds ran together under `-j1` for that reason. Issue nixidae/nixidae#235.
+    builds ran together under ``-j1`` for that reason. Issue nixidae/nixidae#235.
 
-    **`running_builds` counts builds, and not connections.**
-    `DaemonStore.in_flight` answers `pool.active_connections`, which one
-    `QueryPathInfo` raises. This method read that number first, so a
-    single query filled the one slot of `-j1`, every build waited, and no
-    build was running to end and trigger the next pass. The `ca` suite
-    went from about a minute to more than ten. `_filter_schedulable`
+    *running_builds* counts builds, and not connections.
+    :attr:`DaemonStore.in_flight` answers :attr:`pool.active_connections`, which one
+    ``QueryPathInfo`` raises. This method read that number first, so a
+    single query filled the one slot of ``-j1``, every build waited, and no
+    build was running to end and trigger the next pass. The ``ca`` suite
+    went from about a minute to more than ten. :meth:`_filter_schedulable`
     answers the build count beside it.
 
-    **Each request counts its own builds.** `getNrLocalBuilds()` is the
+    **Each request counts its own builds.** ``getNrLocalBuilds()`` is the
     count of one worker, and Nix runs a worker per connection, so the
     builds of another client take none of this client's slots. A build
     that several requests want starts when any of them has a slot, as the
     first of two Nix workers would. Counting every local build against
-    the first client's limit held an `ekn render` with `-j2` behind two
+    the first client's limit held an ``ekn render`` with ``-j2`` behind two
     hung test builds of other clients for 58 hours. Issue #89.
 
     A session runs one request at a time, so the goal request is the
     connection here. A build with no goal request -- a standalone
-    `BuildDerivation` -- keeps the shared count below.
+    ``BuildDerivation`` -- keeps the shared count below.
     """
     wanters = queue.live_wanters(build)
     if wanters:
@@ -167,10 +167,10 @@ def local_slot_is_full(
 
 
 def client_forbids_local(queue: BuildQueue, build: QueuedBuild) -> bool:
-    """Whether every client that wants *build* sent `--max-jobs 0`.
+    """Whether every client that wants *build* sent ``--max-jobs 0``.
 
     A build that several requests want may run locally when any of them
-    allows it, as `local_slot_is_full` counts.
+    allows it, as :func:`local_slot_is_full` counts.
     """
     wanters = queue.live_wanters(build)
     if wanters:
@@ -204,7 +204,7 @@ class MissingInputs:
     sent_bytes: int
     """The NAR bytes the store lacks and its substituters do not hold; a path not yet asked about counts."""
     settled: bool
-    """Whether the store answered for every lacking path; else `Substitutes` asks, and a later pass prices again."""
+    """Whether the store answered for every lacking path; else :class:`Substitutes` asks, and a later pass prices again."""
 
 
 async def missing_input_bytes(
@@ -215,14 +215,14 @@ async def missing_input_bytes(
 ) -> MissingInputs | None:
     """The NAR bytes of the input closure that delegating to *store* sends.
 
-    The same `QueryValidPaths` the transfer itself asks
-    (`stream_paths_store_to_store`). History was a guess: home-manager's
-    `man-paths` had never run on sg1-n3, a round trip alone priced it
+    The same ``QueryValidPaths`` the transfer itself asks
+    (:func:`stream_paths_store_to_store`). History was a guess: home-manager's
+    ``man-paths`` had never run on sg1-n3, a round trip alone priced it
     under a second, and it sent 9.3 GB in 648 s for a 0.3 s build.
     The transfer asks the store to substitute first, so a path its
-    substituters hold is not sent (`Substitutes`).
-    `None` when the store does not answer in time; the cost is then unknown.
-    *answering* answers for *store*: the store a builder builds into (`Builder.builds_into`), not its daemon
+    substituters hold is not sent (:class:`Substitutes`).
+    ``None`` when the store does not answer in time; the cost is then unknown.
+    *answering* answers for *store*: the store a builder builds into (:attr:`Builder.builds_into`), not its daemon
     client, which has no answer of its own when no daemon runs.
     """
     if not sizes:
@@ -263,16 +263,16 @@ class TransferEstimator:
         self._links: dict[StoreId, tuple[float, StoreLink]] = {}
         """Each store's measured link, and when it was read."""
         self.needs_build_estimates = False
-        """Set by a provisioner whose pool claims long builds (`Provisioner.claim`): the claim reads the estimate."""
+        """Set by a provisioner whose pool claims long builds (:meth:`Provisioner.claim`): the claim reads the estimate."""
         self.substitutes = Substitutes()
-        """What each builder's substituters hold; `Scheduler.start` runs its asks and is told when answers land."""
+        """What each builder's substituters hold; :meth:`Scheduler.start` runs its asks and is told when answers land."""
 
     async def transfer_seconds(self, build: QueuedBuild) -> dict[StoreId, float]:
         """Each remote store's expected delegation seconds for this build, where measured.
 
         Read once per build and store, and kept on the build: a pass ranks
         every pending build again. The input bytes are what the store lacks
-        now (`missing_input_bytes`); the pull bytes are the identity's
+        now (:func:`missing_input_bytes`); the pull bytes are the identity's
         history, since no output exists before the build.
         """
         db = self.records()
@@ -420,7 +420,7 @@ def has_build_room(
 
 
 def with_lent_slots(queue: BuildQueue, build: QueuedBuild, running_builds: dict[StoreId, int]) -> dict[StoreId, int]:
-    """*running_builds*, where a build and the first of those it waits for (`QueuedBuild.slot_of`) count as one.
+    """*running_builds*, where a build and the first of those it waits for (:attr:`QueuedBuild.slot_of`) count as one.
 
     *build* counts as running. Without this, builds that fill every slot wait for their own actions, and none starts.
     """
@@ -454,7 +454,7 @@ def expected_build_seconds(build: QueuedBuild, local_id: StoreId) -> float | Non
 
 @dataclass
 class _Notes[S: Candidate]:
-    """What one decision of `_assign_one` saw, for the trace."""
+    """What one decision of :meth:`_assign_one` saw, for the trace."""
 
     outcome: Outcome | None = None
     reason: str | None = None
@@ -468,7 +468,7 @@ class _Notes[S: Candidate]:
     local_can_build: bool = False
     local_slot_full: bool | None = None
     claimed_by: str | None = None
-    """The pool whose machine the build waits for; `Placer.claim`."""
+    """The pool whose machine the build waits for; :attr:`Placer.claim`."""
 
     def end(self, outcome: Outcome, reason: str | None = None) -> None:
         self.outcome = outcome
@@ -484,7 +484,7 @@ class StartFailure[S]:
 
 
 class Placer[S: PlacedStore]:
-    """Places each schedulable build on a store, or fails it; `Scheduler.schedule` runs one pass through `assign`."""
+    """Places each schedulable build on a store, or fails it; :meth:`Scheduler.schedule` runs one pass through :meth:`assign`."""
 
     def __init__(
         self,
@@ -508,9 +508,9 @@ class Placer[S: PlacedStore]:
         self.start_failures = start_failures
         """The configured stores whose start failed, read when a build fails for want of a store."""
         self.local = local
-        """The local store's builder, or `None`: the local store builds nothing, and builds go to other stores."""
+        """The local store's builder, or ``None``: the local store builds nothing, and builds go to other stores."""
         self.local_id = local_id
-        """The local store's id, also with no builder: a build on it counts against a client's `max-jobs`."""
+        """The local store's id, also with no builder: a build on it counts against a client's ``max-jobs``."""
         self.stores = stores
         """Read on each call: a builder can join or leave between passes."""
         self.ranking = ranking
@@ -518,14 +518,14 @@ class Placer[S: PlacedStore]:
         self.trace = trace
         self.estimator = estimator
         self.rng = rng
-        """Draws for `explore_share`; a test passes a seeded one."""
+        """Draws for :attr:`explore_share`; a test passes a seeded one."""
         self.dynamic = dynamic
-        """The platforms a builder may still register for: the scheduler's mapping, which `add_dynamic_feature` writes."""
+        """The platforms a builder may still register for: the scheduler's mapping, which :meth:`add_dynamic_feature` writes."""
         self.launchable = launchable
-        """Whether a provisioning pool may launch a machine for a build (`demand.launchable`)."""
+        """Whether a provisioning pool may launch a machine for a build (:attr:`demand.launchable`)."""
         self.claim = claim
         """The pool whose stores alone may take a build, given its expected seconds, each pool's builds and
-        claims, and the pools with a ranked store that has room (`Provisioner.claim`). nixidae/nixidae#1736."""
+        claims, and the pools with a ranked store that has room (:meth:`Provisioner.claim`). nixidae/nixidae#1736."""
         self._claimed: dict[str, int] = {}
         """Builds this pass left waiting for each pool's machine."""
         self.spawn = spawn
@@ -917,7 +917,7 @@ class Placer[S: PlacedStore]:
         self.trace.record(decision)
 
     async def _fail_with_no_local_jobs(self, build: QueuedBuild) -> None:
-        """Nix 2.35's refusal of a `-j0` build that no builder takes (`derivation-building-goal.cc:300`)."""
+        """Nix 2.35's refusal of a ``-j0`` build that no builder takes (``derivation-building-goal.cc:300``)."""
         error_msg = (
             f"Cannot build '{build.request.drv_path}'.\n"
             "Reason: local builds are disabled (max-jobs = 0)\n"
@@ -927,7 +927,7 @@ class Placer[S: PlacedStore]:
         await self.queue.fail(build.build_id, error_msg, BuildResultStatus.INPUT_REJECTED)
 
     def _stores_of(self, build: QueuedBuild) -> list[S]:
-        """The stores *build* may use: the local store, and the remote ones `outside_the_session` keeps."""
+        """The stores *build* may use: the local store, and the remote ones :func:`outside_the_session` keeps."""
         local_id = self.local_id
         return [s for s in self.stores().values() if s.store_id == local_id or outside_the_session(s, build) is None]
 
@@ -952,7 +952,7 @@ class Placer[S: PlacedStore]:
         )
 
     def _compatible_and_used_up(self, build: QueuedBuild, build_features: set[str]) -> list[S] | None:
-        """The stores that support *build*, when the build failed on each of them too often; else `None`."""
+        """The stores that support *build*, when the build failed on each of them too often; else ``None``."""
         compatible = [
             s
             for s in self._stores_of(build)
@@ -981,11 +981,11 @@ class Placer[S: PlacedStore]:
         *,
         here_only: bool = False,
     ) -> None:
-        """Permanently fail a build with no compatible store, as `reject` (`derivation-building-goal.cc:289`) does.
+        """Permanently fail a build with no compatible store, as ``reject`` (``derivation-building-goal.cc:289``) does.
 
         Each reason that applies adds its block, in Nix's order and colours.
 
-        NIX-DEVIATION (#27): `reject` names `thisSystem` and the local `system-features`. pynixd builds on a
+        NIX-DEVIATION (#27): ``reject`` names ``thisSystem`` and the local ``system-features``. pynixd builds on a
         pool, so "Current system" lists every system of every store. "Available features" names what the
         stores of the derivation's system offer, or every store's features when no store has that system.
         One machine's values would hide the stores that could take the build with a change. Reverse it if a

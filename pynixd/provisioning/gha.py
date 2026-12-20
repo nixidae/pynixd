@@ -1,15 +1,15 @@
-"""GitHub Actions jobs as builders: one `workflow_dispatch` run per machine. nixidae/nixidae#1473.
+"""GitHub Actions jobs as builders: one ``workflow_dispatch`` run per machine. nixidae/nixidae#1473.
 
 The run's job installs pynixd from the installer tarball and registers as a
-builder by its join ticket. The template's `runs_on` picks the runner, so any
+builder by its join ticket. The template's :attr:`runs_on` picks the runner, so any
 service that runs GitHub Actions jobs serves. The job holds itself open until
 the controller cancels the run, or its own guard finds it idle.
 
-A run has no tags. The workflow's `run-name` carries the launch's tags as
-JSON after `RUN_NAME_PREFIX`, and the runs list answers it as
-`display_title`, so a restarted provisioner finds its runs. Inputs show on the
+A run has no tags. The workflow's ``run-name`` carries the launch's tags as
+JSON after :data:`RUN_NAME_PREFIX`, and the runs list answers it as
+``display_title``, so a restarted provisioner finds its runs. Inputs show on the
 run's page, so the join ticket travels sealed under the repository's
-`PYNIXD_TICKET_KEY`, bound to those tags.
+``PYNIXD_TICKET_KEY``, bound to those tags.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from ..config import GhaSettings, GhaTemplateSettings
 
 RUN_NAME_PREFIX: Final = "pynixd-builder "
-"""The workflow's `run-name` is this, then the `tags` input."""
+"""The workflow's ``run-name`` is this, then the ``tags`` input."""
 
 _STATES: Final = {
     "requested": MachineState.PENDING,
@@ -51,12 +51,12 @@ type Run = dict[str, Any]
 
 
 def tags_text(tags: Mapping[str, str]) -> str:
-    """The `tags` input: the run name's JSON and the sealed ticket's context, one spelling for both."""
+    """The ``tags`` input: the run name's JSON and the sealed ticket's context, one spelling for both."""
     return json.dumps(dict(sorted(tags.items())), separators=(",", ":"))
 
 
 def run_tags(display_title: str) -> dict[str, str] | None:
-    """The tags a run name carries; `None` for a run this provider did not dispatch."""
+    """The tags a run name carries; ``None`` for a run this provider did not dispatch."""
     if not display_title.startswith(RUN_NAME_PREFIX):
         return None
     try:
@@ -69,7 +69,7 @@ def run_tags(display_title: str) -> dict[str, str] | None:
 
 
 def machine(run: Run) -> Machine | None:
-    """A machine from a workflow run; `None` for a run with no tags."""
+    """A machine from a workflow run; ``None`` for a run with no tags."""
     tags = run_tags(str(run.get("display_title") or ""))
     if tags is None:
         return None
@@ -82,7 +82,7 @@ def machine(run: Run) -> Machine | None:
 
 
 def dispatch_inputs(template: GhaTemplateSettings, tags: Mapping[str, str], sealed: str) -> dict[str, str]:
-    """The `workflow_dispatch` inputs of one launch. `ci/workflows/builder.nix` declares the same names."""
+    """The ``workflow_dispatch`` inputs of one launch. ``ci/workflows/builder.nix`` declares the same names."""
     return {
         "tags": tags_text(tags),
         "ticket": sealed,
@@ -94,7 +94,7 @@ def dispatch_inputs(template: GhaTemplateSettings, tags: Mapping[str, str], seal
 
 
 def created_since(now: datetime.datetime, seconds: float) -> str:
-    """The runs list's `created` filter, to the day: the URL stays the same all day, so its ETag answers."""
+    """The runs list's ``created`` filter, to the day: the URL stays the same all day, so its ETag answers."""
     return f">={(now - datetime.timedelta(seconds=seconds)).date().isoformat()}"
 
 
@@ -109,7 +109,7 @@ class GhaProvider:
             headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
         )
         self._pages: dict[str, tuple[str, Run]] = {}
-        """Each runs page by URL with its ETag: GitHub counts no `304 Not Modified` against the rate limit."""
+        """Each runs page by URL with its ETag: GitHub counts no ``304 Not Modified`` against the rate limit."""
 
     async def _token(self) -> str:
         return (await anyio.Path(self._settings.token_file).read_text()).strip()
@@ -121,7 +121,7 @@ class GhaProvider:
         headers: Mapping[str, str] | None = None,
         **kwargs: Any,  # noqa: ANN401 -- aiohttp's request options
     ) -> tuple[int, Any, str | None]:  # noqa: ANN401 -- the API's JSON, read by each caller
-        """One API call: its status, its JSON body (`None` when it has none) and its ETag."""
+        """One API call: its status, its JSON body (``None`` when it has none) and its ETag."""
         sent = {"Authorization": f"Bearer {await self._token()}", **(headers or {})}
         try:
             async with self._http.request(method, url, headers=sent, **kwargs) as response:

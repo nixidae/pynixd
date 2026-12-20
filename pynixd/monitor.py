@@ -1,13 +1,13 @@
 """
 Host sampling for pynixd stores: PSI, memory, CPU and load. Issue #98.
 
-Each sample goes to the store's build limit. Local stores read `/proc`
+Each sample goes to the store's build limit. Local stores read ``/proc``
 directly, SSH stores read the same files over SFTP. Every file is
 machine-wide: a build competes with everything else on its host.
 
 The poller arms no PSI trigger. A trigger fd always polls readable, and an
 asyncio reader waits for readability, so a reader on one runs on every loop
-iteration; `pynixd/agent.py` waits for POLLPRI instead.
+iteration; ``pynixd/agent.py`` waits for POLLPRI instead.
 """
 
 from __future__ import annotations
@@ -80,8 +80,8 @@ class ResourceMonitor(ABC):
         self.disk_fn: Callable[[], Awaitable[DiskSpace | None]] | None = None
         """Samples the store's filesystem, whatever reads the other files.
 
-        The store sets it: `os.statvfs` locally, SFTP's `statvfs` on an SSH
-        builder. A pynixd peer answers its own disk in `PynixdHostHealth`.
+        The store sets it: :func:`os.statvfs` locally, SFTP's :meth:`statvfs` on an SSH
+        builder. A pynixd peer answers its own disk in ``PynixdHostHealth``.
         nixidae/nixidae#1013."""
         self.build_memory_fn: Callable[[], Awaitable[CgroupMemory | None]] | None = None
         """Samples the cgroup the store's builds run in; the store sets it when it knows one."""
@@ -140,7 +140,7 @@ class DummyResourceMonitor(ResourceMonitor):
 class GenericResourcePoller(ResourceMonitor):
     """Polls PSI, memory, CPU and load through *read_fn*.
 
-    *read_fn* answers a file's text, or `None` when the host has no such file
+    *read_fn* answers a file's text, or ``None`` when the host has no such file
     or refuses it. *fallback* runs when the first sample raises: a host that
     refuses the channel (SFTP off) is not asked again every interval.
     """
@@ -170,7 +170,7 @@ class GenericResourcePoller(ResourceMonitor):
         return health
 
     async def run(self) -> None:
-        """Sample every `interval` until stopped."""
+        """Sample every :attr:`interval` until stopped."""
         log.info("resource_poller_started", interval=self.interval)
         answered = False
         while self.running:
@@ -189,7 +189,7 @@ class GenericResourcePoller(ResourceMonitor):
 
 
 async def cores_from(read_fn: Callable[[str], Coroutine[None, None, str | None]]) -> float | None:
-    """The cores a host's cgroup grants, else the CPUs `/proc/stat` lists."""
+    """The cores a host's cgroup grants, else the CPUs ``/proc/stat`` lists."""
     text = await read_fn("/sys/fs/cgroup/cpu.max")
     cores = parse_cpu_max(text) if text else None
     if cores is None:
@@ -202,11 +202,11 @@ class PeerHealthMonitor(ResourceMonitor):
     """Samples a pynixd peer over the daemon protocol, by what the peer announces.
 
     A reverse builder runs pynixd and accepts nothing but daemon sessions, so
-    SFTP and `pynixd-agent` cannot reach it; its own pynixd samples its host
-    and its store's disk. `PynixdHostHealthStream` holds one session outside
+    SFTP and ``pynixd-agent`` cannot reach it; its own pynixd samples its host
+    and its store's disk. ``PynixdHostHealthStream`` holds one session outside
     the pools and gets each sample as the peer takes it, PSI triggers
     included (nixidae/nixidae#1016). An older peer is polled with
-    `PynixdHostHealth` every interval (nixidae/nixidae#1013). A peer with
+    ``PynixdHostHealth`` every interval (nixidae/nixidae#1013). A peer with
     neither gives empty samples, as monitoring off does, and ranks last.
     """
 
@@ -287,7 +287,7 @@ SAMPLED_FILES: tuple[str, ...] = (
     "/proc/loadavg",
     "/sys/fs/cgroup/cpu.stat",
 )
-"""What one sample reads. `FILES` in `agent/src/main.rs` is the same list."""
+"""What one sample reads. ``FILES`` in ``agent/src/main.rs`` is the same list."""
 
 
 def health_from_files(
@@ -295,7 +295,7 @@ def health_from_files(
     cpu_stat_prev: CgroupCpuStat | None,
     cores: float | None,
 ) -> tuple[SystemHealth, CgroupCpuStat | None]:
-    """One sample from the text of `SAMPLED_FILES`, and the CPU counter for the next."""
+    """One sample from the text of :data:`SAMPLED_FILES`, and the CPU counter for the next."""
     parts = [files.get(f"/proc/pressure/{name}") for name in ("cpu", "memory", "io")]
     psi = parse_psi_output("\n".join(p for p in parts if p)) if all(parts) else None
     text = files.get("/proc/meminfo")
@@ -326,7 +326,7 @@ async def local_read(path: str) -> str | None:
 
 
 def local_disk(path: Path, floor: Callable[[], int] = lambda: 0) -> Callable[[], Awaitable[DiskSpace | None]]:
-    """A disk sampler of *path* on this machine; *floor* answers the host's `min-free` at each sample."""
+    """A disk sampler of *path* on this machine; *floor* answers the host's ``min-free`` at each sample."""
 
     async def sample() -> DiskSpace | None:
         try:
@@ -344,7 +344,7 @@ async def cgroup_memory(
 
     A limit can sit on an ancestor (a slice) as well as on the unit, so each level with one counts, and the level
     with the least room decides. The pressure is *cgroup*'s own, which covers every build beneath it; it counts
-    with no limit too. `None` when there is neither a limit nor a pressure file.
+    with no limit too. ``None`` when there is neither a limit nor a pressure file.
     """
     tightest: tuple[int, int] | None = None
     for level in (cgroup, *cgroup.parents):

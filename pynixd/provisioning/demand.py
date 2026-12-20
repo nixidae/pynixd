@@ -1,15 +1,15 @@
 """The waiting builds a provisioner may launch a builder for. nixidae/nixidae#1198.
 
 A build counts when the last scheduling pass left it with no store
-(`Placer.no_candidate`) or with every candidate at its build limit
-(`Placer.held_by_pressure`). A build that waits for a local slot, for
-`preferLocalBuild`, or for machines its client named, does not: a new
+(:attr:`Placer.no_candidate`) or with every candidate at its build limit
+(:attr:`Placer.held_by_pressure`). A build that waits for a local slot, for
+``preferLocalBuild``, or for machines its client named, does not: a new
 machine would not take it. A build whose client named a pool does: that
 pool's new machine takes it.
 
-A pool's backlog (`backlogs`) counts by the same rule, over every queued
+A pool's backlog (:func:`backlogs`) counts by the same rule, over every queued
 build and every build a goal will run once its inputs exist
-(`Scheduler.ahead`). nixidae/nixidae#1740.
+(:attr:`Scheduler.ahead`). nixidae/nixidae#1740.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def want_of(build: QueuedBuild, held_for: float | None = None) -> Want:
 
 
 def wants(builds: Iterable[QueuedBuild], held: Set[BuildId] = frozenset(), now: float = 0.0) -> list[Want]:
-    """Each build as demand. One in *held* waits for a busy store; *now* is `time.monotonic()`."""
+    """Each build as demand. One in *held* waits for a busy store; *now* is :func:`time.monotonic`."""
     return [
         want_of(build, now - build.enqueued_at if build.build_id in held else None)
         for build in builds
@@ -72,7 +72,7 @@ def backlogs(
     slots: Mapping[str, int],
 ) -> dict[str, Backlog]:
     """Each pool's backlog: the queued builds no store took yet and the builds ahead, by the first pool that builds
-    each, as `attribute` counts. *slots*: by pool, the build slots of the stores outside it that take its builds."""
+    each, as :func:`attribute` counts. *slots*: by pool, the build slots of the stores outside it that take its builds."""
     known: dict[str, float] = {}
     unknown: dict[str, int] = {}
 
@@ -101,6 +101,6 @@ def backlogs(
 def launchable(pools: Iterable[Pool], build: QueuedBuild) -> bool:
     """Whether a pool's machine may take *build*: placement waits for one instead of failing the build.
 
-    Not `counts`: a `preferLocalBuild` or check build launches no machine, but takes one another build launched.
+    Not :func:`counts`: a ``preferLocalBuild`` or check build launches no machine, but takes one another build launched.
     """
     return reaches_pools(build) and any(pool.builds(want_of(build)) for pool in pools)
