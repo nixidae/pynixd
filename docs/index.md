@@ -15,21 +15,6 @@ options
 daemon-protocol/index
 ```
 
-Working notes. Each one records what was tried and what the daemon actually
-does, which is why they are here rather than in a commit message.
-
-```{toctree}
-:maxdepth: 1
-:caption: Notes
-
-notes/deferred-resolution
-notes/nixos-instructions
-notes/querymissing
-notes/reentrancy
-notes/stores
-notes/trusted-users
-```
-
 Designs: options weighed against measurements, and the one recommended.
 
 ```{toctree}
@@ -48,4 +33,13 @@ design/store-interface
 design/store-model
 design/store-seed
 design/upgrade-handover
+```
+
+Working notes: rough records from the work, kept for contributors.
+
+```{toctree}
+:maxdepth: 1
+:caption: Working notes
+
+Overview <notes/index>
 ```
