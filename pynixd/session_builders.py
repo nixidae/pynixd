@@ -1,22 +1,22 @@
-"""The stores a trusted client names in its `builders` setting.
+"""The stores a trusted client names in its ``builders`` setting.
 
-nix-daemon reads a trusted client's `builders` in place of its own, and its
-build hook sends that client's builds to those machines (`daemon.cc:234`,
-`build-remote.cc`). pynixd opens a store for each machine and places the
+nix-daemon reads a trusted client's ``builders`` in place of its own, and its
+build hook sends that client's builds to those machines (``daemon.cc:234``,
+``build-remote.cc``). pynixd opens a store for each machine and places the
 client's builds on those stores and the local store only. A build of any
 other client never goes to such a store.
 
-A line `pynixd-pool://NAME` names a provisioning pool, not a machine: the
+A line ``pynixd-pool://NAME`` names a provisioning pool, not a machine: the
 client's builds may go to that pool's builders, and a waiting one launches
-a builder there, though it lacks the pool's `mandatory_features`. The
+a builder there, though it lacks the pool's :obj:`mandatory_features`. The
 other columns of such a line are not read. nixidae/nixidae#1198.
 
-NIX-DEVIATION (#27): `ClientSettings::apply` (`daemon.cc:234`) sets an empty
-`builders` too, so a client that sends one gets local builds only. pynixd
+NIX-DEVIATION (#27): ``ClientSettings::apply`` (``daemon.cc:234``) sets an empty
+``builders`` too, so a client that sends one gets local builds only. pynixd
 places such a build on its own stores, as it does when the value names no
-machine. NixOS writes `builders =` into every `nix.conf` without distributed
+machine. NixOS writes ``builders =`` into every ``nix.conf`` without distributed
 builds, so Nix's rule takes the whole fleet away from most clients. Measure
-a client that sends an empty `builders` to mean "no remote builds" to
+a client that sends an empty ``builders`` to mean "no remote builds" to
 reverse this.
 """
 
@@ -50,19 +50,19 @@ log = structlog.get_logger(__name__)
 _LOCAL_SCHEMES = frozenset({"local"})
 
 POOL_SCHEME = "pynixd-pool"
-"""The scheme of a `builders` line that names a provisioning pool."""
+"""The scheme of a ``builders`` line that names a provisioning pool."""
 
 
 @dataclass(frozen=True, slots=True)
 class SessionTarget:
-    """Where a client's `builders` lets its builds go, besides the local store."""
+    """Where a client's ``builders`` lets its builds go, besides the local store."""
 
     stores: frozenset[StoreId]
     pools: frozenset[str] = frozenset()
 
 
 class SessionBuilderError(MachinesError):
-    """A machine of `builders` that pynixd opens no store for."""
+    """A machine of ``builders`` that pynixd opens no store for."""
 
 
 def _features(machine: Machine) -> set[str]:
@@ -70,15 +70,15 @@ def _features(machine: Machine) -> set[str]:
 
 
 def _slots(machine: Machine) -> dict[str, object]:
-    """`maxJobs`, column 4, as the store's build slots: one connection more serves transfers."""
+    """``maxJobs``, column 4, as the store's build slots: one connection more serves transfers."""
     return {"max_connections": max(1, machine.max_jobs) + 1, "transfer_connections": 1}
 
 
 def _local_root(machine: Machine) -> str | None:
-    """The store root a machine names on this host, or `None` for another host.
+    """The store root a machine names on this host, or ``None`` for another host.
 
-    `ssh-ng://localhost` is Nix's fake SSH (`ssh.cc:84`): Nix runs the far
-    command on this host with no SSH, so the store is `remote-store` here.
+    ``ssh-ng://localhost`` is Nix's fake SSH (``ssh.cc:84``): Nix runs the far
+    command on this host with no SSH, so the store is ``remote-store`` here.
     """
     ref = machine.reference
     if ref.scheme in _LOCAL_SCHEMES:
@@ -89,7 +89,7 @@ def _local_root(machine: Machine) -> str | None:
 
 
 def builder_spec(machine: Machine, settings: PynixdSettings, nix_bin: str) -> StoreSpecBase:
-    """The store spec of one machine; `SessionBuilderError` for a machine pynixd cannot open."""
+    """The store spec of one machine; :exc:`SessionBuilderError` for a machine pynixd cannot open."""
     systems = set(machine.systems)
     features = _features(machine)
     digest = hashlib.sha256(repr((machine.store_uri, sorted(machine.params.items()))).encode()).hexdigest()[:12]
@@ -152,10 +152,10 @@ def builder_spec(machine: Machine, settings: PynixdSettings, nix_bin: str) -> St
 
 
 class SessionBuilders:
-    """The stores of every `builders` value a trusted client sent, opened once each.
+    """The stores of every ``builders`` value a trusted client sent, opened once each.
 
-    `reap` closes a store that no open session names and no unfinished build
-    may use, once it has been so for `session_builder_linger` seconds.
+    :meth:`reap` closes a store that no open session names and no unfinished build
+    may use, once it has been so for :attr:`~PynixdSettings.session_builder_linger` seconds.
     nixidae/nixidae#1243.
     """
 
@@ -182,7 +182,7 @@ class SessionBuilders:
         self._lock = anyio.Lock()
 
     def named_pools(self, names: Iterable[str]) -> frozenset[str]:
-        """*names* as provisioning pools; raises `SessionBuilderError` for a name no pool has."""
+        """*names* as provisioning pools; raises :exc:`SessionBuilderError` for a name no pool has."""
         wanted = frozenset(names)
         known = {pool.name for pool in self.settings.provisioning.pools}
         for name in sorted(wanted - known):
@@ -190,7 +190,7 @@ class SessionBuilders:
         return wanted
 
     async def stores_for(self, builders: str) -> SessionTarget | None:
-        """The stores and pools of *builders*, or `None` when it names neither; raises `MachinesError`."""
+        """The stores and pools of *builders*, or ``None`` when it names neither; raises :exc:`MachinesError`."""
         async with self._lock:
             known = self._by_value.get(builders)
             if known is not None:

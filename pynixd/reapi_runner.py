@@ -1,18 +1,18 @@
 """A Buildbarn runner that makes a Nix closure valid before an action runs.
 
-bb_worker calls a runner over gRPC (`buildbarn.runner.Runner`, bb-remote-execution
-`pkg/proto/runner/runner.proto`) and bb_runner offers no hook before a command.
+bb_worker calls a runner over gRPC (``buildbarn.runner.Runner``, bb-remote-execution
+``pkg/proto/runner/runner.proto``) and bb_runner offers no hook before a command.
 This service sits between the two. When an action's program (argv[0]) is in
 the store, it makes that store path's closure valid through the local daemon,
 roots it, and forwards the request to bb_runner unchanged.
 
-argv is part of the REAPI `Command`, so the toolchain is part of the action
+argv is part of the REAPI ``Command``, so the toolchain is part of the action
 digest: a new toolchain misses the action cache. A client whose compiler path
-is relative names a store path in front of it: Siso's `remote_wrapper`.
-An environment variable is no channel: Siso sends its `env` config with local
-steps only (`build/run_cmd.go`, `runLocal`).
+is relative names a store path in front of it: Siso's ``remote_wrapper``.
+An environment variable is no channel: Siso sends its ``env`` config with local
+steps only (``build/run_cmd.go``, ``runLocal``).
 
-The proxy forwards bytes. It decodes only the arguments of a `RunRequest`, so
+The proxy forwards bytes. It decodes only the arguments of a ``RunRequest``, so
 it needs no generated protobuf code.
 """
 
@@ -111,7 +111,7 @@ def _fields(data: bytes) -> Iterator[tuple[int, int, int | bytes]]:
 
 
 def program(request: bytes) -> str | None:
-    """argv[0] of a serialized `RunRequest` (`arguments`, field 1), or None for no arguments."""
+    """argv[0] of a serialized ``RunRequest`` (``arguments``, field 1), or None for no arguments."""
     for number, wire, value in _fields(request):
         if number == _ARGUMENTS_FIELD and wire == _WIRE_LENGTH and isinstance(value, bytes):
             return value.decode()
@@ -119,7 +119,7 @@ def program(request: bytes) -> str | None:
 
 
 def closure_root(argv0: str | None) -> StorePath | None:
-    """The store path that holds `argv0`, or None when it is not in the store."""
+    """The store path that holds *argv0*, or None when it is not in the store."""
     prefix = store_prefix()
     if argv0 is None or not argv0.startswith(prefix):
         return None
@@ -182,7 +182,7 @@ class Closures:
 
 @dataclass
 class RunnerProxy:
-    """`buildbarn.runner.Runner`, served to bb_worker and forwarded to bb_runner."""
+    """``buildbarn.runner.Runner``, served to bb_worker and forwarded to bb_runner."""
 
     closures: Closures
     upstream: Channel
@@ -230,7 +230,7 @@ class RunnerProxy:
 
 
 async def serve(listen: Path, upstream: Path, daemon: Path) -> None:
-    """Serve on `listen` until cancelled."""
+    """Serve on *listen* until cancelled."""
     closures = Closures(daemon)
     channel = Channel(path=str(upstream), codec=RawCodec())
     server = Server([RunnerProxy(closures, channel)], codec=RawCodec())

@@ -172,7 +172,7 @@ class PSIMonitorSFTPServer(asyncssh.SFTPServer):
         raise asyncssh.SFTPError(FX_PERMISSION_DENIED, "Read only")
 
     def open56(self, path: bytes, desired_access: int, flags: int, attrs: asyncssh.SFTPAttrs) -> object:
-        """Deny the SFTP 5 and 6 open; the server speaks version 3, whose `open` checks the path."""
+        """Deny the SFTP 5 and 6 open; the server speaks version 3, whose :meth:`open` checks the path."""
         raise asyncssh.SFTPError(FX_PERMISSION_DENIED, "Read only")
 
     async def readlink(self, path: bytes) -> bytes:  # type: ignore[override]  # asyncssh awaits it
@@ -191,7 +191,7 @@ class PSIMonitorSFTPServer(asyncssh.SFTPServer):
         return self._is_allowed_path(resolved) and await AsyncPath(resolved).exists()
 
     async def statvfs(self, path: bytes) -> os.statvfs_result | asyncssh.SFTPVFSAttrs:  # type: ignore[override]  # asyncssh awaits it
-        """The file system of an allowed path or of the store, which `SSHStore._sftp_disk` asks about."""
+        """The file system of an allowed path or of the store, which :meth:`SSHStore._sftp_disk` asks about."""
         resolved = await self._resolve(path)
         if not self._is_allowed_path(resolved) and resolved != str(await AsyncPath(store_dir()).resolve()):
             raise asyncssh.SFTPError(FX_NO_SUCH_FILE, "Access denied")

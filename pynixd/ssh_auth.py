@@ -3,7 +3,7 @@
 Both directions of the reverse path pin keys: the acceptor names the
 builder host keys it registers, the initiator names the controller
 keys it serves. Each side reads OpenSSH public key files —
-`authorized_keys` format, several keys per file — and a missing file
+``authorized_keys`` format, several keys per file — and a missing file
 raises instead of silently pinning nothing: an unreadable pin must
 fail the component, never open it.
 """

@@ -1,4 +1,4 @@
-"""Trust on first use for the SSH peers pynixd dials, as OpenSSH's `StrictHostKeyChecking=accept-new`.
+"""Trust on first use for the SSH peers pynixd dials, as OpenSSH's ``StrictHostKeyChecking=accept-new``.
 
 A peer that no known-hosts entry names is admitted, and pynixd records its key once the peer has
 proven it: the connection is up, or the login is complete. A peer that an entry names with other
@@ -33,7 +33,7 @@ class KnownHostsError(asyncssh.HostKeyNotVerifiable):
 def record_file(settings: PynixdSettings | None) -> Path:
     """The file that holds first-use keys: the setting, else its environment variable or default.
 
-    A store spec built outside a configuration (an `ssh-ng://` URL a client sends) carries no settings.
+    A store spec built outside a configuration (an ``ssh-ng://`` URL a client sends) carries no settings.
     """
     if settings is not None:
         return settings.ssh_known_hosts_file
@@ -41,7 +41,7 @@ def record_file(settings: PynixdSettings | None) -> Path:
 
 
 def host_pattern(host: str, port: int | None) -> str:
-    """The host as OpenSSH writes it in `known_hosts`: `[host]:port` off port 22."""
+    """The host as OpenSSH writes it in ``known_hosts``: ``[host]:port`` off port 22."""
     return host if port in (None, 22) else f"[{host}]:{port}"
 
 
@@ -63,7 +63,7 @@ def read_known_hosts(paths: Sequence[Path]) -> asyncssh.SSHKnownHosts:
 
 
 def named_keys(known: asyncssh.SSHKnownHosts, host: str, addr: str, port: int | None) -> list[asyncssh.SSHKey] | None:
-    """The host keys *known* trusts for the host, or `None` when no entry names the host."""
+    """The host keys *known* trusts for the host, or ``None`` when no entry names the host."""
     host_keys, ca_keys, _revoked, certs, _revoked_certs, subjects, _revoked_subjects = known.match(host, addr, port)
     if host_keys or ca_keys or certs or subjects:
         return list(host_keys)
@@ -71,9 +71,9 @@ def named_keys(known: asyncssh.SSHKnownHosts, host: str, addr: str, port: int | 
 
 
 def record(path: Path, host: str, port: int | None, key: asyncssh.SSHKey) -> bool:
-    """Append *key* for the host to *path*; `False` when an entry already names it with this key.
+    """Append *key* for the host to *path*; ``False`` when an entry already names it with this key.
 
-    Raises `KnownHostsError` when an entry names the host with another key: a second first dial won
+    Raises :exc:`KnownHostsError` when an entry names the host with another key: a second first dial won
     the race, and this one met another peer. Blocking: run it in a thread.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,7 +94,7 @@ def record(path: Path, host: str, port: int | None, key: asyncssh.SSHKey) -> boo
 
 
 async def record_first_use(path: Path, host: str, port: int | None, key: asyncssh.SSHKey) -> None:
-    """`record` off the event loop, logged when it adds an entry."""
+    """:func:`record` off the event loop, logged when it adds an entry."""
     if await anyio.to_thread.run_sync(record, path, host, port, key):
         log.info(
             "ssh_host_key_recorded",
@@ -105,7 +105,7 @@ async def record_first_use(path: Path, host: str, port: int | None, key: asyncss
 
 
 class FirstUseClient(asyncssh.SSHClient):
-    """An SSH client that admits a host key no entry of *known* names, and holds it for `settle`."""
+    """An SSH client that admits a host key no entry of *known* names, and holds it for :meth:`settle`."""
 
     def __init__(self, known: asyncssh.SSHKnownHosts, path: Path) -> None:
         self._known = known

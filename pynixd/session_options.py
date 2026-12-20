@@ -1,18 +1,18 @@
-"""What pynixd keeps of a client's `SetOptions`. nixidae/nixidae#1198.
+"""What pynixd keeps of a client's ``SetOptions``. nixidae/nixidae#1198.
 
 Three filters, in this order:
 
-1. Every transport: a `pynixd-` name is pynixd's own. It goes to the session's `pynixd_options` and never
-   upstream. huggorm's Nix sends such names (`nix-set-options-by-name.patch`).
-2. A client that is not trusted keeps what Nix lets it keep (`restrict_overrides`).
-3. A client on another machine that names `set-options-by-name`: only the names in `remote_settings`. Every
-   setting it overrides travels by name, its user nix.conf included, and a delegating client's `max-jobs = 0` must not
+1. Every transport: a ``pynixd-`` name is pynixd's own. It goes to the session's :attr:`~SessionOptions.pynixd_options` and never
+   upstream. huggorm's Nix sends such names (``nix-set-options-by-name.patch``).
+2. A client that is not trusted keeps what Nix lets it keep (:func:`restrict_overrides`).
+3. A client on another machine that names ``set-options-by-name``: only the names in :obj:`remote_settings`. Every
+   setting it overrides travels by name, its user nix.conf included, and a delegating client's ``max-jobs = 0`` must not
    stop this daemon. A remote client without the feature is a pynixd controller of this builder: it sends the
-   header alone, with `max-jobs` already set for a builder (`execution.builder_options`), and keeps it all.
+   header alone, with ``max-jobs`` already set for a builder (:func:`execution.builder_options`), and keeps it all.
 
-The fixed header cannot say "not set". Under `set-options-by-name` a header setting that the client overrides
+The fixed header cannot say "not set". Under ``set-options-by-name`` a header setting that the client overrides
 travels by name too. A local client's header applies as Nix applies it; a remote client's header is read by
-name alone, over `DaemonHeader`, the values this daemon has with no `SetOptions` at all.
+name alone, over :class:`DaemonHeader`, the values this daemon has with no ``SetOptions`` at all.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ class DaemonHeader:
 
     @classmethod
     def from_nix_config(cls, config: Mapping[str, Any]) -> DaemonHeader:
-        """Read it from `nix config show --json`; a setting it lacks keeps Nix's default."""
+        """Read it from ``nix config show --json``; a setting it lacks keeps Nix's default."""
 
         nix = cls()
 
@@ -84,18 +84,18 @@ HEADER_SETTINGS: Final[dict[str, tuple[str, Any]]] = {
     "cores": ("build_cores", int),
     "substitute": ("use_substitutes", _flag),
 }
-"""The settings the fixed header carries (`remote-store.cc:120-125`): the field and the parser of each."""
+"""The settings the fixed header carries (``remote-store.cc:120-125``): the field and the parser of each."""
 
 
 @dataclass(frozen=True, slots=True)
 class SessionOptions:
     options: SetOptionsRequest | None
-    """What the session's operations read, and what goes upstream; `None` when a remote client keeps nothing."""
+    """What the session's operations read, and what goes upstream; ``None`` when a remote client keeps nothing."""
     pynixd_options: dict[PynixdOption, str] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
     """For the client, at its verbosity."""
     dropped: tuple[str, ...] = ()
-    """A remote client's names outside `remote_settings`: for the log, not the client, which sends its nix.conf."""
+    """A remote client's names outside :obj:`remote_settings`: for the log, not the client, which sends its nix.conf."""
 
 
 def session_options(

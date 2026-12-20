@@ -1,4 +1,4 @@
-"""What a front serves: the store, and what builds for it (`docs/design/store-architecture.md`, "StoreService")."""
+"""What a front serves: the store, and what builds for it (``docs/design/store-architecture.md``, "StoreService")."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ class BuildRequest(Protocol):
 
     @property
     def request_id(self) -> RequestId | None:
-        """What the build queue calls this request, or `None` when the queue never sees it."""
+        """What the build queue calls this request, or ``None`` when the queue never sees it."""
         ...
 
     async def build_paths_with_results(
@@ -60,13 +60,13 @@ class Builds(Protocol):
 
 
 class Goals:
-    """Nix's `Worker`: pynixd's goals, with the substituters, the scheduler and the instance's records."""
+    """Nix's ``Worker``: pynixd's goals, with the substituters, the scheduler and the instance's records."""
 
     def __init__(self, ctx: PynixdContext) -> None:
         self.ctx = ctx
 
     def request(self, role: Role) -> GoalEngine:
-        """A `GoalEngine` of its own: the engine is the request."""
+        """A :class:`GoalEngine` of its own: the engine is the request."""
         return GoalEngine(self.ctx, role)
 
 
@@ -107,7 +107,7 @@ class Forward:
 
 
 class Forwarded:
-    """One request of `Forward`: the builds go to the daemon, QueryMissing stays with *missing*."""
+    """One request of :class:`Forward`: the builds go to the daemon, QueryMissing stays with *missing*."""
 
     def __init__(self, forward: Forward, missing: BuildRequest) -> None:
         self._forward = forward
@@ -125,7 +125,7 @@ class Forwarded:
     async def build_paths(
         self, request: BuildPathsRequest, client: ClientConn | None = None, hold: Hold | None = None
     ) -> BuildPathsResponse:
-        """`Store::buildPaths`: the results of op 46, and the first failure thrown."""
+        """``Store::buildPaths``: the results of op 46, and the first failure thrown."""
         results = await self.build_paths_with_results(
             BuildPathsWithResultsRequest(derived_paths=request.derived_paths, build_mode=request.build_mode)
         )
@@ -149,5 +149,5 @@ class StoreService:
 
 
 def served(ctx: PynixdContext) -> StoreService:
-    """What the instance's fronts serve: the local store, built for by `PynixdContext.builds` or the goals."""
+    """What the instance's fronts serve: the local store, built for by :attr:`PynixdContext.builds` or the goals."""
     return StoreService(ctx.local_store, ctx.builds if ctx.builds is not None else Goals(ctx))

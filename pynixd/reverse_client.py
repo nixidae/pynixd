@@ -44,12 +44,12 @@ _REGISTRATION_COMMAND = "pynixd-register"
 
 
 def declared_capacity(capacity: BuildCapacity) -> tuple[int, int | None]:
-    """The `max_jobs` and `cores` a proxying builder registers: its own Nix's.
+    """The :attr:`~BuildCapacity.max_jobs` and :attr:`~BuildCapacity.cores` a proxying builder registers: its own Nix's.
 
     Every build goes to the local daemon, and its owner sized the machine for those two:
-    sg1's `nix-daemon.service` caps memory at 20 GiB for `cores = 8`, `max-jobs = 2`.
+    sg1's ``nix-daemon.service`` caps memory at 20 GiB for ``cores = 8``, ``max-jobs = 2``.
     The CPU count declared 48 slots there, and 11 builds thrashed in the cap
-    (nixidae/nixidae#1568). `max-jobs = 0` builds nothing here, so it declares the CPU count.
+    (nixidae/nixidae#1568). ``max-jobs = 0`` builds nothing here, so it declares the CPU count.
     """
     return capacity.max_jobs or os.process_cpu_count() or 1, capacity.cores
 
@@ -70,7 +70,7 @@ class FirstUse:
     host: str
     port: int
     named: list[asyncssh.SSHKey] | None
-    """`None` when no entry names the acceptor: the key that logs in is recorded."""
+    """``None`` when no entry names the acceptor: the key that logs in is recorded."""
 
 
 class _ReverseSSHServer(asyncssh.SSHServer):
@@ -78,11 +78,11 @@ class _ReverseSSHServer(asyncssh.SSHServer):
 
     On the reverse path the builder dials and then serves SSH, so whoever
     answers the dial logs in as the controller and gets a trusted
-    `nix-daemon` session. With no pin, a spoofed name or a hostile path
+    ``nix-daemon`` session. With no pin, a spoofed name or a hostile path
     can add unsigned paths to this store, and the real controller later
     builds on them. nixidae/security#59. With no pin, the first key that
     logs in is recorded and no other is admitted later, as OpenSSH's
-    `accept-new`. nixidae/nixidae#1811.
+    ``accept-new``. nixidae/nixidae#1811.
     """
 
     def __init__(self, controllers: Sequence[asyncssh.SSHKey] | None = None, first_use: FirstUse | None = None) -> None:
@@ -134,13 +134,13 @@ class _ReverseSSHServer(asyncssh.SSHServer):
             self._settled.set()
 
     async def admitted(self) -> bool:
-        """Whether the login's key is recorded: asyncssh opens a session before `auth_completed` returns."""
+        """Whether the login's key is recorded: asyncssh opens a session before :meth:`auth_completed` returns."""
         await self._settled.wait()
         return self._admitted
 
 
 def controller_pins(settings: ReverseInitiatorSettings, ticket_key: str | None) -> list[asyncssh.SSHKey] | None:
-    """The controller keys a dial admits: the ticket's, else `controller_keys`, else `None` for any key."""
+    """The controller keys a dial admits: the ticket's, else :attr:`~ReverseInitiatorSettings.controller_keys`, else ``None`` for any key."""
     if ticket_key is not None:
         return [asyncssh.import_public_key(ticket_key)]
     if settings.controller_keys is None:
@@ -170,7 +170,7 @@ class ReverseInitiator:
         self._ctx = ctx
         self._settings = settings
         self._ticket = ticket
-        """Replaces `join_ticket`'s file: a build pod's, from its Secret."""
+        """Replaces :attr:`~ReverseInitiatorSettings.join_ticket`'s file: a build pod's, from its Secret."""
 
         store_id = settings.store_id or f"builder-{id(self):x}"
         systems = settings.systems or sorted(self._ctx.local_store.daemon_client.systems or [])
@@ -186,7 +186,7 @@ class ReverseInitiator:
             "cores": None,
         }
         self._registration = json.dumps(self._registration_info).encode()
-        """What `pynixd-register` answers: the info, with the ticket's token once a dial read one."""
+        """What ``pynixd-register`` answers: the info, with the ticket's token once a dial read one."""
 
     async def _declare_capacity(self) -> None:
         if self._settings.max_jobs is not None or self._settings.schedule_mode is not ScheduleMode.proxy:
@@ -200,7 +200,7 @@ class ReverseInitiator:
         """Connect to the controller and serve daemon sessions forever.
 
         Retries on disconnect with exponential backoff.  Only exits on
-        cancellation or when `shutdown_on_connect_failure_seconds` is exceeded.
+        cancellation or when :attr:`~ReverseInitiatorSettings.shutdown_on_connect_failure_seconds` is exceeded.
         """
         await self._declare_capacity()
         delay = self._settings.reconnect_min_delay
