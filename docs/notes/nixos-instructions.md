@@ -1,4 +1,4 @@
-# How AI can rebuild my system to iterate on pynixd as a system daemon
+# How an agent can rebuild the host to iterate on pynixd as a system daemon
 ## Check logs
 ```bash
 journalctl -u pynixd --since -"$seconds"s

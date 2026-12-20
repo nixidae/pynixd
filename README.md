@@ -2,7 +2,7 @@
 
 [![Documentation](https://img.shields.io/badge/docs-nixidae.org-blue)](https://nixidae.org/pynixd/)
 
-> Built by me with a bunch of AI models
+> Built by us with a bunch of AI models
 
 A Nix daemon protocol proxy and distributed build cache implemented in Python using AsyncSSH. pynixd acts as an intermediary between Nix clients and remote builders, providing query caching, build deduplication, and intelligent scheduling across multiple build backends.
 
