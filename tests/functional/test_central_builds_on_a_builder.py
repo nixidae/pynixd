@@ -10,6 +10,8 @@ fetch it from central: from the bucket's NAR objects for a bucket store.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import tempfile
 from contextlib import ExitStack, contextmanager
 from enum import StrEnum
@@ -222,3 +224,97 @@ async def test_planners_at_once_on_central_s_builder_reach_central_whole(
         chain = [path for path in closure if f"-{name}-" in path and path.endswith(".drv")]
         assert len(chain) == planner.LENGTH, (name, len(chain))
         assert any(path.endswith(f"-{name}-{planner.LENGTH}.drv") for path in chain), name
+
+
+_FOD_TEXT = "fixed\n"
+_FOD_HASH = "sha256-" + base64.b64encode(hashlib.sha256(_FOD_TEXT.encode()).digest()).decode()
+
+
+class Shape(StrEnum):
+    """A kind of derivation a client sends, and the text its output holds."""
+
+    FIXED = "fixed-output"
+    STRUCTURED = "structured-attrs"
+    FLOATING = "floating-ca"
+
+
+_SHAPES: dict[Shape, tuple[str, str]] = {
+    Shape.FIXED: (
+        f'outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = "{_FOD_HASH}";'
+        ' args = [ "-c" "echo fixed > $out" ];',
+        _FOD_TEXT,
+    ),
+    # Busybox `sh` reads no `declare`: the builder copies the attributes' JSON file out.
+    Shape.STRUCTURED: (
+        '__structuredAttrs = true; greeting = "hello"; args = [ "-c" \'\'while IFS= read -r l || [ -n "$l" ];'
+        ' do printf \'%s\\n\' "$l"; done < "$NIX_ATTRS_JSON_FILE" > ${builtins.placeholder "out"}\'\' ];',
+        '"greeting":"hello"',
+    ),
+    Shape.FLOATING: (
+        '__contentAddressed = true; outputHashMode = "recursive"; outputHashAlgo = "sha256";'
+        ' args = [ "-c" "echo floating > $out" ];',
+        "floating\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", list(Shape))
+async def test_central_s_builder_builds_each_shape_of_derivation(shape: Shape, tmp_path: Path) -> None:
+    """A fixed-output, a structured-attrs and a floating content-addressed build go to the ssh builder and back."""
+    ssh_key = asyncssh.generate_private_key("ssh-ed25519")
+    admin_keys = tmp_path / "admin_keys"
+    admin_keys.write_bytes(ssh_key.export_public_key())  # noqa: ASYNC240 -- test setup
+    features = ("ca-derivations",)
+    builder_store = local_store_for(
+        make_test_spec(
+            store_id="b-local",
+            store_path=tmp_path / "builder",
+            no_probe=True,
+            nix_config=for_test_store(substituters=(), experimental_features=features),
+        )
+    )
+    attrs, said = _SHAPES[shape]
+    expression = (
+        f'derivation {{ name = "central-{shape}-{tmp_path.name}"; system = builtins.currentSystem;'
+        f' builder = "/bin/sh"; {attrs} }}'
+    )
+    central = local_store_for(
+        make_test_spec(
+            store_id="local",
+            store_path=tmp_path / "central",
+            no_probe=True,
+            managed=True,
+            nix_config=for_test_store(substituters=(), experimental_features=features),
+        )
+    )
+    async with Server(
+        stores={StoreId("local"): builder_store}, ssh_port=0, http_port=None, ssh_admin_keys=[admin_keys]
+    ) as builder:
+        remote = SSHSubprocessStore(
+            SSHSubprocessStoreSpec(
+                store_id=StoreId("builder-b"),
+                host="127.0.0.1",
+                port=builder.port,
+                username=builder.username,
+                client_keys=[ssh_key],
+                known_hosts="accept-any",
+                nix_bin=str(NIX_BIN),
+                monitor=False,
+            )
+        )
+        with tempfile.TemporaryDirectory(prefix="pynixd-central-") as directory:
+            sock = Path(directory) / "sock"
+            async with Server(
+                stores={StoreId("local"): central, StoreId("builder-b"): remote},
+                unix_path=sock,
+                ssh_port=None,
+                http_port=None,
+            ):
+                uri = f"unix://{sock}"
+                build = ["build", "--store", uri, "--max-jobs", "0", "--no-link", "--print-out-paths", "--impure"]
+                out = await _nix("--extra-experimental-features", "ca-derivations", *build, "--expr", expression)
+                # From the store: a Nix client reads a unix:// store's file from this machine's disk.
+                text = b"".join([piece async for piece in central.nar_pieces(StorePath(path=out))]).decode()
+                built_there = await _valid(builder_store, out)
+    assert built_there, shape
+    assert said.strip() in text, (shape, text)
