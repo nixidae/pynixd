@@ -27,19 +27,19 @@ _ROOT_NAME = re.compile(
 
 
 def censored_refusal(message: str) -> str:
-    """A delegated daemon's refusal, with each runtime and temporary root as `{censored}`.
+    """A delegated daemon's refusal, with each runtime and temporary root as ``{censored}``.
 
     pynixd's connection to the daemon is root's, so a Determinate v3.24.0
-    daemon does not censor (`daemon.cc:807`, `censor = !trusted`), and names
-    the `/proc` link or the `{nix-process:<pid>}` label (`gc.cc:762`, `:777`).
-    A `gcroots` link stays, as `handlers/find_roots.censor` keeps it. Upstream
-    2.35 names no root (`gc.cc:780`), so its text has nothing to match.
+    daemon does not censor (``daemon.cc:807``, ``censor = !trusted``), and names
+    the ``/proc`` link or the ``{nix-process:<pid>}`` label (``gc.cc:762``, ``:777``).
+    A ``gcroots`` link stays, as ``handlers/find_roots.censor`` keeps it. Upstream
+    2.35 names no root (``gc.cc:780``), so its text has nothing to match.
     """
     return _ROOT_NAME.sub(lambda m: f"{m[1]}{CENSORED}{m[3]}", message)
 
 
 def censor_refusals(response: CollectGarbageResponse) -> CollectGarbageResponse:
-    """`censored_refusal` on each error in *response*'s logs, in place."""
+    """:func:`censored_refusal` on each error in *response*'s logs, in place."""
     messages = response.logs.messages
     for i, msg in enumerate(messages):
         if isinstance(msg, LogError):
@@ -48,7 +48,7 @@ def censor_refusals(response: CollectGarbageResponse) -> CollectGarbageResponse:
 
 
 class CollectGarbageHandler(Handler):
-    """Server handler for CollectGarbage. Nix allows it to every client, `daemon.cc:735`."""
+    """Server handler for CollectGarbage. Nix allows it to every client, ``daemon.cc:735``."""
 
     op: ClassVar[int] = 20
 

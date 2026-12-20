@@ -63,7 +63,7 @@ class QueryMissingPlan:
 
 
 def substitutes_allowed(parsed: Derivation, client: ClientConn | None) -> bool:
-    """`useSubstitutes && substitutesAllowed()` (`misc.cc:240`, `derivation-options.cc:373`)."""
+    """``useSubstitutes && substitutesAllowed()`` (``misc.cc:240``, ``derivation-options.cc:373``)."""
     options = client.options if client is not None else None
     if options is None:
         return parsed.allow_substitutes
@@ -77,7 +77,7 @@ def substitutes_allowed(parsed: Derivation, client: ClientConn | None) -> bool:
 class _Walk:
     """The state of one walk over the derived paths of a request.
 
-    `Store::queryMissing` runs a thread pool over a work list, and each item
+    ``Store::queryMissing`` runs a thread pool over a work list, and each item
     may add more. This holds the same three things: the answer, the set of
     derived paths that the walk already read, and the group that runs a task
     for each new one.
@@ -93,7 +93,7 @@ class _Walk:
 class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
     """Read-only root goal for QueryMissing.
 
-    `Store::queryMissing` at `misc.cc:102` is what this answers. It walks the
+    ``Store::queryMissing`` at ``misc.cc:102`` is what this answers. It walks the
     input derivations of each derivation that must be built, and it walks the
     references of each path that a substituter holds.
     """
@@ -138,8 +138,8 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
     def _enqueue(self, walk: _Walk, derived_path: DerivedPath) -> None:
         """Classify one derived path, unless the walk did that already.
 
-        `doPath` of `Store::queryMissing` keeps a `done` set of the string form
-        of each derived path, at `misc.cc:188`. A closure that reaches one
+        ``doPath`` of ``Store::queryMissing`` keeps a ``done`` set of the string form
+        of each derived path, at ``misc.cc:188``. A closure that reaches one
         derivation by two roads then reads it once.
 
         The check and the insertion take no await between them, so two tasks
@@ -165,17 +165,17 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
     def _must_build(self, drv_path: StorePath, parsed: Derivation | None, walk: _Walk) -> None:
         """The derivation builds, and so does each input that it needs.
 
-        `mustBuildDrv` at `misc.cc:139` puts the derivation in `willBuild` and
+        ``mustBuildDrv`` at ``misc.cc:139`` puts the derivation in ``willBuild`` and
         then enqueues each input derivation with the outputs that this one
         wants. pynixd classified the derived paths of the request alone, so
-        `nix build` printed one derivation where `nix-daemon` printed the
-        whole list. `impure-derivations.sh` is where that showed: the daemon
-        named `impure.drv` and `impure-on-impure.drv`, and pynixd named the
+        ``nix build`` printed one derivation where ``nix-daemon`` printed the
+        whole list. ``impure-derivations.sh`` is where that showed: the daemon
+        named ``impure.drv`` and ``impure-on-impure.drv``, and pynixd named the
         second one only.
 
-        A dynamic input takes part as well. `enqueueDerivedPaths` at
-        `misc.cc:130` walks the tree of one and enqueues a derived path for
-        each level that names an output. `doPath` then warns for each of those
+        A dynamic input takes part as well. ``enqueueDerivedPaths`` at
+        ``misc.cc:130`` walks the tree of one and enqueues a derived path for
+        each level that names an output. ``doPath`` then warns for each of those
         and puts it in no bucket, so the answer holds nothing for one. The
         warning is the part that a reader sees, and pynixd wrote none.
         """
@@ -194,10 +194,10 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
     def _enqueue_child_map(self, walk: _Walk, drv: SingleDerivedPath, node: ChildMapNode) -> None:
         """Enqueue one derived path for each level of a dynamic input.
 
-        `enqueueDerivedPaths` at `misc.cc:130` takes the direct outputs of the
+        ``enqueueDerivedPaths`` at ``misc.cc:130`` takes the direct outputs of the
         level first, and then goes one level deeper for each child. The prefix
         grows by one output name at each step, which is
-        `SingleDerivedPath::Built` of Nix.
+        ``SingleDerivedPath::Built`` of Nix.
         """
         if node.outputs:
             self._enqueue(walk, DerivedPath.built(drv, OutputsNames(frozenset(node.outputs))))
@@ -308,7 +308,7 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
     ) -> dict[str, StorePath] | None:
         """The path of each unnamed output, from the realisation the client's substituters hold.
 
-        `misc.cc:240-265`: each output takes the first substituter that answers,
+        ``misc.cc:240-265``: each output takes the first substituter that answers,
         and one output with no answer builds the derivation. The caller then
         reads each path as it reads a path the derivation names.
         """
@@ -338,20 +338,20 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
     ) -> dict[str, StorePath] | None:
         """The path of each output that the derivation does not name.
 
-        `Store::queryMissing` reads `queryPartialDerivationOutputMap` at
-        `misc.cc:217`, which answers the path of a content-addressed output
+        ``Store::queryMissing`` reads ``queryPartialDerivationOutputMap`` at
+        ``misc.cc:217``, which answers the path of a content-addressed output
         from the realisation that the build registered. When every wanted
         output has a path, and every one of those paths is valid, the loop at
-        `misc.cc:225` returns and the derivation is in no bucket at all.
+        ``misc.cc:225`` returns and the derivation is in no bucket at all.
 
         pynixd read the derivation alone. A content-addressed derivation names
-        no output path, so pynixd answered `willBuild` for one that it had
+        no output path, so pynixd answered ``willBuild`` for one that it had
         already built, and the client then took a different code path from the
-        one it takes with `nix-daemon`. Issue nixidae/nixidae#214.
+        one it takes with ``nix-daemon``. Issue nixidae/nixidae#214.
 
-        Answers `None` when a wanted output has no realisation, and also for
+        Answers ``None`` when a wanted output has no realisation, and also for
         an impure derivation, which Nix never treats as built. That is the
-        `knownOutputPaths = false` of Nix, and the derivation must be built.
+        ``knownOutputPaths = false`` of Nix, and the derivation must be built.
         """
         if parsed.is_impure:
             return None
@@ -372,7 +372,7 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
         return invalid
 
     async def _classify_opaque_path(self, path: StorePath, walk: _Walk) -> None:
-        """`misc.cc:303-325`: a valid path plans nothing; a substitutable one counts with its closure."""
+        """``misc.cc:303-325``: a valid path plans nothing; a substitutable one counts with its closure."""
         if await self._is_valid(path):
             return
         availability = await self._can_substitute(path)
@@ -389,7 +389,7 @@ class QueryMissingPlanGoal(ExecutionGoal[QueryMissingResponse]):
             return await self.engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
 
     async def _can_substitute(self, path: StorePath, ca: ContentAddress | None = None) -> SubstitutionAvailability:
-        """*ca* is the derivation's fixed address, which `checkOutput` passes (`misc.cc:157`) and the opaque step does not."""
+        """*ca* is the derivation's fixed address, which ``checkOutput`` passes (``misc.cc:157``) and the opaque step does not."""
         # `querySubstitutablePathInfos` answers nothing with `useSubstitutes`
         # off (`misc.cc:92`).
         options = self.client.options if self.client is not None else None

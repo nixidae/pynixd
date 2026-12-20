@@ -44,7 +44,7 @@ _ANSI_RED = "\x1b[31;1m"
 _ANSI_NORMAL = "\x1b[0m"
 
 UNSIGNED_REFUSAL = "lacks a signature by a trusted key"
-"""The words of `LocalStore::addToStore` when no trusted key signed a path (`local-store.cc:1049`)."""
+"""The words of ``LocalStore::addToStore`` when no trusted key signed a path (``local-store.cc:1049``)."""
 
 
 @dataclass(frozen=True)
@@ -58,7 +58,7 @@ class SubstituteAttempt:
 class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
     """Substitute one store path and its reference closure.
 
-    The goal writes its own messages to each client that waits on it, as `PathSubstitutionGoal` does: the
+    The goal writes its own messages to each client that waits on it, as ``PathSubstitutionGoal`` does: the
     copy, and why it failed. One goal serves every request for its path, so a reference that two
     requests share writes its failure once to each client.
     """
@@ -66,7 +66,7 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
     may_reach_a_root_goal: ClassVar[bool] = False
     """A substitute goal reaches substitute goals alone, and no root goal.
 
-    `Goal.may_reach_a_root_goal` gives the rule. Issue nixidae/nixidae#246.
+    :attr:`Goal.may_reach_a_root_goal` gives the rule. Issue nixidae/nixidae#246.
     """
 
     def __init__(
@@ -81,9 +81,9 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
     ) -> None:
         """Initialize the goal with the path to substitute and eligible substituter IDs.
 
-        With *repair*, a valid path is substituted again (`substitution-goal.cc:36`); its references are not.
+        With *repair*, a valid path is substituted again (``substitution-goal.cc:36``); its references are not.
         *ca* is the path's content address, which lets a substituter of another store directory hold it
-        (`substitution-goal.cc:66`). *keys* are the client's key settings, which the signatures must meet.
+        (``substitution-goal.cc:66``). *keys* are the client's key settings, which the signatures must meet.
         """
         super().__init__(engine)
         self.path = path
@@ -232,7 +232,7 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
     async def _first_signed(
         self, queue: SubstitutionQueue, candidates: list[SubstitutionCandidate]
     ) -> tuple[SubstitutionCandidate | None, bool]:
-        """The first of *candidates* the client's keys accept, and whether pynixd checked it (`substitution-goal.cc:116`).
+        """The first of *candidates* the client's keys accept, and whether pynixd checked it (``substitution-goal.cc:116``).
 
         Nix checks before the download and warns for each substitute it skips, then tries the next substituter.
         """
@@ -253,7 +253,7 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
 
     @contextlib.asynccontextmanager
     async def _copying(self, source: Store) -> AsyncIterator[None]:
-        """`actSubstitute` (`substitution-goal.cc:230`) and the `actCopyPath` of `copyStorePath` (`store-api.cc:914`) under it."""
+        """``actSubstitute`` (``substitution-goal.cc:230``) and the ``actCopyPath`` of ``copyStorePath`` (``store-api.cc:914``) under it."""
         path, uri = str(self.path), source.human_readable_uri()
         substitute, copy = next_activity_id(), next_activity_id()
         await self._say(

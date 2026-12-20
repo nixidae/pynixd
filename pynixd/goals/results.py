@@ -1,4 +1,4 @@
-"""What a goal answers: a `BuildResult` and the outputs it found."""
+"""What a goal answers: a :class:`BuildResult` and the outputs it found."""
 
 from __future__ import annotations
 
@@ -26,20 +26,20 @@ class GoalResult:
     #: The derivation whose own build failed and started this failure. A goal
     #: that failed for itself names itself here. A goal that failed because an
     #: input failed names that input, or whatever the input named, so the whole
-    #: chain points at the one build that really failed. `None` on a success.
-    #: `BuildPathsWithResultsGoal` reads it to decide which root of a request
+    #: chain points at the one build that really failed. ``None`` on a success.
+    #: :class:`BuildPathsWithResultsGoal` reads it to decide which root of a request
     #: carries the answer. Issue nixidae/nixidae#235.
     failing_derivation: StorePath | None = None
     #: Whether pynixd ended this build because the request that wanted it had
     #: already stopped. Such a result is not an answer: the client asked for
     #: the derivation, pynixd chose not to build it, and Nix reports nothing
-    #: for the waitees that `Goal::amDone` drops. `_run_the_root_goals` reads
+    #: for the waitees that ``Goal::amDone`` drops. :meth:`_run_the_root_goals` reads
     #: it and leaves the place of that root empty. Issue nixidae/nixidae#325.
     abandoned: bool = False
-    #: The message of an `Error` that Nix raises, here or in an input, which
-    #: ends the request as it ends `buildPathsWithResults`: a builder's
-    #: (`BuildResultStatus.RAISED`), or one pynixd raises where Nix does.
-    #: `None` for every other result. Issues nixidae/nixidae#1277 and nixidae/nixidae#1276.
+    #: The message of an ``Error`` that Nix raises, here or in an input, which
+    #: ends the request as it ends ``buildPathsWithResults``: a builder's
+    #: (:attr:`BuildResultStatus.RAISED`), or one pynixd raises where Nix does.
+    #: ``None`` for every other result. Issues nixidae/nixidae#1277 and nixidae/nixidae#1276.
     raised: str | None = None
 
     def copy(self) -> GoalResult:
