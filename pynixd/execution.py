@@ -1,8 +1,8 @@
 """Running a placed build on its store, typed over the stores it reads.
 
-`Scheduler.schedule` places a build through `Placer`, and the placer's spawn
+:meth:`Scheduler.schedule` places a build through :class:`Placer`, and the placer's spawn
 callback runs it here. Each dependency is a Protocol or a real object, so a
-test's fake that lacks a member fails `checks.types`, not the guest's unit
+test's fake that lacks a member fails ``checks.types``, not the guest's unit
 phase. nixidae/nixidae#1246.
 """
 
@@ -100,12 +100,12 @@ _MACHINE_FAULTS = (
 
 
 def machine_fault(result: BuildResult) -> str | None:
-    """Why a failed result is the machine's fault, or `None` for the derivation's own failure.
+    """Why a failed result is the machine's fault, or ``None`` for the derivation's own failure.
 
     Nix marks a build that failed with a full disk, or any unsandboxed build,
-    `TransientFailure` (`derivation-builder.cc:242-250`), and an error outside
-    the builder `MiscFailure` (`derivation-building-goal.cc:805`). A builder
-    whose goal never finished answers `Cancelled`. The text catches a disk
+    ``TransientFailure`` (``derivation-builder.cc:242-250``), and an error outside
+    the builder ``MiscFailure`` (``derivation-building-goal.cc:805``). A builder
+    whose goal never finished answers ``Cancelled``. The text catches a disk
     that filled and emptied again before Nix looked.
     """
     if result_succeeded(result):
@@ -125,7 +125,7 @@ class Named(Protocol):
 
 
 class Reads(Named, Protocol):
-    """A store, as execution reads it: through the plain methods of `Store`."""
+    """A store, as execution reads it: through the plain methods of :class:`Store`."""
 
     async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]: ...
     async def query_closure_with_info(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]: ...
@@ -171,7 +171,7 @@ class Talks(Reads, Protocol):
 
 
 class Builder(Named, Protocol):
-    """What execution reads of a builder (`pynixd/builders.py`)."""
+    """What execution reads of a builder (``pynixd/builders.py``)."""
 
     @property
     def session_only(self) -> bool: ...
@@ -204,7 +204,7 @@ class Records(Protocol):
 
 
 class OutputSigner(Protocol):
-    """The instance `Signer`: what signs the outputs pulled from a builder."""
+    """The instance :class:`Signer`: what signs the outputs pulled from a builder."""
 
     async def sign_pulled(self, out_paths: Iterable[StorePath], /) -> None: ...
 
@@ -221,14 +221,14 @@ class Engine(Protocol):
 
 
 class SandboxTarget(Answers, Protocol):
-    """A local store that pynixd's own builder builds into (`docs/design/builder.md`)."""
+    """A local store that pynixd's own builder builds into (``docs/design/builder.md``)."""
 
     @property
     def engine(self) -> Engine: ...
 
 
 class Sandbox[X: SandboxTarget](Protocol):
-    """pynixd's own builder for one local store, *target* (`SandboxBuilder`)."""
+    """pynixd's own builder for one local store, *target* (:class:`SandboxBuilder`)."""
 
     @property
     def target(self) -> X: ...
@@ -248,7 +248,7 @@ class Sandbox[X: SandboxTarget](Protocol):
 
 
 class PostBuild(Protocol):
-    """Nix's post-build hook of the local store (`PostBuildHook`)."""
+    """Nix's post-build hook of the local store (:class:`PostBuildHook`)."""
 
     async def after(
         self,
@@ -261,13 +261,13 @@ class PostBuild(Protocol):
 
 
 class Pods(Named, Protocol):
-    """A builder whose every build is a Kubernetes pod of its own (`PodBuilder`)."""
+    """A builder whose every build is a Kubernetes pod of its own (:class:`PodBuilder`)."""
 
     def pod_for(self, build: QueuedBuild, /) -> AbstractAsyncContextManager[PodAttempt]: ...
 
 
 class Streams[E](Protocol):
-    """`stream_paths_store_to_store`, between the local store and a store that builds."""
+    """:func:`stream_paths_store_to_store`, between the local store and a store that builds."""
 
     def __call__(
         self,
@@ -292,7 +292,7 @@ def output_paths(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePath
 
 
 def keeps_build_log(build: QueuedBuild) -> bool:
-    """Whether a build on another store leaves its log in the local store: not under `keep-build-log = false`."""
+    """Whether a build on another store leaves its log in the local store: not under ``keep-build-log = false``."""
     overrides = build.options.overrides if build.options is not None else {}
     return overrides.get("keep-build-log") != "false"
 
@@ -300,10 +300,10 @@ def keeps_build_log(build: QueuedBuild) -> bool:
 def log_file_line(message: LogMessage) -> bytes | None:
     """What one message of a build on a builder adds to the log the local store keeps.
 
-    `buildWithHook` (`derivation-building-goal.cc:619`) opens a local `LogFile` for a build on a
-    builder too. From an `ssh-ng://` builder it writes each `BUILD_LOG_LINE` result with a
-    newline, and each `SET_PHASE` result as the `@nix` line stdenv prints
-    (`derivation-building-goal.cc:671`). `build-remote.sh:74` reads the log back with `nix log`.
+    ``buildWithHook`` (``derivation-building-goal.cc:619``) opens a local ``LogFile`` for a build on a
+    builder too. From an ``ssh-ng://`` builder it writes each :attr:`BUILD_LOG_LINE` result with a
+    newline, and each :attr:`SET_PHASE` result as the ``@nix`` line stdenv prints
+    (``derivation-building-goal.cc:671``). ``build-remote.sh:74`` reads the log back with ``nix log``.
     """
     if not isinstance(message, LogResult):
         return None
@@ -317,9 +317,9 @@ def log_file_line(message: LogMessage) -> bytes | None:
 
 
 def kept_on_the_builder(build: QueuedBuild) -> str | None:
-    """The hook's warning for a failed build under `--keep-failed` (`build-remote.cc:328`), or None.
+    """The hook's warning for a failed build under ``--keep-failed`` (``build-remote.cc:328``), or None.
 
-    `build-remote.sh:87` asserts it.
+    ``build-remote.sh:87`` asserts it.
     """
     if build.options is None or not build.options.keep_failed:
         return None
@@ -357,10 +357,10 @@ _BUILDER_RAN: Final = frozenset(
 def with_build_times(resp: BuildDerivationResponse, start: int, stop: int) -> BuildDerivationResponse:
     """*resp* with the times pynixd measured where a builder left Nix's zero.
 
-    NIX-DEFECT (#23): `Store::buildDerivation` (`entry-points.cc:85`) runs a `DerivationTrampolineGoal`,
-    whose `doneSuccess` (`derivation-trampoline-goal.cc:227`) answers with a new `BuildResult` that holds the
-    status and the outputs alone. A build that ran answers `timesBuilt`, `startTime` and `stopTime` of 0, so
-    a client cannot tell how long it took. pynixd fills each field that still holds 0: all three for `Built`,
+    NIX-DEFECT (#23): ``Store::buildDerivation`` (``entry-points.cc:85``) runs a ``DerivationTrampolineGoal``,
+    whose ``doneSuccess`` (``derivation-trampoline-goal.cc:227``) answers with a new ``BuildResult`` that holds the
+    status and the outputs alone. A build that ran answers ``timesBuilt``, ``startTime`` and ``stopTime`` of 0, so
+    a client cannot tell how long it took. pynixd fills each field that still holds 0: all three for ``Built``,
     the times for a failure of a builder that ran, as the local daemon's own failed build answers them
     (nixidae/nixidae#1355). A builder that fills one keeps its own value, so pynixd follows Nix again once Nix
     fixes it. Lillecarl/nix#283 merges the stats in the trampoline goal. nixidae/nixidae#1217.
@@ -382,18 +382,18 @@ def with_build_times(resp: BuildDerivationResponse, start: int, stop: int) -> Bu
 
 
 _ERROR_PREFIX = re.compile(r"\x1b\[31;1merror(?: \[[^\]]*\])?:\x1b\[0m ")
-"""What `showErrorInfo` writes before an error's message (`error.cc:223`, `:262`)."""
+"""What ``showErrorInfo`` writes before an error's message (``error.cc:223``, ``:262``)."""
 
 
 def without_error_prefix(resp: BuildDerivationResponse) -> BuildDerivationResponse:
-    """*resp* with the `error: ` prefix taken off the front of its `errorMsg`.
+    """*resp* with the ``error: `` prefix taken off the front of its ``errorMsg``.
 
-    NIX-DEFECT (#23): `Store::buildDerivation` (`entry-points.cc:95`) answers an `Error` that escapes the goal
-    with `.msg = e.msg()`, the whole formatted text, prefix and all, where `message()` (`error.hh:164`) is the
-    message alone. The client adds its own prefix, so it prints `error: error: ...`; Nix's own remote builds
+    NIX-DEFECT (#23): ``Store::buildDerivation`` (``entry-points.cc:95``) answers an ``Error`` that escapes the goal
+    with ``.msg = e.msg()``, the whole formatted text, prefix and all, where ``message()`` (``error.hh:164``) is the
+    message alone. The client adds its own prefix, so it prints ``error: error: ...``; Nix's own remote builds
     embed the doubled text the same way. pynixd removes the leading prefix from a daemon's answer and from its
-    own builder's, which copies `e.msg()`, so the client prints one, as the daemon alone prints it. A client that
-    sends `BuildDerivation` to pynixd gets the message without the prefix too. Lillecarl/nix#409.
+    own builder's, which copies ``e.msg()``, so the client prints one, as the daemon alone prints it. A client that
+    sends ``BuildDerivation`` to pynixd gets the message without the prefix too. Lillecarl/nix#409.
     nixidae/nixidae#1204.
     """
     message = resp.result.error_msg
@@ -404,15 +404,15 @@ def without_error_prefix(resp: BuildDerivationResponse) -> BuildDerivationRespon
 
 
 def marked_raised(resp: BuildDerivationResponse) -> BuildDerivationResponse:
-    """*resp* as `RAISED` when the builder's Nix answers `MiscFailure` with a message.
+    """*resp* as :attr:`RAISED` when the builder's Nix answers ``MiscFailure`` with a message.
 
-    A builder answers so for an `Error` that escaped its worker (`entry-points.cc:85`): the provenance tag check
-    (`provenance.cc:12`) is one. `nix-daemon` lets that `Error` end a `BuildPathsWithResults`, and the client
-    prints it. `BuildPathsWithResultsGoal` ends the request with the message. Only a builder's answer is marked:
-    pynixd's own `MiscFailure` results stay results. nixidae/nixidae#1277.
+    A builder answers so for an ``Error`` that escaped its worker (``entry-points.cc:85``): the provenance tag check
+    (``provenance.cc:12``) is one. ``nix-daemon`` lets that ``Error`` end a ``BuildPathsWithResults``, and the client
+    prints it. ``BuildPathsWithResultsGoal`` ends the request with the message. Only a builder's answer is marked:
+    pynixd's own ``MiscFailure`` results stay results. nixidae/nixidae#1277.
 
-    NIX-DEFECT (#23): Determinate's `isCancelled` (`build-result.hh:218`) counts every `MiscFailure` as
-    cancelled, and `throwBuildErrors` (`installables.cc:491`) prints `(cancelled)` with no text. A result
+    NIX-DEFECT (#23): Determinate's ``isCancelled`` (``build-result.hh:218``) counts every ``MiscFailure`` as
+    cancelled, and ``throwBuildErrors`` (``installables.cc:491``) prints ``(cancelled)`` with no text. A result
     would reach a Determinate client as no reason at all; the error reaches every client. Lillecarl/nix#421.
     """
     result = resp.result
@@ -424,10 +424,10 @@ def marked_raised(resp: BuildDerivationResponse) -> BuildDerivationResponse:
 def builder_options(
     options: SetOptionsRequest | None, builder: object, local_builder: object, cores_cap: int | None = None
 ) -> SetOptionsRequest | None:
-    """The client's options, with `max-jobs = 1` for a builder, as the hook sends them (`build-remote.cc:97`).
+    """The client's options, with ``max-jobs = 1`` for a builder, as the hook sends them (``build-remote.cc:97``).
 
-    The client's `--max-jobs 0` means "not here"; forwarded, it makes the builder refuse the build. *cores_cap*
-    bounds `cores` after an OOM kill; without client options it sends Nix's client defaults with that cap.
+    The client's ``--max-jobs 0`` means "not here"; forwarded, it makes the builder refuse the build. *cores_cap*
+    bounds ``cores`` after an OOM kill; without client options it sends Nix's client defaults with that cap.
     """
     if cores_cap is not None:
         base = options or _client_defaults()
@@ -439,7 +439,7 @@ def builder_options(
 
 
 def _client_defaults() -> SetOptionsRequest:
-    """What a Nix client with no settings sends (`RemoteStore::setOptions`, `remote-store.cc:115`)."""
+    """What a Nix client with no settings sends (``RemoteStore::setOptions``, ``remote-store.cc:115``)."""
     return SetOptionsRequest(
         keep_failed=0,
         keep_going=0,
@@ -463,20 +463,20 @@ KILLED_MARKERS: Final = (
     "(signal: 9, SIGKILL: kill)",
 )
 """What a build's error says when SIGKILL ended one of its processes, which the OOM killer sends. The builder
-itself (`statusToString`, `processes.cc:387`); more often a compiler under it, and the builder then exits 2 and Nix
-says only that: gcc's driver, make's `Error 137` (128 + 9), cargo's rustc. Nix puts the log's tail in the error."""
+itself (``statusToString``, ``processes.cc:387``); more often a compiler under it, and the builder then exits 2 and Nix
+says only that: gcc's driver, make's ``Error 137`` (128 + 9), cargo's rustc. Nix puts the log's tail in the error."""
 
 BUILDER_FAILED: Final = frozenset({int(BuildResultStatus.PERMANENT_FAILURE), int(BuildResultStatus.TRANSIENT_FAILURE)})
-"""The statuses of a builder that exited badly (`derivation-builder.cc:242-250`), not a timeout or a refusal."""
+"""The statuses of a builder that exited badly (``derivation-builder.cc:242-250``), not a timeout or a refusal."""
 
 
 def fewer_cores_on_a_daemon(resp: BuildDerivationResponse, ran_with: int | None) -> int | None:
-    """Half the cores of a build that its builder lost to SIGKILL, or `None` when that cannot help.
+    """Half the cores of a build that its builder lost to SIGKILL, or ``None`` when that cannot help.
 
-    A pynixd builder with a build cgroup counts the OOM kills (`resources.source` is `cgroup`) and builds again
-    with fewer cores itself (`SandboxBuilder.build_here`). A Nix daemon, or a pynixd builder without a cgroup, counts
+    A pynixd builder with a build cgroup counts the OOM kills (``resources.source`` is ``cgroup``) and builds again
+    with fewer cores itself (:meth:`SandboxBuilder.build_here`). A Nix daemon, or a pynixd builder without a cgroup, counts
     none, so pynixd reads SIGKILL in the error as the OOM killer here and queues the build again. Something else may
-    have sent it; halving bounds the cost to one attempt per halving. `NIX_BUILD_CORES` is not part of the
+    have sent it; halving bounds the cost to one attempt per halving. ``NIX_BUILD_CORES`` is not part of the
     derivation's hash, so each attempt builds the same outputs. A builder that reported its cores wins over
     *ran_with*, which is unknown when neither the client nor the store said.
     """
@@ -501,7 +501,7 @@ def capped(settings: BuildSettings, cores_cap: int | None) -> BuildSettings:
 
 
 def ran_with(build: QueuedBuild, store: Talks) -> int | None:
-    """The cores the last attempt of *build* had on *store*: the cap, the client's `cores`, or the store's own."""
+    """The cores the last attempt of *build* had on *store*: the cap, the client's :attr:`cores`, or the store's own."""
     if build.cores_cap is not None:
         return build.cores_cap
     if build.options is not None and build.options.build_cores > 0:
@@ -524,15 +524,15 @@ def build_decision_seeds(drv_path: str, input_srcs: Iterable[str]) -> set[str]:
 async def say_where_it_builds(build: QueuedBuild, store: Named) -> None:
     """Name the backend, but only when the backend is not the local one.
 
-    Nix writes `building '<drv>'...` for a local build, and `building
-    '<drv>' on '<machine>'...` for a remote one. The location is news only
+    Nix writes ``building '<drv>'...`` for a local build, and ``building
+    '<drv>' on '<machine>'...`` for a remote one. The location is news only
     in the second case, and the backend daemon writes the first line
     itself, which pynixd forwards to the client.
 
-    pynixd wrote `pynixd: starting build on local at <timestamp>` for every
+    pynixd wrote ``pynixd: starting build on local at <timestamp>`` for every
     build, and two faults came from that. The extra line broke
-    `main:cli-characterisation`, which compares the output of a command
-    against a recorded `.exp` file. The timestamp also made the output
+    ``main:cli-characterisation``, which compares the output of a command
+    against a recorded ``.exp`` file. The timestamp also made the output
     different on each run, so no two recordings of one build could agree.
     """
     if store.store_id == LOCAL_STORE_ID:
@@ -564,7 +564,7 @@ class RemoteOutcome:
 class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     """Runs a build on the builder the placer chose, and moves it on when the machine fails.
 
-    *S* is a builder, *T* the store a builder talks to (`talks`), *L* the
+    *S* is a builder, *T* the store a builder talks to (*talks*), *L* the
     local store, and *H* a local store that pynixd's own builder builds
     into. *sandbox* gives a builder's sandbox: the local store's, or that of
     another local store that runs no daemon. A builder with a sandbox builds
@@ -600,12 +600,12 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         self.local = local
         self.local_id = local.store_id
         self.local_builder = local_builder
-        """The builder that builds into the local store, or `None`; `local` answers its reads."""
+        """The builder that builds into the local store, or ``None``; *local* answers its reads."""
         self._talks = talks
         self.post_build_hook = post_build_hook
         self._sandbox = sandbox
         self._pods = pods
-        """The pods a builder builds in, or `None` for a builder that is one machine."""
+        """The pods a builder builds in, or ``None`` for a builder that is one machine."""
         self._stores = stores
         self.settings = settings
         self.trigger = trigger
@@ -614,24 +614,25 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         """The sequence of a build on a builder that speaks the daemon protocol."""
         self._marks = marks
         self._records = records
-        """The instance's records (`InstanceState`), or `None` when the instance keeps none."""
+        """The instance's records (:class:`InstanceState`), or ``None`` when the instance keeps none."""
         self._signer = signer
-        """The instance `Signer`, or `None` when the instance signs nothing."""
+        """The instance :class:`Signer`, or ``None`` when the instance signs nothing."""
         self._add_build_log = add_build_log
         self.output_locations = output_locations
         self.trace = trace
         self.ca_derivations = ca_derivations
-        """Whether the local store keeps a build trace: `ca-derivations` is on."""
+        """Whether the local store keeps a build trace: ``ca-derivations`` is on."""
         self.builder_may_come = builder_may_come
-        """Whether a builder that is not registered yet may still take a build: `Placer.builder_may_come`."""
+        """Whether a builder that is not registered yet may still take a build: :meth:`Placer.builder_may_come`."""
 
     async def run(self, build: QueuedBuild, store: S) -> None:
         """Run *build* on *store*: its inputs there, the build, and its outputs back.
 
         Phases:
-        1. `prepare_build`: strip features, hold and send the inputs
-        2. `_execute`: call the builder over its build connection
-        3. the pull of the outputs, then `keep_outputs`: record stats, sign, say where the outputs came from
+
+        1. ``prepare_build``: strip features, hold and send the inputs
+        2. :meth:`_execute`: call the builder over its build connection
+        3. the pull of the outputs, then :meth:`keep_outputs`: record stats, sign, say where the outputs came from
         """
         build.assigned_store_id = store.store_id
         # The decision is the use-event for the closure: queue the
@@ -706,7 +707,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         *charged* is the store a failure counts against and the build is said to run on: *target* itself, or the
         builder whose pod *target* is. *check* reads the response before anything is held or pulled.
         *confined*: *target* is a build pod, and the pull takes from it only what its grant lets it add
-        (`build_grant.admitted`): a path they refer to that the local store lacks and that is no output and not
+        (``build_grant.admitted``): a path they refer to that the local store lacks and that is no output and not
         content-addressed fails the pull. *before_complete* runs once the outputs are in, while the client's log still takes lines.
         Answers the response that is still to complete, and whether it completed here.
         """
@@ -759,10 +760,10 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     async def build_in_sandbox_holding(
         self, build: QueuedBuild, store: S, sandbox: Sandbox[H], settings: BuildSettings
     ) -> None:
-        """`build_in_sandbox` under temporary roots on the sandbox's target, closed when it ends.
+        """:meth:`build_in_sandbox` under temporary roots on the sandbox's target, closed when it ends.
 
         Into the local store the roots hold the derivation and its outputs. Into another local store they hold
-        the input closure that `send_inputs` sends first, and then the outputs until the pull ends.
+        the input closure that ``send_inputs`` sends first, and then the outputs until the pull ends.
         """
         roots = sandbox.target.engine.temp_roots()
         try:
@@ -791,7 +792,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         settings: BuildSettings,
         roots: Roots | None = None,
     ) -> None:
-        """pynixd's own *sandbox* builds it into its target (`docs/design/builder.md`).
+        """pynixd's own *sandbox* builds it into its target (``docs/design/builder.md``).
 
         Into the local store, nothing is pulled and no worker of the daemon
         holds a root. Into another local store, which has no daemon, *roots*
@@ -867,9 +868,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     async def build_in_pod(
         self, build: QueuedBuild, store: Pods, charged: S
     ) -> tuple[BuildDerivationResponse | None, bool]:
-        """A pod of its own builds it, as a reverse builder that takes this build alone (`PodBuilder.pod_for`).
+        """A pod of its own builds it, as a reverse builder that takes this build alone (:meth:`PodBuilder.pod_for`).
 
-        The build takes the path of any remote build (`_build_remote`) inside the attempt, charged to
+        The build takes the path of any remote build (:meth:`_build_remote`) inside the attempt, charged to
         *charged*, so it completes before the pod is deleted. A pod that Kubernetes takes for another goes back
         to the queue, with no failure counted.
         """
@@ -917,7 +918,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     async def send_inputs(self, build: QueuedBuild, to: H, roots: Roots) -> None:
         """Copy the input closure that *to* lacks, before pynixd builds into it.
 
-        *roots* hold the whole closure on *to* first, as `hold_inputs_on` does
+        *roots* hold the whole closure on *to* first, as :meth:`hold_inputs_on` does
         on a builder. No substitution, unlike a push to a builder
         (nixidae/nixidae#1074): the local store holds every input, and both
         stores share this machine's disk.
@@ -933,9 +934,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     ) -> BuildDerivationResponse:
         """*resp*, failed when the local post-build hook fails after a build on a builder.
 
-        `buildWithHook` runs the hook locally once the outputs are valid (`derivation-building-goal.cc:765`),
-        and the builder runs its own as well. `build-remote-input-addressed.sh:35` counts both. The local
-        goal never sees the builder's status, so an `ALREADY_VALID` answer runs the hook too.
+        ``buildWithHook`` runs the hook locally once the outputs are valid (``derivation-building-goal.cc:765``),
+        and the builder runs its own as well. ``build-remote-input-addressed.sh:35`` counts both. The local
+        goal never sees the builder's status, so an :attr:`ALREADY_VALID` answer runs the hook too.
         """
         if store is self.local_builder or self.post_build_hook is None or not result_succeeded(resp.result):
             return resp
@@ -947,7 +948,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         return resp.model_copy(update={"result": failure(failed)})
 
     async def keep_log(self, build: QueuedBuild, text: bytes | None) -> None:
-        """Write the log of a build on a builder to the local store, as Nix's build hook does; `None` writes none."""
+        """Write the log of a build on a builder to the local store, as Nix's build hook does; ``None`` writes none."""
         if text is None:
             return
         try:
@@ -960,9 +961,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     async def record_the_build_trace(self, build: QueuedBuild, resp: BuildDerivationResponse) -> None:
         """Register each output of the derivation it built in the local store, wherever it built.
 
-        `DerivationBuildingGoal::checkPathValidity` (`derivation-building-goal.cc:1329`) does this after every
+        ``DerivationBuildingGoal::checkPathValidity`` (``derivation-building-goal.cc:1329``) does this after every
         build, a remote one included. A Nix 2.35 client resolves a derivation with content-addressed inputs itself
-        and asks for the realisation of the resolved one (`resolveDerivation`, `outputs-query.cc`). The store that
+        and asks for the realisation of the resolved one (``resolveDerivation``, ``outputs-query.cc``). The store that
         built it held that realisation, and the local store did not: "cannot operate on output 'out' of the unbuilt
         derivation". nixidae/nixidae#1719.
 
@@ -1004,7 +1005,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         """Record what a successful build on *source* cost, then sign its pulled outputs and say where they came from.
 
         *pull_error* is why the pull failed, raised here once the record holds the rest. *charged*: as
-        `_build_remote`'s.
+        :meth:`_build_remote`\\ 's.
         """
         # After the pull, so the record holds the pull's cost, and before
         # the pull's error, so a failed pull keeps the rest. Issue #12.
@@ -1049,8 +1050,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     async def _record_observation(self, build: QueuedBuild, resp: BuildDerivationResponse) -> None:
         """Write what this build cost, for the next build of the same identity.
 
-        Every success, `ALREADY_VALID` included: a build that built nothing
-        measures what delegating it cost. The estimator reads `BUILT` alone.
+        Every success, :attr:`ALREADY_VALID` included: a build that built nothing
+        measures what delegating it cost. The estimator reads :attr:`BUILT` alone.
         nixidae/nixidae#1001.
         """
         observation = build.observation
@@ -1104,10 +1105,10 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
 
         The local store is a store like the others here: a remote's fault
         may fall back to it, and its own fault may move to a remote. It stays
-        out when the client forbids local builds (`--max-jobs 0`).
+        out when the client forbids local builds (``--max-jobs 0``).
 
         A builder that a pool launches or a dynamic platform registers counts,
-        for a build that has failed on fewer than `COMING_BUILDER_WAITS`
+        for a build that has failed on fewer than :data:`COMING_BUILDER_WAITS`
         stores: placement waits for it. sg1's pynixd-0 failed a build to the
         client 48 s before its first builder pod registered. nixidae/nixidae#1542.
         """

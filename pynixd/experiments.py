@@ -1,10 +1,10 @@
 """Experiments: a store spec field that turns on what pynixd does beyond its default.
 
-A field is an experiment when its annotation carries an `Experiment`:
-`Annotated[bool, Experiment(...)]`. The field's name is the switch, and its
-default is the behaviour the experiment replaces. `declared` lists the
-experiments of a spec type, `active` the ones a spec has turned on, and
-`pynixd state` reports `active` for each store. A switch is active when its
+A field is an experiment when its annotation carries an :class:`Experiment`:
+``Annotated[bool, Experiment(...)]``. The field's name is the switch, and its
+default is the behaviour the experiment replaces. :func:`declared` lists the
+experiments of a spec type, :func:`active` the ones a spec has turned on, and
+``pynixd state`` reports ``active`` for each store. A switch is active when its
 configured value differs from its default. nixidae/nixidae#1318.
 """
 
@@ -30,9 +30,9 @@ class Experiment:
     issue: int
     """The nixidae/nixidae issue that holds the experiment's plan and measurements."""
     tests: tuple[str, ...]
-    """The test files that cover it, relative to `pynixd/`."""
+    """The test files that cover it, relative to ``pynixd/``."""
     details: tuple[str, ...] = ()
-    """Fields of the same spec that qualify the switch, reported with it (`immutable` for `read_only`)."""
+    """Fields of the same spec that qualify the switch, reported with it (``immutable`` for :attr:`read_only`)."""
 
 
 def declared(spec_type: type[BaseModel]) -> dict[str, Experiment]:

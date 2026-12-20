@@ -1,22 +1,22 @@
-"""The collector behind `PynixdCollectGarbage` (op 101).
+"""The collector behind ``PynixdCollectGarbage`` (op 101).
 
 One rule today: a path may leave the local store when a substituter that
-`gc_defer` names already holds it, and when Nix agrees that it is not alive.
+:attr:`gc_defer` names already holds it, and when Nix agrees that it is not alive.
 
 **The rule is not liveness alone.** The store pynixd serves is a cache, and
-almost nothing in it is rooted, so `GCAction.DELETE_DEAD` would empty it. This
+almost nothing in it is rooted, so :attr:`GCAction.DELETE_DEAD` would empty it. This
 collector names every path that it deletes.
 
-Age is the second rule, and it is here: `gc_max_age` on the local store
+Age is the second rule, and it is here: :attr:`gc_max_age` on the local store
 plans the dead paths nothing referenced for that many seconds, with no
-substituter needed. Age yields to pressure: over `gc_target_usage`, every
-dead path is planned, the way `nix store gc --max-freed` plans. Every
-pass deletes in a `DeleteOrder`, by default bytes times idle seconds
-(`SPACE_TIME`). `gc_target_usage` bounds a pass by pressure instead of
+substituter needed. Age yields to pressure: over :attr:`gc_target_usage`, every
+dead path is planned, the way ``nix store gc --max-freed`` plans. Every
+pass deletes in a :class:`DeleteOrder`, by default bytes times idle seconds
+(:data:`SPACE_TIME`). :attr:`gc_target_usage` bounds a pass by pressure instead of
 emptying the plan at once: pressure decides how much goes, never the order.
 
 After the paths, the same rules delete the derivation plugins' state
-(`_reclaim_plugin_state`, nixidae/nixidae#1946).
+(:meth:`_reclaim_plugin_state`, nixidae/nixidae#1946).
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ _MAX_FREED = 2**63 - 1
 
 
 def cold_tier_of(ctx: PynixdContext) -> ColdTier | None:
-    """`ColdTier.of`, without loading `botocore` and `aiohttp` for settings that hold no `s3://` store."""
+    """:meth:`ColdTier.of`, without loading :mod:`botocore` and :mod:`aiohttp` for settings that hold no ``s3://`` store."""
     if not any(is_s3_binary_cache(store) for store in ctx.stores.values()):
         return None
     return _optional.cold_tier.ColdTier.of(ctx)
@@ -107,7 +107,7 @@ def _request(action: GCAction, paths: set[StorePath]) -> CollectGarbageRequest:
 class _MemoryPlan:
     """A plan held as Python sets: the substituter rule, and stores without pynixd's tables.
 
-    The same questions `SqlPlan` answers, through the collector's own
+    The same questions :class:`SqlPlan` answers, through the collector's own
     helpers; the age rule on a store with pynixd's tables plans in SQLite.
     """
 
@@ -183,25 +183,25 @@ class Collector:
         must not lose its libraries to this pass. The veto is fail-closed:
         a closure the daemon cannot answer falls back to the seeds.
 
-        The pass deletes in `self.order`, and a dry-run lists what goes
+        The pass deletes in :attr:`self.order`, and a dry-run lists what goes
         first. The pressure bound narrows execute passes only: a dry-run
         answers the whole plan, so an under-target disk does not read as
-        clean (#73). `limit` takes the head of
-        that order, and `target_usage` overrides the store's bound for one
+        clean (#73). *limit* takes the head of
+        that order, and *target_usage* overrides the store's bound for one
         pass; both narrow only, and neither is plannable below zero.
 
         EXECUTE stays refused until the operator permits it. Planning asks
         Nix nothing it cannot already ask, but a delete is irreversible, and
         the planner's liveness answer is still unproven against the mirror:
-        `gc_allow_execute` on the local store is the signature, off by
-        default, and EXECUTE without it raises `GCNotPermittedError`.
+        :attr:`gc_allow_execute` on the local store is the signature, off by
+        default, and EXECUTE without it raises :exc:`GCNotPermittedError`.
 
-        Progress travels on the wire when the session has a client: one `deleting`
-        line per path, in the words `gc.cc:574` uses, plus the veto line
+        Progress travels on the wire when the session has a client: one ``deleting``
+        line per path, in the words ``gc.cc:574`` uses, plus the veto line
         and the outcome. The same lines buffer into the response, which is
         what a client that reads at the end prints.
 
-        A pass without `limit` then deletes the derivation plugins' state,
+        A pass without *limit* then deletes the derivation plugins' state,
         and its bytes count in the response's.
         """
         if limit is not None and limit < 0:
@@ -277,7 +277,7 @@ class Collector:
         A pass counts the blocks its deletes free, but a compressing file
         system stores fewer, and a writer fills the disk meanwhile. So once
         a pass ends where its count expects the target, the file system
-        commits (`syncfs`) and `statvfs` says where the disk is. Still over:
+        commits (``syncfs``) and ``statvfs`` says where the disk is. Still over:
         the next pass counts again from that reading. *before* is the reading
         just ahead of the last pass's deletes. A pass that frees nothing by
         it ends the run: a snapshot may hold the blocks, and the next run
@@ -327,7 +327,7 @@ class Collector:
         target: float | None,
         lines: list[LogNext],
     ) -> PynixdCollectGarbageResponse:
-        """Delete the derivation plugins' state by the store paths' rules (`plan_plugin_state`).
+        """Delete the derivation plugins' state by the store paths' rules (:func:`plan_plugin_state`).
 
         Store paths go first: plugin state is what a build rebuilds on its own, a path is what a client asks
         for. A dry run lists what the whole plan takes, as it does for paths. A plugin that fails costs its own
@@ -411,7 +411,7 @@ class Collector:
 
     @classmethod
     def _settled_usage(cls, local: Store) -> tuple[int, int] | None:
-        """`_disk_usage` after the store's file system commits what it owes. Blocks: call it in a thread."""
+        """:meth:`_disk_usage` after the store's file system commits what it owes. Blocks: call it in a thread."""
         _planner_of(local).sync()
         return cls._disk_usage(local)
 
@@ -424,11 +424,11 @@ class Collector:
         lines: list[LogNext],
         tier: ColdTier | None,
     ) -> tuple[PynixdCollectGarbageResponse, tuple[int, int] | None]:
-        """One plan and its deletes, and the disk reading just ahead of the deletes (`None` when none ran).
+        """One plan and its deletes, and the disk reading just ahead of the deletes (``None`` when none ran).
 
         With *tier*, a planned path goes only when the tier covers its closure.
         A bounded pass takes the head of the order whose deletes free the
-        bound on disk (`take_until_freed`); NAR sizes only when the store has
+        bound on disk (:func:`take_until_freed`); NAR sizes only when the store has
         no directory to count in.
         """
         volatile = await run_sync(self.planner().volatile_roots)
@@ -533,7 +533,7 @@ class Collector:
     async def cold_window(self, tier: ColdTier, budget: int) -> ColdWindow:
         """The uncovered paths a pressed pass would delete first, up to *budget* bytes: what to upload first.
 
-        The plan is the pressed one, every dead path in `self.order`: the pass the
+        The plan is the pressed one, every dead path in :attr:`self.order`: the pass the
         watermark starts. Covered paths count toward the budget and cost nothing. The window then
         takes its planned referrers, whatever their weight: a pass keeps a covered path while an
         uncovered referrer stays.
@@ -571,7 +571,7 @@ class Collector:
 
     async def store_state(self) -> tuple[int, ...] | None:
         """What a pressed plan reads that one cheap query sees change: the newest valid row, the valid count,
-        and the record's size. `None` without pynixd's tables.
+        and the record's size. ``None`` without pynixd's tables.
 
         A root that goes away changes none of them: the scheduled pass takes what it frees.
         """
@@ -622,16 +622,16 @@ class Collector:
             yield plan
 
     async def _mirror_live(self) -> set[str] | None:
-        """The mirror's live set over the edges the store's `keep-outputs` and `keep-derivations` keep, or `None`.
+        """The mirror's live set over the edges the store's ``keep-outputs`` and ``keep-derivations`` keep, or ``None``.
 
-        A whole-store collection keeps those edges (`gc.cc:598`), and the
-        `DELETE_SPECIFIC` or named `DELETE_DEAD` a pass sends does not: the
+        A whole-store collection keeps those edges (``gc.cc:598``), and the
+        :attr:`~GCAction.DELETE_SPECIFIC` or named :attr:`~GCAction.DELETE_DEAD` a pass sends does not: the
         mirror and the veto are the only places they hold.
         """
         return await self.planner().live(await self._gc_settings())
 
     async def _gc_settings(self) -> GCSettings:
-        """The store's `keep-outputs` and `keep-derivations`; a config that cannot be read keeps both, the safe side."""
+        """The store's ``keep-outputs`` and ``keep-derivations``; a config that cannot be read keeps both, the safe side."""
         try:
             return GCSettings.from_nix_config(await self.ctx.local_store.read_nix_config(), {})
         except Exception:
@@ -656,17 +656,17 @@ class Collector:
         """*volatile* and what it keeps alive: the paths no pass may name.
 
         With the store's database, the closure follows the edges
-        `keep-derivations` and `keep-outputs` add, as a whole-store
-        collection does (`gc.cc:598`). The named `DELETE_DEAD` a pass sends
+        ``keep-derivations`` and ``keep-outputs`` add, as a whole-store
+        collection does (``gc.cc:598``). The named :attr:`~GCAction.DELETE_DEAD` a pass sends
         follows references only, so without them a session that holds an
-        output loses its `.drv`, which a Nix client reads from disk
-        (`readInvalidDerivation`). nixidae/nixidae#1837. It also follows
-        a live derivation to each `.drv` it produced, which a Nix client
-        reads to resolve a dynamic input (`LivenessSql.produced_edge`).
+        output loses its ``.drv``, which a Nix client reads from disk
+        (``readInvalidDerivation``). nixidae/nixidae#1837. It also follows
+        a live derivation to each ``.drv`` it produced, which a Nix client
+        reads to resolve a dynamic input (:attr:`LivenessSql.produced_edge`).
 
         Without the database the daemon answers, over references only. A
         path the veto spares keeps whatever still names it, which is what
-        keeps the delete set closed under referrers (`gc.cc:653`). A
+        keeps the delete set closed under referrers (``gc.cc:653``). A
         closure nothing can answer falls back to the seeds alone: sparing
         less than the full closure, but never nothing.
         """
@@ -715,7 +715,7 @@ class Collector:
     async def plan(self, *, pressed: bool = False, tier: ColdTier | None = None) -> set[StorePath]:
         """The paths that may leave the store.
 
-        Two rules, picked by `gc_max_age` on the local store. `None` keeps
+        Two rules, picked by :attr:`gc_max_age` on the local store. ``None`` keeps
         the substituter rule below; a number of seconds picks the age rule,
         which needs no substituter: dead and unreferenced for that long goes,
         whether or not any cache holds it. Setting the number is the operator
@@ -764,7 +764,7 @@ class Collector:
         referrers: a path unique to this store keeps the cached paths under it.
 
         Closed under referrers is also what makes the delete work at all.
-        `gc.cc:653` refuses a named path whose referrer is not named in the
+        ``gc.cc:653`` refuses a named path whose referrer is not named in the
         same request, so the set travels together.
 
         Python resolves roots and their reference closure before selecting paths.
@@ -807,11 +807,11 @@ class Collector:
         return droppable
 
     async def _plan_lru(self, local: Store, max_age: int | None) -> set[StorePath]:
-        """The dead paths nothing referenced for `max_age` seconds; `None` takes every dead path.
+        """The dead paths nothing referenced for *max_age* seconds; ``None`` takes every dead path.
 
-        `PynixdPathAccess` dates each path, and a path with no access row
+        ``PynixdPathAccess`` dates each path, and a path with no access row
         dates from its registration. Python resolves the live set. The set is
-        closed under referrers so Nix accepts it (`gc.cc:653`), which pulls
+        closed under referrers so Nix accepts it (``gc.cc:653``), which pulls
         in dead referrers even when they are fresh — deleting a path takes
         what still names it. A failure anywhere plans nothing: an LRU pass
         that cannot see the whole state deletes nothing.
@@ -872,11 +872,11 @@ class Collector:
         A store that cannot answer confirms nothing, so an unreachable
         substituter keeps every path it would have released.
 
-        **`WantMassQuery` does not stop the sweep.** That flag asks a client
-        that nobody configured to leave the cache alone, and `gc_defer` is an
-        operator naming this store. `nix copy --to file://` writes `0` into
+        ``WantMassQuery`` does not stop the sweep. That flag asks a client
+        that nobody configured to leave the cache alone, and :attr:`gc_defer` is an
+        operator naming this store. ``nix copy --to file://`` writes ``0`` into
         every cache it makes, so honouring it here would make the flag useless
-        for a lab cache. `BinaryCacheStore.query_valid_paths` asks for one
+        for a lab cache. :meth:`BinaryCacheStore.query_valid_paths` asks for one
         narinfo at a time, so the sweep cannot flood a cache either way.
         """
         if not store.want_mass_query:
@@ -890,7 +890,7 @@ class Collector:
     async def _delete(
         self, batch: list[str], weights: dict[str, tuple[int, int]], lines: list[LogNext]
     ) -> PynixdCollectGarbageResponse:
-        """Delete the batch in one collection (`PolicyGcStore.delete_dead`)."""
+        """Delete the batch in one collection (:meth:`PolicyGcStore.delete_dead`)."""
         local = self.ctx.local_store
         if not batch:
             return self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
@@ -930,10 +930,10 @@ class Collector:
 
     @staticmethod
     def _disk_usage(local: Store) -> tuple[int, int] | None:
-        """`(used, total)` bytes of pressure on the filesystem holding the store. A `statvfs`: call it in a thread."""
+        """``(used, total)`` bytes of pressure on the filesystem holding the store. A ``statvfs``: call it in a thread."""
         return _planner_of(local).disk_usage()
 
 
 def _planner_of(local: Store) -> GarbagePlanner:
-    """PolicyGC's reads of *local*; `Unsupported` for a store that does not collect by policy."""
+    """PolicyGC's reads of *local*; :exc:`Unsupported` for a store that does not collect by policy."""
     return require(local, PolicyGcStore).garbage_planner()
