@@ -135,14 +135,35 @@ A key names one tree that one build at a time mutates. The plugin builds the key
 
 ### Source: manifest sync, not checksum sync
 
-The source comes from the store, where every file has mtime 1. Copied as is, ninja misses every edit; copied
-fresh, ninja rebuilds everything. Domicile's answer (`rsync --checksum`) reads every byte of the tree: on EFS,
+The source comes from the store, where every file has mtime 1. Copied as is, the build tool misses every edit;
+copied fresh, it rebuilds everything. Domicile's answer (`rsync --checksum`) reads every byte of the tree: on EFS,
 gigabytes per build.
 
 Instead a derivation computes the source's manifest (path, mode, sha256) once; the store caches it. The tree
 keeps the manifest it was last synced to. A build diffs the two manifests and writes only changed files,
 deletes removed ones, and never reads the cached tree. Changed files get a fresh mtime, unchanged files keep
 theirs: exactly what ninja needs. A missing or corrupt manifest falls back to a full copy (a full rebuild).
+
+### Build tool: siso, offline
+
+Read from source (ninja in nixpkgs; siso at chromium.googlesource.com/build, `siso/`; n2; samurai):
+
+| Tool | Builds Chromium | Before the first command | Content change at mtime 1 noticed |
+|---|---|---|---|
+| ninja | yes, `use_siso = false` | serial stat of the target graph (`graph.cc` `RecomputeDirty`) | no |
+| siso | yes, the default; `siso ninja --offline` without remote execution | parallel `os.Lstat` of the previous state, GOMAXPROCS workers (`hashfs/state.go` `updateFromDisk`), then a serial stat of files the state lacks | no: sources are exempt from digest reconcile (`state.go`, "user may want to trigger build by touch") |
+| n2 | unclear: gn's `subninja` is partial | none; lazy per step | no |
+| samurai | untested | serial, like ninja | no |
+
+Consequences:
+
+- siso, because its startup pass is parallel: on network storage its cost is latency divided by the core
+  count, not latency times the file count.
+- No tool sees a content change behind an unchanged mtime, so the tree needs its own source copy with real
+  mtimes. The store path cannot be used in place.
+- siso keys its state by absolute path, and resolves symlinks first. The tree must sit at one fixed path: a bind
+  mount (the plugin's `/impure-cache`) works, a symlink to a store path does not.
+- watchman (`SISO_FSMONITOR`) would skip the stat pass but needs inotify, which NFS lacks.
 
 ### Crash consistency
 
@@ -171,9 +192,12 @@ machines leave one machine paid for and blocked.
 - One access point per key: root `/caches/<key>`, `PosixUser` forced to the cache owner. Every build user then
   owns the tree, so mtimes can be set with no idmap (NFS has none). With EFS IAM auth a builder reaches only
   the key it holds.
-- The plugin mounts the access point at acquire and unmounts at release. A fresh mount per lease gives
-  close-to-open consistency between machines, so inside the build the mount can use `nocto,actimeo=3600` and
-  `nconnect=16`, which the benchmark measures.
+- The plugin mounts the access point at acquire and unmounts at release, through the efs-utils mount helper:
+  it runs efs-proxy, which the EFS performance page gives 1,500 MiB/s per client against 500 MiB/s for a plain
+  kernel mount, and it sets `read_ahead_kb` to 15 MB.
+- Mount options are the ones AWS recommends and nothing else. `nocto,actimeo=3600,nconnect=16` together
+  livelocked the NFS client on kernel 7.0.0-1021-aws: 24 million WRITE calls in an hour for 16 files, ~44 GB
+  of metered I/O. `actimeo` alone is measured separately.
 - The idmapped bind of the local prototype stays for local trees.
 
 ### GC
@@ -181,6 +205,21 @@ machines leave one machine paid for and blocked.
 - The lease row's last release replaces the lock file's mtime as "last used" when the cache is shared.
 - The collector deletes a whole key after N days unused, never while leased. EFS lifecycle moves a cold key's
   files to Infrequent Access first, which costs less and deletes nothing.
+
+### Unpacked sources stay out of the store
+
+A new store path on EFS costs one round trip per file, whatever moves over the wire: 1.2 M files at the
+measured ~590 creates/s is ~35 minutes. The tree needs its own real-mtime copy anyway (above), so the store
+keeps the source as one tarball plus its manifest, and the tree is updated from the tarball by manifest diff.
+A Chromium version bump then writes only the files that changed.
+
+### File-level dedup between stores (deltanar-like)
+
+Builders that share the store on EFS never transfer between each other. At the edges (dynhetz to AWS, any other
+builder) a copy can send the file list first: (path, mode, content hash). The receiver checks each hash against
+`/nix/store/.links/<hash>`, the optimised store's content index, and asks for the missing files only; it then
+assembles the path from hardlinks plus new files and checks the NAR hash. It saves bytes, not round trips: on
+EFS each hardlink still costs about one create.
 
 ### What pynixd needs
 
@@ -227,6 +266,43 @@ commit becomes the head. The scheduler still prefers to serialise, to reuse work
 Requirements it adds: builders with instance NVMe (c8gd, c7gd, i4g, not c8g.metal), or gp3 with provisioned
 throughput, or tmpfs on 384 GB machines. S3 request prices above are the standard tier's (not verified for
 eu-north-1).
+
+## Measurements on the real tree (2026-12-20)
+
+c7gd.4xlarge (16 vCPU, 950 GB NVMe, up to 15 Gb/s), eu-north-1a. Tree: chromium-159.0.8154.58, 1,200,118 files,
+160,416 directories, 23.53 GiB; 805k files under 4 KB. "Cold" means caches dropped, and for network storage a
+fresh mount. Serial stat is ninja's startup; the 64-thread stat is siso's. Logs: `scratch/impure-cache/steps-*.log`
+in the solid-kubernetes checkout (not durable).
+
+| | NVMe | gp3, 3000 IOPS | loopback XFS on EFS |
+|---|---|---|---|
+| fill from NVMe (tar pipe) | — | 298 s | 392 s |
+| cold serial stat | 39 s, 33 µs/file | 88 s, 73 µs | 217 s, 180 µs |
+| cold stat, 64 threads | — | — | 64 s, 53 µs |
+| warm serial stat | 4 s, 3.3 µs | 4 s | 4.2 s, 3.5 µs |
+| cold reads of 5% of files (1 GiB, 16 threads) | 260 MiB/s | 54 MiB/s (IOPS bound) | 80 MiB/s; 173 at 64 threads |
+
+Native EFS, through efs-proxy, recommended options, 50k files of 6 KB:
+
+| Threads | create | cold serial stat | cached serial stat |
+|---|---|---|---|
+| 16 | 272 files/s | 870 µs/file | 340 µs |
+| 64 | 590 files/s | 876 µs | 358 µs |
+
+Transfer and packing (same host):
+
+| | Result |
+|---|---|
+| S3, 16 GiB in 256 MiB objects, s5cmd 64 workers | 20 s up, 21 s down (~800 MiB/s, the NIC) |
+| tar, zstd -3 on 16 cores | 364 s, 6.8 GB in 102 parts of 64 MB |
+| upload / download of those parts | 5.0 s / 4.6 s |
+| unpack from local parts | 48 s |
+| EBS attach, API call to attached | 1.8 s |
+
+JuiceFS 1.4.2 with Aurora PostgreSQL 18.7 Serverless v2 (same AZ, 0.15 ms query round trip, 1.5 ms commit):
+~110 creates/s at 64 threads, 8–12 ms per metadata transaction, Aurora CPU 25–45% at 9–15 ACU. Each create is
+one transaction of several statements under a per-inode lock (`pkg/meta/sql.go` `txn`). Five times slower
+than native EFS at creates; dropped, with ElastiCache (no persistence) and local Redis.
 
 ## Suggested order
 
