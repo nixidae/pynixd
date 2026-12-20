@@ -1,11 +1,11 @@
-"""`LocalStore::collectGarbage` of Nix 2.35 (`gc.cc:356`) over the engine.
+"""``LocalStore::collectGarbage`` of Nix 2.35 (``gc.cc:356``) over the engine.
 
 One collection holds the big lock for writing and serves the roots socket
 while it walks. From each candidate it walks the referrers: a root, a
 temporary root or a live path anywhere in that closure keeps the candidate,
-and otherwise the whole closure goes, referrers first. `keep-outputs` and
-`keep-derivations` widen the walk for the whole store only; Nix 2.34 also
-widens it for named paths, and 2.35 stopped (`gc.cc:598`, `:691`).
+and otherwise the whole closure goes, referrers first. ``keep-outputs`` and
+``keep-derivations`` widen the walk for the whole store only; Nix 2.34 also
+widens it for named paths, and 2.35 stopped (``gc.cc:598``, ``:691``).
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 
 class PathInUse(PynixdError):
-    """`invalidatePathChecked` refuses a path a valid path still refers to (`local-store.cc:1366`)."""
+    """``invalidatePathChecked`` refuses a path a valid path still refers to (``local-store.cc:1366``)."""
 
 
 def _refusal(path: str, reason: str) -> PynixdError:
@@ -47,12 +47,12 @@ def _refusal(path: str, reason: str) -> PynixdError:
 
 
 class _LimitReached(Exception):
-    """`GCLimitReached`: the collection freed more than `max-freed`."""
+    """``GCLimitReached``: the collection freed more than ``max-freed``."""
 
 
 @dataclass
 class Collection:
-    """The state of one `collectGarbage` call: Nix's `roots`, `alive`, `dead` and `referrersCache`."""
+    """The state of one ``collectGarbage`` call: Nix's :attr:`roots`, :attr:`alive`, :attr:`dead` and ``referrersCache``."""
 
     engine: StoreEngine
     options: collect.GCOptions
@@ -65,10 +65,10 @@ class Collection:
     root_names: dict[str, str] = field(default_factory=dict)
     alive: set[str] = field(default_factory=set)
     dead: set[str] = field(default_factory=set)
-    #: Paths whose whole closure is in `alive`, so marking them again adds nothing.
+    #: Paths whose whole closure is in :attr:`alive`, so marking them again adds nothing.
     closed: set[str] = field(default_factory=set)
     referrers: dict[str, set[str]] = field(default_factory=dict)
-    #: The links each deleted file with more than one link left, by inode, for `LinksCleanup.DYING`.
+    #: The links each deleted file with more than one link left, by inode, for :attr:`LinksCleanup.DYING`.
     shared: dict[int, int] = field(default_factory=dict)
 
     @property
@@ -79,17 +79,17 @@ class Collection:
     def refuses(self) -> bool:
         """A named path that cannot go fails the request with the reason the walk found.
 
-        NIX-DEVIATION (#27): upstream 2.35 walks on and then says only "since it is still alive" (`gc.cc:780`).
+        NIX-DEVIATION (#27): upstream 2.35 walks on and then says only "since it is still alive" (``gc.cc:780``).
         pynixd refuses at the first root, temporary root or unnamed referrer, as Determinate v3.24.0 does
-        (`gc.cc:748`, `:762`, `:777`), so the client learns why. Upstream's suite checks only the exit code
-        (`gc.sh:23`, `gc-runtime.sh`); Determinate's greps the reason (`gc.sh:24`, `:27`, `gc-runtime.sh:30`).
-        Determinate also refuses for an unnamed referrer under `RETURN_LIVE` and `RETURN_DEAD`; pynixd does not,
+        (``gc.cc:748``, ``:762``, ``:777``), so the client learns why. Upstream's suite checks only the exit code
+        (``gc.sh:23``, ``gc-runtime.sh``); Determinate's greps the reason (``gc.sh:24``, ``:27``, ``gc-runtime.sh:30``).
+        Determinate also refuses for an unnamed referrer under :attr:`GCAction.RETURN_LIVE` and :attr:`GCAction.RETURN_DEAD`; pynixd does not,
         because those actions delete nothing. Reverse it if a client parses upstream's text.
         """
         return self.options.action == GCAction.DELETE_SPECIFIC
 
     def _label(self, name: str) -> str:
-        """A runtime or temporary root's name as the client may see it. A `gcroots` link is never censored."""
+        """A runtime or temporary root's name as the client may see it. A ``gcroots`` link is never censored."""
         return collect.CENSORED if self.options.censor else name
 
     @property
@@ -120,11 +120,11 @@ class Collection:
 
     @property
     def ignores_temp_roots(self) -> bool:
-        """The walk skips each temporary root it read (`gc.cc:770` of Determinate v3.24.0); the deletion loop does not."""
+        """The walk skips each temporary root it read (``gc.cc:770`` of Determinate v3.24.0); the deletion loop does not."""
         return self.options.ignore_liveness and collect.in_nix_test()
 
     async def _find_roots(self) -> None:
-        """`findRootsNoTemp` then `findTempRoots` (`gc.cc:520`). The lock is held, so no permanent root appears."""
+        """``findRootsNoTemp`` then ``findTempRoots`` (``gc.cc:520``). The lock is held, so no permanent root appears."""
         await self.report(Verbosity.INFO, "finding garbage collector roots...")
         layout = self.engine.layout
         state_dir, store_dir = layout.state_dir, str(layout.store_dir)
@@ -147,7 +147,7 @@ class Collection:
                 self.root_names.setdefault(path, f"in use by '{magenta(self._label(min(labels)))}'")
 
     async def _permanent_roots(self, walk: RootWalk) -> None:
-        """`findRootsNoTemp` (`gc.cc:293`): the valid paths of the `gcroots` links and the runtime roots."""
+        """``findRootsNoTemp`` (``gc.cc:293``): the valid paths of the ``gcroots`` links and the runtime roots."""
         for path in walk.unreadable:
             await self.report(Verbosity.INFO, f'cannot read potential root "{path}"')
         links = {path: {self._label(name) for name in names} for path, names in walk.runtime.items()}
@@ -206,14 +206,14 @@ class Collection:
                 await self._delete_from_store(name, known=False)
 
     async def _answer_whole_store(self, names: list[str]) -> None:
-        """`RETURN_LIVE` and `RETURN_DEAD` of the whole store: the walk's answer from closure queries.
+        """:attr:`GCAction.RETURN_LIVE` and :attr:`GCAction.RETURN_DEAD` of the whole store: the walk's answer from closure queries.
 
         The walk asks the database once per path and per edge, about 1 ms each: 40+ minutes on dynhetz's
         436k paths, under the exclusive GC lock (nixidae/nixidae#1655). The walk keeps a path when a chain of
-        its referrers reaches a root, so the live paths are the `markAlive` closure of the roots, one query.
+        its referrers reaches a root, so the live paths are the ``markAlive`` closure of the roots, one query.
         A valid row with no directory is dead when the walk would reach it as a referrer of a dead entry.
 
-        NIX-DEVIATION (#27): a valid root with no directory counts as live here. Nix's walk (`gc.cc:821`)
+        NIX-DEVIATION (#27): a valid root with no directory counts as live here. Nix's walk (``gc.cc:821``)
         meets such a root only through a referrer, so its answer can call a path dead that the root keeps.
         Measure: a store whose valid rows all have a directory answers as Nix does.
         """
@@ -245,7 +245,7 @@ class Collection:
         )
 
     async def _maybe_delete_referrers_closure(self, start: str) -> None:
-        """`maybeDeleteReferrersClosure` (`gc.cc:581`): delete *start* and its referrers, or none of them."""
+        """``maybeDeleteReferrersClosure`` (``gc.cc:581``): delete *start* and its referrers, or none of them."""
         visited: dict[str, None] = {}
         todo: deque[str] = deque()
 
@@ -320,7 +320,7 @@ class Collection:
                 enqueue(deriver.path)
 
     async def _delete_closure(self, visited: set[str]) -> None:
-        """The deletion loop of `maybeDeleteReferrersClosure` (`gc.cc:715`): referrers before references."""
+        """The deletion loop of ``maybeDeleteReferrersClosure`` (``gc.cc:715``): referrers before references."""
         infos = await self.engine.query_path_infos(visited)
         references = {info.path.path: {ref.path for ref in info.info.references} for info in infos}
         # A closure of thousands of referrers sorted on the loop stalled it 2.7 s (nixidae/nixidae#1655).
@@ -350,7 +350,7 @@ class Collection:
                 await self.server.release()
 
     async def _mark_alive(self, path: str) -> None:
-        """`markAlive` (`gc.cc:598`): *path* and its closure. An invalid path keeps only itself, as Nix's catch does."""
+        """``markAlive`` (``gc.cc:598``): *path* and its closure. An invalid path keeps only itself, as Nix's catch does."""
         self.alive.add(path)
         if path in self.closed:
             return
@@ -381,7 +381,7 @@ class Collection:
         self.closed |= seen
 
     async def _invalidate_path_checked(self, path: str) -> None:
-        """`invalidatePathChecked` (`local-store.cc:1357`): no valid referrer but itself, then invalidate."""
+        """``invalidatePathChecked`` (``local-store.cc:1357``): no valid referrer but itself, then invalidate."""
         if not await self.engine.is_valid_path_uncached(path):
             return
         referrers = {referrer.path for referrer in await self.engine.query_gc_referrers(path)} - {path}
@@ -392,7 +392,7 @@ class Collection:
         self.engine.invalidate_path_info_cache_for(path)
 
     async def _delete_from_store(self, base_name: str, *, known: bool) -> None:
-        """`deleteFromStore` (`gc.cc:540`): delete one name of the store directory and count it."""
+        """``deleteFromStore`` (``gc.cc:540``): delete one name of the store directory and count it."""
         layout = self.engine.layout
         path = f"{layout.store_dir}/{base_name}"
         real_path = layout.real_store_dir / base_name
@@ -424,7 +424,7 @@ class Collection:
         return self.options.links is collect.LinksCleanup.DYING and self.engine.keeps_files
 
     async def _unlink_dying_links(self) -> None:
-        """`LinksCleanup.DYING`: the `.links` entries of the deleted files that no store file shares any more.
+        """:attr:`LinksCleanup.DYING`: the ``.links`` entries of the deleted files that no store file shares any more.
 
         It runs after a failed or cancelled delete too, for the paths that went before it: an automatic
         collection never sweeps, so an entry it skips stays until a manual one. An entry it cannot read
@@ -468,7 +468,7 @@ class Collection:
         return unlinked + listed.unlinked, listed.entries
 
     async def _sweep_links(self) -> None:
-        """The `.links` sweep (`gc.cc:896`): an entry with one link is no file's any more."""
+        """The ``.links`` sweep (``gc.cc:896``): an entry with one link is no file's any more."""
         await self.report(Verbosity.INFO, "deleting unused links...")
         sweep = await anyio.to_thread.run_sync(collect.sweep_unused_links, self.engine.layout.links_dir)
         await self.engine.db.links.forget(sweep.gone)

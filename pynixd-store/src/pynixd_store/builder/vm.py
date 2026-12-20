@@ -1,25 +1,25 @@
-"""A build in a libkrun microVM: `pynixd-krun` boots a guest that runs the sandbox helper (nixidae/nixidae#1186).
+"""A build in a libkrun microVM: ``pynixd-krun`` boots a guest that runs the sandbox helper (nixidae/nixidae#1186).
 
 The guest mounts each share at its host path, so the helper's spec means the same inside. The stores are
 read-only, each with an allowlist: the build store shows its input closure, and the host's store shows the
 closure the helper runs from. A builder that escapes the helper's namespaces sees no other store path. A
-`sandbox-paths` directory outside the stores, such as `/run/binfmt` or a ccache directory, is a writable share
+``sandbox-paths`` directory outside the stores, such as ``/run/binfmt`` or a ccache directory, is a writable share
 of its own, and so is a file's parent, whose allowlist shows the file alone. The top directory (the spec) and
-the chroot, where the outputs land for `collect_outputs`, are writable shares. The build directory is a sparse
+the chroot, where the outputs land for :func:`collect_outputs`, are writable shares. The build directory is a sparse
 XFS image the guest mounts over its place in the top directory: a build makes many small files, and each
 operation on a share is a round trip to the host.
 
-A `recursive-nix` or `builder-rpc-v0` builder reaches the store's socket through vsock. The guest's init listens
+A ``recursive-nix`` or ``builder-rpc-v0`` builder reaches the store's socket through vsock. The guest's init listens
 at the socket's place in the build directory and joins each connection to the host's socket in the top
 directory. The helper gets its control socket the same way, as descriptor 4. A path the builder adds joins the
 build store's allowlist before the helper binds it.
 
-A fixed-output or impure build gets eth0, a NIC on a socketpair whose other end passt serves (`uplink`). The
+A fixed-output or impure build gets eth0, a NIC on a socketpair whose other end passt serves (:func:`uplink`). The
 guest has the same fixed addresses in every build: passt translates them to the host's own sockets.
 
 On a Mac (nixidae/nixidae#1149) the guest is the same aarch64-linux guest on Hypervisor.framework, and builds
 aarch64-linux, and x86_64-linux through Rosetta. libkrunfw is a Linux library, so the launcher boots the kernel
-file `kernel` names. The build directory's image is ext4: mkfs.xfs builds on Linux only. No passt, so a
+file :attr:`BuildVm.kernel` names. The build directory's image is ext4: mkfs.xfs builds on Linux only. No passt, so a
 fixed-output or impure Linux build has no site on a Mac.
 """
 
@@ -47,10 +47,10 @@ STATUS_NAME = "vm-status"
 EXIT_NAME = "vm-exit"
 DISK_NAME = "build.xfs"
 VMM_USAGE_NAME = "vm-usage.json"
-#: The build store's allowlist, which `allow` extends while the guest runs.
+#: The build store's allowlist, which :func:`allow` extends while the guest runs.
 STORE_ALLOWLIST_NAME = "vm-allowlist-store"
 #: The host's end of the builder's socket and of the helper's control socket, in the top directory. The launcher
-#: runs there, so libkrun connects by name: a top directory is longer than `sun_path`.
+#: runs there, so libkrun connects by name: a top directory is longer than ``sun_path``.
 BUILDER_SOCKET_NAME = "vm-builder.sock"
 CONTROL_SOCKET_NAME = "vm-control.sock"
 CONTROL_FD = 4
@@ -66,7 +66,7 @@ GUEST_DNS = "10.90.35.3"
 #: passt's own MTU.
 GUEST_MTU = 65520
 PASST_LOG_NAME = "vm-passt.log"
-#: Apple's Rosetta for Linux, which macOS installs with `softwareupdate --install-rosetta`.
+#: Apple's Rosetta for Linux, which macOS installs with ``softwareupdate --install-rosetta``.
 ROSETTA_DIR = Path("/Library/Apple/usr/libexec/oah/RosettaLinux")
 GUEST_SYSTEM = "aarch64-linux"
 ROSETTA_SYSTEM = "x86_64-linux"
@@ -77,37 +77,37 @@ class BuildVm:
     launcher: Path
     init: Path
     python: Path
-    """The interpreter that runs the helper in the guest: a store path, unlike an editable `sys.executable`."""
+    """The interpreter that runs the helper in the guest: a store path, unlike an editable :data:`sys.executable`."""
     helper_closure: frozenset[str]
     """The host store paths the helper runs from: its interpreter and every module it imports."""
     mkfs: Path
-    """`mkfs.xfs`, which makes the build directory's image on the host."""
+    """``mkfs.xfs``, which makes the build directory's image on the host."""
     memory_mib: int
     cpus: int
     dax_window_mib: int
     disk_gib: int
     """The build directory's size. The image is sparse: the host pays for what the build writes."""
     passt: Path | None = None
-    """passt, which gives a fixed-output or impure build its network; `None` keeps those builds on the host."""
+    """passt, which gives a fixed-output or impure build its network; ``None`` keeps those builds on the host."""
     kernel: Path | None = None
-    """The guest kernel, a raw arm64 Image, on a Mac; `None` boots libkrunfw's."""
+    """The guest kernel, a raw arm64 Image, on a Mac; ``None`` boots libkrunfw's."""
     rosetta: Path | None = None
-    """Apple's RosettaLinux directory, which runs x86_64 binaries in the guest; `None` builds no x86_64-linux."""
+    """Apple's RosettaLinux directory, which runs x86_64 binaries in the guest; ``None`` builds no x86_64-linux."""
     foreign_systems: frozenset[str] = frozenset()
     """The systems other than the host's that the guest builds: on a Mac, Linux's."""
     sandbox_shell: Path | None = None
-    """On a Mac, a static Linux busybox: a Linux build's `/bin/sh`, as Nix's Linux default `sandbox-paths` has it
-    (`SANDBOX_SHELL`). The Mac's own `sandbox-paths` are darwin's."""
+    """On a Mac, a static Linux busybox: a Linux build's ``/bin/sh``, as Nix's Linux default ``sandbox-paths`` has it
+    (``SANDBOX_SHELL``). The Mac's own ``sandbox-paths`` are darwin's."""
 
     @classmethod
     def from_environment(
         cls, *, memory_mib: int, cpus: int, dax_window_mib: int, disk_gib: int, network: bool = False
     ) -> BuildVm:
-        """What the package names: the launcher (`PYNIXD_KRUN`), the init (`PYNIXD_KRUN_INIT`), the helper's
-        interpreter (`PYNIXD_KRUN_PYTHON`) and its closure (`PYNIXD_KRUN_CLOSURE`, a file of store paths), and
-        the build directory's `mkfs.xfs` or, on a Mac, `mke2fs` (`PYNIXD_KRUN_MKFS`); with *network*, passt
-        (`PYNIXD_KRUN_PASST`). On a Mac, also the guest's kernel (`PYNIXD_KRUN_KERNEL`) and a Linux build's
-        `/bin/sh` (`PYNIXD_KRUN_SANDBOX_SHELL`); Rosetta is used when macOS has it installed."""
+        """What the package names: the launcher (``PYNIXD_KRUN``), the init (``PYNIXD_KRUN_INIT``), the helper's
+        interpreter (``PYNIXD_KRUN_PYTHON``) and its closure (``PYNIXD_KRUN_CLOSURE``, a file of store paths), and
+        the build directory's ``mkfs.xfs`` or, on a Mac, ``mke2fs`` (``PYNIXD_KRUN_MKFS``); with *network*, passt
+        (``PYNIXD_KRUN_PASST``). On a Mac, also the guest's kernel (``PYNIXD_KRUN_KERNEL``) and a Linux build's
+        ``/bin/sh`` (``PYNIXD_KRUN_SANDBOX_SHELL``); Rosetta is used when macOS has it installed."""
         darwin = sys.platform == "darwin"
         names: tuple[str, ...] = ("PYNIXD_KRUN", "PYNIXD_KRUN_INIT", "PYNIXD_KRUN_PYTHON", "PYNIXD_KRUN_CLOSURE")
         names += ("PYNIXD_KRUN_MKFS", *(("PYNIXD_KRUN_KERNEL", "PYNIXD_KRUN_SANDBOX_SHELL") if darwin else ()))
@@ -141,12 +141,12 @@ class BuildVm:
         )
 
     async def make_disk(self, top: Path, build_dir: Path) -> None:
-        """The build directory's image, `top/build.xfs`, holding what *build_dir* holds (the files pynixd wrote
+        """The build directory's image, ``top/build.xfs``, holding what *build_dir* holds (the files pynixd wrote
         there for the builder), with their owners.
 
-        `mkfs.xfs -p DIR` fills the image from a directory, unprivileged. A 64 MiB log, the least XFS takes: the
-        default log of a 1 TiB image is 513 MB of the host's disk (measured), this one 65 MB, in 48 ms. `mke2fs -d
-        DIR` does the same for ext4; no journal, as a build directory need not outlive a crash.
+        ``mkfs.xfs -p DIR`` fills the image from a directory, unprivileged. A 64 MiB log, the least XFS takes: the
+        default log of a 1 TiB image is 513 MB of the host's disk (measured), this one 65 MB, in 48 ms. ``mke2fs -d
+        DIR`` does the same for ext4; no journal, as a build directory need not outlive a crash.
         """
         image = top / DISK_NAME
         await anyio.to_thread.run_sync(_sparse, image, self.disk_gib * 1024**3)
@@ -180,13 +180,13 @@ class BuildVm:
         """The launcher's command line, after it writes the allowlists into *top*.
 
         *visible* names the build store's paths the guest may see, as store paths. *sources* are the host paths
-        the helper binds (`sandbox-paths`). One in a store shows its store path. One outside both stores is
-        writable, as Nix binds it read-write and the host's permissions decide (`programs.ccache`'s cache): a
+        the helper binds (``sandbox-paths``). One in a store shows its store path. One outside both stores is
+        writable, as Nix binds it read-write and the host's permissions decide (``programs.ccache``'s cache): a
         directory is a share of its own, and a file is a share of its parent that shows the file alone, because
-        virtio-fs mounts only a directory. The helper reads *spec_file* and gets `top/vm-status` as its file
+        virtio-fs mounts only a directory. The helper reads *spec_file* and gets ``top/vm-status`` as its file
         descriptor 3. A *recursive* build gets the two sockets of the module's docstring. The guest's NIC is on
-        *net_fd*, passt's peer (`uplink`). The launcher must run in *top*. The VMM joins *cgroup*, and the
-        launcher writes the VMM's rusage to `top/vm-usage.json`. A recursive build's socket belongs to
+        *net_fd*, passt's peer (:func:`uplink`). The launcher must run in *top*. The VMM joins *cgroup*, and the
+        launcher writes the VMM's rusage to ``top/vm-usage.json``. A recursive build's socket belongs to
         *socket_owner*, the build user when the helper runs as root. With *tso*, an x86_64 build under Rosetta,
         the vCPUs keep x86's memory order.
         """
@@ -293,11 +293,11 @@ def _store_of(path: Path, real_store_dir: Path) -> Path | None:
 
 
 def unshareable(sources: Iterable[str], real_store_dir: Path) -> str | None:
-    """The first source that is a file directly in `/`, or `None`.
+    """The first source that is a file directly in ``/``, or ``None``.
 
-    virtio-fs mounts only a directory: the kernel fixes the root's mode at `S_IFDIR` (`fs/fuse/virtio_fs.c`,
-    `virtio_fs_ctx_set_defaults`) and takes no `rootmode=`. So a file is a share of its parent, and a share of
-    `/` would cover the guest's own root.
+    virtio-fs mounts only a directory: the kernel fixes the root's mode at ``S_IFDIR`` (``fs/fuse/virtio_fs.c``,
+    ``virtio_fs_ctx_set_defaults``) and takes no ``rootmode=``. So a file is a share of its parent, and a share of
+    ``/`` would cover the guest's own root.
     """
     return next(
         (
@@ -313,7 +313,7 @@ def unshareable(sources: Iterable[str], real_store_dir: Path) -> str | None:
 
 
 def _outermost_writable(shares: dict[Path, set[str] | None]) -> dict[Path, set[str] | None]:
-    """*shares* with each share inside another folded into it. `None` shows a whole share.
+    """*shares* with each share inside another folded into it. ``None`` shows a whole share.
 
     A share inside a whole one adds nothing. One inside a filtered share shows through it: a whole directory
     as its own path, a filtered one as the paths it lists.
@@ -342,17 +342,17 @@ def _outermost(shown: dict[Path, set[str]]) -> dict[Path, set[str]]:
 
 @dataclass(frozen=True)
 class GuestEnd:
-    """What the guest's init wrote to `top/vm-exit`."""
+    """What the guest's init wrote to ``top/vm-exit``."""
 
     returncode: int | None
-    """How the helper ended, as `Popen.returncode` says it (a signal is negative); `None` when the init stopped the
+    """How the helper ended, as :attr:`Popen.returncode` says it (a signal is negative); ``None`` when the init stopped the
     guest first."""
     init_error: str | None = None
     """The init's own error, the one that stopped the guest."""
 
 
 def ending(top: Path) -> GuestEnd | None:
-    """How the guest ended, or `None` when it wrote nothing: it stopped before the helper did, and before its init
+    """How the guest ended, or ``None`` when it wrote nothing: it stopped before the helper did, and before its init
     could say why."""
     try:
         how, _, rest = (top / EXIT_NAME).read_text().rstrip("\n").partition(" ")
@@ -379,11 +379,11 @@ def _sparse(path: Path, size: int) -> None:
 
 @asynccontextmanager
 async def uplink(passt: Path, top: Path) -> AsyncIterator[int]:
-    """The VM's end of a socketpair that *passt* serves, for the launcher's `--net`; passt's log in *top*.
+    """The VM's end of a socketpair that *passt* serves, for the launcher's ``--net``; passt's log in *top*.
 
     passt exits when every copy of this end is closed: the launcher's when the VMM ends, this one at the exit.
-    It forwards no port into the guest and maps no host loopback. DNS to `GUEST_DNS` goes to the first resolver
-    of the host's `/etc/resolv.conf`, which passt reaches from the host, `127.0.0.53` included.
+    It forwards no port into the guest and maps no host loopback. DNS to :data:`GUEST_DNS` goes to the first resolver
+    of the host's ``/etc/resolv.conf``, which passt reaches from the host, ``127.0.0.53`` included.
     """
     ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
