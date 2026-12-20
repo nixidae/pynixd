@@ -529,9 +529,11 @@ vivariumLib.mkTest {
           central_host = address;
           central_port = sshPort;
           systems = [ system ];
+          # The pod's Nix has `ca-derivations` on, and a floating output goes only where a store says so.
           system_features = [
             podBuildFeature
             "recursive-nix"
+            "ca-derivations"
           ];
           mandatory_features = [ podBuildFeature ];
         };
@@ -550,9 +552,11 @@ vivariumLib.mkTest {
           central_host = address;
           central_port = sshPort;
           systems = [ system ];
+          # The pod's Nix has `ca-derivations` on, and a floating output goes only where a store says so.
           system_features = [
             podFarmFeature
             "recursive-nix"
+            "ca-derivations"
           ];
           mandatory_features = [ podFarmFeature ];
         };
