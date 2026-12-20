@@ -1,7 +1,7 @@
 """The collection's reads over a local store: its roots, its database, its disk.
 
 The functions are pure over their arguments or read only the file system, so
-a pass's order and bound are asserted without a store. `GarbagePlanner`
+a pass's order and bound are asserted without a store. :class:`GarbagePlanner`
 reads the store's state. The collector in pynixd chooses, streams to the
 client and deletes through the daemon.
 """
@@ -36,11 +36,11 @@ _LIBC = ctypes.CDLL(None, use_errno=True)
 
 
 def sync_filesystem(directory: str | Path) -> None:
-    """Commit what the file system holding *directory* still owes, so `statvfs` counts freed blocks.
+    """Commit what the file system holding *directory* still owes, so ``statvfs`` counts freed blocks.
 
     btrfs returns a deleted file's extents at the next transaction commit,
-    30 s after by default, and ZFS at the next transaction group. `syncfs`
-    commits one file system; `sync` (macOS has no `syncfs`) commits all.
+    30 s after by default, and ZFS at the next transaction group. ``syncfs``
+    commits one file system; ``sync`` (macOS has no ``syncfs``) commits all.
     """
     syncfs = getattr(_LIBC, "syncfs", None)
     if syncfs is None:
@@ -56,13 +56,13 @@ def sync_filesystem(directory: str | Path) -> None:
 
 
 def pressure_usage(directory: str | Path) -> tuple[int, int]:
-    """`(used, total)` bytes with pressure measured the way `df` measures it.
+    """``(used, total)`` bytes with pressure measured the way ``df`` measures it.
 
-    `shutil.disk_usage` counts `bfree` (blocks free to anyone, root
+    :func:`shutil.disk_usage` counts ``bfree`` (blocks free to anyone, root
     included) as free, but a writer that is not root can only spend
-    `bavail`. On btrfs the two diverge by tens of percent of the disk,
-    so a `bfree` gauge reads relief long before `df` -- and kubelet --
-    agree. Read `statvfs` directly and count everything but `bavail` as
+    ``bavail``. On btrfs the two diverge by tens of percent of the disk,
+    so a ``bfree`` gauge reads relief long before ``df`` -- and kubelet --
+    agree. Read ``statvfs`` directly and count everything but ``bavail`` as
     used. Issue nixidae/nixidae#11.
     """
     vfs = os.statvfs(directory)
@@ -82,11 +82,12 @@ def over_target(usage: tuple[int, int] | None, target: float | None) -> bool:
 class DeleteOrder:
     """The score a pass deletes by, highest first: one rule in three spellings.
 
-    `score` takes `(nar_size, age_seconds)`. `sqlite` and `postgres` are SQL
-    expressions over `w.size` and `w.age` that must compute the same double:
-    the SQL plan and the in-memory plan cut the same prefix only when they
-    agree to the bit. Equal scores fall to the bigger path, then to the path
-    string. `tests/unit/test_gc_sql_plan.py` holds every order to that.
+    :attr:`score` takes ``(nar_size, age_seconds)``. :attr:`sqlite` and
+    :attr:`postgres` are SQL expressions over ``w.size`` and ``w.age`` that
+    must compute the same double: the SQL plan and the in-memory plan cut
+    the same prefix only when they agree to the bit. Equal scores fall to
+    the bigger path, then to the path string. ``tests/unit/test_gc_sql_plan.py``
+    holds every order to that.
     """
 
     name: str
@@ -112,16 +113,16 @@ full disk deleted vllm on sg1 minutes after its last use. nixidae/nixidae#1650.
 
 
 def by_weight(weights: Mapping[str, tuple[int, int]], order: DeleteOrder = SPACE_TIME) -> list[str]:
-    """The paths in delete order. `weights` maps the path string to `(nar_size, age_seconds)`."""
+    """The paths in delete order. *weights* maps the path string to ``(nar_size, age_seconds)``."""
     scored = {path: order.score(size, age) for path, (size, age) in weights.items()}
     return sorted(scored, key=lambda path: (-scored[path], -weights[path][0], path))
 
 
 def take_until_below_target(ordered: Sequence[tuple[str, int]], used: int, total: int, target: float) -> list[str]:
-    """The leading paths whose removal projects usage under `target`.
+    """The leading paths whose removal projects usage under *target*.
 
-    Pure, for the same reason. `ordered` is `(path, size)` heaviest first;
-    the walk stops at the first prefix whose freed bytes bring `used / total`
+    Pure, for the same reason. *ordered* is ``(path, size)`` heaviest first;
+    the walk stops at the first prefix whose freed bytes bring ``used / total``
     to or under the fraction. A target already met takes nothing; a target
     no prefix meets takes everything.
     """
@@ -139,7 +140,7 @@ def take_until_below_target(ordered: Sequence[tuple[str, int]], used: int, total
 class PluginPlan[T]:
     """Which pieces of plugin state a pass deletes, each paired with its owner.
 
-    `aged` goes whole. `pressed` goes oldest first, while the store's disk stays over the target.
+    :attr:`aged` goes whole. :attr:`pressed` goes oldest first, while the store's disk stays over the target.
     """
 
     aged: list[tuple[T, Reclaimable]]
@@ -176,10 +177,10 @@ def take_until_freed(ordered: Iterable[str], store_dir: Path, need: int) -> tupl
     """The leading paths whose deletes free *need* bytes on disk, and the bytes they free.
 
     A NAR size is no measure of that: two sparse images on dynhetz held
-    17.2 GB of NAR and 144 MB of blocks, and a file `.links` shares with a
-    live path frees nothing. So the walk counts `st_blocks` of each inode
-    once the prefix holds every name of it but one: the last is its `.links`
-    entry, which the collector unlinks with it (`unlink_unshared_links`). Compression
+    17.2 GB of NAR and 144 MB of blocks, and a file ``.links`` shares with a
+    live path frees nothing. So the walk counts :attr:`st_blocks` of each inode
+    once the prefix holds every name of it but one: the last is its ``.links``
+    entry, which the collector unlinks with it (:func:`unlink_unshared_links`). Compression
     still overstates the bytes; the run's settled reading answers for that.
     Reads the file system: call it in a thread.
     """
@@ -209,14 +210,14 @@ def take_until_freed(ordered: Iterable[str], store_dir: Path, need: int) -> tupl
 
 
 def physical_batch_total(top_paths: Iterable[str], store_dir: Path | None) -> int | None:
-    """Block bytes the batch holds, hardlinks counted once, or `None`.
+    """Block bytes the batch holds, hardlinks counted once, or ``None``.
 
-    The daemon counts `st.st_size` per deleted file (`deletePath` in
-    `file-system.cc`), so sparse files count their holes and two-link
-    files count twice -- the number `nix store gc` prints has the same
-    fiction. An operator deciding by `df` needs blocks, so this walks
-    the batch with `lstat` (never following symlinks), dedupes by
-    `(st_dev, st_ino)`, and sums `st_blocks * 512`. `None` on anything
+    The daemon counts ``st.st_size`` per deleted file (``deletePath`` in
+    ``file-system.cc``), so sparse files count their holes and two-link
+    files count twice -- the number ``nix store gc`` prints has the same
+    fiction. An operator deciding by ``df`` needs blocks, so this walks
+    the batch with ``lstat`` (never following symlinks), dedupes by
+    ``(st_dev, st_ino)``, and sums ``st_blocks * 512``. ``None`` on anything
     unmeasurable -- no layout, a path that vanished, an unreadable
     directory -- and the caller falls back to the daemon number.
     """
@@ -257,7 +258,7 @@ class GarbagePlanner:
 
     *layout* and *db* may be absent: a store served without its state
     gathers no evidence, and each read then answers what the pass treats
-    as unknown. *db* is a `LocalStoreDB` or anything with the same queries.
+    as unknown. *db* is a :class:`LocalStoreDB` or anything with the same queries.
     """
 
     def __init__(self, layout: StoreLayout | None, db: Any) -> None:
@@ -269,7 +270,7 @@ class GarbagePlanner:
         return None if self.layout is None else self.layout.real_store_dir
 
     def plan_database(self) -> LocalStoreDB | None:
-        """The database a `SqlPlan` opens, or `None` when the store lacks pynixd's tables."""
+        """The database a :class:`SqlPlan` opens, or ``None`` when the store lacks pynixd's tables."""
         db = self.db
         if not isinstance(db, LocalStoreDB) or not db.active or not db.schema.usable:
             return None
@@ -278,7 +279,7 @@ class GarbagePlanner:
     def volatile_roots(self) -> set[str]:
         """The living roots, read synchronously for a worker thread.
 
-        `/proc` and `temproots` move constantly and no watch covers them,
+        ``/proc`` and ``temproots`` move constantly and no watch covers them,
         so every pass reads them fresh just before planning. A store
         without a layout has no state to read, and vetoes nothing.
         """
@@ -287,10 +288,10 @@ class GarbagePlanner:
         return walk_volatile(self.layout.state_dir, str(self.layout.store_dir))
 
     async def live(self, settings: GCSettings | None = None) -> set[str] | None:
-        """The tracker's live set over the edges *settings* keep, refreshed just now, or `None` with no mirror.
+        """The tracker's live set over the edges *settings* keep, refreshed just now, or ``None`` with no mirror.
 
         The tracker reads roots and SQLite in a worker thread.
-        Missing state or a failed refresh returns `None`; callers then ask Nix.
+        Missing state or a failed refresh returns ``None``; callers then ask Nix.
         """
         try:
             db = self.db
@@ -309,7 +310,7 @@ class GarbagePlanner:
             return None
 
     def sync(self) -> None:
-        """`sync_filesystem` on the store's file system; a failure only leaves the next reading stale."""
+        """:func:`sync_filesystem` on the store's file system; a failure only leaves the next reading stale."""
         directory = getattr(self.layout, "real_store_dir", None)
         if directory is None:
             return
@@ -319,7 +320,7 @@ class GarbagePlanner:
             log.warning("gc_sync_failed", exc_info=True)
 
     def disk_usage(self) -> tuple[int, int] | None:
-        """`(used, total)` bytes of pressure on the filesystem holding the store."""
+        """``(used, total)`` bytes of pressure on the filesystem holding the store."""
         try:
             directory = getattr(self.layout, "real_store_dir", None)
             if directory is None:
@@ -330,7 +331,7 @@ class GarbagePlanner:
             return None
 
     def device(self) -> int | None:
-        """`st_dev` of the file system `disk_usage` measures, or `None` without a store directory. Blocks."""
+        """:attr:`st_dev` of the file system :meth:`disk_usage` measures, or ``None`` without a store directory. Blocks."""
         if self.real_store_dir is None:
             return None
         try:
@@ -340,18 +341,18 @@ class GarbagePlanner:
             return None
 
     def take_until_freed(self, ordered: Iterable[str], need: int) -> tuple[list[str], int] | None:
-        """`take_until_freed` over the store's real directory, or `None` without one. Blocks: call it in a thread."""
+        """:func:`take_until_freed` over the store's real directory, or ``None`` without one. Blocks: call it in a thread."""
         directory = getattr(self.layout, "real_store_dir", None)
         if directory is None:
             return None
         return take_until_freed(ordered, Path(directory), need)
 
     async def weigh(self, paths: Iterable[str]) -> dict[str, tuple[int, int]] | None:
-        """`(nar_size, age_seconds)` per planned path, or `None` when unknown.
+        """``(nar_size, age_seconds)`` per planned path, or ``None`` when unknown.
 
-        Sizes come from `ValidPaths`, ages from the access table; a path
+        Sizes come from ``ValidPaths``, ages from the access table; a path
         with no date weighs age zero, which deprioritises it without
-        excluding it. `None` fails the pass closed: a pass that cannot see
+        excluding it. ``None`` fails the pass closed: a pass that cannot see
         the whole state deletes nothing, and shows nothing either.
         """
         paths = set(paths)
@@ -374,7 +375,7 @@ class GarbagePlanner:
         return {path: (size, 0 if seen is None else max(0, int(now - seen))) for path, (size, seen) in rows.items()}
 
     async def stale_since(self, max_age: int) -> set[str] | None:
-        """The paths unreferenced for `max_age` seconds, or `None` when unknown."""
+        """The paths unreferenced for *max_age* seconds, or ``None`` when unknown."""
         query = getattr(self.db, "query_paths_not_referenced_since", None)
         if query is None:
             log.warning("gc_no_access_tracking")
@@ -389,7 +390,7 @@ class GarbagePlanner:
         return {str(path) for path in result}
 
     async def referrer_closure(self, seeds: set[str]) -> set[str] | None:
-        """`seeds` plus everything that references them, transitively."""
+        """*seeds* plus everything that references them, transitively."""
         query = getattr(self.db, "query_referrer_closure", None)
         if query is None:
             log.warning("gc_no_referrer_closure")
@@ -444,11 +445,11 @@ class LivenessWatch:
 
     @classmethod
     def of(cls, layout: StoreLayout | None, db: LocalStoreDB) -> LivenessWatch | None:
-        """A watch over the store at *layout*, or `None` when it cannot host a mirror.
+        """A watch over the store at *layout*, or ``None`` when it cannot host a mirror.
 
         The mirror lives in the store's own database beside Nix's tables,
         and reads the store's own roots directories: without a layout or a
-        database there is neither. `None` is not an error -- a store served
+        database there is neither. ``None`` is not an error -- a store served
         without its state simply gathers no evidence.
         """
         if layout is None or not db.active:

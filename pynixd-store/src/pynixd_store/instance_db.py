@@ -1,7 +1,7 @@
 """A SQLite file of pynixd's own for its instance records, where the local store has no database of pynixd's.
 
 A relay's store database is its Nix daemon's, and pynixd does not write it. The records go here instead,
-with the same tables and the same migrations as a store database (`db_migrations`); the store's tables stay
+with the same tables and the same migrations as a store database (:mod:`db_migrations`); the store's tables stay
 empty. nixidae/nixidae#1855.
 """
 
@@ -28,7 +28,7 @@ log = structlog.get_logger(__name__)
 
 
 class InstanceDB:
-    """The instance records' own file: a `RecordsDB`."""
+    """The instance records' own file: a :class:`RecordsDB`."""
 
     def __init__(self, backend: SqliteBackend, schema: SchemaState) -> None:
         self._backend = backend
@@ -36,7 +36,7 @@ class InstanceDB:
 
     @classmethod
     async def open(cls, path: Path) -> InstanceDB | None:
-        """Make *path* and its directory if they are missing, and migrate it; `None`, with a warning, when it fails."""
+        """Make *path* and its directory if they are missing, and migrate it; ``None``, with a warning, when it fails."""
         try:
             await anyio.Path(path.parent).mkdir(parents=True, exist_ok=True)
             # WAL, so a hand-over's successor reads while its predecessor still writes.

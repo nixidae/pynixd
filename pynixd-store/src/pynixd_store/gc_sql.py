@@ -1,12 +1,12 @@
 """The collector's age-rule plan, done where the data is: in SQLite.
 
 The plan is set algebra over Nix's own tables: valid minus live, dated by
-`PynixdPathAccess`, closed under referrers through `Refs`, weighed and cut
+``PynixdPathAccess``, closed under referrers through ``Refs``, weighed and cut
 by disk pressure. Done in Python, it loaded the whole store and every
 reference: 5 to 25 GB per pass on dynhetz (#1133). Done here, it costs
 12 MB and 27 s for 152k planned paths (#1134).
 
-One connection per pass, one read transaction (`Database.snapshot`): every
+One connection per pass, one read transaction (:meth:`Database.snapshot`): every
 step reads the same snapshot of Nix's tables, and everything written lives
 in TEMP tables, which takes no lock Nix waits on. Nix writes on while the
 pass reads. Closing the connection ends the transaction and drops the TEMP
@@ -59,7 +59,7 @@ def referrer_first(ordered: Sequence[str], references: Mapping[str, set[str]]) -
 
 @dataclass(frozen=True, slots=True)
 class Bound:
-    """Delete in weight order until `used - freed` over `total` is at most `target`."""
+    """Delete in weight order until ``used - freed`` over ``total`` is at most ``target``."""
 
     used: int
     total: int
@@ -94,7 +94,7 @@ class SqlPlan:
     async def open(cls, db: Database) -> AsyncIterator[SqlPlan]:
         """A plan on a snapshot of *db*, closed whatever happens.
 
-        A refusal of the database in the block raises `DatabaseError`, on
+        A refusal of the database in the block raises :exc:`DatabaseError`, on
         which the collector fails closed.
         """
         async with db.snapshot() as session:
@@ -108,7 +108,7 @@ class SqlPlan:
         )
 
     async def plan(self, *, live: set[str], vetoed: set[str], cutoff: int | None) -> PlanCounts:
-        """Plan the dead paths unreferenced since `cutoff` (all dead when `None`), closed under referrers."""
+        """Plan the dead paths unreferenced since *cutoff* (all dead when ``None``), closed under referrers."""
         await self._load("gc_live", live)
         await self._load("gc_veto", vetoed)
         await self._session.execute(self._sql.load_dead)
@@ -124,7 +124,7 @@ class SqlPlan:
         return counts
 
     async def cover(self, stores: Iterable[str]) -> int:
-        """Keep only what `PynixdHeldBy` shows *stores* hold, closed as the plan was; the count dropped."""
+        """Keep only what ``PynixdHeldBy`` shows *stores* hold, closed as the plan was; the count dropped."""
         before = self.size
         await self._session.execute(self._sql.load_covered, (self._session.sql.codec.path_set(sorted(stores)),))
         await self._session.execute(self._sql.drop_uncovered)
@@ -147,7 +147,7 @@ class SqlPlan:
     async def weighed(
         self, *, order: DeleteOrder, now: int, bound: Bound | None, limit: int | None
     ) -> list[tuple[str, int, int]]:
-        """`(path, nar_size, age_seconds)` of the planned, unvetoed paths in *order*, cut by *bound*."""
+        """``(path, nar_size, age_seconds)`` of the planned, unvetoed paths in *order*, cut by *bound*."""
         params = {
             "now": now,
             "used": bound.used if bound else None,
@@ -165,7 +165,7 @@ class SqlPlan:
     async def close_batch(self, batch: list[str]) -> list[str]:
         """The batch closed under referrers again, against the plan.
 
-        `GarbagePlanner.close_batch` asks one recursive query per seed. Here a
+        :meth:`GarbagePlanner.close_batch` asks one recursive query per seed. Here a
         seed escapes when an outside referrer reaches it, found in one walk
         down from the escaped referrers, and the survivors close in one walk
         up. Seeds first in batch order, joined referrers after, by path.
@@ -181,7 +181,7 @@ class SqlPlan:
         return sorted(closed, key=lambda path: (0, order[path]) if path in order else (1, path))
 
     async def weights_of(self, paths: list[str], now: int) -> dict[str, tuple[int, int]]:
-        """`(nar_size, age_seconds)` of planned paths the weighed rows did not carry."""
+        """``(nar_size, age_seconds)`` of planned paths the weighed rows did not carry."""
         if not paths:
             return {}
         rows = await self._session.fetchall(
