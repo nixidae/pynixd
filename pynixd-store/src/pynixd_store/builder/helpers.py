@@ -1,4 +1,4 @@
-"""Start sandbox helpers: pynixd's end of the zygote (`zygote.py`), and the process either start gives."""
+"""Start sandbox helpers: pynixd's end of the zygote (``zygote.py``), and the process either start gives."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ ANSWER_LIMIT: Final = 4096
 
 
 class HelperProcess(Protocol):
-    """A running helper: an anyio `Process`, or one the zygote forked."""
+    """A running helper: an anyio :class:`Process`, or one the zygote forked."""
 
     @property
     def pid(self) -> int: ...
@@ -45,7 +45,7 @@ class HelperProcess(Protocol):
 
 
 class HelperStartError(OSError):
-    """The zygote could not fork a helper: what `OSError` is to a process that does not start."""
+    """The zygote could not fork a helper: what :exc:`OSError` is to a process that does not start."""
 
 
 class ForkedHelper:

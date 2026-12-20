@@ -1,6 +1,6 @@
-"""A local build in pynixd's sandbox: `DerivationBuildingGoal` and `DerivationBuilderImpl` for one derivation.
+"""A local build in pynixd's sandbox: ``DerivationBuildingGoal`` and ``DerivationBuilderImpl`` for one derivation.
 
-`pynixd/docs/design/builder.md` holds the scope. `unsupported` names what the
+``pynixd/docs/design/builder.md`` holds the scope. :func:`unsupported` names what the
 daemon still builds; the caller sends those there before anything starts.
 """
 
@@ -99,28 +99,28 @@ if TYPE_CHECKING:
 _log = structlog.get_logger(__name__)
 
 SANDBOX_UID, SANDBOX_GID = 1000, 100
-"""`sandboxUid` and `sandboxGid` without build users (`linux-derivation-builder.cc:430`)."""
+"""``sandboxUid`` and ``sandboxGid`` without build users (``linux-derivation-builder.cc:430``)."""
 
 USER_POLL_SECONDS = 0.5
-"""How often a build that found every build user busy asks again; Nix's goal waits too (`waitForAWhile`)."""
+"""How often a build that found every build user busy asks again; Nix's goal waits too (``waitForAWhile``)."""
 
 EXIT_GRACE = 1.0
 """Seconds a builder has to exit once its log ends, before pynixd kills it; Nix gives none."""
 
 DISK_FULL_BYTES = 8 * 1024 * 1024
-"""Less free space than this after a failure is a full disk (`decideWhetherDiskFull`, `derivation-builder.cc:304`)."""
+"""Less free space than this after a failure is a full disk (``decideWhetherDiskFull``, ``derivation-builder.cc:304``)."""
 
 DEV_FILES = ("/dev/full", "/dev/null", "/dev/random", "/dev/tty", "/dev/urandom", "/dev/zero")
 
 DARWIN = sys.platform == "darwin"
-"""`DarwinDerivationBuilder`: never a chroot; `useSandbox` picks the sandbox profile instead."""
+"""``DarwinDerivationBuilder``: never a chroot; ``useSandbox`` picks the sandbox profile instead."""
 
 
 def uses_sandbox(drv: BasicDerivation, settings: BuildSettings, *, relocated: bool) -> bool:
-    """`makeDerivationBuilder` (`unix/build/derivation-builder.cc:1751`): whether the build gets the chroot.
+    """``makeDerivationBuilder`` (``unix/build/derivation-builder.cc:1751``): whether the build gets the chroot.
 
-    *relocated* is `isRelocatedStore`: a store whose real directory is not its logical one always sandboxes.
-    `build` refuses `__noChroot` under `sandbox = true` first, as Nix does.
+    *relocated* is ``isRelocatedStore``: a store whose real directory is not its logical one always sandboxes.
+    ``build`` refuses ``__noChroot`` under ``sandbox = true`` first, as Nix does.
     """
     if relocated or settings.sandbox == "true":
         return True
@@ -145,16 +145,16 @@ def in_linux_guest(
 
 
 def external_builder(drv: BasicDerivation, settings: BuildSettings) -> ExternalBuilder | None:
-    """`findExternalDerivationBuilderIfSupported` (`globals.cc:283`): the first entry for the derivation's system."""
+    """``findExternalDerivationBuilderIfSupported`` (``globals.cc:283``): the first entry for the derivation's system."""
     return next((b for b in settings.external_builders if drv.platform in b.systems), None)
 
 
 def unsupported(
     drv: BasicDerivation, settings: BuildSettings, *, store_dir: str, relocated: bool, vm: BuildVm | None = None
 ) -> str | None:
-    """Why pynixd leaves this build to the daemon, or `None` when it builds it.
+    """Why pynixd leaves this build to the daemon, or ``None`` when it builds it.
 
-    *relocated* is whether the store's real directory is not its logical one (`isRelocatedStore`). *vm* is the
+    *relocated* is whether the store's real directory is not its logical one (``isRelocatedStore``). *vm* is the
     store's build VM, which on a Mac builds Linux's systems too.
     """
     if not sys.platform.startswith("linux") and not DARWIN:
@@ -200,7 +200,7 @@ def _builder_refusal(
     relocated: bool,
     darwin_host: bool,
 ) -> str | None:
-    """What `makeDerivationBuilder` (`derivation-builder.cc:1751`) throws before the build starts, or `None`.
+    """What ``makeDerivationBuilder`` (``derivation-builder.cc:1751``) throws before the build starts, or ``None``.
 
     *darwin_host*: the build runs under the darwin helper, not in a Mac's Linux build VM.
     """
@@ -219,7 +219,7 @@ def _builder_refusal(
 
 
 def _user_refusal(settings: BuildSettings, *, auto: bool) -> str | None:
-    """What `AutoUserLock::acquire` (`user-lock.cc:176`) throws before it takes a user, or `None`."""
+    """What ``AutoUserLock::acquire`` (``user-lock.cc:176``) throws before it takes a user, or ``None``."""
     if not auto:
         return None
     if not settings.auto_allocate_feature:
@@ -245,7 +245,7 @@ def _user_refusal(settings: BuildSettings, *, auto: bool) -> str | None:
 def _chroot_refusal(
     drv: BasicDerivation, settings: BuildSettings, user: build_users.BuildUser | None, *, chroot: bool
 ) -> str | None:
-    """What `prepareUser` (`linux-derivation-builder.cc:448`) and `setupBuildChroot` (`chroot.cc:52`) throw."""
+    """What ``prepareUser`` (``linux-derivation-builder.cc:448``) and ``setupBuildChroot`` (``chroot.cc:52``) throw."""
     if chroot and user is not None and user.count != 1 and not settings.cgroups_feature:
         return missing_feature("cgroups")
     if chroot and "uid-range" in drv.required_system_features and (user is None or user.count < 65536):
@@ -254,11 +254,11 @@ def _chroot_refusal(
 
 
 def rejection(drv_path: StorePath, drv: BasicDerivation, settings: BuildSettings) -> str | None:
-    """`reject` (`derivation-building-goal.cc:289`): why this store cannot build *drv*, in Nix's words, or `None`.
+    """``reject`` (``derivation-building-goal.cc:289``): why this store cannot build *drv*, in Nix's words, or ``None``.
 
-    Each reason that applies adds its lines, in Nix's order. pynixd runs no build hook (`:620`): its scheduler
+    Each reason that applies adds its lines, in Nix's order. pynixd runs no build hook (``:620``): its scheduler
     places a build on a builder before the sandbox sees it. An external builder for the system takes the build
-    before any check (`derivation-building-goal.cc:343`), `max-jobs = 0` included.
+    before any check (``derivation-building-goal.cc:343``), ``max-jobs = 0`` included.
     """
     if external_builder(drv, settings) is not None:
         return None
@@ -291,8 +291,8 @@ def rejection(drv_path: StorePath, drv: BasicDerivation, settings: BuildSettings
 
 
 def _url_unsupported(url: str) -> str | None:
-    """A URL with no scheme stays with the daemon. curl takes every scheme, as in Nix's `curlFileTransfer`,
-    and the helper turns `s3://` into HTTP (`filetransfer.cc:1294`)."""
+    """A URL with no scheme stays with the daemon. curl takes every scheme, as in Nix's ``curlFileTransfer``,
+    and the helper turns ``s3://`` into HTTP (``filetransfer.cc:1294``)."""
     scheme, sep, _rest = url.partition("://")
     if not sep:
         return f"builtin:fetchurl of the URL scheme '{scheme}'"
@@ -306,10 +306,10 @@ def _is_s3(url: str) -> bool:
 def _aws_credentials(
     main: str | None, mirrors: Sequence[str], resolve: Callable[[str | None], AwsCredentials | None] | None
 ) -> dict[str, AwsCredentials]:
-    """The credentials of each `s3://` URL: *resolve* takes a profile, `None` for the default chain.
+    """The credentials of each ``s3://`` URL: *resolve* takes a profile, ``None`` for the default chain.
 
-    Nix's parent resolves those of the main URL, and they sign every S3 request (`derivation-builder.cc:622`,
-    `builtins/fetchurl.cc:47`). Without them Nix's child asks the chain for each URL (`filetransfer.cc:1309`).
+    Nix's parent resolves those of the main URL, and they sign every S3 request (``derivation-builder.cc:622``,
+    ``builtins/fetchurl.cc:47``). Without them Nix's child asks the chain for each URL (``filetransfer.cc:1309``).
     The helper cannot ask in the chroot, so pynixd asks for it here.
     """
     urls = [url for url in (main, *mirrors) if url is not None and _is_s3(url)]
@@ -340,15 +340,15 @@ def _builtin_unsupported(drv: BasicDerivation, settings: BuildSettings) -> str |
 
 
 def _builtin_env(drv: BasicDerivation) -> dict[str, str]:
-    """The `env` a builtin reads: `StructuredAttrs::tryExtract` takes `__json` out of it (`derivations.cc:1031`).
+    """The ``env`` a builtin reads: ``StructuredAttrs::tryExtract`` takes ``__json`` out of it (``derivations.cc:1031``).
 
-    A structured-attrs derivation keeps every attribute in `__json`, so the builtin finds its own missing.
+    A structured-attrs derivation keeps every attribute in ``__json``, so the builtin finds its own missing.
     """
     return {name: value for name, value in drv.env.items() if name != "__json"}
 
 
 def _buildenv_unsupported(drv: BasicDerivation) -> str | None:
-    """A malformed `derivations` is a `stoi` throw or undefined behaviour."""
+    """A malformed ``derivations`` is a ``stoi`` throw or undefined behaviour."""
     env = _builtin_env(drv)
     if "derivations" in env and buildenv.packages(env["derivations"]) is None:
         return "builtin:buildenv with derivations that Nix cannot read"
@@ -356,7 +356,7 @@ def _buildenv_unsupported(drv: BasicDerivation) -> str | None:
 
 
 def _buildenv_spec(drv: BasicDerivation, out: str | None) -> BuildenvSpec:
-    """`builtinBuildenv` reads the derivation's own attributes, not the builder's environment (`buildenv.cc:175`)."""
+    """``builtinBuildenv`` reads the derivation's own attributes, not the builder's environment (``buildenv.cc:175``)."""
     env = _builtin_env(drv)
     derivations = env.get("derivations")
     return {
@@ -367,7 +367,7 @@ def _buildenv_spec(drv: BasicDerivation, out: str | None) -> BuildenvSpec:
 
 
 def _fetchurl_unsupported(drv: BasicDerivation, settings: BuildSettings) -> str | None:
-    """Why the daemon runs this builtin. The helper refuses the rest in Nix's words (`builtins/fetchurl.cc:24`)."""
+    """Why the daemon runs this builtin. The helper refuses the rest in Nix's words (``builtins/fetchurl.cc:24``)."""
     main = _builtin_env(drv).get("url")
     for url in ((main,) if main is not None else ()) + tuple(_mirror_urls(drv, settings)):
         if (reason := _url_unsupported(url)) is not None:
@@ -376,7 +376,7 @@ def _fetchurl_unsupported(drv: BasicDerivation, settings: BuildSettings) -> str 
 
 
 def _mirror_urls(drv: BasicDerivation, settings: BuildSettings) -> list[str]:
-    """The hashed mirrors `builtinFetchurl` tries for a flat fixed output (`builtins/fetchurl.cc:76`)."""
+    """The hashed mirrors ``builtinFetchurl`` tries for a flat fixed output (``builtins/fetchurl.cc:76``)."""
     out = drv.outputs.get("out")
     if out is None or out.kind is not OutputKind.CA_FIXED or not out.method:
         return []
@@ -388,7 +388,7 @@ def _mirror_urls(drv: BasicDerivation, settings: BuildSettings) -> list[str]:
 
 
 def _read_or_empty(path: str | None) -> str:
-    """`readFile` with `SystemError` ignored, as `runChild` reads netrc and the CA file (`:956`)."""
+    """``readFile`` with ``SystemError`` ignored, as ``runChild`` reads netrc and the CA file (``:956``)."""
     if path is None:
         return ""
     try:
@@ -447,14 +447,14 @@ class LocalBuildResult:
     paths: dict[str, StorePath] = field(default_factory=dict)
     """The path of each output, on success: built, or valid before."""
     raised: bool = False
-    """A plain `Error` (`PlainError`): it escapes Nix's worker and ends the request. *error_msg* is its message,
-    which `Store::buildDerivation` renders for op 36 (`entry-points.cc:89`)."""
+    """A plain ``Error`` (:class:`PlainError`): it escapes Nix's worker and ends the request. *error_msg* is its message,
+    which ``Store::buildDerivation`` renders for op 36 (``entry-points.cc:89``)."""
 
 
 def _mkdir(path: Path, mode: int) -> None:
-    """`mkdir` with exactly *mode*: Linux gives a directory made in a setgid one S_ISGID whatever the mode.
+    """``mkdir`` with exactly *mode*: Linux gives a directory made in a setgid one S_ISGID whatever the mode.
 
-    A Kubernetes `fsGroup` volume is setgid. Under it every directory of the build inherits the bit, and Nix's
+    A Kubernetes ``fsGroup`` volume is setgid. Under it every directory of the build inherits the bit, and Nix's
     seccomp filter refuses each chmod that keeps it: stdenv's unpack failed in a build pod (nixidae/nixidae#1642).
     """
     path.mkdir(mode)
@@ -470,17 +470,17 @@ def _prepare(
     chroot: bool = True,
     top: Path | None = None,
 ) -> BuildPaths:
-    """`startBuild` up to the environment, and `setupBuildChroot` (`unix/build/chroot.cc:12`) with *chroot*.
+    """``startBuild`` up to the environment, and ``setupBuildChroot`` (``unix/build/chroot.cc:12``) with *chroot*.
 
     With *user*, the build directory is the build user's, and the chroot's root and store its group's. *top* is
-    a fixed top directory in place of a new one: a runner container mounts its `build` directory by its path.
+    a fixed top directory in place of a new one: a runner container mounts its ``build`` directory by its path.
 
-    NIX-DEVIATION (#27): without the chroot, `setBuildTmpDir`
-    (`unix/build/derivation-builder-impl.hh:215`) gives the builder the top
-    directory itself. pynixd gives it the `build` directory in it, as in the
+    NIX-DEVIATION (#27): without the chroot, ``setBuildTmpDir``
+    (``unix/build/derivation-builder-impl.hh:215``) gives the builder the top
+    directory itself. pynixd gives it the ``build`` directory in it, as in the
     sandbox, because the top directory holds the helper's job and its usage
     file, which the build user must not replace. Only the path differs; a
-    build that prints `$NIX_BUILD_TOP` shows it.
+    build that prints ``$NIX_BUILD_TOP`` shows it.
     """
     layout = engine.layout
     build_dir = Path(settings.build_dir) if settings.build_dir else layout.state_dir / "builds"
@@ -536,7 +536,7 @@ def _prepare(
 
 
 def _sandbox_store_paths(settings: BuildSettings, store_dir: str) -> set[str]:
-    """`toStorePath` of each `sandbox-paths` source that `isInStore`."""
+    """``toStorePath`` of each ``sandbox-paths`` source that ``isInStore``."""
     prefix = f"{store_dir}/"
     return {
         prefix + p.source.removeprefix(prefix).split("/", 1)[0]
@@ -553,13 +553,13 @@ def _binds(
     settings: BuildSettings,
     sandboxed: bool,
 ) -> list[tuple[str, str, bool]]:
-    """`pathsInChroot`: `sandbox-paths` and the closure of its store paths, the build directory, the input
-    closure and `/dev` (`enterChroot`).
+    """``pathsInChroot``: ``sandbox-paths`` and the closure of its store paths, the build directory, the input
+    closure and ``/dev`` (``enterChroot``).
 
-    NIX-DEFECT (#23): `build/derivation-building-goal.cc:957` binds each path of
-    the `sandbox-paths` closure from its store path, and the chroot builder
-    translates only the inputs (`unix/build/chroot-derivation-builder.cc:54`).
-    In a store at `?root=` the source is absent and the build fails. pynixd
+    NIX-DEFECT (#23): ``build/derivation-building-goal.cc:957`` binds each path of
+    the ``sandbox-paths`` closure from its store path, and the chroot builder
+    translates only the inputs (``unix/build/chroot-derivation-builder.cc:54``).
+    In a store at ``?root=`` the source is absent and the build fails. pynixd
     binds the real path, as for the inputs; Lillecarl/nix#392 holds the report.
     """
     root = paths.root
@@ -587,7 +587,7 @@ def _binds(
 
 
 def _write_builder_files(tmp: Path, files: Mapping[str, str], user: build_users.BuildUser | None) -> None:
-    """`writeBuilderFile` (`derivation-builder.cc:918`): the build user owns each, so stdenv may chmod it."""
+    """``writeBuilderFile`` (``derivation-builder.cc:918``): the build user owns each, so stdenv may chmod it."""
     for name, contents in files.items():
         (tmp / name).write_text(contents, encoding="utf-8")
         build_users.chown_to(user, tmp / name)
@@ -600,9 +600,9 @@ def _write_spec(spec_file: Path, text: str) -> None:
 
 
 def _network_files(settings: BuildSettings, binds: list[tuple[str, str, bool]]) -> list[tuple[str, str, bool]]:
-    """The host files a fixed-output build reads to reach the network, as `(target, source, optional)`.
+    """The host files a fixed-output build reads to reach the network, as ``(target, source, optional)``.
 
-    `sandbox-paths` wins over each: a target it binds already is left out.
+    ``sandbox-paths`` wins over each: a target it binds already is left out.
     """
     taken = {target for target, _, _ in binds}
     files = [(name, os.path.realpath(name), False) for name in ("/etc/resolv.conf", "/etc/services", "/etc/hosts")]
@@ -617,7 +617,7 @@ def _network_files(settings: BuildSettings, binds: list[tuple[str, str, bool]]) 
 async def _export_references(
     engine: StoreEngine, requests: Mapping[str, Sequence[StorePath]], inputs: set[StorePath]
 ) -> dict[str, list[ValidPathInfo]]:
-    """`Store::exportReferences` (`store-api.cc:830`) of each name's paths, sorted as a `StorePathSet`."""
+    """``Store::exportReferences`` (``store-api.cc:830``) of each name's paths, sorted as a ``StorePathSet``."""
     exported: dict[str, list[ValidPathInfo]] = {}
     for name, requested in requests.items():
         for path in requested:
@@ -648,7 +648,7 @@ async def _export_references(
 
 
 def _optimise(real_store_dir: Path, links_dir: Path, names: Iterable[str]) -> list[tuple[int, str]]:
-    """`LocalStore::optimisePath` (`optimise-store.cc:331`): a fresh inode set for each path. The entries it created."""
+    """``LocalStore::optimisePath`` (``optimise-store.cc:331``): a fresh inode set for each path. The entries it created."""
     links_dir.mkdir(parents=True, exist_ok=True)
     stats = optimise.OptimiseStats()
     for name in names:
@@ -664,7 +664,7 @@ def _sync(real_store_dir: Path, names: Iterable[str]) -> None:
 
 
 def _sign(infos: Iterable[ValidPathInfo], secret_key_files: Sequence[str]) -> None:
-    """`Store::signPathInfo` (`store-api.cc:1238`): each key file read again, a bad one fails the build."""
+    """``Store::signPathInfo`` (``store-api.cc:1238``): each key file read again, a bad one fails the build."""
     keys = read_secret_keys(secret_key_files)
     for info in infos:
         fp = fingerprint(info.path, info.info.nar_hash, info.info.nar_size, info.info.references)
@@ -691,21 +691,21 @@ async def build(
     helpers: Helpers | None = None,
     plugin: DerivationPlugin | None = None,
 ) -> LocalBuildResult:
-    """Build *drv*, whose inputs are valid, and register its outputs. `unsupported(drv)` must be `None`.
+    """Build *drv*, whose inputs are valid, and register its outputs. ``unsupported(drv)`` must be ``None``.
 
-    *on_lines* receives the builder's output as it comes: Nix's log lines and its `@nix` events.
+    *on_lines* receives the builder's output as it comes: Nix's log lines and its ``@nix`` events.
     *on_usage* receives what the builder used, once it has ended, when the helper measured it.
     In a cgroup, it holds a sample of the running build every *sample_seconds*; 0 takes none.
-    *realised* is the path of each output the store holds a realisation for (`checkPathValidity`,
-    `derivation-building-goal.cc:1329`). With *check*, each output is valid, and the build
+    *realised* is the path of each output the store holds a realisation for (``checkPathValidity``,
+    ``derivation-building-goal.cc:1329``). With *check*, each output is valid, and the build
     compares what it makes with it and registers nothing new. With *repair*, an output is valid only when
-    its contents match its registered hash (`derivation-building-goal.cc:1334`); the build replaces the rest.
-    *recursive* serves the builder of a `recursive-nix` or `builder-rpc-v0` derivation; it must be given for one.
-    *actions* serves the builder of a `reapi` derivation; it must be given for one.
+    its contents match its registered hash (``derivation-building-goal.cc:1334``); the build replaces the rest.
+    *recursive* serves the builder of a ``recursive-nix`` or ``builder-rpc-v0`` derivation; it must be given for one.
+    *actions* serves the builder of a ``reapi`` derivation; it must be given for one.
     With *vm*, a sandboxed build for the store's own system runs in a microVM, and the helper inside it.
-    *aws_credentials* resolves the credentials of an AWS profile for a `builtin:fetchurl` of `s3://`; it may block.
+    *aws_credentials* resolves the credentials of an AWS profile for a ``builtin:fetchurl`` of ``s3://``; it may block.
     *helpers* forks the sandbox helper of a build on the host; without it each build starts an interpreter.
-    *plugin* is the derivation plugin whose feature *drv* requires (`plugin.py`): it may refuse the build, relax
+    *plugin* is the derivation plugin whose feature *drv* requires (``plugin.py``): it may refuse the build, relax
     the sandbox, and add to it.
     """
     layout = engine.layout
@@ -1278,15 +1278,15 @@ def _write_external_job(
     store_dir: str,
     user: build_users.BuildUser | None,
 ) -> Path:
-    """`build.json` (`external-derivation-builder.cc:37`), with its keys sorted and compact, as `json.dump()` writes.
+    """``build.json`` (``external-derivation-builder.cc:37``), with its keys sorted and compact, as :func:`json.dump` writes.
 
-    NIX-DEVIATION (#27): `startChild` gives the top directory to the build user
-    (`chownToBuilder(topTmpDir)`, `external-derivation-builder.cc:92`). pynixd
+    NIX-DEVIATION (#27): ``startChild`` gives the top directory to the build user
+    (``chownToBuilder(topTmpDir)``, ``external-derivation-builder.cc:92``). pynixd
     keeps it, because the helper's job and its usage file are there, and the
     helper writes the usage file as root after the build. The build user gets
-    `build.json` and the `build` directory. An external program that writes
-    beside `build.json` fails; to reverse this, move the helper's files out of
-    the top directory first. `tests/root/test_external_builder_users.py` holds
+    ``build.json`` and the ``build`` directory. An external program that writes
+    beside ``build.json`` fails; to reverse this, move the helper's files out of
+    the top directory first. ``tests/root/test_external_builder_users.py`` holds
     both routes to the difference.
     """
     document = {
@@ -1320,7 +1320,7 @@ async def _check_submitted(
     *,
     known: Mapping[str, StorePath] | None = None,
 ) -> LocalBuildResult:
-    """`checkSubmittedOutputs` (`derivation-builder-impl.cc:713`) up to the realisations, which the caller registers.
+    """``checkSubmittedOutputs`` (``derivation-builder-impl.cc:713``) up to the realisations, which the caller registers.
 
     The builder added each output already, so nothing moves and nothing is signed: a content-addressed output
     needs only its realisation signed. With *known*, the realised path of each output, the build is a check: it
@@ -1388,11 +1388,11 @@ async def _compare(
     tmp: Path,
     on_lines: Callable[[list[Output]], Awaitable[None]],
 ) -> LocalBuildResult:
-    """The end of `registerOutputs` in check mode (`derivation-builder.cc:1546`, `:1633`).
+    """The end of ``registerOutputs`` in check mode (``derivation-builder.cc:1546``, ``:1633``).
 
-    A valid output the check verified becomes `ultimate` and is signed again, even when a later one differs.
-    With `keep-failed` or a `diff-hook`, a rebuilt output that differs moves from where the build made it to
-    `<path>.check`, and the hook compares the two as *user*, with the build directory *tmp* (`:1552`).
+    A valid output the check verified becomes ``ultimate`` and is signed again, even when a later one differs.
+    With ``keep-failed`` or a ``diff-hook``, a rebuilt output that differs moves from where the build made it to
+    ``<path>.check``, and the hook compares the two as *user*, with the build directory *tmp* (``:1552``).
     """
     registered = {path: await engine.query_path_info(str(path)) for path in known.values()}
     failure, verified, kept = await anyio.to_thread.run_sync(
@@ -1428,15 +1428,15 @@ async def _compare(
 
 @dataclass
 class SetupMessages:
-    """`processSandboxSetupMessages` (`derivation-builder.cc:1029`) on the builder's terminal.
+    """``processSandboxSetupMessages`` (``derivation-builder.cc:1029``) on the builder's terminal.
 
-    Lines before one that starts with `\\2` are set-up messages, not log. A line that starts with `\\1` is a
+    Lines before one that starts with ``\\2`` are set-up messages, not log. A line that starts with ``\\1`` is a
     set-up error.
 
-    NIX-DEVIATION (#27): after `\\1`, `processSandboxSetupMessages` reads a
-    serialised error (`readError`, `derivation-builder.cc:1051`). pynixd takes
+    NIX-DEVIATION (#27): after ``\\1``, ``processSandboxSetupMessages`` reads a
+    serialised error (``readError``, ``derivation-builder.cc:1051``). pynixd takes
     the line's text instead: only Nix's own child writes that format, and an
-    external program that prints `\\1` gets its own words back rather than a
+    external program that prints ``\\1`` gets its own words back rather than a
     parse failure. Both fail the build with MiscFailure; only the message
     differs. Reverse it if an external builder emits Nix's error format.
     """
@@ -1447,7 +1447,7 @@ class SetupMessages:
     error: str | None = None
 
     def feed(self, piece: bytes) -> bytes:
-        """The log in *piece*: what follows the `\\2` line."""
+        """The log in *piece*: what follows the ``\\2`` line."""
         if self.done:
             return piece
         self.pending += piece
@@ -1485,12 +1485,12 @@ async def _run(
     recursive: bool = False,
     helpers: Helpers | None = None,
 ) -> BuildFailure | BuilderFailed | None:
-    """Run the helper on a pseudoterminal, as `startBuild` does, and wait under the two timeouts.
+    """Run the helper on a pseudoterminal, as ``startBuild`` does, and wait under the two timeouts.
 
     *site* starts the helper and reads how it ended. *control* is the helper's end of the socket it binds added
     paths on; it closes here once the helper has it. *recursive*: the builder has the store's socket. *running*
     holds the helper's pid as an active build while it runs. With *handshake*, the builder itself ends its set-up
-    on the terminal (`SetupMessages`): an external builder does.
+    on the terminal (:class:`SetupMessages`): an external builder does.
     """
     spec_file = paths.top / "spec.json"
     await anyio.to_thread.run_sync(_write_spec, spec_file, json.dumps(spec))
@@ -1629,7 +1629,7 @@ def builder_failure_message(
     *,
     disk_full: bool,
 ) -> str:
-    """`fixupBuilderFailureErrorMessage` (`derivation-building-goal.cc:1157`).
+    """``fixupBuilderFailureErrorMessage`` (``derivation-building-goal.cc:1157``).
 
     The daemon's logger is never verbose, so the tail always shows.
     """
