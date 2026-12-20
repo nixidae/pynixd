@@ -15,17 +15,17 @@ from .wire_ops import WireRequest, WireResponse
 
 
 class WholeStore(WireEnum, nix_num=UINT8, invalid="Invalid whole store indicator from remote"):
-    """The tag of a `GCOptions::GCPaths` (`worker-protocol.cc:604`): `conn.from >> wholeStore` into a `uint8_t`."""
+    """The tag of a ``GCOptions::GCPaths`` (``worker-protocol.cc:604``): ``conn.from >> wholeStore`` into a ``uint8_t``."""
 
     SPECIFIC_PATHS = 0
     WHOLE_STORE = 1
 
 
 class GCPaths(WireModel):
-    """`GCOptions::GCPaths` of Nix 2.35: the whole store, or named paths.
+    """``GCOptions::GCPaths`` of Nix 2.35: the whole store, or named paths.
 
-    `worker-protocol.cc:604`: a tag, then the paths and whether to delete
-    their referrers when the tag is 0 (`:589`).
+    ``worker-protocol.cc:604``: a tag, then the paths and whether to delete
+    their referrers when the tag is 0 (``:589``).
     """
 
     whole_store: WholeStore = WholeStore.SPECIFIC_PATHS
@@ -40,8 +40,8 @@ class GCPaths(WireModel):
 class CollectGarbageResponse(WireResponse):
     """CollectGarbage response — paths deleted + bytes freed.
 
-    The paths are `GCResults::paths`, a `StringSet` (`gc-store.hh`), not store paths: a dead-path answer names
-    every entry of the store directory, a `.tmp-link-N` of `optimise` too (nixidae/nixidae#1817).
+    The paths are ``GCResults::paths``, a ``StringSet`` (``gc-store.hh``), not store paths: a dead-path answer names
+    every entry of the store directory, a ``.tmp-link-N`` of ``optimise`` too (nixidae/nixidae#1817).
     """
 
     paths_deleted: set[str] = WireField(default_factory=set)
@@ -75,7 +75,7 @@ class CollectGarbageRequest(WireRequest):
     def _fill_both_shapes(self) -> Self:
         """Fill the path field a constructor left out, so a writer of either shape has it.
 
-        Decoding skips validation, so a decoded request takes `with_both_shapes`.
+        Decoding skips validation, so a decoded request takes :meth:`with_both_shapes`.
         """
         both = self.with_both_shapes()
         self.gc_paths = both.gc_paths
@@ -86,8 +86,8 @@ class CollectGarbageRequest(WireRequest):
         """This request with both path fields filled, so each peer reads its own shape.
 
         A writer keeps the field that its connection negotiated. A bare set
-        becomes the `GCPaths` that `daemon.cc:748` of Nix 2.35 reads it as:
-        the whole store for an empty set and any action but `DELETE_SPECIFIC`.
+        becomes the :class:`GCPaths` that ``daemon.cc:748`` of Nix 2.35 reads it as:
+        the whole store for an empty set and any action but :attr:`~GCAction.DELETE_SPECIFIC`.
         """
         if self.gc_paths is None:
             whole = self.action != GCAction.DELETE_SPECIFIC and not self.paths_to_delete
@@ -99,9 +99,9 @@ class CollectGarbageRequest(WireRequest):
         return self.model_copy(update={"paths_to_delete": paths})
 
     def needs_the_feature(self) -> bool:
-        """Whether only a peer with `delete-dead-specific-referrers` may run this.
+        """Whether only a peer with ``delete-dead-specific-referrers`` may run this.
 
-        `daemon.cc:763` of Nix 2.35 refuses named paths for `DELETE_DEAD`
+        ``daemon.cc:763`` of Nix 2.35 refuses named paths for :attr:`~GCAction.DELETE_DEAD`
         without the feature, and the bare set has no room for the referrers.
         """
         gc_paths = self.with_both_shapes().gc_paths
