@@ -1,25 +1,25 @@
 """A Nix store path: one class, holding the base name.
 
 **Nix holds the base name and nothing else.**
-`src/libstore/include/nix/store/path.hh`::
+``src/libstore/include/nix/store/path.hh``::
 
     class StorePath
     {
         std::string baseName;
 
 The store directory is not part of the value. It belongs to the store, at
-`StoreDirConfig::storeDir`, and `printStorePath` is what puts it in front.
+``StoreDirConfig::storeDir``, and ``printStorePath`` is what puts it in front.
 
-This module used to hold a second, different `StorePath`: a `WireScalar`, so
-a `str`, holding the whole path -- while `pynixd_store.store_path` held the one
-below. The two were not `==`, did not hash alike, and a dict keyed by one
+This module used to hold a second, different :class:`StorePath`: a :class:`WireScalar`, so
+a :class:`str`, holding the whole path -- while :mod:`pynixd_store.store_path` held the one
+below. The two were not ``==``, did not hash alike, and a dict keyed by one
 never answered the other. Issue #3 holds the measurement. There is one class
-now, and `pynixd_store.store_path` re-exports it.
+now, and :mod:`pynixd_store.store_path` re-exports it.
 
-**It is not a `str`.** Measured before the change: no call site depended on
-the `str`-ness. Every str method called on a store path in the repository was
-in `tests/functional`, and all of them were on `stdout.strip()` from a
-subprocess. A `str` subclass also makes the wrong thing easy -- `path[:10]`
+It is not a :class:`str`. Measured before the change: no call site depended on
+the :class:`str`-ness. Every str method called on a store path in the repository was
+in ``tests/functional``, and all of them were on ``stdout.strip()`` from a
+subprocess. A :class:`str` subclass also makes the wrong thing easy -- ``path[:10]``
 slices text that means nothing -- and it hides the question this class exists
 to answer, which is which form a path is in.
 """
@@ -40,14 +40,14 @@ if TYPE_CHECKING:
     from .context import ReadContext
 
 MAX_NAME_LEN = 211
-"""`StorePath::MaxPathLen`."""
+"""``StorePath::MaxPathLen``."""
 HASH_LEN = 32
 NIX32_CHARS = frozenset("0123456789abcdfghijklmnpqrsvwxyz")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def check_name(name: str) -> None:
-    """`checkName` (`path.cc:12`), with Nix's messages: `ValueError` for a name Nix refuses.
+    """``checkName`` (``path.cc:12``), with Nix's messages: :exc:`ValueError` for a name Nix refuses.
 
     Nix counts the length in bytes. A non-ASCII character is illegal, and Nix names its first byte alone, which is no
     text; pynixd names the whole character.
@@ -69,13 +69,13 @@ def check_name(name: str) -> None:
 
 
 def check_base(base: str) -> None:
-    """`StorePath::StorePath` (`path.cc:49`): `ValueError` for a base name that is no store path.
+    """``StorePath::StorePath`` (``path.cc:49``): :exc:`ValueError` for a base name that is no store path.
 
-    Nix master's order and words (NixOS/nix#16580, after Nix 2.35): the hash's characters before the `-` after it,
+    Nix master's order and words (NixOS/nix#16580, after Nix 2.35): the hash's characters before the ``-`` after it,
     and "store path basename". Lengths in bytes, as C++ counts them.
 
-    NIX-DEFECT (#23): Nix 2.34's `StorePath::StorePath` (`path.cc:45`) checks no `-` after the hash: `name()`
-    (`path.hh:70`) starts one byte later, whatever that byte is, so `<hash>0-x` names `-x`. pynixd refuses it on
+    NIX-DEFECT (#23): Nix 2.34's ``StorePath::StorePath`` (``path.cc:45``) checks no ``-`` after the hash: ``name()``
+    (``path.hh:70``) starts one byte later, whatever that byte is, so ``<hash>0-x`` names ``-x``. pynixd refuses it on
     every version, as Nix 2.35 does.
     """
     # Bytes that are no UTF-8 arrive as surrogates, and are refused below as Nix refuses the bytes.
@@ -97,7 +97,7 @@ def check_base(base: str) -> None:
 
 
 def canon_path(path: str) -> str:
-    """`canonPath` (`file-system.cc:96`) of a path it need not resolve: no `.`, `..`, doubled or trailing `/`."""
+    """``canonPath`` (``file-system.cc:96``) of a path it need not resolve: no ``.``, ``..``, doubled or trailing ``/``."""
     if not path.startswith("/"):
         # `PathFmt` (`fmt.hh:114`): double quotes, inside the colour.
         raise ValueError(f"not an absolute path: {magenta(chr(34) + path + chr(34))}")
@@ -115,7 +115,7 @@ class StorePath:
     """A Nix store path, held as its base name.
 
     The store directory is stripped on construction and put back by
-    `__str__`, so a value never carries it twice and never carries it in one
+    :meth:`__str__`, so a value never carries it twice and never carries it in one
     place and not another.
     """
 
@@ -137,7 +137,7 @@ class StorePath:
         """Remove the store directory, and refuse a path of another store.
 
         The refusal is the point. This kept an absolute path of another store
-        whole, and `__str__` then put the store directory in front of it a
+        whole, and :meth:`__str__` then put the store directory in front of it a
         second time. The result named no file, and nothing reported the
         mistake. Issue nixidae/nixidae#212 holds the measurement.
         """
@@ -150,11 +150,11 @@ class StorePath:
 
     @classmethod
     def in_store(cls, path: str, directory: str) -> Self:
-        """*path* of the store at *directory*, as `StoreDirConfig::parseStorePath` (`store-dir-config.cc:9`).
+        """*path* of the store at *directory*, as ``StoreDirConfig::parseStorePath`` (``store-dir-config.cc:9``).
 
-        Like Nix, it takes a spelling `canonPath` cleans (`/nix/store//x-foo/`) and refuses a base name
-        `StorePath::StorePath` refuses. A binary cache may serve another store directory than pynixd's
-        (`?store=`), and its narinfo names its paths in that directory.
+        Like Nix, it takes a spelling ``canonPath`` cleans (``/nix/store//x-foo/``) and refuses a base name
+        ``StorePath::StorePath`` refuses. A binary cache may serve another store directory than pynixd's
+        (``?store=``), and its narinfo names its paths in that directory.
         """
         if not path:
             raise ValueError("empty path is not a valid store path")
@@ -167,10 +167,10 @@ class StorePath:
 
     @classmethod
     def canonical_in_store(cls, path: str, directory: str) -> Self:
-        """*path* of the store at *directory*, as `StoreDirConfig::parseStorePathCanonical` (`store-dir-config.cc:34`).
+        """*path* of the store at *directory*, as ``StoreDirConfig::parseStorePathCanonical`` (``store-dir-config.cc:34``).
 
-        Only the spelling `printStorePath` writes: the store directory, one `/`, a base name `check_base` takes.
-        `/nix/store//x-foo` and `/nix/store/../x-foo` are refused, where `in_store` cleans them first. Both
+        Only the spelling ``printStorePath`` writes: the store directory, one ``/``, a base name :func:`check_base` takes.
+        ``/nix/store//x-foo`` and ``/nix/store/../x-foo`` are refused, where :meth:`in_store` cleans them first. Both
         refusals name the whole path, as Nix master does; Nix 2.35 named the text after the store directory in the
         second one (Lillecarl/nix#444).
         """
@@ -189,23 +189,23 @@ class StorePath:
 
     @classmethod
     def from_wire(cls, value: str, ctx: ReadContext) -> Self:  # noqa: ARG003 -- the store directory is still a global
-        """A path off the daemon wire, as `CommonProto::Serialise<StorePath>::read` (`common-protocol.cc:30`) reads it:
-        `parseStorePathCanonical`.
+        """A path off the daemon wire, as ``CommonProto::Serialise<StorePath>::read`` (``common-protocol.cc:30``) reads it:
+        ``parseStorePathCanonical``.
 
-        `ValueError` in Nix's words for anything else. A client names paths here, and pynixd names files after
-        them. An absent path (`std::optional<StorePath>`) is the empty string, which the optional reader answers
-        before this. Nix before 2.37 read with `parseStorePath`, which cleans `/nix/store/x/../y-foo` to a path;
-        every Nix writes `printStorePath`, so a client never sends a spelling only the old reader takes.
+        :exc:`ValueError` in Nix's words for anything else. A client names paths here, and pynixd names files after
+        them. An absent path (``std::optional<StorePath>``) is the empty string, which the optional reader answers
+        before this. Nix before 2.37 read with ``parseStorePath``, which cleans ``/nix/store/x/../y-foo`` to a path;
+        every Nix writes ``printStorePath``, so a client never sends a spelling only the old reader takes.
 
-        The reader of the string caps it first (`max_wire_length`).
+        The reader of the string caps it first (:meth:`max_wire_length`).
         """
         return cls.canonical_in_store(value, store_dir())
 
     @classmethod
     def max_wire_length(cls) -> int:
-        """`maxCanonicalStorePathLen` (`store-dir-config.hh:51`): the store directory, `/`, the longest base name.
+        """``maxCanonicalStorePathLen`` (``store-dir-config.hh:51``): the store directory, ``/``, the longest base name.
 
-        `CommonProto::Serialise<StorePath>::read` reads no longer string: it refuses one ("string is too long")
+        ``CommonProto::Serialise<StorePath>::read`` reads no longer string: it refuses one ("string is too long")
         before its bytes are read, so a client cannot make the daemon take a store path of any length. Nix 2.35
         read the string whole.
         """
@@ -213,15 +213,15 @@ class StorePath:
 
     @classmethod
     async def read_wire(cls, ctx: ReadContext) -> Self:
-        """`CommonProto::Serialise<StorePath>::read`: the string, capped, then `from_wire`."""
+        """``CommonProto::Serialise<StorePath>::read``: the string, capped, then :meth:`from_wire`."""
         return cls.from_wire(await ctx.reader.read_string(str, cls.max_wire_length()), ctx)
 
     def to_wire(self) -> str:
         """The whole path, which is what the daemon wire carries.
 
-        `CommonProto::Serialise<StorePath>::write` of Nix calls
-        `store.printStorePath`, and that is this. narinfo's `References:`
-        calls `to_string()` instead, which is `name` below -- a different
+        ``CommonProto::Serialise<StorePath>::write`` of Nix calls
+        ``store.printStorePath``, and that is this. narinfo's ``References:``
+        calls ``to_string()`` instead, which is :attr:`name` below -- a different
         codec, not a differently annotated field.
         """
         return str(self)
@@ -229,11 +229,11 @@ class StorePath:
     def to_json_value(self) -> str:
         """What JSON carries: the base name.
 
-        `adl_serializer<nix::StorePath>::to_json`, `src/libstore/path.cc:95`
-        of Nix, writes `storePath.to_string()`, and `from_json` builds one
-        straight back from that string. So a `Realisation`, which travels as
-        JSON, carries `abc-foo` where the binary wire carries
-        `/nix/store/abc-foo`.
+        ``adl_serializer<nix::StorePath>::to_json``, ``src/libstore/path.cc:95``
+        of Nix, writes ``storePath.to_string()``, and ``from_json`` builds one
+        straight back from that string. So a :class:`Realisation`, which travels as
+        JSON, carries ``abc-foo`` where the binary wire carries
+        ``/nix/store/abc-foo``.
 
         **This is the whole of issue #4 in one pair of methods.** One value,
         two codecs, and the form belongs to the codec rather than to the
@@ -245,10 +245,10 @@ class StorePath:
     def __get_pydantic_core_schema__(cls, _source: Any, _handler: Any) -> core_schema.CoreSchema:
         """Read either form, write the JSON one.
 
-        The instance arm comes first so a `StorePath` passes through; a string
+        The instance arm comes first so a :class:`StorePath` passes through; a string
         goes to the constructor, which takes the base name or the whole path,
         and checks neither: pynixd builds these values itself. The wire's
-        reader is `from_wire`.
+        reader is :meth:`from_wire`.
         """
         return core_schema.union_schema(
             [
@@ -274,7 +274,7 @@ class StorePath:
 
     @property
     def name(self) -> str:
-        """The base name: what Nix's `to_string()` answers."""
+        """The base name: what Nix's ``to_string()`` answers."""
         return Path(self._path).name
 
     def hash_part(self) -> str:
@@ -290,11 +290,11 @@ class StorePath:
         return self._path.endswith(".drv")
 
     def to_path(self) -> Path:
-        """The whole path, as a `pathlib.Path`."""
+        """The whole path, as a :class:`pathlib.Path`."""
         return Path(str(self))
 
     def with_store_prefix(self) -> StorePath:
-        """Return self: `__str__` already puts the store directory first."""
+        """Return self: :meth:`__str__` already puts the store directory first."""
         return self
 
     # ── str-adjacent helpers, on the base name ─────────────────────
@@ -319,13 +319,13 @@ class StorePath:
         return f"StorePath({inner})"
 
     def __eq__(self, other: object) -> bool:
-        """Only another `StorePath`.
+        """Only another :class:`StorePath`.
 
-        Not a `str`. A path and its text are different things, and the whole
+        Not a :class:`str`. A path and its text are different things, and the whole
         reason this class exists is that there is more than one text for one
-        path. `str(path) == text` says which text was meant.
+        path. ``str(path) == text`` says which text was meant.
 
-        `extrainfo` is a debugging note and is not part of the value, so two
+        :attr:`extrainfo` is a debugging note and is not part of the value, so two
         paths that differ only there are equal and hash alike.
         """
         if isinstance(other, StorePath):
@@ -356,14 +356,14 @@ class StorePath:
 
 
 class StoreBaseName(WireScalar):
-    """A store path spelled as its base name, `StorePath::to_string`, where the wire carries no store directory.
+    """A store path spelled as its base name, ``StorePath::to_string``, where the wire carries no store directory.
 
-    Read as `StorePath{readString(...)}` reads it (`daemon.cc:1065`): `ValueError` in Nix's words for a base name
+    Read as ``StorePath{readString(...)}`` reads it (``daemon.cc:1065``): :exc:`ValueError` in Nix's words for a base name
     that is no store path.
     """
 
     @classmethod
     def from_wire(cls, value: str, ctx: ReadContext) -> Self:  # noqa: ARG003 -- a base name names no store directory
-        """`StorePath::StorePath(std::string_view)`: `check_base`."""
+        """``StorePath::StorePath(std::string_view)``: :func:`check_base`."""
         check_base(value)
         return cls(value)
