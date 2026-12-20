@@ -1,7 +1,7 @@
 """The roots of what clients know: no collector takes a path this server told a client about, while one is there.
 
 Siso asks once for a blob and remembers the answer as long as it runs. A blob that is gone then fails the whole
-build: `Execute` answers FAILED_PRECONDITION, which Siso neither retries nor runs locally (`run_remote.go`).
+build: ``Execute`` answers FAILED_PRECONDITION, which Siso neither retries nor runs locally (``run_remote.go``).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ class HoldError(PynixdError):
 
 
 class Hold:
-    """Temporary roots that live while a connection does, and `LINGER_SECONDS` after the last one."""
+    """Temporary roots that live while a connection does, and :data:`LINGER_SECONDS` after the last one."""
 
     def __init__(self, session: Callable[[], TempRoots], linger: float = LINGER_SECONDS) -> None:
         self._session = session

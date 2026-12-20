@@ -71,7 +71,7 @@ class ActionTimeoutError(ActionError):
 
 
 class _Data:
-    """A `Source` over bytes in memory."""
+    """A :class:`Source` over bytes in memory."""
 
     def __init__(self, data: bytes) -> None:
         self._data = data
@@ -133,7 +133,7 @@ class Executor:
         allowed: frozenset[StorePath] | None = None,
         slot_of: StorePath | None = None,
     ) -> None:
-        """*allowed* is what the actions may read of the store, `None` for all. They may use the slot of *slot_of*."""
+        """*allowed* is what the actions may read of the store, ``None`` for all. They may use the slot of *slot_of*."""
         self._blobs = blobs
         self._hold = hold
         self._store = store
@@ -214,7 +214,7 @@ class Executor:
     async def _tools(self, command: re_pb2.Command, tree: Sequence[tuple[str, InputDirectory]]) -> _Tools:
         """The store paths that an action names and the runner, held. Its command must have each that it names.
 
-        Run without one, a command could succeed with another result (`__has_include`), and its digest would keep
+        Run without one, a command could succeed with another result (``__has_include``), and its digest would keep
         that. A file may name what no one reads, so what it names may be absent: the result says which.
         """
         prefix = store_prefix()
@@ -386,7 +386,7 @@ class Executor:
 
 
 def recorded(result: re_pb2.ActionResult, kind: str) -> frozenset[str] | None:
-    """The hash parts of store paths that a kept *result* says of *kind*, `None` when it says none."""
+    """The hash parts of store paths that a kept *result* says of *kind*, ``None`` when it says none."""
     for data in result.execution_metadata.auxiliary_metadata:
         if data.type_url == kind:
             return frozenset(data.value.decode().split())

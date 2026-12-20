@@ -57,7 +57,7 @@ class Provider(Protocol):
     """Recorded with each instance, so a row names who to ask about it."""
 
     async def launch(self, template: str, tags: Mapping[str, str], user_data: str) -> Machine:
-        """Start one machine of *template*; `NoCapacity` when none is free."""
+        """Start one machine of *template*; :exc:`NoCapacity` when none is free."""
         ...
 
     async def terminate(self, provider_id: str) -> None:

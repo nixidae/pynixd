@@ -1,7 +1,7 @@
 """The controller's postStart hook in a runner build pod (nixidae/nixidae#1560, spike).
 
-`python -I -m pynixd.provisioning.runner_ready READY` returns once READY exists. The kubelet creates the pod's
-next container, the runner, only after the hook returns, so the runner starts once `runner_wait` touched READY:
+``python -I -m pynixd.provisioning.runner_ready READY`` returns once READY exists. The kubelet creates the pod's
+next container, the runner, only after the hook returns, so the runner starts once :mod:`pynixd.provisioning.runner_wait` touched READY:
 after it wrote the files the runner mounts by subPath.
 """
 

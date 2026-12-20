@@ -1,8 +1,8 @@
 """vivarium's cloud API as a provider: a pynixd in a vivarium guest launches guests. nixidae/nixidae#1408.
 
-The guest's agent serves the API on a Unix socket (`vivarium.cloud = true`
+The guest's agent serves the API on a Unix socket (``vivarium.cloud = true``
 on the node), one request per connection. The routes are
-`vivarium_runner/cloud.py`'s.
+``vivarium_runner/cloud.py``'s.
 """
 
 from __future__ import annotations
