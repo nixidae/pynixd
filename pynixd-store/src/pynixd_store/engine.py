@@ -170,7 +170,7 @@ class StoreEngine:
     def files_of(self, path: StorePath | str) -> Path:
         """Where the files of valid *path* are, to read: a store over a lower store reads some there.
 
-        A write goes to :meth:`layout.real_path`, always this store's own directory.
+        A write goes to :meth:`layout.real_path <StoreLayout.real_path>`, always this store's own directory.
         """
         if not self.keeps_files:
             raise NoFiles(f"store {self._name} keeps no files on this machine, so '{magenta(path)}' has none here")

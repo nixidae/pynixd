@@ -633,7 +633,7 @@ node-pressure ``Evicted``. A build pod ended so did nothing wrong."""
 
 @dataclass(slots=True)
 class BuildPodWatch:
-    """What one watch of a build pod has seen (:meth:`KubernetesProvider.watch_build_pod`).
+    """What one watch of a build pod has seen (:meth:`KubernetesProvider._watch_build_pods`).
 
     The reason for an end is kept from each change, not read at the end: a pod can be gone by then. Measured:
     the scheduler preempted a build pod at 23:05:10, the kubelet killed it at 23:05:11, and a read at 23:05:23

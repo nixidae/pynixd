@@ -15,7 +15,7 @@ are not the same way. pynixd served one of them until issue nixidae/nixidae#215.
 is the one place that answers them. Four readers had the layout written into
 them before: :meth:`ensure_daemon` built the argument of the daemon, :func:`_adopt_store_dir`
 set the real directory, :func:`resolve_db_path` built the path of ``db.sqlite``, and
-:obj:`temp_roots.state_dir` built the path of ``temproots``. A relocated store breaks
+``temp_roots.state_dir`` built the path of ``temproots``. A relocated store breaks
 each one, and each one broke in its own way.
 
 :mod:`nix_daemon_protocol.store_dir` keeps the process-wide values that a codec
