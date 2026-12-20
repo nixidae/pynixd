@@ -1,5 +1,9 @@
 # pynixd
 
+A Nix daemon in Python. pynixd speaks the daemon protocol between Nix clients
+and remote builders. It deduplicates builds, caches path queries and schedules
+work across backends.
+
 ```{toctree}
 :maxdepth: 2
 :caption: Contents
