@@ -1,9 +1,9 @@
 """A root pynixd's own mount namespace, where a read-only store is writable.
 
-Nix's `tryEnterPrivateMountNamespace` and `remountReadOnlyWritable`
-(`libutil/linux/linux-namespaces.cc`): `nix` enters the namespace at start when
-it runs as root (`nix/main.cc`), and `LocalStore::makeStoreWritable`
-(`local-store.cc`) remounts the store there. NixOS mounts `/nix/store`
+Nix's ``tryEnterPrivateMountNamespace`` and ``remountReadOnlyWritable``
+(``libutil/linux/linux-namespaces.cc``): ``nix`` enters the namespace at start when
+it runs as root (``nix/main.cc``), and ``LocalStore::makeStoreWritable``
+(``local-store.cc``) remounts the store there. NixOS mounts ``/nix/store``
 read-only, so a daemonless pynixd needs both to open it.
 """
 
@@ -31,7 +31,7 @@ MS_NODIRATIME: Final = 2048
 MS_BIND: Final = 4096
 MS_RELATIME: Final = 1 << 21
 ST_NOSYMFOLLOW: Final = 0x2000
-"""`linux/statfs.h`; Python's `os` has no name for it."""
+"""``linux/statfs.h``; Python's :mod:`os` has no name for it."""
 
 LINUX: Final = sys.platform == "linux"
 # In a user namespace these flags are locked, and a remount that drops one fails with EPERM.
@@ -63,10 +63,10 @@ _NAMESPACE: Final = _Namespace()
 def enter_private() -> None:
     """Move this process to a mount namespace of its own, when it runs as root on Linux.
 
-    Call it before the process starts a thread: `unshare(CLONE_NEWNS)` fails
+    Call it before the process starts a thread: ``unshare(CLONE_NEWNS)`` fails
     with EINVAL in a process whose threads share its file system attributes.
     A failure leaves the process where it was, as Nix does: a writable store
-    needs no namespace, and `make_writable` refuses a read-only one.
+    needs no namespace, and :func:`make_writable` refuses a read-only one.
     """
     if not LINUX or os.geteuid() != 0 or _NAMESPACE.private:
         return
@@ -78,7 +78,7 @@ def enter_private() -> None:
 
 
 def remount_flags(statvfs_flags: int) -> int:
-    """The `mount` flags that remount a bind mount with these `statvfs` flags writable, and keep the rest."""
+    """The ``mount`` flags that remount a bind mount with these :func:`~os.statvfs` flags writable, and keep the rest."""
     flags = MS_REMOUNT | MS_BIND
     for kept, flag in _KEPT:
         if statvfs_flags & kept:
@@ -87,7 +87,7 @@ def remount_flags(statvfs_flags: int) -> int:
 
 
 def make_writable(path: Path) -> None:
-    """Remount *path* writable if its mount is read-only; only in the namespace `enter_private` made."""
+    """Remount *path* writable if its mount is read-only; only in the namespace :func:`enter_private` made."""
     if not LINUX:
         return
     found = os.statvfs(path).f_flag

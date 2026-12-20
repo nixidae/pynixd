@@ -1,28 +1,28 @@
 """pynixd's queries of the local Nix store database.
 
-A caller reads with `fetchone` and `fetchall`, writes in `transaction`, and
-holds a `Session` (`database.py`) for anything longer. The backend
-(`sqlite_db.SqliteBackend`) holds the connections; no driver is imported here.
+A caller reads with :meth:`fetchone` and :meth:`fetchall`, writes in :meth:`transaction`, and
+holds a :class:`Session` (``database.py``) for anything longer. The backend
+(:class:`sqlite_db.SqliteBackend`) holds the connections; no driver is imported here.
 
 Reference updates are batched writes into pynixd's own access table:
 heads only, never closures. Marking one path used to touch its whole
 transitive closure -- tens of thousands of rows in one write transaction
 against the daemon's own database, every few seconds -- for paths nobody
 observed. A row now means exactly "named in traffic"; anything untouched
-resolves its age from `registrationTime` instead. The access tracker never
-writes Nix's own tables: not even `registrationTime`, which Nix writes once at
-registration and `nix path-info` reports as the entry age. The one writer of
-Nix's tables is `store/register.py`, in an engine that writes.
+resolves its age from ``registrationTime`` instead. The access tracker never
+writes Nix's own tables: not even ``registrationTime``, which Nix writes once at
+registration and ``nix path-info`` reports as the entry age. The one writer of
+Nix's tables is ``store/register.py``, in an engine that writes.
 
 If the database can't be opened (permissions, missing file, wrong schema),
 logs a warning and becomes unavailable — callers fall back to the daemon.
 
-pynixd also keeps tables of its own in this file. `db_migrations` owns their
-schema and their version, and `open` migrates them. The two answers are
-separate: `active` says that Nix's tables are readable, and `schema.usable`
+pynixd also keeps tables of its own in this file. :mod:`db_migrations` owns their
+schema and their version, and :meth:`~LocalStoreDB.open` migrates them. The two answers are
+separate: :attr:`~LocalStoreDB.active` says that Nix's tables are readable, and :attr:`schema.usable`
 says that pynixd's tables are at the version this pynixd knows. A store can
 give the first and refuse the second, and then every fast path that reads
-`ValidPaths` still works.
+``ValidPaths`` still works.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ __all__ = ["DatabaseError", "LocalStoreDB", "RootAttribution", "Session", "SyncR
 MarkKind = Literal["runtime", "build"]
 """Which seed set a mark joins, and so which closure the flush expands.
 
-`runtime` is observed use: a path a client names. `build` is a decided
+``runtime`` is observed use: a path a client names. ``build`` is a decided
 build: the derivation plus the inputs its request names. Both expand to
 path lists at flush and upsert the same freshness column -- kind lives
 only at gather time, in which CTE runs, never in what is stored. The
@@ -101,7 +101,7 @@ class LocalStoreDB:
     """The store database: pynixd's queries over the connections of its backend.
 
     Operation types implement their own DB logic via ``execute_db(db)``.
-    `backend` holds the connections and everything that knows the engine.
+    :attr:`backend` holds the connections and everything that knows the engine.
 
     Use the async factory ``await LocalStoreDB.open(layout)`` to create. A
     caller that holds it for one block writes ``async with await
@@ -134,8 +134,8 @@ class LocalStoreDB:
         self.flush_retry_seconds = 1.0
         """The first backoff of a flush the database refused; it doubles.
 
-        A test sets 0. Patching `anyio.sleep` instead hung CI: the loop is
-        shared, and a leaked `flush_loop` spun on the patched sleep without
+        A test sets 0. Patching :func:`anyio.sleep` instead hung CI: the loop is
+        shared, and a leaked :meth:`flush_loop` spun on the patched sleep without
         yielding. nixidae/nixidae#1019."""
 
         self.pending_references: set[str] = set()
@@ -148,26 +148,26 @@ class LocalStoreDB:
         hundreds of seeds, not hundreds of thousands of paths, so
         queueing stays an in-memory set insert no matter the burst size.
 
-        Plain strings, because two `StorePath` classes reach this set and
-        the SQL statement wants the text. `pynixd_store.store_path.StorePath`
-        keeps the path without the `/nix/store/` prefix and adds it back
-        in `__str__`, and the wire `StorePath` is a `str` of the whole path.
+        Plain strings, because two :class:`StorePath` classes reach this set and
+        the SQL statement wants the text. :class:`pynixd_store.store_path.StorePath`
+        keeps the path without the ``/nix/store/`` prefix and adds it back
+        in :meth:`__str__`, and the wire :class:`StorePath` is a :class:`str` of the whole path.
         """
         self.pending_build_references: set[str] = set()
         """Seeds for build-closure expansion: decided derivations plus the
         inputs their requests name. The flush expands them over the build
         closure into the same access table runtime seeds reach: kind lives
-        in which closure runs, never in what is stored. See `MarkKind`.
+        in which closure runs, never in what is stored. See :class:`MarkKind`.
         """
 
         self.flush_scope: anyio.CancelScope | None = None
         self._flush_ended: anyio.Event | None = None
 
         self.schema = SchemaState(version=0, usable=False, reason="the schema was never checked")
-        """The state of the tables pynixd owns. `open` replaces it.
+        """The state of the tables pynixd owns. :meth:`~LocalStoreDB.open` replaces it.
 
-        It starts unusable, so a `LocalStoreDB` built by hand answers no query
-        that needs one of those tables. `active` alone cannot say: it reports
+        It starts unusable, so a :class:`LocalStoreDB` built by hand answers no query
+        that needs one of those tables. :attr:`active` alone cannot say: it reports
         that Nix's own tables are readable, which is a different question.
         """
 
@@ -181,7 +181,7 @@ class LocalStoreDB:
         """Where a bucket store keeps the NAR of each path."""
 
         self.links = LinkTables(self)
-        """The `.links` entry of each inode."""
+        """The ``.links`` entry of each inode."""
 
     async def __aenter__(self) -> Self:
         return self
@@ -200,7 +200,7 @@ class LocalStoreDB:
 
         Three callers want this and each built it by hand: no database file,
         a database that would not open, and a store this class must not read
-        at all (`EngineStore.refuses_a_database`).
+        at all (:obj:`EngineStore.refuses_a_database`).
         """
         return cls(
             db_path=None,
@@ -211,7 +211,7 @@ class LocalStoreDB:
 
     @property
     def backend(self) -> Backend:
-        """The engine of this database; `DatabaseError` when the store has none."""
+        """The engine of this database; :exc:`DatabaseError` when the store has none."""
         if self._backend is None:
             raise DatabaseError("the store has no database")
         return self._backend
@@ -222,7 +222,7 @@ class LocalStoreDB:
 
     @property
     def db_path(self) -> Path | None:
-        """The SQLite file, or `None` for a database that is not one."""
+        """The SQLite file, or ``None`` for a database that is not one."""
         return self._backend.db_path if isinstance(self._backend, SqliteBackend) else None
 
     @property
@@ -232,8 +232,8 @@ class LocalStoreDB:
 
     @property
     def synchronous(self) -> str | None:
-        """`pragma synchronous` for a writing connection: `NORMAL`, or `OFF` without `fsync-metadata`
-        (`local-store.cc:536`). `None` until the engine reads its settings; SQLite's default stands until then."""
+        """``pragma synchronous`` for a writing connection: ``NORMAL``, or ``OFF`` without ``fsync-metadata``
+        (``local-store.cc:536``). ``None`` until the engine reads its settings; SQLite's default stands until then."""
         return self._synchronous
 
     @synchronous.setter
@@ -243,22 +243,22 @@ class LocalStoreDB:
             self._backend.synchronous = mode
 
     def sync_reader(self) -> SyncReader | None:
-        """A read-only connection for one client session, or `None` when none.
+        """A read-only connection for one client session, or ``None`` when none.
 
         The caller owns it and closes it when the session ends. A store with
-        no readable database gets `None`, and every caller then keeps the
-        pooled `aiosqlite` path. The connection is opened by the first query,
-        and `SyncReader` refuses and reports `None` from there if the store
-        will not give one, so a store that only `aiosqlite` can read still
+        no readable database gets ``None``, and every caller then keeps the
+        pooled :mod:`aiosqlite` path. The connection is opened by the first query,
+        and :class:`SyncReader` refuses and reports ``None`` from there if the store
+        will not give one, so a store that only :mod:`aiosqlite` can read still
         answers every query over the pool.
         """
         return None if self._backend is None else self._backend.sync_reader()
 
     @asynccontextmanager
     async def connection(self) -> AsyncIterator[Session]:
-        """A pooled connection for one block; a refusal of the database raises `DatabaseError`.
+        """A pooled connection for one block; a refusal of the database raises :exc:`DatabaseError`.
 
-        A write in the block goes in `session.transaction()`, or `transaction` here for a block that only writes.
+        A write in the block goes in :meth:`~Session.transaction`, or :meth:`transaction` here for a block that only writes.
         """
         async with self.backend.connection() as session:
             yield session
@@ -270,11 +270,11 @@ class LocalStoreDB:
             yield session
 
     def snapshot(self) -> AbstractAsyncContextManager[Session]:
-        """One read transaction on a connection of its own (`Database.snapshot`)."""
+        """One read transaction on a connection of its own (:meth:`Database.snapshot`)."""
         return self.backend.database().snapshot()
 
     def sync_session(self, *, write: bool = False) -> AbstractContextManager[SyncSession]:
-        """A worker thread's own connection (`Database.sync_session`)."""
+        """A worker thread's own connection (:meth:`Database.sync_session`)."""
         return self.backend.database().sync_session(write=write)
 
     async def fetchone(self, sql: str, params: Params = ()) -> Row | None:
@@ -359,9 +359,9 @@ class LocalStoreDB:
         layout: StoreLayout,
         reference_flush_interval: float = _DEFAULT_REFERENCE_FLUSH_INTERVAL,
     ) -> LocalStoreDB:
-        """Open the store database that *backend* holds, or raise `DatabaseError`.
+        """Open the store database that *backend* holds, or raise :exc:`DatabaseError`.
 
-        Not `open`, which never raises: a store whose database is a server has no daemon to fall back to,
+        Not :meth:`open`, which never raises: a store whose database is a server has no daemon to fall back to,
         so a server that refuses stops the start. The backend is closed before the error goes out.
         """
         instance = cls(
@@ -397,12 +397,12 @@ class LocalStoreDB:
     # non-operation code (GC, build planner, http cache).
 
     async def query_paths_not_referenced_since(self, max_age_seconds: int) -> StorePathSet | None:
-        """The paths nothing has referenced for `max_age_seconds`, for an LRU collector.
+        """The paths nothing has referenced for *max_age_seconds*, for an LRU collector.
 
-        This replaces `query_stale_paths`, which asked the same question of
-        `ValidPaths.registrationTime`. Nothing called it, and the column it
-        read answers two questions at once. `PynixdPathAccess` answers one,
-        and `registrationTime` answers for the paths the tracker never saw:
+        This replaces ``query_stale_paths``, which asked the same question of
+        ``ValidPaths.registrationTime``. Nothing called it, and the column it
+        read answers two questions at once. ``PynixdPathAccess`` answers one,
+        and ``registrationTime`` answers for the paths the tracker never saw:
         the effective time is the access row when one exists, else the
         registration time.
 
@@ -432,7 +432,7 @@ class LocalStoreDB:
         pairs would work but store an order of magnitude more -- and the
         table drops with the connection. Read-only throughout: the temp
         schema is the only thing written, and it never leaves the session.
-        `None` when the database cannot answer.
+        ``None`` when the database cannot answer.
         """
         if not self.active:
             return None
@@ -483,9 +483,9 @@ class LocalStoreDB:
     async def query_closure(
         self, paths: Iterable[str], *, keep_derivations: bool, keep_outputs: bool, keep_produced: bool
     ) -> set[str]:
-        """The valid paths Nix's `markAlive` keeps for *paths* (`gc.cc:598`), in one query.
+        """The valid paths Nix's ``markAlive`` keeps for *paths* (``gc.cc:598``), in one query.
 
-        *keep_produced* adds pynixd's edge to each `.drv` a derivation produced (`LivenessSql.produced_edge`).
+        *keep_produced* adds pynixd's edge to each ``.drv`` a derivation produced (:attr:`LivenessSql.produced_edge`).
         """
         sql = self.sql.liveness
         async with self.connection() as db:
@@ -501,12 +501,12 @@ class LocalStoreDB:
         return {row[0] for row in rows}
 
     async def query_referrer_closure(self, paths: Iterable[str]) -> set[str] | None:
-        """The paths that reference `paths`, transitively, seeds included.
+        """The paths that reference *paths*, transitively, seeds included.
 
         The planner closes its delete set under this, because Nix refuses a
         named path whose referrer is not named in the same request
-        (`gc.cc:653`). A referrer of a dead path is itself dead: a live
-        referrer would keep its references alive. `None` when the database
+        (``gc.cc:653``). A referrer of a dead path is itself dead: a live
+        referrer would keep its references alive. ``None`` when the database
         cannot answer, and the planner plans nothing on that.
         """
         if not self.active or not self.schema.usable:
@@ -520,7 +520,7 @@ class LocalStoreDB:
             return None
 
     async def query_weights(self, paths: Iterable[str]) -> dict[str, tuple[int, int | None]] | None:
-        """`(nar_size, last_referenced)` for each of `paths` the store holds.
+        """``(nar_size, last_referenced)`` for each of *paths* the store holds.
 
         The planner weighs its candidates by size and age, and this is the
         one read of both per pass: indexed, and bounded by the candidate set.
@@ -529,8 +529,8 @@ class LocalStoreDB:
         The date is the access row when one exists, else the registration
         time -- the same resolution the staleness query uses, so the planner
         and the weigher never disagree about a path's age. A path neither
-        table dates carries `None`, which the caller treats as age zero
-        rather than as old. Paths outside `ValidPaths` are absent. `None`
+        table dates carries ``None``, which the caller treats as age zero
+        rather than as old. Paths outside ``ValidPaths`` are absent. ``None``
         when the database cannot answer.
         """
         if not self.active or not self.schema.usable:
@@ -544,7 +544,7 @@ class LocalStoreDB:
             return None
 
     async def checkpoint_wal(self) -> bool:
-        """Checkpoint the WAL (`SqliteBackend.checkpoint_wal`). `False` when this store has no database to checkpoint."""
+        """Checkpoint the WAL (:meth:`SqliteBackend.checkpoint_wal`). ``False`` when this store has no database to checkpoint."""
         if self._backend is None or self.read_only:
             return False
         return await self._backend.checkpoint_wal()
@@ -553,7 +553,7 @@ class LocalStoreDB:
         """Drop the rows for paths the store no longer holds. Returns the count.
 
         This is the join that keeping pynixd's tables inside Nix's database
-        buys: one statement compares `PynixdPathAccess` against `ValidPaths`.
+        buys: one statement compares ``PynixdPathAccess`` against ``ValidPaths``.
         Without it the table grows for ever, because a path that the garbage
         collector deletes leaves its access time behind.
         """
@@ -573,24 +573,24 @@ class LocalStoreDB:
     # ── Last reference times ──────────────────────────────────────────
 
     def mark_path(self, path: StorePath | str, kind: MarkKind = "runtime") -> None:
-        """Note that something referenced `path` just now."""
+        """Note that something referenced *path* just now."""
         self.mark_paths((path,), kind=kind)
 
     def mark_paths(self, paths: Iterable[StorePath | str], kind: MarkKind = "runtime") -> None:
-        """Queue each of `paths` as a seed for the next flush.
+        """Queue each of *paths* as a seed for the next flush.
 
         Seeds only: the flush expands each seed over its closure -- the
-        runtime closure for `runtime` seeds, the build closure for `build`
+        runtime closure for ``runtime`` seeds, the build closure for ``build``
         seeds -- and upserts the union. A burst of queries names hundreds
         of seeds, not hundreds of thousands of paths, so queueing stays
         an in-memory set insert no matter the burst size.
 
-        `kind` picks the seed set. Serving a path queues it for runtime
+        *kind* picks the seed set. Serving a path queues it for runtime
         expansion; the scheduler queues a decided build's derivation plus
         its declared inputs for build expansion. The default keeps every
         existing caller on the runtime queue.
 
-        The write happens later. `flush_loop` drains the queues every few
+        The write happens later. :meth:`flush_loop` drains the queues every few
         seconds, so a burst of queries costs two closure reads and
         small chunked writes, not one write per path.
         """
@@ -603,11 +603,11 @@ class LocalStoreDB:
 
         The queues hold seeds, not paths: runtime seeds expand over the
         runtime closure, build seeds over the build closure, both through
-        read-only walks, and one table takes the union. `ValidPaths`
-        `registrationTime` is read, never written: Nix writes it once at
-        registration, stock `nix-collect-garbage --delete-older-than`
+        read-only walks, and one table takes the union. ``ValidPaths``
+        ``registrationTime`` is read, never written: Nix writes it once at
+        registration, stock ``nix-collect-garbage --delete-older-than``
         reads it as entry age, and pynixd needs no code for either.
-        `PynixdPathAccess` is the column that says what pynixd saw, and
+        ``PynixdPathAccess`` is the column that says what pynixd saw, and
         it is the only column pynixd writes. Issue
         nixidae/nixidae#205 has the whole argument; issue #65 picks
         the closure by context.
@@ -676,7 +676,7 @@ class LocalStoreDB:
                 await anyio.sleep(self.flush_retry_seconds * (1 << attempt))
 
     async def _expand_closure(self, db: Session, query: str, seeds: set[str]) -> set[str]:
-        """The closure of `seeds` under `query`, as path strings."""
+        """The closure of *seeds* under *query*, as path strings."""
         return {str(row[0]) for row in await db.fetchall(query, (self.sql.codec.path_set(sorted(seeds)),))}
 
     def start(self, background: Background) -> None:
@@ -686,7 +686,7 @@ class LocalStoreDB:
         self.flush_scope = background.spawn(self.flush_loop, anyio.Event())
 
     async def flush_loop(self, ended: anyio.Event) -> None:
-        """Flush every interval. `close` flushes what is left."""
+        """Flush every interval. :meth:`close` flushes what is left."""
         # Set here, not in `start`: a task cancelled before its first step never runs, and never sets *ended*.
         self._flush_ended = ended
         try:
@@ -720,18 +720,18 @@ class LocalStoreDB:
 
 
 def resolve_db_path(layout: StoreLayout) -> Path | None:
-    """The `db.sqlite` of a store, or `None` when there is none to use.
+    """The ``db.sqlite`` of a store, or ``None`` when there is none to use.
 
-    Returns `None` rather than raising. `LocalStoreDB.open` is what decides
+    Returns ``None`` rather than raising. :meth:`LocalStoreDB.open` is what decides
     whether the SQLite fast paths are available, so a store pynixd cannot
     read has to degrade and not stop the daemon.
 
-    This used to `mkdir(parents=True)` the database directory whenever the
-    file was missing, and let the `OSError` out. Two things went wrong with
+    This used to ``mkdir(parents=True)`` the database directory whenever the
+    file was missing, and let the :exc:`OSError` out. Two things went wrong with
     that. A store root pynixd may not write -- a read-only file system, or a
-    store owned by another user -- raised straight out of `open` and took the
+    store owned by another user -- raised straight out of :meth:`~LocalStoreDB.open` and took the
     daemon's startup with it. And a path that holds no Nix store at all got
-    `nix/var/nix/db/` created inside it by a function named "resolve".
+    ``nix/var/nix/db/`` created inside it by a function named "resolve".
 
     The directory is still created, because pynixd creates the database
     there when it serves the store. A failure to create it means the fast

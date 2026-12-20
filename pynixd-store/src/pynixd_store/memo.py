@@ -1,10 +1,10 @@
 """A memo bounded by bytes and by idle time, that joins concurrent misses. nixidae/nixidae#1761.
 
-Loop-only: every method runs on the event loop and holds no `await` between
+Loop-only: every method runs on the event loop and holds no ``await`` between
 reading and writing its tables, so it takes no lock. A worker thread may
 compute a value, but only its caller on the loop inserts it.
 
-Not `cachetools.TTLCache`: its expiry is fixed when an entry is inserted, and
+Not :class:`cachetools.TTLCache`: its expiry is fixed when an entry is inserted, and
 here a hit resets it, so a closure in steady use never expires.
 """
 
@@ -131,7 +131,7 @@ class Memo[T]:
     async def get_or_compute(self, key: str, compute: Callable[[], Awaitable[T | None]]) -> T | None:
         """The kept value, else *compute*'s, computed once however many callers miss at once.
 
-        `None` is shared with the callers waiting then, and not kept. A cancelled or failed owner keeps nothing and
+        ``None`` is shared with the callers waiting then, and not kept. A cancelled or failed owner keeps nothing and
         wakes its waiters, and one of them computes again: no waiter hangs, and none inherits the owner's
         cancellation or error.
         """

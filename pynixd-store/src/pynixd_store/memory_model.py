@@ -1,6 +1,6 @@
 """A build's peak memory as a function of its cores, fitted from its history (nixidae/nixidae#1558).
 
-`peak(cores) = base + per_core * cores`. Placement reads it to give a builder the most cores whose peak fits
+``peak(cores) = base + per_core * cores``. Placement reads it to give a builder the most cores whose peak fits
 the builder's free memory, so the same derivation gets 64 cores on a roomy host and 8 on a starved one, and
 nothing sticky is stored.
 """
@@ -25,7 +25,7 @@ class MemoryPoint:
     peak_bytes: int
     killed: bool = False
     whole: bool = True
-    """The peak counts every process of the build (a cgroup). `False`: the largest single process (`rusage`)."""
+    """The peak counts every process of the build (a cgroup). ``False``: the largest single process (``rusage``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +37,7 @@ class MemoryModel:
         return math.ceil(self.base_bytes + self.per_core_bytes * cores)
 
     def most_cores_within(self, room_bytes: int, ceiling: int) -> int | None:
-        """The most cores, at most *ceiling*, whose peak fits *room_bytes*; `None` when not even 1 core fits."""
+        """The most cores, at most *ceiling*, whose peak fits *room_bytes*; ``None`` when not even 1 core fits."""
         if self.peak(1) > room_bytes:
             return None
         if self.per_core_bytes <= 0:
@@ -52,7 +52,7 @@ class MemoryModel:
 
 
 def fit(points: Iterable[MemoryPoint]) -> MemoryModel | None:
-    """The model of *points*, or `None` when no attempt measured its memory.
+    """The model of *points*, or ``None`` when no attempt measured its memory.
 
     The median peak of each core count is one point. Two or more core counts give the least-squares slope; one
     gives a line through zero, which overestimates above that count. A slope down is noise: the highest peak
@@ -60,7 +60,7 @@ def fit(points: Iterable[MemoryPoint]) -> MemoryModel | None:
     from before pynixd stored them) counts only when no other does: its median peak, at any cores.
 
     A single process's peak counts only when no attempt measured the whole build. On sg1 nix-store peaked at
-    1.2 GB by `rusage` at 32 cores and 5.2 GB by cgroup at 8, and the fit of both expected 0.7 GB.
+    1.2 GB by ``rusage`` at 32 cores and 5.2 GB by cgroup at 8, and the fit of both expected 0.7 GB.
     """
     measured = [p for p in points if p.peak_bytes > 0]
     whole = any(p.whole and not p.killed for p in measured)
