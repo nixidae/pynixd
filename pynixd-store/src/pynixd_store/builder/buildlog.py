@@ -1,4 +1,4 @@
-"""The builder's output as Nix's log lines: `BuildLog::operator()` (`build/build-log.cc:11`)."""
+"""The builder's output as Nix's log lines: ``BuildLog::operator()`` (``build/build-log.cc:11``)."""
 
 from __future__ import annotations
 
@@ -7,17 +7,17 @@ from collections import deque
 from . import jsonlog
 
 Output = str | jsonlog.Event
-"""A log line, or what a `@nix` line asks for."""
+"""A log line, or what a ``@nix`` line asks for."""
 
 
 class BuildLog:
     """Cuts the builder's bytes into lines.
 
-    A `\\r` that a `\\n` does not follow moves the column back to the start, and
+    A ``\\r`` that a ``\\n`` does not follow moves the column back to the start, and
     later bytes overwrite the line from there, as a terminal shows a progress bar.
-    `tail` keeps the last *max_tail_lines* lines, which a failure message shows.
-    A `@nix` line the handler consumes is no line and stays out of the tail
-    (`BuildLog::flushLine`, `build/build-log.cc:39`).
+    :attr:`tail` keeps the last *max_tail_lines* lines, which a failure message shows.
+    A ``@nix`` line the handler consumes is no line and stays out of the tail
+    (``BuildLog::flushLine``, ``build/build-log.cc:39``).
     """
 
     def __init__(self, max_tail_lines: int = 0) -> None:
@@ -49,7 +49,7 @@ class BuildLog:
         return lines
 
     def flush(self) -> list[Output]:
-        """The last line, which no newline ended (`BuildLog::flush`)."""
+        """The last line, which no newline ended (``BuildLog::flush``)."""
         return self._take() if self._line else []
 
     def _write(self, part: bytes) -> None:

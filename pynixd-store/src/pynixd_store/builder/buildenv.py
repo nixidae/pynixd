@@ -1,8 +1,8 @@
-"""`builtin:buildenv` (`builtins/buildenv.cc`) in the sandbox helper: the symlink tree of a user environment.
+"""``builtin:buildenv`` (``builtins/buildenv.cc``) in the sandbox helper: the symlink tree of a user environment.
 
-The helper runs this inside the chroot as the sandbox user, as `runChild` runs a
-builtin (`unix/build/derivation-builder.cc:994`). Its warnings are `@nix` lines,
-because `runChild` installs Nix's JSON logger first (`:997`).
+The helper runs this inside the chroot as the sandbox user, as ``runChild`` runs a
+builtin (``unix/build/derivation-builder.cc:994``). Its warnings are ``@nix`` lines,
+because ``runChild`` installs Nix's JSON logger first (``:997``).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     from .spec import BuildenvSpec
 
-#: The entries `createLinks` leaves out of a profile (`buildenv.cc:69`), matched on the whole source path.
+#: The entries ``createLinks`` leaves out of a profile (``buildenv.cc:69``), matched on the whole source path.
 SKIPPED = (
     "/propagated-build-inputs",
     "/nix-support",
@@ -45,14 +45,14 @@ class BuildenvError(Exception):
 
 
 def path_fmt(path: str) -> str:
-    """`PathFmt` (`fmt.hh:114`) as a `HintFmt` argument: quoted, then magenta."""
+    """``PathFmt`` (``fmt.hh:114``) as a ``HintFmt`` argument: quoted, then magenta."""
     return magenta(f'"{path}"')
 
 
 def packages(derivations: str) -> list[Package] | None:
-    """The `derivations` attribute as `builtinBuildenv` reads it (`buildenv.cc:189`).
+    """The ``derivations`` attribute as ``builtinBuildenv`` reads it (``buildenv.cc:189``).
 
-    `None` where Nix's `stoi` or `stoul` throws, or where Nix reads past the last word.
+    ``None`` where Nix's ``stoi`` or ``stoul`` throws, or where Nix reads past the last word.
     """
     words = [w for w in re.split(r"[ \t\n\r]", derivations) if w]
     out: list[Package] = []
@@ -69,7 +69,7 @@ def packages(derivations: str) -> list[Package] | None:
 
 
 def _key(path: str) -> tuple[bytes, ...]:
-    """The order of `std::filesystem::path`: element by element, bytes compared as `memcmp` does."""
+    """The order of ``std::filesystem::path``: element by element, bytes compared as ``memcmp`` does."""
     parts = [part for part in os.fsencode(path).split(b"/") if part]
     return (*((b"/",) if path.startswith("/") else ()), *parts, *((b"",) if path.endswith("/") and parts else ()))
 
@@ -79,7 +79,7 @@ def _join(directory: str, name: str) -> str:
 
 
 def write_message(level: int, text: str) -> None:
-    """`JSONLogger::log`. Not `fetchurl.log_message`: the daemon imports this module, and that one loads curl."""
+    """``JSONLogger::log``. Not ``fetchurl.log_message``: the daemon imports this module, and that one loads curl."""
     event = {"action": "msg", "level": level, "msg": text}
     line = "@nix " + json.dumps(event, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
     os.write(2, line.encode(errors="replace"))
@@ -94,7 +94,7 @@ def _system_error(e: OSError, what: str) -> BuildenvError:
 
 
 def _maybe(stat_call: Callable[[str], os.stat_result], path: str) -> os.stat_result | None:
-    """`maybeStat` and `maybeLstat` (`file-system.cc:186`): no file is `None`."""
+    """``maybeStat`` and ``maybeLstat`` (``file-system.cc:186``): no file is ``None``."""
     try:
         return stat_call(path)
     except (FileNotFoundError, NotADirectoryError):
@@ -120,10 +120,10 @@ def _symlink(target: str, link: str) -> None:
 def _create_links(
     priorities: dict[str, int], src_dir: str, dst_dir: str, priority: int, *, root: str, depth: int = 0
 ) -> None:
-    """`createLinks` (`buildenv.cc:36`). Entries come in directory order, as `DirectoryIterator` gives them.
+    """``createLinks`` (``buildenv.cc:36``). Entries come in directory order, as ``DirectoryIterator`` gives them.
 
     *root* is the profile's directory and *depth* the number of directories between it and *dst_dir*. Nix since
-    2.37 builds the profile in memory and refuses an entry as deep as `narMaxDepth` (`buildenv.cc:78`): such a
+    2.37 builds the profile in memory and refuses an entry as deep as ``narMaxDepth`` (``buildenv.cc:78``): such a
     profile has no NAR. Nix before it built the tree on disk and failed when it dumped the output.
     """
     try:
@@ -191,7 +191,7 @@ def _create_links(
 
 
 def build_profile(out: str, pkgs: list[Package]) -> None:
-    """`buildProfile` (`buildenv.cc:124`) into the directory *out*."""
+    """``buildProfile`` (``buildenv.cc:124``) into the directory *out*."""
     priorities: dict[str, int] = {}
     done: set[tuple[bytes, ...]] = set()
     postponed: dict[tuple[bytes, ...], str] = {}
@@ -226,7 +226,7 @@ def build_profile(out: str, pkgs: list[Package]) -> None:
 
 
 def run(spec: BuildenvSpec) -> None:
-    """`builtinBuildenv` (`buildenv.cc:173`), after `enterChroot`. Exits the process."""
+    """``builtinBuildenv`` (``buildenv.cc:173``), after ``enterChroot``. Exits the process."""
     out = spec["out"]
     if out is None:
         # `ctx.outputs.at("out")` throws `std::out_of_range`: `runChild` writes its `what()` alone.

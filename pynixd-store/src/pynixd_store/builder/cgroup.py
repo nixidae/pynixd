@@ -1,8 +1,8 @@
 """A cgroup per build, below pynixd's own when that one is delegated to it (nixidae/nixidae#1187).
 
 cgroup v2 lets no cgroup that holds a process enable a controller for its children, so pynixd first moves
-its own processes into a `pynixd` leaf, as Nix's daemon moves itself into `nix-daemon` (`daemon.cc:266`).
-The helper joins the build's cgroup itself (`child.py`), before it forks the builder.
+its own processes into a ``pynixd`` leaf, as Nix's daemon moves itself into ``nix-daemon`` (``daemon.cc:266``).
+The helper joins the build's cgroup itself (``child.py``), before it forks the builder.
 """
 
 from __future__ import annotations
@@ -30,13 +30,13 @@ if TYPE_CHECKING:
 ROOT = Path("/sys/fs/cgroup")
 LEAF = "pynixd"
 CONTROLLERS = ("cpu", "memory", "io")
-#: `cpu.idle` (Linux 5.15) makes the group SCHED_IDLE; `cpu.weight` 1 is the floor where it is absent.
+#: ``cpu.idle`` (Linux 5.15) makes the group SCHED_IDLE; ``cpu.weight`` 1 is the floor where it is absent.
 LOWEST = (("cpu.weight", "1"), ("cpu.idle", "1"), ("io.weight", "default 1"))
 REMOVE_TRIES = 100
 REMOVE_PAUSE = 0.01
-"""Seconds between two tries of `rmdir`: the kernel keeps a cgroup busy until each killed process is gone."""
+"""Seconds between two tries of ``rmdir``: the kernel keeps a cgroup busy until each killed process is gone."""
 SETTLE_SECONDS = 2.0
-"""How long `_base` keeps moving processes into the leaf. The functional suite's workers fork at once at its start,
+"""How long :func:`_base` keeps moving processes into the leaf. The functional suite's workers fork at once at its start,
 and a fixed ten tries with no pause lose that race: every build of the process then runs without a cgroup."""
 SETTLE_PAUSE = 0.005
 
@@ -45,11 +45,11 @@ _serial = itertools.count()
 
 
 GUEST = Path(ROOT, "build")
-"""The build's cgroup in the build VM. `nix/krun/init.c` makes it and gives it to the build's uid."""
+"""The build's cgroup in the build VM. ``nix/krun/init.c`` makes it and gives it to the build's uid."""
 
 
 def own_cgroup(proc_self_cgroup: str) -> str | None:
-    """The v2 path in `/proc/self/cgroup`: the line `0::<path>`."""
+    """The v2 path in ``/proc/self/cgroup``: the line ``0::<path>``."""
     for line in proc_self_cgroup.splitlines():
         if line.startswith("0::"):
             return line[3:]
@@ -57,9 +57,9 @@ def own_cgroup(proc_self_cgroup: str) -> str | None:
 
 
 def delegation(proc_self_cgroup: str) -> Path | None:
-    """The cgroup this process's builds go below: its own, or the parent of the `pynixd` leaf it moved into.
+    """The cgroup this process's builds go below: its own, or the parent of the ``pynixd`` leaf it moved into.
 
-    Under systemd that is the unit's cgroup. In a container with its own cgroup namespace it is `ROOT`.
+    Under systemd that is the unit's cgroup. In a container with its own cgroup namespace it is :data:`ROOT`.
     """
     path = own_cgroup(proc_self_cgroup)
     if path is None:
@@ -70,7 +70,7 @@ def delegation(proc_self_cgroup: str) -> Path | None:
 
 
 def quota_cores(cpu_max_texts: list[str]) -> int | None:
-    """The cores the tightest of these `cpu.max` quotas allows, rounded up; `None` when none sets one."""
+    """The cores the tightest of these ``cpu.max`` quotas allows, rounded up; ``None`` when none sets one."""
     limits = []
     for text in cpu_max_texts:
         quota, _, period = text.strip().partition(" ")
@@ -81,12 +81,12 @@ def quota_cores(cpu_max_texts: list[str]) -> int | None:
 
 @functools.cache
 def default_cores() -> int:
-    """The cores a build gets when `cores` is 0. It reads files: `instance.preload` calls it first, in a thread.
+    """The cores a build gets when ``cores`` is 0. It reads files: :func:`instance.preload` calls it first, in a thread.
 
-    NIX-DEVIATION (#27): `getDefaultCores` (`globals.cc:183`) takes the `cpu.max` quota of the daemon's own cgroup
-    (`getMaxCPU`, `current-process.cc:27`), else every core of the host. pynixd moves itself into a `pynixd` leaf
+    NIX-DEVIATION (#27): ``getDefaultCores`` (``globals.cc:183``) takes the ``cpu.max`` quota of the daemon's own cgroup
+    (``getMaxCPU``, ``current-process.cc:27``), else every core of the host. pynixd moves itself into a ``pynixd`` leaf
     that has no quota, and a pod's limit sits on an ancestor, so pynixd takes the tightest quota of its cgroup and
-    every ancestor, and the CPU affinity besides. With the host's cores, a pod's build runs `make -j<host cores>`
+    every ancestor, and the CPU affinity besides. With the host's cores, a pod's build runs ``make -j<host cores>``
     and runs out of memory (nixidae/nixidae#1558). Read once per process: a limit that changes needs a restart.
     """
     cores = os.process_cpu_count() or 1
@@ -99,7 +99,7 @@ def default_cores() -> int:
 
 
 def cgroup_cores(root: Path, path: str) -> int | None:
-    """The cores that the `cpu.max` of cgroup *path* under *root*, and of each ancestor, allow; `None` for no quota."""
+    """The cores that the ``cpu.max`` of cgroup *path* under *root*, and of each ancestor, allow; ``None`` for no quota."""
     texts = []
     directory = root / path.lstrip("/")
     for candidate in (directory, *directory.parents):
@@ -112,7 +112,7 @@ def cgroup_cores(root: Path, path: str) -> int | None:
 
 @functools.cache
 def _base() -> Path | None:
-    """The delegated cgroup that build cgroups go below, made ready once per process; `None` when there is none."""
+    """The delegated cgroup that build cgroups go below, made ready once per process; ``None`` when there is none."""
     try:
         own = delegation(Path("/proc/self/cgroup").read_text())
     except OSError:
@@ -169,12 +169,12 @@ def _make() -> Path | None:
 
 
 def _fields(text: str) -> dict[str, int]:
-    """`key value` lines, as `cpu.stat` holds them."""
+    """``key value`` lines, as ``cpu.stat`` holds them."""
     return {key: int(value) for key, value in (line.split() for line in text.splitlines() if line)}
 
 
 def io_bytes(io_stat: str) -> tuple[int, int]:
-    """The bytes read and written, summed over the devices of `io.stat`."""
+    """The bytes read and written, summed over the devices of ``io.stat``."""
     read = written = 0
     for line in io_stat.splitlines():
         for word in line.split()[1:]:
@@ -187,7 +187,7 @@ def io_bytes(io_stat: str) -> tuple[int, int]:
 
 
 def stall_us(pressure: str) -> int:
-    """The `total=` of the `some` line: microseconds in which at least one task waited."""
+    """The ``total=`` of the ``some`` line: microseconds in which at least one task waited."""
     for line in pressure.splitlines():
         kind, *words = line.split()
         if kind == "some":
@@ -196,7 +196,7 @@ def stall_us(pressure: str) -> int:
 
 
 def _stall(path: Path) -> int | None:
-    """`None` without PSI: the kernel has no `CONFIG_PSI`, or boots with `psi=0`."""
+    """``None`` without PSI: the kernel has no ``CONFIG_PSI``, or boots with ``psi=0``."""
     try:
         return stall_us(path.read_text())
     except OSError:
@@ -221,10 +221,10 @@ def sample(path: Path, at_ms: int) -> UsageSample:
 
 
 async def sample_every(path: Path, seconds: float, into: list[UsageSample], *, in_thread: bool = True) -> None:
-    """Append a `sample` of *path* to *into* every *seconds*, until cancelled.
+    """Append a :func:`sample` of *path* to *into* every *seconds*, until cancelled.
 
-    `in_thread=False` reads on the loop: a process that ran `unshare(CLONE_NEWPID)` gets
-    EINVAL from `clone(CLONE_THREAD)`, so the helper can start no thread.
+    ``in_thread=False`` reads on the loop: a process that ran ``unshare(CLONE_NEWPID)`` gets
+    EINVAL from ``clone(CLONE_THREAD)``, so the helper can start no thread.
     """
     started = time.monotonic()
     while True:
@@ -240,7 +240,7 @@ async def sample_every(path: Path, seconds: float, into: list[UsageSample], *, i
 
 
 def _sample_populated(path: Path, at_ms: int) -> UsageSample | None:
-    """A `sample`, or `None` while the cgroup holds no process: before the helper joins and after the build ends."""
+    """A :func:`sample`, or ``None`` while the cgroup holds no process: before the helper joins and after the build ends."""
     if "populated 1" not in (path / "cgroup.events").read_text():
         return None
     return sample(path, at_ms)
@@ -302,7 +302,7 @@ async def _remove(path: Path) -> None:
 
 @contextlib.asynccontextmanager
 async def build_cgroup() -> AsyncIterator[Path | None]:
-    """A new cgroup for one build, or `None`; on exit every process in it is killed and the cgroup removed."""
+    """A new cgroup for one build, or ``None``; on exit every process in it is killed and the cgroup removed."""
     path = await anyio.to_thread.run_sync(_make)
     try:
         yield path
