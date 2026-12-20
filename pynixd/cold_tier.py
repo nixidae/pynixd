@@ -1,10 +1,10 @@
-"""The collector's cold tier: an `s3://` store the local store's paths go to before they leave. nixidae/nixidae#1417.
+"""The collector's cold tier: an ``s3://`` store the local store's paths go to before they leave. nixidae/nixidae#1417.
 
-One invariant: a narinfo in the bucket means its whole closure is in the bucket or in a `gc_stable`
-store. `upload_closure` keeps it by uploading references first and stopping at the first refusal, so
+One invariant: a narinfo in the bucket means its whole closure is in the bucket or in a :attr:`gc_stable`
+store. :meth:`upload_closure` keeps it by uploading references first and stopping at the first refusal, so
 a referrer never goes up over a missing reference.
 
-`PynixdHeldBy` records each answer: the bucket's `UPLOADED` or `PRESENT`, and a stable store's hit.
+``PynixdHeldBy`` records each answer: the bucket's :attr:`UPLOADED` or :attr:`PRESENT`, and a stable store's hit.
 The collector reads that record, not the network, for every planned path.
 """
 
@@ -52,7 +52,7 @@ VERIFY_CONCURRENCY: Final = 16
 
 @dataclass(frozen=True, slots=True)
 class ClosureUpload:
-    """What one `upload_closure` found and did, in paths."""
+    """What one :meth:`upload_closure` found and did, in paths."""
 
     closure: int
     recorded: int
@@ -72,7 +72,7 @@ class ColdTier:
 
     @classmethod
     def of(cls, ctx: PynixdContext) -> ColdTier | None:
-        """The configured cold tier, or `None`; `ValueError` for more than one."""
+        """The configured cold tier, or ``None``; :exc:`ValueError` for more than one."""
         cold = [store for store in ctx.stores.values() if isinstance(store, S3BinaryCacheStore) and store.gc_cold]
         if not cold:
             return None
@@ -83,7 +83,7 @@ class ColdTier:
 
     @property
     def keys(self) -> set[str]:
-        """The `PynixdHeldBy` stores whose rows cover a path."""
+        """The ``PynixdHeldBy`` stores whose rows cover a path."""
         return {self.cold.held_key, *(store.held_key for store in self.stable)}
 
     def _db(self) -> LocalStoreDB:
@@ -99,8 +99,8 @@ class ColdTier:
     async def missing(self, paths: Collection[str]) -> set[str]:
         """The paths of *paths* that only the bucket's record covers and the bucket no longer holds.
 
-        Their rows go, so the next plan keeps them. With `gc_cold_verify` off the record stands unasked.
-        Raises `CacheFault` when the bucket cannot answer.
+        Their rows go, so the next plan keeps them. With :attr:`gc_cold_verify` off the record stands unasked.
+        Raises :exc:`CacheFault` when the bucket cannot answer.
         """
         if not self.cold.gc_cold_verify:
             return set()
@@ -125,7 +125,7 @@ class ColdTier:
     async def upload_closure(self, paths: Collection[StorePath]) -> ClosureUpload:
         """Put the closure of *paths* in the bucket, minus what a stable store holds, references first.
 
-        Raises `CacheFault` at the first refusal, and `PathGone` when a path left the local store; each path
+        Raises :exc:`CacheFault` at the first refusal, and :exc:`PathGone` when a path left the local store; each path
         uploaded before it stays recorded.
         """
         db = self._db()
@@ -182,8 +182,8 @@ def _next_backoff(last: float) -> float:
 class ColdUploader:
     """The cold tier's upload queue and its workers: every uncovered local path goes up. nixidae/nixidae#1600.
 
-    The queue is the record's complement: each valid path that `PynixdHeldBy` shows in no covering store.
-    `run` fills it from the database, then reads each new row. `urge` puts what the collector waits on first.
+    The queue is the record's complement: each valid path that ``PynixdHeldBy`` shows in no covering store.
+    :meth:`run` fills it from the database, then reads each new row. :meth:`urge` puts what the collector waits on first.
     A narinfo goes up only once the record covers each reference, and the record takes a path only once its
     narinfo is in. Nothing asks the bucket before an upload: a second upload writes the same objects.
     """
@@ -230,7 +230,7 @@ class ColdUploader:
     async def urge(self, paths: Collection[str]) -> set[str]:
         """Queue the uncovered closure of *paths* first, references before referrers.
 
-        Answers the paths of *paths* still to cover: `queue.pending` of it shrinks as `progress` wakes.
+        Answers the paths of *paths* still to cover: :meth:`queue.pending` of it shrinks as :meth:`progress` wakes.
         """
         if not paths:
             return set()

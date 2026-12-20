@@ -1,7 +1,7 @@
-"""Builders: what the scheduler places a build on (`docs/design/store-architecture.md`, "Builders").
+"""Builders: what the scheduler places a build on (``docs/design/store-architecture.md``, "Builders").
 
 A builder lives as long as its store serves. A reverse builder that dials
-in again is removed and added again (`reverse_server.py`), so it gets a new
+in again is removed and added again (``reverse_server.py``), so it gets a new
 builder: the removal drains the old one, and that drain must not reach the
 new machine.
 """
@@ -69,7 +69,7 @@ log = structlog.get_logger(__name__)
 _PULL_ATTEMPTS = 3
 PULL_BACKOFF_SECONDS = 2.0
 """The first wait before a pull again; it doubles. A test passes 0, not a
-patched `anyio.sleep`: nixidae/nixidae#1019."""
+patched :func:`anyio.sleep`: nixidae/nixidae#1019."""
 SILENT_BUILD_PROBE = 600.0
 """How long a build on a builder is silent before pynixd asks its daemon for a fresh handshake."""
 HANDSHAKE_TIMEOUT = 60.0
@@ -96,8 +96,8 @@ class Builder:
         self.disk_full_until = 0.0
         """Until when a build failed here for want of disk; read when no disk sample is known."""
         self.setup_seconds: float | None = None
-        """What a build here costs beyond its own run and transfers, as measured; `None` takes
-        `ranking.remote_setup_seconds`. A pod builder learns its pods' fixed cost (`PodBuilder`)."""
+        """What a build here costs beyond its own run and transfers, as measured; ``None`` takes
+        :attr:`ranking.remote_setup_seconds`. A pod builder learns its pods' fixed cost (:class:`PodBuilder`)."""
 
     def __repr__(self) -> str:
         return f"Builder({self.store_id!r})"
@@ -184,7 +184,7 @@ class Builder:
 
 
 class PodBuilder(Builder):
-    """A builder whose every build is a Kubernetes pod of its own (`store/build_pods.py`).
+    """A builder whose every build is a Kubernetes pod of its own (``store/build_pods.py``).
 
     *pods* is the spec's store: it holds no paths, makes each pod and is armed and swept as a store. The
     builder holds what a build here learns: the fixed cost of a pod.
@@ -194,14 +194,14 @@ class PodBuilder(Builder):
         super().__init__(pods, builds_into)
         self.pods = pods
         self.farm = farm
-        """Central's own store, which roots the paths a pod's `/nix` is a farm of. A bucket store serves too: it
+        """Central's own store, which roots the paths a pod's ``/nix`` is a farm of. A bucket store serves too: it
         builds nothing, and the node realises the farm from central either way."""
 
     @contextlib.asynccontextmanager
     async def pod_for(self, build: QueuedBuild) -> AsyncIterator[PodAttempt]:
-        """A pod of its own for *build*, sized for it, once it registered at central (`BuildPodStore.attempt`).
+        """A pod of its own for *build*, sized for it, once it registered at central (:meth:`BuildPodStore.attempt`).
 
-        The farm of the pod, if its template takes one, is rooted in `farm`'s store until the attempt ends. The fixed
+        The farm of the pod, if its template takes one, is rooted in :attr:`farm`'s store until the attempt ends. The fixed
         cost is learned when the attempt ends without an error.
         """
         spec = self.pods.spec
@@ -233,7 +233,7 @@ class PodBuilder(Builder):
     async def _farm_root(
         self, build: QueuedBuild, template: str, held: contextlib.AsyncExitStack
     ) -> tuple[str | None, str | None]:
-        """The path the `/nix` of *template*'s pod is a farm of (`BuildPodFarmSpec`), and for a runner template
+        """The path the ``/nix`` of *template*'s pod is a farm of (:class:`BuildPodFarmSpec`), and for a runner template
         the path its runner's store is made of; both rooted until *held* closes.
 
         A node realises them from the local store while the pod waits for its volume, so they must outlive the
@@ -286,7 +286,7 @@ class _OutputClock:
         self.traceparent = build.trace.traceparent()
         """The build's own span, so a pynixd builder's trace of it joins this one (nixidae/nixidae#1570)."""
         self.log_file: bytearray | None = bytearray() if keeps_build_log(build) else None
-        """The text of the log the local store keeps, as bytes: as `LogResult` models a long build log was hundreds
+        """The text of the log the local store keeps, as bytes: as :class:`LogResult` models a long build log was hundreds
         of thousands of objects for the garbage collector to walk (nixidae/nixidae#1632)."""
         self.open_activities: set[int] = set()
         """The local ids of the builder's activities that have started and not stopped."""
@@ -303,12 +303,12 @@ class _OutputClock:
         await self._build.post_log(local)
 
     def _local(self, msg: LogMessage) -> LogMessage | None:
-        """*msg* with this daemon's activity ids, or `None` for a result or stop of an activity it never saw start.
+        """*msg* with this daemon's activity ids, or ``None`` for a result or stop of an activity it never saw start.
 
         A builder's ids are unique on the builder alone: build pods run pynixd in pid namespaces of their own, so
-        two pods give the same `pid << 32` ids (`next_activity_id`). A client that reads both saw one stop end the
-        other's activity, and then aborted on its next result (`progress-bar.cc:348`, nixidae/nixidae#1856). The
-        build hook takes the same rule: `handleJSONLogMessage` (`logging.cc:446`) starts a local activity for
+        two pods give the same ``pid << 32`` ids (:func:`next_activity_id`). A client that reads both saw one stop end the
+        other's activity, and then aborted on its next result (``progress-bar.cc:348``, nixidae/nixidae#1856). The
+        build hook takes the same rule: ``handleJSONLogMessage`` (``logging.cc:446``) starts a local activity for
         each one, and drops a result for an id it never saw.
         """
         if isinstance(msg, (LogStartActivity, LogStartActivityStringly)):
@@ -338,7 +338,7 @@ class RemoteBuild[T: Talks, L: Answers]:
     """The sequence of a build on a machine that speaks the daemon protocol: the inputs there, the build, the outputs back.
 
     It owns the copies and the roots between them. *T* is the store it builds on, *L* the local store the inputs
-    come from and the outputs go to. `Executor` decides what the answer means: a retry, the records, the
+    come from and the outputs go to. :class:`Executor` decides what the answer means: a retry, the records, the
     completion. *current* answers the store under an id now, for a pull again after a reverse builder came back.
     """
 
@@ -371,10 +371,10 @@ class RemoteBuild[T: Talks, L: Answers]:
         *,
         confined: bool,
     ) -> RemoteOutcome:
-        """The inputs on *target*, the build, and on success the outputs back; measured in `build.observation`.
+        """The inputs on *target*, the build, and on success the outputs back; measured in :attr:`build.observation`.
 
         The build connection's daemon worker roots the inputs and the outputs. Before it ends, a transfer
-        connection roots the outputs again (`_hold_outputs`) and holds them until the pull ends. The build
+        connection roots the outputs again (:meth:`_hold_outputs`) and holds them until the pull ends. The build
         connection goes back before the pull, so the slot takes the next build while this one pulls: a pull took
         92 s against a build of 40 s for t3code, with the slot idle for all of it. nixidae/nixidae#1075.
 
@@ -466,7 +466,7 @@ class RemoteBuild[T: Talks, L: Answers]:
     ) -> None:
         """Root the closure of *inputs* on the builder, for the build connection's life; *known* is that closure, if read.
 
-        Before the validity check, as `copyPaths` in `src/libstore/store-api.cc`
+        Before the validity check, as ``copyPaths`` in ``src/libstore/store-api.cc``
         does: a path the builder holds and its collector deletes between the
         check and the copy is neither sent nor present, and the copy fails on
         it. The whole closure and not the inputs alone, because a root keeps
@@ -483,8 +483,8 @@ class RemoteBuild[T: Talks, L: Answers]:
     ) -> tuple[BuildDerivationResponse, bytes | None]:
         """Call the backend daemon; return the response and the text of the log the local store keeps.
 
-        `_OutputClock` posts each message to the build's log as it arrives. The response keeps only the
-        terminating `LogError`, which is never streamed.
+        :class:`_OutputClock` posts each message to the build's log as it arrives. The response keeps only the
+        terminating :class:`LogError`, which is never streamed.
         """
         log.debug("build_executing", build_id=build.build_id, store_id=store.store_id)
         build.started_at = build.last_output_at = time.monotonic()
@@ -524,10 +524,10 @@ class RemoteBuild[T: Talks, L: Answers]:
         return resp, None if clock.log_file is None else bytes(clock.log_file)
 
     async def _while_the_builder_answers[R](self, build: QueuedBuild, store: T, call: Callable[[], Awaitable[R]]) -> R:
-        """*call*, or `BuilderGone` once *build* is silent and *store* does not answer a fresh handshake.
+        """*call*, or :exc:`BuilderGone` once *build* is silent and *store* does not answer a fresh handshake.
 
-        NIX-DEVIATION (#27): `Worker::waitForInput` at `worker.cc:499-501`
-        ends a silent build only at `max-silent-time`, and then fails it. A
+        NIX-DEVIATION (#27): ``Worker::waitForInput`` at ``worker.cc:499-501``
+        ends a silent build only at ``max-silent-time``, and then fails it. A
         builder whose SSH answers keepalives while its daemon hangs held 48
         builds for 55 min (nixidae/nixidae#1063). Silence alone is no proof:
         a busy builder compiles for minutes with no output, and its health
@@ -560,7 +560,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         return result[0]
 
     async def _watch_silence(self, build: QueuedBuild, store: T, scope: anyio.CancelScope, gone: list[str]) -> None:
-        """Ask *store* for a handshake each time *build* is silent for `silent_build_probe`; cancel *scope* when it fails."""
+        """Ask *store* for a handshake each time *build* is silent for :attr:`silent_build_probe`; cancel *scope* when it fails."""
         answered_at = time.monotonic()
         while True:
             heard = max(answered_at, build.last_output_at or answered_at)
@@ -632,13 +632,13 @@ class RemoteBuild[T: Talks, L: Answers]:
 
         The local store has to hold the paths, and a record of where they came
         from is not enough. A client on a Unix socket never asks pynixd for a
-        NAR: `UDSRemoteStore::narFromPath` calls `Store::narFromPath`, which
-        reads the store directory through `LocalFSStore::getFSAccessor`. So
-        `nix copy --from unix://...` of a backend-built path reported "path
+        NAR: ``UDSRemoteStore::narFromPath`` calls ``Store::narFromPath``, which
+        reads the store directory through ``LocalFSStore::getFSAccessor``. So
+        ``nix copy --from unix://...`` of a backend-built path reported "path
         ... does not exist" and named the local store directory -- issue nixidae/nixidae#199.
 
-        `ctx.output_locations` still holds, and it still answers for the
-        clients that do use the wire, such as `ssh-ng://` and the HTTP cache.
+        :attr:`ctx.output_locations` still holds, and it still answers for the
+        clients that do use the wire, such as ``ssh-ng://`` and the HTTP cache.
         This is the transfer that path mapping cannot replace.
 
         One route, over the wire, for every backend. A second route copied the
@@ -648,18 +648,18 @@ class RemoteBuild[T: Talks, L: Answers]:
 
         - No NAR was written and no hash was checked, so a truncated copy
           registered as valid.
-        - The `Refs` copy carried only rows whose referrer was a new output,
-          and inserted with `INSERT OR IGNORE ... SELECT`. A reference whose
+        - The ``Refs`` copy carried only rows whose referrer was a new output,
+          and inserted with ``INSERT OR IGNORE ... SELECT``. A reference whose
           path had no row in the destination yet was dropped in silence.
         - It wrote into a running daemon's database behind that daemon's back.
-        - It copied `ultimate` verbatim, which marked the local store as the
-          builder of a path it never built. Nix sets `ultimate` in
-          `unix/build/derivation-builder.cc` alone -- the local builder -- and
-          clears it on every copy. A distributed build leaves `ultimate =
-          false` in the store that receives the output, and the shortcut said
-          `true`.
+        - It copied ``ultimate`` verbatim, which marked the local store as the
+          builder of a path it never built. Nix sets ``ultimate`` in
+          ``unix/build/derivation-builder.cc`` alone -- the local builder -- and
+          clears it on every copy. A distributed build leaves ``ultimate =
+          false`` in the store that receives the output, and the shortcut said
+          ``true``.
 
-        `stream_paths_store_to_store` has none of those. It asks for the
+        ``stream_paths_store_to_store`` has none of those. It asks for the
         closure, so a reference cannot go missing, and it hands each path to
         the destination daemon, which hashes it and registers it itself.
         """

@@ -3,9 +3,9 @@
 The queue holds every local path that neither the bucket nor a stable store covers. A path moves through two
 stages. The NAR stage puts the NAR in the bucket, and any number of paths run it at once. The publish stage
 puts the narinfo, which is the commit, and a path reaches it only when each of its references is covered: a
-narinfo in the bucket means its whole closure is there or in a stable store (`cold_tier`).
+narinfo in the bucket means its whole closure is there or in a stable store (:mod:`cold_tier`).
 
-Two lanes order the NAR stage: `URGENT` for what the collector waits on, `BACKGROUND` for the rest. Each lane
+Two lanes order the NAR stage: :attr:`URGENT` for what the collector waits on, :attr:`BACKGROUND` for the rest. Each lane
 is in insertion order. A path whose NAR is in the bucket and whose references are not waits as *gated*, and
 the publish of its last uncovered reference releases it. A path that cannot go up is *parked* until the next
 start, and so is each referrer gated on it.
@@ -50,7 +50,7 @@ class UploadQueue:
         self._publishable: dict[Lane, dict[str, None]] = {Lane.URGENT: {}, Lane.BACKGROUND: {}}
         self._parked: set[str] = set()
         self._deferred: dict[str, Work] = {}
-        """Work that waits out its own backoff, out of every lane until `resume`."""
+        """Work that waits out its own backoff, out of every lane until :meth:`resume`."""
         self._covered: set[str] = set()
         """What this process saw covered. A query of the record that ran before the cover lands can name it."""
 
@@ -108,7 +108,7 @@ class UploadQueue:
             todo.extend(self._gated.get(path, ()))
 
     def take(self) -> Work | None:
-        """The next work: a publish before a NAR, and urgent before background. `None` when nothing waits."""
+        """The next work: a publish before a NAR, and urgent before background. ``None`` when nothing waits."""
         for lane in Lane:
             if self._publishable[lane]:
                 path = next(iter(self._publishable[lane]))
@@ -163,7 +163,7 @@ class UploadQueue:
         lanes[self._lane[work.path]] = {work.path: None, **lane}
 
     def defer(self, work: Work) -> None:
-        """Hold *work* out of the lanes after a fault of its own, until `resume`: the other paths go on."""
+        """Hold *work* out of the lanes after a fault of its own, until :meth:`resume`: the other paths go on."""
         self._busy.discard(work.path)
         self._deferred[work.path] = work
 

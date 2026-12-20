@@ -1,7 +1,7 @@
-"""Rich tables for `pynixd state` on a terminal.
+"""Rich tables for ``pynixd state`` on a terminal.
 
-It walks the `StateReport` model: a list of rows is a table with a column
-per field, rows keyed by name get a `name` column, and scalars become a
+It walks the :class:`StateReport` model: a list of rows is a table with a column
+per field, rows keyed by name get a ``name`` column, and scalars become a
 two-column table under their section's title.
 """
 

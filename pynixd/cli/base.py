@@ -27,7 +27,7 @@ NIX_DAEMON_SOCKET = Path("/nix/var/nix/daemon-socket/socket")
 
 
 def add_socket_argument(parser: argparse.ArgumentParser) -> None:
-    """The `--socket` option every subcommand that dials the daemon takes."""
+    """The ``--socket`` option every subcommand that dials the daemon takes."""
     parser.add_argument(
         "--socket",
         type=Path,
@@ -40,13 +40,13 @@ def socket_candidates(settings: PynixdSettings, explicit: Path | None) -> list[P
     """Where a pynixd may listen, the most specific first.
 
     pynixd often serves Nix's own daemon socket, so the default of
-    `unix_path` alone misses it: a NixOS host with pynixd in front of
-    `nix-daemon` has no `/run/pynixd`. Issue #90.
+    :attr:`unix_path` alone misses it: a NixOS host with pynixd in front of
+    ``nix-daemon`` has no ``/run/pynixd``. Issue #90.
 
-    A path the user named -- `--socket`, or `unix_path` from the
+    A path the user named -- ``--socket``, or :attr:`unix_path` from the
     environment or a config file -- is the only candidate. Otherwise
-    `NIX_REMOTE=unix://...` comes first, then pynixd's default, then the
-    socket Nix itself dials (`NIX_DAEMON_SOCKET_PATH` moves it, as in Nix).
+    ``NIX_REMOTE=unix://...`` comes first, then pynixd's default, then the
+    socket Nix itself dials (``NIX_DAEMON_SOCKET_PATH`` moves it, as in Nix).
     """
     if explicit is not None:
         return [explicit]
@@ -81,7 +81,7 @@ async def open_pynixd(
     """Connect to the first candidate socket whose daemon serves *operation*.
 
     The handshake names every extension operation pynixd serves, so a plain
-    `nix-daemon` on the same path is told apart before any request goes out.
+    ``nix-daemon`` on the same path is told apart before any request goes out.
     Raises :class:`PynixdNotFoundError` when no candidate serves it.
     """
     tried: list[str] = []
@@ -229,9 +229,9 @@ def _build_foreign_pre_chain(filter_fn: Callable[..., Any] | None) -> list[Any]:
 def _sanitize_for_journal(value: Any) -> Any:
     """Replace surrogate escapes with U+FFFD, recursively.
 
-    Log and error text travels as bytes (`surrogateescape` keeps each one),
-    and the journal is UTF-8: `StreamHandler.emit` encodes the rendered line,
-    and a lone surrogate raises `UnicodeEncodeError` there. The wire copy
+    Log and error text travels as bytes (``surrogateescape`` keeps each one),
+    and the journal is UTF-8: :meth:`StreamHandler.emit` encodes the rendered line,
+    and a lone surrogate raises :exc:`UnicodeEncodeError` there. The wire copy
     stays exact; only what a human reads is lossy. Issue nixidae/nixidae#662.
     """
     if isinstance(value, str):

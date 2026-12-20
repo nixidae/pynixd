@@ -1,4 +1,4 @@
-"""`BuildResult` values that every stage of the build pipeline makes and reads: below goals, the scheduler and execution."""
+""":class:`BuildResult` values that every stage of the build pipeline makes and reads: below goals, the scheduler and execution."""
 
 from __future__ import annotations
 
