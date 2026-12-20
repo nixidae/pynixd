@@ -32,9 +32,9 @@ class Signature(WireScalar):
 
     @classmethod
     def from_wire(cls, value: str, ctx: ReadContext) -> Self:  # noqa: ARG003 -- `Signature::parse` reads no config
-        """`CommonProto::Serialise<Signature>::read` (`common-protocol.cc:103`): `Signature::parse`.
+        """``CommonProto::Serialise<Signature>::read`` (``common-protocol.cc:103``): ``Signature::parse``.
 
-        The value is Nix's own rendering of what it read, and `ValueError` in Nix's words refuses anything else.
+        The value is Nix's own rendering of what it read, and :exc:`ValueError` in Nix's words refuses anything else.
         """
         return cls(parse_signature(value))
 
@@ -59,7 +59,7 @@ class Signature(WireScalar):
 
 
 def parse_colon_base64(text: str, kind: str) -> tuple[str, bytes]:
-    """`parseColonBase64` at `local-keys.cc:21`."""
+    """``parseColonBase64`` at ``local-keys.cc:21``."""
     name, sep, data = text.partition(":")
     if not sep or not name:
         raise ValueError(f"{magenta(kind)} is corrupt")
@@ -70,6 +70,6 @@ def parse_colon_base64(text: str, kind: str) -> tuple[str, bytes]:
 
 
 def parse_signature(text: str) -> str:
-    """`Signature::parse` (`local-keys.cc:50`), printed again as `Signature::to_string` does: `<key name>:<base64>`."""
+    """``Signature::parse`` (``local-keys.cc:50``), printed again as ``Signature::to_string`` does: ``<key name>:<base64>``."""
     name, raw = parse_colon_base64(text, "signature")
     return f"{name}:{b64encode(raw).decode()}"

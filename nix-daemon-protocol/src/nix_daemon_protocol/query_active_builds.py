@@ -9,13 +9,13 @@ from .wire_ops import WireRequest, WireResponse
 
 
 class QueryActiveBuildsResponse(WireResponse):
-    """A JSON list of `ActiveBuildInfo` (`active-builds.cc:160` of Determinate v3.24.0), as one string."""
+    """A JSON list of ``ActiveBuildInfo`` (``active-builds.cc:160`` of Determinate v3.24.0), as one string."""
 
     builds: str
 
 
 class QueryActiveBuildsRequest(WireRequest):
-    """No body. A client sends it only when the `queryActiveBuilds` feature was negotiated (`remote-store.cc:909`)."""
+    """No body. A client sends it only when the ``queryActiveBuilds`` feature was negotiated (``remote-store.cc:909``)."""
 
     op: ClassVar[int] = 48
     min_protocol: ClassVar[int] = proto(1, 38)

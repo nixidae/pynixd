@@ -1,10 +1,10 @@
 """The experimental features of the process, which a parse off the wire reads.
 
-Nix keeps one set for the process, `experimentalFeatureSettings`, and `ContentAddress::parse` and `parseHashAlgo`
-read it while `Serialise<T>::read` runs. The daemon ignores a client's `experimental-features`
-(`ClientSettings::apply`, `daemon.cc:287`), so the set is the daemon's configuration, and no session changes it.
+Nix keeps one set for the process, ``experimentalFeatureSettings``, and ``ContentAddress::parse`` and ``parseHashAlgo``
+read it while ``Serialise<T>::read`` runs. The daemon ignores a client's ``experimental-features``
+(``ClientSettings::apply``, ``daemon.cc:287``), so the set is the daemon's configuration, and no session changes it.
 
-pynixd sets it once, from the daemon's configuration, before it accepts a connection. A `ReadContext` takes a copy
+pynixd sets it once, from the daemon's configuration, before it accepts a connection. A :class:`ReadContext` takes a copy
 when it is made, so a session reads with the set it began with, as a worker of Nix does.
 """
 
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 CHECKED_AT_READ = frozenset(
     {"blake3-hashes", "ca-derivations", "dynamic-derivations", "git-hashing", "impure-derivations"}
 )
-"""The features that a parse off the wire requires, each through `require`."""
+"""The features that a parse off the wire requires, each through :func:`require`."""
 
 _features: frozenset[str] = frozenset()
 
@@ -38,9 +38,9 @@ def set_experimental_features(names: Iterable[str]) -> None:
 
 
 def require(features: frozenset[str] | None, feature: str, reason: str = "") -> None:
-    """`ExperimentalFeatureSettings::require`, when the caller knows the daemon's *features*.
+    """``ExperimentalFeatureSettings::require``, when the caller knows the daemon's *features*.
 
-    *features* is None for a parse of what a daemon already admitted, such as a `.drv` file.
+    *features* is None for a parse of what a daemon already admitted, such as a ``.drv`` file.
     """
     if feature not in CHECKED_AT_READ:
         # A recording reads with `CHECKED_AT_READ`, so a feature missing from it refuses what its daemon accepted.

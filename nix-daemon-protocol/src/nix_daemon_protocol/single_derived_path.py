@@ -1,8 +1,8 @@
-"""SingleDerivedPath — a store path, or one output of a derived path, as `worker-protocol.cc:244` frames it.
+"""SingleDerivedPath — a store path, or one output of a derived path, as ``worker-protocol.cc:244`` frames it.
 
-Each `Built` layer is tag 1, the layer below, then its output name; the
-`Opaque` root is tag 0 and its store path. A path built two levels deep is
-therefore `1 1 0 <path> <output> <output>` on the wire.
+Each ``Built`` layer is tag 1, the layer below, then its output name; the
+``Opaque`` root is tag 0 and its store path. A path built two levels deep is
+therefore ``1 1 0 <path> <output> <output>`` on the wire.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ OPAQUE, BUILT = 0, 1
 
 
 class SingleDerivedPath(WireModel):
-    """The `Opaque` path at the root, and the output each `Built` layer names, innermost first."""
+    """The ``Opaque`` path at the root, and the output each ``Built`` layer names, innermost first."""
 
     path: StorePath = WireField(default_factory=StorePath)
     outputs: tuple[str, ...] = WireField(default=())
@@ -30,7 +30,7 @@ class SingleDerivedPath(WireModel):
         return not self.outputs
 
     def __str__(self) -> str:
-        """`SingleDerivedPath::to_string`: the path, then `^output` per layer."""
+        """``SingleDerivedPath::to_string``: the path, then ``^output`` per layer."""
         return "".join((str(self.path), *(f"^{output}" for output in self.outputs)))
 
     @classmethod

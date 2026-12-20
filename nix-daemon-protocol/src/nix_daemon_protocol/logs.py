@@ -9,15 +9,15 @@ Each message type has a ``code`` field that is written on the wire
 because ``WireLogs.from_reader`` dispatches on code before delegating to the
 individual message's ``from_reader``.
 
-**Every `str` field here is opaque bytes, and never validated text.** The
-wire `string` is a length-prefixed byte run (`readString` moves bytes, and
-`worker-protocol-connection.cc:53` hands them to the sink unread), the
-builder's output is split on `\\n` alone and emitted as a raw `std::string`
-(`build-log.cc:39`), and the client prints what it got (`terminal.cc:39`
+Every :class:`str` field here is opaque bytes, and never validated text. The
+wire ``string`` is a length-prefixed byte run (``readString`` moves bytes, and
+``worker-protocol-connection.cc:53`` hands them to the sink unread), the
+builder's output is split on ``\\n`` alone and emitted as a raw ``std::string``
+(``build-log.cc:39``), and the client prints what it got (``terminal.cc:39``
 walks invalid UTF-8 one byte at a time). A builder prints whatever it
-prints -- a gzip stream in the middle of `nixpkgs` fixup output -- and the
+prints -- a gzip stream in the middle of ``nixpkgs`` fixup output -- and the
 daemon forwards it without looking. Strict UTF-8 decoding fails the whole
-build on those bytes, so each field below takes `text_errors` and
+build on those bytes, so each field below takes ``text_errors`` and
 round-trips them. Issue nixidae/nixidae#662.
 """
 
@@ -99,17 +99,17 @@ class LogStartActivity(WireModel):
 
 
 class ActivityMetadatum(WireModel):
-    """One key and field of `LogStartActivityStringly` (`daemon.cc:191` of Determinate v3.24.0)."""
+    """One key and field of :class:`LogStartActivityStringly` (``daemon.cc:191`` of Determinate v3.24.0)."""
 
     key: str = WireField(default="", text_errors="surrogateescape")
     field: ActivityField = WireField(default_factory=ActivityField)
 
 
 class LogStartActivityStringly(WireModel):
-    """STDERR_START_ACTIVITY_STRINGLY -- an activity named by a string (`daemon.cc:190` of Determinate v3.24.0).
+    """STDERR_START_ACTIVITY_STRINGLY -- an activity named by a string (``daemon.cc:190`` of Determinate v3.24.0).
 
-    A writer whose peer did not negotiate `named-activities` writes it as `LogStartActivity` of `actStringly`
-    with the text and no fields, as `Logger::startActivity` does (`logging.hh:225`): a proxy forwards it to each
+    A writer whose peer did not negotiate ``named-activities`` writes it as :class:`LogStartActivity` of ``actStringly``
+    with the text and no fields, as ``Logger::startActivity`` does (``logging.hh:225``): a proxy forwards it to each
     client in the shape that client reads.
     """
 
@@ -179,7 +179,7 @@ _YIELD_EVERY = 256
 """Messages read between two turns of the event loop.
 
 A read served from buffered bytes never suspends, and a daemon that
-substitutes a closure keeps the buffer full: one `resProgress` per chunk it
+substitutes a closure keeps the buffer full: one ``resProgress`` per chunk it
 copies. Without the turn the loop stalls for the whole stream. Issue #507."""
 
 
@@ -215,11 +215,11 @@ async def read_stream(ctx: ReadContext) -> AsyncGenerator[LogMessage]:
 async def drain(ctx: ReadContext, raise_on_error: bool = True) -> LogError | None:
     """Read and discard all stderr/log messages until STDERR_LAST.
 
-    **The exception carries the message of the daemon, and nothing in front of
-    it.** A proxy sends that text on to its own client, which prints it after
+    The exception carries the message of the daemon, and nothing in front of
+    it. A proxy sends that text on to its own client, which prints it after
     the word "error:". This put "Backend error: " in front, so a client of
-    pynixd read `error: Backend error: Cannot delete path '...'`, and a client
-    of `nix-daemon` read `error: Cannot delete path '...'`. The class of the
+    pynixd read ``error: Backend error: Cannot delete path '...'``, and a client
+    of ``nix-daemon`` read ``error: Cannot delete path '...'``. The class of the
     exception already says where the message came from.
     """
     last_error: LogError | None = None

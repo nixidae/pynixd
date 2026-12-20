@@ -1,7 +1,7 @@
-"""Hashes as Nix reads and writes them: `hash.cc`, `base-n.cc` and `base-nix-32.cc`.
+"""Hashes as Nix reads and writes them: ``hash.cc``, ``base-n.cc`` and ``base-nix-32.cc``.
 
-`nix_daemon_protocol` reads a NAR hash and a signature off the wire as Nix does, so the parsers live here and not
-in `pynixd_store`, which re-exports them.
+:mod:`nix_daemon_protocol` reads a NAR hash and a signature off the wire as Nix does, so the parsers live here and not
+in :mod:`pynixd_store`, which re-exports them.
 """
 
 from __future__ import annotations
@@ -34,13 +34,13 @@ _NOT_BASE64 = re.compile(r"[^A-Za-z0-9+/]")
 
 
 def decode_base64(text: str) -> bytes:
-    """`base64::decode` at `base-n.cc:73`: stops at the first `=`, skips newlines, refuses anything else.
+    """``base64::decode`` at ``base-n.cc:73``: stops at the first ``=``, skips newlines, refuses anything else.
 
-    `b64decode` alone does not do it: without `validate` it drops every character outside the alphabet, so it
-    accepts what Nix refuses; with it, it refuses a missing `=` and text after the padding, which Nix accepts.
+    :func:`b64decode` alone does not do it: without ``validate`` it drops every character outside the alphabet, so it
+    accepts what Nix refuses; with it, it refuses a missing ``=`` and text after the padding, which Nix accepts.
 
-    NIX-DEFECT (#23): `base-n.cc:101` names the bad character with `%c` in a `HintFmt`, which colours the argument,
-    so boost keeps the first byte of the colour code and Nix names `\\x1b`. pynixd names the character.
+    NIX-DEFECT (#23): ``base-n.cc:101`` names the bad character with ``%c`` in a ``HintFmt``, which colours the argument,
+    so boost keeps the first byte of the colour code and Nix names ``\\x1b``. pynixd names the character.
     Lillecarl/nix#441.
     """
     digits = text.partition("=")[0].replace("\n", "")
@@ -56,7 +56,7 @@ _HEX = frozenset("0123456789abcdefABCDEF")
 
 
 def parse_hash_algo(name: str, features: frozenset[str] | None = None) -> str:
-    """`parseHashAlgo` (`hash.cc:472`). BLAKE3 needs `blake3-hashes`, checked when *features* is given.
+    """``parseHashAlgo`` (``hash.cc:472``). BLAKE3 needs ``blake3-hashes``, checked when *features* is given.
 
     The wire's readers give it, as Nix checks it there. pynixd's own readers, of a narinfo or its database, read
     BLAKE3 without the feature.
@@ -71,8 +71,8 @@ def parse_hash_algo(name: str, features: frozenset[str] | None = None) -> str:
 
 
 def _decode_nix32(text: str) -> bytes:
-    """`BaseNix32::decode` (`base-nix-32.cc:42`): a carry past the last byte adds a byte, which the length check of
-    `parseLowLevel` then refuses."""
+    """``BaseNix32::decode`` (``base-nix-32.cc:42``): a carry past the last byte adds a byte, which the length check of
+    ``parseLowLevel`` then refuses."""
     value = 0
     for n, char in enumerate(reversed(text)):
         digit = _NIX32_DIGITS.get(char)
@@ -87,7 +87,7 @@ def _decode_nix32(text: str) -> bytes:
 
 
 def _decode_base16(text: str) -> bytes:
-    """`base16::decode` (`base-n.cc:24`). Not `bytes.fromhex`: it skips whitespace, and Nix refuses it."""
+    """``base16::decode`` (``base-n.cc:24``). Not :meth:`bytes.fromhex`: it skips whitespace, and Nix refuses it."""
     if bad := next((char for char in text if char not in _HEX), None):
         raise ValueError(f"invalid character in Base16 string: '{bad}'")
     return bytes.fromhex(text)
@@ -97,10 +97,10 @@ _DECODERS = {"base16": _decode_base16, "nix32": _decode_nix32, "Base64": decode_
 
 
 def _parse_low_level(rest: str, algo: str, encoding: str) -> bytes:
-    """`parseLowLevel` (`hash.cc:149`).
+    """``parseLowLevel`` (``hash.cc:149``).
 
-    NIX-DEFECT (#23): `parseLowLevel` catches the decoder's error, adds a trace and does not rethrow, so a bad
-    character reports an empty digest: `length 0 != expected length 32`. pynixd copies the message, so a client
+    NIX-DEFECT (#23): ``parseLowLevel`` catches the decoder's error, adds a trace and does not rethrow, so a bad
+    character reports an empty digest: ``length 0 != expected length 32``. pynixd copies the message, so a client
     reads what Nix writes. Lillecarl/nix#439.
     """
     try:
@@ -116,7 +116,7 @@ def _parse_low_level(rest: str, algo: str, encoding: str) -> bytes:
 
 
 def _base_from_size(rest: str, algo: str) -> str:
-    """`baseFromSize` (`hash.cc:127`), by the length in bytes, as C++ counts it."""
+    """``baseFromSize`` (``hash.cc:127``), by the length in bytes, as C++ counts it."""
     size, length = HASH_SIZES[algo], len(rest.encode(errors="surrogateescape"))
     for encoding, encoded in (
         ("base16", 2 * size),
@@ -129,14 +129,14 @@ def _base_from_size(rest: str, algo: str) -> str:
 
 
 def parse_digest(text: str, algo: str) -> bytes:
-    """`Hash::parseNonSRIUnprefixed` (`hash.cc:264`): Base16, Nix32 or Base64, told apart by length."""
+    """``Hash::parseNonSRIUnprefixed`` (``hash.cc:264``): Base16, Nix32 or Base64, told apart by length."""
     return _parse_low_level(text, parse_hash_algo(algo), _base_from_size(text, parse_hash_algo(algo)))
 
 
 def parse_any(text: str, algo: str | None = None, *, features: frozenset[str] | None = None) -> tuple[str, bytes]:
-    """`Hash::parseAny` (`hash.cc:244`): the algorithm and the digest.
+    """``Hash::parseAny`` (``hash.cc:244``): the algorithm and the digest.
 
-    An `<algo>:` prefix, or an `<algo>-` one for SRI, names the algorithm; *algo* names it otherwise, and must agree
+    An ``<algo>:`` prefix, or an ``<algo>-`` one for SRI, names the algorithm; *algo* names it otherwise, and must agree
     with a prefix.
     """
     prefix, colon, rest = text.partition(":")
@@ -159,16 +159,16 @@ def parse_any(text: str, algo: str | None = None, *, features: frozenset[str] | 
 
 
 def parse_any_prefixed(text: str) -> tuple[str, bytes]:
-    """`Hash::parseAnyPrefixed` (`hash.cc:225`): `Hash::parseAny` with the algorithm named by the text alone."""
+    """``Hash::parseAnyPrefixed`` (``hash.cc:225``): ``Hash::parseAny`` with the algorithm named by the text alone."""
     if ":" not in text and "-" not in text:
         raise ValueError(f"hash '{magenta(text)}' does not include a type")
     return parse_any(text)
 
 
 def parse_any_sha256(text: str) -> bytes:
-    """`Hash::parseAny(text, SHA256)`: the forms a NAR hash takes on the wire.
+    """``Hash::parseAny(text, SHA256)``: the forms a NAR hash takes on the wire.
 
     Base16 from a daemon, Nix32 from a narinfo, Base64, each with or without
-    `sha256:`, or SRI. `ValueError` for anything else.
+    ``sha256:``, or SRI. :exc:`ValueError` for anything else.
     """
     return parse_any(text, "sha256")[1]

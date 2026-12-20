@@ -57,10 +57,10 @@ _REPLIES: weakref.WeakSet[BaseException] = weakref.WeakSet()
 
 
 def reply_error[E: BaseException](exc: E) -> E:
-    """Mark *exc* as the daemon's own `STDERR_ERROR` reply: a valid frame, so no decode failed.
+    """Mark *exc* as the daemon's own ``STDERR_ERROR`` reply: a valid frame, so no decode failed.
 
     The caller that handles it picks its level. On dynhetz, 43 of 49 error
-    records in 15 minutes were refusals that `gc.py` already logs as a
+    records in 15 minutes were refusals that ``gc.py`` already logs as a
     warning. nixidae/nixidae#893.
     """
     _REPLIES.add(exc)
@@ -68,7 +68,7 @@ def reply_error[E: BaseException](exc: E) -> E:
 
 
 def is_reply_error(exc: BaseException) -> bool:
-    """Whether *exc* is the daemon's own `STDERR_ERROR` reply, marked by `reply_error`."""
+    """Whether *exc* is the daemon's own ``STDERR_ERROR`` reply, marked by :func:`reply_error`."""
     return exc in _REPLIES
 
 
@@ -96,7 +96,7 @@ class _NoopScope:
     """What a nested decode enters. It does nothing.
 
     Only the outermost decode logs, so a nested one needs no depth and no
-    `try`. One shared instance, because a fresh object per nested decode is
+    ``try``. One shared instance, because a fresh object per nested decode is
     the cost this exists to remove.
     """
 
@@ -144,10 +144,10 @@ class _DeserializationScope:
 def deserialization_scope(ctx: ReadContext, model_type: type) -> _NoopScope | _DeserializationScope:
     """Log only the outermost failure in a recursive decode operation.
 
-    **A pair of scopes, not a `@contextmanager`.** Every model and every
+    A pair of scopes, not a ``@contextmanager``. Every model and every
     string type enters this, so one system build entered it 5.3 M times and
     contextlib's generator scaffolding was 9.4 s of the build's 137 s. A
-    nested decode needs no token and no `try`, so it gets one shared no-op
+    nested decode needs no token and no ``try``, so it gets one shared no-op
     and the outermost gets the one scope that sets the depth. The outermost
     scope logs, which is the whole of the behaviour.
     """
