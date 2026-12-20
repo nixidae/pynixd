@@ -962,23 +962,25 @@ let
     # only other build: nixidae/nixidae#1319.
     docs = pynixd-docs;
   };
-  optionsReference = import ./nix/shared/options-reference.nix { inherit lib pkgs; } {
-    title = "NixOS module options";
-    inherit
-      (pkgs.nixos {
-        imports = [ ./nix/nixos ];
+  # The NixOS options page; docs/options.md reads it.
+  optionsExpr = import ./nix/shared/options-expr.nix { inherit pkgs sources; } {
+    source = "pynixd";
+    options = ''
+      (self.internal.pkgs.nixos {
+        imports = [ self.nixosModules.default ];
         system.stateVersion = lib.trivial.release;
-      })
-      options
-      ;
-    prefixes = [ "services.pynixd" ];
-    root = ./.;
-    repository = "nixidae/pynixd";
+      }).options.services.pynixd'';
+    inherit system;
   };
 
   pynixd-docs = pkgs.python3Packages.callPackage ./nix/docs.nix {
     pynixd = library;
-    inherit nixvenv optionsReference;
+    inherit nixvenv optionsExpr;
+    huggormPackages = with (import sources.huggorm { inherit pkgs sources; }).packages; [
+      huggorm-bindings
+      huggorm-generated
+      huggorm
+    ];
   };
 
   guestArgs = {
