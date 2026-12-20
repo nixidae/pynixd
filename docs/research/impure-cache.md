@@ -299,6 +299,24 @@ Transfer and packing (same host):
 | unpack from local parts | 48 s |
 | EBS attach, API call to attached | 1.8 s |
 
+Native EFS with the real tree (efs-proxy, recommended options unless named):
+
+| | Result |
+|---|---|
+| copy from NVMe, 64 threads | mkdir 682 s + files 3,241 s: 65 min, ~370 files/s |
+| cold stat, 64 threads | 127 s, 105 µs/file; 256 threads 134 s, so ~9,500 stats/s is the ceiling |
+| serial stat right after that prewalk | 1,120 s, 934 µs: the default attribute cache (60 s) has expired |
+| cold serial stat | 1,575 s, 1,312 µs/file: 26 min of ninja startup |
+| `actimeo=3600` alone: 64-thread prewalk, then serial stat | 124 s, then 5.5 s (4.6 µs/file) |
+| `actimeo=3600` alone, 20k-file synthetic | 22,000 WRITE calls, one per file: no livelock |
+
+`actimeo=3600` without `nocto` and `nconnect` is safe, and it makes the prewalk pay off: siso's parallel stat
+then costs ~2 minutes cold on any build, ninja's serial one 5 s after it. It breaks AWS's "recommended options
+only" advice, and another writer's change stays invisible for an hour, which the exclusive lease rules out.
+
+Loopback XFS image on EFS, 200k-file synthetic: create 14 s (local speed), unmount flushes in 0.5 s, attach and
+mount at a fresh lease take 0.24 s.
+
 JuiceFS 1.4.2 with Aurora PostgreSQL 18.7 Serverless v2 (same AZ, 0.15 ms query round trip, 1.5 ms commit):
 ~110 creates/s at 64 threads, 8–12 ms per metadata transaction, Aurora CPU 25–45% at 9–15 ACU. Each create is
 one transaction of several statements under a per-inode lock (`pkg/meta/sql.go` `txn`). Five times slower
