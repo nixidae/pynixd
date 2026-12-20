@@ -1,6 +1,6 @@
 """LocalEngineStore: pynixd's store whose paths are files on this machine and that runs no daemon.
 
-`docs/design/store-architecture.md`, step 9b. With no daemon every route is pynixd's, so the store has nothing to
+``docs/design/store-architecture.md``, step 9b. With no daemon every route is pynixd's, so the store has nothing to
 route: the engine store answers every operation itself, and its sandbox builds into it.
 """
 
@@ -41,10 +41,10 @@ class LocalEngineStore(
     OptimiseStore,
     LocalBuildStore,
 ):
-    """A disk store with no daemon: a chroot, an overlay, a lower store, or `/`.
+    """A disk store with no daemon: a chroot, an overlay, a lower store, or ``/``.
 
-    A read-only one declares the same: it refuses at its first write, as Nix's `local?read-only=true` does
-    (`test_nixft_read_only_store.py` holds the text).
+    A read-only one declares the same: it refuses at its first write, as Nix's ``local?read-only=true`` does
+    (``test_nixft_read_only_store.py`` holds the text).
     """
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:

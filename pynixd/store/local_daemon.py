@@ -47,8 +47,8 @@ def _refuse_a_socket_path_python_cannot_reach(socket_path: Path) -> None:
     """Fail now, with the number, rather than after the start-up budget.
 
     The limit is a property of the path. On Linux a long
-    path whose base name fits is reachable through `/proc/self/fd`
-    (`open_unix_connection` does that), so only the rest is refused here.
+    path whose base name fits is reachable through ``/proc/self/fd``
+    (:func:`open_unix_connection` does that), so only the rest is refused here.
     """
     measured = len(os.fsencode(str(socket_path)))
     if measured <= _SUN_PATH_MAX:
@@ -65,8 +65,8 @@ def _refuse_a_socket_path_python_cannot_reach(socket_path: Path) -> None:
 class LocalStore(LocalHost, DaemonStore):
     """Connects to a Nix daemon that pynixd does not run, via its Unix socket.
 
-    An absolute `socket_path` names the daemon's socket. A relative one names
-    the machine's daemon, which the spec allows only for the store at `/`.
+    An absolute :attr:`socket_path` names the daemon's socket. A relative one names
+    the machine's daemon, which the spec allows only for the store at ``/``.
     """
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
@@ -77,7 +77,7 @@ class LocalStore(LocalHost, DaemonStore):
         self.socket_path = socket_path if socket_path.is_absolute() else Path("/nix/var/nix/daemon-socket/socket")
 
     async def _prepare(self) -> None:
-        """What `start` needs before the shared part: a daemon to talk to."""
+        """What :meth:`start` needs before the shared part: a daemon to talk to."""
         await self.ensure_daemon()
 
     @property

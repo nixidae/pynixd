@@ -1,7 +1,7 @@
 """EngineStore: pynixd's engine as a store, with its parts, their lifetime and their one writer.
 
-`LocalEngineStore` and `BucketStore` are the two that pynixd serves
-(`docs/design/store-architecture.md`, step 9).
+:class:`LocalEngineStore` and :class:`BucketStore` are the two that pynixd serves
+(``docs/design/store-architecture.md``, step 9).
 """
 
 from __future__ import annotations
@@ -78,18 +78,18 @@ _HASH_PART_LENGTH = 32  # `StorePath::HashLen`
 
 
 class EngineStore(Store):
-    """The engine of one store (`StoreEngine`): its catalog, its content, its lower part, and the writer over them.
+    """The engine of one store (:class:`StoreEngine`): its catalog, its content, its lower part, and the writer over them.
 
-    The host (`LocalHost`) is this machine's side of the store: its nix.conf, its Nix version, its temporary roots,
+    The host (:class:`LocalHost`) is this machine's side of the store: its nix.conf, its Nix version, its temporary roots,
     its path-info cache. It runs no daemon. The engine store holds the host's lifetime, and the engine opens inside
-    it: `open_local_store` creates the database and reads the Nix version that the host learns as it starts.
+    it: :func:`open_local_store` creates the database and reads the Nix version that the host learns as it starts.
     """
 
     def __init__(self, spec: LocalSocketStoreSpec) -> None:
         if not spec.owned:
             raise TypeError(f"store {spec.store_id} runs a daemon: it is a relay, and `spec.to_store` builds it")
         super().__init__(spec)
-        #: Whether the storage may change (`pynixd/store_mode.py`).
+        #: Whether the storage may change (``pynixd/store_mode.py``).
         self.storage = spec.storage
         self.host = NoDaemonStore(spec)
         # One cache: an engine write forgets the entry that a daemon answer reads.
@@ -103,7 +103,7 @@ class EngineStore(Store):
         self.gc_target_usage = spec.gc_target_usage
         self.gc_allow_execute = spec.gc_allow_execute
         self._postgres = spec.postgres
-        #: The binary cache that holds the NARs of a bucket store (`LocalSocketStoreSpec.bucket`).
+        #: The binary cache that holds the NARs of a bucket store (:attr:`LocalSocketStoreSpec.bucket`).
         self.bucket = spec.bucket.to_store(f"{self.store_id}-bucket") if spec.bucket is not None else None
 
         def read_config() -> Awaitable[Mapping[str, Any]]:
@@ -144,9 +144,9 @@ class EngineStore(Store):
         self.managed = self.host.managed
         #: The scheduler's race over the substituters; the instance sets it at start.
         self.substitution_queue: SubstitutionQueue | None = None
-        #: Each layer's big lock (`open_local_store`), held shared while a store with no daemon is open.
+        #: Each layer's big lock (:func:`open_local_store`), held shared while a store with no daemon is open.
         self._big_locks: list[int] = []
-        #: Held for each write of `unclean.MARKER`; `None` while this store keeps no marker.
+        #: Held for each write of :data:`unclean.MARKER`; ``None`` while this store keeps no marker.
         self._marker_lock: anyio.Lock | None = None
         # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
         self.auto_gc = (
@@ -164,7 +164,7 @@ class EngineStore(Store):
             self.add_path_info,
             before_import=None if self.auto_gc is None else self.auto_gc.before_import,
         )
-        #: The store whose paths this one takes in when a read names one (`docs/design/store-seed.md`).
+        #: The store whose paths this one takes in when a read names one (``docs/design/store-seed.md``).
         self.seed = None if spec.seed is None else Seed.from_url(spec.seed, str(self.store_id), spec.settings)
 
     # ── The host ───────────────────────────────────────────────────
@@ -188,7 +188,7 @@ class EngineStore(Store):
 
     @property
     def proven_feature_matrix(self) -> dict[str, set[str]] | None:
-        """`SandboxBuilder.probe`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved."""
+        """:meth:`SandboxBuilder.probe`'s matrix; a daemon's own comes from nix.conf or its probe, which no build here proved."""
         if self._probes_own_builder():
             return self.host.feature_matrix
         return None
@@ -233,7 +233,7 @@ class EngineStore(Store):
         return await self.host.retire_idle_connections()
 
     async def op_sign_path_info(self, request: Any, suppress_last: bool = False, conn: Connection | None = None) -> Any:
-        """SignPathInfo (op 107) on the host. With no daemon the instance `Signer` signs (nixidae/nixidae#1742)."""
+        """SignPathInfo (op 107) on the host. With no daemon the instance :class:`Signer` signs (nixidae/nixidae#1742)."""
         return await self.host.op_sign_path_info(request, suppress_last=suppress_last, conn=conn)
 
     # The five operations `Store` declares abstract. `execute` never reaches
@@ -255,7 +255,7 @@ class EngineStore(Store):
         return await self.host.op_nar_from_path(request, suppress_last=suppress_last)
 
     async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
-        """The NAR of *path*, dumped from the store's files (`NarReader`)."""
+        """The NAR of *path*, dumped from the store's files (:class:`NarReader`)."""
         async with NarReader(self, dump_from=self) as nars, contextlib.aclosing(nars.read(path, nar_size)) as chunks:
             async for chunk in chunks:
                 yield chunk
@@ -267,7 +267,7 @@ class EngineStore(Store):
 
     @property
     def db(self) -> LocalStoreDB:
-        """The engine's database. `start` replaces it; a start that fails before then still reaches `close`."""
+        """The engine's database. :meth:`start` replaces it; a start that fails before then still reaches :meth:`close`."""
         return self.engine.db
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
@@ -277,10 +277,10 @@ class EngineStore(Store):
     # ── Nix's store methods, over the engine ─────────────────────────
 
     def _session_reader(self) -> SyncReader | None:
-        """The session's synchronous reader when it reads this store's database, else `None`.
+        """The session's synchronous reader when it reads this store's database, else ``None``.
 
         A session opens its reader on the local store. A backend that answers for that session, a path
-        `ctx.output_locations` maps to it, reads its own database through the pool (nixidae/nixidae#1358).
+        :attr:`ctx.output_locations` maps to it, reads its own database through the pool (nixidae/nixidae#1358).
         """
         client = current().client
         reader = client.sync_reader if client is not None else None
@@ -310,15 +310,15 @@ class EngineStore(Store):
         return {str(path) for path in held}
 
     async def query_all_valid_paths(self) -> set[StorePath]:
-        """`queryAllValidPaths`."""
+        """``queryAllValidPaths``."""
         return await self.engine.query_all_valid_paths()
 
     async def query_referrers(self, path: StorePath) -> set[StorePath]:
-        """`queryReferrers`."""
+        """``queryReferrers``."""
         return await self.engine.query_referrers(str(path))
 
     async def query_valid_derivers(self, path: StorePath) -> set[StorePath]:
-        """`queryValidDerivers`."""
+        """``queryValidDerivers``."""
         return await self.engine.query_valid_derivers(str(path))
 
     def garbage_planner(self) -> GarbagePlanner:
@@ -329,15 +329,15 @@ class EngineStore(Store):
         return await self.engine.query_closure_sizes([str(path) for path in paths])
 
     async def query_path_from_nar_hash(self, nar_hash: str) -> StorePath | None:
-        """The database's index, or `None` when pynixd reads no database."""
+        """The database's index, or ``None`` when pynixd reads no database."""
         if not self.engine.db.active:
             return None
         return await self.engine.query_path_from_nar_hash(nar_hash)
 
     async def find_roots(self) -> list[tuple[str, str]]:
-        """`findRoots`, uncensored (`gc.cc:319`): each link and the path it names.
+        """``findRoots``, uncensored (``gc.cc:319``): each link and the path it names.
 
-        As on the daemon route (`find_roots` of `DaemonStore`), the host's idle
+        As on the daemon route (:meth:`find_roots` of :class:`DaemonStore`), the host's idle
         pooled workers go first: each holds a temporary root for each path it
         took, which no client holds. Nix tidies in the walk, and so does pynixd.
         """
@@ -345,15 +345,15 @@ class EngineStore(Store):
         return await self.engine.find_roots(tidy=True)
 
     async def contents_good(self, path: str) -> bool:
-        """`Worker::pathContentsGood` (`worker.cc:553`) without its cache and its lines."""
+        """``Worker::pathContentsGood`` (``worker.cc:553``) without its cache and its lines."""
         return await self.engine.contents_good(path)
 
     async def import_settings(self) -> ImportSettings:
-        """What `addToStore` reads of this store's Nix settings. Read once, as the daemon reads them."""
+        """What ``addToStore`` reads of this store's Nix settings. Read once, as the daemon reads them."""
         return await self.engine.settings()
 
     async def nar_pieces(self, path: StorePath) -> AsyncGenerator[bytes]:
-        """The NAR of *path*, as the engine holds it (`StoreEngine.nar_pieces`)."""
+        """The NAR of *path*, as the engine holds it (:meth:`StoreEngine.nar_pieces`)."""
         async with contextlib.aclosing(self.engine.nar_pieces(path)) as pieces:
             async for piece in pieces:
                 yield piece
@@ -384,7 +384,7 @@ class EngineStore(Store):
             )
 
     async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
-        """`Store::addTextToStore`: an AddToStore of `text:sha256` on the engine."""
+        """``Store::addTextToStore``: an AddToStore of ``text:sha256`` on the engine."""
 
         async def body() -> AsyncIterator[bytes]:
             yield drv_bytes(text)
@@ -407,7 +407,7 @@ class EngineStore(Store):
         await self.router.add_signatures(str(path), sigs)
 
     async def register_valid_paths(self, infos: Iterable[ValidPathInfo]) -> None:
-        """Make *infos* valid in Nix's own tables, as `LocalStore::registerValidPaths` does."""
+        """Make *infos* valid in Nix's own tables, as ``LocalStore::registerValidPaths`` does."""
         await self.engine.register_valid_paths(infos)
 
     # ── The wire answers ───────────────────────────────────────────
@@ -454,7 +454,7 @@ class EngineStore(Store):
     }
 
     async def own_answer(self, owned: str, request: WireRequest, suppress_last: bool) -> Any:
-        """pynixd's answer, or `None` where it has none, and the host refuses."""
+        """pynixd's answer, or ``None`` where it has none, and the host refuses."""
         if not self.db.active:
             return None
         method = getattr(self, owned)
@@ -464,55 +464,55 @@ class EngineStore(Store):
             return None
 
     async def own_ensure_path(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: `DaemonProxy._substitute` runs the goals on this route (`goals/substitute_paths.py`)."""
+        """None: :meth:`DaemonProxy._substitute` runs the goals on this route (``goals/substitute_paths.py``)."""
         return None
 
     async def own_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: a NAR is a stream, which `NarFromPathHandler` takes from `nar_pieces` on this route."""
+        """None: a NAR is a stream, which :class:`NarFromPathHandler` takes from :meth:`nar_pieces` on this route."""
         return None
 
     async def own_add_to_store(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: the dump follows the request, and `AddToStoreHandler` adds it with `store/add.py`."""
+        """None: the dump follows the request, and :class:`AddToStoreHandler` adds it with ``store/add.py``."""
         return None
 
     async def own_add_to_store_nar(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: the NAR follows the request, and `AddToStoreNarHandler` imports it with `store/add.py`."""
+        """None: the NAR follows the request, and :class:`AddToStoreNarHandler` imports it with ``store/add.py``."""
         return None
 
     async def own_add_multiple_to_store(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: the paths follow the request, and `AddMultipleToStoreHandler` imports each with `store/add.py`."""
+        """None: the paths follow the request, and :class:`AddMultipleToStoreHandler` imports each with ``store/add.py``."""
         return None
 
     async def own_add_indirect_root(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: `AddIndirectRootHandler` adds the root through the write router."""
+        """None: :class:`AddIndirectRootHandler` adds the root through the write router."""
         return None
 
     async def own_add_signatures(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: `AddSignaturesHandler` merges the signatures through the write router."""
+        """None: :class:`AddSignaturesHandler` merges the signatures through the write router."""
         return None
 
     async def own_add_perm_root(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: `AddPermRootHandler` adds the root through the write router, with the session's temporary root."""
+        """None: :class:`AddPermRootHandler` adds the root through the write router, with the session's temporary root."""
         return None
 
     async def own_add_build_log(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: `AddBuildLogHandler` records the log through the write router, after the framed body."""
+        """None: :class:`AddBuildLogHandler` records the log through the write router, after the framed body."""
         return None
 
     async def own_optimise_store(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: `OptimiseStoreHandler` deduplicates the store through the write router, holding each path."""
+        """None: :class:`OptimiseStoreHandler` deduplicates the store through the write router, holding each path."""
         return None
 
     async def own_verify_store(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: `VerifyStoreHandler` verifies the store through the write router, under the GC read lock."""
+        """None: :class:`VerifyStoreHandler` verifies the store through the write router, under the GC read lock."""
         return None
 
     async def own_collect_garbage(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: `CollectGarbageHandler` collects through the write router, under the GC write lock."""
+        """None: :class:`CollectGarbageHandler` collects through the write router, under the GC write lock."""
         return None
 
     async def own_build_derivation(self, request: Any, suppress_last: bool = False) -> Any:
-        """pynixd's sandbox builds it (`SandboxBuilder.build_derivation`).
+        """pynixd's sandbox builds it (:meth:`SandboxBuilder.build_derivation`).
 
         The scheduler refuses what no store builds when it places it; op 36 here has no scheduler.
         """
@@ -525,7 +525,7 @@ class EngineStore(Store):
 
     async def own_is_valid_path(self, request: Any, suppress_last: bool = False) -> Any:
         """IsValidPath, from the engine. The session's synchronous reader answers when it can: it skips the
-        `aiosqlite` thread hop, which is most of the cost, and one build asks once for each derivation of its closure."""
+        :mod:`aiosqlite` thread hop, which is most of the cost, and one build asks once for each derivation of its closure."""
         from pynixd.serde import IsValidPathResponse
 
         path = str(request.path)
@@ -536,9 +536,9 @@ class EngineStore(Store):
         """QueryPathInfo: the engine's database, never the path-info cache.
 
         Another process writes the same database: the host's daemon on a node
-        that shares the host's `/nix`, and its collector deletes paths this
+        that shares the host's ``/nix``, and its collector deletes paths this
         process never hears of. A cached entry then answers valid for up to
-        300 s for a path that is gone (nixkube's `ciStoreServer` guest test,
+        300 s for a path that is gone (nixkube's ``ciStoreServer`` guest test,
         2026-11-28). The session reader answers in microseconds, so the cache
         buys nothing here.
         """
@@ -559,13 +559,13 @@ class EngineStore(Store):
         return QueryAllValidPathsResponse(paths=await self.query_all_valid_paths())
 
     async def own_query_referrers(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryReferrers (`daemon.cc:397`), from the engine."""
+        """QueryReferrers (``daemon.cc:397``), from the engine."""
         from nix_daemon_protocol.query_referrers import QueryReferrersResponse
 
         return QueryReferrersResponse.fast(paths=await self.query_referrers(request.path))
 
     async def own_query_valid_derivers(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryValidDerivers (`daemon.cc:398`), from the engine."""
+        """QueryValidDerivers (``daemon.cc:398``), from the engine."""
         from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversResponse
 
         return QueryValidDeriversResponse.fast(paths=await self.query_valid_derivers(request.path))
@@ -574,9 +574,9 @@ class EngineStore(Store):
         """QueryRealisation: the build trace of one derivation output, in both wire shapes.
 
         The table and its key follow the shape this store's daemon reads, the
-        way `query_realisation` of `DaemonStore` turns the request. Without
-        `ca-derivations` there is none to read: `Store::queryRealisation` answers
-        nothing (`store-api.cc:657`).
+        way :meth:`query_realisation` of :class:`DaemonStore` turns the request. Without
+        ``ca-derivations`` there is none to read: ``Store::queryRealisation`` answers
+        nothing (``store-api.cc:657``).
         """
         from nix_daemon_protocol.query_realisation import QueryRealisationResponse
 
@@ -613,14 +613,14 @@ class EngineStore(Store):
     async def _realisation_from_seed(
         self, shaped: Any, drv: str, output_name: str, *, by_path: bool
     ) -> tuple[StorePath, list[Signature]] | None:
-        """The seed's realisation of an output the catalog lacks, taken in with its output path; `None` without one.
+        """The seed's realisation of an output the catalog lacks, taken in with its output path; ``None`` without one.
 
-        A path read takes a seed path in (`_from_seed`), and a realisation must come the same way: the seed's database
+        A path read takes a seed path in (:meth:`_from_seed`), and a realisation must come the same way: the seed's database
         holds the build trace of every floating content-addressed output, and a catalog without it builds each one
         again (sg1, 2026-12-14: 433 builds in one deploy). The output path comes in first, so the catalog never names
         a path it lacks. nixidae/nixidae#1925.
 
-        The seed is asked as a substituter is (`find_realisation`), which needs the derivation's path: a request in
+        The seed is asked as a substituter is (:meth:`find_realisation`), which needs the derivation's path: a request in
         the old shape alone, which carries only the hash, gets the catalog's answer.
         """
         keyed = shaped.keyed_drv_output
@@ -637,13 +637,13 @@ class EngineStore(Store):
         return await self.engine.query_realisation(drv, output_name, by_path=by_path)
 
     async def own_register_drv_output(self, request: Any, suppress_last: bool = False) -> Any:
-        """RegisterDrvOutput: record one build-trace entry, as `LocalStore::registerDrvOutput` does.
+        """RegisterDrvOutput: record one build-trace entry, as ``LocalStore::registerDrvOutput`` does.
 
         The table and its key follow the shape this store's daemon reads, the
-        way `register_drv_output` of `DaemonStore` turns the request. Without
-        `ca-derivations` it refuses as `registerDrvOutput` does (`local-store.cc:656`).
-        This op runs through `execute` on both the client wire and the scheduler's
-        own registration (`goals/ensure.py`).
+        way :meth:`register_drv_output` of :class:`DaemonStore` turns the request. Without
+        ``ca-derivations`` it refuses as ``registerDrvOutput`` does (``local-store.cc:656``).
+        This op runs through :meth:`execute` on both the client wire and the scheduler's
+        own registration (``goals/ensure.py``).
         """
         from nix_daemon_protocol.register_drv_output import RegisterDrvOutputResponse
 
@@ -672,19 +672,19 @@ class EngineStore(Store):
 
     # The route of ops 32, 21 and 30 names these methods (`OWNED`).
     async def own_query_substitutable_paths(self, request: Any, suppress_last: bool = False) -> Any:
-        """QuerySubstitutablePaths over the goals' queue (`substitutable.substitutable_paths`)."""
+        """QuerySubstitutablePaths over the goals' queue (:func:`substitutable.substitutable_paths`)."""
         return await substitutable.substitutable_paths(self.substitution_queue, request)
 
     async def own_query_substitutable_path_info(self, request: Any, suppress_last: bool = False) -> Any:
-        """QuerySubstitutablePathInfo over the goals' queue (`substitutable.substitutable_path_info`)."""
+        """QuerySubstitutablePathInfo over the goals' queue (:func:`substitutable.substitutable_path_info`)."""
         return await substitutable.substitutable_path_info(self.substitution_queue, request)
 
     async def own_query_substitutable_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
-        """QuerySubstitutablePathInfos over the goals' queue (`substitutable.substitutable_path_infos`)."""
+        """QuerySubstitutablePathInfos over the goals' queue (:func:`substitutable.substitutable_path_infos`)."""
         return await substitutable.substitutable_path_infos(self.substitution_queue, request)
 
     async def delete_dead(self, paths: list[str]) -> DeadDeleted:
-        """`PolicyGcStore.delete_dead` on the engine: one CollectGarbage request, its links pruned as the paths die.
+        """:meth:`PolicyGcStore.delete_dead` on the engine: one CollectGarbage request, its links pruned as the paths die.
 
         Not groups of 100 with a bisect of each refusal, as a Nix daemon needs: one Nix call over a whole batch
         goes silent for minutes (#10). The engine has no daemon to go silent.
@@ -714,7 +714,7 @@ class EngineStore(Store):
                 self.forget_path_info(path)
 
     async def own_find_roots(self, request: Any, suppress_last: bool = False) -> Any:
-        """FindRoots: every root and the links that name it, uncensored (`gc.cc:319`).
+        """FindRoots: every root and the links that name it, uncensored (``gc.cc:319``).
 
         The handler censors for an untrusted client.
         """
@@ -725,17 +725,17 @@ class EngineStore(Store):
         return FindRootsResponse.fast(roots=[FindRootsEntry(link=link, target=path) for link, path in roots])
 
     async def own_query_derivation_output_map(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryDerivationOutputMap: the outputs of a derivation (`store-api.cc:467`).
+        """QueryDerivationOutputMap: the outputs of a derivation (``store-api.cc:467``).
 
-        `DerivationOutputs` holds the outputs whose path is known statically.
-        With `ca-derivations`, each output of the derivation then takes its
+        ``DerivationOutputs`` holds the outputs whose path is known statically.
+        With ``ca-derivations``, each output of the derivation then takes its
         realisation, and an output with none and no row maps to the empty
-        path (`outputs-query.cc:119`). Nix master keys the realisation by the
+        path (``outputs-query.cc:119``). Nix master keys the realisation by the
         derivation path; Nix 2.34 by the hash of each output
-        (`staticOutputHashes`, `store-api.cc:406` of 2.34).
+        (``staticOutputHashes``, ``store-api.cc:406`` of 2.34).
 
-        A derivation that is not valid gets Nix's refusal of `queryValidPathId`
-        (`local-store.cc:900`), with or without a daemon. One whose file pynixd
+        A derivation that is not valid gets Nix's refusal of ``queryValidPathId``
+        (``local-store.cc:900``), with or without a daemon. One whose file pynixd
         cannot read, or whose hashes the closure cannot give, goes to the daemon.
         """
         from nix_daemon_protocol.query_derivation_output_map import QueryDerivationOutputMapResponse
@@ -767,10 +767,10 @@ class EngineStore(Store):
         return QueryDerivationOutputMapResponse.fast(items=items)
 
     async def own_query_valid_paths(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryValidPaths from the catalog, with `substitute` ignored as `LocalStore::queryValidPaths` does.
+        """QueryValidPaths from the catalog, with ``substitute`` ignored as ``LocalStore::queryValidPaths`` does.
 
-        `local-store.cc:844`. Nix's daemon substitutes before it asks (`daemon.cc:377`); here the proxy
-        does that (`goals/substitute_paths.py`), so a flag still set means nothing substitutes for this store.
+        ``local-store.cc:844``. Nix's daemon substitutes before it asks (``daemon.cc:377``); here the proxy
+        does that (``goals/substitute_paths.py``), so a flag still set means nothing substitutes for this store.
         """
         from pynixd.serde import QueryValidPathsResponse
 
@@ -784,7 +784,7 @@ class EngineStore(Store):
         return QueryValidPathsResponse(paths=valid)
 
     async def own_query_path_from_hash_part(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryPathFromHashPart: the valid path whose hash part this is (`local-store.cc:958`).
+        """QueryPathFromHashPart: the valid path whose hash part this is (``local-store.cc:958``).
 
         A miss is the empty path. A hash part of another length goes to the
         daemon, which refuses it with Nix's own error.
@@ -825,7 +825,7 @@ class EngineStore(Store):
             await self._from_seed(name for name in names if StorePath(path=name) not in valid)
 
     async def op_query_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryPathInfos: the engine's database, never the path-info cache (`own_query_path_info` says why)."""
+        """QueryPathInfos: the engine's database, never the path-info cache (:meth:`own_query_path_info` says why)."""
         from pynixd.serde import QueryPathInfosResponse
 
         return QueryPathInfosResponse(infos=await self.query_path_infos(request.paths))
@@ -874,9 +874,9 @@ class EngineStore(Store):
         skip_probe: bool = False,
         mark: bool = True,
     ) -> Any:
-        """Note the paths of *request*, then answer it: the engine's answer on the `pynixd` route, else the host's.
+        """Note the paths of *request*, then answer it: the engine's answer on the ``pynixd`` route, else the host's.
 
-        `mark=False` is for a caller that marked already. Nix's base defaults (`wire_adapter`) never answer
+        ``mark=False`` is for a caller that marked already. Nix's base defaults (:mod:`wire_adapter`) never answer
         here: the engine answers derivers, and the host refuses a temporary root.
         """
         if mark and marking():
@@ -902,14 +902,14 @@ class EngineStore(Store):
     # ── The lifetime ───────────────────────────────────────────────
 
     def refuses_a_database(self) -> str | None:
-        """Why this store must not use SQLite, or `None` when it may.
+        """Why this store must not use SQLite, or ``None`` when it may.
 
         Only the store URI can answer this, and pynixd builds the managed
-        daemon's URI itself -- `StoreLayout.daemon_arguments` passes `--store
-        <root>` for a chroot store and nothing at all for a relocated one, and
-        both are a plain local store. `extra_args` is the one way a different
+        daemon's URI itself -- :meth:`StoreLayout.daemon_arguments` passes ``--store
+        <root>`` for a chroot store and nothing at all for a relocated one, and
+        both are a plain local store. :attr:`extra_args` is the one way a different
         store reaches the daemon, because it is appended after those arguments
-        and a later `--store` wins.
+        and a later ``--store`` wins.
         """
         overlay = next((arg for arg in self.host.extra_args if "local-overlay" in arg), None)
         if overlay is not None:
@@ -924,8 +924,8 @@ class EngineStore(Store):
         """The host's lifetime holds the engine's: the database opens after the daemon creates it.
 
         An overlay's mount is checked first, as Nix checks it when it opens the store
-        (`local-overlay-store.cc:49`). The daemon checks it per connection, so it starts, and each probe of
-        its socket fails until `_DAEMON_START_TIMEOUT`: measured 30 s.
+        (``local-overlay-store.cc:49``). The daemon checks it per connection, so it starts, and each probe of
+        its socket fails until :data:`_DAEMON_START_TIMEOUT`: measured 30 s.
         """
         await anyio.to_thread.run_sync(check_mount, self.layout)
         async with self.host, super()._run():
@@ -985,7 +985,7 @@ class EngineStore(Store):
             self.host.feature_matrix = await sandbox.probe()
 
     async def _check_unclean_stop(self) -> None:
-        """After a run with no clean stop, the paths it registered last are hashed again (`pynixd_store.unclean`)."""
+        """After a run with no clean stop, the paths it registered last are hashed again (:mod:`pynixd_store.unclean`)."""
         state_dir = self.layout.state_dir
         last = await anyio.to_thread.run_sync(unclean.last_heartbeat, state_dir)
         if last is not None:

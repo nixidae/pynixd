@@ -1,4 +1,4 @@
-"""A binary cache over HTTP: Nix's `HttpBinaryCacheStore`."""
+"""A binary cache over HTTP: Nix's ``HttpBinaryCacheStore``."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ _rng: Final = random.Random()  # noqa: S311 -- jitter spreads retries; no secret
 
 
 def configure_transfer(settings: TransferSettings) -> None:
-    """Nix's `fileTransferSettings`, read once from the daemon's nix.conf: one for every binary cache."""
+    """Nix's ``fileTransferSettings``, read once from the daemon's nix.conf: one for every binary cache."""
     global _transfer  # noqa: PLW0603 -- Nix's settings are global too
     _transfer = settings
 
@@ -61,9 +61,9 @@ async def _refusal(url: str, response: aiohttp.ClientResponse) -> _Refused:
 
 
 async def _retrying[T](url: str, attempt: Callable[[], Awaitable[T]]) -> T:
-    """*attempt*, asked again after a transient failure as `maybeRetry` (`filetransfer.cc:942`) does.
+    """*attempt*, asked again after a transient failure as ``maybeRetry`` (``filetransfer.cc:942``) does.
 
-    NIX-DEVIATION (#27): Nix resumes a NAR with a `Range` request once bytes reached the sink. pynixd asks
+    NIX-DEVIATION (#27): Nix resumes a NAR with a ``Range`` request once bytes reached the sink. pynixd asks
     again only before the first byte: the decompressor and the reader hold what came. nixidae/nixidae#1700.
     """
     tries = 0
@@ -93,9 +93,9 @@ async def _retrying[T](url: str, attempt: Callable[[], Awaitable[T]]) -> T:
 _HTTP_CHUNK_SIZE = 1024 * 1024
 """What one hop to the event loop takes of a NAR's body, and half of what aiohttp buffers before it stops reading.
 
-aiohttp's default (`read_bufsize` 64 KiB) pauses the socket at 128 KiB, so a busy loop stalls the download too.
+aiohttp's default (:obj:`read_bufsize` 64 KiB) pauses the socket at 128 KiB, so a busy loop stalls the download too.
 With 8 clients keeping the loop busy, the zstd toolchain came at 29.0 MB/s with 256 KiB and the default, and at
-35.9 MB/s with this (`internal.tests.substitute-throughput`).
+35.9 MB/s with this (``internal.tests.substitute-throughput``).
 """
 # A stall, not a total: Nix bounds a transfer by `connect-timeout` and
 # `stalled-download-timeout` (`filetransfer.hh:56`, `:66`), never its length.
@@ -107,7 +107,7 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
     """Read-only Store backed by the Nix HTTP binary cache protocol."""
 
     def __init__(self, spec: HTTPBinaryCacheSpec | S3BinaryCacheSpec, url: str | None = None) -> None:
-        """*url* is the cache's base URL, and an `HTTPBinaryCacheSpec` gives its own."""
+        """*url* is the cache's base URL, and an :class:`HTTPBinaryCacheSpec` gives its own."""
         super().__init__(spec)
         if url is None:
             if not isinstance(spec, HTTPBinaryCacheSpec):
@@ -201,15 +201,15 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
         return self.url
 
     def nar_url(self, narinfo: NarInfo) -> str:
-        """The cache URL, a slash, and the narinfo's URL, as Nix's `getFile` builds it.
+        """The cache URL, a slash, and the narinfo's URL, as Nix's ``getFile`` builds it.
 
-        `urljoin` followed an absolute or `//host` URL out of the cache.
+        :func:`urljoin` followed an absolute or ``//host`` URL out of the cache.
         nixidae/nixidae#1008.
         """
         return self.object_url(narinfo.url)
 
     def object_url(self, name: str) -> str:
-        """The cache URL, a slash, and *name*: `nar_url` of a narinfo whose URL is *name*."""
+        """The cache URL, a slash, and *name*: :meth:`nar_url` of a narinfo whose URL is *name*."""
         return f"{self.url.rstrip('/')}/{name.lstrip('/')}"
 
     def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
@@ -247,11 +247,11 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
                     yield piece
 
     async def _load_cache_info(self) -> dict[str, str]:
-        """`nix-cache-info`, or `CacheUnopened` where `BinaryCacheStore::init` throws.
+        """``nix-cache-info``, or :exc:`CacheUnopened` where ``BinaryCacheStore::init`` throws.
 
-        A 404 throws too: `init` then writes the file (`binary-cache-store.cc:50`), and
+        A 404 throws too: ``init`` then writes the file (``binary-cache-store.cc:50``), and
         an upload to an HTTP cache fails as "does not appear to be a binary cache"
-        (`http-binary-cache-store.cc:76`).
+        (``http-binary-cache-store.cc:76``).
         """
         session = self._require_session()
         url = urljoin(self.url, "nix-cache-info")
