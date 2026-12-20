@@ -26,7 +26,7 @@ log = structlog.get_logger(__name__)
 FEDERATED_STORE_TIMEOUT: float = 30.0
 """How long one store's answer may take. State reads are cheap; past this
 the store is wedged or gone, and it is marked unreachable instead of
-wedging `pynixd state` behind it. Issue #81."""
+wedging ``pynixd state`` behind it. Issue #81."""
 
 
 async def _query_one(
@@ -35,7 +35,7 @@ async def _query_one(
     """One store's own sections, or why it has none to give.
 
     Support is decided from the handshake cache before anything is sent,
-    in the codebase's established idiom (`"Name" in store.features`):
+    in the codebase's established idiom (``"Name" in store.features``):
     a store that never advertised the op is marked, not probed. The
     refusal catch stays as belt-and-braces for a peer that changed
     under us. Issue #82.
@@ -63,7 +63,7 @@ async def _query_one(
 async def _federated_sections(ctx: RequestContext, wants: list[str]) -> dict[str, StateReport | FederatedError]:
     """Every non-local store's answer, keyed by store id.
 
-    One level only: the queries go out with `federated` false, so a store
+    One level only: the queries go out with ``federated`` false, so a store
     answers itself and no topology can loop. A task group bounds the whole
     fan-out by the slowest store, not the sum of them.
     """

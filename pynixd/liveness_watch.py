@@ -1,10 +1,10 @@
 """Wake promptly when the stable roots move.
 
-`StableRootsWatch` watches the state dir through watchdog -- inotify on
+:class:`StableRootsWatch` watches the state dir through watchdog -- inotify on
 Linux, FSEvents on macOS, picked per platform -- and sets a dirty event
 on anything that may have moved the roots. The observer lives on its own
-thread and pumps a plain queue; the async side blocks in `queue.get`
-inside `to_thread` and sets the flag, so no anyio object ever crosses a
+thread and pumps a plain queue; the async side blocks in :meth:`queue.get`
+inside :mod:`to_thread` and sets the flag, so no anyio object ever crosses a
 thread. The periodic check re-walks everything as usual, so this buys
 latency, not correctness: a deployment retargets a link and the mirror
 recomputes in milliseconds instead of at the next interval, and a quiet
@@ -18,19 +18,19 @@ What wakes the check, and why each is safe:
   subdirectory is covered from birth; the check re-walks the whole tree
   anyway.
 - the state dir itself: only a tree appearing or leaving counts, so the
-  churn under `temproots/` never wakes anyone. This closes the startup
+  churn under ``temproots/`` never wakes anyone. This closes the startup
   gap where a tree does not exist yet.
 
 The state dir watch is not recursive. A recursive one puts an inotify
-watch on every directory under it, and `builds/` alone holds hundreds
+watch on every directory under it, and ``builds/`` alone holds hundreds
 (578 measured on dynhetz), none of them a root (nixidae/nixidae#1142).
 A tree that appears gets its recursive watch then; one that leaves loses
 it, since the kernel drops a watch on a deleted directory.
 
 What never wakes it: symlinked directories are not descended into, the
-way neither Nix (`findRoots` reads `symlink_status`, `gc.cc:250`) nor
-the walk does -- watchdog follows the same rule with `recursive=True`,
-which does not cross links -- and `/proc` cannot be watched at all, so
+way neither Nix (``findRoots`` reads ``symlink_status``, ``gc.cc:250``) nor
+the walk does -- watchdog follows the same rule with ``recursive=True``,
+which does not cross links -- and ``/proc`` cannot be watched at all, so
 the volatile roots stay polled like before. File content changes carry
 no signal either: roots move by replacement, never by rewrite.
 """
@@ -59,16 +59,16 @@ type _Identity = tuple[int, int]
 _WAKE_POLL_SECONDS = 0.5
 """Upper bound on shutdown latency, and nothing else.
 
-The take path blocks in `queue.get` on a worker thread, and abandoning
-that thread on cancel would leak it: `to_thread` waits for the worker by
-default, and a bare `get` never returns on a quiet tree. Polling with a
+The take path blocks in :meth:`queue.get` on a worker thread, and abandoning
+that thread on cancel would leak it: :mod:`to_thread` waits for the worker by
+default, and a bare :meth:`get` never returns on a quiet tree. Polling with a
 timeout keeps every thread joinable and every teardown bounded; an event
 still wakes the check at once.
 """
 
 
 class DirtyFlag:
-    """A re-armable dirty flag: `anyio.Event` fires once, this does not.
+    """A re-armable dirty flag: :class:`anyio.Event` fires once, this does not.
 
     The watcher sets it; the check clears it after waking and before
     working, so a change during the check wakes the next pass at once.
@@ -108,10 +108,10 @@ class _TreeHandler(FileSystemEventHandler):
 class _StateDirHandler(FileSystemEventHandler):
     """Follow the trees appearing and leaving in the state dir.
 
-    Anything else there -- `temproots/`, `db/`, `daemon-socket/` -- is
+    Anything else there -- ``temproots/``, ``db/``, ``daemon-socket/`` -- is
     churn the check must sleep through. The event does not say which tree
-    moved: FSEvents reports only `modified` on the state dir itself, with
-    no `created` for the child. So every event compares each tree with
+    moved: FSEvents reports only ``modified`` on the state dir itself, with
+    no ``created`` for the child. So every event compares each tree with
     the one its watch follows.
     """
 
@@ -136,9 +136,9 @@ class StableRootsWatch:
         self._lock = threading.Lock()
 
     def _identity(self, tree: str) -> _Identity | None:
-        """The tree's directory as (device, inode), or `None` when it is no directory to watch.
+        """The tree's directory as (device, inode), or ``None`` when it is no directory to watch.
 
-        Never a symlink: Nix does not descend one (`gc.cc:313`).
+        Never a symlink: Nix does not descend one (``gc.cc:313``).
         """
         try:
             st = (self.state_dir / tree).lstat()

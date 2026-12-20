@@ -17,11 +17,11 @@ CENSORED = "{censored}"
 
 
 def censor(roots: list[FindRootsEntry]) -> list[FindRootsEntry]:
-    """What `LocalStore::findRoots(censor=true)` answers, from the uncensored roots.
+    """What ``LocalStore::findRoots(censor=true)`` answers, from the uncensored roots.
 
-    `src/libstore/gc.cc:207,343` replace every temporary and runtime root of a
-    path with one `{censored}`. A temporary root is `{temp:<pid>}`, and a
-    runtime root is `{...}` or a link under `/proc`. A root in `gcroots` keeps
+    ``src/libstore/gc.cc:207,343`` replace every temporary and runtime root of a
+    path with one ``{censored}``. A temporary root is ``{temp:<pid>}``, and a
+    runtime root is ``{...}`` or a link under ``/proc``. A root in ``gcroots`` keeps
     its link.
     """
     kept: list[FindRootsEntry] = []
@@ -42,7 +42,7 @@ class FindRootsHandler(Handler):
     op: ClassVar[int] = 14
 
     async def handle(self, ctx: RequestContext) -> object | None:
-        """Ask the daemon, and censor the answer for an untrusted client, as `daemon.cc:717` does."""
+        """Ask the daemon, and censor the answer for an untrusted client, as ``daemon.cc:717`` does."""
         require(ctx.proxy.local_store, GcStore)
         resp: FindRootsResponse = await ctx.proxy.local_store.execute(FindRootsRequest())
         if ctx.role < Role.ADMIN:

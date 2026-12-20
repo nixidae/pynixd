@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 class OptimiseStoreHandler(Handler):
-    """Server handler for OptimiseStore. Nix allows it to every client, `daemon.cc:887`."""
+    """Server handler for OptimiseStore. Nix allows it to every client, ``daemon.cc:887``."""
 
     op: ClassVar[int] = 34
 

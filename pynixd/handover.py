@@ -1,11 +1,11 @@
 """Hand the listeners to a new pynixd on reload, and let the old one drain.
 
-`pynixd handover`, the unit's `ExecReload=`, runs from the new unit file: it knows the new store path and the new
+``pynixd handover``, the unit's ``ExecReload=``, runs from the new unit file: it knows the new store path and the new
 settings, and the old main knows neither. It asks the old main for its listening sockets over the control socket
-(`SCM_RIGHTS`), starts the successor with them, and waits for its ready byte. Then it tells the old main to drain.
+(``SCM_RIGHTS``), starts the successor with them, and waits for its ready byte. Then it tells the old main to drain.
 On any failure before that, the old main keeps everything. docs/design/upgrade-handover.md, nixidae/nixidae#1519.
 
-The control protocol runs between two versions of pynixd, so each message carries `protocol` and ignores
+The control protocol runs between two versions of pynixd, so each message carries :attr:`protocol` and ignores
 fields it does not know.
 """
 
@@ -41,7 +41,7 @@ log = structlog.get_logger(__name__)
 
 PROTOCOL: Final = 1
 LISTEN_FDS_ENV: Final = "PYNIXD_LISTEN_FDS"
-"""The listeners a successor inherits, as `Inherited` JSON. Not `LISTEN_FDS`: `LISTEN_PID` needs the child's pid
+"""The listeners a successor inherits, as :class:`Inherited` JSON. Not ``LISTEN_FDS``: ``LISTEN_PID`` needs the child's pid
 before exec, which a spawner in Python does not have."""
 READY_FD_ENV: Final = "PYNIXD_READY_FD"
 READY: Final = b"ready\n"
@@ -67,7 +67,7 @@ class _Message(BaseModel):
 
 
 class Offer(_Message):
-    """From `pynixd handover`: what the new binary and its settings are. `None` is a field an older one lacks."""
+    """From ``pynixd handover``: what the new binary and its settings are. ``None`` is a field an older one lacks."""
 
     schema_version: int
     unix_path: str | None = None
@@ -85,8 +85,8 @@ class Offer(_Message):
 def local_store_key(settings: PynixdSettings) -> str:
     """The local store's settings, as text two processes compare. A field one version adds reads as a change.
 
-    Canonical: a set dumps in hash order, and each process seeds its own, so `system_features` differed between the
-    old process and `pynixd handover`, and dynhetz refused its first hand-over (2026-11-18).
+    Canonical: a set dumps in hash order, and each process seeds its own, so :attr:`system_features` differed between the
+    old process and ``pynixd handover``, and dynhetz refused its first hand-over (2026-11-18).
     """
     spec = settings.stores.get(str(LOCAL_STORE_ID))
     if spec is None:
@@ -172,7 +172,7 @@ def raw_socket(listener: SocketListener) -> socket.socket:
 
 
 class Handing(Protocol):
-    """What the old main answers on the control socket. `instance.Server` implements it."""
+    """What the old main answers on the control socket. :class:`instance.Server` implements it."""
 
     async def handover_refusal(self, offer: Offer) -> str | None: ...
 
@@ -376,7 +376,7 @@ async def _stop(process: subprocess.Popen[bytes]) -> None:
 async def hand_over(
     path: Path, command: Sequence[str], offer: Offer, *, unit: str | None, timeout: float = READY_TIMEOUT
 ) -> int:
-    """Start *command* with the old main's listeners, then drain the old main. The exit status for `ExecReload=`."""
+    """Start *command* with the old main's listeners, then drain the old main. The exit status for ``ExecReload=``."""
     try:
         stream, reader, answer, fds = await _offer(path, offer)
     except Refused as ex:

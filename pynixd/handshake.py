@@ -1,10 +1,10 @@
 """The version and feature exchange that opens a daemon connection.
 
-These are `WorkerProto::BasicClientConnection::handshake` and
-`BasicServerConnection::handshake` (`worker-protocol-connection.cc:162`,
-`:194`). The floor of pynixd (`MINIMUM_PROTOCOL`) is the caller's check, after
+These are ``WorkerProto::BasicClientConnection::handshake`` and
+``BasicServerConnection::handshake`` (``worker-protocol-connection.cc:162``,
+``:194``). The floor of pynixd (:data:`MINIMUM_PROTOCOL`) is the caller's check, after
 the exchange, so these halves stay Nix's and Nix's golden data tests them
-(`tests/unit/test_nix_golden_worker_protocol.py`).
+(``tests/unit/test_nix_golden_worker_protocol.py``).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ OLDEST_DAEMON: Final[int] = wire.proto(1, 10)
 
 
 async def read_int(reader: wire.NixReader) -> int:
-    """`readInt` (`serialise.hh:612`): a 64-bit word that must fit an `unsigned int`."""
+    """``readInt`` (``serialise.hh:612``): a 64-bit word that must fit an ``unsigned int``."""
     value = await reader.read_uint64()
     if value > UINT_MAX:
         raise ValueError(f"serialised integer {value} is too large for type 'unsigned int'")
@@ -29,7 +29,7 @@ async def read_int(reader: wire.NixReader) -> int:
 
 
 def version_from_wire(value: int) -> int:
-    """`Version::Number::fromWire` (`worker-protocol.hh:90`) keeps the low 16 bits."""
+    """``Version::Number::fromWire`` (``worker-protocol.hh:90``) keeps the low 16 bits."""
     return value & 0xFFFF
 
 

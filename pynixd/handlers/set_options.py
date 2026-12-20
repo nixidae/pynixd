@@ -22,7 +22,7 @@ logger = structlog.get_logger(__name__)
 
 
 class SetOptionsHandler(Handler):
-    """Server handler for SetOptions. `session_options` decides what a session keeps."""
+    """Server handler for SetOptions. :func:`session_options` decides what a session keeps."""
 
     op: ClassVar[int] = 19
 
@@ -32,11 +32,11 @@ class SetOptionsHandler(Handler):
         **The options belong to the session, and not to one connection.**
         This sent the request over the pool, so it reached whichever
         connection was free, and every later operation of the client reached
-        another one. A client that set `--post-build-hook` then saw the hook
+        another one. A client that set ``--post-build-hook`` then saw the hook
         run for three of the five derivations that its request built, because
         pynixd built the five on several connections. Issue nixidae/nixidae#231.
 
-        `Connection.apply_options` now sends the set on the connection that is
+        :meth:`Connection.apply_options` now sends the set on the connection that is
         about to do the work, so nothing goes upstream here.
         """
         req = await read_request(SetOptionsRequest, ctx.proxy.read_context)

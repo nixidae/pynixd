@@ -30,7 +30,7 @@ logger = structlog.get_logger(__name__)
 def _streams_for(store: Store | None) -> ScheduledStore | EngineStore | None:
     """The store that streams the NAR of a path *store* holds.
 
-    A local store answers from its database and its disk: its daemon client may be a `NoDaemonStore`, which
+    A local store answers from its database and its disk: its daemon client may be a :class:`NoDaemonStore`, which
     answers nothing of its own (nixidae/nixidae#1356).
     """
     if store is None or isinstance(store, EngineStore):
@@ -132,9 +132,9 @@ class NarFromPathHandler(Handler):
     async def _dump(
         self, ctx: RequestContext, store: EngineStore, req: NarFromPathRequest, meter: metrics.TransferMeter
     ) -> None:
-        """`STDERR_LAST`, then the NAR dumped from the store's files, as `daemon.cc:966` sends them.
+        """``STDERR_LAST``, then the NAR dumped from the store's files, as ``daemon.cc:966`` sends them.
 
-        A failure after `STDERR_LAST` ends the session, as on the daemon route.
+        A failure after ``STDERR_LAST`` ends the session, as on the daemon route.
         """
         await ctx.proxy.client.flush()
         await WireLogs().to_writer(

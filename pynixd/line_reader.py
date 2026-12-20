@@ -1,4 +1,4 @@
-"""`readline` and `readexactly` over an anyio byte stream, for a process's output."""
+""":meth:`readline` and :meth:`readexactly` over an anyio byte stream, for a process's output."""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ if TYPE_CHECKING:
 
 
 class LineReader:
-    """The two reads of `asyncio.StreamReader` that the agent and the daemon log need.
+    """The two reads of :class:`asyncio.StreamReader` that the agent and the daemon log need.
 
-    No line length limit: a `@nix` JSON log line has no bound either.
+    No line length limit: a ``@nix`` JSON log line has no bound either.
     """
 
     def __init__(self, stream: ByteReceiveStream) -> None:
@@ -28,7 +28,7 @@ class LineReader:
         return True
 
     async def readline(self) -> bytes:
-        """One line with its newline, the rest at the end of the stream, or `b""` after it."""
+        """One line with its newline, the rest at the end of the stream, or ``b""`` after it."""
         start = 0
         while (end := self._buffer.find(b"\n", start)) < 0:
             start = len(self._buffer)
@@ -41,7 +41,7 @@ class LineReader:
         return line
 
     async def readexactly(self, n: int) -> bytes:
-        """*n* bytes; `anyio.IncompleteRead` if the stream ends first."""
+        """*n* bytes; :exc:`anyio.IncompleteRead` if the stream ends first."""
         while len(self._buffer) < n:
             if not await self._fill():
                 raise anyio.IncompleteRead
