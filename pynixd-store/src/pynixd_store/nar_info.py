@@ -1,8 +1,8 @@
-"""A `.narinfo` as Nix reads it: `NarInfo::NarInfo` (`nar-info.cc:10`).
+"""A ``.narinfo`` as Nix reads it: ``NarInfo::NarInfo`` (``nar-info.cc:10``).
 
 A narinfo comes from a binary cache, or from a client that uploads one, and neither is trusted. So this refuses every
 text Nix calls corrupt, at Nix's point and in Nix's words, and keeps nothing it has not checked: each path is a store
-path base name, each hash and signature is read, each size is a 64-bit count. `tests/client/test_parse_nar_info.py`
+path base name, each hash and signature is read, each size is a 64-bit count. ``tests/client/test_parse_nar_info.py``
 compares it with Nix's own constructor (nixidae/nixidae#1709).
 """
 
@@ -28,7 +28,7 @@ from .store_path import StorePath
 COMPRESSIONS = frozenset(
     {"none", "br", "bzip2", "compress", "grzip", "gzip", "lrzip", "lz4", "lzip", "lzma", "lzop", "xz", "zstd"}
 )
-"""`NIX_FOR_EACH_COMPRESSION_ALGO` (`compression-algo.hh:10`): the names a narinfo's `Compression` may take."""
+"""``NIX_FOR_EACH_COMPRESSION_ALGO`` (``compression-algo.hh:10``): the names a narinfo's ``Compression`` may take."""
 
 _UINT64_MAX = 2**64 - 1
 
@@ -50,14 +50,14 @@ class NarInfo:
     references: frozenset[str]
     deriver: str | None
     sigs: frozenset[str]
-    """Each `<key name>:<base64>`, as `Signature::to_string` prints it again."""
+    """Each ``<key name>:<base64>``, as ``Signature::to_string`` prints it again."""
     ca: ContentAddress | None
     provenance: str
-    """Determinate's `Provenance:` line as written (`nar-info.cc:94` of Determinate v3.24.0), or empty."""
+    """Determinate's ``Provenance:`` line as written (``nar-info.cc:94`` of Determinate v3.24.0), or empty."""
 
     def path_info(self) -> ValidPathInfo:
-        """The `ValidPathInfo` part, as the worker protocol carries it: the NAR hash in Base16 with no algorithm,
-        as `worker-protocol.cc:356` writes it."""
+        """The :class:`ValidPathInfo` part, as the worker protocol carries it: the NAR hash in Base16 with no algorithm,
+        as ``worker-protocol.cc:356`` writes it."""
         return ValidPathInfo(
             path=self.path,
             info=UnkeyedValidPathInfo(
@@ -75,8 +75,8 @@ class NarInfo:
 
 
 def _uint64(text: str) -> int | None:
-    """`string2Int<uint64_t>` (`util.cc:105`): `boost::lexical_cast`, which takes one leading `+` and no space.
-    Probed on Nix 2.35: `+5` and `05` are 5; ` 5`, `5 `, `+`, `-0` and 2**64 are refused."""
+    """``string2Int<uint64_t>`` (``util.cc:105``): ``boost::lexical_cast``, which takes one leading ``+`` and no space.
+    Probed on Nix 2.35: ``+5`` and ``05`` are 5; ``" 5"``, ``"5 "``, ``+``, ``-0`` and 2**64 are refused."""
     digits = text.removeprefix("+")
     if not digits.isascii() or not digits.isdigit():
         return None
@@ -85,8 +85,8 @@ def _uint64(text: str) -> int | None:
 
 
 def _algorithm_of(text: str) -> None:
-    """The check `parseAnyHelper` (`hash.cc:200`) makes of a named algorithm, which escapes `parseHashField` as
-    a `UsageError` of its own: only a `BadHash` becomes "bad hash"."""
+    """The check ``parseAnyHelper`` (``hash.cc:200``) makes of a named algorithm, which escapes ``parseHashField`` as
+    a ``UsageError`` of its own: only a ``BadHash`` becomes "bad hash"."""
     prefix, colon, _ = text.partition(":")
     if not colon:
         prefix, dash, _ = text.partition("-")
@@ -100,10 +100,10 @@ class _Corrupt(ValueError):
 
 
 def parse_nar_info(text: str, store_dir: str, whence: str) -> NarInfo:
-    """*text* as a narinfo of the store at *store_dir*. `ValueError` in Nix's words for one Nix refuses, naming
+    """*text* as a narinfo of the store at *store_dir*. :exc:`ValueError` in Nix's words for one Nix refuses, naming
     *whence* where Nix calls the file corrupt.
 
-    Nix reads bytes, so this does too: the value starts two bytes after the `:`, whatever the second one is.
+    Nix reads bytes, so this does too: the value starts two bytes after the ``:``, whatever the second one is.
     """
     data = text.encode(errors="surrogateescape")
     line = 1

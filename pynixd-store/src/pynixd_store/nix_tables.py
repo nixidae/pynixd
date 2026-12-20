@@ -1,8 +1,8 @@
-"""Nix's own tables in a local store's SQLite database: `ValidPaths`, `Refs`, `DerivationOutputs` and the realisations.
+"""Nix's own tables in a local store's SQLite database: ``ValidPaths``, ``Refs``, ``DerivationOutputs`` and the realisations.
 
-Each method answers with store paths and `ValidPathInfo`, never with a row or
-a cursor. The SQL is in `sql/nix.py`, and the writes in `register.py`. pynixd's own tables
-are `LocalStoreDB`'s.
+Each method answers with store paths and :class:`ValidPathInfo`, never with a row or
+a cursor. The SQL is in ``sql/nix.py``, and the writes in ``register.py``. pynixd's own tables
+are :class:`LocalStoreDB`'s.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 def path_info(row: Row, references: Iterable[str], codec: Codec) -> ValidPathInfo:
-    """A `ValidPaths` row and its references, as `LocalStore::queryPathInfoInternal` reads them (`local-store.cc:667`)."""
+    """A ``ValidPaths`` row and its references, as ``LocalStore::queryPathInfoInternal`` reads them (``local-store.cc:667``)."""
     path, deriver, nar_hash, registration_time, nar_size, ultimate, sigs, ca, provenance = row
     return ValidPathInfo(
         path=StorePath(path=path),
@@ -47,7 +47,7 @@ def path_info(row: Row, references: Iterable[str], codec: Codec) -> ValidPathInf
 
 
 class NixTables:
-    """The queries and writes of Nix's `LocalStore` over its own tables, on the pool of *db*."""
+    """The queries and writes of Nix's ``LocalStore`` over its own tables, on the pool of *db*."""
 
     def __init__(self, db: LocalStoreDB) -> None:
         self._db = db
@@ -93,7 +93,7 @@ class NixTables:
         return {StorePath(path=path): int(size) for path, _, size in pairs}
 
     async def path_in_range(self, lower: str, upper: str) -> StorePath | None:
-        """The first valid path *p* with `lower <= p < upper`: the lookup of a hash part."""
+        """The first valid path *p* with ``lower <= p < upper``: the lookup of a hash part."""
         row = await self._db.fetchone(self._db.sql.nix.path_from_hash_part, (lower, upper))
         return None if row is None else StorePath(path=row[0])
 
@@ -124,7 +124,7 @@ class NixTables:
         return StorePath(path=row[0]), self._db.sql.codec.strings(row[1])
 
     async def derivation_outputs(self, drv_path: str) -> dict[str, StorePath] | None:
-        """The static outputs of a derivation, or `None` when the derivation is not valid."""
+        """The static outputs of a derivation, or ``None`` when the derivation is not valid."""
         rows = await self._db.fetchall(self._db.sql.nix.derivation_outputs, (drv_path,))
         if not rows:
             return None
@@ -147,7 +147,7 @@ class NixTables:
             await register.register_valid_paths(session, registrations)
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> bool:
-        """Merge *sigs* into the path's signatures; `False` when the path is not valid."""
+        """Merge *sigs* into the path's signatures; ``False`` when the path is not valid."""
         async with self._db.transaction() as session:
             return await register.add_signatures(session, path, sigs)
 

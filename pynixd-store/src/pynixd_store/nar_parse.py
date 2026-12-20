@@ -1,15 +1,15 @@
-"""The NAR grammar of Nix's `parseDump` (`archive.cc:177-283`), with no I/O: bytes in, entries out.
+"""The NAR grammar of Nix's ``parseDump`` (``archive.cc:177-283``), with no I/O: bytes in, entries out.
 
-`NarParser` takes the bytes a caller reads and answers the entries they complete. `wanted` says how many bytes
+:class:`NarParser` takes the bytes a caller reads and answers the entries they complete. :attr:`wanted` says how many bytes
 it takes next, so a caller never reads past the NAR's end, as Nix's parser never does. File contents pass
-through in pieces of at most 64 KiB; no whole file is held. `parse_nar` drives it with a blocking read.
+through in pieces of at most 64 KiB; no whole file is held. :func:`parse_nar` drives it with a blocking read.
 
-`wanted` is the fewest bytes any valid NAR still holds from here: the word being read, and the shortest form
-of each word the open nodes still owe (every closing `)`, a directory's next tag). So one feed carries many
+:attr:`wanted` is the fewest bytes any valid NAR still holds from here: the word being read, and the shortest form
+of each word the open nodes still owe (every closing ``)``, a directory's next tag). So one feed carries many
 words and still takes no byte past the end. One feed per word cost 2.1 s of a 6 s restore of a NAR of 56k
 files (nixidae/nixidae#1942).
 
-`nar_fs.restore_path` writes the entries to the file system. A check of an added path reads them with no files
+:func:`nar_fs.restore_path` writes the entries to the file system. A check of an added path reads them with no files
 (nixidae/nixidae#1843), and a FUSE view can serve them (nixidae/nixidae#1846).
 """
 
@@ -25,20 +25,20 @@ if TYPE_CHECKING:
 
 NAR_MAGIC: Final = b"nix-archive-1"
 MAX_DEPTH: Final = 64
-"""`narMaxDepth`, `archive.cc:40`: a deeper tree is an error on both sides."""
+"""``narMaxDepth``, ``archive.cc:40``: a deeper tree is an error on both sides."""
 MAX_TAG: Final = 32
 MAX_NAME: Final = 255
 MAX_TARGET: Final = 4095
 CHUNK: Final = 64 * 1024
-"""The most one `Contents` holds."""
+"""The most one :class:`Contents` holds."""
 MAX_WANTED: Final = CHUNK
-"""The most one feed takes, so a `read(wanted)` holds no large file whole. Only a file's contents reach it."""
+"""The most one feed takes, so a ``read(wanted)`` holds no large file whole. Only a file's contents reach it."""
 
 
 class ArchiveError(ValueError):
-    """`SerialisationError`: a stream Nix does not read as a NAR, in Nix's words.
+    """``SerialisationError``: a stream Nix does not read as a NAR, in Nix's words.
 
-    A word from the stream keeps its bytes: `text` decodes it with `surrogateescape`, and the wire encodes it back.
+    A word from the stream keeps its bytes: :func:`text` decodes it with ``surrogateescape``, and the wire encodes it back.
     *events* are the entries the failing feed completed before the error: a caller takes them first, so an error
     of its own about an earlier entry comes first, as in Nix, which reads one word at a time.
     """
@@ -47,14 +47,14 @@ class ArchiveError(ValueError):
 
 
 class BadArchive(ArchiveError):
-    """`badArchive`, `archive.cc:144`: the stream is not a NAR Nix would accept."""
+    """``badArchive``, ``archive.cc:144``: the stream is not a NAR Nix would accept."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(f"bad archive: {reason}")
 
 
 class ArchiveEnded(ArchiveError):
-    """`EndOfFile`: the stream ended inside the NAR. Nix's words are those of the source it reads, so these are
+    """``EndOfFile``: the stream ended inside the NAR. Nix's words are those of the source it reads, so these are
     pynixd's."""
 
 
@@ -64,7 +64,7 @@ def text(data: bytes) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Directory:
-    """A directory starts: `Entry` and its node, once per entry, then `End`."""
+    """A directory starts: :class:`Entry` and its node, once per entry, then :class:`End`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +76,7 @@ class Entry:
 
 @dataclass(frozen=True, slots=True)
 class Regular:
-    """A file starts: `Contents` pieces of *size* bytes in all, then `End`.
+    """A file starts: :class:`Contents` pieces of *size* bytes in all, then :class:`End`.
 
     *offset* is where its contents start in the NAR. A feed carries many words, so the bytes fed so far do not
     say it. It takes no part in equality: two files with the same contents are the same entry.
@@ -94,7 +94,7 @@ class Contents:
 
 @dataclass(frozen=True, slots=True)
 class Symlink:
-    """A symbolic link; `End` follows."""
+    """A symbolic link; :class:`End` follows."""
 
     target: bytes
 
@@ -119,7 +119,7 @@ def _token(word: bytes) -> bytes:
 
 
 class _Step(enum.Enum):
-    """What the parser reads next: one word, a size, a run of contents or padding, or nothing (`END`)."""
+    """What the parser reads next: one word, a size, a run of contents or padding, or nothing (:attr:`END`)."""
 
     MAGIC = enum.auto()
     TAG = enum.auto()
@@ -140,7 +140,7 @@ class _Step(enum.Enum):
 
 @dataclass(slots=True)
 class _Listing:
-    """The directory being read: an entry's name must sort after the one before (`archive.cc:220`)."""
+    """The directory being read: an entry's name must sort after the one before (``archive.cc:220``)."""
 
     previous: bytes = b""
 
@@ -150,9 +150,9 @@ class _Frame:
     """One step still to read; frozen, so one frame serves every node that takes the same step.
 
     *least* is the fewest bytes a valid NAR gives this step and every word it owes that no frame below
-    counts, such as the `)` a file ends with. *shortest* is the part of it that is the step's own word, and 0
+    counts, such as the ``)`` a file ends with. *shortest* is the part of it that is the step's own word, and 0
     for a step that reads no word. *tag* is the word a fixed step expects; *depth* the node's; *listing* and
-    *name* the directory's. A file's bytes still to come are the parser's `_left`: one file is open at a time.
+    *name* the directory's. A file's bytes still to come are the parser's :attr:`NarParser._left`: one file is open at a time.
     """
 
     step: _Step
@@ -183,7 +183,7 @@ _NODE: Final = tuple(
     )
     for depth in range(MAX_DEPTH + 1)
 )
-"""A node's steps at each depth, last first: `(` `type` and its kind, which owes at least the node's `)`."""
+"""A node's steps at each depth, last first: ``(`` ``type`` and its kind, which owes at least the node's ``)``."""
 # `contents` or `executable`, a size, and the file's `)`.
 _REGULAR: Final = _Frame(_Step.REGULAR, _WORD + _SIZE + _CLOSE, MAX_TAG, _WORD)
 _EXECUTABLE: Final = _Frame(_Step.EXECUTABLE, _SIZE, 0, _SIZE)
@@ -205,22 +205,22 @@ def _directory(depth: int) -> _Frame:
 
 
 class NarParser:
-    """`parseDump`, fed by the caller: `feed` the bytes `wanted` asks for, take the entries it answers."""
+    """``parseDump``, fed by the caller: :meth:`feed` the bytes :attr:`wanted` asks for, take the entries it answers."""
 
     def __init__(self) -> None:
         self._buffer = b""
         self._at = 0
         self._base = 0
-        """Where `_buffer` starts in the NAR."""
+        """Where :attr:`_buffer` starts in the NAR."""
         self._left = 0
         """The bytes still to come of the file being read."""
         self._stack: list[_Frame] = [*_NODE[0], _MAGIC]
         self.wanted = 0
-        """How many bytes `feed` takes next, at most; 0 once the NAR is complete."""
+        """How many bytes :meth:`feed` takes next, at most; 0 once the NAR is complete."""
         self.wanted = self._want()
 
     def feed(self, data: bytes) -> list[NarEvent]:
-        """The entries *data* completes. `b""` is the end of the stream, and inside the NAR it raises `ArchiveEnded`."""
+        """The entries *data* completes. ``b""`` is the end of the stream, and inside the NAR it raises :exc:`ArchiveEnded`."""
         if not self.wanted or len(data) > self.wanted:
             raise ValueError(f"the parser takes {self.wanted} bytes, not {len(data)}")
         if not data:
@@ -247,7 +247,7 @@ class NarParser:
 
     def _want(self) -> int:
         """The fewest bytes the rest of a valid NAR holds, less what is held: never past the end, at most
-        `MAX_WANTED`."""
+        :data:`MAX_WANTED`."""
         stack = self._stack
         if not stack:
             return 0

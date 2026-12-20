@@ -1,10 +1,10 @@
-"""The checks `addToStore` makes of an added path (`local-store.cc:1080-1110`), from its NAR's bytes alone.
+"""The checks ``addToStore`` makes of an added path (``local-store.cc:1080-1110``), from its NAR's bytes alone.
 
-A store with no files on disk still checks every add (nixidae/nixidae#1843). `NarCheck` takes the bytes as they
+A store with no files on disk still checks every add (nixidae/nixidae#1843). :class:`NarCheck` takes the bytes as they
 arrive and answers what the on-disk add answers: the NAR grammar, the NAR hash and size, and the content
-address, in Nix's words and order. It also keeps a `.drv` file's bytes, which registration parses.
+address, in Nix's words and order. It also keeps a ``.drv`` file's bytes, which registration parses.
 
-The on-disk add (`add.stage_into_place`) raises the same refusals through `refuse_nar` and `refuse_ca`.
+The on-disk add (:func:`add.stage_into_place`) raises the same refusals through :func:`refuse_nar` and :func:`refuse_ca`.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from .source import Source
 
 CHECK_READ: Final = 64 * 1024
-"""What `check_source` reads at once: each read is one hop to a worker thread."""
+"""What :func:`check_source` reads at once: each read is one hop to a worker thread."""
 
 
 class AddError(PynixdError):
@@ -40,13 +40,13 @@ class AddError(PynixdError):
 
 
 class HashModulo:
-    """`HashModuloSink` (`references.cc:104`): a hash with each self-reference zeroed, then `|<offset>` per match.
+    """``HashModuloSink`` (``references.cc:104``): a hash with each self-reference zeroed, then ``|<offset>`` per match.
 
-    `RewritingSink` keeps the last `len - 1` bytes back, so a match across two
+    ``RewritingSink`` keeps the last ``len - 1`` bytes back, so a match across two
     pieces is found; matches never overlap, since zeros are not Nix32.
 
-    NIX-DEFECT (#23): Nix 2.34's `RewritingSink::operator()` calls `rewriteStrings(s, rewrites)` without its
-    `matches` (`references.cc:77` of 2.34), so `HashModuloSink::finish` hashes no offset. A tree with its
+    NIX-DEFECT (#23): Nix 2.34's ``RewritingSink::operator()`` calls ``rewriteStrings(s, rewrites)`` without its
+    ``matches`` (``references.cc:77`` of 2.34), so ``HashModuloSink::finish`` hashes no offset. A tree with its
     self-references zeroed and one where they are already zeros then share a hash, which the offsets exist to
     prevent. Nix 2.35 records them. Without *positions* pynixd copies 2.34, so a 2.34 store's outputs land
     where its own Nix puts them and its imports pass its own check. Fixed upstream since 2.35.
@@ -84,7 +84,7 @@ class HashModulo:
 
 
 class GitMode(IntEnum):
-    """`git::Mode` (`git.hh`): the raw mode of a tree entry."""
+    """``git::Mode`` (``git.hh``): the raw mode of a tree entry."""
 
     DIRECTORY = 0o40000
     REGULAR = 0o100644
@@ -93,14 +93,14 @@ class GitMode(IntEnum):
 
 
 def git_blob_prefix(size: int) -> bytes:
-    """`git::dumpBlobPrefix`: the header of a blob of *size* bytes."""
+    """``git::dumpBlobPrefix``: the header of a blob of *size* bytes."""
     return b"blob %d\0" % size
 
 
 def git_tree(entries: Iterable[tuple[bytes, int, bytes]]) -> bytes:
-    """`git::dumpTree`: the tree object of (name, mode, digest) entries.
+    """``git::dumpTree``: the tree object of (name, mode, digest) entries.
 
-    Entries sort by name as bytes, a directory's name with a trailing `/`.
+    Entries sort by name as bytes, a directory's name with a trailing ``/``.
     """
     keyed = sorted(
         (name + b"/" if mode == GitMode.DIRECTORY else name, name, mode, digest) for name, mode, digest in entries
@@ -114,7 +114,7 @@ def sri(digest: bytes) -> str:
 
 
 def refuse_nar(path: str, expected: bytes, got: bytes, size: int, nar_size: int) -> None:
-    """The hash, then the size, as `addToStore` compares them (`local-store.cc:1087-1095`)."""
+    """The hash, then the size, as ``addToStore`` compares them (``local-store.cc:1087-1095``)."""
     if got != expected:
         raise AddError(
             f"hash mismatch importing path '{magenta(path)}';\n"
@@ -128,7 +128,7 @@ def refuse_nar(path: str, expected: bytes, got: bytes, size: int, nar_size: int)
 
 
 def refuse_ca(path: str, specified: ContentAddress, actual: bytes) -> None:
-    """`addToStore`'s content address check (`local-store.cc:1099-1108`)."""
+    """``addToStore``'s content address check (``local-store.cc:1099-1108``)."""
     if actual != specified.digest:
         raise AddError(
             f"ca hash mismatch importing path '{magenta(path)}';\n"
@@ -142,7 +142,7 @@ class NarChecked:
     """A NAR that passed every check."""
 
     drv: bytes | None
-    """The file's bytes, when the path is a `.drv` whose NAR holds one file."""
+    """The file's bytes, when the path is a ``.drv`` whose NAR holds one file."""
 
 
 @dataclass(slots=True)
@@ -155,7 +155,7 @@ class _GitNode:
 
 
 class _GitHash:
-    """`git::dumpHash` (`libutil/git.cc:314`) of the tree the entries describe."""
+    """``git::dumpHash`` (``libutil/git.cc:314``) of the tree the entries describe."""
 
     def __init__(self, algo: str) -> None:
         self._algo = algo
@@ -197,10 +197,10 @@ class _GitHash:
 
 
 class NarCheck:
-    """`addToStore`'s checks of *info*'s NAR, fed its bytes: `feed` each piece, then `finish`.
+    """``addToStore``'s checks of *info*'s NAR, fed its bytes: :meth:`feed` each piece, then :meth:`finish`.
 
-    *positions* is the store's `hashes_self_reference_positions`. *observe* sees each entry with an offset in the
-    NAR: for a `Regular`, where its contents start; for any other entry, the bytes taken so far.
+    *positions* is the store's :attr:`hashes_self_reference_positions`. *observe* sees each entry with an offset in the
+    NAR: for a :class:`Regular`, where its contents start; for any other entry, the bytes taken so far.
     """
 
     def __init__(
@@ -240,7 +240,7 @@ class NarCheck:
         return self._parser.wanted
 
     def feed(self, data: bytes) -> int:
-        """Take *data* up to the NAR's end; how many bytes it took. `b""` is the end of the stream."""
+        """Take *data* up to the NAR's end; how many bytes it took. ``b""`` is the end of the stream."""
         if self.complete:
             return 0
         if not data:
@@ -282,7 +282,7 @@ class NarCheck:
                     self._drv += event.data
 
     def finish(self) -> NarChecked:
-        """The verdict: `AddError` in Nix's words, or what registration needs of the NAR."""
+        """The verdict: :exc:`AddError` in Nix's words, or what registration needs of the NAR."""
         if not self.complete:
             raise AddError("unexpected end of the archive")
         expected = parse_any_sha256(str(self._info.info.nar_hash))
@@ -307,9 +307,9 @@ class NarCheck:
 class CheckedSource:
     """*source* fed through *check*: the read that would give the NAR's last byte raises first, when it refuses.
 
-    A bucket keys the NAR object by the claimed NAR hash and commits it (one PUT, `CompleteMultipartUpload`) once
+    A bucket keys the NAR object by the claimed NAR hash and commits it (one PUT, ``CompleteMultipartUpload``) once
     its source ends. A refusal after that commit would leave a bad stream in place of a good object that other
-    paths share. So the refusal comes before the last byte. Past the claimed size the source gives `b""`.
+    paths share. So the refusal comes before the last byte. Past the claimed size the source gives ``b""``.
     """
 
     def __init__(self, source: Source, check: NarCheck, nar_size: int) -> None:

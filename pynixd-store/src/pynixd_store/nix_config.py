@@ -1,8 +1,8 @@
 """The Nix settings of a local store, as Nix itself resolves them.
 
-`nix config show` opens no store (`CmdConfigShow` is a `Command`, not a
-`StoreCommand`), so this reader needs no daemon. It is not a `nix.conf`
-parser: Nix resolves includes, `extra-` settings, `NIX_CONFIG` and its own
+``nix config show`` opens no store (``CmdConfigShow`` is a ``Command``, not a
+``StoreCommand``), so this reader needs no daemon. It is not a ``nix.conf``
+parser: Nix resolves includes, ``extra-`` settings, ``NIX_CONFIG`` and its own
 defaults, and a second implementation of that would drift.
 """
 
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 
 def nix_environment(layout: StoreLayout, extra_env: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The environment that a `nix` command for *layout* runs in: ours, then *extra_env*, then the layout's."""
+    """The environment that a ``nix`` command for *layout* runs in: ours, then *extra_env*, then the layout's."""
     env = os.environ.copy()
     env.update(extra_env or {})
     env.update(layout.daemon_environment())
@@ -30,7 +30,7 @@ def nix_environment(layout: StoreLayout, extra_env: Mapping[str, str] | None = N
 
 
 async def read_nix_config(nix_bin: str, env: Mapping[str, str]) -> dict[str, Any]:
-    """`nix config show --json` in *env*."""
+    """``nix config show --json`` in *env*."""
     result = await anyio.run_process(
         [nix_bin, "--extra-experimental-features", "nix-command", "config", "show", "--json"],
         stdin=subprocess.DEVNULL,
@@ -48,7 +48,7 @@ async def read_nix_config(nix_bin: str, env: Mapping[str, str]) -> dict[str, Any
 async def read_nix_config_text(
     nix_bin: str, env: Mapping[str, str], arguments: Sequence[str], session: Iterable[tuple[str, str]]
 ) -> str:
-    """`GlobalConfig::toKeyValue` (`config-global.cc:46`): `nix config show` prints the same lines.
+    """``GlobalConfig::toKeyValue`` (``config-global.cc:46``): ``nix config show`` prints the same lines.
 
     *arguments* are the daemon's own command line, and *session* the client's settings, which apply after them.
     """
@@ -68,7 +68,7 @@ async def read_nix_config_text(
 
 
 async def read_nix_version(nix_bin: str, env: Mapping[str, str]) -> str:
-    """`nixVersion`: `nix --version` prints `nix (Nix) <version>` (`main.cc`)."""
+    """``nixVersion``: ``nix --version`` prints ``nix (Nix) <version>`` (``main.cc``)."""
     result = await anyio.run_process([nix_bin, "--version"], stdin=subprocess.DEVNULL, env=dict(env), check=False)
     if result.returncode != 0:
         raise RuntimeError(

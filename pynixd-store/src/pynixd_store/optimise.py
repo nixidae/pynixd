@@ -1,11 +1,11 @@
-"""`LocalStore::optimiseStore` (`optimise-store.cc`): deduplicate store files by hard link.
+"""``LocalStore::optimiseStore`` (``optimise-store.cc``): deduplicate store files by hard link.
 
 Each regular file (and, on Linux, each symlink) is hashed over its NAR
-serialisation. The first file of a hash becomes a link under `.links`; a later
+serialisation. The first file of a hash becomes a link under ``.links``; a later
 file of the same hash is replaced by a hard link to it, so identical content
-sits on disk once. `optimise_path` is the per-path recursion, so a caller that
-adds one path can optimise it alone (Nix's `optimisePath`, the
-`auto-optimise-store` path).
+sits on disk once. :func:`optimise_path` is the per-path recursion, so a caller that
+adds one path can optimise it alone (Nix's ``optimisePath``, the
+``auto-optimise-store`` path).
 
 The algorithm is byte-for-byte Nix's across 2.34 and 2.35; the later version
 adds the garbage-collection race guards (a link that a concurrent collector
@@ -36,12 +36,12 @@ log = structlog.get_logger(__name__)
 
 @dataclass
 class OptimiseStats:
-    """What `optimiseStore` reports: how many files it linked, and the bytes freed."""
+    """What ``optimiseStore`` reports: how many files it linked, and the bytes freed."""
 
     files_linked: int = 0
     bytes_freed: int = 0
     created: list[tuple[int, str]] = field(default_factory=list)
-    """`(inode, name)` of each `.links` entry this run created, for `LinkTables.record`."""
+    """``(inode, name)`` of each ``.links`` entry this run created, for :meth:`LinkTables.record`."""
 
 
 # `SizeUnit` suffixes (`util.hh:130`): `Base` and `Kilo` both render as `K`.
@@ -49,11 +49,11 @@ _SIZE_SUFFIXES = "KKMGTPEZY"
 
 
 def render_size(value: int) -> str:
-    """`renderSize` (`util.cc:193`): a byte count as Nix's `printInfo` prints it, e.g. `0` -> `0.0 KiB`.
+    """``renderSize`` (``util.cc:193``): a byte count as Nix's ``printInfo`` prints it, e.g. ``0`` -> ``0.0 KiB``.
 
-    Nix shows at least kibibytes (`renderSizeWithoutUnit` clamps the power to 1),
-    so every value reads as `%.1f` of a unit from KiB up. `optimiseStore` prints
-    it in its summary line (`optimise-store.cc:328`).
+    Nix shows at least kibibytes (``renderSizeWithoutUnit`` clamps the power to 1),
+    so every value reads as ``%.1f`` of a unit from KiB up. ``optimiseStore`` prints
+    it in its summary line (``optimise-store.cc:328``).
     """
     magnitude = abs(value)
     unit = 0
@@ -66,7 +66,7 @@ def render_size(value: int) -> str:
 
 
 def load_inode_hash(links_dir: Path) -> set[int]:
-    """The inodes already linked under `.links` (`loadInodeHash`).
+    """The inodes already linked under ``.links`` (``loadInodeHash``).
 
     A file whose inode is here is already deduplicated, so the walk skips it.
     """
@@ -78,7 +78,7 @@ def load_inode_hash(links_dir: Path) -> set[int]:
 
 
 def _read_directory_ignoring_inodes(path: Path, inode_hash: set[int]) -> list[str]:
-    """`readDirectoryIgnoringInodes`: the names under *path*, minus the already-linked ones."""
+    """``readDirectoryIgnoringInodes``: the names under *path*, minus the already-linked ones."""
     names: list[str] = []
     with os.scandir(path) as entries:
         for entry in entries:
@@ -89,7 +89,7 @@ def _read_directory_ignoring_inodes(path: Path, inode_hash: set[int]) -> list[st
 
 
 def link_name(path: Path) -> str:
-    """The NAR hash of one file, in Nix32 without a prefix: the name of its `.links` entry."""
+    """The NAR hash of one file, in Nix32 without a prefix: the name of its ``.links`` entry."""
     return nix32_encode(nar_sha256(path).digest())
 
 
@@ -98,7 +98,7 @@ def _make_writable(path: Path) -> None:
 
 
 def _make_read_only(path: Path) -> None:
-    """`canonicaliseTimestampAndPermissions` for the one directory the link toggled writable."""
+    """``canonicaliseTimestampAndPermissions`` for the one directory the link toggled writable."""
     st = os.lstat(path)
     if not stat.S_ISLNK(st.st_mode):
         mode = stat.S_IMODE(st.st_mode)
@@ -110,7 +110,7 @@ def _make_read_only(path: Path) -> None:
 
 
 def _temp_link(real_store_dir: Path) -> Path:
-    """`makeTempPath(realStoreDir, ".tmp-link")`: a unique name on the store's file system."""
+    """``makeTempPath(realStoreDir, ".tmp-link")``: a unique name on the store's file system."""
     return real_store_dir / f".tmp-link-{os.getpid()}-{random.getrandbits(32):08x}"
 
 
@@ -123,9 +123,9 @@ def optimise_path(
     stats: OptimiseStats,
     repair: bool = False,
 ) -> None:
-    """`LocalStore::optimisePath_`: deduplicate *path* and, when it is a directory, every file under it.
+    """``LocalStore::optimisePath_``: deduplicate *path* and, when it is a directory, every file under it.
 
-    With *repair* a link whose content hash differs is corrupt too (`optimise-store.cc:169`).
+    With *repair* a link whose content hash differs is corrupt too (``optimise-store.cc:169``).
     """
     st = os.lstat(path)
 
@@ -168,7 +168,7 @@ def optimise_path(
 def link_named(
     root: Path, names: Mapping[bytes, str], *, real_store_dir: Path, links_dir: Path, stats: OptimiseStats
 ) -> None:
-    """`optimise_path` for the files under *root* whose link names a restore computed (`nar_fs.InlineLinks`).
+    """:func:`optimise_path` for the files under *root* whose link names a restore computed (:class:`nar_fs.InlineLinks`).
 
     Reads no file: each name is the hash of the bytes the restore wrote.
     """
@@ -193,7 +193,7 @@ def _share(  # noqa: PLR0913 -- `optimisePath_`'s state, past the hash
     stats: OptimiseStats,
     repair: bool = False,
 ) -> None:
-    """*path*, a file whose link name is *name*: the `.links` entry, or a hard link to it."""
+    """*path*, a file whose link name is *name*: the ``.links`` entry, or a hard link to it."""
     link_path = links_dir / name
 
     st_link = _maybe_lstat(link_path)
