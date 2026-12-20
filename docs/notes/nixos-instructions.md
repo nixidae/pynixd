@@ -31,11 +31,11 @@ nix-collect-garbage
 ## Filter logs
 edit pynixd/filters/scheduler_focus.py
 
-# Goal
+## Goal
 Make sure pynixd doesn't spend time doing things it doesn't have to do
 
-## How to accomplish
+### How to accomplish
 Add relevant "tracing logs"
 
-## rebuilding pynixd
+### Rebuilding pynixd
 In default.nix there's an impurity which you can turn on or off to rebuild pynixd which causes a lot slower builds for some reason (so it's a good benchmark)
