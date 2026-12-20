@@ -57,6 +57,8 @@ names the operation.
   `LocalBinaryCacheStore` and `S3BinaryCacheStore`.
 - `LocalStoreSubstituter` (`pynixd/store/local_store_substituter.py`) is another local store, read as a
   substituter.
+- `NixkubeStoreRequest` (`pynixd/store/nixkube_store_request.py`) is nixkube's store-request socket, as a
+  substituter. nixkube puts the files in place, so a substitution only registers them (`InPlaceStore`).
 
 ## Builds
 

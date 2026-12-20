@@ -134,6 +134,7 @@ zuban accepts an abstract class there, and narrows after `isinstance`
 | `WritableBinaryCacheStore` (with a key) | ✓ | | | | ✓† | ✓ | | | | | | |
 | `BinaryCacheStore` | | | | | | | | | | | | |
 | `LocalStoreSubstituter` | | | | | | | | | | ✓ | | |
+| `NixkubeStoreRequest` (`InPlaceStore`) | | | | | | | | | | | | |
 | `RoutedStore` | as `LocalEngineStore` |
 | `RestrictedService`'s view | ✓ (adds join the allowed set) | ✓ (filtered) | ✓ (roots and collect do nothing, Nix's answer) | | | | | | | | | builds through `builds`; BuildDerivation refused |
 
