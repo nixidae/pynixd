@@ -963,7 +963,7 @@ let
     docs = pynixd-docs;
   };
   # The NixOS options page; docs/options.md reads it.
-  optionsExpr = import ./nix/shared/options-expr.nix { inherit pkgs sources; } {
+  optionsJson = import ./nix/shared/options-json.nix { inherit pkgs sources; } {
     source = "pynixd";
     options = ''
       (self.internal.pkgs.nixos {
@@ -975,12 +975,7 @@ let
 
   pynixd-docs = pkgs.python3Packages.callPackage ./nix/docs.nix {
     pynixd = library;
-    inherit nixvenv optionsExpr;
-    huggormPackages = with (import sources.huggorm { inherit pkgs sources; }).packages; [
-      huggorm-bindings
-      huggorm-generated
-      huggorm
-    ];
+    inherit nixvenv optionsJson;
   };
 
   guestArgs = {
