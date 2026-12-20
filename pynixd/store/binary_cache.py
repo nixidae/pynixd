@@ -1,16 +1,16 @@
-"""A binary cache, whatever carries its files: Nix's `BinaryCacheStore`.
+"""A binary cache, whatever carries its files: Nix's :class:`BinaryCacheStore`.
 
 The narinfo, the codecs and the operations live here. A subclass supplies
-the transport: `HTTPBinaryCacheStore` (`http_binary_cache.py`) over
-`aiohttp`, `LocalBinaryCacheStore` (`local_binary_cache.py`) over a
-directory, as `HttpBinaryCacheStore` and `LocalBinaryCacheStore` sit on
-`BinaryCacheStore` in Nix. This module imports no transport, so a daemon
-whose only cache is a directory loads no `aiohttp` (issue #30).
+the transport: :class:`HTTPBinaryCacheStore` (``http_binary_cache.py``) over
+:mod:`aiohttp`, :class:`LocalBinaryCacheStore` (``local_binary_cache.py``) over a
+directory, as ``HttpBinaryCacheStore`` and :class:`LocalBinaryCacheStore` sit on
+:class:`BinaryCacheStore` in Nix. This module imports no transport, so a daemon
+whose only cache is a directory loads no :mod:`aiohttp` (issue #30).
 
-A cache that takes writes adds a path in two steps: `stage` puts the NAR
-object, `publish` puts the narinfo. The narinfo is the commit: a client sees
+A cache that takes writes adds a path in two steps: :meth:`stage` puts the NAR
+object, :meth:`publish` puts the narinfo. The narinfo is the commit: a client sees
 the path only once its NAR is whole. A transport supplies three writes:
-`_put_nar`, `_put_file` and `_has_file`.
+:meth:`_put_nar`, :meth:`_put_file` and :meth:`_has_file`.
 """
 
 from __future__ import annotations
@@ -74,15 +74,15 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 NAR_PIECE = 1024 * 1024
-"""The most one `read` of a codec returns."""
+"""The most one :meth:`read` of a codec returns."""
 
 LOG_TYPE: Final = "text/plain; charset=utf-8"
-"""The content type of a build log, as `BinaryCacheStore::addBuildLog` (`binary-cache-store.cc:760`) puts it."""
+"""The content type of a build log, as ``BinaryCacheStore::addBuildLog`` (``binary-cache-store.cc:760``) puts it."""
 
 
 @dataclass(frozen=True)
 class NarInfo:
-    """A parsed `.narinfo` of a binary cache."""
+    """A parsed ``.narinfo`` of a binary cache."""
 
     path: StorePath
     url: str
@@ -98,7 +98,7 @@ class NarInfo:
 
 @dataclass(frozen=True)
 class StagedNar:
-    """A path whose NAR is in the cache and whose narinfo is not: `stage` made it, `publish` commits it."""
+    """A path whose NAR is in the cache and whose narinfo is not: :meth:`stage` made it, :meth:`publish` commits it."""
 
     info: ValidPathInfo
     """Signed by the store's key, when it has one."""
@@ -112,7 +112,7 @@ class _NarCheck:
 
     The NAR object's key names the claimed NAR hash, and a transport commits the object once the source ends. A
     refusal after that commit leaves a bad stream in place of a good object that other paths share. So the
-    refusal comes before the last byte. Past the NAR's size the source gives `b""`.
+    refusal comes before the last byte. Past the NAR's size the source gives ``b""``.
     """
 
     def __init__(self, source: Source, info: ValidPathInfo, store_id: str) -> None:
@@ -156,7 +156,7 @@ class _NarCheck:
 
 
 class BinaryCacheStore(Store):
-    """A store that answers from `.narinfo` files and streams NARs; it takes writes when `writable`."""
+    """A store that answers from ``.narinfo`` files and streams NARs; it takes writes when :attr:`writable`."""
 
     def __init__(self, spec: HTTPBinaryCacheSpec | LocalBinaryCacheSpec | S3BinaryCacheSpec | GhaCacheSpec) -> None:
         super().__init__(spec)
@@ -166,32 +166,32 @@ class BinaryCacheStore(Store):
         self._recent_results: deque[bool] = deque(maxlen=spec.health_window)
         self._store_dir = spec.store_dir or store_dir()
         self.compression: NarCompression = "none"
-        """How `stage` compresses a NAR."""
+        """How :meth:`stage` compresses a NAR."""
         self.secret_key_file: Path | None = None
-        """Nix's `secret-key`: the key that signs each path the store writes; `None` signs nothing."""
+        """Nix's ``secret-key``: the key that signs each path the store writes; ``None`` signs nothing."""
         self._secret_key: SecretKey | None = None
 
     @property
     def store_dir(self) -> str:
-        """The store directory the cache holds paths of: `?store=`, else pynixd's own."""
+        """The store directory the cache holds paths of: ``?store=``, else pynixd's own."""
         return self._store_dir
 
     @property
     def opened(self) -> bool:
-        """Whether the cache opened; one whose `nix-cache-info` failed is in no substituter list."""
+        """Whether the cache opened; one whose ``nix-cache-info`` failed is in no substituter list."""
         return True
 
     @property
     def own_key(self) -> PublicKey | None:
-        """The public half of the key that signs what the cache writes, once `start` read it."""
+        """The public half of the key that signs what the cache writes, once :meth:`start` read it."""
         key = self._secret_key
         return None if key is None else PublicKey(key.name, key.public_key_bytes)
 
     def _take_cache_info(self, info: dict[str, str]) -> None:
-        """Keep *info*; its `Priority` ranks the cache unless the spec names one (`CacheSubstituter.priority`).
+        """Keep *info*; its ``Priority`` ranks the cache unless the spec names one (:attr:`CacheSubstituter.priority`).
 
-        `nix-cache-info` only sets the defaults: `?priority=` and `?want-mass-query=` win (`binary-cache-store.cc:66`).
-        A cache of another store directory does not open (`binary-cache-store.cc:58`).
+        ``nix-cache-info`` only sets the defaults: ``?priority=`` and ``?want-mass-query=`` win (``binary-cache-store.cc:66``).
+        A cache of another store directory does not open (``binary-cache-store.cc:58``).
         """
         if info["StoreDir"] != self.store_dir:
             raise StoreDirMismatch(
@@ -203,10 +203,10 @@ class BinaryCacheStore(Store):
 
     @abstractmethod
     async def _get_file(self, name: str) -> str | None:
-        """The text of the cache's file *name*, `None` when it has none; `CacheFault` when the read fails."""
+        """The text of the cache's file *name*, ``None`` when it has none; :exc:`CacheFault` when the read fails."""
 
     async def _get_narinfo_raw(self, hash_part: str) -> str | None:
-        """The text of `<hash_part>.narinfo`, or `None` on a miss or a fault."""
+        """The text of ``<hash_part>.narinfo``, or ``None`` on a miss or a fault."""
         try:
             text = await self._get_file(f"{hash_part}.narinfo")
         except CacheFault:
@@ -229,12 +229,12 @@ class BinaryCacheStore(Store):
     ) -> Realisation | None:
         """The realisation the cache holds for one derivation output, under *drv_output*.
 
-        `queryRealisationUncached` reads one `.doi` file, named as the local
-        store's Nix names it: `realisations/<drvOutput>.doi` in Nix 2.34
-        (`binary-cache-store.cc:515`), `build-trace-v2/<drv>/<output>.doi` in
-        2.35 (`binary-cache-store.cc:667`), which *by_path* selects. Each
-        version names its own prefix (`binary-cache-store.hh:95`, `:118`). A file
-        that fails to read or parse raises `CacheFault`, as Nix's read throws.
+        ``queryRealisationUncached`` reads one ``.doi`` file, named as the local
+        store's Nix names it: ``realisations/<drvOutput>.doi`` in Nix 2.34
+        (``binary-cache-store.cc:515``), ``build-trace-v2/<drv>/<output>.doi`` in
+        2.35 (``binary-cache-store.cc:667``), which *by_path* selects. Each
+        version names its own prefix (``binary-cache-store.hh:95``, ``:118``). A file
+        that fails to read or parse raises :exc:`CacheFault`, as Nix's read throws.
         """
         name = (
             f"build-trace-v2/{drv_path.name}/{drv_output.output_name}.doi"
@@ -257,10 +257,10 @@ class BinaryCacheStore(Store):
 
     @abstractmethod
     def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
-        """The decompressed NAR that *narinfo* names; `NarGone` when the cache lost it."""
+        """The decompressed NAR that *narinfo* names; :exc:`NarGone` when the cache lost it."""
 
     def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
-        """The decompressed NAR in the cache's file *url*, with no narinfo; `NarGone` when the cache lost it."""
+        """The decompressed NAR in the cache's file *url*, with no narinfo; :exc:`NarGone` when the cache lost it."""
         del compression
         raise CacheFault(f"{self.store_id} cannot read {url} without its narinfo")
 
@@ -313,11 +313,11 @@ class BinaryCacheStore(Store):
         return None if narinfo is None else StorePath(path=str(narinfo.path))
 
     async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]:
-        """Each path's `.narinfo`, all at once. A cache substitutes nothing, so *substitute* changes nothing.
+        """Each path's ``.narinfo``, all at once. A cache substitutes nothing, so *substitute* changes nothing.
 
         Over HTTPS a serial loop pays the full latency of every miss: a
         thousand-path closure at 50 ms a lookup is nearly a minute. The
-        transport bounds the flight (`HTTPBinaryCacheStore`'s semaphore).
+        transport bounds the flight (:class:`HTTPBinaryCacheStore`'s semaphore).
         """
         del substitute
         valid: set[StorePath] = set()
@@ -332,17 +332,17 @@ class BinaryCacheStore(Store):
         return valid
 
     async def download_size(self, path: StorePath) -> int:
-        """The narinfo's `FileSize`."""
+        """The narinfo's ``FileSize``."""
         narinfo = await self.get_narinfo(path)
         return narinfo.file_size if narinfo is not None else 0
 
     async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
         """The NAR that the narinfo of *path* names, decompressed.
 
-        NIX-DEVIATION (#27): `BinaryCacheStore::narFromPath` (`binary-cache-store.cc:553`) takes the narinfo
+        NIX-DEVIATION (#27): ``BinaryCacheStore::narFromPath`` (``binary-cache-store.cc:553``) takes the narinfo
         that the substitution goal read, from its narinfo cache, so Nix still fetches
         a path whose narinfo the cache deleted. pynixd reads the narinfo again and takes a missing one as a
-        substitute gone (`substitution-goal.cc:269`): the goal builds the path. A cache drops a narinfo to
+        substitute gone (``substitution-goal.cc:269``): the goal builds the path. A cache drops a narinfo to
         stop serving its path. Reverse it if a cache that deletes narinfos makes pynixd build what it could fetch.
         """
         del nar_size
@@ -354,7 +354,7 @@ class BinaryCacheStore(Store):
                 yield chunk
 
     async def get_narinfo(self, path: StorePath) -> NarInfo | None:
-        """The `.narinfo` of *path*, or `None` when the cache has another path under its hash."""
+        """The ``.narinfo`` of *path*, or ``None`` when the cache has another path under its hash."""
         return await self.get_narinfo_by_hash_part(path.hash_part(), expected_path=path)
 
     async def get_narinfo_by_hash_part(self, hash_part: str, expected_path: StorePath | None = None) -> NarInfo | None:
@@ -367,19 +367,19 @@ class BinaryCacheStore(Store):
         return info
 
     async def read_narinfo(self, hash_part: str) -> str | None:
-        """The text of `<hash_part>.narinfo`; `None` when the cache has none, `CacheFault` when the read fails.
+        """The text of ``<hash_part>.narinfo``; ``None`` when the cache has none, :exc:`CacheFault` when the read fails.
 
-        `fetch_narinfo` takes a fault for a miss, as a substitution does; a reader that must tell them apart
+        :meth:`fetch_narinfo` takes a fault for a miss, as a substitution does; a reader that must tell them apart
         reads here."""
         return await self._get_file(f"{hash_part}.narinfo")
 
     async def get_listing(self, hash_part: str) -> str | None:
-        """The NAR listing `<hash_part>.ls` (`listNar`, `nar-accessor.cc`), unsigned; `None` when the cache has
-        none, `CacheFault` when the read fails."""
+        """The NAR listing ``<hash_part>.ls`` (``listNar``, ``nar-accessor.cc``), unsigned; ``None`` when the cache has
+        none, :exc:`CacheFault` when the read fails."""
         return await self._get_file(f"{hash_part}.ls")
 
     async def fetch_narinfo(self, hash_part: str) -> tuple[str, NarInfo] | None:
-        """One `.narinfo` by hash, raw text and parsed answer together.
+        """One ``.narinfo`` by hash, raw text and parsed answer together.
 
         The upstream race serves the winner's text with only the URL line
         rewritten, so it needs the bytes the parse would throw away, and
@@ -426,7 +426,7 @@ class BinaryCacheStore(Store):
         raise CacheFault(f"{self.store_id} cannot delete {name}", status=403)
 
     async def _has_file(self, name: str) -> bool:
-        """Whether the cache has file *name* now; `CacheFault` when it cannot say."""
+        """Whether the cache has file *name* now; :exc:`CacheFault` when it cannot say."""
         return await self._get_file(name) is not None
 
     async def holds(self, path: StorePath) -> bool:
@@ -436,8 +436,8 @@ class BinaryCacheStore(Store):
     async def upload(self, local: Store, path: StorePath) -> Uploaded:
         """Put *path* of *local* into the cache, NAR first and narinfo last, unless the cache holds it.
 
-        `UPLOADED` comes from the narinfo write's own answer, `PRESENT` from `holds`. Its references are the
-        caller's to upload first. Raises `CacheFault` when the cache refuses.
+        :attr:`UPLOADED` comes from the narinfo write's own answer, :attr:`PRESENT` from :meth:`holds`. Its references are the
+        caller's to upload first. Raises :exc:`CacheFault` when the cache refuses.
         """
         if await self.holds(path):
             log.debug("binary_cache_upload_present", store_id=self.store_id, path=str(path))
@@ -451,9 +451,9 @@ class BinaryCacheStore(Store):
         return Uploaded.UPLOADED
 
     async def stage(self, local: Store, path: StorePath) -> StagedNar:
-        """Sign *path* of *local* and put its NAR in the cache; no client sees it until `publish`.
+        """Sign *path* of *local* and put its NAR in the cache; no client sees it until :meth:`publish`.
 
-        Raises `PathGone` when *local* no longer holds it, `CacheFault` when the cache refuses.
+        Raises :exc:`PathGone` when *local* no longer holds it, :exc:`CacheFault` when the cache refuses.
         """
         self._refuse_writes()
         # An upload reads a GC candidate: marking it would make it fresh again.
@@ -465,12 +465,12 @@ class BinaryCacheStore(Store):
             return await self.stage_nar(info, nar)
 
     async def stage_nar(self, info: ValidPathInfo, nar: Source) -> StagedNar:
-        """Sign *info* and put the NAR that *nar* gives in the cache; no client sees it until `publish`.
+        """Sign *info* and put the NAR that *nar* gives in the cache; no client sees it until :meth:`publish`.
 
-        NIX-DEFECT (#23): `BinaryCacheStore::addToStore` (`binary-cache-store.cc:320`) does not compare the NAR it
+        NIX-DEFECT (#23): ``BinaryCacheStore::addToStore`` (``binary-cache-store.cc:320``) does not compare the NAR it
         read with the NAR hash and size of the path info: the check is commented out, with a FIXME. Nix then
-        publishes a narinfo whose hash its own NAR fails. pynixd hashes what it reads and raises `BackendError`
-        before the NAR object commits (`_NarCheck`). Lillecarl/nix#447.
+        publishes a narinfo whose hash its own NAR fails. pynixd hashes what it reads and raises :exc:`BackendError`
+        before the NAR object commits (:class:`_NarCheck`). Lillecarl/nix#447.
         """
         self._refuse_writes()
         info = self.sign(info)
@@ -490,11 +490,11 @@ class BinaryCacheStore(Store):
         return ValidPathInfo(path=info.path, info=info.info.model_copy(update={"sigs": {*info.info.sigs, signature}}))
 
     def nar_object(self, info: ValidPathInfo) -> str:
-        """The key of *info*'s NAR object, compressed as the cache compresses: `nar/<NAR hash>.nar` and the extension."""
+        """The key of *info*'s NAR object, compressed as the cache compresses: ``nar/<NAR hash>.nar`` and the extension."""
         return nar_object(info, self.compression)
 
     async def put_nar(self, url: str, source: Source, *, size: int) -> StoredFile:
-        """Put the NAR of *size* bytes that *source* gives as file *url*, unchecked: a `BucketContent` checks it."""
+        """Put the NAR of *size* bytes that *source* gives as file *url*, unchecked: a :class:`BucketContent` checks it."""
         self._refuse_writes()
         digest = await self._put_nar(url, source, size=size, compression=self.compression)
         return StoredFile(file_hash=digest.nix32, file_size=digest.size)
@@ -509,11 +509,11 @@ class BinaryCacheStore(Store):
         await self._put_file(f"{info.path.hash_part()}.narinfo", text.encode(), content_type=NARINFO_TYPE)
 
     async def has_file(self, name: str) -> bool:
-        """Whether the cache has file *name* now; `CacheFault` when it cannot say."""
+        """Whether the cache has file *name* now; :exc:`CacheFault` when it cannot say."""
         return await self._has_file(name)
 
     async def put_log(self, drv: str, log: bytes) -> None:
-        """Put *drv*'s build log as `log/<drv>`, uncompressed: Nix's `log-compression` defaults to none."""
+        """Put *drv*'s build log as ``log/<drv>``, uncompressed: Nix's ``log-compression`` defaults to none."""
         self._refuse_writes()
         await self._put_file(f"log/{drv}", log, content_type=LOG_TYPE)
 
@@ -523,7 +523,7 @@ class BinaryCacheStore(Store):
         await self._delete_file(name)
 
     async def _stage(self, info: ValidPathInfo, nar: Source) -> StagedNar:
-        """Put the NAR of *info* that *nar* gives, as `nar/<NAR hash>.nar` and the extension."""
+        """Put the NAR of *info* that *nar* gives, as ``nar/<NAR hash>.nar`` and the extension."""
         url = nar_object(info, self.compression)
         digest = await self._put_nar(url, nar, size=info.info.nar_size, compression=self.compression)
         return StagedNar(info=info, url=url, compression=self.compression, digest=digest)
@@ -549,12 +549,12 @@ class BinaryCacheStore(Store):
         del staged
 
     def remember_copied(self, infos: Iterable[ValidPathInfo]) -> None:
-        """`publish` keeps the path info it wrote, with the cache's signature: a copy's info has none."""
+        """:meth:`publish` keeps the path info it wrote, with the cache's signature: a copy's info has none."""
         del infos
 
 
 def parse_cache_info(text: str, priority: float, store_dir: str) -> dict[str, str]:
-    """`nix-cache-info` as a dict, with Nix's defaults for the keys it lacks."""
+    """``nix-cache-info`` as a dict, with Nix's defaults for the keys it lacks."""
     result: dict[str, str] = {}
     for line in text.splitlines():
         if ":" not in line:
@@ -569,12 +569,12 @@ def default_cache_info(priority: float, store_dir: str) -> dict[str, str]:
 
 
 class CacheWrites(BinaryCacheStore, WritableStore):
-    """A binary cache that takes writes: Nix's `BinaryCacheStore` writes. Each transport's writable class takes this."""
+    """A binary cache that takes writes: Nix's :class:`BinaryCacheStore` writes. Each transport's writable class takes this."""
 
     async def add_to_store(
         self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
     ) -> None:
-        """Nix's `BinaryCacheStore::addToStore` (`binary-cache-store.cc:311`): a path the cache holds stays, unless
+        """Nix's ``BinaryCacheStore::addToStore`` (``binary-cache-store.cc:311``): a path the cache holds stays, unless
         *repair*. A cache checks no signature, so *dont_check_sigs* changes nothing."""
         del dont_check_sigs
         if not repair and await self.holds(info.path):
@@ -587,8 +587,8 @@ class CacheWrites(BinaryCacheStore, WritableStore):
                 await self.discard(staged)
 
     async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
-        """`Store::addTextToStore` over `add_to_store`: the text's NAR, as `BinaryCacheStore::addToStoreFromDump`
-        frames a flat dump (`binary-cache-store.cc:486`)."""
+        """``Store::addTextToStore`` over :meth:`add_to_store`: the text's NAR, as ``BinaryCacheStore::addToStoreFromDump``
+        frames a flat dump (``binary-cache-store.cc:486``)."""
         info, nar = text_path(name, drv_bytes(text), references, self.store_dir)
 
         async def body() -> AsyncIterator[bytes]:
@@ -599,10 +599,10 @@ class CacheWrites(BinaryCacheStore, WritableStore):
         return str(info.path)
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        """`BinaryCacheStore::registerDrvOutput`, in both layouts `find_realisation` reads.
+        """``BinaryCacheStore::registerDrvOutput``, in both layouts :meth:`find_realisation` reads.
 
-        Nix 2.34 writes `realisations/<drvOutput>.doi` (`binary-cache-store.cc:554`), 2.35
-        `build-trace-v2/<drv>/<output>.doi` (`binary-cache-store.cc:705`), and each reads only its own. pynixd writes
+        Nix 2.34 writes ``realisations/<drvOutput>.doi`` (``binary-cache-store.cc:554``), 2.35
+        ``build-trace-v2/<drv>/<output>.doi`` (``binary-cache-store.cc:705``), and each reads only its own. pynixd writes
         both, so a client of either version finds the realisation.
         """
         self._refuse_writes()
@@ -632,8 +632,8 @@ class _Codec(Protocol):
 def open_codec(compression: str, raw: io.BufferedReader) -> _Codec:
     """A blocking reader of the NAR inside *raw*, compressed with *compression*.
 
-    A stream that ends early is an error with every algorithm (`truncatedInputIsRejected`, `compression.cc` of Nix's
-    tests), and an empty one has no bytes (`emptyInputDecompressesToEmpty`).
+    A stream that ends early is an error with every algorithm (``truncatedInputIsRejected``, ``compression.cc`` of Nix's
+    tests), and an empty one has no bytes (``emptyInputDecompressesToEmpty``).
     """
     match compression:
         case "none":
@@ -662,9 +662,9 @@ def open_codec(compression: str, raw: io.BufferedReader) -> _Codec:
 class _EmptyIsEmpty:
     """A codec opened at the first read, which answers a stream with no bytes at all with no bytes.
 
-    Nix reads an empty stream as an empty one with every algorithm: libarchive's `archive_read_support_format_empty`,
-    and `BrotliDecompressionSink::finish` (`compression.cc:254`). Python's codecs raise `EOFError` for it. The first
-    read decides, so `open_codec` reads nothing on the event loop.
+    Nix reads an empty stream as an empty one with every algorithm: libarchive's ``archive_read_support_format_empty``,
+    and ``BrotliDecompressionSink::finish`` (``compression.cc:254``). Python's codecs raise :exc:`EOFError` for it. The first
+    read decides, so :func:`open_codec` reads nothing on the event loop.
     """
 
     def __init__(self, raw: io.BufferedReader, open_: Callable[[io.BufferedReader], _Codec]) -> None:
@@ -678,7 +678,7 @@ class _EmptyIsEmpty:
         return self._codec.read(size)
 
     def close(self) -> None:
-        """The codec, and *raw* after it: `BZ2File`, `GzipFile`, `LZMAFile`, `ZstdFile` and `LZ4FrameFile` leave
+        """The codec, and *raw* after it: :class:`BZ2File`, :class:`GzipFile`, :class:`LZMAFile`, :class:`ZstdFile` and :class:`LZ4FrameFile` leave
         open a file they did not open."""
         try:
             if self._codec is not None:
@@ -688,13 +688,13 @@ class _EmptyIsEmpty:
 
 
 class _BrotliReader:
-    """`BrotliDecompressionSink`, pulled as the other codecs are: about *size* bytes for each `read`."""
+    """``BrotliDecompressionSink``, pulled as the other codecs are: about *size* bytes for each :meth:`read`."""
 
     def __init__(self, raw: io.BufferedReader) -> None:
         self._raw = raw
         self._brotli = brotli.Decompressor()
         self._held = bytearray()
-        """Output past what `read` asked for: `output_buffer_limit` is a floor, and measured 2 MiB on a 1 MiB limit."""
+        """Output past what :meth:`read` asked for: :obj:`output_buffer_limit` is a floor, and measured 2 MiB on a 1 MiB limit."""
 
     def read(self, size: int = -1, /) -> bytes:
         while (size < 0 or len(self._held) < size) and not self._brotli.is_finished():
@@ -714,15 +714,15 @@ class _BrotliReader:
 
 
 _DAMAGED: Final = (lzma.LZMAError, stdlib_zstd.ZstdError, brotli.error, gzip.BadGzipFile, EOFError)
-"""What a codec raises for bytes that do not decode, or that end early. Not bz2's or lz4's: they raise `OSError` and
-`RuntimeError`, which also mean a read that failed."""
+"""What a codec raises for bytes that do not decode, or that end early. Not bz2's or lz4's: they raise :exc:`OSError` and
+:exc:`RuntimeError`, which also mean a read that failed."""
 
 
 async def pull(codec: _Codec) -> AsyncGenerator[bytes]:
     """Each piece of *codec*, read on a worker thread, and close it after.
 
-    **The codec pulls, as Nix's does** (`Source::drainInto`, 8 KiB): each
-    `read` returns at most `NAR_PIECE`, whatever the ratio. Pushed a chunk at
+    **The codec pulls, as Nix's does** (``Source::drainInto``, 8 KiB): each
+    :meth:`read` returns at most :data:`NAR_PIECE`, whatever the ratio. Pushed a chunk at
     a time, 10 KB of xz came out as one 64 MiB string. The codecs release the
     GIL: four xz streams on four threads ran 3.8x faster than in turn
     (dynhetz, 2026-10-30).
@@ -737,10 +737,10 @@ async def pull(codec: _Codec) -> AsyncGenerator[bytes]:
 
 
 READ_AHEAD: Final = 2
-"""The pieces a `read_ahead` task holds ready. Depth 1, 2 and 4 took the same time (723 MiB, zstd: 0.68-0.74 s)."""
+"""The pieces a :func:`read_ahead` task holds ready. Depth 1, 2 and 4 took the same time (723 MiB, zstd: 0.68-0.74 s)."""
 
 _STOP_SECONDS: Final = 30
-"""How long a reader waits for its `read_ahead` task to stop. A cancel reaches a codec that waits on its socket."""
+"""How long a reader waits for its :func:`read_ahead` task to stop. A cancel reaches a codec that waits on its socket."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -753,13 +753,13 @@ async def read_ahead(
 ) -> AsyncGenerator[bytes]:
     """*pieces*, pulled up to *depth* ahead of the reader by a task of *background*, which closes them.
 
-    For a codec's `pull`: the next piece decodes on a worker thread while the
+    For a codec's :func:`pull`: the next piece decodes on a worker thread while the
     reader unpacks this one. A cache NAR of 723 MiB unpacked in 0.7 s, not
     1.2-1.6 s, with zstd; 3.4-3.9 s, not 4.2 s, with xz (nixidae/nixidae#1942).
     An uncompressed stream has nothing to overlap: a queue made it 8-10%
     slower. The task is *background*'s, not a group in this generator: a
-    group must not stay open across a `yield`. An error of *pieces* reaches
-    the reader as itself. Outside its owner's `async with`, *background*
+    group must not stay open across a ``yield``. An error of *pieces* reaches
+    the reader as itself. Outside its owner's ``async with``, *background*
     takes no task, and the reader pulls *pieces* itself.
     """
     if not background.open:
@@ -807,10 +807,10 @@ async def read_ahead(
 def parse_narinfo(
     text: str, expected_path: StorePath | None, store_dir: str | None = None, whence: str = "narinfo"
 ) -> NarInfo | None:
-    """*text* as a narinfo of the store at *store_dir*, pynixd's own when `None`, or `None` with a warning for one
-    Nix refuses (`parse_nar_info`). *whence* names the file in the warning.
+    """*text* as a narinfo of the store at *store_dir*, pynixd's own when ``None``, or ``None`` with a warning for one
+    Nix refuses (:func:`parse_nar_info`). *whence* names the file in the warning.
 
-    NIX-DEVIATION (#27): Nix raises on a corrupt narinfo (`nar-info.cc:22`), and the substitution of that path
+    NIX-DEVIATION (#27): Nix raises on a corrupt narinfo (``nar-info.cc:22``), and the substitution of that path
     fails. pynixd answers the path as absent from this cache, so the next substituter may still have it. Measure
     how often a cache serves a corrupt narinfo before reversing it.
     """

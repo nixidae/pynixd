@@ -1,16 +1,16 @@
-"""The writes of a Nix daemon, with the engine's names and plain types: Nix's `RemoteStore`.
+"""The writes of a Nix daemon, with the engine's names and plain types: Nix's ``RemoteStore``.
 
 Each method opens a transfer connection, sends one op, and its body from a
-`Source`. The bytes to the daemon carry the same content as the client's, in
-frames of their own: a frame boundary carries no meaning (`forward_framed`).
+:class:`Source`. The bytes to the daemon carry the same content as the client's, in
+frames of their own: a frame boundary carries no meaning (:func:`forward_framed`).
 
 **The connection that adds a path carries the options of the client.**
-`LocalStore::addToStore` checks each signature against `trusted-public-keys`,
-and that setting reaches the daemon through `SetOptions` alone. With no
-options, the daemon read its own keys, and `nix copy --from` with
-`--trusted-public-keys` was refused for a path the cache had signed
-correctly. `secret-key-files` travels the same way; `require-sigs` does not
-(`daemon.cc:489`). nixidae/nixidae#236 and nixidae/nixidae#231.
+``LocalStore::addToStore`` checks each signature against ``trusted-public-keys``,
+and that setting reaches the daemon through ``SetOptions`` alone. With no
+options, the daemon read its own keys, and ``nix copy --from`` with
+``--trusted-public-keys`` was refused for a path the cache had signed
+correctly. ``secret-key-files`` travels the same way; ``require-sigs`` does not
+(``daemon.cc:489``). nixidae/nixidae#236 and nixidae/nixidae#231.
 """
 
 from __future__ import annotations
@@ -58,9 +58,9 @@ async def _answer_beside_send[T](
 ) -> T:
     """*read*'s answer, read while *send* uploads the body on *conn*.
 
-    Nix's `FramedSink` reads the daemon's answer before each frame it sends
-    (`remote-store.cc:849`). A daemon that refuses before it reads the body
-    writes its error and closes (`daemon.cc:1113`). A write after that close
+    Nix's ``FramedSink`` reads the daemon's answer before each frame it sends
+    (``remote-store.cc:849``). A daemon that refuses before it reads the body
+    writes its error and closes (``daemon.cc:1113``). A write after that close
     fails, and uvloop then closes the transport with the error still unread in
     the kernel. So *send* calls the function it is given before each frame:
     that lets the reader take what the daemon sent, and answers false once the
@@ -69,7 +69,7 @@ async def _answer_beside_send[T](
     The answer never cancels the send. The body is often the client's own
     frames, and a read cut off inside a frame leaves the client's stream where
     no drain can find the end: the client then blocks on a full socket. A
-    daemon that refuses drains the rest itself (`daemon.cc:946`), and one that
+    daemon that refuses drains the rest itself (``daemon.cc:946``), and one that
     closed breaks the send. A send that fails on its own while *upstream* is
     open cancels the read, which would wait for a body that never comes.
     """
@@ -140,9 +140,9 @@ class DaemonWrites:
     async def collect_garbage(self, request: CollectGarbageRequest) -> CollectGarbageResponse:
         """CollectGarbage (op 20). The session's client gives its options and takes the daemon's lines as they come.
 
-        `execute`, not `call`: `DaemonStore.op_collect_garbage` forgets the
-        cached info of each deleted path, as `invalidatePath` does
-        (`local-store.cc:1016`). nixidae/nixidae#1007.
+        :meth:`execute`, not :meth:`call`: :meth:`DaemonStore.op_collect_garbage` forgets the
+        cached info of each deleted path, as ``invalidatePath`` does
+        (``local-store.cc:1016``). nixidae/nixidae#1007.
         """
         response: CollectGarbageResponse = await self.store.execute(request)
         return response
@@ -150,8 +150,8 @@ class DaemonWrites:
     async def verify_store(self, *, check_contents: bool, repair: bool) -> VerifyStoreResponse:
         """VerifyStore (op 35). The session's client gives its options and takes the daemon's lines as they come.
 
-        A repair substitutes (`Store::repairPath`, `build/entry-points.cc:118`), so the daemon needs the client's
-        `substituters`: without them it answered "cannot repair path" for a path the client's substituter held.
+        A repair substitutes (``Store::repairPath``, ``build/entry-points.cc:118``), so the daemon needs the client's
+        ``substituters``: without them it answered "cannot repair path" for a path the client's substituter held.
         """
         request = VerifyStoreRequest(check_contents=bool(check_contents), repair=bool(repair))
         response: VerifyStoreResponse = await self.store.call(request)
@@ -166,10 +166,10 @@ class DaemonWrites:
         return response
 
     async def add_build_log(self, path: str, log: bytes) -> AddBuildLogResponse:
-        """AddBuildLog (op 45). The log follows the header framed; `addBuildLog` reads no option.
+        """AddBuildLog (op 45). The log follows the header framed; ``addBuildLog`` reads no option.
 
-        No client options travel: `LocalStore::addBuildLog` reads no setting,
-        as `addSignatures` does not (`OPTIONLESS_ROUTER_METHODS`).
+        No client options travel: ``LocalStore::addBuildLog`` reads no setting,
+        as ``addSignatures`` does not (:data:`OPTIONLESS_ROUTER_METHODS`).
         """
         view = memoryview(log)
         offset = 0
@@ -229,7 +229,7 @@ class DaemonWrites:
 
         *sign* runs over the same connection, idle once the response is read.
         A second pooled connection without the client's options makes the
-        pool discard the idle one that carries them (`pool.py:196`), so every
+        pool discard the idle one that carries them (``pool.py:196``), so every
         AddToStore would pay a fresh handshake.
         """
         request = AddToStoreRequest(
