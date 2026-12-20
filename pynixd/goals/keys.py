@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 def keys_for(client: ClientConn | None) -> KeyOverrides:
-    """*client*'s overrides of the key settings: the keys its substitutes must meet (`daemon.cc:233`)."""
+    """*client*'s overrides of the key settings: the keys its substitutes must meet (``daemon.cc:233``)."""
     if client is None or client.options is None:
         return ()
     return key_overrides(client.options.overrides)

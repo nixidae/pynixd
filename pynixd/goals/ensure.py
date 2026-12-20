@@ -64,7 +64,7 @@ U = TypeVar("U")
 
 
 class Outcome(StrEnum):
-    """How an `EnsureDerivedPathGoal` produced its path: the branch a trace reads beside the goal's time."""
+    """How an :class:`EnsureDerivedPathGoal` produced its path: the branch a trace reads beside the goal's time."""
 
     OPAQUE = "opaque"
     NESTED = "nested"
@@ -77,14 +77,14 @@ class Outcome(StrEnum):
 
 
 _ERROR_PREFIX = ERROR_PREFIX
-"""The word that `showErrorInfo` of Nix writes in front of a failure; the wire parity run reads these bytes."""
+"""The word that ``showErrorInfo`` of Nix writes in front of a failure; the wire parity run reads these bytes."""
 
 
 def _show_known_outputs(parsed: Derivation) -> str:
-    """The "Output paths:" section that `showKnownOutputs` of Nix writes.
+    """The "Output paths:" section that ``showKnownOutputs`` of Nix writes.
 
-    `showKnownOutputs` at `derivation-building-goal.cc:53` collects the path
-    of each output that has one, into a `StorePathSet`. An output of a
+    ``showKnownOutputs`` at ``derivation-building-goal.cc:53`` collects the path
+    of each output that has one, into a ``StorePathSet``. An output of a
     floating content-addressed derivation has no path yet, and the set
     leaves it out. The set is empty for such a derivation alone, and then
     the section is empty as well.
@@ -100,10 +100,10 @@ def _show_known_outputs(parsed: Derivation) -> str:
 
 
 def _as_an_error(message: str) -> str:
-    """Give *message* the shape that `showErrorInfo` of Nix gives it.
+    """Give *message* the shape that ``showErrorInfo`` of Nix gives it.
 
-    `TunnelLogger::logEI` at `daemon.cc` formats the failure of a goal and
-    sends the text as one `STDERR_NEXT`; the client adds the line feed.
+    ``TunnelLogger::logEI`` at ``daemon.cc`` formats the failure of a goal and
+    sends the text as one ``STDERR_NEXT``; the client adds the line feed.
     """
     return show_error(message)
 
@@ -113,7 +113,7 @@ type InputNode = tuple[str, tuple[str, ...]]
 
 
 async def _held_and_valid(engine: GoalEngine, path: StorePath) -> bool:
-    """Root *path* for the client, then say whether it is valid: `addTempRoot` before `isValidPath`.
+    """Root *path* for the client, then say whether it is valid: ``addTempRoot`` before ``isValidPath``.
 
     The other order leaves a valid path unrooted until its goal ends, and a collection in between deletes it.
     sg1, 2026-11-30: a valid input got no goal and no root, and its referrer's build failed with
@@ -139,9 +139,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     _watchers: list[ClientConn] = field(default_factory=list)
     """Every client that ever subscribed, for a line that this goal writes.
 
-    `_subscribers` holds the clients that the build goal has not taken yet,
+    :attr:`_subscribers` holds the clients that the build goal has not taken yet,
     and it becomes empty as soon as the build starts. This one keeps them, so
-    `_say` reaches the client after the build as well as before it.
+    :meth:`_say` reaches the client after the build as well as before it.
     """
 
     _build_goal: BuildDerivationGoal | None = None
@@ -157,7 +157,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     """
 
     _ahead: str | None = None
-    """The derivation this goal holds in `Scheduler.ahead` while it waits for its inputs. nixidae/nixidae#1740."""
+    """The derivation this goal holds in :attr:`Scheduler.ahead` while it waits for its inputs. nixidae/nixidae#1740."""
 
     outcome: Outcome | None = None
     """The branch the goal took, once it ended."""
@@ -168,10 +168,10 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     _wanted_by_a_goal: bool = False
     """True when another goal waits for this one.
 
-    `Goal::amDone` at `goal.cc:214` of Nix writes the failure of a goal as an
-    error message when `waiters` is not empty. A goal at the top of the
+    ``Goal::amDone`` at ``goal.cc:214`` of Nix writes the failure of a goal as an
+    error message when ``waiters`` is not empty. A goal at the top of the
     request writes no such line, because the caller reports that one through
-    `STDERR_ERROR`. This flag is the `waiters` of Nix, reduced to the single
+    ``STDERR_ERROR``. This flag is the ``waiters`` of Nix, reduced to the single
     question that the rule asks.
     """
 
@@ -216,7 +216,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         goal waits for the late one to finish; the late one waits for the
         early one to decide; and neither ever moves.
 
-        `Goal.may_reach_a_root_goal` answers whether the child can reach such
+        :attr:`Goal.may_reach_a_root_goal` answers whether the child can reach such
         a goal. A build goal and a substitute goal cannot, so a wait for one
         of those keeps the place, which is what makes the order of the
         request visible to the scheduler at all. Issue nixidae/nixidae#246.
@@ -237,19 +237,19 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """Register *client* for every line that this goal writes.
 
         **One connection subscribes once, whatever number of goals ask for
-        it.** `get_ensure_derived_path_goal` gives one goal for one derived
+        it.** :meth:`get_ensure_derived_path_goal` gives one goal for one derived
         path, so a derivation that the client names *and* another derivation
-        of the same request depends on is a single goal. `_run` of
-        `BuildPathsWithResultsGoal` subscribes it as a root, and
-        `_realise_input_derivations` subscribes it again as an input. `_say`
-        writes one line for each entry of `_watchers`, so the second entry
+        of the same request depends on is a single goal. :meth:`BuildPathsWithResultsGoal._run`
+        subscribes it as a root, and
+        :meth:`_realise_input_derivations` subscribes it again as an input. :meth:`_say`
+        writes one line for each entry of :attr:`_watchers`, so the second entry
         sent every line of that goal to the same connection twice.
 
-        `main:build` measured it. `nix build -f fod-failing.nix -j1 -L` names
+        ``main:build`` measured it. ``nix build -f fod-failing.nix -j1 -L`` names
         x1 to x4, and x4 depends on x2 and x3. The hash mismatch of x2 reached
         the client twice from here, and once more as the answer of the
-        request, so the client wrote three `error:` lines for one failure.
-        `build.sh:167` asserts one. Issue nixidae/nixidae#235.
+        request, so the client wrote three ``error:`` lines for one failure.
+        ``build.sh:167`` asserts one. Issue nixidae/nixidae#235.
         """
         if client is None:
             return
@@ -267,12 +267,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """Stop sending anything of this goal to *client*.
 
         **A goal that the request left behind must go quiet, and it must keep
-        running.** `_the_result_unless_it_stops` in `goals/requests.py` stops
+        running.** :func:`_the_result_unless_it_stops` in ``goals/requests.py`` stops
         waiting for a goal when the first failure ends the request, and the
         goal keeps building because a build of pynixd serves every client that
         asked for it. Without this the build of that goal still writes its log
-        to a client that has had its answer, and `build.sh:167` counts the
-        `error:` lines. Issue nixidae/nixidae#235.
+        to a client that has had its answer, and ``build.sh:167`` counts the
+        ``error:`` lines. Issue nixidae/nixidae#235.
         """
         if client is None:
             return
@@ -323,11 +323,11 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         failed. A goal that failed for itself is that build, so it names
         itself.
 
-        `BuildPathsWithResultsGoal` reads the name. Nix answers for a top goal
-        that reached `amDone` alone, and a goal that waits for a failed input
-        does not reach it when the request stops: `Worker::removeGoal` at
-        `worker.cc:173` clears `topGoals`, and `entry-points.cc:93` skips
-        every goal that is still `ecBusy`. The name is how pynixd tells the
+        :class:`BuildPathsWithResultsGoal` reads the name. Nix answers for a top goal
+        that reached ``amDone`` alone, and a goal that waits for a failed input
+        does not reach it when the request stops: ``Worker::removeGoal`` at
+        ``worker.cc:173`` clears ``topGoals``, and ``entry-points.cc:93`` skips
+        every goal that is still ``ecBusy``. The name is how pynixd tells the
         two apart. Issue nixidae/nixidae#235.
         """
         if result_succeeded(result.result) or result.failing_derivation is not None:
@@ -349,22 +349,22 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     async def _tell_the_client_it_failed(self, result: GoalResult) -> GoalResult:
         """Write the failure of a child goal as an error message.
 
-        Nix writes one `error:` block for each goal that failed and had a goal
+        Nix writes one ``error:`` block for each goal that failed and had a goal
         waiting for it, and one more for the goal at the top of the request.
         A client that asked for a derivation with a failing input therefore
         reads the reason of the input first, and "1 dependency failed" after
         it. pynixd wrote the second line alone, so the reason was lost.
 
-        Issue nixidae/nixidae#227 holds the measurement, and `main:build-remote` reads both
+        Issue nixidae/nixidae#227 holds the measurement, and ``main:build-remote`` reads both
         blocks.
 
         NIX-DEFECT (#23): Nix takes this decision from the shape of the goal
-        graph, and the shape is the wrong question. `waiters` at `goal.cc:214`
+        graph, and the shape is the wrong question. ``waiters`` at ``goal.cc:214``
         answers "does another goal wait for me", and the reporting really asks
         "did the client learn this already". The two answers differ for a
         derivation that the client names *and* another derivation depends on:
-        `waiters` is not empty, so `amDone` writes the block, and the caller
-        of `buildPaths` then throws the same failure and the client writes it
+        ``waiters`` is not empty, so ``amDone`` writes the block, and the caller
+        of ``buildPaths`` then throws the same failure and the client writes it
         again. Nix cannot separate the two questions, because one goal graph
         carries both the dependency edges and the request. pynixd can carry
         the two apart, and it does not, because the wire parity run compares
@@ -420,7 +420,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         )
 
     async def _repair_opaque(self, store_path: StorePath) -> GoalResult:
-        """`Worker::makeGoal` under repair (`worker.cc:138`): substitute the path again, valid or not, and no more.
+        """``Worker::makeGoal`` under repair (``worker.cc:138``): substitute the path again, valid or not, and no more.
 
         Nix checks no contents and builds nothing here, so a good path with no substituter fails.
         """
@@ -728,24 +728,24 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     async def _under_the_id_that_pynixd_uses(self, result: GoalResult, parsed: Derivation) -> GoalResult:
         """Give the built outputs the key that the rest of this goal reads.
 
-        **The feature shape of `builtOutputs` carries no realisation id.**
-        `worker-protocol.cc:268` writes a map of output name to
-        `UnkeyedRealisation` when `realisation-with-path-not-hash` is on, and
-        a map of `"<drvHash>!<output>"` to a whole `Realisation` when it is
+        The feature shape of ``builtOutputs`` carries no realisation id.
+        ``worker-protocol.cc:268`` writes a map of output name to
+        ``UnkeyedRealisation`` when ``realisation-with-path-not-hash`` is on, and
+        a map of ``"<drvHash>!<output>"`` to a whole :class:`Realisation` when it is
         off. Every reader below this line takes the second one:
-        `_under_the_original_id`, `_name_the_outputs_of_a_cut_off_build` and
-        `_only_wanted_outputs` all key by the id and read `Realisation.id`.
+        :meth:`_under_the_original_id`, :meth:`_name_the_outputs_of_a_cut_off_build` and
+        :func:`_only_wanted_outputs` all key by the id and read :attr:`Realisation.id`.
 
         So this rebuilds the id from the derivation, which is the one thing
-        that holds the hash. `output_hashes` is `staticOutputHashes` of Nix,
-        and the key it makes is what `DrvOutput::to_string` writes.
+        that holds the hash. :func:`output_hashes` is ``staticOutputHashes`` of Nix,
+        and the key it makes is what ``DrvOutput::to_string`` writes.
 
-        **`ca:build` measured what the gap costs.** `testGC` builds `rootCA`
-        under an out-link, collects garbage, and builds again with `-j0`. The
+        ``ca:build`` measured what the gap costs. ``testGC`` builds ``rootCA``
+        under an out-link, collects garbage, and builds again with ``-j0``. The
         second build must find the realisation that the first one registered.
         Under the feature the first build registered nothing, because
-        `_under_the_original_id` read `built_outputs` and the answer had
-        filled `built_outputs_by_name` instead. The `-j0` build then had no
+        :meth:`_under_the_original_id` read :attr:`built_outputs` and the answer had
+        filled :attr:`built_outputs_by_name` instead. The ``-j0`` build then had no
         road left and failed. Issue #14.
         """
         realised = result.result.realised_outputs()
@@ -782,13 +782,13 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         pynixd said neither.
 
         The goal of the resolved derivation has a goal that waits for it, so
-        `Goal::amDone` at `goal.cc:214` writes the whole detail as an error
+        ``Goal::amDone`` at ``goal.cc:214`` writes the whole detail as an error
         message. A goal at the top of the request gets no such line, because
         the caller reports that one.
 
-        `DerivationGoal` at `derivation-goal.cc:247` then answers "build of
+        ``DerivationGoal`` at ``derivation-goal.cc:247`` then answers "build of
         resolved derivation '%s' failed", and that short sentence is the
-        result. `dyn-drv:failing-outer` reads it.
+        result. ``dyn-drv:failing-outer`` reads it.
         """
         if str(original) == str(built) or result_succeeded(result.result) or result.raised is not None:
             # A raised `Error` escapes the worker before the outer goal ends, so Nix names nothing.
@@ -812,7 +812,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     async def _realised_paths(
         self, parsed: Derivation, outputs: Mapping[str, StorePath | None]
     ) -> dict[str, StorePath]:
-        """`checkPathValidity` (`derivation-goal.cc:405`): each floating output's path, from its realisation.
+        """``checkPathValidity`` (``derivation-goal.cc:405``): each floating output's path, from its realisation.
 
         An output whose realisation the store lacks keeps no path, so a check refuses it and a repair builds it.
         """
@@ -827,10 +827,10 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         return {key.rsplit("!", 1)[1]: StorePath(str(realisation.out_path)) for key, realisation in built.items()}
 
     async def _resolution_finds_every_drv(self, parsed: Derivation, seen: set[str]) -> bool:
-        """Whether a client that resolves *parsed* (`outputs-query.cc:90`) finds every `.drv` it reads.
+        """Whether a client that resolves *parsed* (``outputs-query.cc:90``) finds every ``.drv`` it reads.
 
         The walk follows the client: each static input that resolves, and each dynamic input, whose produced
-        `.drv` the producer's realisation names. A missing realisation answers false as well: the client
+        ``.drv`` the producer's realisation names. A missing realisation answers false as well: the client
         cannot resolve, and the goal must realise the input. nixidae/nixidae#1245.
         """
         store = self.engine.ctx.local_store
@@ -877,15 +877,15 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         A floating content-addressed output takes its path from what the build
         makes, so the derivation cannot name it, and a deferred output cannot
         name it either. The store answers instead: a realisation maps
-        `DrvOutput{staticOutputHashes(drv)[name], name}` to the path.
+        ``DrvOutput{staticOutputHashes(drv)[name], name}`` to the path.
 
-        `DerivationGoal::checkPathValidity` at `derivation-goal.cc:405` reads
-        it there, and a valid path makes the goal `AlreadyValid`. pynixd read
+        ``DerivationGoal::checkPathValidity`` at ``derivation-goal.cc:405`` reads
+        it there, and a valid path makes the goal ``AlreadyValid``. pynixd read
         the derivation alone, so it found no path and built the derivation
-        again. `ca:build` sees it in `testGC`, which builds with `-j0` after a
+        again. ``ca:build`` sees it in ``testGC``, which builds with ``-j0`` after a
         garbage collection and expects the rooted output to answer.
 
-        Answers `None` when any wanted output names a path already, or when
+        Answers ``None`` when any wanted output names a path already, or when
         the store holds no realisation for one of them. The caller then goes
         on to the inputs and the build. Issue nixidae/nixidae#224.
         """
@@ -926,30 +926,30 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
         **Two derivations that resolve to the same one share an output, and
         the id of a realisation no longer says so.** Nix 2.34 keys a
-        realisation by `sha256:<staticOutputHashes(drv)[name]>!<name>`, which
+        realisation by ``sha256:<staticOutputHashes(drv)[name]>!<name>``, which
         is a content hash of the normalised derivation, so the two carry the
         **same** id and one lookup finds what either of them put in the cache.
-        The master branch keys it by `{drvPath, outputName}`
-        (`realisation.hh:25`), and two derivations that normalise to one thing
+        The master branch keys it by ``{drvPath, outputName}``
+        (``realisation.hh:25``), and two derivations that normalise to one thing
         still have two paths.
 
         Nix keeps the cut-off by asking again under the resolved path.
-        `derivation-goal.cc:199` reads `DrvOutput{pathResolved, wantedOutput}`
+        ``derivation-goal.cc:199`` reads ``DrvOutput{pathResolved, wantedOutput}``
         for that reason. This is the same step: the resolved derivation is in
         the store by now, so ask the substituters for **its** realisations,
         and read the answer under its path.
 
-        `ca:issue-13247` measures it. The test copies the realisations of
-        `use-a-more-outputs` to a cache, deletes everything, and then
-        substitutes `use-a-prime-more-outputs^first`, whose own realisation
+        ``ca:issue-13247`` measures it. The test copies the realisations of
+        ``use-a-more-outputs`` to a cache, deletes everything, and then
+        substitutes ``use-a-prime-more-outputs^first``, whose own realisation
         was never copied. Its comment names the mechanism: "This derivation is
         the same after normalization, so we should get early cut-off, and thus
         a chance to download just the output we want rather than building
         more." Without this step pynixd builds instead, and a build makes
-        every output, so `second` appears and `issue-13247.sh:66` fails.
+        every output, so ``second`` appears and ``issue-13247.sh:66`` fails.
 
         The caller gives the answer the id of the **original** derivation
-        afterwards, through `_under_the_original_id`. A client asks under the
+        afterwards, through :meth:`_under_the_original_id`. A client asks under the
         id it knows. Issue #14.
         """
         if not wanted or str(build_drv_path) == str(drv_path):
@@ -1005,18 +1005,18 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """Substitute a content-addressed output by its realisation.
 
         **A content-addressed output has no store path to substitute by.** The
-        derivation names none, so `_try_substitute_known_outputs` has nothing
-        to pass and `EnsurePath` upstream has nothing to take. The path exists
+        derivation names none, so :meth:`_try_substitute_known_outputs` has nothing
+        to pass and ``EnsurePath`` upstream has nothing to take. The path exists
         only in a realisation, and the realisation lives in the cache that the
-        client named. `_already_realised` asks the store for one and finds
+        client named. :meth:`_already_realised` asks the store for one and finds
         none, so the goal took the build road. Issue nixidae/nixidae#237 measured what that
-        costs: `--max-jobs 0` says "substitute this, do not build it", pynixd
+        costs: ``--max-jobs 0`` says "substitute this, do not build it", pynixd
         built anyway, and a build makes **every** output, so
-        `use-a-more-outputs^first` also produced `second`.
+        ``use-a-more-outputs^first`` also produced ``second``.
 
-        This is the road that was missing: `_substitute_realisations` asks the
+        This is the road that was missing: :meth:`_substitute_realisations` asks the
         client's substituters for the realisation, as Nix's
-        `DrvOutputSubstitutionGoal` does. Issues nixidae/nixidae#226,
+        ``DrvOutputSubstitutionGoal`` does. Issues nixidae/nixidae#226,
         nixidae/nixidae#237 and nixidae/nixidae#1169.
 
         It runs only for a derivation whose wanted outputs name no path. No
@@ -1043,15 +1043,15 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         drv_path: StorePath,
         outputs: Mapping[str, StorePath | None],
     ) -> None:
-        """Record each substituted output under the resolved derivation, as its goal's `checkPathValidity` does.
+        """Record each substituted output under the resolved derivation, as its goal's ``checkPathValidity`` does.
 
         Nix builds a derivation that resolves as its resolved one, and that
-        goal registers `{resolved, output}` once the path is valid
-        (`derivation-goal.cc:402`). The client of Nix 2.35 reads the output
-        there: `deepQueryPartialDerivationOutput` resolves the derivation and
-        asks for that id (`outputs-query.cc:171`), and a missing one aborts
-        `nix-build` (`nix-build.cc:729`). `ca:build-cache` measures it with
-        `dependentNonCA`.
+        goal registers ``{resolved, output}`` once the path is valid
+        (``derivation-goal.cc:402``). The client of Nix 2.35 reads the output
+        there: ``deepQueryPartialDerivationOutput`` resolves the derivation and
+        asks for that id (``outputs-query.cc:171``), and a missing one aborts
+        ``nix-build`` (``nix-build.cc:729``). ``ca:build-cache`` measures it with
+        ``dependentNonCA``.
         """
         if "ca-derivations" not in self.engine.ctx.trust.experimental_features:
             return
@@ -1079,13 +1079,13 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     ) -> GoalResult | bool:
         """Fetch each wanted output by the realisation a substituter of the goal holds, and record it.
 
-        `DerivationGoal::haveDerivation` (`derivation-goal.cc:105`): a
-        `DrvOutputSubstitutionGoal` reads the realisation, a path substitution
+        ``DerivationGoal::haveDerivation`` (``derivation-goal.cc:105``): a
+        ``DrvOutputSubstitutionGoal`` reads the realisation, a path substitution
         fetches the path it names, and the store records the realisation
-        with no signature check (the one-argument `registerDrvOutput`); the
+        with no signature check (the one-argument ``registerDrvOutput``); the
         path substitution checks the path. False when an output has no
         realisation or no substituter holds its path, and the caller builds.
-        A substituter that failed gives the failure of `_substitutes_failed`.
+        A substituter that failed gives the failure of :meth:`_substitutes_failed`.
         """
         queue = self.engine.substitution_queue
         if queue is None or not substitutes_allowed(parsed, client):
@@ -1118,21 +1118,21 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """Give each realisation the id that the original derivation makes, and register it.
 
         pynixd resolves a derivation before it sends it, so the daemon builds
-        a different ATerm. `staticOutputHashes` of the daemon therefore answers
+        a different ATerm. ``staticOutputHashes`` of the daemon therefore answers
         a different hash, and the daemon registers each realisation under that
         hash. The client holds the original derivation and queries
-        `DrvOutput{staticOutputHashes(original)[name], name}`, at
-        `Store::queryPartialDerivationOutputMap` in `store-api.cc:406`. It
-        found no realisation, and `nix-build.cc:730` and `built-path.cc:122`
+        ``DrvOutput{staticOutputHashes(original)[name], name}``, at
+        ``Store::queryPartialDerivationOutputMap`` in ``store-api.cc:406``. It
+        found no realisation, and ``nix-build.cc:730`` and ``built-path.cc:122``
         both stop the program with an assertion.
 
-        Nix 2.34 makes the same correction. `DerivationGoal` builds the resolved
+        Nix 2.34 makes the same correction. ``DerivationGoal`` builds the resolved
         derivation and then re-registers each output under the hash of the
         original one, signed again with the store's keys, because a signature
-        covers the id (`derivation-goal.cc:235` of 2.34). Nix 2.35 keys a
+        covers the id (``derivation-goal.cc:235`` of 2.34). Nix 2.35 keys a
         realisation by the derivation it builds and registers none under the
-        original (`derivation-goal.cc:217`): its client resolves the derivation
-        itself, and `record_the_build_trace` registers the resolved one.
+        original (``derivation-goal.cc:217``): its client resolves the derivation
+        itself, and ``record_the_build_trace`` registers the resolved one.
         Issues nixidae/nixidae#221 and nixidae/nixidae#1892.
 
         This goal makes the correction, and the build goal does not, because
@@ -1143,8 +1143,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         original derivation.
 
         NIX-DEFECT (#23): the client of Nix answers a missing realisation
-        with `abort`. `nix-build.cc:730` asserts the output path, and
-        `built-path.cc:122` asserts it again, so a store that registered the
+        with ``abort``. ``nix-build.cc:730`` asserts the output path, and
+        ``built-path.cc:122`` asserts it again, so a store that registered the
         realisation under another id stops the program with SIGABRT and no
         message. A missing realisation is a state that a store can reach, and
         a client that reads a store over a socket cannot trust the store to
@@ -1256,10 +1256,10 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     ) -> StorePath:
         """Put the resolved derivation in the store, and answer its path.
 
-        **The daemon reads the derivation on the disk, and not the one that
-        `BuildDerivation` carries.** `queryPartialDerivationOutputMap` at
-        `derivation-building-goal.cc:1239` takes the store copy whenever
-        `drvPath` is valid there, and the client put the original derivation
+        The daemon reads the derivation on the disk, and not the one that
+        ``BuildDerivation`` carries. ``queryPartialDerivationOutputMap`` at
+        ``derivation-building-goal.cc:1239`` takes the store copy whenever
+        ``drvPath`` is valid there, and the client put the original derivation
         in the store when it instantiated it. So a resolved derivation sent
         under the original path answered every question about its outputs from
         the unresolved one: a deferred output had no path, the builder got a
@@ -1267,7 +1267,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         output path".
 
         Nix writes the resolved derivation to the store and builds that path,
-        at `derivation-resolution-goal.cc`. This does the same. Issue nixidae/nixidae#223.
+        at ``derivation-resolution-goal.cc``. This does the same. Issue nixidae/nixidae#223.
 
         A store that cannot take a text file keeps the original path, which is
         what pynixd did before.
@@ -1297,7 +1297,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             await client.send(LogNext(text=text))
 
     async def _say_at(self, level: int, text: str) -> None:
-        """`printMsg` in the daemon: each watcher gets the line unless it is above its verbosity (`daemon.cc:89`)."""
+        """``printMsg`` in the daemon: each watcher gets the line unless it is above its verbosity (``daemon.cc:89``)."""
         async with self._lock:
             watchers = list(self._watchers)
         for client in watchers:
@@ -1315,17 +1315,17 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     async def _repair_if_valid(
         self, parsed: Derivation, drv_path: StorePath, outputs: Mapping[str, StorePath | None]
     ) -> GoalResult | None:
-        """`DerivationGoal` under repair (`derivation-goal.cc:78`), up to `repairClosure`; `None` builds again.
+        """``DerivationGoal`` under repair (``derivation-goal.cc:78``), up to ``repairClosure``; ``None`` builds again.
 
         Each output's contents are checked, then substituted with repair, valid or not. Outputs that are
         all valid and good lead to the closure.
 
-        NIX-DEFECT (#23): after `derivation-goal.cc:136` gives up on a corrupt
-        output, `acquireResources` (`build/derivation-building-goal.cc:494`)
+        NIX-DEFECT (#23): after ``derivation-goal.cc:136`` gives up on a corrupt
+        output, ``acquireResources`` (``build/derivation-building-goal.cc:494``)
         skips the build as if the output were valid, so Nix 2.35 reports the
         corruption, succeeds, and repairs nothing; a corrupt path in the
         closure is the same. pynixd builds the corrupt path again in repair
-        mode, as `replaceValidPath` (`unix/build/derivation-builder.cc:269`)
+        mode, as ``replaceValidPath`` (``unix/build/derivation-builder.cc:269``)
         intends; Lillecarl/nix#393 holds the report.
         """
         paths = {name: path for name, path in sorted(outputs.items()) if path is not None and path.base()}
@@ -1350,7 +1350,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     async def _repair_closure(
         self, parsed: Derivation, drv_path: StorePath, wanted: Mapping[str, StorePath]
     ) -> GoalResult:
-        """`DerivationGoal::repairClosure` (`derivation-goal.cc:277`): the outputs are good; repair what they need.
+        """``DerivationGoal::repairClosure`` (``derivation-goal.cc:277``): the outputs are good; repair what they need.
 
         A bad path that an input derivation makes is built again in repair mode; any other is substituted
         with repair.
@@ -1405,7 +1405,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         return await self._say_what_it_produced(answer, parsed, set(wanted))
 
     async def _derivers_in_the_input_closure(self, drv_path: StorePath) -> dict[str, str]:
-        """Each output path an input derivation names, and that derivation (`derivation-goal.cc:316`)."""
+        """Each output path an input derivation names, and that derivation (``derivation-goal.cc:316``)."""
         local = self.engine.ctx.local_store
         derivers: dict[str, str] = {}
         for path in await self.engine.closure([str(drv_path)]):
@@ -1422,9 +1422,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     async def _refuse_an_impure_input(self, parsed: Derivation, drv_path: StorePath) -> GoalResult | None:
         """A pure derivation cannot depend on an impure one.
 
-        `DerivationResolutionGoal::init` at `derivation-resolution-goal.cc:67`
+        ``DerivationResolutionGoal::init`` at ``derivation-resolution-goal.cc:67``
         reads each input derivation and raises before it builds any of them.
-        The message is the one below, and `impure-derivations.sh:50` of the
+        The message is the one below, and ``impure-derivations.sh:50`` of the
         functional suite greps for it.
 
         An impure derivation may depend on an impure one, and so may a
@@ -1432,12 +1432,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         hash of its inputs, so an input that changes every build changes
         nothing about it.
 
-        Nix guards the check with the `impure-derivations` feature, and pynixd
+        Nix guards the check with the ``impure-derivations`` feature, and pynixd
         cannot ask the setting. It needs no guard: an impure derivation exists
         only when the feature is on.
 
-        Nix throws the message, so it ends the request (`raised`). As a result
-        it would reach the client as a `MiscFailure`, and Determinate's client
+        Nix throws the message, so it ends the request (:attr:`raised`). As a result
+        it would reach the client as a ``MiscFailure``, and Determinate's client
         prints that as "(cancelled)" with no text. nixidae/nixidae#1276.
         """
         if parsed.is_impure or parsed.is_fixed_output:
@@ -1454,18 +1454,18 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     async def _input_paths(self, parsed: Derivation, dynamic_paths: DynamicPathMap) -> DynamicPathMap:
         """Name the store path of each output of each input derivation.
 
-        `resolve_derivation` needs one path for each of them, and a child goal
+        :func:`resolve_derivation` needs one path for each of them, and a child goal
         gives a path only for the outputs that it built.
-        `_input_outputs_requiring_goals` starts no goal for an output that is
+        :meth:`_input_outputs_requiring_goals` starts no goal for an output that is
         valid already, and a content-addressed input has no path in its own
         derivation. So neither source answers alone.
 
         A derivation that is not in the store answers with its own path, which
-        is what `to_basic_derivation` did before this. That path is not the
-        output, and no build works from it, but `inputSrcs` is not empty and
+        is what :func:`to_basic_derivation` did before this. That path is not the
+        output, and no build works from it, but ``inputSrcs`` is not empty and
         the error that the daemon gives names the derivation. An output that
         the derivation reads but does not name gets nothing, and
-        `resolve_derivation` then says which one.
+        :func:`resolve_derivation` then says which one.
         """
         answer: DynamicPathMap = dict(dynamic_paths)
         for input_drv_path, output_names in parsed.input_drvs.items():
@@ -1499,15 +1499,15 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """Answer a failure when an input derivation did not build.
 
         **A derivation with a failed input is not built.**
-        `DerivationBuildingGoal::inputsRealised` of Nix counts the failed
+        ``DerivationBuildingGoal::inputsRealised`` of Nix counts the failed
         dependencies and fails the goal, and it starts no builder.
 
         pynixd read the results of its input goals for their dynamic paths
         alone and then went on. Two things followed from that, and the
-        recorded output of `main:build` holds both. `resolve_derivation` used
-        the output path of an input that nothing built, so `AddToStore` of the
+        recorded output of ``main:build`` holds both. :func:`resolve_derivation` used
+        the output path of an input that nothing built, so ``AddToStore`` of the
         resolved derivation failed with "path '...-x3' is not valid" and
-        `_path_of_what_it_builds` wrote `resolved_derivation_not_stored`. The
+        :meth:`_path_of_what_it_builds` wrote ``resolved_derivation_not_stored``. The
         build request then went to the daemon, which refused it with "Cannot
         build '...-x4.drv'. Reason: 2 dependencies failed."
 
@@ -1515,15 +1515,15 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         asked a daemon to tell it something it already knew. Issue nixidae/nixidae#235.
 
         **The number in the message is not the number of inputs that failed.**
-        `Goal::amDone` at `goal.cc:242` gives the rule: the first waitee that
-        fails increments `nrFailed`, and when `keep-going` is off the same
+        ``Goal::amDone`` at ``goal.cc:242`` gives the rule: the first waitee that
+        fails increments ``nrFailed``, and when ``keep-going`` is off the same
         branch drops every waitee that is left. The goal then wakes with
-        `nrFailed == 1`, whatever number of inputs would have failed. With
-        `keep-going` on no waitee is dropped, and the number is the whole
+        ``nrFailed == 1``, whatever number of inputs would have failed. With
+        ``keep-going`` on no waitee is dropped, and the number is the whole
         count.
 
-        `main:build` measured it. `nix build -f fod-failing.nix -L x4` builds
-        x2 and x3, both give a hash mismatch, and `build.sh:196` asserts
+        ``main:build`` measured it. ``nix build -f fod-failing.nix -L x4`` builds
+        x2 and x3, both give a hash mismatch, and ``build.sh:196`` asserts
         "Reason: 1 dependency failed." pynixd counted both and wrote 2.
 
         pynixd waits for each input goal and Nix stops waiting at the first
@@ -1533,9 +1533,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         client sees a different set of builds, and a slow second input costs
         pynixd the wait that Nix saves.
 
-        **Nix counts input nodes, not outputs.** `addWaiteeDerivedPath` at
-        `derivation-resolution-goal.cc:36` makes one goal per input with all
-        its wanted outputs, so a failed `in.drv^out,dev` is one dependency.
+        **Nix counts input nodes, not outputs.** ``addWaiteeDerivedPath`` at
+        ``derivation-resolution-goal.cc:36`` makes one goal per input with all
+        its wanted outputs, so a failed ``in.drv^out,dev`` is one dependency.
         pynixd has a goal per output; *nodes* names each one's input.
         nixidae/nixidae#1005.
         """
@@ -1648,7 +1648,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
 
     @property
     def _input_mode(self) -> BuildMode:
-        """`derivation-resolution-goal.cc:46`: an input builds normally, unless the request repairs."""
+        """``derivation-resolution-goal.cc:46``: an input builds normally, unless the request repairs."""
         return BuildMode.NORMAL if self.build_mode == BuildMode.CHECK else self.build_mode
 
     async def _try_substitute_known_outputs(
@@ -1656,21 +1656,21 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     ) -> GoalResult | None:
         """Substitute each output whose path the derivation already names.
 
-        *ca* is the derivation's fixed address, as `derivation-goal.cc:122` passes it.
+        *ca* is the derivation's fixed address, as ``derivation-goal.cc:122`` passes it.
 
         **A content-addressed output has no path here, and the empty path is
-        not a store path.** `output_paths` of `drv_parser.py` answers
-        `StorePath("")` for such an output, because the name is what asks the
+        not a store path.** :meth:`output_paths` of ``drv_parser.py`` answers
+        ``StorePath("")`` for such an output, because the name is what asks the
         store for a realisation. This method takes a path to the wire, so it
         must drop that entry.
 
-        An empty path reached `EnsurePath` upstream before this filter, and
+        An empty path reached ``EnsurePath`` upstream before this filter, and
         the daemon then closed the connection with no error word:
-        `daemon.cc:701` parses the store path **before**
-        `logger->startWork()`, so `canSendStderr` is still false when
-        `parseStorePath` throws, and `daemon.cc:1213` rethrows for that
+        ``daemon.cc:701`` parses the store path **before**
+        ``logger->startWork()``, so ``canSendStderr`` is still false when
+        ``parseStorePath`` throws, and ``daemon.cc:1213`` rethrows for that
         reason. The client of pynixd read the end of the file and reported
-        `IncompleteReadError`. `ca:build-cache` and `ca:issue-13247` both
+        :exc:`IncompleteReadError`. ``ca:build-cache`` and ``ca:issue-13247`` both
         failed that way. Issue nixidae/nixidae#234.
         """
         selected = {name: path for name, path in output_paths.items() if path is not None and path.base()}
@@ -1700,7 +1700,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         return merged
 
     def _substitutes_failed(self) -> GoalResult | None:
-        """`derivation-goal.cc:124`: a failed substitution fails the goal, and `None` builds it under `--fallback`."""
+        """``derivation-goal.cc:124``: a failed substitution fails the goal, and ``None`` builds it under ``--fallback``."""
         client = next((c for c in self._watchers if c.options is not None), None)
         if client is not None and client.options is not None and client.options.try_fallback:
             return None
@@ -1719,19 +1719,19 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """Put a realisation for each wanted output in the answer.
 
         A status alone does not name a path.
-        `DerivationBuildingGoal::checkPathValidity` of Nix answers with one
+        ``DerivationBuildingGoal::checkPathValidity`` of Nix answers with one
         realisation for each output it found, and a client reads the output
         paths out of them. pynixd answered an already-valid derived path with
-        an empty map, so `nix build --json` wrote no `outputs` key at all:
-        `BuiltPath::Built::toJSON` writes that key once for each output.
+        an empty map, so ``nix build --json`` wrote no ``outputs`` key at all:
+        ``BuiltPath::Built::toJSON`` writes that key once for each output.
         Issue nixidae/nixidae#218.
 
         **The realisation also goes into the store.**
-        `DerivationGoal::checkPathValidity` at `derivation-goal.cc:445` does
+        ``DerivationGoal::checkPathValidity`` at ``derivation-goal.cc:445`` does
         that: the output path is valid, and no realisation names it, so it
         writes one. A client then reads the path back through
-        `queryPartialDerivationOutputMap`. `ca:build` needs it, at the second
-        build of `dependentNonCA`: that build is a cut-off, so nothing is
+        ``queryPartialDerivationOutputMap``. ``ca:build`` needs it, at the second
+        build of ``dependentNonCA``: that build is a cut-off, so nothing is
         built and this answer is the whole answer. Issue nixidae/nixidae#223.
         """
         if result.result.built_outputs:
@@ -1815,8 +1815,8 @@ def _only_wanted_outputs(result: BuildResult, wanted: set[str]) -> BuildResult:
 
     The daemon builds every output of the derivation, so it answers with every
     output. A derived path names the outputs that the client wants, and
-    `derivation-goal.cc:291` of Nix removes each other output from the answer.
-    This makes the same removal, so `drv^out` answers with `out` alone.
+    ``derivation-goal.cc:291`` of Nix removes each other output from the answer.
+    This makes the same removal, so ``drv^out`` answers with ``out`` alone.
     """
     update: dict[str, object] = {}
     built = result.built_outputs
