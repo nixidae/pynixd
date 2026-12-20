@@ -18,19 +18,19 @@ class PynixdStateResponse(WireResponse):
 class PynixdStateRequest(WireRequest):
     """PynixdState request — which sections, and whether to federate.
 
-    `wants` names sections (`queue`, `stores`, `sessions`, `transfers`,
-    `totals`); empty wants every section the daemon knows. Unknown names
+    *wants* names sections (``queue``, ``stores``, ``sessions``, ``transfers``,
+    ``totals``); empty wants every section the daemon knows. Unknown names
     are ignored, so the wire shape never grows: a new section is a new
     name, not a new field, and an old daemon answers what it knows.
 
-    `federated` asks the daemon to query each configured store's own
+    *federated* asks the daemon to query each configured store's own
     state op and merge the answers. One level only: a federated query
-    goes out with `federated` false, so no topology can loop.
+    goes out with *federated* false, so no topology can loop.
 
     New fields are a flag day for this operation: the body is read
     strictly, so a sender and a daemon from different revisions desync
     past the first unknown field. That is acceptable because the only
-    sender is `pynixd state`, which ships in the same package as the daemon.
+    sender is ``pynixd state``, which ships in the same package as the daemon.
     """
 
     op: ClassVar[int] = 111

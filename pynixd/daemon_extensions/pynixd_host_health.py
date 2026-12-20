@@ -2,8 +2,8 @@
 
 A pynixd peer answers them, so a controller learns a reverse builder's
 pressure, memory, load and free disk with nothing deployed beside pynixd.
-`PynixdHostHealth` answers one sample (nixidae/nixidae#1013).
-`PynixdHostHealthStream` keeps its session and sends each sample of the
+:class:`PynixdHostHealth` answers one sample (nixidae/nixidae#1013).
+:class:`PynixdHostHealthStream` keeps its session and sends each sample of the
 peer's own monitor as it is taken, PSI triggers included
 (nixidae/nixidae#1016).
 """
@@ -20,7 +20,7 @@ from ..psi import SystemHealth
 
 
 class PynixdHostHealthResponse(WireResponse):
-    """One sample as JSON: `files` (the text of `SAMPLED_FILES`), `cores`, and `disk`."""
+    """One sample as JSON: ``files`` (the text of :data:`SAMPLED_FILES`), ``cores``, and ``disk``."""
 
     version: int = 1
     payload: str = ""
@@ -37,10 +37,10 @@ class PynixdHostHealthRequest(WireRequest):
 
 
 class PynixdHostHealthStreamRequest(WireRequest):
-    """Every sample of the peer's monitor, each as one `STDERR_NEXT` line of JSON.
+    """Every sample of the peer's monitor, each as one :data:`STDERR_NEXT` line of JSON.
 
     The operation does not end: the controller closes the session to stop it.
-    A line is a `SystemHealth` (`HEALTH_JSON`).
+    A line is a :class:`SystemHealth` (:data:`HEALTH_JSON`).
     """
 
     op: ClassVar[int] = 113

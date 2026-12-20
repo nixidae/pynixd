@@ -21,17 +21,17 @@ class PynixdCollectGarbageResponse(WireResponse):
 class PynixdCollectGarbageRequest(WireRequest):
     """PynixdCollectGarbage request — GC action (DRY_RUN or EXECUTE).
 
-    `limit` narrows a pass and never widens it, riding a presence flag
-    because the codec answers `None` only for string-ish scalars: an
+    *limit* narrows a pass and never widens it, riding a presence flag
+    because the codec answers ``None`` only for string-ish scalars: an
     absent numeric has no wire shape. There is deliberately no
     target-usage override on the wire -- the daemon protocol has no
-    floating-point type, and the store's `gc_target_usage` already sets
+    floating-point type, and the store's ``gc_target_usage`` already sets
     policy. Both default off.
 
     New fields are a flag day for this operation: the body is read
     strictly, so a sender and a daemon from different revisions desync
     past the first unknown field. That is acceptable because the only
-    sender is `pynixd gc`, which ships in the same package as the daemon.
+    sender is ``pynixd gc``, which ships in the same package as the daemon.
     """
 
     op: ClassVar[int] = 101
@@ -39,7 +39,7 @@ class PynixdCollectGarbageRequest(WireRequest):
     response_type = PynixdCollectGarbageResponse
     action: PynixdGCAction
     has_limit: bool = False
-    """Whether `limit` bounds this pass. Off deletes the whole plan."""
+    """Whether *limit* bounds this pass. Off deletes the whole plan."""
     limit: int = 0
-    """Delete at most this many paths, weight order first. `0` is unset;
+    """Delete at most this many paths, weight order first. ``0`` is unset;
     negative is refused. A dry-run reports the same head it would delete."""

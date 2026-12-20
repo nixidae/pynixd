@@ -110,7 +110,7 @@ SSH_KNOWN_HOSTS_FILE: Final = Path("/var/lib/pynixd/known_hosts")
 """Where pynixd records the key each SSH peer presents first. nixidae/nixidae#1811."""
 SSH_KNOWN_HOSTS_FILE_ENV: Final = "PYNIXD_SSH_KNOWN_HOSTS_FILE"
 ACCEPT_ANY_HOST_KEY: Final = "accept-any"
-"""The `known_hosts` of an SSH store that accepts any host key: a loopback VM whose key changes at each boot."""
+"""The ``known_hosts`` of an SSH store that accepts any host key: a loopback VM whose key changes at each boot."""
 
 
 # ── Stderr message types ──────────────────────────────────────────

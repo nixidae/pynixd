@@ -46,7 +46,7 @@ OUTPUT_LOCATIONS_KEPT = 100_000
 
 
 class OutputLocations(OrderedDict[str, StoreId]):
-    """Where each pulled output lives, the newest `OUTPUT_LOCATIONS_KEPT` of them.
+    """Where each pulled output lives, the newest :data:`OUTPUT_LOCATIONS_KEPT` of them.
 
     Every output pynixd ever pulled stayed here, so the map grew for the life
     of the daemon. The local store holds a pulled path anyway; the entry only
@@ -71,37 +71,37 @@ class PynixdContext:
     settings: PynixdSettings
     _stores: dict[StoreId, Store]
     failed_starts: dict[StoreId, StartFailure[Store]] = field(default_factory=dict)
-    """Configured stores whose start failed, out of `_stores`; a build that only one of them could take names its
+    """Configured stores whose start failed, out of :attr:`_stores`; a build that only one of them could take names its
     error (nixidae/nixidae#1572)."""
     db: LocalStoreDB | None = None
     """The local store's database as its catalog: the Nix tables and the store's own (liveness, access, held-by)."""
     instance_state: InstanceState | None = None
-    """The instance's records (`docs/design/store-architecture.md`, "Data owners"); `Server.start` sets it over the
-    local store's database, and it stays `None` when that store has none."""
+    """The instance's records (``docs/design/store-architecture.md``, "Data owners"); :meth:`Server.start` sets it over the
+    local store's database, and it stays ``None`` when that store has none."""
     signer: Signer | None = None
-    """The instance's `secret-key-files` (`docs/design/store-architecture.md`, "StoreService"); `Server.start` sets
-    it over a local store pynixd writes, and it stays `None` over a daemon alone."""
+    """The instance's ``secret-key-files`` (``docs/design/store-architecture.md``, "StoreService"); :meth:`Server.start` sets
+    it over a local store pynixd writes, and it stays ``None`` over a daemon alone."""
     scheduler: Scheduler | None = None
     builds: Builds | None = None
-    """What builds for the fronts' service (`service.served`); `None` is the goals. A build pod forwards to central."""
+    """What builds for the fronts' service (:obj:`service.served`); ``None`` is the goals. A build pod forwards to central."""
     session_builders: SessionBuilders | None = None
-    """The stores of trusted clients' `builders`; `Server` sets it."""
+    """The stores of trusted clients' ``builders``; :class:`Server` sets it."""
     provisioner: Provisioner | None = None
-    """The builders it launches, for `pynixd state`; set when `provisioning.pools` is."""
+    """The builders it launches, for ``pynixd state``; set when ``provisioning.pools`` is."""
     trust: TrustPolicy = field(default_factory=TrustPolicy)
     """Who may connect over the Unix listener, and who is trusted.
 
-    `Server.start` replaces the default with what the local store's Nix reads.
+    :meth:`Server.start` replaces the default with what the local store's Nix reads.
     """
     daemon_header: DaemonHeader = field(default_factory=DaemonHeader)
-    """The header settings the local store's Nix has, under a remote client's `SetOptions`; `Server.start` reads it."""
+    """The header settings the local store's Nix has, under a remote client's ``SetOptions``; :meth:`Server.start` reads it."""
     tracing: Tracing = NO_TRACING
-    """The spans of client operations; `Server.start` sets it when `tracing.endpoint` is set."""
+    """The spans of client operations; :meth:`Server.start` sets it when ``tracing.endpoint`` is set."""
     sessions: ClientSessions = field(default_factory=ClientSessions)
     """Established client sessions, for the shutdown path.
 
-    `DaemonProxy.run` registers each session on entry and unregisters on
-    exit; `Server.close` answers and closes them after closing the
+    :meth:`DaemonProxy.run` registers each session on entry and unregisters on
+    exit; :meth:`Server.close` answers and closes them after closing the
     listeners. Issue #64.
     """
     grants: Grants = field(default_factory=Grants)
@@ -116,14 +116,14 @@ class PynixdContext:
     """
 
     def store_for_output_path(self, path: str) -> Store | None:
-        """The store a builder built *path* into (`Builder.builds_into`), or `None` when no backend holds it.
+        """The store a builder built *path* into (:attr:`Builder.builds_into`), or ``None`` when no backend holds it.
 
-        `None` means only that this map does not know the path. The local
+        ``None`` means only that this map does not know the path. The local
         store may still hold it, and the caller asks the local store itself.
 
-        This lives on the context, and not on `DaemonProxy`, because both the
+        This lives on the context, and not on :class:`DaemonProxy`, because both the
         proxy and the goal engine have to ask the question. It was a method of
-        the proxy alone, so `EnsureDerivedPathGoal` could not reach it and
+        the proxy alone, so :class:`EnsureDerivedPathGoal` could not reach it and
         reported every backend-resident path as invalid -- issue nixidae/nixidae#199.
         """
         store_id = self.output_locations.get(path)
@@ -135,10 +135,10 @@ class PynixdContext:
         return None if store is None or store.local_builder is None else store
 
     async def backend_holds(self, paths: set[StorePath]) -> set[StorePath]:
-        """Those of *paths* the backend `output_locations` names for each still holds.
+        """Those of *paths* the backend :attr:`output_locations` names for each still holds.
 
         A mapping the backend denies is dropped. Nothing answers "valid" from the map alone: a backend that lost
-        the path made `IsValidPath` say "valid" while `QueryPathInfo` said "not valid" (nixidae/nixidae#1381),
+        the path made ``IsValidPath`` say "valid" while ``QueryPathInfo`` said "not valid" (nixidae/nixidae#1381),
         and a goal read success and failed on the first read (nixidae/nixidae#1382).
         """
         by_store: dict[int, tuple[Store, set[StorePath]]] = {}

@@ -25,22 +25,22 @@ def leaves(ex: BaseException) -> Iterator[BaseException]:
 
 
 def error_text(ex: BaseException) -> str:
-    """The text that `STDERR_ERROR` carries for *ex*.
+    """The text that :data:`STDERR_ERROR` carries for *ex*.
 
     **A client prints this text after the word "error:", so it must read as
-    one.** This was `repr(ex)`, which gave the client
-    `error: BackendError("Cannot build '\\x1b[35;1m/nix/store/...")` -- the
+    one.** This was ``repr(ex)``, which gave the client
+    ``error: BackendError("Cannot build '\\x1b[35;1m/nix/store/...")`` -- the
     name of a Python class, a quoted string, and every escape of the message
     doubled. Nix writes the message alone.
 
-    A `PynixdError` carries a message that pynixd wrote for a reader, and a
-    `DaemonProtocolError` carries the message of a daemon behind pynixd. Both
+    A :class:`PynixdError` carries a message that pynixd wrote for a reader, and a
+    :class:`DaemonProtocolError` carries the message of a daemon behind pynixd. Both
     are the whole text. Any other exception is a fault of pynixd, and the name
     of the class is the part that says so.
 
     **A task group carries the failure of its task, and the group itself says
-    nothing.** The client read `error: ExceptionGroup: unhandled errors in a
-    TaskGroup (1 sub-exception)` and never learned the reason. `ca:signatures`
+    nothing.** The client read ``error: ExceptionGroup: unhandled errors in a
+    TaskGroup (1 sub-exception)`` and never learned the reason. ``ca:signatures``
     reads the reason, which is "cannot add path '...' because it lacks a
     signature by a trusted key".
     """
@@ -51,7 +51,7 @@ def error_text(ex: BaseException) -> str:
 
 
 def error_traces(ex: BaseException) -> tuple[str, ...]:
-    """The trace lines that `STDERR_ERROR` carries for *ex*: those of one `PynixdError`, else none."""
+    """The trace lines that :data:`STDERR_ERROR` carries for *ex*: those of one :class:`PynixdError`, else none."""
     found = list(leaves(ex))
     if len(found) == 1 and isinstance(found[0], PynixdError):
         return found[0].traces
@@ -59,13 +59,13 @@ def error_traces(ex: BaseException) -> tuple[str, ...]:
 
 
 class NarGone(BucketObjectGone):
-    """A narinfo names a NAR the cache no longer serves: Nix's `SubstituteGone`."""
+    """A narinfo names a NAR the cache no longer serves: Nix's ``SubstituteGone``."""
 
 
 class CacheFault(BucketFault):
     """A binary cache file that exists but could not be read: a transport error, a bad status, a bad body.
 
-    `status` is the HTTP status of a refusal, `None` when no answer came.
+    *status* is the HTTP status of a refusal, ``None`` when no answer came.
     """
 
     def __init__(self, message: str, status: int | None = None) -> None:
@@ -83,11 +83,11 @@ class PathGone(PynixdError):
 
 
 class CacheUnopened(CacheFault):
-    """A binary cache whose `nix-cache-info` could not be read, so `BinaryCacheStore::init` throws (`binary-cache-store.cc:48`)."""
+    """A binary cache whose ``nix-cache-info`` could not be read, so ``BinaryCacheStore::init`` throws (``binary-cache-store.cc:48``)."""
 
 
 class StoreDirMismatch(PynixdError):
-    """A binary cache whose `nix-cache-info` names another store directory than the store's (`binary-cache-store.cc:58`)."""
+    """A binary cache whose ``nix-cache-info`` names another store directory than the store's (``binary-cache-store.cc:58``)."""
 
 
 class InfrastructureError(PynixdError):
@@ -110,7 +110,7 @@ class BackendError(PynixdError):
 
 
 class NoDaemonError(PynixdError):
-    """A request that only a Nix daemon answers, on a store with no daemon (`LocalSocketStoreSpec.daemon`)."""
+    """A request that only a Nix daemon answers, on a store with no daemon (:attr:`LocalSocketStoreSpec.daemon`)."""
 
     def __init__(self, store_id: str, what: str) -> None:
         super().__init__(f"pynixd: store {store_id} runs no Nix daemon, and pynixd has no answer of its own to {what}")
@@ -119,8 +119,8 @@ class NoDaemonError(PynixdError):
 class ClosingError(PynixdError):
     """An error that ends the session after the client reads it.
 
-    `processConnection` in `src/libstore/daemon.cc` closes the connection
-    when an operation throws before `startWork`, since the arguments may be
+    ``processConnection`` in ``src/libstore/daemon.cc`` closes the connection
+    when an operation throws before ``startWork``, since the arguments may be
     unread. An operation that refuses a client there raises this.
     """
 
@@ -146,7 +146,7 @@ class GCNotPermittedError(PynixdError):
     """Raised when a delete is asked before the liveness mirror is proven.
 
     The collector plans freely -- a dry-run deletes nothing -- but EXECUTE
-    stays refused until the operator sets `gc_allow_execute`, which is the
+    stays refused until the operator sets :attr:`gc_allow_execute`, which is the
     signature after sustained zero-divergence between the mirror and what
     Nix reports alive. Fail closed: an unproven mirror must not name
     deletions, and a refused delete must not read as success.

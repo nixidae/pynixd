@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 OPEN_COOLDOWN_BASE: Final[float] = 60.0
-"""The first wait: `maybeDisable` (`http-binary-cache-store.cc:94`) disables a cache for 60 s."""
+"""The first wait: ``maybeDisable`` (``http-binary-cache-store.cc:94``) disables a cache for 60 s."""
 
 OPEN_COOLDOWN_CEILING: Final[float] = 1800.0
 

@@ -1,7 +1,7 @@
 """PynixdGhaCacheWait (op 114): wait until the GitHub Actions cache has every queued upload.
 
 A job's last step sends it, because the runner goes away with the job and takes the queue with
-it. nixidae/nixidae#1377; magic-nix-cache's `workflow-finish` is the same step (`api.rs:55`).
+it. nixidae/nixidae#1377; magic-nix-cache's ``workflow-finish`` is the same step (``api.rs:55``).
 """
 
 from __future__ import annotations

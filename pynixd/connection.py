@@ -5,7 +5,8 @@ Connection is a concrete class that takes a pre-established reader/writer pair
 and speaks the daemon protocol over it. Transport setup (subprocess, SSH,
 Unix socket) is handled by Store types.
 
-Lifecycle:
+Lifecycle::
+
     r, w = <transport-specific setup>
     conn = Connection(r, w, "my-store")
     await conn.connect()          # handshake
@@ -56,13 +57,13 @@ _LINGER_SECONDS = 0.05
 KEPT_FROM_THE_DAEMON = frozenset({"store", "builders"})
 """A client's overrides that pynixd answers itself, and that no build sees: no daemon it uses, nor its own builder.
 
-NIX-DEFECT (#23): `ClientSettings::apply` (`daemon.cc:287`) sets a trusted
-client's `store` in the worker, and the worker's build hook opens it. A client
-of `--store unix://<the daemon>` makes the hook a client of that daemon, and the
-hook's worker waits for the database lock of the first worker. `store` names
+NIX-DEFECT (#23): ``ClientSettings::apply`` (``daemon.cc:287``) sets a trusted
+client's ``store`` in the worker, and the worker's build hook opens it. A client
+of ``--store unix://<the daemon>`` makes the hook a client of that daemon, and the
+hook's worker waits for the database lock of the first worker. ``store`` names
 the client's view, and the daemon has its own: Lillecarl/nix#412. pynixd sends
 neither: its stores are its own, and it places the client's builds on the
-client's builders itself (`pynixd/session_builders.py`).
+client's builders itself (``pynixd/session_builders.py``).
 """
 
 # ── Shared types ────────────────────────────────────────────────────
@@ -88,7 +89,7 @@ class ClientConn:
         self.standard_features: frozenset[str] = frozenset()
         """The features that this client and pynixd negotiated.
 
-        `DaemonProxy.handshake` fills it in, and it is empty until then. A
+        :meth:`DaemonProxy.handshake` fills it in, and it is empty until then. A
         message that goes out before the handshake ends therefore takes the
         shape that every version reads, which is the right answer: the two
         sides have agreed on nothing yet.
@@ -98,43 +99,43 @@ class ClientConn:
         reader does not expect. Issue #14.
         """
         self.traceparent = ""
-        """The trace context the client sent with its current operation under `open-telemetry`, else empty.
-        `DaemonProxy` reads it; `Connection.call` sends it on with each request made for this client."""
+        """The trace context the client sent with its current operation under ``open-telemetry``, else empty.
+        :class:`DaemonProxy` reads it; :meth:`Connection.call` sends it on with each request made for this client."""
         self.op_trace: OpTrace = NO_OP_TRACE
-        """The span of the current operation, for the stages of the work done for it. `DaemonProxy` sets it."""
+        """The span of the current operation, for the stages of the work done for it. :class:`DaemonProxy` sets it."""
         self.on_this_machine = False
         """Whether the client runs on this machine: a Unix socket session, or recursive Nix from a local build.
-        `DaemonProxy` sets it from its transport."""
+        :class:`DaemonProxy` sets it from its transport."""
         self.serves_build: str | None = None
         """The derivation a build pod's session builds (its grant's). A build this client asks for is nested in
         that one: the scheduler places it ahead, and frees the outer build's slot while it waits."""
         self.pynixd_options: dict[PynixdOption, str] = {}
-        """pynixd's own settings for the session, from the SSH command (`command_options`). Never sent upstream."""
+        """pynixd's own settings for the session, from the SSH command (:mod:`command_options`). Never sent upstream."""
         self.options: SetOptionsRequest | None = None
         """The options that this client set for its session.
 
-        `nix-daemon` holds one connection for one client, so an option of that
+        ``nix-daemon`` holds one connection for one client, so an option of that
         client reaches every operation of that client. pynixd holds a pool,
         and it gave the option to whichever connection was free. The client
-        then set `--post-build-hook` and the hook ran for three of the five
+        then set ``--post-build-hook`` and the hook ran for three of the five
         derivations that the request built. Issue nixidae/nixidae#231.
 
-        `Connection.call` reads this and applies the set to the connection it
+        :meth:`Connection.call` reads this and applies the set to the connection it
         holds, when that connection carries another set.
         """
         self.delegated = False
         """Whether the client is a pynixd that delegates its builds here.
 
-        `DaemonProxy.handshake` sets it from `DELEGATION_FEATURE`.
+        :meth:`DaemonProxy.handshake` sets it from :data:`DELEGATION_FEATURE`.
         """
         self.sync_reader: SyncReader | None = None
         """The read-only connection this session reads the store DB over.
 
-        `DaemonProxy` fills it in from `LocalStoreDB.sync_reader`, and closes
-        it when the session ends. It is `None` when the store has no readable
-        database, and every read then uses the pooled `aiosqlite` connection.
+        :class:`DaemonProxy` fills it in from :meth:`LocalStoreDB.sync_reader`, and closes
+        it when the session ends. It is ``None`` when the store has no readable
+        database, and every read then uses the pooled :mod:`aiosqlite` connection.
         It lives here because it belongs to one client, and the operations
-        that read the store DB already receive this object as `client`.
+        that read the store DB already receive this object as ``client``.
         """
 
     async def send(self, msg: WireModel) -> None:
@@ -142,12 +143,12 @@ class ClientConn:
 
         **Messages coalesce in the buffer of the writer, and only a full chunk
         waits for the transport.** A substituting operation streams one
-        `resProgress` per chunk it copies. A drain per message made each one
+        ``resProgress`` per chunk it copies. A drain per message made each one
         an SSH packet of its own: asyncssh queued them, and the window adjust
         that released them encrypted every one in a single callback. Measured
         on sg1: the loop stalled for 2.8 s to 10.4 s with the CPU at its
         limit. Issue #507. What stays below a chunk goes out after
-        `_LINGER_SECONDS`, so one build log line still arrives at once.
+        :data:`_LINGER_SECONDS`, so one build log line still arrives at once.
         """
         buf = wire.BytesWriter("client")
         await msg.to_writer(WriteContext(writer=buf, version=wire.PROTOCOL_VERSION, features=self.standard_features))
@@ -183,13 +184,13 @@ class ClientConn:
     async def flush(self) -> None:
         """Wait until all pending writes are complete and OS buffer is drained.
 
-        **A `flush` with nothing to flush skips the lock.** `DaemonProxy.op_loop`
-        calls this before every response, and `send` and `send_raw` already
+        A :meth:`flush` with nothing to flush skips the lock. :meth:`DaemonProxy.op_loop`
+        calls this before every response, and :meth:`send` and :meth:`send_raw` already
         drained under the lock by the time they return, so for the common
-        operation -- one that writes no stderr at all -- this took an `anyio`
+        operation -- one that writes no stderr at all -- this took an :mod:`anyio`
         lock and drained for nothing. Measured with pyinstrument on one raw
-        pump session, `flush` was 0.65 s of 2.9 s of `dispatch`. A message that
-        did go out sets `_dirty`, and the next flush then takes the lock as
+        pump session, :meth:`flush` was 0.65 s of 2.9 s of :meth:`DaemonProxy.dispatch`. A message that
+        did go out sets :attr:`_dirty`, and the next flush then takes the lock as
         before. A message that lingers sits in the writer the response goes
         through, so it reaches the client before the response in any case.
         """
@@ -225,7 +226,7 @@ class Connection:
             w: Writer for outgoing daemon traffic.
             conn_id: Unique identifier for this connection (e.g. store name).
             store_path: Optional store root path for local Nix stores.
-            store_id: The store this connection reaches, for `pynixd_upstream_ops_total`.
+            store_id: The store this connection reaches, for ``pynixd_upstream_ops_total``.
         """
         self.id: str = conn_id
         self.store_id: str | None = store_id
@@ -239,12 +240,12 @@ class Connection:
         self.connected: bool = False
         self.dirty: bool = False
         self.error_reply: BaseException | None = None
-        """The daemon's error reply that ended the last exchange of `call`, read whole."""
+        """The daemon's error reply that ended the last exchange of :meth:`call`, read whole."""
         self.ended_by_error: bool = False
-        """The holder left with `error_reply`: the wire is clean, but the pool closes the connection.
+        """The holder left with :attr:`error_reply`: the wire is clean, but the pool closes the connection.
 
-        Nix's daemon closes a connection after an error it raised before `startWork`
-        (`daemon.cc:1125`) and keeps it after any other, and the wire does not say which came.
+        Nix's daemon closes a connection after an error it raised before ``startWork``
+        (``daemon.cc:1125``) and keeps it after any other, and the wire does not say which came.
         """
         self.op_log: list[str] = []
         self.opened_at: float = time.monotonic()
@@ -253,35 +254,35 @@ class Connection:
         A worker of the daemon holds a temporary root for each path that it
         builds or substitutes, and it releases those roots when it exits. A
         pooled connection keeps the worker alive, so the roots of one client
-        can reach the next one. `ConnectionPool.max_lifetime` retires a
+        can reach the next one. :attr:`ConnectionPool.max_lifetime` retires a
         connection that has lived long enough, which retires those roots with
         it. Issue #20.
         """
         self.holds_roots: bool = False
         """Whether pynixd rooted paths on this connection's worker for one holder.
 
-        `scheduler.add_temp_roots` sets it. Such a root is for the holder
+        :obj:`scheduler.add_temp_roots` sets it. Such a root is for the holder
         alone, so the pool closes the connection when the holder gives it
         back. Reused, the worker keeps the roots for the next client, and a
-        `nix store delete` of a path nothing roots fails with "still alive".
-        `multiple-outputs.sh` of the Nix functional tests found it.
+        ``nix store delete`` of a path nothing roots fails with "still alive".
+        ``multiple-outputs.sh`` of the Nix functional tests found it.
         """
         self.applied_options: SetOptionsRequest | None = None
         """The option set that this connection carries now.
 
-        A daemon keeps the options of a `SetOptions` request until the next
+        A daemon keeps the options of a ``SetOptions`` request until the next
         one, so a pooled connection carries the options of whichever client
-        used it last. `apply_options` reads this field, and it sends nothing
+        used it last. :meth:`apply_options` reads this field, and it sends nothing
         when the set does not change. Issue nixidae/nixidae#231.
         """
         self.current_op: tuple[str, float] | None = None
         """The operation this connection waits on, and when it was sent.
-        `ConnectionPool.in_flight` and `pynixd state` read it. Issue #93."""
+        :attr:`ConnectionPool.in_flight` and ``pynixd state`` read it. Issue #93."""
         self.on_close: Callable[[Connection], None] | None = None
         """Report-once hook the pool sets to collect this connection's totals.
 
         Fires after the transport closes, so the final flush is counted.
-        `None` outside a pool.
+        ``None`` outside a pool.
         """
 
     async def __aenter__(self) -> Connection:
@@ -327,8 +328,8 @@ class Connection:
     async def close_after_peer(self, timeout: float) -> None:
         """Close, after the daemon worker at the other end has exited.
 
-        A worker of `nix-daemon` closes its socket only when it exits, and its
-        exit releases the lock on its temporary roots file (`gc.cc:62`). So
+        A worker of ``nix-daemon`` closes its socket only when it exits, and its
+        exit releases the lock on its temporary roots file (``gc.cc:62``). So
         this half-closes the socket and reads to the end, for at most
         *timeout* seconds. After that, a walk of the temporary roots finds the
         file unlocked. Only a Unix socket can half-close; any other transport
@@ -350,7 +351,7 @@ class Connection:
     async def apply_options(self, options: SetOptionsRequest | None) -> None:
         """Give this connection the option set of a client, when it needs it.
 
-        A client of `nix-daemon` sends `SetOptions` once, and the daemon keeps
+        A client of ``nix-daemon`` sends ``SetOptions`` once, and the daemon keeps
         the set for that connection. pynixd holds a pool, so the connection
         that carried the request of a client is not the connection that runs
         the next operation of that client. This sends the set again, on the
@@ -375,8 +376,8 @@ class Connection:
     async def send_request(self, request: WireRequest, traceparent: str = "") -> None:
         """Write *request*: its op number and its fields, with nothing after them.
 
-        Every op pynixd sends to a store goes through here, so `op_log` and
-        `pynixd_upstream_ops_total` see all of them. The caller drains, and
+        Every op pynixd sends to a store goes through here, so :attr:`op_log` and
+        ``pynixd_upstream_ops_total`` see all of them. The caller drains, and
         sends what the op streams after its fields.
         """
         self.op_log.append(type(request).__name__)
@@ -397,7 +398,7 @@ class Connection:
     ) -> Any:
         """Send an operation on the established connection.
 
-        The connection reads no session: `DaemonStore.call` passes the session's client, and a build passes its
+        The connection reads no session: :meth:`DaemonStore.call` passes the session's client, and a build passes its
         log clock.
 
         Args:
@@ -409,7 +410,7 @@ class Connection:
             raise_on_error: If True, raise BackendError on stderr errors
             options: The option set to apply first.
             keep_logs: Keep the stream in the response, for a caller that
-                reads `resp.logs.messages`. An error is kept always. A
+                reads ``resp.logs.messages``. An error is kept always. A
                 substituting operation sends one message per chunk it copies,
                 so a kept stream grows with the copy. Issues #507, #1383.
         """
@@ -443,9 +444,9 @@ class Connection:
     ) -> Any:
         """Send an operation whose header is followed by framed bytes.
 
-        `AddToStore` is the operation that needs this: it writes the header,
-        and then the file itself in the framed form that `FramedSource` of Nix
-        reads. `AddToStoreHandler` forwards those frames from a client, and
+        ``AddToStore`` is the operation that needs this: it writes the header,
+        and then the file itself in the framed form that ``FramedSource`` of Nix
+        reads. :class:`AddToStoreHandler` forwards those frames from a client, and
         this sends frames that pynixd made. Its one caller sends no options and relays no log.
         """
         if not self.connected:
@@ -464,7 +465,7 @@ class Connection:
             self.current_op = None
 
     async def _read_reply(self, resp_cls: type[WireModel], ctx: ReadContext) -> Any:
-        """Read the reply to a request sent whole, and keep an error reply for `__aexit__`."""
+        """Read the reply to a request sent whole, and keep an error reply for :meth:`__aexit__`."""
         try:
             return await resp_cls.from_reader(ctx)
         except Exception as e:
