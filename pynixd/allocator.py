@@ -43,7 +43,7 @@ class Monitor(Protocol):
 
 
 class SessionMember(Protocol):
-    """What `outside_the_session` reads of a store."""
+    """What :func:`outside_the_session` reads of a store."""
 
     @property
     def store_id(self) -> StoreId: ...
@@ -107,7 +107,7 @@ class Placeable(Protocol):
 
 
 class Running(Protocol):
-    """What `reserved_memory` reads of a build."""
+    """What :func:`reserved_memory` reads of a build."""
 
     @property
     def is_building(self) -> bool: ...
@@ -134,7 +134,7 @@ class ScoreBreakdown:
     herd_points: float
     score_penalty: float
     load_score: float
-    """The sum of the terms above: what `min_schedule_score` reads."""
+    """The sum of the terms above: what :attr:`min_schedule_score` reads."""
     threshold: float
     passed: bool
     transfer_seconds: float | None
@@ -142,7 +142,7 @@ class ScoreBreakdown:
     priority: float
     final_score: float
     cpu_scale: float = 1.0
-    """The share of the CPU and herd points the order counts; `cpu_reference_seconds`."""
+    """The share of the CPU and herd points the order counts; :attr:`cpu_reference_seconds`."""
 
 
 def score_store(
@@ -158,8 +158,8 @@ def score_store(
     """Score *store* for one build, term by term.
 
     *expected_seconds* is the whole build on this store, *expected_build_seconds*
-    the build alone wherever it ran; both from history, `None` when unknown.
-    *system* is the build's, for the store's `system_score_penalty`.
+    the build alone wherever it ran; both from history, ``None`` when unknown.
+    *system* is the build's, for the store's :attr:`system_score_penalty`.
     """
     penalty = store.score_penalty + (store.system_score_penalty.get(system, 0) if system is not None else 0)
     cpu = store.cpu_util.utilization if store.cpu_util else None
@@ -279,15 +279,15 @@ def pick_store[S: Candidate](
     local_slot_full: bool,
     prefer_local: PreferLocal | None = None,
 ) -> RankedStore[S] | None:
-    """The store a build goes to, from the ranked stores with room; `None` waits.
+    """The store a build goes to, from the ranked stores with room; ``None`` waits.
 
-    `DerivationBuildingGoal` at `derivation-building-goal.cc:606` builds a
-    `preferLocalBuild` derivation locally whenever the machine can, and
-    `acquireResources` waits for a local slot however long that takes. For a
-    client on this machine (`PreferLocal.wait_for_local`) pynixd does the same.
+    ``DerivationBuildingGoal`` at ``derivation-building-goal.cc:606`` builds a
+    ``preferLocalBuild`` derivation locally whenever the machine can, and
+    ``acquireResources`` waits for a local slot however long that takes. For a
+    client on this machine (:attr:`PreferLocal.wait_for_local`) pynixd does the same.
 
     NIX-DEVIATION (#27): for a client of another machine, "local" is not its
-    machine. pynixd waits unless the expected wait passes `PreferLocal.weight`
+    machine. pynixd waits unless the expected wait passes :attr:`PreferLocal.weight`
     times the best remote's measured delegation seconds; then it delegates
     (#947). With either number unknown it waits, as Nix does. To reverse it,
     measure such builds that went remote and cost more than the wait.
@@ -319,7 +319,7 @@ def explore_store[S: Candidate](
     draw: float,
     pick: float,
 ) -> RankedStore[S] | None:
-    """A candidate other than `chosen` when `draw` falls under `share`; `pick` in [0, 1) selects which."""
+    """A candidate other than *chosen* when *draw* falls under *share*; *pick* in [0, 1) selects which."""
     if draw >= share:
         return None
     others = [
@@ -332,7 +332,7 @@ def explore_store[S: Candidate](
 
 @dataclass(frozen=True)
 class PreferLocal:
-    """What `pick_store` weighs for a `preferLocalBuild` derivation the local store can build."""
+    """What :func:`pick_store` weighs for a ``preferLocalBuild`` derivation the local store can build."""
 
     wait_seconds: float | None
     """Until the soonest running local build is expected to free its slot."""
@@ -400,9 +400,9 @@ class TelemetryStoreRanker(StoreRanker):
 
 
 def disk_needed(disk: DiskSpace, settings: StoreRankingSettings) -> int:
-    """The free bytes a build needs on *disk*: `min_free_bytes` over the host's own `min-free`.
+    """The free bytes a build needs on *disk*: :attr:`min_free_bytes` over the host's own ``min-free``.
 
-    Under its `min-free` a host's Nix collects before its builds go on, so a
+    Under its ``min-free`` a host's Nix collects before its builds go on, so a
     build that takes it there stalls every build on it.
     """
     return disk.floor_bytes + settings.min_free_bytes
@@ -442,7 +442,7 @@ def _needs(disk: DiskSpace, settings: StoreRankingSettings) -> str:
 def disk_wait(
     excluded: Sequence[ExcludedStore], stores: Mapping[StoreId, Candidate], settings: StoreRankingSettings
 ) -> DiskWait | None:
-    """The disk verdict of a build that no store takes, when free disk keeps a store out; else `None`.
+    """The disk verdict of a build that no store takes, when free disk keeps a store out; else ``None``.
 
     A store held back by its score or its silence may come back, so the
     build waits. A disk smaller than it needs free never qualifies: a build
@@ -473,8 +473,8 @@ def disk_wait(
 
 
 def memory_room(store: Candidate, reserved_bytes: int) -> int | None:
-    """The memory the store's builds may use less what its running builds are expected to peak at; `None` when
-    unmeasured. The builds' cgroup bounds it (`SystemHealth.room`)."""
+    """The memory the store's builds may use less what its running builds are expected to peak at; ``None`` when
+    unmeasured. The builds' cgroup bounds it (:attr:`SystemHealth.room`)."""
     monitor = store.monitor
     meminfo = monitor.health.room if monitor is not None else None
     if meminfo is None:
@@ -538,7 +538,7 @@ class CoreChoice:
     """The cores a build gets on its store, and the peak memory reserved for it there."""
 
     cores: int | None
-    """The cap sent to the builder; `None` leaves it to the client's `cores` and the store's own."""
+    """The cap sent to the builder; ``None`` leaves it to the client's ``cores`` and the store's own."""
     peak_bytes: int | None
 
 
@@ -552,7 +552,7 @@ def choose_cores(
     """The most cores whose expected peak fits *room_bytes*, at most the store's, the client's and *hard_ceiling*.
 
     *hard_ceiling* is sent whatever the choice: a kill's, or the cores the store's Nix declares, which the client's
-    `cores` would otherwise override on the builder. Without a model or a room, it alone. A build that fits at no
+    ``cores`` would otherwise override on the builder. Without a model or a room, it alone. A build that fits at no
     count gets 1 core: placement gave it the store with the most room. nixidae/nixidae#1558, #1568.
     """
     ceiling = min((c for c in (store_cores, client_cores, hard_ceiling) if c), default=None)
@@ -569,7 +569,7 @@ def _mib(count: int | None) -> int:
 
 
 def outside_the_session(store: SessionMember, build: Placeable) -> str | None:
-    """Why remote *store* is not one of the stores *build* may use, or `None` (`pynixd/session_builders.py`)."""
+    """Why remote *store* is not one of the stores *build* may use, or ``None`` (``pynixd/session_builders.py``)."""
     if build.builders is not None or build.pools:
         if store.store_id in (build.builders or ()) or (store.pool is not None and store.pool in build.pools):
             return None
@@ -586,12 +586,12 @@ def steered_features(store: SessionMember, build: Placeable, features: set[str])
 
 def builds_externally(build: Placeable) -> bool:
     """An external builder of the local store takes *build* before the platform and feature checks
-    (`derivation-building-goal.cc:343`)."""
+    (``derivation-building-goal.cc:343``)."""
     return build.request.derivation.platform in build.external_systems
 
 
 def incapable_reason(store: Candidate, build: Placeable, features: set[str], *, local: bool = False) -> str | None:
-    """Why *store* cannot take *build* at all, or `None` when it can. *local*: *store* is the local store."""
+    """Why *store* cannot take *build* at all, or ``None`` when it can. *local*: *store* is the local store."""
     if not store.is_healthy:
         return "unhealthy"
     if store.draining:
@@ -704,7 +704,7 @@ class BuildAllocator[S: Candidate]:
 
     @staticmethod
     def strip_handled_features(build: QueuedBuild) -> None:
-        """Remove pynixd-handled features from requiredSystemFeatures.
+        """Remove pynixd-handled features from ``requiredSystemFeatures``.
 
         Only strips features that pynixd has actually resolved. If the
         derivation still has CA or dynamic outputs, those features are

@@ -1,6 +1,6 @@
-"""AutoGC: `LocalStore::autoGC` (`gc.cc:1012`) for a store whose paths are on this machine's disk.
+"""AutoGC: ``LocalStore::autoGC`` (``gc.cc:1012``) for a store whose paths are on this machine's disk.
 
-`min-free` measures this machine's disk, so a store with no files here has no AutoGC. A store that has one
+``min-free`` measures this machine's disk, so a store with no files here has no AutoGC. A store that has one
 is an engine store: pynixd collects it and builds into it.
 """
 
@@ -39,9 +39,9 @@ async def _report(level: Verbosity, text: str) -> None:
 
 @dataclass
 class AutoGcService:
-    """The `LocalStore::autoGC` state of each client session, as each Nix worker keeps its own."""
+    """The ``LocalStore::autoGC`` state of each client session, as each Nix worker keeps its own."""
 
-    #: The store's Nix settings, where `min-free` and `max-free` are.
+    #: The store's Nix settings, where ``min-free`` and ``max-free`` are.
     config: Callable[[], Awaitable[Mapping[str, Any]]]  # Any: `nix config show --json` values have no fixed type
     #: The state of a new session.
     new_session: Callable[[], AutoGC]
@@ -62,7 +62,7 @@ class AutoGcService:
             return await anyio.to_thread.run_sync(free_space, str(store_dir))
 
         async def collect_dead(max_freed: int, overrides: Mapping[str, str]) -> None:
-            """The collection of `autoGC` (`gc.cc:1077`): the dead paths, until *max_freed* bytes are gone."""
+            """The collection of ``autoGC`` (``gc.cc:1077``): the dead paths, until *max_freed* bytes are gone."""
             await engine.collect_garbage(
                 collect.GCOptions(GCAction.DELETE_DEAD, max_freed=max_freed),
                 settings=await engine.gc_settings(overrides),
@@ -75,7 +75,7 @@ class AutoGcService:
         )
 
     async def _session(self) -> tuple[AutoGC, AutoGCSettings, Mapping[str, str]] | None:
-        """The session's AutoGC and its `min-free` settings; `None` with no client, or when `min-free` is 0."""
+        """The session's AutoGC and its ``min-free`` settings; ``None`` with no client, or when ``min-free`` is 0."""
         conn = current().client
         if conn is None:
             return None
@@ -89,19 +89,19 @@ class AutoGcService:
         return auto_gc, settings, overrides
 
     async def before_import(self) -> None:
-        """`autoGC()` before an import writes its NAR (`local-store.cc:1151`, `:1533`): it waits for a collection."""
+        """``autoGC()`` before an import writes its NAR (``local-store.cc:1151``, ``:1533``): it waits for a collection."""
         found = await self._session()
         if found is not None:
             auto_gc, settings, overrides = found
             await auto_gc.check(settings, overrides, wait=True)
 
     async def while_building(self) -> None:
-        """`autoGC(false)` while a request builds (`worker.cc:294`): it starts a collection and does not wait.
+        """``autoGC(false)`` while a request builds (``worker.cc:294``): it starts a collection and does not wait.
 
-        NIX-DEVIATION (#27): `Worker::run` checks at each pass of its loop,
+        NIX-DEVIATION (#27): ``Worker::run`` checks at each pass of its loop,
         which wakes on a goal's output and at least every 10 s while
-        `min-free` is set (`worker.cc:395`). A request of pynixd has no such
-        loop, so this checks every `min-free-check-interval`, the rate limit
+        ``min-free`` is set (``worker.cc:395``). A request of pynixd has no such
+        loop, so this checks every ``min-free-check-interval``, the rate limit
         of each check in Nix too. Free space has no notification to wait on.
         Measure a check that comes later than Nix's to reverse it.
         """

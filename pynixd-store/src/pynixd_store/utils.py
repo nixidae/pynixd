@@ -13,17 +13,17 @@ from nix_daemon_protocol.hash import (
 from nix_daemon_protocol.store_dir_config import compress_hash as compress_hash
 
 MTIME_STORE = 1
-"""`mtimeStore`, `posix-fs-canonicalise.cc:13`."""
+"""``mtimeStore``, ``posix-fs-canonicalise.cc:13``."""
 
 
 _NIX32_DIGITS = {char: digit for digit, char in enumerate(NIX32_CHARS)}
 
 
 def nix32_decode(text: str) -> bytes:
-    """The bytes `nix32_encode` wrote: `Hash::parse` of the Nix32 form.
+    """The bytes :func:`nix32_encode` wrote: ``Hash::parse`` of the Nix32 form.
 
-    One integer, as `nix32_encode` builds it: 3.4 us for a SHA-256, where a byte walk took 14 us. The collector
-    decodes one per `.links` entry it frees.
+    One integer, as :func:`nix32_encode` builds it: 3.4 us for a SHA-256, where a byte walk took 14 us. The collector
+    decodes one per ``.links`` entry it frees.
     """
     value = 0
     try:

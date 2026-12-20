@@ -24,7 +24,7 @@ def next_activity_id() -> int:
 
     pynixd forwards a backend daemon's log messages with their activity ids
     unchanged, so an id pynixd makes for itself has to miss that space.
-    `src/libutil/logging.cc:208` is where Nix answers the same question:
+    ``src/libutil/logging.cc:208`` is where Nix answers the same question::
 
         id(nextId++ + (((uint64_t) getPid()) << 32))
 
@@ -47,10 +47,10 @@ def fields(values: Iterable[int | str]) -> list[ActivityField]:
 
 
 class BuildActivity:
-    """`BuildLog`'s `actBuild` and the activities the builder's `@nix` lines start (`build/build-log.hh`).
+    """``BuildLog``'s ``actBuild`` and the activities the builder's ``@nix`` lines start (``build/build-log.hh``).
 
-    *verbosity* is the client's: Nix's `TunnelLogger::log` drops a line above
-    it (`daemon.cc:89`), and so does `printMsg` before it.
+    *verbosity* is the client's: Nix's ``TunnelLogger::log`` drops a line above
+    it (``daemon.cc:89``), and so does ``printMsg`` before it.
     """
 
     def __init__(
@@ -70,7 +70,7 @@ class BuildActivity:
         self._children: dict[int, int] = {}
 
     async def start(self) -> None:
-        """`derivation-building-goal.cc:884`."""
+        """``derivation-building-goal.cc:884``."""
         await self._on_log(
             LogStartActivity(
                 act_id=self.id,
@@ -120,7 +120,7 @@ class BuildActivity:
                     await self._result(self._children[key], kind, values)
 
     async def stop(self) -> None:
-        """The builder's activities first: `builderActivities` is declared after `act`."""
+        """The builder's activities first: ``builderActivities`` is declared after ``act``."""
         for key in sorted(self._children, reverse=True):
             await self._on_log(LogStopActivity(act_id=self._children.pop(key)))
         await self._on_log(LogStopActivity(act_id=self.id))
@@ -130,7 +130,7 @@ class BuildActivity:
 
 
 class PostBuildHookActivity:
-    """`PostBuildHookState::act` (`derivation-building-goal.cc:118`): the hook's activity, one result per line."""
+    """``PostBuildHookState::act`` (``derivation-building-goal.cc:118``): the hook's activity, one result per line."""
 
     def __init__(self, hook: str, drv_path: str, on_log: Callable[[LogMessage], Awaitable[None]]) -> None:
         self.hook = hook

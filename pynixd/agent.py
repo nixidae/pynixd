@@ -1,7 +1,7 @@
-"""`pynixd-agent` on a builder: host samples over one SSH channel. Issue #98.
+"""``pynixd-agent`` on a builder: host samples over one SSH channel. Issue #98.
 
-pynixd uploads the static binary (`agent/src/main.rs`) to the builder and
-runs it. The agent sleeps in `poll()` and writes one frame per interval, or
+pynixd uploads the static binary (``agent/src/main.rs``) to the builder and
+runs it. The agent sleeps in ``poll()`` and writes one frame per interval, or
 at once when a PSI trigger at a high mark fires, so a fall in the build
 limit does not wait for the next poll. It parses nothing; pynixd parses the
 frame with the code the SFTP poller uses.
@@ -40,20 +40,20 @@ AGENTS_ENV = "PYNIXD_AGENTS"
 
 
 class AgentStream(Protocol):
-    """The output of a running `pynixd-agent`."""
+    """The output of a running ``pynixd-agent``."""
 
     async def readline(self) -> bytes: ...
     async def readexactly(self, n: int) -> bytes: ...
 
 
 class AgentUnavailableError(Exception):
-    """The command did not answer as `pynixd-agent`."""
+    """The command did not answer as ``pynixd-agent``."""
 
 
 def agent_for(systems: Iterable[str], agents: dict[str, Path] | None) -> Path | None:
-    """The agent binary for a builder of *systems*; `None` when there is none.
+    """The agent binary for a builder of *systems*; ``None`` when there is none.
 
-    *agents* `None` reads `PYNIXD_AGENTS`.
+    *agents* ``None`` reads ``PYNIXD_AGENTS``.
     """
     if agents is None:
         raw = os.environ.get(AGENTS_ENV)
@@ -62,7 +62,7 @@ def agent_for(systems: Iterable[str], agents: dict[str, Path] | None) -> Path | 
 
 
 def agent_args(settings: PressureSettings, disk_path: str | None = None) -> list[str]:
-    """The interval, a trigger at each high mark that lowers the limit, and the store to `statvfs`."""
+    """The interval, a trigger at each high mark that lowers the limit, and the store to ``statvfs``."""
     args = [str(int(settings.interval * 1000))]
     for resource, high in (("memory", settings.memory_full_high), ("io", settings.io_full_high)):
         stall = max(1, int(high / 100 * TRIGGER_WINDOW_US))
@@ -77,7 +77,7 @@ class AgentFrame:
     files: dict[str, str | None]
     """The text of each file the agent read."""
     reason: str
-    """Why the agent woke: `tick`, `ask`, or the resource whose trigger fired."""
+    """Why the agent woke: ``tick``, ``ask``, or the resource whose trigger fired."""
     disk: DiskSpace | None = None
 
 
@@ -131,7 +131,7 @@ def local_monitor(
 
 
 class AgentMonitor(ResourceMonitor):
-    """Samples from `pynixd-agent` on the builder.
+    """Samples from ``pynixd-agent`` on the builder.
 
     *launch* starts the agent with the given arguments and yields its output;
     leaving the context ends the agent. A frame that does not come within

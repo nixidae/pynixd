@@ -10,8 +10,8 @@ _UNSET = object()
 class Answer[T]:
     """One setter, any number of waiters, and no task behind it.
 
-    A cancelled waiter cancels only its own wait. `asyncio.Future` does the
-    reverse: cancelling an `await` of it cancels it for every holder, so one
+    A cancelled waiter cancels only its own wait. :class:`asyncio.Future` does the
+    reverse: cancelling an ``await`` of it cancels it for every holder, so one
     client that hung up failed a shared build for all of them.
     nixidae/nixidae#15, nixidae/nixidae#1143.
     """
@@ -37,7 +37,7 @@ class Answer[T]:
         self._event.set()
 
     def result(self) -> T:
-        """The value, or the error raised again; `RuntimeError` before either is set."""
+        """The value, or the error raised again; :exc:`RuntimeError` before either is set."""
         if not self.done():
             raise RuntimeError("answer not set yet")
         if self._error is not None:
