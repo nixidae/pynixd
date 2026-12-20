@@ -111,8 +111,8 @@ in
         type = lib.types.str;
         default = "127.0.0.1";
         description = ''
-          The address to serve metrics on. Localhost, and not the every-
-          interface bind `http_host` defaults to: `/metrics` answers without
+          The address to serve metrics on. Localhost, and not the
+          all-interfaces bind that `http_host` defaults to: `/metrics` answers without
           authentication, so publishing it is a decision and not a default.
         '';
       };
