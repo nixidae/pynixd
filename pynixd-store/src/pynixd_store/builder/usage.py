@@ -1,6 +1,6 @@
 """What a build's processes used, as the helper measured it (nixidae/nixidae#1187).
 
-The helper writes `USAGE_NAME` in the build's top directory after its builder ends; pynixd reads it.
+The helper writes :data:`USAGE_NAME` in the build's top directory after its builder ends; pynixd reads it.
 """
 
 from __future__ import annotations
@@ -17,14 +17,14 @@ if TYPE_CHECKING:
 
 USAGE_NAME = "usage.json"
 BLOCK_BYTES = 512
-"""Linux counts `ru_inblock` and `ru_oublock` in 512-byte units (`task_io_get_inblock`, `task_io_accounting_ops.h`)."""
+"""Linux counts ``ru_inblock`` and ``ru_oublock`` in 512-byte units (``task_io_get_inblock``, ``task_io_accounting_ops.h``)."""
 
 
 class UsageSource(StrEnum):
     RUSAGE = "rusage"
-    """`wait4` on the sandbox's pid 1: only what it reaped. Memory is the largest single process."""
+    """``wait4`` on the sandbox's pid 1: only what it reaped. Memory is the largest single process."""
     CGROUP = "cgroup"
-    """The build's own cgroup (`cgroup.py`): every process, and memory counted together."""
+    """The build's own cgroup (``cgroup.py``): every process, and memory counted together."""
 
 
 @dataclass(frozen=True)
@@ -46,18 +46,18 @@ class BuildUsage:
     """Bytes read from a block device; a page cache hit reads none."""
     io_write_bytes: int
     cpu_stall_us: int | None = None
-    """PSI `some` totals: the time in which a task of the build waited. `None` without a cgroup or without PSI."""
+    """PSI ``some`` totals: the time in which a task of the build waited. ``None`` without a cgroup or without PSI."""
     memory_stall_us: int | None = None
     io_stall_us: int | None = None
     samples: tuple[UsageSample, ...] = ()
     host_source: UsageSource | None = None
-    """How the host measured a VM build's VMM; `None` outside a VM. Its CPU time holds the guest's vCPUs, and its
+    """How the host measured a VM build's VMM; ``None`` outside a VM. Its CPU time holds the guest's vCPUs, and its
     memory the guest's RAM, so it never adds to the guest's figures above."""
     host_cpu_user_us: int | None = None
     host_cpu_system_us: int | None = None
     host_peak_memory_bytes: int | None = None
     cores: int = 0
-    """`NIX_BUILD_CORES` of the build; 0 when unknown."""
+    """``NIX_BUILD_CORES`` of the build; 0 when unknown."""
     oom_kills: int = 0
     """Processes the OOM killer ended in the build's cgroup; 0 without one."""
 
@@ -90,7 +90,7 @@ def write_usage(path: Path, usage: BuildUsage) -> None:
 
 
 def read_usage(path: Path) -> BuildUsage | None:
-    """The usage the helper wrote at *path*, or `None` when it wrote none: it failed to set up, or was killed."""
+    """The usage the helper wrote at *path*, or ``None`` when it wrote none: it failed to set up, or was killed."""
     try:
         data = json.loads(path.read_text())
     except FileNotFoundError:

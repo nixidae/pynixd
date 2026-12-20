@@ -1,8 +1,8 @@
-"""Build users (`unix/user-lock.cc`): `SimpleUserLock`, one member of `build-users-group` per build, or
-`AutoUserLock`, one slot of `auto-allocate-uids` per build.
+"""Build users (``unix/user-lock.cc``): ``SimpleUserLock``, one member of ``build-users-group`` per build, or
+``AutoUserLock``, one slot of ``auto-allocate-uids`` per build.
 
-A lock is `flock` on `<state>/userpool/<uid>` or `<state>/userpool2/slot-<n>`, the file Nix's own lock takes,
-so a `nix-daemon` beside pynixd never picks the same user.
+A lock is ``flock`` on ``<state>/userpool/<uid>`` or ``<state>/userpool2/slot-<n>``, the file Nix's own lock takes,
+so a ``nix-daemon`` beside pynixd never picks the same user.
 """
 
 from __future__ import annotations
@@ -23,11 +23,11 @@ if TYPE_CHECKING:
 DEFAULT_STATE_DIR = Path("/nix/var/nix")
 LINUX = sys.platform == "linux"
 IDS_PER_BUILD = 1 << 16
-"""`maxIdsPerBuild` on Linux (`local-settings.hh:131`): the ids of one `auto-allocate-uids` slot."""
+"""``maxIdsPerBuild`` on Linux (``local-settings.hh:131``): the ids of one ``auto-allocate-uids`` slot."""
 
 
 class BuildUserError(Exception):
-    """A `build-users-group` Nix refuses, in Nix's words."""
+    """A ``build-users-group`` Nix refuses, in Nix's words."""
 
 
 @dataclass
@@ -36,9 +36,9 @@ class BuildUser:
     gid: int
     fd: int
     groups: tuple[int, ...] = ()
-    """The user's supplementary groups but *gid*, such as `kvm`: an unsandboxed builder keeps them (`setUser`)."""
+    """The user's supplementary groups but *gid*, such as ``kvm``: an unsandboxed builder keeps them (``setUser``)."""
     count: int = 1
-    """`getUIDCount`: the ids from *uid* on that the build owns, 65536 for a `uid-range` build."""
+    """``getUIDCount``: the ids from *uid* on that the build owns, 65536 for a ``uid-range`` build."""
 
     @property
     def last_uid(self) -> int:
@@ -49,23 +49,23 @@ class BuildUser:
 
 
 def use_build_users(group: str, auto_allocate_uids: bool) -> bool:
-    """`useBuildUsers` (`user-lock.cc:237`): off Linux, `auto-allocate-uids` alone takes no build user (`:242`)."""
+    """``useBuildUsers`` (``user-lock.cc:237``): off Linux, ``auto-allocate-uids`` alone takes no build user (``:242``)."""
     return bool(group or (auto_allocate_uids and LINUX)) and os.geteuid() == 0
 
 
 def pool_dir(state_dir: Path, relocated: bool, *, auto: bool = False) -> Path:
-    """`settings.nixStateDir / "userpool"`, or `"userpool2"` with *auto*: the process's state directory, not a
+    """``settings.nixStateDir / "userpool"``, or ``"userpool2"`` with *auto*: the process's state directory, not a
     chroot store's.
 
-    `nix daemon --store <root>` reads no `NIX_STATE_DIR` for the root (nixidae/nixidae#210), so every chroot
-    store on a host shares one pool. A relocated store's daemon gets its `NIX_STATE_DIR`.
+    ``nix daemon --store <root>`` reads no ``NIX_STATE_DIR`` for the root (nixidae/nixidae#210), so every chroot
+    store on a host shares one pool. A relocated store's daemon gets its ``NIX_STATE_DIR``.
     """
     base = state_dir if relocated else Path(os.environ.get("NIX_STATE_DIR", DEFAULT_STATE_DIR))
     return base / ("userpool2" if auto else "userpool")
 
 
 def acquire(pool: Path, group: str) -> BuildUser | None:
-    """A free member of *group*, locked, or `None` when every one builds already.
+    """A free member of *group*, locked, or ``None`` when every one builds already.
 
     Blocking: it reads the group and user databases.
     """
@@ -102,9 +102,9 @@ def acquire(pool: Path, group: str) -> BuildUser | None:
 def acquire_auto(
     pool: Path, group: str, *, start_id: int, id_count: int, user_namespace: bool, ids: int = 1
 ) -> BuildUser | None:
-    """`AutoUserLock::acquire` (`user-lock.cc:165`): a free slot of `userpool2`, locked, or `None` when each one
+    """``AutoUserLock::acquire`` (``user-lock.cc:165``): a free slot of ``userpool2``, locked, or ``None`` when each one
     builds already. A slot's uid has no account; in a user namespace its gid is the uid too. The build owns
-    *ids* of the slot's ids: 65536 with `uid-range`, else 1 (`linux-derivation-builder.cc:444`).
+    *ids* of the slot's ids: 65536 with ``uid-range``, else 1 (``linux-derivation-builder.cc:444``).
 
     Blocking: it reads the user and group databases.
     """
@@ -138,7 +138,7 @@ def acquire_auto(
 
 
 def chown_to(user: BuildUser | None, path: Path) -> None:
-    """`chownToBuilder`: nothing without a build user."""
+    """``chownToBuilder``: nothing without a build user."""
     if user is not None:
         os.chown(path, user.uid, user.gid)
 
@@ -149,7 +149,7 @@ def chown_each(user: BuildUser | None, paths: Iterable[Path]) -> None:
 
 
 def check_not_world_writable(path: Path) -> None:
-    """`checkNotWorldWritable` (`derivation-builder.cc:356`): a build user must not share its parents."""
+    """``checkNotWorldWritable`` (``derivation-builder.cc:356``): a build user must not share its parents."""
     for at in (path, *path.parents):
         # `lstat`: a symlink is mode 0777, so it fails too.
         if at.lstat().st_mode & 0o002:

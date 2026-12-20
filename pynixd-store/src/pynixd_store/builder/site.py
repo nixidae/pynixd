@@ -1,9 +1,9 @@
 """Where a build's sandbox helper runs: on the host's kernel, or in a libkrun microVM.
 
-`build()` in `local.py` prepares a build the same way for each site, and asks its `BuildSite` for each part that
+:func:`build` in ``local.py`` prepares a build the same way for each site, and asks its :class:`BuildSite` for each part that
 differs: the socket a recursive builder reaches, the command that starts the helper, how the helper reports a
-set-up error and the builder's exit, and how the build's use of the machine is measured. `choose_site` is the one
-place that picks the site. A new site is one class here and one case in `choose_site`. nixidae/nixidae#1318.
+set-up error and the builder's exit, and how the build's use of the machine is measured. :func:`choose_site` is the one
+place that picks the site. A new site is one class here and one case in :func:`choose_site`. nixidae/nixidae#1318.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ __all__ = [
 ]
 
 KVM_DEVICE = "/dev/kvm"
-"""Bound into every chroot when the store's features name `kvm` (`linux-derivation-builder.cc:755`)."""
+"""Bound into every chroot when the store's features name ``kvm`` (``linux-derivation-builder.cc:755``)."""
 
 
 @dataclass
@@ -95,7 +95,7 @@ class BuildPaths:
     tmp: Path
     chroot_parent: Path | None
     root: Path | None
-    """The chroot's root; `None` for a build without the chroot."""
+    """The chroot's root; ``None`` for a build without the chroot."""
 
     async def remove(self, helpers: Helpers | None) -> None:
         paths = [path for path in (self.chroot_parent, self.top) if path is not None]
@@ -105,7 +105,7 @@ class BuildPaths:
             await anyio.to_thread.run_sync(delete_path, path)
 
     def keep(self) -> None:
-        """`cleanupBuild(false)` with `keep-failed` (`derivation-builder.cc:1697`): the chroot goes, the build
+        """``cleanupBuild(false)`` with ``keep-failed`` (``derivation-builder.cc:1697``): the chroot goes, the build
         directory stays for anyone to read."""
         if self.chroot_parent is not None:
             delete_path(self.chroot_parent)
@@ -115,7 +115,7 @@ class BuildPaths:
 
 @dataclass
 class BuilderFailed:
-    """The builder exited non-zero: `statusToString` without the leading word (`processes.cc:378`)."""
+    """The builder exited non-zero: ``statusToString`` without the leading word (``processes.cc:378``)."""
 
     reason: str
 
@@ -135,7 +135,7 @@ class Endpoint:
     listener: socket.socket
     restriction: RestrictionContext
     control: socket.socket | None = None
-    """The helper's end of the socket it binds added paths on; `_run` passes it to the helper."""
+    """The helper's end of the socket it binds added paths on; :func:`_run` passes it to the helper."""
 
 
 @dataclass
@@ -150,14 +150,14 @@ class Launch:
     status_write: int = -1
     """The helper's end. The parent closes it once the helper runs, or the read never sees its end."""
     forks: bool = False
-    """A zygote may fork this helper in place of *argv*: `child.run` of the job, with the status pipe."""
+    """A zygote may fork this helper in place of *argv*: :func:`child.run` of the job, with the status pipe."""
 
 
 class BuildSite(ABC):
     """Where the sandbox helper runs."""
 
     waits_for_exit: bool
-    """After the log ends, the parent gives the builder `EXIT_GRACE` to exit before the helper kills it."""
+    """After the log ends, the parent gives the builder :data:`EXIT_GRACE` to exit before the helper kills it."""
     samples_on_host: bool
     """The parent samples the build's cgroup while it runs; a site that measures for itself does not."""
 
@@ -173,10 +173,10 @@ class BuildSite(ABC):
         repairing: bool,
         user: build_users.BuildUser | None,
     ) -> Endpoint:
-        """`startDaemon` (`derivation-builder.cc:1171`): the socket is up before the builder starts."""
+        """``startDaemon`` (``derivation-builder.cc:1171``): the socket is up before the builder starts."""
 
     def refusal(self) -> str | None:
-        """Why this site cannot run the build, after the recursive socket is up; `None` when it can."""
+        """Why this site cannot run the build, after the recursive socket is up; ``None`` when it can."""
         return None
 
     def host_files(self, root: Path, files: list[tuple[str, str, bool]]) -> list[tuple[str, str, bool]]:
@@ -217,7 +217,7 @@ _fresh_proc: bool | None = None
 
 
 async def fresh_proc_here(scratch: Path) -> bool:
-    """Whether a sandbox on this host may mount a `/proc` of its own (`sibling.fresh_proc_allowed`). Asked once per
+    """Whether a sandbox on this host may mount a ``/proc`` of its own (:func:`sibling.fresh_proc_allowed`). Asked once per
     process, in a process of its own: the probe forks, and this one has threads."""
     global _fresh_proc
     if _fresh_proc is None:
@@ -227,15 +227,15 @@ async def fresh_proc_here(scratch: Path) -> bool:
 
 
 def pid_namespace(fresh_proc: bool, build_user: tuple[int, int] | None) -> bool:
-    """Whether the sandbox gets a pid namespace and a fresh `/proc` of its own.
+    """Whether the sandbox gets a pid namespace and a fresh ``/proc`` of its own.
 
-    NIX-DEVIATION (#27): `prepareSandbox` (`linux-derivation-builder.cc:745`) mounts a fresh `/proc` in every
-    sandbox, and the kernel refuses it in a container that masks paths of its own `/proc`: every build fails.
-    pynixd binds the container's `/proc` and keeps its pid namespace, as the sibling sandbox does. A build user
-    then ends the build's processes (`killUser`); without one they would outlive the build, so the build keeps
+    NIX-DEVIATION (#27): ``prepareSandbox`` (``linux-derivation-builder.cc:745``) mounts a fresh ``/proc`` in every
+    sandbox, and the kernel refuses it in a container that masks paths of its own ``/proc``: every build fails.
+    pynixd binds the container's ``/proc`` and keeps its pid namespace, as the sibling sandbox does. A build user
+    then ends the build's processes (``killUser``); without one they would outlive the build, so the build keeps
     the pid namespace and fails as Nix's does. Measured: sg1's static builders, under the build pods' seccomp
-    profile, which allows the namespaces. To reverse: a pod with `procMount: Unmasked`, which needs
-    `hostUsers: false`, and nixkube's store volume refuses that pod while the kernel cannot idmap an overlay.
+    profile, which allows the namespaces. To reverse: a pod with ``procMount: Unmasked``, which needs
+    ``hostUsers: false``, and nixkube's store volume refuses that pod while the kernel cannot idmap an overlay.
     """
     return fresh_proc or build_user is None
 
@@ -248,7 +248,7 @@ class HostSite(BuildSite):
     waits_for_exit: bool = True
     samples_on_host: bool = True
     fresh_proc: bool = True
-    """A sandbox here may mount a `/proc` of its own; `start` asks."""
+    """A sandbox here may mount a ``/proc`` of its own; :meth:`start` asks."""
 
     async def endpoint(
         self,
@@ -282,7 +282,7 @@ class HostSite(BuildSite):
             self.fresh_proc = await fresh_proc_here(paths.top.parent)
 
     def configure(self, spec: ChildSpec, sample_seconds: float) -> None:
-        """The job keeps `build()`'s cgroup and samples nothing: the parent samples the host cgroup itself."""
+        """The job keeps :func:`build`'s cgroup and samples nothing: the parent samples the host cgroup itself."""
         if spec["chroot"]:
             spec["pid_namespace"] = pid_namespace(self.fresh_proc, spec["build_user"])
 
@@ -320,11 +320,11 @@ class VmSite(BuildSite):
     real_store_dir: Path
     visible: frozenset[StorePath]
     sources: tuple[str, ...]
-    """The `sandbox-paths` sources the helper binds."""
+    """The ``sandbox-paths`` sources the helper binds."""
     network: bool = False
     """A fixed-output or impure build: the guest gets a NIC that passt serves."""
     net_fd: int | None = None
-    """The VM's end of passt's socketpair, once `start` made it."""
+    """The VM's end of passt's socketpair, once :meth:`start` made it."""
     user: build_users.BuildUser | None = None
     """As root, the build user. The helper runs as the guest's root and maps it, as it does on the host, and the
     VMM, as root, writes each share's file as the guest process that asked for it."""
@@ -361,7 +361,7 @@ class VmSite(BuildSite):
         return Endpoint(listener, restriction)
 
     def host_files(self, root: Path, files: list[tuple[str, str, bool]]) -> list[tuple[str, str, bool]]:
-        """Copies in the chroot: a file in `/` is no share of its own, and the store holds the CA file outside the
+        """Copies in the chroot: a file in ``/`` is no share of its own, and the store holds the CA file outside the
         build's closure. A fetch reads them as it starts, so a copy serves as a bind does. The guest's resolver is
         passt's, not the host's."""
         etc = root / "etc"
@@ -462,7 +462,7 @@ class VmSite(BuildSite):
 
 @dataclass
 class DarwinVmSite(BuildSite):
-    """The darwin helper runs in a macOS guest started from a snapshot (`darwin_vm.py`, nixidae/nixidae#1168).
+    """The darwin helper runs in a macOS guest started from a snapshot (``darwin_vm.py``, nixidae/nixidae#1168).
 
     The guest reports through files in the top directory, as the Linux build VM does, and the launcher moves the
     outputs into the store before it exits.
@@ -474,7 +474,7 @@ class DarwinVmSite(BuildSite):
     outputs: list[str]
     """The store paths the builder may make, at their real place."""
     keep_failed: bool = False
-    """`keep-failed`: the guest copies a failed build's directory back from its tmpfs."""
+    """``keep-failed``: the guest copies a failed build's directory back from its tmpfs."""
     waits_for_exit: bool = False
     samples_on_host: bool = False
 
@@ -505,7 +505,7 @@ class DarwinVmSite(BuildSite):
         return Endpoint(listener, restriction)
 
     def configure(self, spec: ChildSpec, sample_seconds: float) -> None:
-        """The helper measures with `wait4`, as on a darwin host."""
+        """The helper measures with ``wait4``, as on a darwin host."""
 
     async def launch(self, paths: BuildPaths, spec_file: Path, cgroup: Path | None, *, recursive: bool) -> Launch:
         visible = frozenset(str(self.real_store_dir / path.name) for path in self.visible)
@@ -546,11 +546,11 @@ class DarwinVmSite(BuildSite):
 
 @dataclass
 class SiblingSite(BuildSite):
-    """The helper runs in the pod's sandbox container (`sibling.py`, nixidae/nixidae#1560, spike).
+    """The helper runs in the pod's sandbox container (``sibling.py``, nixidae/nixidae#1560, spike).
 
     Both containers mount the build's volume at one path, so the builder's socket in the build directory needs no
     relay. The helper reports in the top directory. The daemon container's cgroup does not hold the builder: the
-    sandbox container measures it with its own cgroup (`sibling.measured_by_the_container`), else with `wait4`.
+    sandbox container measures it with its own cgroup (:func:`sibling.measured_by_the_container`), else with ``wait4``.
     """
 
     sandbox: SiblingSandbox
@@ -603,7 +603,7 @@ class SiblingSite(BuildSite):
 
 @dataclass
 class RunnerSite(BuildSite):
-    """The builder is the pod's runner container (`runner.py`, nixidae/nixidae#1560, spike).
+    """The builder is the pod's runner container (``runner.py``, nixidae/nixidae#1560, spike).
 
     The helper on the host starts no builder: it lets the runner start and copies its log. The runner has no
     socket of pynixd's and no other program, so a build that needs either is refused here.
@@ -625,7 +625,7 @@ class RunnerSite(BuildSite):
         repairing: bool,
         user: build_users.BuildUser | None,
     ) -> Endpoint:
-        """A socket that nothing reaches: `refusal` refuses a recursive build, and `build()` asks it afterwards."""
+        """A socket that nothing reaches: :meth:`refusal` refuses a recursive build, and :func:`build` asks it afterwards."""
         restriction = RestrictionContext(inputs, None, files_of, submitting=submitting, repairing=repairing)
         return Endpoint(await anyio.to_thread.run_sync(listen, paths.tmp / SOCKET_NAME), restriction)
 
@@ -759,10 +759,10 @@ async def _attach_control(listener: socket.socket, restriction: RestrictionConte
 
 
 def listen(path: Path) -> socket.socket:
-    """`createUnixDomainSocket(path, 0600)` (`derivation-builder.cc:1174`).
+    """``createUnixDomainSocket(path, 0600)`` (``derivation-builder.cc:1174``).
 
-    The build directory of a deep store is longer than `sun_path`. On Linux it binds through the directory's
-    descriptor; on darwin a long path binds from its directory (`_bind_in_directory`).
+    The build directory of a deep store is longer than ``sun_path``. On Linux it binds through the directory's
+    descriptor; on darwin a long path binds from its directory (:func:`_bind_in_directory`).
     """
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
@@ -785,13 +785,13 @@ def listen(path: Path) -> socket.socket:
 
 
 SUN_PATH_DARWIN = 104
-"""`sizeof(sockaddr_un.sun_path)` on darwin, the terminating NUL included."""
+"""``sizeof(sockaddr_un.sun_path)`` on darwin, the terminating NUL included."""
 
 
 def _bind_in_directory(sock: socket.socket, path: Path) -> None:
-    """`bindConnectProcHelper` (`unix-domain-socket.cc:56`): bind *sock* by its base name from its directory.
+    """``bindConnectProcHelper`` (``unix-domain-socket.cc:56``): bind *sock* by its base name from its directory.
 
-    darwin has no `/proc/self/fd`. Nix forks a process that changes directory; pynixd runs threads, so a fork is
+    darwin has no ``/proc/self/fd``. Nix forks a process that changes directory; pynixd runs threads, so a fork is
     unsafe here, and a new interpreter that inherits the socket does the same.
     """
     script = "import os, socket, sys; os.chdir(sys.argv[1]); socket.socket(fileno=int(sys.argv[2])).bind(sys.argv[3])"
