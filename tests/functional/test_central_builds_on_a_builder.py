@@ -10,8 +10,6 @@ fetch it from central: from the bucket's NAR objects for a bucket store.
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import tempfile
 from contextlib import ExitStack, contextmanager
 from enum import StrEnum
@@ -30,6 +28,7 @@ from pynixd_store.store_path import StorePath
 from tests._conftest import planner
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.s3_bucket import s3_bucket
+from tests._conftest.shapes import Shape, expression, said
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -226,38 +225,6 @@ async def test_planners_at_once_on_central_s_builder_reach_central_whole(
         assert any(path.endswith(f"-{name}-{planner.LENGTH}.drv") for path in chain), name
 
 
-_FOD_TEXT = "fixed\n"
-_FOD_HASH = "sha256-" + base64.b64encode(hashlib.sha256(_FOD_TEXT.encode()).digest()).decode()
-
-
-class Shape(StrEnum):
-    """A kind of derivation a client sends, and the text its output holds."""
-
-    FIXED = "fixed-output"
-    STRUCTURED = "structured-attrs"
-    FLOATING = "floating-ca"
-
-
-_SHAPES: dict[Shape, tuple[str, str]] = {
-    Shape.FIXED: (
-        f'outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = "{_FOD_HASH}";'
-        ' args = [ "-c" "echo fixed > $out" ];',
-        _FOD_TEXT,
-    ),
-    # Busybox `sh` reads no `declare`: the builder copies the attributes' JSON file out.
-    Shape.STRUCTURED: (
-        '__structuredAttrs = true; greeting = "hello"; args = [ "-c" \'\'while IFS= read -r l || [ -n "$l" ];'
-        ' do printf \'%s\\n\' "$l"; done < "$NIX_ATTRS_JSON_FILE" > ${builtins.placeholder "out"}\'\' ];',
-        '"greeting":"hello"',
-    ),
-    Shape.FLOATING: (
-        '__contentAddressed = true; outputHashMode = "recursive"; outputHashAlgo = "sha256";'
-        ' args = [ "-c" "echo floating > $out" ];',
-        "floating\n",
-    ),
-}
-
-
 @pytest.mark.parametrize("shape", list(Shape))
 async def test_central_s_builder_builds_each_shape_of_derivation(shape: Shape, tmp_path: Path) -> None:
     """A fixed-output, a structured-attrs and a floating content-addressed build go to the ssh builder and back."""
@@ -272,11 +239,6 @@ async def test_central_s_builder_builds_each_shape_of_derivation(shape: Shape, t
             no_probe=True,
             nix_config=for_test_store(substituters=(), experimental_features=features),
         )
-    )
-    attrs, said = _SHAPES[shape]
-    expression = (
-        f'derivation {{ name = "central-{shape}-{tmp_path.name}"; system = builtins.currentSystem;'
-        f' builder = "/bin/sh"; {attrs} }}'
     )
     central = local_store_for(
         make_test_spec(
@@ -312,9 +274,15 @@ async def test_central_s_builder_builds_each_shape_of_derivation(shape: Shape, t
             ):
                 uri = f"unix://{sock}"
                 build = ["build", "--store", uri, "--max-jobs", "0", "--no-link", "--print-out-paths", "--impure"]
-                out = await _nix("--extra-experimental-features", "ca-derivations", *build, "--expr", expression)
+                out = await _nix(
+                    "--extra-experimental-features",
+                    "ca-derivations",
+                    *build,
+                    "--expr",
+                    expression(shape, f"central-{shape}-{tmp_path.name}"),
+                )
                 # From the store: a Nix client reads a unix:// store's file from this machine's disk.
                 text = b"".join([piece async for piece in central.nar_pieces(StorePath(path=out))]).decode()
                 built_there = await _valid(builder_store, out)
     assert built_there, shape
-    assert said.strip() in text, (shape, text)
+    assert said(shape) in text, (shape, text)

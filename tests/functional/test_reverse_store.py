@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
@@ -21,10 +23,13 @@ from pynixd.config import (
 )
 from pynixd.store import DaemonStore
 from pynixd.store.local_engine_store import LocalEngineStore
-from tests.conftest import CLIENT_BIN, STORE_PREFIX, make_test_spec, rmtree_robust, run_subproc
+from tests._conftest import planner
+from tests._conftest.nix_config import for_test_store
+from tests._conftest.shapes import Shape, expression, said
+from tests.conftest import CLIENT_BIN, NIX_BIN, STORE_PREFIX, make_test_spec, rmtree_robust, run_subproc
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import AsyncIterator
 
 log = structlog.get_logger(__name__)
 
@@ -341,3 +346,79 @@ async def test_builder_with_no_serve_path_registers_nothing(tmp_path: Path) -> N
         finally:
             rmtree_robust(STORE_PREFIX / builder_store_id)
             rmtree_robust(STORE_PREFIX / "delegation-controller")
+
+
+_REVERSE_FEATURES = ("recursive-nix", "ca-derivations")
+"""What the reverse builder offers, and the controller cannot build."""
+
+
+@contextlib.asynccontextmanager
+async def _reverse_pair(tmp_path: Path, builder_store_id: str) -> AsyncIterator[tuple[str, Path]]:
+    """A controller that builds nothing and a reverse builder with recursive Nix: the controller's URL and root."""
+    builder_priv, builder_pub = _keypair(tmp_path, "builder")
+    ctrl_settings, ctrl_local = _controller_without_local_builds(tmp_path, builder_pub)
+    async with Server(stores={StoreId("local"): ctrl_local}, settings=ctrl_settings) as controller:
+        if controller.reverse_acceptor is None:
+            pytest.fail("Reverse acceptor did not start")
+        builder_settings, _plain = _builder_settings(
+            tmp_path, controller.reverse_acceptor.get_port(), builder_priv, builder_store_id
+        )
+        if builder_settings.reverse_initiator is None:
+            pytest.fail("the builder's settings hold no reverse initiator")
+        builder_settings.reverse_initiator.system_features = list(_REVERSE_FEATURES)
+        builder_local = LocalEngineStore(
+            make_test_spec(
+                store_id="local",
+                store_path=STORE_PREFIX / builder_store_id,
+                no_probe=True,
+                nix_config=for_test_store(substituters=(), experimental_features=_REVERSE_FEATURES),
+            )
+        )
+        try:
+            async with Server(stores={StoreId("local"): builder_local}, settings=builder_settings):
+                await _wait_for_builder(controller, builder_store_id)
+                yield f"unix://{ctrl_settings.unix_path}?root={_CONTROLLER_STORE}", _CONTROLLER_STORE
+        finally:
+            rmtree_robust(STORE_PREFIX / builder_store_id)
+            rmtree_robust(_CONTROLLER_STORE)
+
+
+async def _build(uri: str, expr: str) -> str:
+    command = [str(NIX_BIN), "--extra-experimental-features", "ca-derivations", "build", "--store", uri]
+    rc, stdout, stderr, _both = await run_subproc(
+        [*command, "--no-link", "--print-out-paths", "--impure", "--expr", expr], expected_retcode=None
+    )
+    assert rc == 0, stderr
+    return stdout.strip()
+
+
+async def test_planners_at_once_on_a_reverse_builder_reach_the_controller_whole(tmp_path: Path) -> None:
+    """Planners on a reverse builder: each adds a chain of `.drv` files the controller pulls back
+    (`tests/_conftest/planner.py`)."""
+    nix = str(Path(*Path(NIX_BIN).resolve().parts[:4]))
+    async with _reverse_pair(tmp_path, "planner-builder") as (uri, _root):
+        await run_subproc([str(NIX_BIN), "copy", "--no-check-sigs", "--to", uri, nix])
+        closures: dict[str, list[str]] = {}
+
+        async def plan(name: str) -> None:
+            out = await _build(uri, planner.expression(name, nix))
+            _rc, stdout, _err, _both = await run_subproc(
+                [str(NIX_BIN.with_name("nix-store")), "--query", "--requisites", "--store", uri, out]
+            )
+            closures[name] = stdout.split()
+
+        async with anyio.create_task_group() as tg:
+            for i in range(planner.PLANNERS):
+                tg.start_soon(plan, f"reverse-plan{i}")
+    assert len(closures) == planner.PLANNERS
+    for name, closure in sorted(closures.items()):
+        chain = [path for path in closure if f"-{name}-" in path and path.endswith(".drv")]
+        assert len(chain) == planner.LENGTH, (name, len(chain))
+
+
+@pytest.mark.parametrize("shape", list(Shape))
+async def test_a_reverse_builder_builds_each_shape_of_derivation(shape: Shape, tmp_path: Path) -> None:
+    async with _reverse_pair(tmp_path, f"shape-builder-{shape}") as (uri, root):
+        out = await _build(uri, expression(shape, f"reverse-{shape}-{tmp_path.name}"))
+        text = (root / out.lstrip("/")).read_text()  # noqa: ASYNC240 -- the test reads its own store
+    assert said(shape) in text, (shape, text)
