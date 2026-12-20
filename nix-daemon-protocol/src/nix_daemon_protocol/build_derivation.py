@@ -18,7 +18,7 @@ DRV_EXTENSION = ".drv"
 
 
 def derivation_name(drv_path: StorePath) -> str:
-    """`BasicDerivation::nameFromPath` (`derivations.cc:1001`): the name of a `.drv` path, without the extension."""
+    """``BasicDerivation::nameFromPath`` (``derivations.cc:1001``): the name of a ``.drv`` path, without the extension."""
     if not drv_path.is_derivation():
         # `StorePath::requireDerivation` (`path.cc:73`).
         raise ValueError(f"store path '{magenta(drv_path.name)}' is not a valid derivation path")
@@ -34,7 +34,8 @@ class BuildDerivationResponse(WireResponse):
 class BuildDerivationRequest(WireRequest):
     """BuildDerivation request — wire format after the op code.
 
-    Wire fields (in order):
+    Wire fields (in order)::
+
       drv_path:   length-prefixed StorePath string
       derivation: BasicDerivation struct
       build_mode: BuildMode
@@ -50,7 +51,7 @@ class BuildDerivationRequest(WireRequest):
 
     @classmethod
     async def from_reader(cls, ctx: ReadContext) -> Self:
-        """`daemon.cc:584`: the path names the derivation before a byte of it is read."""
+        """``daemon.cc:584``: the path names the derivation before a byte of it is read."""
         with deserialization_scope(ctx, cls):
             drv_path = await StorePath.read_wire(ctx)
             derivation = await BasicDerivation.read(ctx, derivation_name(drv_path))

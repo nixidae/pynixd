@@ -17,9 +17,9 @@ class AddBuildLogResponse(WireResponse):
 class AddBuildLogRequest(WireRequest):
     """AddBuildLog request: the derivation's base name, then a framed log.
 
-    Both ends spell the path as `StorePath::to_string`, the base name
-    (`remote-store.cc:787`, `daemon.cc:1065`), not the whole path a
-    `StorePath` field writes. The log follows in frames, outside the model.
+    Both ends spell the path as ``StorePath::to_string``, the base name
+    (``remote-store.cc:787``, ``daemon.cc:1065``), not the whole path a
+    :class:`StorePath` field writes. The log follows in frames, outside the model.
     """
 
     op: ClassVar[int] = 45

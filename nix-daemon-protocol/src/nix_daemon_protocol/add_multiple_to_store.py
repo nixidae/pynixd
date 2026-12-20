@@ -14,9 +14,9 @@ from .wire_integer import BOOL
 from .wire_ops import WireRequest, WireResponse
 
 UNVERSIONED_PATH_INFO = proto(1, 16)
-"""The version of each path info in the stream of a peer without `versionedAddToStoreMultiple`.
+"""The version of each path info in the stream of a peer without ``versionedAddToStoreMultiple``.
 
-Nix reads it at `daemon.cc:554`.
+Nix reads it at ``daemon.cc:554``.
 """
 
 

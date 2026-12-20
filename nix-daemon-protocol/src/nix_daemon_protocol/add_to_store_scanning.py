@@ -1,4 +1,4 @@
-"""AddToStoreScanning (op 1001): AddToStore whose references the daemon finds by scanning (`daemon.cc:1081`).
+"""AddToStoreScanning (op 1001): AddToStore whose references the daemon finds by scanning (``daemon.cc:1081``).
 
 A framed dump follows the header, as for AddToStore; the transport reads it.
 """

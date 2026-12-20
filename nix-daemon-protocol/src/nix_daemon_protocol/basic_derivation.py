@@ -22,11 +22,11 @@ REQUIRED_SYSTEM_FEATURES = "requiredSystemFeatures"
 
 
 def structured_attrs(env: Mapping[str, str]) -> dict[str, Any] | None:
-    """The attributes of a `__structuredAttrs` derivation, or `None` for any other.
+    """The attributes of a ``__structuredAttrs`` derivation, or ``None`` for any other.
 
-    Such a derivation keeps every attribute in `__json`, `preferLocalBuild`
-    and `requiredSystemFeatures` included, and its environment names nothing
-    else. `getBoolAttr` and `getStringSetAttr` at `derivation-options.cc:36`
+    Such a derivation keeps every attribute in ``__json``, ``preferLocalBuild``
+    and ``requiredSystemFeatures`` included, and its environment names nothing
+    else. ``getBoolAttr`` and ``getStringSetAttr`` at ``derivation-options.cc:36``
     then read the JSON alone. nixidae/nixidae#1003.
     """
     raw = env.get(STRUCTURED_ATTRS)
@@ -46,7 +46,7 @@ def _flag(env: Mapping[str, str], attrs: dict[str, Any] | None, name: str) -> bo
 
 
 def bool_attr(env: Mapping[str, str], name: str, *, default: bool) -> bool:
-    """A Boolean attribute, as `getBoolAttr` at `derivation-options.cc:36` reads it."""
+    """A Boolean attribute, as ``getBoolAttr`` at ``derivation-options.cc:36`` reads it."""
     attrs = structured_attrs(env)
     if attrs is None:
         value = env.get(name)
@@ -56,7 +56,7 @@ def bool_attr(env: Mapping[str, str], name: str, *, default: bool) -> bool:
 
 
 def required_features_of(env: Mapping[str, str]) -> set[str]:
-    """`requiredSystemFeatures`: words in the environment, a list of strings in `__json`."""
+    """``requiredSystemFeatures``: words in the environment, a list of strings in ``__json``."""
     attrs = structured_attrs(env)
     if attrs is None:
         return set(env.get(REQUIRED_SYSTEM_FEATURES, "").split())
@@ -69,21 +69,21 @@ def required_features_of(env: Mapping[str, str]) -> set[str]:
 
 
 _JSON_TYPES = {b"{": "object", b"[": "array", b'"': "string", b"t": "boolean", b"f": "boolean", b"n": "null"}
-"""`nlohmann::json::type_name` by a value's first byte. Any other first byte starts a number."""
+"""``nlohmann::json::type_name`` by a value's first byte. Any other first byte starts a number."""
 
 
 def _structured_attrs_error(reason: str) -> ValueError:
-    """`StructuredAttrs::parse`'s `Error`: both arguments are coloured, the parser's reason too."""
+    """``StructuredAttrs::parse``'s ``Error``: both arguments are coloured, the parser's reason too."""
     return ValueError(f"cannot process {magenta(STRUCTURED_ATTRS)} attribute: {magenta(reason)}")
 
 
 def check_structured_attrs(env: dict[str, str]) -> None:
-    """`StructuredAttrs::parse` (`parsed-derivations.cc:12`): `__json`, when present, is a JSON object.
+    """``StructuredAttrs::parse`` (``parsed-derivations.cc:12``): ``__json``, when present, is a JSON object.
 
-    `StructuredAttrs::structuredAttrs` is an `object_t` on every lane, so nlohmann refuses any other value.
-    Validated into `msgspec.Raw`, which builds no object: `json.loads` of a 23.8 MB `__json` held the GIL long
+    ``StructuredAttrs::structuredAttrs`` is an ``object_t`` on every lane, so nlohmann refuses any other value.
+    Validated into :class:`msgspec.Raw`, which builds no object: :func:`json.loads` of a 23.8 MB ``__json`` held the GIL long
     enough to stall the event loop 0.31 s, against 0.015 s for the rest of the parse. msgspec, like nlohmann,
-    refuses `NaN` and a lone surrogate escape; it takes invalid UTF-8, which the strict encode refuses. The reason
+    refuses ``NaN`` and a lone surrogate escape; it takes invalid UTF-8, which the strict encode refuses. The reason
     for a value that is no JSON is msgspec's, not nlohmann's.
     """
     encoded = env.get(STRUCTURED_ATTRS)
@@ -113,12 +113,12 @@ class BasicDerivation(WireModel):
 
     @classmethod
     async def read(cls, ctx: ReadContext, name: str) -> Self:
-        """`readDerivation` (`derivations.cc:1009`; `derivation::read`, `aterm.cc:895` of 2.36): a derivation named
-        *name*, as a daemon reads it from a `BuildDerivation` request.
+        """``readDerivation`` (``derivations.cc:1009``; ``derivation::read``, ``aterm.cc:895`` of 2.36): a derivation named
+        *name*, as a daemon reads it from a ``BuildDerivation`` request.
 
         Each output is checked as it is read, with the daemon's experimental features, so the first bad value
-        refuses the request and nothing after it is read. `from_reader` checks nothing: it has no name.
-        Of two outputs with one name Nix keeps the first (`emplace`), of two variables the last.
+        refuses the request and nothing after it is read. :meth:`BuildDerivationRequest.from_reader` checks nothing: it has no name.
+        Of two outputs with one name Nix keeps the first (``emplace``), of two variables the last.
         """
         reader = ctx.reader
         outputs: dict[str, DerivationOutput] = {}
@@ -150,7 +150,7 @@ class BasicDerivation(WireModel):
         return required_features_of(self.env)
 
     def set_required_system_features(self, features: Iterable[str]) -> None:
-        """Write `requiredSystemFeatures` where the builder reads it: `__json` or the environment."""
+        """Write ``requiredSystemFeatures`` where the builder reads it: ``__json`` or the environment."""
         attrs = structured_attrs(self.env)
         if attrs is None:
             self.env[REQUIRED_SYSTEM_FEATURES] = " ".join(sorted(features))
@@ -182,8 +182,8 @@ class BasicDerivation(WireModel):
     def output_paths(self) -> dict[str, StorePath]:
         """Each output name, and the store path it names.
 
-        `DerivationOutput.path` is the wire string. An output with no path
+        :attr:`DerivationOutput.path` is the wire string. An output with no path
         yet -- deferred, or floating content-addressed -- gives the empty
-        `StorePath`, which is falsy, so a caller can drop it.
+        :class:`StorePath`, which is falsy, so a caller can drop it.
         """
         return {name: StorePath(output.path) for name, output in self.outputs.items()}
