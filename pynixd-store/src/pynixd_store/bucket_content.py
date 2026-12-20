@@ -1,14 +1,14 @@
 """A local store whose NARs are in a bucket and whose database is the authority (nixidae/nixidae#1845).
 
-The bucket is a binary cache: a NAR object and a narinfo per path, which `nix copy --from` reads as it reads any
-cache. The database holds Nix's tables and `PynixdBucketNar`, which names each path's object, so a read takes no
-narinfo request. pynixd-store has no HTTP client: the store above passes the bucket in as a `NarBucket`.
+The bucket is a binary cache: a NAR object and a narinfo per path, which ``nix copy --from`` reads as it reads any
+cache. The database holds Nix's tables and ``PynixdBucketNar``, which names each path's object, so a read takes no
+narinfo request. pynixd-store has no HTTP client: the store above passes the bucket in as a :class:`NarBucket`.
 
 An add goes in this order, each step before the commit that a refusal must not follow:
 
-1. the row of `PynixdBucketNar`, with no file, so a crash leaves a row to sweep and no unnamed object;
-2. the NAR object, through `CheckedSource`, which refuses a bad stream before its last byte;
-3. the checks of the registration (`prepare_registrations`), from the bytes the NAR held;
+1. the row of ``PynixdBucketNar``, with no file, so a crash leaves a row to sweep and no unnamed object;
+2. the NAR object, through :class:`CheckedSource`, which refuses a bad stream before its last byte;
+3. the checks of the registration (:meth:`prepare_registrations`), from the bytes the NAR held;
 4. the narinfo, which publishes the path to a client of the cache;
 5. the rows of Nix's tables, which make the path valid.
 
@@ -60,18 +60,18 @@ log = structlog.get_logger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class StoredFile:
-    """The file the bucket holds for a NAR: what the narinfo names as `FileHash` (nix32 SHA-256) and `FileSize`."""
+    """The file the bucket holds for a NAR: what the narinfo names as ``FileHash`` (nix32 SHA-256) and ``FileSize``."""
 
     file_hash: str
     file_size: int
 
 
 class NarBucket(Protocol):
-    """The binary cache a `BucketContent` keeps its NARs and narinfos in. Each method raises `BucketFault`."""
+    """The binary cache a :class:`BucketContent` keeps its NARs and narinfos in. Each method raises :exc:`BucketFault`."""
 
     @property
     def compression(self) -> str:
-        """How `put_nar` compresses a NAR, as a narinfo names it."""
+        """How :meth:`put_nar` compresses a NAR, as a narinfo names it."""
         ...
 
     def nar_object(self, info: ValidPathInfo) -> str:
@@ -99,16 +99,16 @@ class NarBucket(Protocol):
         ...
 
     async def has_file(self, name: str) -> bool:
-        """Whether object *name* is there now; `BucketFault` when the bucket cannot say."""
+        """Whether object *name* is there now; :exc:`BucketFault` when the bucket cannot say."""
         ...
 
     async def put_log(self, drv: str, log: bytes) -> None:
-        """Put *log* as `log/<drv>`, which `nix log` reads of a cache (`BinaryCacheStore::addBuildLog`)."""
+        """Put *log* as ``log/<drv>``, which ``nix log`` reads of a cache (``BinaryCacheStore::addBuildLog``)."""
         ...
 
 
 class BucketContent(Attached):
-    """The NARs of a store, in a bucket: the catalog's `PynixdBucketNar` names each path's object.
+    """The NARs of a store, in a bucket: the catalog's ``PynixdBucketNar`` names each path's object.
 
     A read takes no narinfo request. No file is on this machine but the build logs, which stay in the log
     directory.
@@ -120,11 +120,11 @@ class BucketContent(Attached):
         self.layout = layout
         self.bucket = bucket
         self._name = name
-        #: Path locks and object locks; their keys never collide, as a store path starts with `/`.
+        #: Path locks and object locks; their keys never collide, as a store path starts with ``/``.
         self.locks = PathLocks()
 
     async def stored(self, path: str) -> BucketNar | None:
-        """The row of *path* when it names a stored object; `None` for no row, or for an add not yet stored."""
+        """The row of *path* when it names a stored object; ``None`` for no row, or for an add not yet stored."""
         nar = await self.engine.db.bucket_nar.find(path)
         return nar if nar is not None and nar.file_hash is not None else None
 
@@ -138,7 +138,7 @@ class BucketContent(Attached):
                 yield piece
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
-        """`Store::readDerivation` from the NAR object, or `None` when the store holds none for *drv_path*."""
+        """``Store::readDerivation`` from the NAR object, or ``None`` when the store holds none for *drv_path*."""
         nar = await self.stored(drv_path)
         if nar is None:
             return None
@@ -149,7 +149,7 @@ class BucketContent(Attached):
         return await parse_store_drv(drv_path, raw, str(self.layout.store_dir))
 
     async def contents_good(self, path: str, expected: bytes) -> bool:
-        """`Worker::pathContentsGood` (`worker.cc:553`): the object's NAR, hashed again as it streams."""
+        """``Worker::pathContentsGood`` (``worker.cc:553``): the object's NAR, hashed again as it streams."""
         nar = await self.stored(path)
         if nar is None:
             return False
@@ -180,10 +180,10 @@ class BucketContent(Attached):
         return sorted(names)
 
     async def remove(self, base_name: str, shared: dict[int, int] | None = None) -> int:  # noqa: ARG002 -- a bucket has no `.links`
-        """`LocalStore::deleteStorePath` (`local-store.cc:408`) in the bucket: the narinfo, then the NAR object.
+        """``LocalStore::deleteStorePath`` (``local-store.cc:408``) in the bucket: the narinfo, then the NAR object.
 
         The object goes only when no other row names it. The row goes last, so a delete that stops part way
-        leaves a row whose path is not valid, which the next collection or `recover` finishes. A narinfo never
+        leaves a row whose path is not valid, which the next collection or :meth:`recover` finishes. A narinfo never
         names a NAR object that is gone. It answers the object's file size when it goes.
         """
         path = f"{self.layout.store_dir}/{base_name}"
@@ -194,7 +194,7 @@ class BucketContent(Attached):
             return await self.remove_locked(path)
 
     async def remove_locked(self, path: str) -> int:
-        """`remove` of *path*, whose lock the caller holds and which is not valid."""
+        """:meth:`remove` of *path*, whose lock the caller holds and which is not valid."""
         db = self.engine.db
         nar = await db.bucket_nar.find(path)
         if nar is None:
@@ -216,7 +216,7 @@ class BucketContent(Attached):
     async def put(
         self, info: ValidPathInfo, source: Source, *, repair: bool, valid: bool, options: PutOptions, tree: Path | None
     ) -> AsyncIterator[Placed]:
-        """The NAR object, checked as it streams, under its row; the shape of `add.stage_into_place`.
+        """The NAR object, checked as it streams, under its row; the shape of :func:`add.stage_into_place`.
 
         The references are checked first, as no byte goes to the bucket for a path registration would refuse.
         With *valid* the add repairs: the row keeps naming the object it has until the new one is stored, so
@@ -289,9 +289,9 @@ class BucketContent(Attached):
     async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
         """The narinfo with the merged signatures, then the merge, under the path's lock.
 
-        Not the row first: `nix store sign` sends only a signature the path info lacks (`sigs.cc:137`), so a row
+        Not the row first: ``nix store sign`` sends only a signature the path info lacks (``sigs.cc:137``), so a row
         that holds a signature the narinfo lacks is never sent again. A narinfo that fails to go raises
-        `BucketFault` and changes nothing. A merge that fails after it leaves a signature in the narinfo alone,
+        :exc:`BucketFault` and changes nothing. A merge that fails after it leaves a signature in the narinfo alone,
         and the next narinfo of the path drops it.
         """
         async with self.hold(path):
@@ -320,7 +320,7 @@ class BucketContent(Attached):
         return names
 
     async def check_links(self, report: Report, *, repair: bool) -> bool:
-        """No pass: a bucket shares an object between paths by its row, with no `.links` entry to check."""
+        """No pass: a bucket shares an object between paths by its row, with no ``.links`` entry to check."""
         del report, repair
         return False
 
@@ -351,8 +351,8 @@ class BucketContent(Attached):
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         """The log in the bucket, where a client of the cache reads it; no file on this machine.
 
-        A second log of one derivation replaces the first, as `BinaryCacheStore::addBuildLog`
-        (`binary-cache-store.cc:753`) does; `LocalStore::addBuildLog` (`local-store.cc:1645`) keeps the first.
+        A second log of one derivation replaces the first, as ``BinaryCacheStore::addBuildLog``
+        (``binary-cache-store.cc:753``) does; ``LocalStore::addBuildLog`` (``local-store.cc:1645``) keeps the first.
         """
         build_log.check_drv_base_name(drv)
         await self.bucket.put_log(drv, log if isinstance(log, bytes) else b"".join(log))
@@ -390,7 +390,7 @@ class BucketContent(Attached):
 
 
 async def _regular_file(source: Source) -> bytes | None:
-    """The contents of the NAR that *source* gives, when it holds one regular file; `None` for another tree."""
+    """The contents of the NAR that *source* gives, when it holds one regular file; ``None`` for another tree."""
     parser = NarParser()
     parts: list[bytes] = []
     first = True

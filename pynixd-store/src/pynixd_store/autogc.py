@@ -1,15 +1,15 @@
-"""`LocalStore::autoGC` (`gc.cc:1012`): collect when free space drops under `min-free`.
+"""``LocalStore::autoGC`` (``gc.cc:1012``): collect when free space drops under ``min-free``.
 
 The decision follows Nix: at most one free-space reading per
-`min-free-check-interval`, nothing while the space is at or over `min-free` or
-`max-free`, nothing while it is still over 97 % of what the last collection
-left, and a collection that frees `max-free` minus the free space. The
+``min-free-check-interval``, nothing while the space is at or over ``min-free`` or
+``max-free``, nothing while it is still over 97 % of what the last collection
+left, and a collection that frees ``max-free`` minus the free space. The
 collection is the engine's, so it finds Nix's dead set.
 
 **The state belongs to one client session.** Nix keeps it in each
-`LocalStore` (`local-store.hh:218`), and each daemon worker opens its own, so
+``LocalStore`` (``local-store.hh:218``), and each daemon worker opens its own, so
 each client has its own clock, its own last result and its own collection.
-`gc-auto.sh` depends on that: its two clients collect once each, and only
+``gc-auto.sh`` depends on that: its two clients collect once each, and only
 then is one of its three dead paths left. A state for the whole store
 collects once, and two are left.
 """
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from typing import Any
 
 FREE_SPACE_FILE: Final = "_NIX_TEST_FREE_SPACE_FILE"
-"""Nix reads the free space from the file this variable names, in place of `statvfs` (`gc.cc:1020`)."""
+"""Nix reads the free space from the file this variable names, in place of ``statvfs`` (``gc.cc:1020``)."""
 
 _UNIT_PREFIXES: Final = {"K": 10, "M": 20, "G": 30, "T": 40}
 
@@ -40,7 +40,7 @@ log = structlog.get_logger(__name__)
 
 
 def parse_size(value: str) -> int:
-    """`string2IntWithUnitPrefix` (`util.hh:105`): a number, with a `K`, `M`, `G` or `T` suffix of 1024."""
+    """``string2IntWithUnitPrefix`` (``util.hh:105``): a number, with a ``K``, ``M``, ``G`` or ``T`` suffix of 1024."""
     shift = 0
     if value and value[-1].isalpha():
         unit = value[-1].upper()
@@ -60,7 +60,7 @@ _DEFAULT_CHECK_INTERVAL: Final = 5
 
 @dataclass(frozen=True, slots=True)
 class AutoGCSettings:
-    """`min-free`, `max-free` and `min-free-check-interval` (`local-settings.hh:105`), the session's overrides applied."""
+    """``min-free``, ``max-free`` and ``min-free-check-interval`` (``local-settings.hh:105``), the session's overrides applied."""
 
     min_free: int = _DEFAULT_MIN_FREE
     max_free: int = _DEFAULT_MAX_FREE
@@ -86,12 +86,12 @@ class AutoGCSettings:
 
     @property
     def enabled(self) -> bool:
-        """`worker.cc:395` wakes the build loop only while `min-free` is set."""
+        """``worker.cc:395`` wakes the build loop only while ``min-free`` is set."""
         return self.min_free != 0
 
 
 def free_space(real_store_dir: str) -> int:
-    """The bytes free for the store, as `autoGC` reads them (`gc.cc:1019-1028`). It blocks on the file system."""
+    """The bytes free for the store, as ``autoGC`` reads them (``gc.cc:1019-1028``). It blocks on the file system."""
     if path := os.environ.get(FREE_SPACE_FILE):
         with open(path, encoding="ascii") as handle:  # noqa: PTH123 -- one read, on a worker thread
             return int(handle.read())
@@ -100,7 +100,7 @@ def free_space(real_store_dir: str) -> int:
 
 
 def bytes_to_free(settings: AutoGCSettings, avail: int, avail_after_gc: float) -> int | None:
-    """What one auto-GC frees with *avail* bytes free, or `None` when none runs (`gc.cc:1050-1078`)."""
+    """What one auto-GC frees with *avail* bytes free, or ``None`` when none runs (``gc.cc:1050-1078``)."""
     if avail >= settings.min_free or avail >= settings.max_free:
         return None
     if avail > avail_after_gc * 0.97:
@@ -128,7 +128,7 @@ class AutoGC:
         self._running: anyio.Event | None = None
 
     async def check(self, settings: AutoGCSettings, overrides: Mapping[str, str], *, wait: bool) -> None:
-        """`autoGC(sync)`: start a collection when one is due, and with *wait* wait for a running one."""
+        """``autoGC(sync)``: start a collection when one is due, and with *wait* wait for a running one."""
         running = self._running
         if running is None:
             now = self._clock()

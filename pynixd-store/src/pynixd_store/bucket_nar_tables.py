@@ -1,4 +1,4 @@
-"""Where a bucket store keeps the NAR of each path, in the store database: `PynixdBucketNar`. nixidae/nixidae#1845."""
+"""Where a bucket store keeps the NAR of each path, in the store database: ``PynixdBucketNar``. nixidae/nixidae#1845."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class BucketNar:
-    """The object that holds a path's NAR, and the file the narinfo names: `None` until the object is stored."""
+    """The object that holds a path's NAR, and the file the narinfo names: ``None`` until the object is stored."""
 
     url: str
     compression: str
@@ -52,7 +52,7 @@ class BucketNarTables:
         )
 
     async def stored_at(self, url: str) -> BucketNar | None:
-        """A row whose object *url* is in the bucket, or `None`."""
+        """A row whose object *url* is in the bucket, or ``None``."""
         async with self._db.transaction() as session:
             row = await session.fetchone(session.sql.bucket_nar.stored_at, {"url": url})
         if row is None:
@@ -70,7 +70,7 @@ class BucketNarTables:
             await session.execute(session.sql.bucket_nar.forget, {"path": path})
 
     async def unfinished(self) -> list[tuple[str, str]]:
-        """`(path, url)` of each row whose path is not valid."""
+        """``(path, url)`` of each row whose path is not valid."""
         async with self._db.transaction() as session:
             rows = await session.fetchall(session.sql.bucket_nar.unfinished)
         return [(str(row[0]), str(row[1])) for row in rows]

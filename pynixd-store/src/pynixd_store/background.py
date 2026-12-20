@@ -33,7 +33,7 @@ async def _logged(name: str, scope: anyio.CancelScope, fn: Callable[..., Awaitab
 
 
 def task_name(fn: Callable[..., object]) -> str:
-    """Never `repr`: a bound method's shows its whole object, 12% of a busy server's time."""
+    """Never :func:`repr`: a bound method's shows its whole object, 12% of a busy server's time."""
     while isinstance(fn, functools.partial):
         fn = fn.func
     return fn.__qualname__ if isinstance(fn, types.FunctionType | types.MethodType) else type(fn).__qualname__
@@ -43,7 +43,7 @@ class Background:
     """Loops that run as long as their owner, started from sync code too.
 
     A loop that raises cancels the rest, and the error leaves the owner's
-    `async with`. The owner decides what that means.
+    ``async with``. The owner decides what that means.
     """
 
     def __init__(self, owner: str) -> None:
@@ -56,11 +56,11 @@ class Background:
     async def running(self) -> AsyncIterator[None]:
         """Run the loops for the body of this block, and cancel them at its end.
 
-        Two groups, not one: `aclose` cancels the inner one, and cancelling
+        Two groups, not one: :meth:`aclose` cancels the inner one, and cancelling
         the outer one would cancel the owner's body too.
 
-        An error of the body leaves as itself, not in an `ExceptionGroup`:
-        `pynixd state` names the error of each socket it tried. A loop's
+        An error of the body leaves as itself, not in an :exc:`ExceptionGroup`:
+        ``pynixd state`` names the error of each socket it tried. A loop's
         error leaves in a group.
         """
         body_error: BaseException | None = None
@@ -92,7 +92,7 @@ class Background:
 
     @property
     def open(self) -> bool:
-        """Whether `spawn` and `start` accept a loop now."""
+        """Whether :meth:`spawn` and :meth:`start` accept a loop now."""
         return self._tg is not None
 
     def spawn(self, fn: Callable[..., Awaitable[object]], *args: object, name: str | None = None) -> anyio.CancelScope:
@@ -105,7 +105,7 @@ class Background:
         return scope
 
     async def start(self, fn: Callable[..., Coroutine[Any, Any, object]], *args: object) -> Any:  # noqa: ANN401 -- what *fn* hands `task_status.started`
-        """Run *fn* until the owner closes, once it calls `task_status.started`.
+        """Run *fn* until the owner closes, once it calls ``task_status.started``.
 
         Raises what *fn* raises before that, and logs nothing: *fn* handles its own errors.
         """
