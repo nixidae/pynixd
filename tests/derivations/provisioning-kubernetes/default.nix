@@ -834,6 +834,10 @@ vivariumLib.mkTest {
           script = ../../provisioning/kubernetes_pod_recursive.py;
           after = [ "pod-preempted" ];
         };
+        pod-planner = {
+          script = ../../provisioning/kubernetes_pod_planner.py;
+          after = [ "pod-recursive" ];
+        };
         # After the recursive phase, which runs after the preemption phase, for the same reason.
         pod-farm = {
           script = ../../provisioning/kubernetes_pod_farm.py;
