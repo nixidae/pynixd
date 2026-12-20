@@ -190,6 +190,44 @@ machines leave one machine paid for and blocked.
    store DB).
 4. The store on EFS, as a separate step, with its own benchmark.
 
+## Storage options measured and priced (2026-12-20)
+
+Measured on a c7gd.4xlarge in eu-north-1a, EFS Elastic, same-AZ mount target, Python stdlib, 200k files of 6 KB:
+
+| | NVMe | gp3 | EFS |
+|---|---|---|---|
+| create tree, 16 threads | 12.9 s | 12.9 s | 708.7 s |
+| serial stat walk, cold attributes (ninja startup) | 0.49 s, 2.4 µs/file | 0.47 s | 150.9 s, 755 µs/file |
+| one create + 6 KB write + close | — | — | 8.5 ms median |
+| one open + 6 KB read | — | — | 1.1 ms median |
+
+Ninja stats in one thread, so `nconnect` cannot shorten its startup: about 6 minutes for 500k inputs on EFS.
+
+Prices: AWS Price List, eu-north-1, pulled 2026-12-20. Model: two keys of 100 GB each (aarch64, x86_64), 60
+incremental builds a month, each reading 20 GB and writing 5 GB of the tree.
+
+| Option | Working-tree speed | ~Monthly | Cold tier | Verdict |
+|---|---|---|---|---|
+| EFS live tree | as measured above | storage $60 (Standard $0.30/GB) + reads $0.03/GB, writes $0.06/GB ≈ $54 → ~$115 | IA $0.016/GB + $0.01/GB access; Archive $0.008/GB | simplest, slowest |
+| FSx OpenZFS Single-AZ | NFS, a few hundred µs (unmeasured) | $19 storage + ~$43 for 160 MB/s, always on → ~$62 | backups ~$0.05/GB | instant clones; never scales to zero |
+| FSx Lustre | metadata-bound | minimum 1.2 TiB → ~$175 | S3 repository link | too big for this |
+| S3 Files | EFS semantics, ~1 ms hot | EFS prices + S3 | S3 classes | EFS with extra steps |
+| Mountpoint for S3 | — | S3 | S3 | no rename, symlinks or in-place writes: cannot hold a tree or a store |
+| Storage Gateway (file) | NFS to an always-on appliance VM | the VM, ~$150+ | S3 | the appliance is the bottleneck |
+| EBS snapshot chain | local gp3 | snapshots $0.0475/GB + $0.0038/GB per restore at 300 MiB/s → ~$35 | snapshot archive $0.0125/GB | block-level, slower restore |
+| **S3 packs + local NVMe** | **local NVMe** | Standard $0.023/GB ≈ $5-7 with two generations; requests ≈ cents | Glacier IR $0.004/GB, Intelligent-Tiering | fastest and cheapest; needs code |
+
+S3 packs: the tree as content-defined chunks (casync/desync style) in S3, plus a manifest per generation that
+keeps paths, modes and nanosecond mtimes. A lease downloads the chunks it lacks onto instance NVMe with parallel
+GETs, the build runs at local speed, and release uploads only new chunks and a new manifest. Restore time is
+bounded by the NIC: 100 GB at 50 Gb/s is ~20 s of transfer, plus unpacking on 192 cores. A generation pointer with
+compare-and-swap in Postgres replaces the exclusive lease: two builds of one key may fork, and the later one to
+commit becomes the head. The scheduler still prefers to serialise, to reuse work.
+
+Requirements it adds: builders with instance NVMe (c8gd, c7gd, i4g, not c8g.metal), or gp3 with provisioned
+throughput, or tmpfs on 384 GB machines. S3 request prices above are the standard tier's (not verified for
+eu-north-1).
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
