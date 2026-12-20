@@ -110,6 +110,86 @@ Prior art (Electron, NativeLink, BuildBuddy) runs siso against an action cache w
 tree for `out/`, and pynixd's REAPI serving only the action cache and CAS, no per-action derivation. Both halves
 compose: the tree gives incremental builds on one key, the action cache shares compiles between keys and hosts.
 
+## Design: impure caches on EFS (User's direction, 2026-12-20)
+
+User chose EFS for both the impure caches and the store, with Postgres for the store DB.
+
+### Measured facts this rests on
+
+- EFS never updates atime on a read: same mount, a `noac` mount and a fresh mount all kept a 2020 atime
+  after `cat` (`touch -a` does stick). Cleanup therefore uses `ninja -t cleandead` inside a tree and the lock's
+  mtime between trees, never atime.
+
+### Keys
+
+A key names one tree that one build at a time mutates. The plugin builds the key, the derivation names a part:
+
+    <name>/<system>/<variant>     domicile-chromium/aarch64-linux/release
+
+- `name` and `variant` come from the derivation (`impureCache.name`, `impureCache.variant`). `variant` holds
+  what makes two out directories incompatible on one system: gn args profile, target CPU of a cross build.
+- `system` is the derivation's own `system`, added by the plugin. A derivation cannot leave it out, so an
+  aarch64 and an x86_64 build never share a tree, and `cleandead` in one never sees the other's outputs.
+- One tree per key holds both `src/` and `out/`. Separate keys per platform cost a second source copy (~30 GB,
+  ~$9/month on EFS) and buy no cross-platform lock: aarch64 and x86_64 build at once.
+
+### Source: manifest sync, not checksum sync
+
+The source comes from the store, where every file has mtime 1. Copied as is, ninja misses every edit; copied
+fresh, ninja rebuilds everything. Domicile's answer (`rsync --checksum`) reads every byte of the tree: on EFS,
+gigabytes per build.
+
+Instead a derivation computes the source's manifest (path, mode, sha256) once; the store caches it. The tree
+keeps the manifest it was last synced to. A build diffs the two manifests and writes only changed files,
+deletes removed ones, and never reads the cached tree. Changed files get a fresh mtime, unchanged files keep
+theirs: exactly what ninja needs. A missing or corrupt manifest falls back to a full copy (a full rebuild).
+
+### Crash consistency
+
+A spot interruption can leave a truncated `.o` with a fresh mtime, which ninja then trusts. So:
+
+- At acquire the plugin writes `.lease` (holder, generation, start time) into the tree, and removes it after a
+  build that exited 0.
+- An acquire that finds a `.lease` from a dead holder deletes every file under `out/` newer than the last clean
+  finish (`.clean`, written with the removal), then runs the build.
+- After a clean build the derivation runs `ninja -t cleandead`, and `ninja -t recompact`.
+
+### Locking and placement
+
+The lock must sit in the scheduler, not only in the sandbox: two builds of one key placed on two 192-core
+machines leave one machine paid for and blocked.
+
+- A key is a scheduler resource of capacity 1. A build that needs a held key waits in the queue and launches
+  nothing. With EFS every machine reaches every key, so placement needs no locality.
+- The lease row lives in Postgres (`impure_cache_lease`: key, holder, generation, heartbeat), next to the
+  store DB User wants there anyway. The generation is a fencing token: the plugin writes it into `.lease`, and
+  a holder whose heartbeat lapsed finds a newer generation and fails its build.
+- The NFS POSIX lock (`flock` maps to it on NFS) stays as the second guard inside one machine.
+
+### EFS mount per lease
+
+- One access point per key: root `/caches/<key>`, `PosixUser` forced to the cache owner. Every build user then
+  owns the tree, so mtimes can be set with no idmap (NFS has none). With EFS IAM auth a builder reaches only
+  the key it holds.
+- The plugin mounts the access point at acquire and unmounts at release. A fresh mount per lease gives
+  close-to-open consistency between machines, so inside the build the mount can use `nocto,actimeo=3600` and
+  `nconnect=16`, which the benchmark measures.
+- The idmapped bind of the local prototype stays for local trees.
+
+### GC
+
+- The lease row's last release replaces the lock file's mtime as "last used" when the cache is shared.
+- The collector deletes a whole key after N days unused, never while leased. EFS lifecycle moves a cold key's
+  files to Infrequent Access first, which costs less and deletes nothing.
+
+### What pynixd needs
+
+1. The plugin with keys, manifest sync, `.lease`/`.clean` recovery and per-lease EFS mounts.
+2. A resource-aware queue: builds that name a held key wait without launching.
+3. Postgres: the lease table, and advisory locks for the store's path locks and build dedup (the multi-writer
+   store DB).
+4. The store on EFS, as a separate step, with its own benchmark.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
