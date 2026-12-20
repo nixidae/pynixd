@@ -1,21 +1,21 @@
 """A darwin build in a macOS guest started from a snapshot (nixidae/nixidae#1168).
 
-The guest runs pynixd's darwin helper as the host would (`darwin.py`): the same spec, the same profile and the
+The guest runs pynixd's darwin helper as the host would (``darwin.py``): the same spec, the same profile and the
 same paths. Three virtio-fs shares give it what the build may see, each at its host path:
 
-- `store`: the build store, read-only, with the build's inputs as its allowlist (and the helper's closure when
+- ``store``: the build store, read-only, with the build's inputs as its allowlist (and the helper's closure when
   the build store is the host's). A tmpfs over it takes what the builder writes, the outputs among it.
-- `host`: the host's store, read-only, with the helper's closure as its allowlist, when the build store is
+- ``host``: the host's store, read-only, with the helper's closure as its allowlist, when the build store is
   another one.
-- `top`: the build's top directory, writable: the spec, and the helper's status and usage. The build directory
-  in it is a tmpfs in the guest (`darwin_vm_guest`).
+- ``top``: the build's top directory, writable: the spec, and the helper's status and usage. The build directory
+  in it is a tmpfs in the guest (:mod:`darwin_vm_guest`).
 
-After the helper ends, the guest copies each output into `top/vm-out`. The launcher moves it
-to its place in the store, where `collect_outputs` finds it as after a build on the host. A virtio-fs share
-cannot be the upper layer of a union: it hides the layer below (`macos-guest-spike/README.md`).
+After the helper ends, the guest copies each output into ``top/vm-out``. The launcher moves it
+to its place in the store, where :func:`collect_outputs` finds it as after a build on the host. A virtio-fs share
+cannot be the upper layer of a union: it hides the layer below (``macos-guest-spike/README.md``).
 
-The snapshot is machine state, not a store path: `darwin_builder.py save` with `PYNIXD=1` makes it. Its
-`snapshot.json` names QEMU, its arguments, darwin-virtiofsd and the agent's vsock port.
+The snapshot is machine state, not a store path: ``darwin_builder.py save`` with ``PYNIXD=1`` makes it. Its
+``snapshot.json`` names QEMU, its arguments, darwin-virtiofsd and the agent's vsock port::
 
     python -m pynixd_store.builder.darwin_vm TOP/darwin-vm.json
 """
@@ -55,9 +55,9 @@ KEPT_NAME = "vm-build"
 HOST_ALLOWLIST_NAME = "vm-allowlist-host"
 HOST_STORE = Path("/nix/store")
 #: The guest relays each connection to the builder's socket to this host port, which QEMU gives to the unix socket
-#: `run/vsock.sock_<port>`.
+#: ``run/vsock.sock_<port>``.
 BUILDER_VSOCK_PORT = 3041
-#: The run directory holds QEMU's sockets, and a top directory is longer than darwin's `sun_path`.
+#: The run directory holds QEMU's sockets, and a top directory is longer than darwin's ``sun_path``.
 RUN_PARENT = Path("/private/tmp")
 #: Measured in the spike: a fresh guest once ignored one handshake for good; each is retried.
 HANDSHAKE_SECONDS = 2.0
@@ -83,13 +83,13 @@ for pid in sys.argv[2:]:
 class DarwinBuildVm:
     snapshot: Path
     python: Path
-    """The interpreter that runs the helper in the guest: a store path, unlike an editable `sys.executable`."""
+    """The interpreter that runs the helper in the guest: a store path, unlike an editable :attr:`sys.executable`."""
     helper_closure: frozenset[str]
 
     @classmethod
     def from_environment(cls, snapshot: Path) -> DarwinBuildVm:
-        """What the package names: the helper's interpreter (`PYNIXD_DARWIN_VM_PYTHON`) and its closure
-        (`PYNIXD_DARWIN_VM_CLOSURE`, a file of store paths)."""
+        """What the package names: the helper's interpreter (``PYNIXD_DARWIN_VM_PYTHON``) and its closure
+        (``PYNIXD_DARWIN_VM_CLOSURE``, a file of store paths)."""
         names = ("PYNIXD_DARWIN_VM_PYTHON", "PYNIXD_DARWIN_VM_CLOSURE")
         missing = [name for name in names if name not in os.environ]
         if missing:

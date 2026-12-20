@@ -1,22 +1,22 @@
-"""The `containerfile` derivation plugin: a container engine in the sandbox builds a Containerfile.
+"""The ``containerfile`` derivation plugin: a container engine in the sandbox builds a Containerfile.
 
-nixidae/nixidae#1944. The derivation's builder runs the engine (buildah, BuildKit, ...) as root of a `uid-range`
+nixidae/nixidae#1944. The derivation's builder runs the engine (buildah, BuildKit, ...) as root of a ``uid-range``
 build: the engine's own containers get the slot's 65536 ids. The derivation names the engine; this plugin knows
 none of them. It gives what Nix's sandbox refuses an input-addressed build:
 
-- the network, so the engine pulls base images and a `RUN` step fetches what it fetches;
+- the network, so the engine pulls base images and a ``RUN`` step fetches what it fetches;
 - no syscall filter, so a layer that holds a setuid file unpacks (Debian's and Ubuntu's do);
 - a cache directory that outlives the build, where the engine keeps its layers.
 
 The output's path names the derivation, not the content: a build again gives other bytes. The cost is in
-`docs/design/containerfile.md`.
+``docs/design/containerfile.md``.
 
-The cache is one directory per `auto-allocate-uids` slot. A file there belongs to the ids of the slot that
+The cache is one directory per ``auto-allocate-uids`` slot. A file there belongs to the ids of the slot that
 wrote it, and another slot's build would see them unmapped. A slot builds one derivation at a time, so the
 engine's cache needs no lock against another build. The allocator takes the lowest free slot, so builds one
 after another share slot 0's cache.
 
-The collector deletes a slot's cache whole (nixidae/nixidae#1946). `uid-<uid>.lock` beside the cache keeps it
+The collector deletes a slot's cache whole (nixidae/nixidae#1946). ``uid-<uid>.lock`` beside the cache keeps it
 from a build: a build holds the lock while it runs, and the collector takes it only to rename the cache away.
 The lock's modification time is when a build last ended. It is outside the bind, where the build cannot set it.
 """
@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 FEATURE: Final = "containerfile"
 CACHE_IN_SANDBOX: Final = "/containerfile-cache"
 """At the top: the helper makes each directory above a bind as host root, which the build does not own, and an
-engine writes under `/var`. A `uid-range` build owns `/` and may mount over `/var`."""
+engine writes under ``/var``. A ``uid-range`` build owns ``/`` and may mount over ``/var``."""
 CACHE_VARIABLE: Final = "PYNIXD_CONTAINERFILE_CACHE"
 """Where the builder finds the cache. Unset: the builder keeps its layers in its build directory."""
 CACHE_MAX_VARIABLE: Final = "PYNIXD_CONTAINERFILE_CACHE_MAX_BYTES"
@@ -70,9 +70,9 @@ _TEARDOWN_SECONDS: Final = 10
 @dataclass(frozen=True, slots=True)
 class ContainerfilePlugin:
     cache_root: Path
-    """Holds `uid-<first uid of the slot>` and its `.lock` for each slot that built."""
+    """Holds ``uid-<first uid of the slot>`` and its ``.lock`` for each slot that built."""
     cache_max_bytes: int | None = None
-    """What the builder prunes each engine's cache to after a build, or `None` for the engine's own default."""
+    """What the builder prunes each engine's cache to after a build, or ``None`` for the engine's own default."""
 
     @property
     def name(self) -> str:
@@ -124,7 +124,7 @@ class ContainerfilePlugin:
 
 def open_slot(cache_root: Path, user: build_users.BuildUser) -> tuple[int, Path]:
     """The lock of *user*'s slot, held, and the slot's cache, made on first use. Blocks while the collector
-    renames the cache away, which takes no longer than a `rename`."""
+    renames the cache away, which takes no longer than a ``rename``."""
     _make_root(cache_root)
     lock = _open_lock(cache_root, f"uid-{user.uid}")
     try:
@@ -184,7 +184,7 @@ def slot_caches(cache_root: Path) -> list[Reclaimable]:
 
 
 def delete_slot(cache_root: Path, name: str) -> int | None:
-    """Delete the cache *name*, and answer the bytes it held; `None` while a build holds its lock. Blocks."""
+    """Delete the cache *name*, and answer the bytes it held; ``None`` while a build holds its lock. Blocks."""
     if name.startswith(_DELETING):
         return _remove(cache_root / name)
     if not _SLOT.fullmatch(name):

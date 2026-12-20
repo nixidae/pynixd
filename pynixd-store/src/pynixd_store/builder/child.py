@@ -1,23 +1,23 @@
-"""The sandbox helper: `python -m pynixd_store.builder.child SPEC STATUS_FD`.
+"""The sandbox helper: ``python -m pynixd_store.builder.child SPEC STATUS_FD``.
 
-pynixd never forks itself (`builder.md`), so this process does what Nix's
-`ChrootLinuxDerivationBuilder::startChild` (`linux/build/linux-derivation-builder.cc:506`)
-and `enterChroot` (`:684`) do, then `execve`s the builder. It reads its whole job
-from *SPEC*, a JSON `ChildSpec`; pynixd has prepared the chroot root already.
+pynixd never forks itself (``builder.md``), so this process does what Nix's
+``ChrootLinuxDerivationBuilder::startChild`` (``linux/build/linux-derivation-builder.cc:506``)
+and ``enterChroot`` (``:684``) do, then ``execve``\\ s the builder. It reads its whole job
+from *SPEC*, a JSON :class:`ChildSpec`; pynixd has prepared the chroot root already.
 
 A setup error is written to *STATUS_FD*, which is close-on-exec: a clean exec
 closes it empty. The exit status of this process is the builder's: a code, or
 the same signal.
 
-With a third argument, *CONTROL_FD*, the helper serves `_add_path` on that socket while the builder runs.
+With a third argument, *CONTROL_FD*, the helper serves :func:`_add_path` on that socket while the builder runs.
 
 Unprivileged, the helper maps its own uid and gid to the sandbox ids, as Nix does without build users. As
-root with a build user, a process the helper forks writes the maps (`_start_mapper`), and the helper sets up the
+root with a build user, a process the helper forks writes the maps (:func:`_start_mapper`), and the helper sets up the
 sandbox as host root until it becomes the sandbox uid, as Nix's child does.
 
-Without the chroot (`ChildSpec.chroot`), the helper does what `LinuxDerivationBuilder` does: no namespace, and
+Without the chroot (:attr:`ChildSpec.chroot`), the helper does what ``LinuxDerivationBuilder`` does: no namespace, and
 the builder runs as the build user itself. No PID namespace ends what the builder leaves, so the helper kills
-the build user's processes after the builder too (`killSandbox`, `unix/build/derivation-builder.cc:156`).
+the build user's processes after the builder too (``killSandbox``, ``unix/build/derivation-builder.cc:156``).
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ XATTR_CALLS = (
     "fsetxattr",
 )
 POSIX_SPAWN_SETEXEC = 0x40
-#: `CPU_TYPE_ARM64` and `CPU_TYPE_X86_64` of `<mach/machine.h>`.
+#: ``CPU_TYPE_ARM64`` and ``CPU_TYPE_X86_64`` of ``<mach/machine.h>``.
 CPU_TYPES = {"aarch64-darwin": 0x0100000C, "x86_64-darwin": 0x01000007}
 LINUX = sys.platform == "linux"
 
@@ -121,7 +121,7 @@ def _prctl(option: int, value: int) -> None:
 
 
 def _map_ids(spec: ChildSpec, uid: int, gid: int) -> None:
-    """The uid map handshake of `startChild`, done by the namespace's own creator."""
+    """The uid map handshake of ``startChild``, done by the namespace's own creator."""
     Path("/proc/self/uid_map").write_text(f"{spec['sandbox_uid']} {uid} 1")
     Path("/proc/self/setgroups").write_text("deny")
     Path("/proc/self/gid_map").write_text(f"{spec['sandbox_gid']} {gid} 1")
@@ -141,21 +141,21 @@ class _CapData(ctypes.Structure):
 def _drop_capabilities() -> None:
     """Drop every capability of this process.
 
-    `setuid` from root drops them on its own (`capabilities(7)`), as in Nix's `killUser`. In the sandbox's user
-    namespace the helper is not root there but the overflow uid, so `setuid` keeps them, and a `kill(-1)` with
-    `CAP_KILL` reached the helper too: every build on sg1's static builders failed with signal 9.
+    ``setuid`` from root drops them on its own (``capabilities(7)``), as in Nix's ``killUser``. In the sandbox's user
+    namespace the helper is not root there but the overflow uid, so ``setuid`` keeps them, and a ``kill(-1)`` with
+    ``CAP_KILL`` reached the helper too: every build on sg1's static builders failed with signal 9.
     """
     data = (_CapData * 2)()
     _check(_libc.capset(ctypes.byref(_CapHeader(_LINUX_CAPABILITY_VERSION_3, 0)), data), "dropping capabilities")
 
 
 def _kill_all() -> None:
-    """`kill(-1, SIGKILL)`, the caller left out.
+    """``kill(-1, SIGKILL)``, the caller left out.
 
-    darwin's libc `kill` follows POSIX, and a POSIX `kill(-1)` signals the caller too: the killer died, and every
-    build user's build failed with "cannot kill processes". Nix calls the system call with `posix` false
-    (`processes.cc:181`). Not through `syscall()`: it is variadic, and on arm64 darwin passes variadic arguments
-    on the stack, which ctypes cannot do. libc's `__kill(pid, sig, posix)` is that system call, not variadic.
+    darwin's libc ``kill`` follows POSIX, and a POSIX ``kill(-1)`` signals the caller too: the killer died, and every
+    build user's build failed with "cannot kill processes". Nix calls the system call with ``posix`` false
+    (``processes.cc:181``). Not through ``syscall()``: it is variadic, and on arm64 darwin passes variadic arguments
+    on the stack, which ctypes cannot do. libc's ``__kill(pid, sig, posix)`` is that system call, not variadic.
     """
     if LINUX:
         os.kill(-1, signal.SIGKILL)
@@ -168,7 +168,7 @@ def _kill_all() -> None:
 
 
 def _kill_user(uid: int) -> None:
-    """`killUser` (`processes.cc:160`): `kill(-1)` as *uid* reaches every process of *uid*."""
+    """``killUser`` (``processes.cc:160``): ``kill(-1)`` as *uid* reaches every process of *uid*."""
     pid = os.fork()
     if pid == 0:
         try:
@@ -200,11 +200,11 @@ def _kill_user(uid: int) -> None:
 
 
 def uid_left_running(spec: ChildSpec) -> int | None:
-    """The uid whose processes the helper kills once the builder exited, in the helper's own namespace; `None`: none.
+    """The uid whose processes the helper kills once the builder exited, in the helper's own namespace; ``None``: none.
 
     A sandbox with a pid namespace of its own ends with its pid 1. Without one, the build's processes outlive it.
     The helper is then in the sandbox's user namespace, where the build user is the sandbox uid: its host uid is
-    unmapped there, and `setuid` to it fails (measured on sg1's static builders).
+    unmapped there, and ``setuid`` to it fails (measured on sg1's static builders).
     """
     if spec["build_user"] is None:
         return None
@@ -214,15 +214,15 @@ def uid_left_running(spec: ChildSpec) -> int | None:
 
 
 def _kill_sandbox(spec: ChildSpec, uid: int) -> None:
-    """`killSandbox`: the build user's processes, and on darwin its System V IPC objects
-    (`darwin-derivation-builder.cc:304`)."""
+    """``killSandbox``: the build user's processes, and on darwin its System V IPC objects
+    (``darwin-derivation-builder.cc:304``)."""
     _kill_user(uid)
     if spec["darwin"] is not None:
         darwin.cleanup_sysv_ipc(uid)
 
 
 def _build_user_maps(spec: ChildSpec) -> tuple[str, str]:
-    """The uid and gid maps of `startChild` (`linux-derivation-builder.cc:627`) for the build user."""
+    """The uid and gid maps of ``startChild`` (``linux-derivation-builder.cc:627``) for the build user."""
     if spec["build_user"] is None:
         raise SetupError("no build user to map")
     uid, gid = spec["build_user"]
@@ -235,7 +235,7 @@ def _start_mapper(spec: ChildSpec) -> tuple[int, socket.socket]:
 
     A process in the new namespace cannot map an id other than its own, so Nix's parent writes the maps. This
     helper's parent may be out of reach (in a build VM, pynixd sees no guest process), so the helper forks the
-    writer itself before its `unshare`: a root process outside the namespace.
+    writer itself before its ``unshare``: a root process outside the namespace.
     """
     ours, theirs = socket.socketpair()
     helper = os.getpid()
@@ -290,10 +290,10 @@ def _hand_off_listener(handoff: Path) -> None:
 
 
 def _open_dirs(root_fd: int, path: str) -> tuple[int | None, bool]:
-    """`createDirsAndOpen` (`linux-derivation-builder.cc:301`): *path*'s directories under the root, made as needed.
+    """``createDirsAndOpen`` (``linux-derivation-builder.cc:301``): *path*'s directories under the root, made as needed.
 
-    No component is followed as a symlink, and a `..` may not leave the root. Returns the last directory's fd
-    (`None` for the root itself) and whether *path* ends at the root.
+    No component is followed as a symlink, and a ``..`` may not leave the root. Returns the last directory's fd
+    (``None`` for the root itself) and whether *path* ends at the root.
     """
     fd: int | None = None
     depth = 0
@@ -323,16 +323,16 @@ def _open_dirs(root_fd: int, path: str) -> tuple[int | None, bool]:
 
 
 def _split(target: str) -> tuple[str, str]:
-    """`std::filesystem::path`'s `parent_path` and `filename`.
+    """``std::filesystem::path``'s ``parent_path`` and ``filename``.
 
-    A trailing `/` leaves an empty file name, and the parent loses every separator after its last name.
+    A trailing ``/`` leaves an empty file name, and the parent loses every separator after its last name.
     """
     parent, _sep, name = target.rpartition("/")
     return parent.rstrip("/"), name
 
 
 def _bind(source: str, root: Path, target: str, optional: bool) -> None:
-    """`doBind` (`linux-derivation-builder.cc:246`): bind *source* at *target*, a path relative to *root*.
+    """``doBind`` (``linux-derivation-builder.cc:246``): bind *source* at *target*, a path relative to *root*.
 
     A directory is bind-mounted, a file is bind-mounted over a new one, and a symlink is copied.
     """
@@ -451,7 +451,7 @@ def _enter_chroot(spec: ChildSpec) -> None:
 
 
 def _filter_syscalls(no_new_privileges: bool) -> None:
-    """`setupSeccomp` (`linux/build/linux-derivation-builder.cc:79`): no setuid or setgid file, no xattr.
+    """``setupSeccomp`` (``linux/build/linux-derivation-builder.cc:79``): no setuid or setgid file, no xattr.
 
     NAR cannot hold an extended attribute or an ACL, so a builder never gets to make one.
     """
@@ -482,7 +482,7 @@ def _filter_syscalls(no_new_privileges: bool) -> None:
 
 
 def _scope_abstract_sockets() -> None:
-    """`setupLandlock` (`linux/build/linux-derivation-builder.cc:201`): no connect to an abstract socket made outside.
+    """``setupLandlock`` (``linux/build/linux-derivation-builder.cc:201``): no connect to an abstract socket made outside.
 
     Two fixed-output builds share the host's network namespace, so without this they can talk.
     """
@@ -493,7 +493,7 @@ def _scope_abstract_sockets() -> None:
     attr = struct.pack("=QQQ", 0, 0, LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET)
 
     def refused(what: str) -> None:
-        """`enterChroot` (`:412`) warns on EPERM: no CAP_SYS_ADMIN and `allow-new-privileges`."""
+        """``enterChroot`` (``:412``) warns on EPERM: no CAP_SYS_ADMIN and ``allow-new-privileges``."""
         err = ctypes.get_errno()
         if err != errno.EPERM:
             raise SetupError(f"{what}: {os.strerror(err)}")
@@ -511,9 +511,9 @@ def _scope_abstract_sockets() -> None:
 
 
 def _set_user(groups: list[int] | None, gid: int, uid: int) -> None:
-    """`setUser` within `preserveDeathSignal`: a change of credentials clears the parent death signal.
+    """``setUser`` within ``preserveDeathSignal``: a change of credentials clears the parent death signal.
 
-    *groups* `None` keeps them: in a user namespace with `setgroups` denied, the call fails.
+    *groups* ``None`` keeps them: in a user namespace with ``setgroups`` denied, the call fails.
     """
     if groups is not None:
         os.setgroups(groups)
@@ -526,7 +526,7 @@ def _set_user(groups: list[int] | None, gid: int, uid: int) -> None:
 
 
 def _close_extra_fds(keep: int) -> None:
-    """`closeExtraFDs` (`unix/build/derivation-builder.cc:975`), but *keep*: the close-on-exec status pipe."""
+    """``closeExtraFDs`` (``unix/build/derivation-builder.cc:975``), but *keep*: the close-on-exec status pipe."""
     limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
     os.closerange(3, keep)
     os.closerange(keep + 1, limit if limit != resource.RLIM_INFINITY else 1 << 20)
@@ -535,7 +535,7 @@ def _close_extra_fds(keep: int) -> None:
 def _lowest_priority() -> None:
     """Give the builder and all it starts the least CPU and I/O the kernel allows, below pynixd and any client.
 
-    A local Chromium build (`siso`, `ld.lld`, eslint on node) held load 128 on 16 cores, and pynixd's event loop
+    A local Chromium build (``siso``, ``ld.lld``, eslint on node) held load 128 on 16 cores, and pynixd's event loop
     got 0.1-0.2 of a core: its REAPI reads waited 5 s and more. The calls only lower priority, which needs no
     privilege, and a builder cannot raise it again. Each is best effort: a kernel without one builds at the rest.
     """
@@ -560,7 +560,7 @@ def _lowest_priority() -> None:
 
 
 def _run_child(spec: ChildSpec, status_fd: int) -> None:
-    """`runChild` (`unix/build/derivation-builder.cc:933`) after `commonChildInit` (`child.cc:10`)."""
+    """``runChild`` (``unix/build/derivation-builder.cc:933``) after ``commonChildInit`` (``child.cc:10``)."""
     os.setsid()
     _lowest_priority()
     os.dup2(2, 1)
@@ -622,9 +622,9 @@ def _run_child(spec: ChildSpec, status_fd: int) -> None:
 
 
 def _enter_profile(spec: DarwinSpec) -> None:
-    """`DarwinDerivationBuilder::setUser` (`darwin-derivation-builder.cc:41`) after the user: apply the profile.
+    """``DarwinDerivationBuilder::setUser`` (``darwin-derivation-builder.cc:41``) after the user: apply the profile.
 
-    A profile the kernel refuses ends the helper on the terminal before `\\2`, as Nix's child does (`:176`).
+    A profile the kernel refuses ends the helper on the terminal before ``\\2``, as Nix's child does (``:176``).
     """
     try:
         text = darwin.profile(spec)
@@ -644,7 +644,7 @@ def _enter_profile(spec: DarwinSpec) -> None:
 
 
 def _spawn_exec(builder: str, argv: list[str], env: dict[str, str], platform: str) -> None:
-    """`DarwinDerivationBuilder::execBuilder` (`darwin-derivation-builder.cc:183`): `posix_spawn` as an exec.
+    """``DarwinDerivationBuilder::execBuilder`` (``darwin-derivation-builder.cc:183``): ``posix_spawn`` as an exec.
 
     The derivation's system picks the slice of a universal binary, and a native one leaves Rosetta.
     Returns only on failure, with the error raised.
@@ -671,10 +671,10 @@ def _spawn_exec(builder: str, argv: list[str], env: dict[str, str], platform: st
 
 
 def _run_external(spec: ChildSpec, argv: list[str], user: tuple[int, int] | None) -> None:
-    """`ExternalDerivationBuilder::startChild` (`external-derivation-builder.cc:78`): `chdir`, `setUser`, `execv`.
+    """``ExternalDerivationBuilder::startChild`` (``external-derivation-builder.cc:78``): ``chdir``, ``setUser``, ``execv``.
 
-    No seccomp, no `no_new_privs` and no socket scoping, as in Nix: the program may start a VM. The status pipe
-    is close-on-exec, so a failed `execv` is a set-up error and a started program reports on the terminal.
+    No seccomp, no ``no_new_privs`` and no socket scoping, as in Nix: the program may start a VM. The status pipe
+    is close-on-exec, so a failed ``execv`` is a set-up error and a started program reports on the terminal.
     """
     os.chdir(spec["work_dir"])
     if user is not None:
@@ -690,9 +690,9 @@ def _report(status_fd: int, message: str) -> None:
 
 
 def _add_path(spec: ChildSpec, source: str, target: str) -> str | None:
-    """`addDependency` (`linux-derivation-builder.cc:959`): bind *source* at *target* in the running sandbox.
+    """``addDependency`` (``linux-derivation-builder.cc:959``): bind *source* at *target* in the running sandbox.
 
-    The helper's own process is still in the namespace from before `pivot_root`, so it needs no `setns`.
+    The helper's own process is still in the namespace from before ``pivot_root``, so it needs no ``setns``.
     """
     store = spec["store_dir"]
     if os.path.dirname(target) != store:
@@ -725,7 +725,7 @@ async def _answer_adds(spec: ChildSpec, control: socket.socket) -> None:
 
 
 async def _wait_serving(spec: ChildSpec, pid: int, control: socket.socket | None, samples: list[UsageSample]) -> None:
-    """Return when *pid* exits, and serve `_answer_adds` and sample the cgroup until then."""
+    """Return when *pid* exits, and serve :func:`_answer_adds` and sample the cgroup until then."""
     pidfd = os.pidfd_open(pid)
     try:
         async with anyio.create_task_group() as tg:
@@ -748,7 +748,7 @@ async def _wait_serving(spec: ChildSpec, pid: int, control: socket.socket | None
 
 
 def _drop_terminal() -> None:
-    """Close every copy of the build's terminal here, so the log ends when the builder closes it (`timeout.sh:18`).
+    """Close every copy of the build's terminal here, so the log ends when the builder closes it (``timeout.sh:18``).
 
     Nix's parent holds no copy. Measured in the test guest: the helper held the terminal on fds 68 and 69 as well as
     1 and 2, and with only 1 and 2 redirected the log never ended.
@@ -769,9 +769,9 @@ def _drop_terminal() -> None:
 
 
 def _kill_on_term(pid: int) -> None:
-    """pynixd sends SIGTERM when the log ends (`unprepareBuild`, `derivation-builder.cc:187`).
+    """pynixd sends SIGTERM when the log ends (``unprepareBuild``, ``derivation-builder.cc:187``).
 
-    A builder that has exited stays a zombie until `wait4`, so the kill leaves its status as it was.
+    A builder that has exited stays a zombie until ``wait4``, so the kill leaves its status as it was.
     """
 
     def kill(_sig: int, _frame: object) -> None:
