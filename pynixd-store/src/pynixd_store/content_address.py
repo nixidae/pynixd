@@ -1,7 +1,7 @@
 """Content addresses and the store paths they give, as Nix computes them.
 
-`content-address.cc` of Nix parses and renders the address, and
-`store-dir-config.cc` turns it into a path (`makeFixedOutputPathFromCA`).
+``content-address.cc`` of Nix parses and renders the address, and
+``store-dir-config.cc`` turns it into a path (``makeFixedOutputPathFromCA``).
 """
 
 from __future__ import annotations
@@ -42,17 +42,17 @@ class Hasher(Protocol):
 
 
 def new_hash(algo: str) -> Hasher:
-    """The `HashSink` of *algo* (`hash.cc:296`). `hashlib` has no BLAKE3, so that one comes from `blake3`."""
+    """The ``HashSink`` of *algo* (``hash.cc:296``). :mod:`hashlib` has no BLAKE3, so that one comes from :mod:`blake3`."""
     if algo == "blake3":
         return blake3.blake3()
     return hashlib.new(algo)
 
 
 def parse_method_algo(text: str, features: frozenset[str]) -> tuple[Method, str]:
-    """`ContentAddressMethod::parseWithAlgo` (`content-address.cc:203`): `fixed:r:sha256` and the like.
+    """``ContentAddressMethod::parseWithAlgo`` (``content-address.cc:203``): ``fixed:r:sha256`` and the like.
 
-    `ValueError` in Nix's words for any form Nix refuses, and for a feature *features* lacks. Nix appends
-    a `:` and parses up to the algorithm, so it ignores what follows it.
+    :exc:`ValueError` in Nix's words for any form Nix refuses, and for a feature *features* lacks. Nix appends
+    a ``:`` and parses up to the algorithm, so it ignores what follows it.
     """
     method, algo, _ = parse_method_prefix(f"{text}:", features)
     return method, algo
@@ -64,9 +64,9 @@ def store_path_name(path: str) -> str:
 
 
 def is_content_addressed(path: str, ca: str, references: Iterable[str], store_dir: str) -> bool:
-    """`ValidPathInfo::isContentAddressed` at `path-info.cc:108`: whether *ca* and *references* give *path*.
+    """``ValidPathInfo::isContentAddressed`` at ``path-info.cc:108``: whether *ca* and *references* give *path*.
 
-    A malformed *ca* raises `ValueError`; an address that Nix cannot turn into a path is `False`.
+    A malformed *ca* raises :exc:`ValueError`; an address that Nix cannot turn into a path is ``False``.
     """
     if not ca:
         return False

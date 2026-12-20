@@ -1,9 +1,9 @@
-"""A local store opened as Nix's `LocalStore` constructor opens one (`local-store.cc:122`).
+"""A local store opened as Nix's ``LocalStore`` constructor opens one (``local-store.cc:122``).
 
 A daemon makes its store when it starts. A store with no daemon under it gets
 the same directories, database, schema and lock from pynixd. Nix 2.35 is the
 reference: schema version 10 and its two migrations. A store of Nix 2.34 keeps
-`IndexReferrer` and takes 2.34's one migration, whose realisations are keyed by
+``IndexReferrer`` and takes 2.34's one migration, whose realisations are keyed by
 the derivation's hash.
 """
 
@@ -30,10 +30,10 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-#: `nixSchemaVersion` (`local-store.hh:26`).
+#: ``nixSchemaVersion`` (``local-store.hh:26``).
 SCHEMA_VERSION = 10
 
-#: `schema.sql`, as Nix 2.35 ships it. SQLite keeps the text of each statement, comments in it too.
+#: ``schema.sql``, as Nix 2.35 ships it. SQLite keeps the text of each statement, comments in it too.
 SCHEMA = """
 create table if not exists ValidPaths (
     id               integer primary key autoincrement not null,
@@ -73,7 +73,7 @@ create table if not exists DerivationOutputs (
 create index if not exists IndexDerivationOutputs on DerivationOutputs(path);
 """
 
-#: `ca-specific-schema.sql`, as Nix 2.35 ships it.
+#: ``ca-specific-schema.sql``, as Nix 2.35 ships it.
 CA_SCHEMA = """
 create table if not exists BuildTraceV3 (
     id integer primary key autoincrement not null,
@@ -86,7 +86,7 @@ create table if not exists BuildTraceV3 (
 create index if not exists IndexBuildTraceV3 on BuildTraceV3(drvPath, outputName);
 """
 
-#: `ca-specific-schema.sql`, as Nix 2.34 ships it.
+#: ``ca-specific-schema.sql``, as Nix 2.34 ships it.
 CA_SCHEMA_2_34 = """
 -- Extension of the sql schema for content-addressing derivations.
 -- Won't be loaded unless the experimental feature `ca-derivations`
@@ -131,7 +131,7 @@ create index if not exists IndexRealisationsRefs on RealisationsRefs(referrer);
 create index if not exists IndexRealisationsRefsOnOutputPath on Realisations(outputPath);
 """  # noqa: RUF001 -- Nix 2.34's file, byte for byte
 
-#: The index of `schema.sql` in Nix 2.34 that Nix 2.35 drops (`20260309-drop-redundant-indexreferrer`).
+#: The index of ``schema.sql`` in Nix 2.34 that Nix 2.35 drops (``20260309-drop-redundant-indexreferrer``).
 INDEX_REFERRER_2_34 = "create index if not exists IndexReferrer on Refs(referrer);"
 
 PROVENANCE_MIGRATION = "20241024-provenance"
@@ -139,8 +139,8 @@ PROVENANCE_COLUMN = "alter table ValidPaths add column provenance text"
 
 _RESERVED_SIZE = 8 * 1024 * 1024  # `gc-reserved-space` (`local-settings.hh:46`)
 
-#: The Nix releases, as (major, minor), whose database pynixd writes as that Nix does: `supportedNixFloor` up to the
-#: `git` lane. 2.36's `upgradeDBSchema` and `nixSchemaVersion` are 2.35's. A later release can add a migration.
+#: The Nix releases, as (major, minor), whose database pynixd writes as that Nix does: ``supportedNixFloor`` up to the
+#: ``git`` lane. 2.36's ``upgradeDBSchema`` and ``nixSchemaVersion`` are 2.35's. A later release can add a migration.
 SHARED_DATABASE_NIX = ((2, 34), (2, 36))
 
 
@@ -154,8 +154,8 @@ def _major_minor(nix_version: str) -> tuple[int, int] | None:
 def shared_database_refusal(own_nix: str, other_nix: str) -> str | None:
     """Why pynixd, writing a store's database as a Nix of *own_nix*, must not share it with a Nix of *other_nix*.
 
-    None when both are in `SHARED_DATABASE_NIX` and on one side of 2.35, where every branch of this module, of
-    `engine` and of `no_daemon` turns. Across it, one writes realisations and self-reference hashes the other reads
+    None when both are in :data:`SHARED_DATABASE_NIX` and on one side of 2.35, where every branch of this module, of
+    :mod:`engine` and of ``no_daemon`` turns. Across it, one writes realisations and self-reference hashes the other reads
     differently, and pynixd runs a migration of Nix's tables that the other Nix does not run. pynixd's own tables
     need no rule: Nix reads its tables by name and never sees them.
     """
@@ -181,7 +181,7 @@ def _value(config: Mapping[str, Any], name: str, default: Any) -> Any:
 
 
 def _migrations(config: Mapping[str, Any], nix_version: str) -> list[tuple[str, str]]:
-    """`upgradeDBSchema` (`local-store.cc:582`): each migration a Nix of *nix_version* runs on this configuration."""
+    """``upgradeDBSchema`` (``local-store.cc:582``): each migration a Nix of *nix_version* runs on this configuration."""
     features = _value(config, "experimental-features", ())
     ca = "ca-derivations" in features
     found: list[tuple[str, str]] = []
@@ -255,7 +255,7 @@ def _reserve(path: Path, size: int) -> None:
 
 
 def _schema(path: Path) -> int:
-    """`getSchema` (`local-store.cc:490`)."""
+    """``getSchema`` (``local-store.cc:490``)."""
     if not path.exists():
         return 0
     text = path.read_text()
@@ -265,7 +265,7 @@ def _schema(path: Path) -> int:
 
 
 def _open_db(layout: StoreLayout, config: Mapping[str, Any], nix_version: str, *, create: bool) -> sqlite3.Connection:
-    """`openDB` (`local-store.cc:503`): the pragmas Nix sets, and the schema on *create*."""
+    """``openDB`` (``local-store.cc:503``): the pragmas Nix sets, and the schema on *create*."""
     uri = f"file:{layout.db_path}" + ("" if create else "?mode=rw")
     db = sqlite3.connect(uri, uri=True, isolation_level=None)
     db.execute(f"pragma synchronous = {'normal' if _value(config, 'fsync-metadata', True) else 'off'}")
@@ -284,7 +284,7 @@ def _open_db(layout: StoreLayout, config: Mapping[str, Any], nix_version: str, *
 
 
 def _upgrade(db: sqlite3.Connection, config: Mapping[str, Any], nix_version: str) -> list[tuple[str, str]]:
-    """The migrations of `upgradeDBSchema` this database lacks, with `SchemaMigrations` made."""
+    """The migrations of ``upgradeDBSchema`` this database lacks, with ``SchemaMigrations`` made."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='SchemaMigrations'").fetchone() is None:
         db.execute("create table SchemaMigrations (migration text primary key not null)")
     done = {row[0] for row in db.execute("select migration from SchemaMigrations")}
@@ -294,8 +294,8 @@ def _upgrade(db: sqlite3.Connection, config: Mapping[str, Any], nix_version: str
 def open_local_store(layout: StoreLayout, config: Mapping[str, Any], nix_version: str, *, sqlite: bool = True) -> int:
     """Make what the store lacks, and return the big lock, held shared for as long as the store is open.
 
-    *config* is `nix config show --json` of the store's Nix, and *nix_version* its version. It blocks: run it in a thread.
-    With *sqlite* false the database is elsewhere, and `db.sqlite` and `schema` stay as they are.
+    *config* is ``nix config show --json`` of the store's Nix, and *nix_version* its version. It blocks: run it in a thread.
+    With *sqlite* false the database is elsewhere, and ``db.sqlite`` and ``schema`` stay as they are.
     """
     _create_dirs(layout, config)
     db_dir = layout.db_path.parent
@@ -333,7 +333,7 @@ def open_local_store(layout: StoreLayout, config: Mapping[str, Any], nix_version
 
 
 def check_read_only_store(layout: StoreLayout) -> None:
-    """What `LocalStore`'s constructor asks of a read-only store (`local-store.cc:259-279`): a current schema.
+    """What ``LocalStore``'s constructor asks of a read-only store (``local-store.cc:259-279``): a current schema.
 
     It creates no directory, takes no big lock, and writes nothing.
     """
@@ -347,7 +347,7 @@ def check_read_only_store(layout: StoreLayout) -> None:
 
 
 def _write_synced(path: Path, data: bytes) -> None:
-    """`writeFile(path, data, 0666, FsSync::Yes)`: the umask applies, as it does to Nix's `open`."""
+    """``writeFile(path, data, 0666, FsSync::Yes)``: the umask applies, as it does to Nix's ``open``."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o666)
     try:
         os.write(fd, data)
