@@ -26,7 +26,8 @@ ATerm .drv format (Dynamic DrvWithVersion)::
 
 Output fields: (name, path, hash_algo, hash_value)
 
-Compatibility with serde DerivationOutput:
+Compatibility with serde DerivationOutput::
+
   DrvOutput: hash_algo, hash_value, output_name, path  (parser - raw ATerm fields)
   DerivationOutput: name, path, method, hash_digest  (wire protocol)
   Mapping: name->name, path->path, hash_algo->method, hash_value->hash_digest
@@ -70,16 +71,16 @@ if TYPE_CHECKING:
     from .store_layout import StoreLayout
 
 BUILDER_RPC = "builder-rpc-v0"
-"""`drvFeatureBuilderRpcV0`: the builder submits its outputs over its daemon (`derivations.hh:24`)."""
+"""``drvFeatureBuilderRpcV0``: the builder submits its outputs over its daemon (``derivations.hh:24``)."""
 
 REAPI = "reapi"
 """The builder gets a Remote Execution API server on a socket in its build directory (nixidae/nixidae#1599)."""
 
 DRV_TEXT_ERRORS = "surrogateescape"
-"""A derivation is bytes to Nix (`derivations.cc:224-275`, `:533-561`).
+"""A derivation is bytes to Nix (``derivations.cc:224-275``, ``:533-561``).
 
 An env value with byte 0xff builds under nix-daemon; a strict decode
-failed it in pynixd. Each byte round-trips through `str`. nixidae/nixidae#1010."""
+failed it in pynixd. Each byte round-trips through :class:`str`. nixidae/nixidae#1010."""
 
 
 def drv_text(raw: bytes) -> str:
@@ -115,8 +116,9 @@ class ChildMapNode:
     Maps to the ATerm format: ``([flat_outs],[(output_name, child_node), ...])``
 
     Each node has:
+
     - outputs: flat output names at this level (leaf outputs).
-    - children: nested {output_name: ChildMapNode} map for deeper levels.
+    - children: nested ``{output_name: ChildMapNode}`` map for deeper levels.
     """
 
     outputs: list[str] = field(default_factory=list)
@@ -145,7 +147,7 @@ class ChildMapNode:
 
 
 class NixDerivationOutputShow(TypedDict, total=False):
-    """Output entry in `nix derivation show` JSON."""
+    """Output entry in ``nix derivation show`` JSON."""
 
     path: str
     hashAlgo: str
@@ -153,14 +155,14 @@ class NixDerivationOutputShow(TypedDict, total=False):
 
 
 class NixInputDrvShow(TypedDict):
-    """Input derivation entry in `nix derivation show` JSON."""
+    """Input derivation entry in ``nix derivation show`` JSON."""
 
     dynamicOutputs: dict[str, NixInputDrvShow]
     outputs: list[str]
 
 
 class NixDerivationShow(TypedDict):
-    """Complete derivation object in `nix derivation show` JSON."""
+    """Complete derivation object in ``nix derivation show`` JSON."""
 
     args: list[str]
     builder: str
@@ -209,7 +211,7 @@ class Derivation:
 
     @property
     def allow_substitutes(self) -> bool:
-        """`allowSubstitutes`, true unless the derivation says otherwise."""
+        """``allowSubstitutes``, true unless the derivation says otherwise."""
         return bool_attr(self.env, "allowSubstitutes", default=True)
 
     def output_paths(self) -> dict[str, StorePath]:
@@ -219,7 +221,7 @@ class Derivation:
     def selected_output_paths(self, wanted: Collection[str]) -> dict[str, StorePath]:
         """The path of each output that *wanted* names, by name.
 
-        `{"*"}` means every output, which is what a derived path with no
+        ``{"*"}`` means every output, which is what a derived path with no
         output list means. An output with no path is in the answer, with an
         empty path: the name is what asks the store for a realisation.
         """
@@ -244,7 +246,7 @@ class Derivation:
         return result
 
     def fixed_out_address(self) -> ContentAddress | None:
-        """`getDerivationCA` (`misc.cc:91`): the address of the output `out`, when it is fixed."""
+        """``getDerivationCA`` (``misc.cc:91``): the address of the output ``out``, when it is fixed."""
         for o in self.outputs:
             output = DerivationOutput(path=o.path, method=o.hash_algo, hash_digest=o.hash_value)
             if o.output_name == "out" and output.kind is OutputKind.CA_FIXED:
@@ -255,10 +257,10 @@ class Derivation:
     def is_fixed_output(self) -> bool:
         """True when every output takes its path from a hash the derivation names.
 
-        `DerivationType::isFixed` at `derivation-options.hh`. Such a
+        ``DerivationType::isFixed`` at ``derivation-options.hh``. Such a
         derivation has one hash for each output, and that hash does not
-        depend on the derivation at all. `hashDerivationModulo` at
-        `derivations.cc:902` branches on this.
+        depend on the derivation at all. ``hashDerivationModulo`` at
+        ``derivations.cc:902`` branches on this.
         """
         return all(kind is OutputKind.CA_FIXED for kind in self.output_kinds())
 
@@ -266,16 +268,16 @@ class Derivation:
     def is_impure(self) -> bool:
         """True when no existing output of this derivation counts as built.
 
-        `DerivationGoal` at `derivation-goal.cc:87` skips `checkPathValidity`
+        ``DerivationGoal`` at ``derivation-goal.cc:87`` skips ``checkPathValidity``
         for an impure derivation, and the comment there gives the reason: "We
         don't yet have any safe way to cache an impure derivation at this
         step." So Nix builds it every time, and the output of the last build
         is not an answer.
 
         pynixd read the realisation of the last build and answered with it, so
-        a second `nix build` of an impure derivation gave the first output.
-        `impure-derivations.sh:36` of the functional suite states the rule: the
-        builder writes a counter, and the second build must write `1`.
+        a second ``nix build`` of an impure derivation gave the first output.
+        ``impure-derivations.sh:36`` of the functional suite states the rule: the
+        builder writes a counter, and the second build must write ``1``.
         """
         return OutputKind.IMPURE in self.output_kinds()
 
@@ -284,10 +286,10 @@ class Derivation:
         """True when the store holds a realisation for each output of this.
 
         Nix registers a realisation for every output of every derivation while
-        `ca-derivations` is on, at `derivation-builder.cc:1994` and again at
-        `derivation-goal.cc:236`. It asks the setting, and pynixd cannot: a
+        ``ca-derivations`` is on, at ``derivation-builder.cc:1994`` and again at
+        ``derivation-goal.cc:236``. It asks the setting, and pynixd cannot: a
         daemon with the feature off answers "experimental Nix feature
-        'ca-derivations' is disabled" to `RegisterDrvOutput`, and pynixd then
+        'ca-derivations' is disabled" to ``RegisterDrvOutput``, and pynixd then
         discards a good connection as dirty.
 
         So this asks the derivation instead. An output with no path is the one
@@ -297,21 +299,21 @@ class Derivation:
         fixed-output one both name theirs.
 
         **An impure derivation is the exception, and it names no path.** Nix
-        guards the registration with `if (!drv->type().isImpure())` at
-        `derivation-goal.cc:226`, because every build of an impure derivation
+        guards the registration with ``if (!drv->type().isImpure())`` at
+        ``derivation-goal.cc:226``, because every build of an impure derivation
         makes a new output and one id cannot hold two. pynixd registered one
         anyway, and the daemon answered "Trying to register a realisation of
         '...', but we already have another one locally". The refusal made the
         connection dirty, so the pool discarded it and the temporary roots it
-        held stayed in the file. `main:impure-derivations` reaches line 50 of
+        held stayed in the file. ``main:impure-derivations`` reaches line 50 of
         its script with this corrected, and it stopped at line 36 before.
 
         **The question is about the original derivation, and not the resolved
         one.** pynixd fills in a deferred output before it sends the
         derivation, so the resolved one names every path and answers False.
-        The client holds the original, and `queryPartialDerivationOutputMap`
-        at `store-api.cc:406` reads a realisation for each output that the
-        original leaves open. `ca:build` builds `dependentNonCA`, which is
+        The client holds the original, and ``queryPartialDerivationOutputMap``
+        at ``store-api.cc:406`` reads a realisation for each output that the
+        original leaves open. ``ca:build`` builds ``dependentNonCA``, which is
         that derivation.
         """
         if self.is_impure:
@@ -321,26 +323,26 @@ class Derivation:
     def should_resolve(self, *, ca_derivations: bool) -> bool:
         """True when Nix writes a resolved derivation for this one, and builds that.
 
-        `Derivation::shouldResolve` at `derivations.cc:1129`. A derivation with
+        ``Derivation::shouldResolve`` at ``derivations.cc:1129``. A derivation with
         no input derivation has nothing to resolve. After that the type of the
         derivation decides: an input-addressed one resolves only when its
         output is deferred, a floating content-addressed one and an impure one
         always resolve, and a fixed-output one resolves only while the daemon
-        has `ca-derivations` on (`derivations.cc:1134`). An input that is the
+        has ``ca-derivations`` on (``derivations.cc:1134``). An input that is the
         output of a dynamic derivation also makes it resolve.
 
         **An input-addressed output belongs to the hash of the derivation that
         names it.** The resolved derivation is a different derivation, so the
         right path for that output is a different path, and the daemon says so
-        at `derivations.cc:1324`: "derivation has incorrect output ..., should
+        at ``derivations.cc:1324``: "derivation has incorrect output ..., should
         be ...". pynixd stored the resolved form of every derivation that had
-        an input, and the daemon refused each input-addressed one. `main:gc` of
+        an input, and the daemon refused each input-addressed one. ``main:gc`` of
         the functional suite is where that showed: the refused connection went
         out of the pool as dirty, and the temporary root that it held stayed in
         the file.
 
         pynixd still resolves every derivation for the wire, because
-        `BuildDerivation` carries a `BasicDerivation` and that model holds no
+        ``BuildDerivation`` carries a :class:`BasicDerivation` and that model holds no
         input derivation. This decides one thing only: whether the request
         names the path of the resolved derivation or the path of the original
         one.
@@ -356,7 +358,7 @@ class Derivation:
         return True
 
     def to_json(self, drv_path: StorePath | str) -> dict[str, NixDerivationShow]:
-        """Serialize to the same JSON format as `nix derivation show`.
+        """Serialize to the same JSON format as ``nix derivation show``.
 
         Args:
             drv_path: The store path of this .drv file (used as top-level key).
@@ -411,11 +413,11 @@ class Derivation:
         return self.unparse(maskOutputs=False, actualInputs=None)
 
     def compute_store_path(self, name: str) -> StorePath:
-        """`computeStorePath` (`derivations.cc:112`): the path of this derivation's `.drv` as *name*.
+        """``computeStorePath`` (``derivations.cc:112``): the path of this derivation's ``.drv`` as *name*.
 
-        The references are the base path of every input (`infoForDerivation`, `derivations.cc:92`), sources and
+        The references are the base path of every input (``infoForDerivation``, ``derivations.cc:92``), sources and
         derivations, dynamic ones included, in one sorted set. The name is the derivation's own, not an
-        environment variable: a derivation needs none called `name`.
+        environment variable: a derivation needs none called ``name``.
         """
         address = ContentAddress(Method.TEXT, "sha256", hashlib.sha256(drv_bytes(self.serialize())).digest())
         references = {str(p) for p in (*self.input_srcs, *self.input_drvs, *self.dynamic_input_drvs)}
@@ -434,8 +436,8 @@ class Derivation:
     def _has_dynamic_drv_dep(self) -> bool:
         """Check if this derivation depends on outputs of dynamic derivations.
 
-        `hasDynamicDrvDep` (`derivations.cc:632`) asks for a node with
-        children: an input written `([],[])` holds none. nixidae/nixidae#1141.
+        ``hasDynamicDrvDep`` (``derivations.cc:632``) asks for a node with
+        children: an input written ``([],[])`` holds none. nixidae/nixidae#1141.
         """
         return any(node.children for node in self.dynamic_input_drvs.values())
 
@@ -459,7 +461,7 @@ class Derivation:
         Children: ``,([\"out\"],[(\"a\",[...]),(\"b\",[...])])``
 
         The leading comma separates from the preceding path string.
-        `derivations.cc:602` picks the form by whether the node has
+        ``derivations.cc:602`` picks the form by whether the node has
         children, at every depth: a leaf under a dynamic input is a bare
         list too. nixidae/nixidae#1141.
         """
@@ -671,26 +673,26 @@ class Derivation:
 
 
 _STRING_BODY = re.compile(r'(?:[^"\\\n\r\t]++|\\[nrt\\"])*+')
-"""What `parseString` (`aterm.cc:123`) takes: a character that needs no escape, or one of its five escapes.
+"""What ``parseString`` (``aterm.cc:123``) takes: a character that needs no escape, or one of its five escapes.
 
-It stops in front of an unknown escape and of a raw LF, CR or TAB; `_string_error` says which.
+It stops in front of an unknown escape and of a raw LF, CR or TAB; :func:`_string_error` says which.
 """
 _ESCAPED = re.compile(r"\\(.)", re.DOTALL)
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"'}
-"""`escapes` (`aterm.cc:80`)."""
+"""``escapes`` (``aterm.cc:80``)."""
 
 
 _PIECE = 1 << 20
 """The most text one C call of the parser handles: about 6 ms of held GIL.
 
-`parse_drv_bytes` parses a large `.drv` on a worker thread, and a thread
+:func:`parse_drv_bytes` parses a large ``.drv`` on a worker thread, and a thread
 hands the GIL to the event loop only between calls. One regex over a 19.5 MB
 value held it 0.13 s (nixidae/nixidae#1139).
 """
 
 
 def _unescape(body: str) -> str:
-    """The value of an ATerm string body, one `_PIECE` at a time.
+    """The value of an ATerm string body, one :data:`_PIECE` at a time.
 
     A cut never splits an escape: an odd run of backslashes in front of it
     means the last one escapes the character after the cut.
@@ -711,11 +713,11 @@ def _unescape(body: str) -> str:
 
 
 def _unescape_piece(body: str) -> str:
-    """The value of a run of whole escapes, by `str.replace` and not per escape.
+    """The value of a run of whole escapes, by :meth:`str.replace` and not per escape.
 
-    A 23 MB `manifest.json.drv` holds 3.5 million escapes in one `__json`.
+    A 23 MB ``manifest.json.drv`` holds 3.5 million escapes in one ``__json``.
     Handled one at a time in Python, they held the event loop 1.5 s per read
-    (nixidae/nixidae#1139). `\\\\` goes to NUL first, so every backslash left
+    (nixidae/nixidae#1139). ``\\\\`` goes to NUL first, so every backslash left
     starts one escape; no Nix string holds a NUL, and one that does takes the
     slow road.
     """
@@ -728,7 +730,7 @@ def _unescape_piece(body: str) -> str:
 
 
 def _string_error(text: str, pos: int) -> ValueError:
-    """Why `parseString` (`aterm.cc:123`) refuses the string at *pos*, where `_STRING_BODY` stopped."""
+    """Why ``parseString`` (``aterm.cc:123``) refuses the string at *pos*, where :data:`_STRING_BODY` stopped."""
     if pos >= len(text) or (text[pos] == "\\" and pos + 1 >= len(text)):
         return ValueError("unterminated string in derivation")
     if text[pos] == "\\":
@@ -737,10 +739,10 @@ def _string_error(text: str, pos: int) -> ValueError:
 
 
 def _check_monotonic(last: str | None, key: str, describe: Callable[[], str]) -> None:
-    """`checkMonotonic` of Nix master (`derivation/aterm.cc:253`): a set or map is sorted, with no duplicate.
+    """``checkMonotonic`` of Nix master (``derivation/aterm.cc:253``): a set or map is sorted, with no duplicate.
 
-    NIX-DEFECT (#23): 2.35's `parseStrings` (`derivations.cc:303`) and its maps insert into a `std::set` or
-    `std::map`, so a duplicate or an unsorted entry vanishes, and the text that hashes is no longer the text on
+    NIX-DEFECT (#23): 2.35's ``parseStrings`` (``derivations.cc:303``) and its maps insert into a ``std::set`` or
+    ``std::map``, so a duplicate or an unsorted entry vanishes, and the text that hashes is no longer the text on
     disk: one value has several encodings. pynixd refuses them on every version, as master does. Fixed upstream
     by NixOS/nix#16284, after 2.35.
     """
@@ -753,19 +755,19 @@ def _check_monotonic(last: str | None, key: str, describe: Callable[[], str]) ->
 
 
 class _Parser:
-    """`derivation::parse` of Nix master (`aterm.cc:442`): one spelling per derivation, so no whitespace anywhere.
+    """``derivation::parse`` of Nix master (``aterm.cc:442``): one spelling per derivation, so no whitespace anywhere.
 
-    NIX-DEFECT (#23): Nix 2.35's parser (`derivations.cc:224-275`) skips no whitespace either, but takes any
-    `\\x` as `x`, a raw LF in a string, an escape in a store path, a non-canonical store path and trailing input,
+    NIX-DEFECT (#23): Nix 2.35's parser (``derivations.cc:224-275``) skips no whitespace either, but takes any
+    ``\\x`` as ``x``, a raw LF in a string, an escape in a store path, a non-canonical store path and trailing input,
     so one derivation has several encodings and the text that hashes is not the text on disk. pynixd refuses
     them on every version, as master does since NixOS/nix#16284 and NixOS/nix#16287. nixidae/nixidae#1671.
-    Its `parseDerivationOutput` (`derivations.cc:312`) also drops a fixed output's stated path for the one its
+    Its ``parseDerivationOutput`` (``derivations.cc:312``) also drops a fixed output's stated path for the one its
     content address gives, unchecked; pynixd refuses a mismatch, as master does since NixOS/nix#16318. And it
-    takes an input derivation whose path is no `.drv`, or that names no output (`derivations.cc:484`); pynixd
-    refuses both, as master's `aterm.cc:505` does. Last, 2.35's `StructuredAttrs::unparse`
-    (`parsed-derivations.cc`) prints a `__json` it read in its own encoding, so a derivation it reads and
-    writes again can hash differently; pynixd keeps the text, as master's `StructuredAttrs::verbatim`
-    (`parsed-derivations.hh:31`) does.
+    takes an input derivation whose path is no ``.drv``, or that names no output (``derivations.cc:484``); pynixd
+    refuses both, as master's ``aterm.cc:505`` does. Last, 2.35's ``StructuredAttrs::unparse``
+    (``parsed-derivations.cc``) prints a ``__json`` it read in its own encoding, so a derivation it reads and
+    writes again can hash differently; pynixd keeps the text, as master's ``StructuredAttrs::verbatim``
+    (``parsed-derivations.hh:31``) does.
     """
 
     def __init__(self, text: str, drv_name: str | None = None) -> None:
@@ -774,7 +776,7 @@ class _Parser:
         self._drv_name = drv_name
 
     def _peek(self) -> str:
-        """`StringViewStream::peek`; the empty string at the end of input."""
+        """``StringViewStream::peek``; the empty string at the end of input."""
         return self._text[self._pos : self._pos + 1]
 
     def _expect(self, char: str) -> None:
@@ -788,7 +790,7 @@ class _Parser:
         self._pos += len(text)
 
     def _list[T](self, item: Callable[[], T]) -> list[T]:
-        """`parseList` (`aterm.cc:205`)."""
+        """``parseList`` (``aterm.cc:205``)."""
         self._expect("[")
         result: list[T] = []
         if self._peek() == "]":
@@ -806,7 +808,7 @@ class _Parser:
     def _map[K, V](
         self, parse_key: Callable[[], K], parse_value: Callable[[K], V], describe: Callable[[K], str]
     ) -> list[tuple[K, V]]:
-        """`parseMap` (`aterm.cc:273`): `(key,value)` pairs, keys sorted and unique."""
+        """``parseMap`` (``aterm.cc:273``): ``(key,value)`` pairs, keys sorted and unique."""
         pairs: list[tuple[K, V]] = []
 
         def pair() -> None:
@@ -822,9 +824,9 @@ class _Parser:
         return pairs
 
     def parse_string(self) -> str:
-        """`parseString` (`aterm.cc:123`): the builder, its arguments and the environment.
+        """``parseString`` (``aterm.cc:123``): the builder, its arguments and the environment.
 
-        Only `\\n`, `\\r`, `\\t`, `\\\\` and `\\"` are escapes, and a character that has one must use it.
+        Only ``\\n``, ``\\r``, ``\\t``, ``\\\\`` and ``\\"`` are escapes, and a character that has one must use it.
         """
         self._expect('"')
         text = self._text
@@ -843,11 +845,11 @@ class _Parser:
         return _unescape(text[start:scanned])
 
     def parse_unquoted_string(self) -> str:
-        """`parseUnquotedString` (`aterm.cc:166`): output names, store paths and the platform, verbatim.
+        """``parseUnquotedString`` (``aterm.cc:166``): output names, store paths and the platform, verbatim.
 
         NIX-DEFECT (#23): Nix checks nothing else here, so an output name or a platform may hold a NUL, a DEL or
-        a raw LF (the FIXME at `external-formats.cc:52`), and `printUnquotedString` writes a `"` in one that the
-        parser then cannot read back. pynixd copies it: a stricter parser refuses a `.drv` that nix-daemon builds.
+        a raw LF (the FIXME at ``external-formats.cc:52``), and ``printUnquotedString`` writes a ``"`` in one that the
+        parser then cannot read back. pynixd copies it: a stricter parser refuses a ``.drv`` that nix-daemon builds.
         nixidae/nixidae#1671.
         """
         self._expect('"')
@@ -861,7 +863,7 @@ class _Parser:
         return content
 
     def parse_store_path(self) -> StorePath:
-        """`parseStorePath` (`aterm.cc:197`)."""
+        """``parseStorePath`` (``aterm.cc:197``)."""
         return parse_store_path_canonical(self.parse_unquoted_string())
 
     def parse_string_list(self) -> list[str]:
@@ -869,7 +871,7 @@ class _Parser:
         return self._list(self.parse_string)
 
     def parse_string_set(self) -> list[str]:
-        """`parseStrings` (`aterm.cc:286`): output names, verbatim, sorted and with no duplicate."""
+        """``parseStrings`` (``aterm.cc:286``): output names, verbatim, sorted and with no duplicate."""
         items: list[str] = []
 
         def item() -> str:
@@ -882,7 +884,7 @@ class _Parser:
         return items
 
     def parse_store_path_set(self) -> list[StorePath]:
-        """`parseStorePaths` (`aterm.cc:297`): store paths, sorted and with no duplicate."""
+        """``parseStorePaths`` (``aterm.cc:297``): store paths, sorted and with no duplicate."""
         items: list[StorePath] = []
 
         def item() -> StorePath:
@@ -895,7 +897,7 @@ class _Parser:
         return items
 
     def _parse_output(self, output_name: str) -> DrvOutput:
-        """The value of one output (`aterm.cc:488`): path, method and hash, checked by `parseOutput`."""
+        """The value of one output (``aterm.cc:488``): path, method and hash, checked by ``parseOutput``."""
         path = self.parse_unquoted_string()
         self._expect(",")
         hash_algo = self.parse_string()
@@ -906,22 +908,22 @@ class _Parser:
         return output
 
     def parse_outputs(self) -> list[DrvOutput]:
-        """The outputs (`aterm.cc:484`): `(name,path,hashAlgo,hash)` per output, by name."""
+        """The outputs (``aterm.cc:484``): ``(name,path,hashAlgo,hash)`` per output, by name."""
         pairs = self._map(self.parse_unquoted_string, self._parse_output, lambda name: f"output name '{name}'")
         return [output for _, output in pairs]
 
     def _parse_input_drv_path(self) -> StorePath:
-        """An input derivation's path (`aterm.cc:505`): canonical, and a derivation's."""
+        """An input derivation's path (``aterm.cc:505``): canonical, and a derivation's."""
         path = self.parse_store_path()
         if not path.name.endswith(".drv"):
             raise ValueError(f"store path '{magenta(path.name)}' is not a valid derivation path")
         return path
 
     def _parse_node(self, *, dynamic: bool) -> ChildMapNode:
-        """`parseDerivedPathMapNode` (`aterm.cc:400`): `[outs]`, or with dynamic derivations `([outs],[(name,node)])`.
+        """``parseDerivedPathMapNode`` (``aterm.cc:400``): ``[outs]``, or with dynamic derivations ``([outs],[(name,node)])``.
 
-        NIX-DEFECT (#23): a child's output name goes through `parseString` (`aterm.cc:426`), so it takes escapes,
-        while `unparseDerivedPathMapNode` writes it with `printUnquotedString` and every other output name is
+        NIX-DEFECT (#23): a child's output name goes through ``parseString`` (``aterm.cc:426``), so it takes escapes,
+        while ``unparseDerivedPathMapNode`` writes it with ``printUnquotedString`` and every other output name is
         verbatim. pynixd copies it. nixidae/nixidae#1671.
         """
         if not dynamic or self._peek() == "[":
@@ -938,7 +940,7 @@ class _Parser:
         return ChildMapNode(outputs=outputs, children=dict(children))
 
     def parse_input_drvs(self, *, dynamic: bool) -> tuple[dict[StorePath, list[str]], dict[StorePath, ChildMapNode]]:
-        """The input derivations (`aterm.cc:501`): those that name outputs only, and those with a child map."""
+        """The input derivations (``aterm.cc:501``): those that name outputs only, and those with a child map."""
         simple: dict[StorePath, list[str]] = {}
         nested: dict[StorePath, ChildMapNode] = {}
 
@@ -960,7 +962,7 @@ class _Parser:
         return simple, nested
 
     def parse_env(self) -> dict[str, str]:
-        """The environment (`aterm.cc:534`), with `__json` parsed as `StructuredAttrs::tryExtract` does."""
+        """The environment (``aterm.cc:534``), with ``__json`` parsed as ``StructuredAttrs::tryExtract`` does."""
         env = dict(
             self._map(self.parse_string, lambda _key: self.parse_string(), lambda key: f"environment variable '{key}'")
         )
@@ -968,7 +970,7 @@ class _Parser:
         return env
 
     def parse_derivation(self) -> Derivation:
-        """`derivation::parse` (`aterm.cc:442`)."""
+        """``derivation::parse`` (``aterm.cc:442``)."""
         self._expect("D")
         match self._peek():
             case "e":
@@ -1013,7 +1015,7 @@ class _Parser:
 
 
 def outline(parsed: Derivation) -> BasicDerivation:
-    """*parsed* as a `BasicDerivation` with its sources alone: what it is, before its inputs exist."""
+    """*parsed* as a :class:`BasicDerivation` with its sources alone: what it is, before its inputs exist."""
     return BasicDerivation(
         outputs={
             o.name: DerivationOutput(path=o.path, method=o.hash_algo, hash_digest=o.hash_value) for o in parsed.outputs
@@ -1040,7 +1042,7 @@ async def to_basic_derivation(
 
     Args:
         parsed: The parsed .drv file
-        read: Reads an input .drv of the store, `None` when the store has none (`register.DrvReader`):
+        read: Reads an input .drv of the store, ``None`` when the store has none (:obj:`register.DrvReader`):
             the files of a store with files, the NAR objects of a bucket store
         output_cache: Optional {drv_path: {output_name: output_path}} cache
             from the DB to skip reading input .drv files from disk.
@@ -1079,7 +1081,7 @@ async def to_basic_derivation(
 
 
 def from_basic_derivation(basic: BasicDerivation) -> Derivation:
-    """The `Derivation` a daemon makes of a `BuildDerivation` request: no input derivation (`daemon.cc:596`)."""
+    """The :class:`Derivation` a daemon makes of a ``BuildDerivation`` request: no input derivation (``daemon.cc:596``)."""
     return Derivation(
         outputs=[
             DrvOutput(hash_algo=output.method, hash_value=output.hash_digest, output_name=name, path=output.path)
@@ -1094,16 +1096,16 @@ def from_basic_derivation(basic: BasicDerivation) -> Derivation:
 
 
 def parse_drv(content: str, name: str | None = None) -> Derivation:
-    """`derivation::parse`: a `.drv` file's text as a `Derivation`, or `ValueError` with Nix's message.
+    """``derivation::parse``: a ``.drv`` file's text as a :class:`Derivation`, or :exc:`ValueError` with Nix's message.
 
     *name* is the derivation's name, which a fixed output's path is checked against. A file read from a store
-    goes through `parse_drv_bytes`, which always has it.
+    goes through :func:`parse_drv_bytes`, which always has it.
     """
     return _Parser(content, name).parse_derivation()
 
 
 def drv_name(drv_path: StorePath | str) -> str:
-    """`Derivation::nameFromPath` (`derivations.cc`): the name of a `.drv` path, without hash and extension."""
+    """``Derivation::nameFromPath`` (``derivations.cc``): the name of a ``.drv`` path, without hash and extension."""
     return StorePath(str(drv_path)).name[HASH_LEN + 1 :].removesuffix(".drv")
 
 
@@ -1112,11 +1114,11 @@ _INLINE_PARSE_BYTES = 256 * 1024
 
 
 async def parse_drv_bytes(raw: bytes, name: str) -> Derivation:
-    """`parse_drv` of a `.drv` file's bytes, off the event loop when it is large.
+    """:func:`parse_drv` of a ``.drv`` file's bytes, off the event loop when it is large.
 
-    A 23 MB `.drv` parses in 0.29 s. On a worker thread the loop waited at
+    A 23 MB ``.drv`` parses in 0.29 s. On a worker thread the loop waited at
     most 0.15 s for the GIL meanwhile, the length of the longest C call, and
-    `_PIECE` bounds that call (nixidae/nixidae#1139).
+    :data:`_PIECE` bounds that call (nixidae/nixidae#1139).
     """
     if len(raw) < _INLINE_PARSE_BYTES:
         return parse_drv(drv_text(raw), name)
@@ -1128,19 +1130,19 @@ def _parse_bytes(raw: bytes, name: str) -> Derivation:
 
 
 class DerivationFormatError(PynixdError):
-    """A `.drv` on disk that does not parse, with Nix's message (`readDerivationCommon`)."""
+    """A ``.drv`` on disk that does not parse, with Nix's message (``readDerivationCommon``)."""
 
 
 async def read_drv_file(drv_store_path: StorePath | str, layout: StoreLayout) -> Derivation | None:
-    """Read and parse a `.drv` file from the file system of the store.
+    """Read and parse a ``.drv`` file from the file system of the store.
 
     Args:
-        drv_store_path: A whole store path, such as `/nix/store/xxx.drv`.
+        drv_store_path: A whole store path, such as ``/nix/store/xxx.drv``.
         layout: The store that holds it: which directory its paths name,
             and which directory holds the files.
 
     Returns:
-        The parsed derivation, or `None` when the file is not there.
+        The parsed derivation, or ``None`` when the file is not there.
     """
     # The layout's two directories, and not `root / str(drv_store_path).lstrip("/")`.
     #
@@ -1168,9 +1170,9 @@ async def read_drv_file(drv_store_path: StorePath | str, layout: StoreLayout) ->
 
 
 async def parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:
-    """The derivation in *raw*, the bytes of the store path *name*: `readDerivationCommon` (`store-api.cc:1191`).
+    """The derivation in *raw*, the bytes of the store path *name*: ``readDerivationCommon`` (``store-api.cc:1191``).
 
-    An empty file has its own message, the name must be a derivation's (`nameFromPath`), and each format error
+    An empty file has its own message, the name must be a derivation's (``nameFromPath``), and each format error
     names the derivation.
     """
     prefix = f"{store_dir}/"
