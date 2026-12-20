@@ -1,6 +1,6 @@
-"""The shape of a `pynixd state` answer.
+"""The shape of a ``pynixd state`` answer.
 
-The daemon builds a `StateReport` and sends its JSON; the CLI parses the same
+The daemon builds a :class:`StateReport` and sends its JSON; the CLI parses the same
 model back. Every section is optional and unknown keys are ignored, so a
 client reads an older or newer daemon's answer without failing on it.
 """
@@ -12,7 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 WaitReason = Literal["unwanted", "local_slot", "pressure", "no_store", "scheduling"]
-"""What a pending build waits for. `WAITS_FOR` words each one."""
+"""What a pending build waits for. :data:`WAITS_FOR` words each one."""
 
 WAITS_FOR: dict[str, str] = {
     "unwanted": "nothing: every request that wanted it gave up, the next pass cancels it",
@@ -45,7 +45,7 @@ class BuildRow(_Model):
     age_s: float
     store: str | None = None
     requests: dict[int, int | None] = {}
-    """Each live request that wants it, and that request's `max-jobs`."""
+    """Each live request that wants it, and that request's ``max-jobs``."""
     goal_holders: int = 0
     """Goal requests that hold the build, given-up ones included."""
     subscribers: int = 0
@@ -54,7 +54,7 @@ class BuildRow(_Model):
     """Failures per store; a store at the retry limit takes this build no more."""
     building_s: float | None = None
     waits_for: str | None = None
-    """A `WaitReason` for a pending build. A plain string, because a daemon
+    """A :data:`WaitReason` for a pending build. A plain string, because a daemon
     from before the keys sent the sentence itself."""
 
 
@@ -65,7 +65,7 @@ class ClientRow(_Model):
     user: str
     pid: int | None = None
     request: int | None = None
-    """The goal request it runs now: a key of `BuildRow.requests`."""
+    """The goal request it runs now: a key of :attr:`BuildRow.requests`."""
     connected_s: float
     op: str | None = None
     op_s: float | None = None
@@ -82,7 +82,7 @@ class UpstreamRow(_Model):
 
 
 class PoolRow(_Model):
-    """One connection pool of a store: `build` or `transfer`. Issue #97."""
+    """One connection pool of a store: ``build`` or ``transfer``. Issue #97."""
 
     slots: int
     in_use: int = 0
@@ -101,16 +101,16 @@ class LimitRow(_Model):
     cpu_some: float | None = None
     memory_full: float | None = None
     io_full: float | None = None
-    """PSI `avg10`, in percent."""
+    """PSI ``avg10``, in percent."""
     available_mb: int | None = None
     load1: float | None = None
     disk_free_mb: int | None = None
     """Free space of the store's filesystem. nixidae/nixidae#1013."""
     disk_total_mb: int | None = None
     disk_floor_mb: int | None = None
-    """The host's own `min-free`: under it, its Nix collects before builds go on."""
+    """The host's own ``min-free``: under it, its Nix collects before builds go on."""
     disk_room_mb: int | None = None
-    """Free plus reclaimable, less the floor, at the host's last GC plan: an upper bound (`DiskSpace.room_bytes`)."""
+    """Free plus reclaimable, less the floor, at the host's last GC plan: an upper bound (:attr:`DiskSpace.room_bytes`)."""
     disk_room_age_s: float | None = None
 
 
@@ -122,7 +122,7 @@ class StoreRow(_Model):
 
 
 class ExperimentRow(_Model):
-    """One experiment a store has turned on (`pynixd/experiments.py`)."""
+    """One experiment a store has turned on (``pynixd/experiments.py``)."""
 
     store: str
     switch: str
@@ -157,7 +157,7 @@ class Totals(_Model):
 
 class Allocation(_Model):
     site: str
-    """The traceback, innermost frame first, as `file:line` joined by ` <- `."""
+    """The traceback, innermost frame first, as ``file:line`` joined by ``" <- "``."""
     size: int
     count: int
 
@@ -209,5 +209,5 @@ class StateReport(_Model):
     benchmark: Benchmark | None = None
     provisioning: list[ProvisionedRow] | None = None
     federated: dict[str, FederatedError | StateReport] | None = None
-    """Each other store's answer. `FederatedError` first: with unknown keys
-    ignored, `{"error": ...}` would also parse as an empty report."""
+    """Each other store's answer. :class:`FederatedError` first: with unknown keys
+    ignored, ``{"error": ...}`` would also parse as an empty report."""

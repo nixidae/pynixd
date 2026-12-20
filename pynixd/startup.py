@@ -1,6 +1,6 @@
 """The process setup every long-running pynixd needs, whatever program starts it.
 
-`pynixd daemon` and nixkube's central and builder pods each run a `Server`. A step one of them lacked showed as a
+``pynixd daemon`` and nixkube's central and builder pods each run a :class:`Server`. A step one of them lacked showed as a
 fault in that one alone: sg1's central kept containerd's open-files soft limit of 1024 and ran out at 192 SSH sessions
 (nixidae/nixidae#1822), and it ran on the asyncio loop, not uvloop.
 """
@@ -29,11 +29,11 @@ def prepare() -> None:
 
 
 def loop(main: Callable[[], Awaitable[None]]) -> None:
-    """Run *main* on uvloop. Call `prepare` first."""
+    """Run *main* on uvloop. Call :func:`prepare` first."""
     anyio.run(main, backend="asyncio", backend_options={"loop_factory": uvloop.new_event_loop})
 
 
 def run(main: Callable[[], Awaitable[None]]) -> None:
-    """`prepare`, then run *main* on uvloop."""
+    """:func:`prepare`, then run *main* on uvloop."""
     prepare()
     loop(main)
