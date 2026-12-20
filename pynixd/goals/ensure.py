@@ -733,8 +733,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         ``UnkeyedRealisation`` when ``realisation-with-path-not-hash`` is on, and
         a map of ``"<drvHash>!<output>"`` to a whole :class:`Realisation` when it is
         off. Every reader below this line takes the second one:
-        :meth:`_under_the_original_id`, :meth:`_name_the_outputs_of_a_cut_off_build` and
-        :func:`_only_wanted_outputs` all key by the id and read :attr:`Realisation.id`.
+        :meth:`_under_the_original_id` and :func:`_only_wanted_outputs`, which the
+        early cut-off also goes through, key by the id and read :attr:`Realisation.id`.
 
         So this rebuilds the id from the derivation, which is the one thing
         that holds the hash. :func:`output_hashes` is ``staticOutputHashes`` of Nix,

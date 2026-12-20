@@ -69,7 +69,7 @@ async def _the_result_unless_it_stops(goal: EnsureDerivedPathGoal, stop: anyio.E
     different halves. nixidae/nixidae#326: the request took 2.05 s to act on the failure of
     x1, because a failed build waited a 2 s deadline for an output it could
     not have. nixidae/nixidae#325: even at 2.3 ms the freed slot of ``-j1`` still went out
-    first, in the same pass as the completion, so :meth:`Scheduler._assign_to_stores`
+    first, in the same pass as the completion, so :meth:`Placer.assign <pynixd.placement.Placer.assign>`
     now asks :meth:`BuildQueue.nobody_wants` before it assigns. That reads a fact
     rather than winning a race, so the count above does not rest on timing.
 
@@ -403,7 +403,7 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
         build costs no slot. Nix makes every goal of the request first and
         then holds the builders, so ``-j1`` runs one builder and not one goal.
 
-        pynixd holds the builders in :meth:`Scheduler._local_slot_is_full`, which
+        pynixd holds the builders in :func:`~pynixd.placement.local_slot_is_full`, which
         reads the same option of the same client. So this layer needs no
         limit, and the limit it had was a second one on the wrong thing.
 

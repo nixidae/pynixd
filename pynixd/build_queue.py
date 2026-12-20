@@ -203,7 +203,7 @@ class QueuedBuild:
         self._worker: anyio.CancelScope | None = None
         """The scope of the worker that runs this build, from assignment until it ends.
 
-        :meth:`Scheduler._assign_to_stores` makes it before the worker starts, so a
+        :meth:`Scheduler._spawn_worker` makes it before the worker starts, so a
         pass that runs first counts the build as building. A cancel before the
         worker enters the scope cancels it on entry."""
 
@@ -678,12 +678,12 @@ class BuildQueue:
         """Called with each build that ran here or on a builder and succeeded, after its outputs arrived."""
         # Each goal system that met a failed build and did not set
         # `keep-going`. `complete` and `fail` write it, under this lock and
-        # before `Scheduler.trigger`, which is what lets `_assign_to_stores`
+        # before `Scheduler.trigger`, which is what lets `Placer.assign`
         # read a fact rather than win a race. Issue nixidae/nixidae#325.
         self._given_up: set[RequestId] = set()
         # `max-jobs` of each live goal request, `None` for no limit. A build's
         # own `options` are its first client's, and a deduplicated request
-        # brings a limit of its own. `Scheduler._local_slot_is_full` reads
+        # brings a limit of its own. `placement.local_slot_is_full` reads
         # this. Issue #89.
         self._max_jobs: dict[RequestId, int | None] = {}
         self._keeps_going: dict[RequestId, bool] = {}
@@ -1149,7 +1149,7 @@ class BuildQueue:
         freed slot to the next build. Issue nixidae/nixidae#325.
 
         The option set is the one of the client that made the build, which is
-        the same set :meth:`_local_slot_is_full` reads. A build with no options is
+        the same set :func:`~pynixd.placement.local_slot_is_full` reads. A build with no options is
         one that pynixd made itself, and it ends no request.
         """
         if BuildResultStatus(status).is_success:
@@ -1162,7 +1162,7 @@ class BuildQueue:
     def nobody_wants(self, build: QueuedBuild) -> bool:
         """Has every goal system that wanted *build* already given up?
 
-        This is the question :meth:`Scheduler._assign_to_stores` asks before it hands
+        This is the question :meth:`Placer.assign <pynixd.placement.Placer.assign>` asks before it hands
         out a build slot. It is a fact and not a race: the failure that ends a
         request is recorded by :meth:`complete` under this lock, and the scheduling
         pass runs after :meth:`trigger`.

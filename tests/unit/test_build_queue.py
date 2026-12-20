@@ -337,7 +337,7 @@ async def test_a_request_that_finished_is_forgotten() -> None:
 async def test_a_build_with_no_option_set_ends_no_request() -> None:
     """A build that pynixd made itself names no client, so it reads no `keep-going`.
 
-    `_local_slot_is_full` takes the same decision for the same reason: the
+    `local_slot_is_full` takes the same decision for the same reason: the
     request behind such a build named no option set.
     """
     queue = BuildQueue()
