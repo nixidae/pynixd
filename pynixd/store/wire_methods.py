@@ -1,7 +1,7 @@
-"""The abilities of a store that speaks the worker protocol, answered over `execute` and its daemon client.
+"""The abilities of a store that speaks the worker protocol, answered over :meth:`execute` and its daemon client.
 
-Stateless: each class reads only what `Store` has (`execute`, `daemon_client`), so a wire store inherits the ones
-it has with no order to get wrong. `DaemonStore`, `LocalEngineStore` and `BucketStore` take them.
+Stateless: each class reads only what :class:`Store` has (:meth:`execute`, :attr:`daemon_client`), so a wire store inherits the ones
+it has with no order to get wrong. :class:`DaemonStore`, :class:`LocalEngineStore` and :class:`BucketStore` take them.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 
 class WireWrites(WritableStore):
-    """`WritableStore` over the daemon: op 39 and op 44 through `DaemonWrites`, op 42 through `execute`."""
+    """:class:`WritableStore` over the daemon: op 39 and op 44 through :class:`DaemonWrites`, op 42 through :meth:`execute`."""
 
     async def add_to_store(
         self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
@@ -60,7 +60,7 @@ class WireWrites(WritableStore):
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
         """The request carries both wire shapes, and the codec writes the one the peers agreed on
-        (`realisation-with-path-not-hash`)."""
+        (``realisation-with-path-not-hash``)."""
         if realisation.out_path is None:
             raise ValueError(f"realisation {realisation.id} has no output path")
         request = RegisterDrvOutputRequest(
@@ -77,7 +77,7 @@ class WireWrites(WritableStore):
 
 
 class WireIndex(IndexedStore):
-    """`IndexedStore` over `execute`."""
+    """:class:`IndexedStore` over :meth:`execute`."""
 
     async def query_all_valid_paths(self) -> set[StorePath]:
         response: QueryAllValidPathsResponse = await self.execute(QueryAllValidPathsRequest())
@@ -85,7 +85,7 @@ class WireIndex(IndexedStore):
 
 
 class WireBuilds(BuildingStore):
-    """`BuildingStore` over `execute`: the daemon substitutes and plans for the client."""
+    """:class:`BuildingStore` over :meth:`execute`: the daemon substitutes and plans for the client."""
 
     async def ensure_path(self, path: StorePath) -> None:
         """The substitution streams its log lines to the session's client."""

@@ -1,4 +1,4 @@
-"""The store pynixd serves for a `local` spec that reads a database (`docs/design/store-architecture.md`, step 9)."""
+"""The store pynixd serves for a ``local`` spec that reads a database (``docs/design/store-architecture.md``, step 9)."""
 
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ if TYPE_CHECKING:
     from ..config import LocalSocketStoreSpec
 
 type ServedLocalStore = BucketStore | LocalEngineStore
-"""What `local_store_for` builds."""
+"""What :func:`local_store_for` builds."""
 
 
 def local_store_for(spec: LocalSocketStoreSpec) -> ServedLocalStore:
-    """pynixd's own store for *spec*: a `BucketStore` for a `bucket`, else a `LocalEngineStore`.
+    """pynixd's own store for *spec*: a :class:`BucketStore` for a ``bucket``, else a :class:`LocalEngineStore`.
 
-    A spec pynixd does not manage is a relay (`LocalStore`), which reads no database: `spec.to_store` builds it.
+    A spec pynixd does not manage is a relay (:class:`LocalStore`), which reads no database: ``spec.to_store`` builds it.
     """
     if not spec.owned:
         raise ValueError(

@@ -39,7 +39,7 @@ _SELF_HEAL_ROUNDS: Final[int] = 4
 after it reported the path valid. Issue #887."""
 
 _INVALID_PATH = re.compile(r"path '(?:\x1b\[[0-9;]*m)?([^'\x1b]+)(?:\x1b\[[0-9;]*m)?' is not valid")
-"""`InvalidPath` of Nix (`src/libstore/store-api.cc`), coloured or not."""
+"""``InvalidPath`` of Nix (``src/libstore/store-api.cc``), coloured or not."""
 
 
 @dataclass(slots=True)
@@ -51,7 +51,7 @@ class _Flight:
 class Flights:
     """The paths that copies are sending to each store now, so two copies do not send one path at once.
 
-    sg1's central blocked a worker thread per concurrent import of one path in `flock`, and 38 imports
+    sg1's central blocked a worker thread per concurrent import of one path in ``flock``, and 38 imports
     of one input took all of its threads (nixidae/nixidae#1643). A copy waits for every flight it
     shares before it sends, because nix-daemon refuses a path whose reference it does not hold yet.
     """
@@ -98,11 +98,11 @@ def _refused_as_invalid(e: BaseException) -> str | None:
 def _referenced_first(infos: list[ValidPathInfo]) -> list[ValidPathInfo]:
     """*infos*, each after every path of *infos* that it references.
 
-    nix-daemon registers the paths of `AddMultipleToStore` in the order they
-    arrive, and refuses one whose reference it does not hold: `path '...' is
-    not valid`. `copyPaths` in `src/libstore/store-api.cc` sorts with
-    `topoSortPaths` for this. The SQLite closure query orders by
-    `ValidPaths.id`, and a path registered again after a delete gets an id
+    nix-daemon registers the paths of ``AddMultipleToStore`` in the order they
+    arrive, and refuses one whose reference it does not hold: ``path '...' is
+    not valid``. ``copyPaths`` in ``src/libstore/store-api.cc`` sorts with
+    ``topoSortPaths`` for this. The SQLite closure query orders by
+    ``ValidPaths.id``, and a path registered again after a delete gets an id
     above its referrers' (nixidae/nixidae#897).
     """
     by_path = {info.path: info for info in infos}
@@ -142,24 +142,24 @@ async def stream_paths_store_to_store(
     """Copy paths from src store to dst via streaming, querying closure first.
 
     Bypasses the normal handle() path, so we update dst knowledge manually.
-    Only transfers paths that dst doesn't already have. With `substitute`,
+    Only transfers paths that dst doesn't already have. With *substitute*,
     dst first fetches what its own substituters hold, and only the rest
     crosses this link.
 
-    `peer_store_id` names the non-local side of this transfer and
-    `direction` says which way it flows relative to the local store
+    *peer_store_id* names the non-local side of this transfer and
+    *direction* says which way it flows relative to the local store
     ("in" is into it, "out" is out of it), so the movement is counted
     per store. Both come together or neither does: the function cannot
     tell which side is local on its own. The count sums the NAR sizes
     of the infos already walked, after the already-valid filter, so
     only moved bytes count and no byte loop is touched.
 
-    With `flights`, a path another copy sends to dst now is not sent
+    With *flights*, a path another copy sends to dst now is not sent
     again: this copy waits for it, and sends it only if that copy failed.
 
-    With `admit`, a path of the closure that dst lacks and `admit` refuses fails the copy before any byte
+    With *admit*, a path of the closure that dst lacks and *admit* refuses fails the copy before any byte
     moves: a build pod's outputs may refer only to paths central holds or that it takes from a pod
-    (`build_grant.admitted`, nixidae/nixidae#1560).
+    (``build_grant.admitted``, nixidae/nixidae#1560).
 
     Answers the NAR bytes it moved.
     """
@@ -242,7 +242,7 @@ async def _stream_checked(
     peer_store_id: str | None,
     direction: Literal["in", "out"] | None,
 ) -> int:
-    """Steps 3 and 4 of `stream_paths_store_to_store` for one selection, answering the NAR bytes moved."""
+    """Steps 3 and 4 of :func:`stream_paths_store_to_store` for one selection, answering the NAR bytes moved."""
     if not to_transfer:
         return 0
 

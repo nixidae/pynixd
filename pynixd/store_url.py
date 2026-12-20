@@ -1,10 +1,10 @@
 """Substituter URLs, and the store spec each one opens: Nix's store registry.
 
-Nix maps a URL scheme to a store config (`Implementations`,
-`store-registration.hh:54`). Here a scheme maps to a function from the parsed
+Nix maps a URL scheme to a store config (``Implementations``,
+``store-registration.hh:54``). Here a scheme maps to a function from the parsed
 URL to a spec. A scheme with no entry, or a parameter its entry does not
-read, gives `None`, and the daemon answers for that substituter: pynixd never
-drops a setting the user wrote. `docs/design/store-model.md`.
+read, gives ``None``, and the daemon answers for that substituter: pynixd never
+drops a setting the user wrote. ``docs/design/store-model.md``.
 """
 
 from __future__ import annotations
@@ -56,12 +56,12 @@ log = structlog.get_logger(__name__)
 _LOOPBACK_HOSTS: Final = frozenset({"127.0.0.1", "::1", "localhost"})
 _SUBSTITUTER_PARAMS: Final = frozenset({"trusted", "priority", "want-mass-query"})
 _BINARY_CACHE_PARAMS: Final = frozenset({"store"})
-"""What each binary cache reads beside a substituter's own: `StoreDirConfig::storeDir`."""
+"""What each binary cache reads beside a substituter's own: ``StoreDirConfig::storeDir``."""
 
 
 @dataclass(frozen=True, slots=True)
 class StoreReference:
-    """A store URL taken apart, as Nix's `StoreReference` (`store-reference.hh`)."""
+    """A store URL taken apart, as Nix's ``StoreReference`` (``store-reference.hh``)."""
 
     scheme: str
     authority: str
@@ -70,11 +70,11 @@ class StoreReference:
 
     @classmethod
     def parse(cls, url: str) -> StoreReference:
-        """*url* in parts, as `StoreReference::parse` (`store-reference.cc:72`) reads it; `StoreURLError` where Nix
+        """*url* in parts, as ``StoreReference::parse`` (``store-reference.cc:72``) reads it; :exc:`StoreURLError` where Nix
         refuses it.
 
-        A URL that `parseURL` reads keeps its scheme as written: `urlsplit` lowers its case, and Nix's store registry
-        matches it exactly. Any other text takes Nix's fallback (`_fallback`).
+        A URL that ``parseURL`` reads keeps its scheme as written: :func:`urlsplit` lowers its case, and Nix's store registry
+        matches it exactly. Any other text takes Nix's fallback (:meth:`_fallback`).
         """
         if url_error(url) is not None:
             return cls._fallback(url)
@@ -86,13 +86,13 @@ class StoreReference:
 
     @classmethod
     def _fallback(cls, url: str) -> StoreReference:
-        """`StoreReference::parse` on text `parseURL` refuses (`store-reference.cc:86`), its query split off at the
-        first `?`.
+        """``StoreReference::parse`` on text ``parseURL`` refuses (``store-reference.cc:86``), its query split off at the
+        first ``?``.
 
-        `auto` or nothing is the configured store, and `daemon` or `local` alone the machine's: each keeps no scheme,
-        and its word stays as the path. With parameters, `daemon` and `local` are the unix and the local store. Text
-        with a `/` and no `://` names the local store at that root, made absolute and percent-encoded. An authority
-        that is an IPv6 address without brackets gets its brackets, and a zone id after a bare `%` gets its `%`
+        ``auto`` or nothing is the configured store, and ``daemon`` or ``local`` alone the machine's: each keeps no scheme,
+        and its word stays as the path. With parameters, ``daemon`` and ``local`` are the unix and the local store. Text
+        with a ``/`` and no ``://`` names the local store at that root, made absolute and percent-encoded. An authority
+        that is an IPv6 address without brackets gets its brackets, and a zone id after a bare ``%`` gets its ``%``
         escaped.
         """
         base, _, query = url.partition("?")
@@ -128,16 +128,16 @@ def _is_ipv6(address: str) -> bool:
 
 
 class StoreURLError(ValueError):
-    """Nix refuses the store URL: `StoreReference::parse` throws `UsageError`."""
+    """Nix refuses the store URL: ``StoreReference::parse`` throws ``UsageError``."""
 
 
 def _flag(value: str | None) -> bool | None:
-    """Nix's boolean setting: `true`, `1`, `false`, `0`; `None` for anything else."""
+    """Nix's boolean setting: ``true``, ``1``, ``false``, ``0``; ``None`` for anything else."""
     return {None: False, "true": True, "1": True, "false": False, "0": False}.get(value)
 
 
 def _substituter_settings(ref: StoreReference, known: frozenset[str]) -> dict[str, object] | None:
-    """`trusted`, `priority` and `want-mass-query` from *ref*, or `None` for a parameter outside *known* or a bad value."""
+    """``trusted``, ``priority`` and ``want-mass-query`` from *ref*, or ``None`` for a parameter outside *known* or a bad value."""
     if not set(ref.params) <= known | _SUBSTITUTER_PARAMS:
         return None
     trusted = _flag(ref.params.get("trusted"))
@@ -211,9 +211,9 @@ def _unix(ref: StoreReference) -> StoreSpecBase | None:
 
 
 def _local(ref: StoreReference) -> StoreSpecBase | None:
-    """Nix's `LocalStoreConfig` at a chroot root (`local-fs-store.cc:21`), as a store that only substitutes.
+    """Nix's ``LocalStoreConfig`` at a chroot root (``local-fs-store.cc:21``), as a store that only substitutes.
 
-    `?root=` wins over the path, as in Nix. With neither, it is the machine's own store, and the daemon answers.
+    ``?root=`` wins over the path, as in Nix. With neither, it is the machine's own store, and the daemon answers.
     """
     settings = _substituter_settings(ref, frozenset({"root"}))
     root = ref.params["root"] if "root" in ref.params else unquote(ref.authority + ref.path)
@@ -226,7 +226,7 @@ def _local(ref: StoreReference) -> StoreSpecBase | None:
 
 
 _S3_PARAMS: Final = frozenset({"profile", "region", "scheme", "endpoint", "addressing-style"})
-"""What `S3BinaryCacheStoreConfig` reads on a read (`s3-binary-cache-store.hh`); `versionId` stays with the daemon."""
+"""What ``S3BinaryCacheStoreConfig`` reads on a read (``s3-binary-cache-store.hh``); ``versionId`` stays with the daemon."""
 
 
 def _s3(ref: StoreReference) -> StoreSpecBase | None:
@@ -266,15 +266,15 @@ _SSH_NG_PARAMS: Final = frozenset(
     {"ssh-key", "base64-ssh-public-host-key", "compress", "remote-program", "remote-store"}
 )
 SSH_NG_CONFIG_FILES: tuple[str, ...] = OPENSSH_CONFIG_FILES
-"""The OpenSSH config files an `ssh-ng://` substituter reads, as Nix's `ssh` does; a test points it elsewhere."""
+"""The OpenSSH config files an ``ssh-ng://`` substituter reads, as Nix's ``ssh`` does; a test points it elsewhere."""
 SSH_NG_CONNECT_TIMEOUT: Final = 10.0
 """A dead host fails a substituter's start in this many seconds, not TCP's two minutes."""
 
 
 def _host_public_key(encoded: str | None) -> str | None:
-    """`base64-ssh-public-host-key` as an OpenSSH key line; `ValueError` when it has not that shape.
+    """``base64-ssh-public-host-key`` as an OpenSSH key line; :exc:`ValueError` when it has not that shape.
 
-    The shape only: `asyncssh` parses the key at connect, so the daemon does
+    The shape only: :mod:`asyncssh` parses the key at connect, so the daemon does
     not load it.
     """
     if not encoded:
@@ -289,7 +289,7 @@ def _host_public_key(encoded: str | None) -> str | None:
 
 
 def _ssh_ng(ref: StoreReference) -> StoreSpecBase | None:
-    """Nix's `SSHStoreConfig` (`ssh-store.hh`), as a store that only substitutes."""
+    """Nix's ``SSHStoreConfig`` (``ssh-store.hh``), as a store that only substitutes."""
     settings = _substituter_settings(ref, _SSH_NG_PARAMS)
     compress = _flag(ref.params.get("compress"))
     key = ref.params.get("ssh-key")
@@ -356,10 +356,10 @@ SCHEMES: Final[Mapping[str, Callable[[StoreReference], StoreSpecBase | None]]] =
 
 
 def spec_for(url: str) -> StoreSpecBase | None:
-    """The spec *url* opens, its `store_id` derived from the URL; `None` when the daemon answers for it.
+    """The spec *url* opens, its :attr:`store_id` derived from the URL; ``None`` when the daemon answers for it.
 
     Pure: it reads no file and opens nothing, so a caller may use it only to
-    compare `reference_key`s.
+    compare :meth:`reference_key`\\ s.
     """
     base = url.partition("?")[0]
     if "://" not in base and "/" in base and not base.startswith("/"):
@@ -375,7 +375,7 @@ def spec_for(url: str) -> StoreSpecBase | None:
 
 
 def reference_key(url: str) -> object | None:
-    """The `reference_key` of the store *url* opens, or `None` when the daemon answers for it."""
+    """The :meth:`reference_key` of the store *url* opens, or ``None`` when the daemon answers for it."""
     spec = spec_for(url)
     return None if spec is None else spec.reference_key()
 
@@ -385,7 +385,7 @@ def is_own_cache(url: str, settings: PynixdSettings) -> bool:
 
     A node's nix.conf can list it, for Nix. As a substituter of pynixd, a
     narinfo miss there asks pynixd itself, joins the race it is part of, and
-    waits on itself. With a 2 s `substitution_query_timeout` that cost 2 s on
+    waits on itself. With a 2 s :attr:`substitution_query_timeout` that cost 2 s on
     every new local build on dynhetz, 675 timeouts in 30 minutes
     (nixidae/nixidae#1125); with none, it never ends.
     """
@@ -398,9 +398,9 @@ def is_own_cache(url: str, settings: PynixdSettings) -> bool:
 
 
 def substituter_spec(url: str, settings: PynixdSettings, *, prefix: str = "") -> StoreSpecBase | None:
-    """The spec of a backend for the substituter *url*, or `None` when the daemon answers for it.
+    """The spec of a backend for the substituter *url*, or ``None`` when the daemon answers for it.
 
-    `None` also for this pynixd's own cache, and for a `file://` directory
+    ``None`` also for this pynixd's own cache, and for a ``file://`` directory
     pynixd cannot read: the daemon may read it.
     """
     spec = spec_for(url)

@@ -1,11 +1,11 @@
-"""The `execute` of a native store: each wire request to the plain method that answers it.
+"""The :func:`execute` of a native store: each wire request to the plain method that answers it.
 
-A native store (`docs/design/store-interface.md`) overrides Nix's plain
+A native store (``docs/design/store-interface.md``) overrides Nix's plain
 methods and has no wire of its own. What it does not override answers as Nix's
-base `Store` does, where Nix gives one. A handler still forwards a client's op as
+base ``Store`` does, where Nix gives one. A handler still forwards a client's op as
 a request, so this maps each request to the method and the answer back to the
-response. A row answers only when the store overrides its method: `Store`'s
-own method asks `execute`, which is this function, and would loop.
+response. A row answers only when the store overrides its method: :class:`Store`'s
+own method asks :func:`execute`, which is this function, and would loop.
 """
 
 from __future__ import annotations
@@ -34,9 +34,9 @@ if TYPE_CHECKING:
 
 
 async def execute(store: Store, request: WireRequest) -> WireResponse | None:
-    """The response of *store*'s plain method to *request*; `OpNotImplementedError` for an op it does not override.
+    """The response of *store*'s plain method to *request*; :exc:`OpNotImplementedError` for an op it does not override.
 
-    `None` is the answer to a hash part the store does not hold, as `QueryPathFromHashPart` has no empty response.
+    ``None`` is the answer to a hash part the store does not hold, as ``QueryPathFromHashPart`` has no empty response.
     """
     kind = type(store)
     if isinstance(request, IsValidPathRequest) and kind.is_valid_path is not Store.is_valid_path:
