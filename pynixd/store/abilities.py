@@ -122,6 +122,17 @@ class LocalFSStore(Ability):
         """Where *path*'s files are on this machine."""
 
 
+class InPlaceStore(Ability):
+    """A substituter whose paths' files are already in the local store: a substitution registers them, and writes
+    and deletes no file. pynixd's own (nixidae/nixidae#1975)."""
+
+    operation_name = "Substituting in place"
+
+    @abstractmethod
+    async def closure_infos(self, path: StorePath) -> list[ValidPathInfo]:
+        """The info of each path in *path*'s closure, *path* included."""
+
+
 class GcStore(Ability):
     """Collects garbage and keeps roots: Nix's ``GcStore`` and ``IndirectRootStore``."""
 

@@ -25,7 +25,7 @@ from .exceptions import NarGone, OpNotImplementedError, leaves
 from .serde import StorePath
 from .session import NO_SESSION, SharedGroup, detached
 from .store import is_binary_cache
-from .store.abilities import LocalFSStore
+from .store.abilities import InPlaceStore, LocalFSStore
 from .store.engine_store import write_router
 from .store_url import reference_key
 from .substituters import ClientSubstituters, Substituter
@@ -782,6 +782,13 @@ class SubstitutionQueue:
         # A store on this machine gives its files, which the kernel copies: on btrfs and XFS that shares the
         # extents. The NAR stays the fallback and is read only when the daemon takes the import.
         source = candidate.substituter.store
+        if isinstance(source, InPlaceStore):
+            # The files are in place already (nixidae/nixidae#1975): an import would delete the path first.
+            await write_router(self.ctx.local_store).register_in_place(
+                await source.closure_infos(candidate.store_path or path),
+                dont_check_sigs=candidate.substituter.trusted or checked,
+            )
+            return
         tree = source.files_of(candidate.store_path or path) if isinstance(source, LocalFSStore) else None
         async with Pieces(self._nar_pieces(path, candidate)) as nar:
             await write_router(self.ctx.local_store).import_nar(

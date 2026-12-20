@@ -41,6 +41,7 @@ from .config import (
     HTTPBinaryCacheSpec,
     LocalBinaryCacheSpec,
     LocalStoreSubstituterSpec,
+    NixkubeStoreRequestSpec,
     S3BinaryCacheSpec,
     SSHSubprocessStoreSpec,
 )
@@ -225,6 +226,19 @@ def _local(ref: StoreReference) -> StoreSpecBase | None:
     return LocalStoreSubstituterSpec.model_validate({"store_id": StoreId(name), "store_path": store_path, **settings})
 
 
+def _nixkube_store_request(ref: StoreReference) -> StoreSpecBase | None:
+    """nixkube's store-request socket at an absolute path (nixidae/nixidae#1975); priority 0, as any store but a cache."""
+    settings = _substituter_settings(ref, frozenset())
+    socket_path = unquote(ref.authority + ref.path)
+    if settings is None or not socket_path.startswith("/"):
+        return None
+    settings.setdefault("priority", 0.0)
+    name = _name("nixkube-store-request", socket_path, "trusted" if settings["trusted"] else "")
+    return NixkubeStoreRequestSpec.model_validate(
+        {"store_id": StoreId(name), "socket_path": Path(posixpath.normpath(socket_path)), **settings}
+    )
+
+
 _S3_PARAMS: Final = frozenset({"profile", "region", "scheme", "endpoint", "addressing-style"})
 """What ``S3BinaryCacheStoreConfig`` reads on a read (``s3-binary-cache-store.hh``); ``versionId`` stays with the daemon."""
 
@@ -348,6 +362,7 @@ SCHEMES: Final[Mapping[str, Callable[[StoreReference], StoreSpecBase | None]]] =
         "file": _file,
         "unix": _unix,
         "local": _local,
+        "nixkube-store-request": _nixkube_store_request,
         "ssh-ng": _ssh_ng,
         "s3": _s3,
     }

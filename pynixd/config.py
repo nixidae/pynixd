@@ -71,6 +71,7 @@ if TYPE_CHECKING:
         LocalBinaryCacheStore,
         LocalStore,
         LocalStoreSubstituter,
+        NixkubeStoreRequest,
         S3BinaryCacheStore,
         SSHSocketStore,
         SSHSubprocessStore,
@@ -1107,6 +1108,31 @@ class LocalStoreSubstituterSpec(StoreSpecBase):
         from .store import LocalStoreSubstituter
 
         return LocalStoreSubstituter(self.model_copy(update={"store_id": StoreId(store_id)}))
+
+
+class NixkubeStoreRequestSpec(StoreSpecBase):
+    """nixkube's store-request socket (nixidae/nixidae#1970) as a substituter: `nixkube-store-request://<socket>`.
+
+    Only a substituter URL makes one (`store_url`), so no configuration file names this type. nixidae/nixidae#1975.
+    """
+
+    store_class = "NixkubeStoreRequest"
+
+    type: Literal["nixkube-store-request"] = "nixkube-store-request"
+    socket_path: Path
+    no_schedule: bool = True
+    gc_enabled: bool = False
+    probe: bool | None = False
+
+    def reference_key(self) -> object | None:
+        """The socket, the trust and `want-mass-query`."""
+        return ("nixkube-store-request", self.socket_path, self.trusted, self.want_mass_query)
+
+    def to_store(self, store_id: str) -> NixkubeStoreRequest:
+        """Build a ``NixkubeStoreRequest`` from this spec."""
+        from .store import NixkubeStoreRequest
+
+        return NixkubeStoreRequest(self.model_copy(update={"store_id": StoreId(store_id)}))
 
 
 class ReverseStoreSpec(StoreSpecBase):

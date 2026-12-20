@@ -13,6 +13,7 @@ from enum import Enum, auto
 from functools import partial
 from typing import TYPE_CHECKING
 
+import anyio
 from anyio.lowlevel import checkpoint
 
 from nix_daemon_protocol.add_build_log import AddBuildLogResponse
@@ -500,6 +501,43 @@ class EngineWrites:
             tree=tree if self.engine.keeps_files else None,
         )
 
+    async def register_in_place(self, infos: Sequence[ValidPathInfo], *, dont_check_sigs: bool) -> None:
+        """Paths whose files an in-place substituter already put in the store: registered, no file written or deleted.
+
+        nixidae/nixidae#1975. The ones already valid stay as they are. Each needs its files, so a substituter that
+        answered and did not place them fails here and registers nothing.
+        """
+        for info in infos:
+            await self.refuse(pynixd_import(info))
+        held = await self.engine.query_valid_paths(str(info.path) for info in infos)
+        new = [info for info in infos if info.path not in held]
+        if not new:
+            return
+        settings = await self.engine.settings()
+        if not dont_check_sigs and settings.require_sigs:
+            for info in new:
+                try:
+                    self.engine.check_signatures(info, settings, {}, [])
+                except AddError as error:
+                    raise PynixdError(
+                        f"{error}; an in-place substituter's registration has no signatures, so its URL needs"
+                        " `?trusted=1`"
+                    ) from error
+        files = self.engine.layout.real_store_dir
+        if missing := [str(info.path) for info in new if not await anyio.Path(files / info.path.name).exists()]:
+            raise PynixdError(f"pynixd cannot register '{missing[0]}': the substituter did not put its files in place")
+        roots = self.engine.temp_roots()
+        try:
+            for info in new:
+                if not await roots.add(info.path):
+                    raise AddError(f"pynixd cannot write a temporary root for '{info.path}'")
+            await self.engine.register_valid_paths(new)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await roots.close()
+        for info in new:
+            self.remember(info)
+
 
 @dataclass(frozen=True)
 class RelayWrites:
@@ -627,6 +665,12 @@ class RelayWrites:
         """A NAR pynixd itself fetched or received. The daemon takes the NAR; *tree* is the engine's alone."""
         with detached():
             await self.daemon.add_to_store(info, source, dont_check_sigs=dont_check_sigs, repair=repair)
+
+    async def register_in_place(self, infos: Sequence[ValidPathInfo], *, dont_check_sigs: bool) -> None:
+        """A daemon has no op that registers files already in place: only pynixd's engine does it."""
+        del dont_check_sigs
+        paths = ", ".join(str(info.path) for info in infos[:1])
+        raise PynixdError(f"pynixd cannot register '{paths}' in place: the store is a relay to a Nix daemon")
 
 
 type StoreWrites = EngineWrites | RelayWrites

@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from .local_binary_cache import LocalBinaryCacheStore as LocalBinaryCacheStore
     from .local_daemon import LocalStore as LocalStore
     from .local_store_substituter import LocalStoreSubstituter as LocalStoreSubstituter
+    from .nixkube_store_request import NixkubeStoreRequest as NixkubeStoreRequest
     from .postgres import open_postgres_db as open_postgres_db
     from .reverse import ReverseStore as ReverseStore
     from .s3_binary_cache import (
@@ -65,6 +66,7 @@ ORIGIN: dict[str, str] = {
     "LocalSocketStore": "local",
     "LocalStore": "local_daemon",
     "LocalStoreSubstituter": "local_store_substituter",
+    "NixkubeStoreRequest": "nixkube_store_request",
     "ProbeState": "scheduled",
     "ScheduledStore": "scheduled",
     "ReverseStore": "reverse",
@@ -89,6 +91,7 @@ __all__ = [
     "LocalSocketStore",
     "LocalStore",
     "LocalStoreSubstituter",
+    "NixkubeStoreRequest",
     "ProbeState",
     "ReverseStore",
     "S3BinaryCacheStore",
