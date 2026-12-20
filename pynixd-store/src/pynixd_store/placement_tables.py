@@ -1,7 +1,7 @@
-"""pynixd's placement trace tables in the store database: `PynixdPlacementDecision` and `PynixdPlacementCandidate`.
+"""pynixd's placement trace tables in the store database: ``PynixdPlacementDecision`` and ``PynixdPlacementCandidate``.
 
-The scheduler's trace (`pynixd/placement_trace.py`) builds the rows; this
-module holds the transactions, and `sql/placement.py` the statements. A caller
+The scheduler's trace (``pynixd/placement_trace.py``) builds the rows; this
+module holds the transactions, and ``sql/placement.py`` the statements. A caller
 never holds a connection.
 """
 
@@ -24,7 +24,7 @@ class Decision(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class DecisionWrite:
-    """One decision row, and its candidate rows without their leading `decisionId`."""
+    """One decision row, and its candidate rows without their leading ``decisionId``."""
 
     decision: Decision
     row: tuple[object, ...]
@@ -47,7 +47,7 @@ class PlacementTables:
         """Write *writes* in order, in one transaction; answer the decisions written.
 
         A decision's row id is set as it is inserted, so a link later in the
-        same list finds it. A refused transaction raises `DatabaseError`, and
+        same list finds it. A refused transaction raises :exc:`DatabaseError`, and
         the caller clears the ids it set.
         """
         written = 0

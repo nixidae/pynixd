@@ -1,7 +1,7 @@
-"""The builder machines the provisioner started, in the store database: `PynixdProvisionedInstance`. nixidae/nixidae#1198.
+"""The builder machines the provisioner started, in the store database: ``PynixdProvisionedInstance``. nixidae/nixidae#1198.
 
-`pynixd/provisioning/` decides and calls the provider; this module holds the
-transactions, and `sql/provisioning.py` the statements. A row is written
+``pynixd/provisioning/`` decides and calls the provider; this module holds the
+transactions, and ``sql/provisioning.py`` the statements. A row is written
 before the provider is asked, so a pynixd that dies between the two finds the
 row at its next start and ends the machine. A join token is stored as its
 SHA-256 only.
@@ -81,7 +81,7 @@ class ProvisioningTables:
         """Every instance not ended, oldest first.
 
         A plain read, not a write transaction: the write lock waits behind
-        every writer of `db.sqlite`, and under a burst of builds it fails at
+        every writer of ``db.sqlite``, and under a burst of builds it fails at
         the 30 s busy timeout (nixidae/nixidae#1582).
         """
         async with self._db.connection() as session:

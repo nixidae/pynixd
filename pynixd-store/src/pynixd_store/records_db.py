@@ -1,6 +1,6 @@
-"""What pynixd's instance records read of a database: `InstanceState` and its tables.
+"""What pynixd's instance records read of a database: :class:`InstanceState` and its tables.
 
-A store database (`LocalStoreDB`) is one. So is `InstanceDB`, the file a relay keeps them in: a relay's store
+A store database (:class:`LocalStoreDB`) is one. So is :class:`InstanceDB`, the file a relay keeps them in: a relay's store
 database is its daemon's, which pynixd does not write.
 """
 

@@ -1,6 +1,6 @@
-"""Path locks held in this process, for a store with no files on disk to `flock` (nixidae/nixidae#1843).
+"""Path locks held in this process, for a store with no files on disk to ``flock`` (nixidae/nixidae#1843).
 
-`add.PathLock` locks `<path>.lock` with `flock`, which every Nix on the machine honours. A store kept in a bucket
+``add.PathLock`` locks ``<path>.lock`` with ``flock``, which every Nix on the machine honours. A store kept in a bucket
 has no such file. With one writer per bucket, the writer's own process is the only one that adds, so a lock in
 the process is enough. A second writer needs a lock in the database instead.
 """
@@ -31,7 +31,7 @@ class PathLocks:
 
     @asynccontextmanager
     async def hold(self, path: str) -> AsyncIterator[None]:
-        """*path*'s lock, for the body of the `async with`."""
+        """*path*'s lock, for the body of the ``async with``."""
         held = self._held.setdefault(path, _Held())
         held.users += 1
         try:
