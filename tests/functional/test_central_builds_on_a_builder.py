@@ -16,6 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
 import asyncssh
 import pytest
 
@@ -24,6 +25,7 @@ from pynixd import Server
 from pynixd.config import LocalBinaryCacheSpec, S3BinaryCacheSpec, SSHSubprocessStoreSpec
 from pynixd.store import SSHSubprocessStore, local_store_for
 from pynixd_store.store_path import StorePath
+from tests._conftest import planner
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.s3_bucket import s3_bucket
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -152,3 +154,71 @@ async def test_central_builds_on_its_builder_from_an_input_only_central_holds(
     assert f"{text} {added} {dep}\n".encode() in nar
     if kind is not Central.MANAGED:
         assert not any((central_root / "nix" / "store").glob("*-*"))
+
+
+@pytest.mark.parametrize("kind", list(Central))
+async def test_planners_at_once_on_central_s_builder_reach_central_whole(
+    kind: Central, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sg1's planners: central sends each to its builder, which adds a chain of `.drv` files that central pulls back.
+
+    `tests/_conftest/planner.py`. Only the builder offers `recursive-nix`, so central builds none of them.
+    """
+    key = tmp_path / "central.sec"
+    key.write_text(await _nix("key", "generate-secret", "--key-name", "central"))  # noqa: ASYNC240 -- test setup
+    ssh_key = asyncssh.generate_private_key("ssh-ed25519")
+    admin_keys = tmp_path / "admin_keys"
+    admin_keys.write_bytes(ssh_key.export_public_key())  # noqa: ASYNC240 -- test setup
+    builder_store = local_store_for(
+        make_test_spec(
+            store_id="b-local",
+            store_path=tmp_path / "builder",
+            no_probe=True,
+            nix_config=for_test_store(substituters=(), experimental_features=("recursive-nix",)),
+        )
+    )
+    nix = str(Path(*Path(NIX_BIN).resolve().parts[:4]))
+    async with Server(
+        stores={StoreId("local"): builder_store}, ssh_port=0, http_port=None, ssh_admin_keys=[admin_keys]
+    ) as builder:
+        remote = SSHSubprocessStore(
+            SSHSubprocessStoreSpec(
+                store_id=StoreId("builder-b"),
+                host="127.0.0.1",
+                port=builder.port,
+                username=builder.username,
+                client_keys=[ssh_key],
+                known_hosts="accept-any",
+                nix_bin=str(NIX_BIN),
+                monitor=False,
+            )
+        )
+        with (
+            _central(kind, tmp_path / "central", key, tmp_path, monkeypatch) as central,
+            tempfile.TemporaryDirectory(prefix="pynixd-central-") as directory,
+        ):
+            sock = Path(directory) / "sock"
+            async with Server(
+                stores={StoreId("local"): central, StoreId("builder-b"): remote},
+                unix_path=sock,
+                ssh_port=None,
+                http_port=None,
+            ):
+                uri = f"unix://{sock}"
+                await _nix("copy", "--no-check-sigs", "--to", uri, nix)
+                closures: dict[str, list[str]] = {}
+
+                async def plan(name: str) -> None:
+                    build = ["build", "--store", uri, "--max-jobs", "0", "--no-link", "--print-out-paths", "--impure"]
+                    out = await _nix(*build, "--expr", planner.expression(name, nix))
+                    # The output names the last `.drv` it added, so it refers to it, and central holds the chain.
+                    closures[name] = (await _nix_store("--query", "--requisites", "--store", uri, out)).split()
+
+                async with anyio.create_task_group() as tg:
+                    for i in range(planner.PLANNERS):
+                        tg.start_soon(plan, f"central-plan{i}")
+    assert len(closures) == planner.PLANNERS
+    for name, closure in sorted(closures.items()):
+        chain = [path for path in closure if f"-{name}-" in path and path.endswith(".drv")]
+        assert len(chain) == planner.LENGTH, (name, len(chain))
+        assert any(path.endswith(f"-{name}-{planner.LENGTH}.drv") for path in chain), name
