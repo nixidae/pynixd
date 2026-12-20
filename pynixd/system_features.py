@@ -1,8 +1,8 @@
 """Nix system features, system platforms, and requiredSystemFeatures.
 
 System features are arbitrary strings used to match derivations to builders.
-A derivation declares `requiredSystemFeatures` and a builder advertises
-`system-features`; a builder is only eligible if its features are a superset.
+A derivation declares ``requiredSystemFeatures`` and a builder advertises
+``system-features``; a builder is only eligible if its features are a superset.
 
 This module defines constants for the known/standard feature strings and
 platform strings. At runtime, features are kept as plain strings so
@@ -80,20 +80,20 @@ def effective_required_features(derivation: BasicDerivation) -> set[str]:
 
     **A function of pynixd and not a property of the wire model.** The set it
     subtracts is pynixd's own rule about what pynixd handles before a backend
-    sees the build, and `nix_daemon_protocol` describes the wire rather than
+    sees the build, and :mod:`nix_daemon_protocol` describes the wire rather than
     this daemon's policy.
 
-    It was a `property` written onto `BasicDerivation` at import time by
-    `pynixd/serde/_derivation_compat.py`. No type checker can see an
+    It was a :class:`property` written onto :class:`BasicDerivation` at import time by
+    ``pynixd/serde/_derivation_compat.py``. No type checker can see an
     attribute attached that way, so every call site read as an error, and the
     module had to stay imported for reasons nothing in it stated.
 
-    **An output with no path asks for `ca-derivations`, named or not.**
-    `getRequiredSystemFeatures` (`derivation-options.cc:348`) adds it when the
+    An output with no path asks for ``ca-derivations``, named or not.
+    ``getRequiredSystemFeatures`` (``derivation-options.cc:348``) adds it when the
     derivation's output paths are unknown: a floating, deferred or impure
-    output (`Type::hasKnownOutputPaths`, `derivations.cc:51`). A store
-    advertises it while the feature is on (`store-api.cc:400`), so a store
-    that cannot build such an output is not picked. `advanced-attrs.cc` of
+    output (``Type::hasKnownOutputPaths``, ``derivations.cc:51``). A store
+    advertises it while the feature is on (``store-api.cc:400``), so a store
+    that cannot build such an output is not picked. ``advanced-attrs.cc`` of
     Nix's unit tests is the test.
     """
     features = derivation.required_system_features - PYNIXD_HANDLED_FEATURES
@@ -103,11 +103,11 @@ def effective_required_features(derivation: BasicDerivation) -> set[str]:
 
 
 UNKNOWN_PATH_KINDS: Final = frozenset({OutputKind.CA_FLOATING, OutputKind.DEFERRED, OutputKind.IMPURE})
-"""The outputs whose path `Type::hasKnownOutputPaths` (`derivations.cc:51`) does not know."""
+"""The outputs whose path ``Type::hasKnownOutputPaths`` (``derivations.cc:51``) does not know."""
 
 
 BUILTIN_SYSTEM: Final = "builtin"
-"""The system of a derivation whose builder is `builtin:*`, which the daemon runs itself."""
+"""The system of a derivation whose builder is ``builtin:*``, which the daemon runs itself."""
 
 # Platforms to probe when discovering store capabilities.
 # Each is a Nix system triple (machine-kernel).

@@ -1,12 +1,12 @@
-"""`Tracing` over the OpenTelemetry SDK, sent as OTLP/HTTP. nixidae/nixidae#1570.
+""":class:`Tracing` over the OpenTelemetry SDK, sent as OTLP/HTTP. nixidae/nixidae#1570.
 
 The loop only starts and ends spans. An ended span goes into the batch
 processor's queue, and the processor's own thread encodes and sends it, so no
-export work runs on the loop. The queue is bounded: past `queue_size` the
+export work runs on the loop. The queue is bounded: past :attr:`queue_size` the
 processor drops spans.
 
 Each span gets its parent as an explicit context, never through
-`contextvars`: a build crosses tasks, and a context attached in one task cannot
+:mod:`contextvars`: a build crosses tasks, and a context attached in one task cannot
 be detached in another.
 """
 
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 _PROPAGATOR = TraceContextTextMapPropagator()
-"""W3C trace context: what `open-telemetry` carries on the daemon protocol, as Determinate's Nix sends it."""
+"""W3C trace context: what ``open-telemetry`` carries on the daemon protocol, as Determinate's Nix sends it."""
 
 # The processor logs a warning for each span it drops, on the thread that ends
 # the span: the event loop. A full queue would write one line per span there.
@@ -313,7 +313,7 @@ class OtelTracing(Tracing):
 
     @classmethod
     def start(cls, settings: TracingSettings, exporter: SpanExporter | None = None) -> OtelTracing:
-        """A provider that sends to `settings.endpoint`, or to *exporter*. Reads files: run it in a thread."""
+        """A provider that sends to ``settings.endpoint``, or to *exporter*. Reads files: run it in a thread."""
         if exporter is None:
             headers = {}
             if settings.bearer_token_file is not None:

@@ -57,9 +57,9 @@ def _split_asked_last(stores: Iterable[Substituter]) -> tuple[list[Substituter],
 
 
 def path_in_store(path: StorePath, store: Store, ca: ContentAddress | None) -> StorePath | None:
-    """The name *path* has in *store*, or `None` when Nix does not look for it there.
+    """The name *path* has in *store*, or ``None`` when Nix does not look for it there.
 
-    `querySubstitutablePathInfos` (`store-api.cc:457`) makes a content-addressed path again for the substituter's
+    ``querySubstitutablePathInfos`` (``store-api.cc:457``) makes a content-addressed path again for the substituter's
     store directory, and skips a substituter of another directory for any other path.
     """
     if store.store_dir == store_dir():
@@ -78,9 +78,9 @@ class SubstitutionQueryResult:
     path_info: ValidPathInfo | None
     query_succeeded: bool
     download_size: int = 0
-    """The narinfo's `FileSize`; 0 for a store that serves no narinfo, as `misc.cc:139` reads it."""
+    """The narinfo's ``FileSize``; 0 for a store that serves no narinfo, as ``misc.cc:139`` reads it."""
     store_path: StorePath | None = None
-    """The name the substituter holds the path under, when its store directory gives another (`path_in_store`)."""
+    """The name the substituter holds the path under, when its store directory gives another (:func:`path_in_store`)."""
 
     @property
     def found(self) -> bool:
@@ -95,7 +95,7 @@ class SubstitutionAvailability:
     nar_size: int | None = None
     download_size: int | None = None
     references: frozenset[str] = frozenset()
-    """What the path names, so a plan counts its closure (`misc.cc:318`)."""
+    """What the path names, so a plan counts its closure (``misc.cc:318``)."""
 
     @classmethod
     def unavailable(cls) -> SubstitutionAvailability:
@@ -121,9 +121,9 @@ class SubstitutionCandidate:
     substituter: Substituter
     path_info: ValidPathInfo
     download_size: int = 0
-    """The narinfo's `FileSize`, as `SubstitutionQueryResult.download_size`."""
+    """The narinfo's ``FileSize``, as :attr:`SubstitutionQueryResult.download_size`."""
     store_path: StorePath | None = None
-    """As `SubstitutionQueryResult.store_path`."""
+    """As :attr:`SubstitutionQueryResult.store_path`."""
 
 
 @dataclass(frozen=True)
@@ -135,12 +135,12 @@ class SubstitutionImportResult:
     candidate: SubstitutionCandidate | None = None
     error: str = ""
     gone: bool = False
-    """The substituter no longer has the NAR; Nix treats that as no substitute (`substitution-goal.cc:270`)."""
+    """The substituter no longer has the NAR; Nix treats that as no substitute (``substitution-goal.cc:270``)."""
 
 
 @dataclass(frozen=True)
 class UpstreamNarinfo:
-    """One upstream's `.narinfo` answer, raw text and winner attached.
+    """One upstream's ``.narinfo`` answer, raw text and winner attached.
 
     The HTTP cache serves the winner's text with only the URL line
     rewritten, so the race keeps the bytes the parse would throw away.
@@ -194,7 +194,7 @@ class SubstitutionQueue:
     def __init__(self, ctx: PynixdContext) -> None:
         self.ctx = ctx
         self.stores_opened: anyio.Event | None = None
-        """Set once the server's stores have opened; `None` where no start opens them. Each query waits for it."""
+        """Set once the server's stores have opened; ``None`` where no start opens them. Each query waits for it."""
         settings = ctx.settings
         self.positive = cast(
             "TTLCache[StorePath, dict[StoreId, SubstitutionQueryResult], float]",
@@ -228,7 +228,7 @@ class SubstitutionQueue:
             "TTLCache[str, StorePath, float]",
             TTLCache(maxsize=settings.substitution_cache_maxsize, ttl=settings.substitution_negative_ttl),
         )
-        """The path behind each hash `negative` holds, so a `.narinfo` request can find it."""
+        """The path behind each hash ``negative`` holds, so a ``.narinfo`` request can find it."""
         self.client_substituters = ClientSubstituters(settings)
         self._configured: dict[StoreId, Substituter] = {}
         """The substituter of each configured backend, made once, so the lists compare them by identity."""
@@ -238,7 +238,7 @@ class SubstitutionQueue:
     def note_failed_start(self, store: Store) -> None:
         """*store*, a configured backend, failed its start: its URLs start again after a cooldown.
 
-        The deviation of `ClientSubstituters._backend`: the queries answer
+        The deviation of :meth:`ClientSubstituters._backend`: the queries answer
         without it until it starts.
         """
         if not store.no_schedule or store.reference_key is None:
@@ -257,8 +257,8 @@ class SubstitutionQueue:
     async def substituters_for(self, client: ClientConn | None) -> tuple[Substituter, ...]:
         """The backends that stand for the substituters *client* reaches, in its order.
 
-        A client's `substituters` replaces the store's own list (`substituters.py`).
-        A substituter with no backend is left out. `use-substitutes` off leaves none (`worker.cc:32`).
+        A client's ``substituters`` replaces the store's own list (``substituters.py``).
+        A substituter with no backend is left out. ``use-substitutes`` off leaves none (``worker.cc:32``).
         """
         options = client.options if client is not None else None
         if options is not None and not options.use_substitutes:
@@ -356,7 +356,7 @@ class SubstitutionQueue:
     ) -> SubstitutionCandidate | None:
         """The highest-priority of *stores*, the daemon's list without it, that holds *path*; the first listed wins a tie.
 
-        *ca* as for `can_substitute`.
+        *ca* as for :meth:`can_substitute`.
         """
         await self._opened()
         stores = self._reaching(path, self.substituters() if stores is None else stores, ca)
@@ -374,7 +374,7 @@ class SubstitutionQueue:
     async def get_substituters(
         self, path: StorePath, stores: Iterable[Substituter], *, ca: ContentAddress | None = None
     ) -> list[SubstitutionCandidate]:
-        """Each of *stores* that holds *path*, by priority; the first listed wins a tie. *ca* as for `can_substitute`."""
+        """Each of *stores* that holds *path*, by priority; the first listed wins a tie. *ca* as for :meth:`can_substitute`."""
         await self._opened()
         reaching = self._reaching(path, stores, ca)
         for group in _split_asked_last(reaching):
@@ -397,7 +397,7 @@ class SubstitutionQueue:
         """Import *path* from *stores*, the daemon's list without it, once for every caller that asks while it runs.
 
         The import runs in the queue's task group, so a caller that leaves cancels its own wait and not the
-        import of the others. With *repair*, the import writes over a valid path (`substitution-goal.cc:236`).
+        import of the others. With *repair*, the import writes over a valid path (``substitution-goal.cc:236``).
         *checked* says the caller checked the signatures with the client's keys, which the import does not know.
         """
         await self._opened()
@@ -438,7 +438,7 @@ class SubstitutionQueue:
     def forget_refused(self, path: StorePath, store_id: StoreId) -> None:
         """Drop *store_id*'s answer for *path*, whose signatures a client refused: the next request asks again.
 
-        A signature added there later is then seen at once, not after `substitution_positive_ttl`. sg1,
+        A signature added there later is then seen at once, not after :attr:`substitution_positive_ttl`. sg1,
         2026-11-28: ekn signed a path the nodes had asked about, and every node refused it until it restarted.
         nixidae/nixidae#1674.
         """
@@ -484,7 +484,7 @@ class SubstitutionQueue:
     def http_substituters(self) -> list[Substituter]:
         """Binary cache substituters, HTTP or a directory: the only ones a narinfo race can ask.
 
-        A daemon substituter answers the wire protocol, not `.narinfo`,
+        A daemon substituter answers the wire protocol, not ``.narinfo``,
         so the race leaves it out. Issue #85. So does a cache of another store
         directory: the race serves its narinfo text, which names paths there.
         """
@@ -495,7 +495,7 @@ class SubstitutionQueue:
         ]
 
     async def race_http_narinfo(self, hash_part: str) -> UpstreamNarinfo | None:
-        """Answer one `.narinfo` hash from the fastest HTTP substituter.
+        """Answer one ``.narinfo`` hash from the fastest HTTP substituter.
 
         Every HTTP substituter is asked at once. The first store with the
         path wins the answer; the rest keep running into the caches, so a
@@ -536,7 +536,7 @@ class SubstitutionQueue:
     async def upstream_nar_source(self, hash_part: str) -> tuple[BinaryCacheStore, NarInfo] | None:
         """Highest-priority upstream holding one NAR hash, with its narinfo.
 
-        The hash is a store-path hash from a `.narinfo` this cache served.
+        The hash is a store-path hash from a ``.narinfo`` this cache served.
         Stale stores are queried first so the choice ranks answers and not
         whoever answered fastest. Any upstream's file decompresses to the
         one NAR the served narinfo hashes, so the choice may differ from the
@@ -720,13 +720,13 @@ class SubstitutionQueue:
 
     @property
     def import_limit(self) -> anyio.CapacityLimiter:
-        """The NAR imports that may stream at once, `max-substitution-jobs` of them."""
+        """The NAR imports that may stream at once, ``max-substitution-jobs`` of them."""
         if self._import_limit is None:
             self._import_limit = anyio.CapacityLimiter(self._import_slots)
         return self._import_limit
 
     def set_import_slots(self, jobs: int) -> None:
-        """`max-substitution-jobs`; Nix runs one substitution even at 0 (`substitution-goal.cc:200`)."""
+        """``max-substitution-jobs``; Nix runs one substitution even at 0 (``substitution-goal.cc:200``)."""
         self._import_slots = max(1, jobs)
         if self._import_limit is not None:
             self._import_limit.total_tokens = self._import_slots
@@ -777,7 +777,7 @@ class SubstitutionQueue:
     ) -> None:
         """Import *path* from *candidate*, checking its signatures unless the store is trusted or the caller *checked*.
 
-        `SubstitutePathGoal` checks before the download, with the client's keys (`substitution-goal.cc:116`).
+        ``SubstitutePathGoal`` checks before the download, with the client's keys (``substitution-goal.cc:116``).
         """
         # A store on this machine gives its files, which the kernel copies: on btrfs and XFS that shares the
         # extents. The NAR stays the fallback and is read only when the daemon takes the import.
@@ -807,7 +807,7 @@ class SubstitutionQueue:
         return candidates[0] if candidates else None
 
     def _candidates_from_cache(self, path: StorePath, stores: list[Substituter]) -> list[SubstitutionCandidate]:
-        """The cached candidates of *stores*, by priority; `sorted` keeps the listed order of a tie."""
+        """The cached candidates of *stores*, by priority; :func:`sorted` keeps the listed order of a tie."""
         positive = self.positive.get(path, {})
         candidates = [
             SubstitutionCandidate(
