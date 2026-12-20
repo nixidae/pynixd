@@ -115,7 +115,7 @@ def narrow_int(ann: Any) -> NixNum | None:
 
 @dataclass(frozen=True)
 class EmplacedMap:
-    """A map Nix reads by hand: a count that ``readNum`` reads into *count*, then each pair ``emplace``d, so a repeated
+    """A map Nix reads by hand: a count that ``readNum`` reads into *count*, then each pair ``emplace``\\ d, so a repeated
     key keeps its first value. ``Annotated[dict[str, str], EmplacedMap(UNSIGNED)]``.
 
     A plain :class:`dict` is ``Serialise<std::map>``, which reads a ``size_t`` count and keeps the last value
