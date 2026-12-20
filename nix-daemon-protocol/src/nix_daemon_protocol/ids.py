@@ -1,25 +1,15 @@
-"""Strongly-typed identifiers for stores, builds, and requests.
-
-.. py:data:: StoreId
-
-    Opaque identifier for a Nix store backend (e.g. ``"local"``, ``"ssh-builder1"``).
-
-.. py:data:: BuildId
-
-    Opaque identifier for an in-flight build in the build queue.
-
-.. py:data:: RequestId
-
-    Opaque identifier for a client request being tracked by the proxy.
-"""
+"""Strongly-typed identifiers for stores, builds, and requests."""
 
 from __future__ import annotations
 
 from typing import NewType
 
 StoreId = NewType("StoreId", str)
+"""Opaque identifier for a Nix store backend (e.g. `"local"`, `"ssh-builder1"`)."""
 BuildId = NewType("BuildId", int)
+"""Opaque identifier for an in-flight build in the build queue."""
 RequestId = NewType("RequestId", int)
+"""Opaque identifier for a client request being tracked by the proxy."""
 
 LOCAL_STORE_ID = StoreId("local")
 """The identifier of the store that runs beside pynixd itself.

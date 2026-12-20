@@ -345,7 +345,7 @@ def resolve_dynamic_derivation(
     Args:
         drv: The parsed derivation (with dynamic_input_drvs as ChildMapNode)
         drv_path: The .drv store path (for computing output names)
-        dynamic_output_paths: {(drv_path, *chain, output_name): actual_path}
+        dynamic_output_paths: `{(drv_path, *chain, output_name): actual_path}`
             Maps each complete output reference to its resolved store path.
 
     Returns:

@@ -4,7 +4,8 @@ Parser for Nix .drv files (ATerm format).
 Parses the ATerm representation into a structured Derivation.
 Handles Derive(...) and DrvWithVersion("xp-dyn-drv",...) formats.
 
-ATerm .drv format (Traditional Derive):
+ATerm .drv format (Traditional Derive)::
+
     Derive(
         [("out","/nix/store/...","",""),...],       -- outputs
         [("/nix/store/...drv",["out"]),...],        -- inputDrvs (simple)
@@ -15,7 +16,8 @@ ATerm .drv format (Traditional Derive):
         [("key","value"),...]                        -- env
     )
 
-ATerm .drv format (Dynamic DrvWithVersion):
+ATerm .drv format (Dynamic DrvWithVersion)::
+
     DrvWithVersion("xp-dyn-drv",
         [("out","/nix/store/...","",""),...],       -- outputs (same as above)
         [("/nix/store/...drv",(["out"],[...nested...])),...], -- inputDrvs (dynamic)
