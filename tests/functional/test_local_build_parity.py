@@ -31,6 +31,7 @@ from pynixd import Server
 from pynixd.store import local_store_for
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
+from tests._conftest import planner
 from tests._conftest.census import descendants
 from tests._conftest.config import NIX_FLOOR_BIN, NIX_GIT_BIN
 from tests._conftest.constants import _NO_PROBE_FEATURE_MATRIX
@@ -2479,6 +2480,28 @@ async def _recursive(tmp_path: Path, route: Side) -> dict[str, Any]:
         "refs": refs,
         "log": [line for line in err.splitlines() if line.startswith("parity-")],
     }
+
+
+async def test_planners_at_once_add_their_chains_of_derivations(tmp_path: Path) -> None:
+    """pydd's planners add hundreds of `.drv` files through the sandbox's socket at once (`tests/_conftest/planner.py`)."""
+    nix = _nix_store_path()
+    async with _serve(tmp_path, Side.pynixd, experimental_features=("recursive-nix",)) as (url, root):
+        await run_subproc([NIX_BIN, "copy", "--no-check-sigs", "--to", url, nix])
+        lasts: dict[str, str] = {}
+
+        async def plan(name: str) -> None:
+            command = [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths"]
+            _rc, out, _err, _both = await run_subproc([*command, "--expr", planner.expression(name, nix)])
+            lasts[name] = (root / out.strip().lstrip("/")).read_text().strip()
+
+        async with anyio.create_task_group() as tg:
+            for i in range(planner.PLANNERS):
+                tg.start_soon(plan, f"parity-plan{i}")
+        valid, refs = _rows(root)
+    paths = {row[0] for row in valid}
+    for name, last in sorted(lasts.items()):
+        assert planner.missing(name, last, paths, set(refs)) is None, planner.missing(name, last, paths, set(refs))
+    assert len(lasts) == planner.PLANNERS
 
 
 async def test_a_recursive_nix_build_builds_what_the_daemon_builds(tmp_path: Path) -> None:

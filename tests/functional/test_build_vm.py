@@ -28,6 +28,7 @@ from pynixd.config import BuildVmSpec
 from pynixd.store import local_store_for
 from pynixd_store.builder import cgroup as build_cgroup
 from pynixd_store.db_migrations import BUILD_OBSERVATION_SAMPLE_TABLE, BUILD_OBSERVATION_TABLE
+from tests._conftest import planner
 from tests._conftest.config import NIX_GIT_BIN
 from tests._conftest.constants import _NO_PROBE_FEATURE_MATRIX
 from tests._conftest.nix_config import for_test_store
@@ -318,6 +319,36 @@ async def test_a_recursive_nix_builder_in_the_vm_reads_what_it_adds_and_builds(t
     assert release != os.uname().release, log
     assert (added, inner) == ("added", "inner"), log
     assert foobar.endswith("-foobar") and built.endswith("-vm-inner"), (foobar, built)
+
+
+async def test_planners_at_once_in_the_vm_add_their_chains_of_derivations(tmp_path: Path) -> None:
+    """pydd's planners in build VMs, at once: every `.drv` crosses vsock to the one store (`tests/_conftest/planner.py`)."""
+    nix = _nix_store_path(NIX_BIN)
+    root = tmp_path / "vm/store"
+    vm = BuildVmSpec(memory_mib=512, cpus=1)
+    async with _serve(tmp_path, "vm", vm, experimental_features=("recursive-nix",)) as url:
+        await run_subproc([NIX_BIN, "copy", "--no-check-sigs", "--to", url, nix])
+        lasts: dict[str, str] = {}
+
+        async def plan(name: str) -> None:
+            path, _log = await _build(url, planner.expression(name, nix))
+            lasts[name] = (root / path.lstrip("/")).read_text().strip()
+
+        async with anyio.create_task_group() as tg:
+            for i in range(planner.PLANNERS):
+                tg.start_soon(plan, f"vm-plan{i}")
+    db = root / "nix/var/nix/db/db.sqlite"
+    valid = {row[0] for row in store_rows(db, "SELECT path FROM ValidPaths")}
+    refs = {
+        (a, b)
+        for a, b in store_rows(
+            db,
+            "SELECT a.path, b.path FROM Refs JOIN ValidPaths a ON a.id = referrer JOIN ValidPaths b ON b.id = reference",
+        )
+    }
+    for name, last in sorted(lasts.items()):
+        assert planner.missing(name, last, valid, refs) is None, planner.missing(name, last, valid, refs)
+    assert len(lasts) == planner.PLANNERS
 
 
 async def test_a_builder_rpc_builder_in_the_vm_submits_its_output(tmp_path: Path) -> None:
