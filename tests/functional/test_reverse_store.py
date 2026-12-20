@@ -118,13 +118,7 @@ async def test_reverse_store_registration(tmp_path: Path) -> None:
         try:
             async with builder:
                 store_id = StoreId(builder_store_id)
-
-                for _ in range(50):
-                    if store_id in controller.stores:
-                        break
-                    await anyio.sleep(0.1)
-                else:
-                    pytest.fail("Builder did not register within 5 seconds")
+                await _wait_for_builder(controller, builder_store_id)
 
                 store = controller.stores[store_id]
                 assert store.store_id == store_id
@@ -201,13 +195,19 @@ def _controller_without_local_builds(tmp_path: Path, builder_pub: Path) -> tuple
     return _controller_settings(tmp_path, builder_pub), local
 
 
+_REGISTER_SECONDS = 60
+"""A builder registers after its proof build (`ReverseStore.prove_serves`). With 16 tests at once in a krun guest,
+that build ran past 5 s (2026-12-20): the bound is for a builder that never registers, not a slow one."""
+
+
 async def _wait_for_builder(controller: Server, builder_store_id: str) -> None:
+    """Polled: `Server` signals no added store."""
     store_id = StoreId(builder_store_id)
-    for _ in range(50):
-        if store_id in controller.stores:
-            return
-        await anyio.sleep(0.1)
-    pytest.fail("Builder did not register within 5 seconds")
+    with anyio.move_on_after(_REGISTER_SECONDS):
+        while store_id not in controller.stores:
+            await anyio.sleep(0.1)
+        return
+    pytest.fail(f"Builder did not register within {_REGISTER_SECONDS} seconds")
 
 
 async def test_delegated_build_runs_on_the_builder(tmp_path: Path) -> None:
