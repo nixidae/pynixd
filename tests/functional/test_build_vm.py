@@ -33,6 +33,7 @@ from tests._conftest.config import NIX_GIT_BIN
 from tests._conftest.constants import _NO_PROBE_FEATURE_MATRIX
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.postgres import store_rows
+from tests._conftest.shapes import Shape, expression, said
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
@@ -349,6 +350,13 @@ async def test_planners_at_once_in_the_vm_add_their_chains_of_derivations(tmp_pa
     for name, last in sorted(lasts.items()):
         assert planner.missing(name, last, valid, refs) is None, planner.missing(name, last, valid, refs)
     assert len(lasts) == planner.PLANNERS
+
+
+async def test_a_structured_attrs_build_in_the_vm_reads_its_attributes(tmp_path: Path) -> None:
+    """`NIX_ATTRS_JSON_FILE` reaches the builder in the guest (`tests/_conftest/shapes.py`)."""
+    async with _serve(tmp_path, "vm", BuildVmSpec(memory_mib=512, cpus=1)) as url:
+        path, log = await _build(url, expression(Shape.STRUCTURED, "vm-structured"))
+    assert said(Shape.STRUCTURED) in (tmp_path / "vm/store" / path.lstrip("/")).read_text(), log
 
 
 async def test_a_builder_rpc_builder_in_the_vm_submits_its_output(tmp_path: Path) -> None:
