@@ -1,4 +1,4 @@
-"""What a local build reads of Nix's settings, from `nix config show --json` and the session's overrides."""
+"""What a local build reads of Nix's settings, from ``nix config show --json`` and the session's overrides."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _log = structlog.get_logger(__name__)
 
 @dataclass(frozen=True)
 class SandboxPath:
-    """One entry of `sandbox-paths`: `target=source`, and optional with a trailing `?`."""
+    """One entry of ``sandbox-paths``: ``target=source``, and optional with a trailing ``?``."""
 
     target: str
     source: str
@@ -34,11 +34,11 @@ class SandboxPath:
 
     @classmethod
     def parse_all(cls, raw: Any) -> tuple[SandboxPath, ...]:
-        """`sandbox-paths` from an override (words) or from `nix config show --json`.
+        """``sandbox-paths`` from an override (words) or from ``nix config show --json``.
 
-        The JSON is a map of target to `{"source", "optional"}` (`PathsInChroot`).
+        The JSON is a map of target to ``{"source", "optional"}`` (``PathsInChroot``).
         Reading it as a list of words takes the targets alone, and binds the
-        host's `/bin/sh` where Nix binds its busybox.
+        host's ``/bin/sh`` where Nix binds its busybox.
         """
         if isinstance(raw, Mapping):
             return tuple(cls(target, e["source"], bool(e.get("optional"))) for target, e in raw.items())
@@ -59,7 +59,7 @@ class NotBuiltHere:
 
 @dataclass(frozen=True, slots=True)
 class ExternalBuilder:
-    """One entry of `external-builders` (`ExternalBuilder`, `derivation-builder.hh:199`)."""
+    """One entry of ``external-builders`` (:class:`ExternalBuilder`, ``derivation-builder.hh:199``)."""
 
     systems: frozenset[str]
     program: str
@@ -67,9 +67,9 @@ class ExternalBuilder:
 
     @classmethod
     def parse_all(cls, raw: Any) -> tuple[ExternalBuilder, ...]:
-        """A list from `nix config show --json`, or its JSON text in an override.
+        """A list from ``nix config show --json``, or its JSON text in an override.
 
-        `from_json` (`derivation-builder.cc:8`) needs every key; a missing one raises `ValueError`.
+        ``from_json`` (``derivation-builder.cc:8``) needs every key; a missing one raises :exc:`ValueError`.
         """
         entries = json.loads(raw) if isinstance(raw, str) else raw
         if not entries:
@@ -86,7 +86,7 @@ class ExternalBuilder:
 
 @dataclass(frozen=True)
 class TransferSettings:
-    """`FileTransferSettings` (`filetransfer.hh:30`) and `hashed-mirrors`, which `builtin:fetchurl` reads."""
+    """``FileTransferSettings`` (``filetransfer.hh:30``) and ``hashed-mirrors``, which ``builtin:fetchurl`` reads."""
 
     netrc_file: str = "/etc/nix/netrc"
     ssl_cert_file: str | None = None
@@ -105,7 +105,7 @@ class TransferSettings:
 
     @classmethod
     def from_nix_config(cls, config: Mapping[str, Any], overrides: Mapping[str, str]) -> TransferSettings:
-        """The settings `nix config show --json` names in *config*, with a client's *overrides* first."""
+        """The settings ``nix config show --json`` names in *config*, with a client's *overrides* first."""
 
         def value(name: str, default: Any, alias: str | None = None) -> Any:
             for key in (name, alias):
@@ -146,18 +146,18 @@ class BuildSettings:
     system: str
     extra_platforms: frozenset[str]
     sandbox: str
-    """`true`, `false` or `relaxed`."""
+    """``true``, ``false`` or ``relaxed``."""
     sandbox_paths: tuple[SandboxPath, ...]
     build_cores: int
     max_silent_time: int
     timeout: int
     max_build_log_size: int
-    """Bytes of builder output before Nix kills the builder (`derivation-building-goal.cc:1031`); 0 is no limit."""
+    """Bytes of builder output before Nix kills the builder (``derivation-building-goal.cc:1031``); 0 is no limit."""
     sandbox_shm_size: str
     allow_new_privileges: bool
     filter_syscalls: bool
     require_drop_supplementary_groups: bool
-    """`require-drop-supplementary-groups`: whether a chroot build fails when `setgroups` does (`local-settings.hh:422`)."""
+    """``require-drop-supplementary-groups``: whether a chroot build fails when ``setgroups`` does (``local-settings.hh:422``)."""
     secret_key_files: tuple[str, ...]
     auto_optimise_store: bool
     build_dir: str | None
@@ -165,40 +165,40 @@ class BuildSettings:
     git_hashing: bool
     recursive_nix: bool
     dynamic_derivations: bool
-    """`builder-rpc-v0` needs it (`startDaemon`, `unix-derivation-builder.cc:675`)."""
+    """``builder-rpc-v0`` needs it (``startDaemon``, ``unix-derivation-builder.cc:675``)."""
     impure_env: Mapping[str, str]
-    """`impure-env`, which a fixed-output build reads before the process environment."""
+    """``impure-env``, which a fixed-output build reads before the process environment."""
     fsync_store_paths: bool = False
     keep_failed: bool = False
     post_build_hook: str = ""
     diff_hook: str = ""
-    """`diff-hook`, which a check runs only with `run-diff-hook` (`local-settings.hh:551`); empty otherwise."""
+    """``diff-hook``, which a check runs only with ``run-diff-hook`` (``local-settings.hh:551``); empty otherwise."""
     log_lines: int = 25
     keep_build_log: bool = True
     nix_command: bool = True
     transfer: TransferSettings = TransferSettings()
     nix_version: str = ""
     build_users_group: str = ""
-    """The store's own: `useBuildUsers` (`user-lock.cc:237`) reads it once, so a client's never takes effect."""
+    """The store's own: ``useBuildUsers`` (``user-lock.cc:237``) reads it once, so a client's never takes effect."""
     auto_allocate_uids: bool = False
     auto_allocate_feature: bool = False
-    """`Xp::AutoAllocateUids`, which `AutoUserLock::acquire` requires (`user-lock.cc:176`)."""
+    """``Xp::AutoAllocateUids``, which ``AutoUserLock::acquire`` requires (``user-lock.cc:176``)."""
     start_id: int = 0x34000000
     id_count: int = 128 << 16
     cgroups_feature: bool = False
-    """`Xp::Cgroups`, which a build of 65536 ids requires (`linux-derivation-builder.cc:450`)."""
+    """``Xp::Cgroups``, which a build of 65536 ids requires (``linux-derivation-builder.cc:450``)."""
     session: tuple[tuple[str, str], ...] = ()
-    """The session's settings in the order `ClientSettings::apply` sets them, which `NIX_CONFIG` shows."""
+    """The session's settings in the order ``ClientSettings::apply`` sets them, which ``NIX_CONFIG`` shows."""
     max_jobs: int = 1
     system_features: frozenset[str] = frozenset()
-    """`Store::Config::systemFeatures` (`store-api.cc:381`): the store's own, read when it opens."""
+    """``Store::Config::systemFeatures`` (``store-api.cc:381``): the store's own, read when it opens."""
     builders: str = ""
     build_hook: tuple[str, ...] = ()
     external_builders: tuple[ExternalBuilder, ...] = ()
     external_builders_feature: bool = False
-    """`Xp::ExternalBuilders`, which `ExternalDerivationBuilder` requires (`external-derivation-builder.cc:19`)."""
+    """``Xp::ExternalBuilders``, which ``ExternalDerivationBuilder`` requires (``external-derivation-builder.cc:19``)."""
     allowed_impure_host_deps: tuple[str, ...] = ()
-    """`allowed-impure-host-deps`: the prefixes a derivation's `__impureHostDeps` may name (darwin)."""
+    """``allowed-impure-host-deps``: the prefixes a derivation's ``__impureHostDeps`` may name (darwin)."""
     darwin_log_sandbox_violations: bool = False
 
     @classmethod
@@ -220,9 +220,9 @@ class BuildSettings:
             return raw in (True, "true", "1")
 
         def sandbox_paths() -> tuple[SandboxPath, ...]:
-            """`ClientSettings::apply` walks the overrides sorted, so `extra-sandbox-paths` comes before
-            `sandbox-paths` and that one replaces it. An appended target that exists keeps its source
-            (`appendOrSet`, `globals.cc:448`)."""
+            """``ClientSettings::apply`` walks the overrides sorted, so ``extra-sandbox-paths`` comes before
+            ``sandbox-paths`` and that one replaces it. An appended target that exists keeps its source
+            (``appendOrSet``, ``globals.cc:448``)."""
             paths = SandboxPath.parse_all(value("sandbox-paths", ()))
             if "sandbox-paths" in overrides:
                 return paths
@@ -236,15 +236,15 @@ class BuildSettings:
             return tuple(files)
 
         def string_map(raw: Any) -> dict[str, str]:
-            """`Setting<StringMap>::parse` (`config.cc`): words of `name=value`."""
+            """``Setting<StringMap>::parse`` (``config.cc``): words of ``name=value``."""
             if isinstance(raw, Mapping):
                 return {str(k): str(v) for k, v in raw.items()}
             return dict(word.split("=", 1) for word in words(raw) if "=" in word)
 
         def impure_env() -> dict[str, str]:
-            """`extra-impure-env` comes first in the sorted overrides, and `impure-env` replaces it.
+            """``extra-impure-env`` comes first in the sorted overrides, and ``impure-env`` replaces it.
 
-            `appendOrSet` (`configuration.cc:474`) inserts into the map, so a name already set keeps its value.
+            ``appendOrSet`` (``configuration.cc:474``) inserts into the map, so a name already set keeps its value.
             """
             env = string_map(value("impure-env", {}))
             if "impure-env" not in overrides:
@@ -259,7 +259,7 @@ class BuildSettings:
             return (os.cpu_count() or 1) if raw == "auto" else int(raw)
 
         def external_builders() -> tuple[ExternalBuilder, ...]:
-            """A bad override is warned about and ignored, as `ClientSettings::apply` does (`daemon.cc:330`)."""
+            """A bad override is warned about and ignored, as ``ClientSettings::apply`` does (``daemon.cc:330``)."""
             if "external-builders" in overrides:
                 try:
                     return ExternalBuilder.parse_all(overrides["external-builders"])

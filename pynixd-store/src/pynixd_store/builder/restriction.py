@@ -1,4 +1,4 @@
-"""`RestrictionContext` (`restricted-store.hh`): what a recursive-nix builder may reach, and how a path joins it."""
+""":class:`RestrictionContext` (``restricted-store.hh``): what a recursive-nix builder may reach, and how a path joins it."""
 
 from __future__ import annotations
 
@@ -23,11 +23,11 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.store_path import StorePath
 
 SOCKET_NAME = ".nix-socket"
-"""`startDaemon` (`derivation-builder.cc:1170`) puts the socket in the build directory under this name."""
+"""``startDaemon`` (``derivation-builder.cc:1170``) puts the socket in the build directory under this name."""
 
 
 REAPI_SOCKET_NAME = ".reapi-socket"
-"""The socket of a `reapi` build, beside the recursive one. `REAPI_SOCKET` in the builder's environment names it."""
+"""The socket of a ``reapi`` build, beside the recursive one. ``REAPI_SOCKET`` in the builder's environment names it."""
 
 
 REAPI_HANDOFF_NAME = ".reapi-handoff"
@@ -39,14 +39,14 @@ class AddDependencyError(Exception):
 
 
 class SubmitError(Exception):
-    """`submitOutput` refused the output; the text is Nix's."""
+    """``submitOutput`` refused the output; the text is Nix's."""
 
 
 class RestrictionContext:
-    """The input closure, and the paths and outputs the builder added or built since (`isAllowed`, `:239`).
+    """The input closure, and the paths and outputs the builder added or built since (``isAllowed``, ``:239``).
 
-    *submitting* is a `builder-rpc-v0` build: the builder submits its outputs (`RecursiveSubmitted`). *control*
-    is the helper's control socket; without one, `attach` gives it once the helper connects. *files_of* names
+    *submitting* is a ``builder-rpc-v0`` build: the builder submits its outputs (``RecursiveSubmitted``). *control*
+    is the helper's control socket; without one, :meth:`attach` gives it once the helper connects. *files_of* names
     the directory that holds a path's files, which the helper binds from. *reveal* runs for
     each path the builder adds, before the helper binds it. Without *binds* (no chroot) the helper binds nothing.
     With *repairing*, the build repairs its outputs, and each path the builder adds replaces what the store holds.
@@ -68,9 +68,9 @@ class RestrictionContext:
         self.repairing = repairing
         self.added: set[StorePath] = set()
         self.added_drv_outputs: set[str] = set()
-        """Each `DrvOutput` a build of the builder realised, as its wire text (`addedDrvOutputs`)."""
+        """Each ``DrvOutput`` a build of the builder realised, as its wire text (``addedDrvOutputs``)."""
         self.submitted: dict[str, StorePath] = {}
-        """The store path the builder submitted for each output (`submittedOutputs`)."""
+        """The store path the builder submitted for each output (``submittedOutputs``)."""
         self._control: SocketStream | None = None
         self._replies: BufferedByteReceiveStream | None = None
         self._attached = anyio.Event()
@@ -96,9 +96,9 @@ class RestrictionContext:
         return set(self.inputs | self.added)
 
     async def add_dependency(self, path: StorePath) -> None:
-        """`addDependency`: a path not allowed yet becomes allowed, and the helper binds it into the sandbox.
+        """``addDependency``: a path not allowed yet becomes allowed, and the helper binds it into the sandbox.
 
-        The path joins first, as `addDependencyPrep` inserts it before the bind (`chroot-derivation-builder.cc:180`).
+        The path joins first, as ``addDependencyPrep`` inserts it before the bind (``chroot-derivation-builder.cc:180``).
         """
         async with self._lock:
             if self.is_allowed(path):
@@ -118,9 +118,9 @@ class RestrictionContext:
             raise AddDependencyError(reply["error"])
 
     def submit_output(self, path: SingleDerivedPath, output: str) -> None:
-        """`submitOutput` (`unix-derivation-builder.cc:791`).
+        """``submitOutput`` (``unix-derivation-builder.cc:791``).
 
-        It checks neither that the path is valid nor that the build may see it: `checkSubmittedOutputs` reads
+        It checks neither that the path is valid nor that the build may see it: ``checkSubmittedOutputs`` reads
         it after the builder exits.
         """
         if not path.is_opaque:
@@ -155,7 +155,7 @@ class ActionServer(Protocol):
 class RecursiveServer(Protocol):
     """Serves the daemon protocol on *listener* to the builder, restricted to *restriction*, until the exit.
 
-    `daemon::processConnection` with `NotTrusted` and `Recursive` (`derivation-builder.cc:1200`). On exit every
+    ``daemon::processConnection`` with ``NotTrusted`` and ``Recursive`` (``derivation-builder.cc:1200``). On exit every
     session ends: the builder has exited, so each of its clients has gone too.
     """
 

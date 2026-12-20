@@ -1,8 +1,8 @@
-"""`registerOutputs` (`unix/build/derivation-builder.cc:1069`) for input-addressed and content-addressed outputs.
+"""``registerOutputs`` (``unix/build/derivation-builder.cc:1069``) for input-addressed and content-addressed outputs.
 
 The builder wrote each output at its scratch path, inside the chroot or on the host: the path it
-will have when the derivation names one, else `fallback_path`. Without the chroot, an output that is
-valid already builds at `fallback_path_of` its path instead. An output whose path differs from its
+will have when the derivation names one, else :func:`fallback_path`. Without the chroot, an output that is
+valid already builds at :func:`fallback_path_of` its path instead. An output whose path differs from its
 scratch path has hashes rewritten.
 """
 
@@ -68,7 +68,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class BuildFailure(Exception):
-    """A `BuildError`: the status the `BuildResult` carries, and Nix's message."""
+    """A ``BuildError``: the status the ``BuildResult`` carries, and Nix's message."""
 
     status: BuildResultStatus
     message: str
@@ -78,8 +78,8 @@ class BuildFailure(Exception):
 
 
 class PlainError(Exception):
-    """A plain `Error` out of a build, which `Store::buildDerivation` answers as `MISC_FAILURE` with its
-    rendered text (`entry-points.cc:89`)."""
+    """A plain ``Error`` out of a build, which ``Store::buildDerivation`` answers as ``MISC_FAILURE`` with its
+    rendered text (``entry-points.cc:89``)."""
 
 
 @dataclass(frozen=True)
@@ -90,29 +90,29 @@ class Scanned:
 
 
 def _quoted(path: Path) -> str:
-    """`PathFmt`: a path in double quotes."""
+    """``PathFmt``: a path in double quotes."""
     return magenta(f'"{path}"')
 
 
 def _output_path_name(drv_name: str, output: str) -> str:
-    """`outputPathName`."""
+    """``outputPathName``."""
     return drv_name if output == "out" else f"{drv_name}-{output}"
 
 
 def fallback_path(drv_path: StorePath, output: str, drv_name: str, store_dir: str) -> StorePath:
-    """`makeFallbackPath(outputName)` (`derivation-builder.cc:1708`): where an output with no known path builds."""
+    """``makeFallbackPath(outputName)`` (``derivation-builder.cc:1708``): where an output with no known path builds."""
     kind = f"rewrite:{drv_path.name}:name:{output}"
     return StorePath(make_store_path(kind, "sha256", bytes(32), _output_path_name(drv_name, output), store_dir))
 
 
 def fallback_path_of(drv_path: StorePath, path: StorePath, store_dir: str) -> StorePath:
-    """`makeFallbackPath(path)` (`derivation-builder.cc:1722`): where a valid output builds without the chroot."""
+    """``makeFallbackPath(path)`` (``derivation-builder.cc:1722``): where a valid output builds without the chroot."""
     kind = f"rewrite:{drv_path.name}:{path.name}"
     return StorePath(make_store_path(kind, "sha256", bytes(32), path.base_name(), store_dir))
 
 
 def random_path(output: str, drv_name: str) -> StorePath:
-    """`StorePath::random(outputPathName(...))`: the known path of an impure output (`derivation-building-goal.cc:383`)."""
+    """``StorePath::random(outputPathName(...))``: the known path of an impure output (``derivation-building-goal.cc:383``)."""
     return StorePath(f"{nix32_encode(os.urandom(20))}-{_output_path_name(drv_name, output)}")
 
 
@@ -138,7 +138,7 @@ def scratch_paths(
     chroot: bool,
     store_dir: str,
 ) -> dict[str, StorePath]:
-    """Where each output builds. `derivation-builder.cc:417`: the sandbox builds a known path in place. Without
+    """Where each output builds. ``derivation-builder.cc:417``: the sandbox builds a known path in place. Without
     it, a *present* path builds at its fallback path, and the builder sees the fallback's hash for its own."""
     drv_name = drv_path.base_name().removesuffix(".drv")
     scratch: dict[str, StorePath] = {}
@@ -153,7 +153,7 @@ def scratch_paths(
 
 
 def output_rewrites(scratch: Mapping[str, StorePath], redirected: Mapping[StorePath, StorePath]) -> dict[str, str]:
-    """`inputRewrites` (`derivation-builder.cc:435`): each output builds at its scratch path."""
+    """``inputRewrites`` (``derivation-builder.cc:435``): each output builds at its scratch path."""
     return {hash_placeholder(name): str(path) for name, path in scratch.items()} | {
         path.hash_part(): fallback.hash_part() for path, fallback in redirected.items()
     }
@@ -203,7 +203,7 @@ def _scan(
 
 
 def _sorted(drv_path: StorePath, scanned: Mapping[str, Scanned]) -> list[str]:
-    """`topoSort` over the references between outputs, dependencies first."""
+    """``topoSort`` over the references between outputs, dependencies first."""
     by_path = {s.path: name for name, s in scanned.items()}
     done: list[str] = []
     state: dict[str, bool] = {}
@@ -232,13 +232,13 @@ def _sorted(drv_path: StorePath, scanned: Mapping[str, Scanned]) -> list[str]:
 
 @dataclass
 class Collected:
-    """What `registerOutputs` holds before `checkOutputs`: each output in the store and described.
+    """What ``registerOutputs`` holds before ``checkOutputs``: each output in the store and described.
 
     *early* are the content-addressed outputs, which Nix registers before it
     checks them, so a fixed output with the wrong hash stays valid under its
-    real one. *placements* are what `place_outputs` moves into the store, with *copies* the directories some of them
-    are in. *locks*, which `place_outputs` takes, guard paths that are not the derivation's own: hold them until
-    *early* is registered, then `release_locks`. *actual* is where each output is in check mode.
+    real one. *placements* are what :func:`place_outputs` moves into the store, with *copies* the directories some of them
+    are in. *locks*, which :func:`place_outputs` takes, guard paths that are not the derivation's own: hold them until
+    *early* is registered, then :func:`release_locks`. *actual* is where each output is in check mode.
     """
 
     infos: dict[str, ValidPathInfo]
@@ -255,7 +255,7 @@ class Placement:
     """One output made at *actual*, which goes to *dest*, the real path of *path*.
 
     *scratch* is the path the build made it at. *locked*: *path* is neither *scratch* nor the output's known path,
-    so another build may make it too (`derivation-builder.cc:1506`). *fixed* is a fixed output's check, which does not
+    so another build may make it too (``derivation-builder.cc:1506``). *fixed* is a fixed output's check, which does not
     wait for that lock: a build with the right hash may hold it.
     """
 
@@ -305,15 +305,15 @@ def collect_outputs(
 
     *known* holds only the outputs whose path is known before the build.
     An output whose *known* path is in *valid* is not looked at, as Nix does outside check mode
-    (`AlreadyRegistered`, `derivation-builder.cc:1131`); a reference to its scratch path moves to its path.
-    With *check*, every output stays where the build made it, to be compared (`derivation-builder.cc:1530`).
-    With *repair*, an output replaces its valid path (`replaceValidPath`, `:1529`).
-    An output in *discard* is not scanned (`unsafeDiscardReferences`). Blocking: call it from a worker thread. It
-    takes no lock and asks the store nothing, so no wait of its thread outlives a cancel: `place_outputs` does both,
+    (``AlreadyRegistered``, ``derivation-builder.cc:1131``); a reference to its scratch path moves to its path.
+    With *check*, every output stays where the build made it, to be compared (``derivation-builder.cc:1530``).
+    With *repair*, an output replaces its valid path (``replaceValidPath``, ``:1529``).
+    An output in *discard* is not scanned (``unsafeDiscardReferences``). Blocking: call it from a worker thread. It
+    takes no lock and asks the store nothing, so no wait of its thread outlives a cancel: :func:`place_outputs` does both,
     on the event loop (nixidae/nixidae#1903). *build_uids* are the first and last of the build user's ids, whose files alone an output may hold.
     With *fresh*, a fixed or impure output is copied before it is hashed: outside a PID namespace, a process
-    of the builder may still hold one of its files open for writing (`moveOutputToTempDir`, `derivation-builder.cc:1419`).
-    *positions* is `StoreEngine.hashes_self_reference_positions`.
+    of the builder may still hold one of its files open for writing (``moveOutputToTempDir``, ``derivation-builder.cc:1419``).
+    *positions* is :attr:`StoreEngine.hashes_self_reference_positions`.
     """
     referenceable = input_paths | set(scratch.values())
     # One for every output, as Nix's: an output may hard-link a file of another (`derivation-builder.cc:1076`).
@@ -436,12 +436,12 @@ async def place_outputs(
     repair: bool,
     is_valid: Callable[[StorePath], Awaitable[bool]],
 ) -> None:
-    """Lock each of *collected*'s placements that needs it, then move it into the store (`derivation-builder.cc:1506`).
+    """Lock each of *collected*'s placements that needs it, then move it into the store (``derivation-builder.cc:1506``).
 
     On the event loop, in the build's own task: a wait for another build's lock and the ask of *is_valid* stay
     cancellable, and a cancel releases every lock taken here. Only the file work runs in a thread. A worker thread
     that held a lock while it waited on the loop kept it for ever once its build was cancelled (nixidae/nixidae#1903).
-    A mismatched fixed output whose path another build holds raises its `BuildFailure`.
+    A mismatched fixed output whose path another build holds raises its :exc:`BuildFailure`.
     """
     try:
         for placement in collected.placements:
@@ -496,7 +496,7 @@ def _input_addressed(
     *,
     discard: bool,
 ) -> tuple[StorePath, frozenset[StorePath]]:
-    """The input-addressed case of `registerOutputs` (`derivation-builder.cc:1393`): *path*, and what it refers to.
+    """The input-addressed case of ``registerOutputs`` (``derivation-builder.cc:1393``): *path*, and what it refers to.
 
     The scratch hash of this output and of each one done so far moves to its final hash in one pass.
     """
@@ -524,9 +524,9 @@ def _content_addressed(
     discard: bool,
     positions: bool,
 ) -> _Addressed:
-    """`newInfoFromCA` (`unix/build/derivation-builder.cc:1341`): the path the content has.
+    """``newInfoFromCA`` (``unix/build/derivation-builder.cc:1341``): the path the content has.
 
-    The final hash of each output in *final* goes in first, as `rewriteOutput(outputRewrites)` puts it.
+    The final hash of each output in *final* goes in first, as ``rewriteOutput(outputRewrites)`` puts it.
     Nix rewrites the whole tree whenever a hash moves; a hash the scan did not find is not in the
     tree, so pynixd rewrites only for a found one, or for an output it did not scan.
     """
@@ -583,11 +583,11 @@ def compare_outputs(
     known: Mapping[str, StorePath],
     rebuilt: Mapping[str, Path] | None = None,
 ) -> tuple[BuildFailure | None, list[ValidPathInfo], tuple[StorePath, Path] | None]:
-    """`registerOutputs` in check mode (`derivation-builder.cc:1546`): each rebuilt output against the valid one.
+    """``registerOutputs`` in check mode (``derivation-builder.cc:1546``): each rebuilt output against the valid one.
 
     *known* is each output's path before the build, the realised one for a floating output. Answers the first
-    difference, the valid infos to mark `ultimate`, which a check verified, and the output that moved. With
-    *rebuilt*, where each output is, a differing one moves to `<path>.check` (`keep-failed` or `diff-hook`), and
+    difference, the valid infos to mark :attr:`~UnkeyedValidPathInfo.ultimate`, which a check verified, and the output that moved. With
+    *rebuilt*, where each output is, a differing one moves to ``<path>.check`` (``keep-failed`` or ``diff-hook``), and
     the third value is its path and that real path. Blocking.
     """
     verified: list[ValidPathInfo] = []
@@ -629,7 +629,7 @@ def compare_outputs(
 
 
 def _check(drv_path: StorePath, f: _Fixed) -> BuildFailure | None:
-    """`checkCAFixedOutput` (`build/derivation-check.cc:10`)."""
+    """``checkCAFixedOutput`` (``build/derivation-check.cc:10``)."""
     if f.got.digest != f.wanted.digest:
         return BuildFailure(
             BuildResultStatus.HASH_MISMATCH,
@@ -648,7 +648,7 @@ def _check(drv_path: StorePath, f: _Fixed) -> BuildFailure | None:
 
 @dataclass(frozen=True)
 class OutputChecks:
-    """`DerivationOptions::OutputChecks`: each word is a store path or an output name."""
+    """``DerivationOptions::OutputChecks``: each word is a store path or an output name."""
 
     ignore_self_refs: bool = False
     max_size: int | None = None
@@ -664,25 +664,25 @@ _SIZES = ("maxSize", "maxClosureSize")
 
 
 def _words(value: Any) -> frozenset[str]:
-    """`getStringList`; anything else is an error Nix throws, which the daemon reports."""
+    """``getStringList``; anything else is an error Nix throws, which the daemon reports."""
     if not isinstance(value, list) or not all(isinstance(word, str) for word in value):
         raise ValueError("a list that is not a list of strings")
     return frozenset(value)
 
 
 def _size(value: Any) -> int:
-    """`get<uint64_t>`: a negative number would wrap, and a non-number throws."""
+    """``get<uint64_t>``: a negative number would wrap, and a non-number throws."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError("a size that is not a non-negative integer")
     return value
 
 
 def output_checks(env: Mapping[str, str]) -> OutputChecks | dict[str, OutputChecks]:
-    """`DerivationOptions::outputChecks` (`derivation-options.cc:214`).
+    """``DerivationOptions::outputChecks`` (``derivation-options.cc:214``).
 
     Without structured attrs, one set for every output that ignores a
     self-reference in the recursive checks. With them, one set per output
-    name. `ValueError` names what pynixd leaves to the daemon.
+    name. :exc:`ValueError` names what pynixd leaves to the daemon.
     """
     if "__json" not in env:
         lists = {name: frozenset(env[name].split()) if name in env else None for name in _REF_LISTS}
@@ -714,7 +714,7 @@ def output_checks(env: Mapping[str, str]) -> OutputChecks | dict[str, OutputChec
 
 
 def discarded_references(env: Mapping[str, str]) -> set[str]:
-    """The outputs `unsafeDiscardReferences` names true (`derivation-options.cc:277`); structured attrs only."""
+    """The outputs ``unsafeDiscardReferences`` names true (``derivation-options.cc:277``); structured attrs only."""
     if "__json" not in env:
         return set()
     raw = parse_structured_attrs(env["__json"]).get("unsafeDiscardReferences")
@@ -734,13 +734,13 @@ async def check_outputs(
     path_info: Callable[[StorePath], Awaitable[ValidPathInfo | None]],
     submitted: tuple[str, Mapping[str, DerivationOutput]] | None = None,
 ) -> BuildFailure | None:
-    """`checkOutputs` (`build/derivation-check.cc:82`) after the fixed-output check.
+    """``checkOutputs`` (``build/derivation-check.cc:82``) after the fixed-output check.
 
     Op 36 carries no input derivations, so no placeholder resolves: an exact
     store path names a path, and any other word names an output.
     *path_info* asks the store on the event loop. *submitted*, the
     derivation's name and outputs, makes *infos* what a builder-rpc-v0 builder
-    submitted: each is checked first for its name and its address (`:93`).
+    submitted: each is checked first for its name and its address (``:93``).
     """
     by_path = {info.path: info for info in infos.values()}
 
@@ -835,12 +835,12 @@ def _submitted(
     name: str,
     infos: Mapping[str, ValidPathInfo],
 ) -> BuildFailure | None:
-    """The head of the loop of `checkOutputs` (`derivation-check.cc:93`) and `checkCAOutput` (`:12`).
+    """The head of the loop of ``checkOutputs`` (``derivation-check.cc:93``) and ``checkCAOutput`` (``:12``).
 
-    NIX-DEFECT (#23): `checkCAOutput` compares only the hash of a fixed output (`derivation-check.cc:26`), so a
+    NIX-DEFECT (#23): ``checkCAOutput`` compares only the hash of a fixed output (``derivation-check.cc:26``), so a
     path made with another method and the same digest passes and is realised away from the fixed path. It asserts
-    that the path has an address (`:25`), which a submitted path need not have, and the unknown-output error lists
-    the submitted outputs as the valid ones (`:102`). pynixd checks the method, refuses a path with no address as
+    that the path has an address (``:25``), which a submitted path need not have, and the unknown-output error lists
+    the submitted outputs as the valid ones (``:102``). pynixd checks the method, refuses a path with no address as
     the floating case does, and lists the derivation's outputs. Lillecarl/nix#416.
     """
     info = infos[name]
@@ -894,8 +894,8 @@ def _submitted(
 def _move(actual: Path, dest: Path) -> None:
     """Move a canonicalised output into the store.
 
-    A directory's rename to another parent rewrites its `..`, which needs write
-    permission on it: `canonicalise` left it 0555. The daemon moves it as root,
+    A directory's rename to another parent rewrites its ``..``, which needs write
+    permission on it: :func:`canonicalise` left it 0555. The daemon moves it as root,
     which this check never stops; pynixd builds as its own user, so the caller
     canonicalises again after.
     """
@@ -919,7 +919,7 @@ def _move(actual: Path, dest: Path) -> None:
 
 
 def _rewrite(actual: Path, rewrites: Mapping[str, str]) -> None:
-    """`rewriteOutput`: each key becomes its value throughout the tree, by a NAR round trip staged beside *actual*,
+    """``rewriteOutput``: each key becomes its value throughout the tree, by a NAR round trip staged beside *actual*,
     which may be on another mount than the store: a build pod's runner store."""
     tmp = TempDir.create(actual.parent)
     try:
@@ -934,7 +934,7 @@ def _rewrite(actual: Path, rewrites: Mapping[str, str]) -> None:
 
 
 def _rewritten(pieces: Iterable[bytes], rewrites: Mapping[bytes, bytes]) -> Iterator[bytes]:
-    """`RewritingSink`: keeps the longest key's length less one byte back, so a match across two pieces is found."""
+    """``RewritingSink``: keeps the longest key's length less one byte back, so a match across two pieces is found."""
     if not rewrites:
         yield from pieces
         return
@@ -949,7 +949,7 @@ def _rewritten(pieces: Iterable[bytes], rewrites: Mapping[bytes, bytes]) -> Iter
 
 
 class _Reader:
-    """The sync `read` that `restore_path` takes, over an iterator of pieces."""
+    """The sync ``read`` that :func:`restore_path` takes, over an iterator of pieces."""
 
     def __init__(self, pieces: Iterable[bytes]) -> None:
         self._pieces = iter(pieces)

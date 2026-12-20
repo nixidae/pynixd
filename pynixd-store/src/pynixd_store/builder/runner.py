@@ -1,13 +1,13 @@
 """A build whose builder is a container of its own pod: the runner (nixidae/nixidae#1560, spike).
 
-The pod has two containers. The controller runs `build()`; the runner's own process is the builder, and nixkube's
+The pod has two containers. The controller runs :func:`~pynixd_store.builder.local.build`; the runner's own process is the builder, and nixkube's
 NRI plugin makes that container Nix's sandbox. Central writes the builder, its arguments and its environment into
-the runner's spec when it writes the pod. The controller prepares the build directory at a fixed `top`, which the
-runner mounts by subPath at `/build`, and then touches `ready`: the controller's postStart hook waits for that
+the runner's spec when it writes the pod. The controller prepares the build directory at a fixed :attr:`~RunnerSandbox.top`, which the
+runner mounts by subPath at ``/build``, and then touches :attr:`~RunnerSandbox.ready`: the controller's postStart hook waits for that
 file, and the kubelet starts the runner after the hook.
 
-The builder writes its outputs straight into the farm's store, which the controller sees as its own: `build()`
-treats the build as one without the chroot, with the sandbox's `/build`.
+The builder writes its outputs straight into the farm's store, which the controller sees as its own: :func:`~pynixd_store.builder.local.build`
+treats the build as one without the chroot, with the sandbox's ``/build``.
 """
 
 from __future__ import annotations
@@ -38,11 +38,11 @@ if TYPE_CHECKING:
 
 SANDBOX_ANNOTATION: Final = "nixkube.nixidae.org/build-sandbox"
 """The pod's annotation that names its runner container, which nixkube makes the sandbox
-(`nixkube/pkgs/nixkube/src/nri/sandbox.py`)."""
+(``nixkube/pkgs/nixkube/src/nri/sandbox.py``)."""
 SHELL_ANNOTATION: Final = "nixkube.nixidae.org/build-shell"
-"""The file nixkube binds at the runner's `/bin/sh`: Nix's `sandbox-paths` entry for it."""
+"""The file nixkube binds at the runner's ``/bin/sh``: Nix's ``sandbox-paths`` entry for it."""
 NETWORK_ANNOTATION: Final = "nixkube.nixidae.org/build-network"
-"""`"true"`: the runner keeps the pod's network, as a fixed-output build does."""
+"""``"true"``: the runner keeps the pod's network, as a fixed-output build does."""
 STATUS_NAME: Final = "runner-status"
 """The helper's set-up error, in the top directory."""
 EXIT_NAME: Final = "runner-exit"
@@ -56,7 +56,7 @@ POD_NAMESPACE_VARIABLE: Final = "PYNIXD_POD_NAMESPACE"
 class RunnerSandbox:
     """Where the controller prepares the build, the file that lets the runner start, and the runner's name.
 
-    *root* is the runner's chroot as the controller sees it: the runner's `/nix/store` is `root/nix/store`, which
+    *root* is the runner's chroot as the controller sees it: the runner's ``/nix/store`` is ``root/nix/store``, which
     holds what Nix's sandbox holds and the outputs, and the controller moves each output into its own store.
     """
 
@@ -65,34 +65,34 @@ class RunnerSandbox:
     container: str
     root: Path
     launch: Path | None = None
-    """The directory the runner's `/bin/launcher` shares with the controller (`LAUNCH_*`), on nixkube's NRI store
+    """The directory the runner's ``/bin/launcher`` shares with the controller (``LAUNCH_*``), on nixkube's NRI store
     route. Set, the controller reads the build's log and exit status there and reads nothing through the API."""
 
 
 LAUNCHER_ANNOTATION: Final = "nixkube.nixidae.org/build-launcher"
-"""The launcher nixkube binds at the runner's `/bin/launcher`, on its NRI store route. Set, central runs the
-builder through it: `LAUNCHER LAUNCH_DIR -- builder args`."""
+"""The launcher nixkube binds at the runner's ``/bin/launcher``, on its NRI store route. Set, central runs the
+builder through it: ``LAUNCHER LAUNCH_DIR -- builder args``."""
 LAUNCHER: Final = "/bin/launcher"
 LAUNCH_DIR: Final = "/.launch"
-"""Where the runner mounts the directory it shares with the controller (`RunnerSandbox.launch`): the template's
+"""Where the runner mounts the directory it shares with the controller (:attr:`RunnerSandbox.launch`): the template's
 mount and central's command name the same path."""
 STORE_CLOSURE_PREFIX: Final = "nixkube.nixidae.org/store."
 """With the container's name: the store paths whose closure nixkube's NRI plugin gives that container's store."""
 LAUNCH_READY: Final = "ready"
-"""The launcher starts the builder once it exists: the controller makes it after it opened `LAUNCH_LOG`."""
+"""The launcher starts the builder once it exists: the controller makes it after it opened :data:`LAUNCH_LOG`."""
 LAUNCH_LOG: Final = "log"
 """A FIFO the controller makes and reads: the builder's stdout and stderr, as one stream."""
 LAUNCH_EXIT: Final = "exit"
-"""The builder's exit status, which the launcher writes by rename before it closes `LAUNCH_LOG`."""
+"""The builder's exit status, which the launcher writes by rename before it closes :data:`LAUNCH_LOG`."""
 
 ETC_NAME: Final = "etc"
-"""The runner's `/etc` files, in the top directory: the template mounts each of `etc_files` by subPath."""
+"""The runner's ``/etc`` files, in the top directory: the template mounts each of :func:`etc_files` by subPath."""
 
 
 def etc_files(*, uid: int, gid: int, network: bool, pod_hosts: str) -> dict[str, str]:
-    """The sandbox's `/etc` for the runner. A build with the network gets the pod's `/etc/hosts`, as Nix binds
+    """The sandbox's ``/etc`` for the runner. A build with the network gets the pod's ``/etc/hosts``, as Nix binds
     the host's. The template mounts the same names for every build, so a build without the network gets an
-    empty `nsswitch.conf`: glibc reads it as no file at all."""
+    empty ``nsswitch.conf``: glibc reads it as no file at all."""
     return {
         "passwd": sandbox_passwd(uid, gid),
         "group": sandbox_group(gid),
@@ -102,7 +102,7 @@ def etc_files(*, uid: int, gid: int, network: bool, pod_hosts: str) -> dict[str,
 
 
 def _escape(value: str) -> str:
-    """Kubernetes expands `$(name)` in a container's command, arguments and variables; `$$` gives `$`."""
+    """Kubernetes expands ``$(name)`` in a container's command, arguments and variables; ``$$`` gives ``$``."""
     return value.replace("$", "$$")
 
 
@@ -125,7 +125,7 @@ class RunnerInvocation:
 
 
 def invocation(builder: str, args: Sequence[str], env: Mapping[str, str]) -> RunnerInvocation:
-    """The runner's spec for a builder: its fields escaped, so the builder gets each `$` as written."""
+    """The runner's spec for a builder: its fields escaped, so the builder gets each ``$`` as written."""
     return RunnerInvocation(
         command=(_escape(builder),),
         args=tuple(_escape(arg) for arg in args),
@@ -160,7 +160,7 @@ pod's other fields need the rest."""
 
 
 def _utf8(word: str) -> bool:
-    """A string of the wire decodes with `surrogateescape`: a byte that is not UTF-8 does not encode back."""
+    """A string of the wire decodes with ``surrogateescape``: a byte that is not UTF-8 does not encode back."""
     try:
         word.encode()
     except UnicodeEncodeError:
@@ -169,15 +169,15 @@ def _utf8(word: str) -> bool:
 
 
 def _env_name(name: str) -> bool:
-    """`RelaxedEnvironmentVariableValidation` (GA in Kubernetes 1.34): printable ASCII with no `=`."""
+    """``RelaxedEnvironmentVariableValidation`` (GA in Kubernetes 1.34): printable ASCII with no ``=``."""
     return bool(name) and all(" " <= c <= "~" for c in name) and "=" not in name
 
 
 def planned_invocation(
     drv_path: StorePath, drv: BasicDerivation, *, store_dir: str, build_cores: int, impure_env: Mapping[str, str]
 ) -> RunnerInvocation:
-    """The invocation `build()` gives *drv* in a runner pod whose store holds none of its outputs and no
-    realisation: what central writes before the controller runs. The helper compares the two (`mismatch`)."""
+    """The invocation :func:`~pynixd_store.builder.local.build` gives *drv* in a runner pod whose store holds none of its outputs and no
+    realisation: what central writes before the controller runs. The helper compares the two (:func:`mismatch`)."""
     drv_name = drv_path.base_name().removesuffix(".drv")
     scratch = scratch_paths(drv_path, drv, known_paths(drv, {}, drv_name), (), chroot=True, store_dir=store_dir)
     rewrites = output_rewrites(scratch, {})
@@ -198,7 +198,7 @@ def planned_invocation(
 
 
 def from_container(container: Mapping[str, Any]) -> RunnerInvocation:  # Any: a container of the API's JSON
-    """The invocation a container of the API's pod holds. A variable from a reference has no value: `None`."""
+    """The invocation a container of the API's pod holds. A variable from a reference has no value: ``None``."""
     return RunnerInvocation(
         command=tuple(container.get("command") or ()),
         args=tuple(container.get("args") or ()),
@@ -208,7 +208,7 @@ def from_container(container: Mapping[str, Any]) -> RunnerInvocation:  # Any: a 
 
 
 def mismatch(expected: RunnerInvocation, found: RunnerInvocation) -> str | None:
-    """What differs between the controller's invocation and the runner's spec, or `None`."""
+    """What differs between the controller's invocation and the runner's spec, or ``None``."""
     if found.command != expected.command:
         return f"its command is {list(found.command)!r}, not {list(expected.command)!r}"
     if found.args != expected.args:
@@ -223,7 +223,7 @@ def mismatch(expected: RunnerInvocation, found: RunnerInvocation) -> str | None:
 
 
 def exit_status(terminated: Mapping[str, Any]) -> int:  # Any: a container state of the API's JSON
-    """The builder's status as `Popen.returncode` gives it, from a container's `state.terminated`: a signal that
+    """The builder's status as :attr:`subprocess.Popen.returncode` gives it, from a container's ``state.terminated``: a signal that
     the runtime names is negative."""
     if signal := terminated.get("signal"):
         return -int(signal)

@@ -2,20 +2,20 @@
 
 nixidae/nixidae#1918. A plugin owns one feature. A derivation that requires the feature builds in pynixd's
 sandbox, changed as the plugin says. The derivation itself does not change, so its hash names the same inputs on
-every store, and a store without the plugin refuses it as a missing system feature (`rejection` in `local.py`).
+every store, and a store without the plugin refuses it as a missing system feature (:func:`~pynixd_store.builder.local.rejection` in ``local.py``).
 
 A plugin answers three questions, in this order:
 
-- `refusal`: why it does not build this derivation in this sandbox. Pure.
-- `shape`: what it relaxes in the sandbox, decided before the sandbox is made. Pure.
-- `prepare`: an async context around the builder, which gives what it adds to the sandbox. Its effects (a
+- :meth:`~DerivationPlugin.refusal`: why it does not build this derivation in this sandbox. Pure.
+- :meth:`~DerivationPlugin.shape`: what it relaxes in the sandbox, decided before the sandbox is made. Pure.
+- :meth:`~DerivationPlugin.prepare`: an async context around the builder, which gives what it adds to the sandbox. Its effects (a
   directory, a lock, a server) last as long as the builder runs.
 
 A plugin is deployment code that the administrator configures, as nix.conf is. A client never loads one, and a
 plugin that raises fails the build. Only a trusted client builds a derivation that requires a plugin's feature:
-pynixd refuses an untrusted one before the build is queued (`pynixd.trust.plugin_refusal`, nixidae/nixidae#1945).
+pynixd refuses an untrusted one before the build is queued (:func:`pynixd.trust.plugin_refusal`, nixidae/nixidae#1945).
 
-A plugin that keeps state between builds (an engine's layer cache) is also a `ReclaimingPlugin`: pynixd's
+A plugin that keeps state between builds (an engine's layer cache) is also a :class:`ReclaimingPlugin`: pynixd's
 collector deletes that state by the rules it deletes store paths by (nixidae/nixidae#1946).
 """
 
@@ -45,9 +45,9 @@ class SandboxShape:
     """What a plugin relaxes in the sandbox. The defaults are Nix's sandbox for an input-addressed derivation."""
 
     network: bool = False
-    """The builder shares the host's network, as a fixed-output build does, with the same `/etc` files."""
+    """The builder shares the host's network, as a fixed-output build does, with the same ``/etc`` files."""
     filter_syscalls: bool = True
-    """`False` drops Nix's seccomp filter, which refuses setuid and setgid files and extended attributes."""
+    """``False`` drops Nix's seccomp filter, which refuses setuid and setgid files and extended attributes."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +74,7 @@ class PluginBuild:
     drv_path: StorePath
     drv: BasicDerivation
     user: BuildUser | None
-    """The build user, or `None` without build users. A `uid-range` build owns `user.count` ids from `user.uid`."""
+    """The build user, or ``None`` without build users. A ``uid-range`` build owns ``user.count`` ids from ``user.uid``."""
     on_host: bool
     """The build runs in pynixd's namespace sandbox on this host: not in a VM, a pod, or without the chroot."""
 
@@ -100,7 +100,7 @@ class DerivationPlugin(Protocol):
         ...
 
     def refusal(self, build: PluginBuild) -> str | None:
-        """Why this plugin does not build *build*, in words for the client, or `None`."""
+        """Why this plugin does not build *build*, in words for the client, or ``None``."""
         ...
 
     def shape(self, drv: BasicDerivation) -> SandboxShape:
@@ -121,14 +121,14 @@ class Reclaimable:
     last_used: float
     """When a build last used it, in seconds since the epoch."""
     device: int
-    """`st_dev` of the file system that a delete frees: pressure on the store's disk takes only its own."""
+    """:attr:`~os.stat_result.st_dev` of the file system that a delete frees: pressure on the store's disk takes only its own."""
     garbage: bool = False
     """No build uses it again, such as what an interrupted delete left: it goes at every pass, whatever the rules."""
 
 
 @runtime_checkable
 class ReclaimingPlugin(Protocol):
-    """A plugin whose state the collector reclaims. Optional: a plugin without state is no `ReclaimingPlugin`."""
+    """A plugin whose state the collector reclaims. Optional: a plugin without state is no :class:`ReclaimingPlugin`."""
 
     @property
     def name(self) -> str: ...
@@ -138,14 +138,14 @@ class ReclaimingPlugin(Protocol):
         ...
 
     async def reclaim(self, piece: Reclaimable, need: int | None) -> int | None:
-        """Delete *piece*, or at least *need* bytes of it; `None` needs all. Answers the bytes freed, or `None`
+        """Delete *piece*, or at least *need* bytes of it; ``None`` needs all. Answers the bytes freed, or ``None``
         when a build uses the piece: it stays, and the next pass asks again."""
         ...
 
 
 type PluginFactory = Callable[[Mapping[str, Any], PluginContext], DerivationPlugin]
 """What a plugin module exports: it takes the plugin's options, which are the configuration's JSON as it is
-(each plugin owns their shape, so `Any`), and the store's context."""
+(each plugin owns their shape, so :obj:`Any`), and the store's context."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,9 +176,9 @@ class DerivationPlugins:
         return tuple(plugin for plugin in self.by_feature.values() if isinstance(plugin, ReclaimingPlugin))
 
     def for_derivation(self, drv: BasicDerivation) -> DerivationPlugin | None:
-        """The plugin that builds *drv*: the one whose feature it requires, or `None`.
+        """The plugin that builds *drv*: the one whose feature it requires, or ``None``.
 
-        Raises `PluginError` for a derivation that requires the features of two plugins: neither knows what the
+        Raises :exc:`PluginError` for a derivation that requires the features of two plugins: neither knows what the
         other changes, so no order of the two is right.
         """
         matched = [self.by_feature[f] for f in sorted(drv.required_system_features) if f in self.by_feature]
