@@ -1,9 +1,9 @@
-"""A binary cache in an S3 bucket: Nix's `S3BinaryCacheStore`, HTTP with an AWS SigV4 signature on each request.
+"""A binary cache in an S3 bucket: Nix's :class:`S3BinaryCacheStore`, HTTP with an AWS SigV4 signature on each request.
 
-Nix 2.35 reads S3 as plain HTTP through curl (`CURLOPT_AWS_SIGV4`, `filetransfer.cc:728`) and resolves the
-credentials through aws-crt (`aws-creds.cc`). Here an `S3Bucket` resolves them, signs and sends.
+Nix 2.35 reads S3 as plain HTTP through curl (``CURLOPT_AWS_SIGV4``, ``filetransfer.cc:728``) and resolves the
+credentials through aws-crt (``aws-creds.cc``). Here an :class:`S3Bucket` resolves them, signs and sends.
 
-With a `secret_key` the store also takes writes (`BinaryCacheStore.stage`, `publish`): the cold tier of
+With a ``secret_key`` the store also takes writes (:meth:`BinaryCacheStore.stage`, :meth:`publish`): the cold tier of
 nixidae/nixidae#1417.
 """
 
@@ -40,9 +40,9 @@ log = structlog.get_logger(__name__)
 
 
 def resolve_aws_credentials(profile: str | None) -> AwsCredentials | None:
-    """`getCredentials` (`aws-creds.cc`) for a `builtin:fetchurl` of `s3://`: botocore's chain for *profile*.
+    """``getCredentials`` (``aws-creds.cc``) for a ``builtin:fetchurl`` of ``s3://``: botocore's chain for *profile*.
 
-    `None` when the chain finds none or fails: Nix's parent drops the error (`derivation-builder.cc:638`). Blocks.
+    ``None`` when the chain finds none or fails: Nix's parent drops the error (``derivation-builder.cc:638``). Blocks.
     """
     try:
         credentials = Session(profile=profile).get_credentials()
@@ -56,10 +56,10 @@ def resolve_aws_credentials(profile: str | None) -> AwsCredentials | None:
 
 
 class S3BinaryCacheStore(HTTPBinaryCacheStore):
-    """Store over an `s3://` binary cache; it uploads when its spec names a `secret_key`."""
+    """Store over an ``s3://`` binary cache; it uploads when its spec names a ``secret_key``."""
 
     def __new__(cls, spec: S3BinaryCacheSpec) -> S3BinaryCacheStore:
-        """`WritableS3BinaryCacheStore` when the spec names a `secret_key`, as `pathlib.Path()` gives a `PosixPath`."""
+        """:class:`WritableS3BinaryCacheStore` when the spec names a ``secret_key``, as ``pathlib.Path()`` gives a :class:`PosixPath`."""
         target: type[S3BinaryCacheStore] = cls
         if cls is S3BinaryCacheStore and spec.writable:
             target = WritableS3BinaryCacheStore
@@ -112,7 +112,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
         return await self.bucket.signed("GET", url, b"")
 
     async def _load_cache_info(self) -> dict[str, str]:
-        """A writable cache without `nix-cache-info` gets one, as `BinaryCacheStore::init` writes it."""
+        """A writable cache without ``nix-cache-info`` gets one, as ``BinaryCacheStore::init`` writes it."""
         if not self.writable or self.bucket.credentials is None:
             return await super()._load_cache_info()
         try:
@@ -144,4 +144,4 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
 
 @final
 class WritableS3BinaryCacheStore(S3BinaryCacheStore, CacheWrites):
-    """S3BinaryCacheStore that takes writes: the spec names a `secret_key`."""
+    """:class:`S3BinaryCacheStore` that takes writes: the spec names a ``secret_key``."""

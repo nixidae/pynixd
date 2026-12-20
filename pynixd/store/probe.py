@@ -1,7 +1,7 @@
 """Test builds that prove what a store builds: one per system, then one per feature on each system that built.
 
-A `DaemonStore` sends them to its daemon. A local store with no daemon builds
-them in pynixd's own sandbox (`SandboxBuilder.probe`). nixidae/nixidae#1541.
+A :class:`DaemonStore` sends them to its daemon. A local store with no daemon builds
+them in pynixd's own sandbox (:meth:`SandboxBuilder.probe`). nixidae/nixidae#1541.
 """
 
 from __future__ import annotations
@@ -40,24 +40,24 @@ log = structlog.get_logger(__name__)
 PROBE_CONCURRENCY: Final[int] = 5
 """Probes in flight at once, over every system and every feature.
 
-Each probe is one build, and over SSH each build takes a channel. `sshd`
-permits ten sessions by default, and `nix` assumes the same ten for its own
+Each probe is one build, and over SSH each build takes a channel. ``sshd``
+permits ten sessions by default, and ``nix`` assumes the same ten for its own
 channels, so half of that leaves room for a build running beside a probe.
 
 Measured on issue #15: eighteen probes at once -- two systems by nine
-features -- failed eight of them with `OPEN_REQUEST_SESSION_FAILED`, which
-is eighteen minus the ten `sshd` allows. The store then sat in a 300 second
+features -- failed eight of them with ``OPEN_REQUEST_SESSION_FAILED``, which
+is eighteen minus the ten ``sshd`` allows. The store then sat in a 300 second
 cooldown, so the failure was not transient from the caller's side. A client
-cannot read `MaxSessions`, so this is a constant and not a negotiation."""
+cannot read ``MaxSessions``, so this is a constant and not a negotiation."""
 
 PROBE_SYSTEM_SCRIPT: Final[str] = (
     'echo {system} > "$out"; test -e "$out" && echo "probe wrote $out" >&2 || echo "probe wrote no $out" >&2'
 )
 """The shell a system probe runs, and the one line it says about the result.
 
-**A silent builder tells a refusal nothing.** `echo <system> > $out` alone
-exits 0 and prints nothing, so a store that answered `failed to produce output
-path` carried no evidence of where the builder had written. The report names
+**A silent builder tells a refusal nothing.** ``echo <system> > $out`` alone
+exits 0 and prints nothing, so a store that answered ``failed to produce output
+path`` carried no evidence of where the builder had written. The report names
 the path the builder saw, which a reader compares against the path Nix names
 in that message. Issue #47."""
 
@@ -72,14 +72,14 @@ ACCEPTED: Final[frozenset[int]] = frozenset(
 """The results that prove the store builds the probe."""
 
 PROVEN_MATRIX: Final[str] = "feature_matrix-proven"
-"""Named in a handshake whose `feature_matrix:` entries builds proved, even when they are none.
+"""Named in a handshake whose ``feature_matrix:`` entries builds proved, even when they are none.
 
 Without it, no entry is "advertised nothing", and an empty proof could not be told apart from it.
 """
 
 
 def advertised_matrix(features: Iterable[str]) -> dict[str, set[str]]:
-    """The matrix a handshake's `feature_matrix:<system>[:<feature>]` entries name."""
+    """The matrix a handshake's ``feature_matrix:<system>[:<feature>]`` entries name."""
     matrix: dict[str, set[str]] = {}
     for feature in features:
         parts = feature.split(":")
@@ -93,8 +93,8 @@ _BUILDER_OUTPUT_LINES: Final[int] = 6
 """How many lines of a refused probe's build log travel with its reason.
 
 Enough to carry what the builder said and not enough to fill a log line. The
-build log of a probe is six lines of `nix` chatter at most, because the
-derivation is one `echo`."""
+build log of a probe is six lines of ``nix`` chatter at most, because the
+derivation is one ``echo``."""
 
 _BUILD_LOG_RESULTS: Final[frozenset[int]] = frozenset({ResultType.BUILD_LOG_LINE, ResultType.POST_BUILD_LOG_LINE})
 
@@ -116,7 +116,7 @@ class ProbeSend(Protocol):
 def probe_request(
     name: str, system: str, required_features: str, args: list[str], extra_env: dict[str, str] | None = None
 ) -> BuildDerivationRequest:
-    """A derivation with no inputs that runs `/bin/sh` *args*, under a fresh hash so no store holds its output."""
+    """A derivation with no inputs that runs ``/bin/sh`` *args*, under a fresh hash so no store holds its output."""
     drv_hash = random_nix32_hash()
     out_path = f"{store_prefix()}{drv_hash}-{name}"
     env: dict[str, str] = {"builder": "/bin/sh", "name": name, "out": out_path, "system": system, "hash": drv_hash}
@@ -139,7 +139,7 @@ def probe_request(
 
 
 def feature_args(feature: str) -> list[str]:
-    """What a feature probe runs: `kvm` needs a writable `/dev/kvm`, every other feature only the build."""
+    """What a feature probe runs: ``kvm`` needs a writable ``/dev/kvm``, every other feature only the build."""
     if feature == "kvm":
         return ["-c", "test -w /dev/kvm && echo kvm > $out || { echo 'kvm: /dev/kvm not writable' >&2; exit 1; }"]
     return ["-c", f"echo {feature} > $out"]
@@ -149,12 +149,12 @@ def builder_lines(messages: Iterable[Any]) -> list[str]:
     """Every line the builder wrote, from a build's log messages.
 
     **Build output is an activity result, not a log line.** The daemon sends
-    it as `STDERR_RESULT` with type `BUILD_LOG_LINE`, and the text sits in
-    `fields[0].valstr`. `LogResult` carries no `text` attribute at all, so
-    reading `message.text` collected Nix's own progress chatter and dropped
+    it as ``STDERR_RESULT`` with type ``BUILD_LOG_LINE``, and the text sits in
+    ``fields[0].valstr``. :class:`LogResult` carries no :attr:`text` attribute at all, so
+    reading ``message.text`` collected Nix's own progress chatter and dropped
     every line the builder wrote. Measured against nix 2.34.8: a builder that
     printed one line to stderr and produced no output path answered with
-    exactly one `BUILD_LOG_LINE` result holding that line. Issue #47.
+    exactly one ``BUILD_LOG_LINE`` result holding that line. Issue #47.
     """
     lines: list[str] = []
     for message in messages:
@@ -167,10 +167,10 @@ def builder_lines(messages: Iterable[Any]) -> list[str]:
 def refusal(error_msg: str, status: int, messages: Iterable[Any]) -> str:
     """Why a store refused a probe, with what its builder said.
 
-    **`BuildResult.error_msg` alone does not say why a build produced no
-    output.** On a GitHub runner the x86_64-linux probe answered `builder for
+    **:attr:`BuildResult.error_msg` alone does not say why a build produced no
+    output.** On a GitHub runner the x86_64-linux probe answered ``builder for
     '...-probe-system-x86_64-linux.drv' failed to produce output path for
-    output 'out'`, which states the symptom and nothing else. pynixd issue #47.
+    output 'out'``, which states the symptom and nothing else. pynixd issue #47.
 
     Nix's progress lines are the fallback, because a store that refuses before
     it starts a builder says why there and only there.

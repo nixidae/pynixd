@@ -1,6 +1,6 @@
 """The store database on a PostgreSQL server (nixidae/nixidae#1209).
 
-psycopg loads with this module, and `pynixd.store` loads it for the first store whose spec names `postgres`.
+psycopg loads with this module, and :mod:`pynixd.store` loads it for the first store whose spec names ``postgres``.
 """
 
 from __future__ import annotations
@@ -22,9 +22,9 @@ if TYPE_CHECKING:
 
 
 async def open_postgres_db(spec: PostgresSpec, layout: StoreLayout) -> LocalStoreDB:
-    """Open the store database on the server that *spec* names, or raise `DatabaseError`.
+    """Open the store database on the server that *spec* names, or raise :exc:`DatabaseError`.
 
-    A server database with no valid path beside a `db.sqlite` that holds some is refused: a collection would
+    A server database with no valid path beside a ``db.sqlite`` that holds some is refused: a collection would
     find every path in the store dead and delete it.
     """
     backend = PostgresBackend(

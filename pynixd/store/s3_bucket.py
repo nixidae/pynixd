@@ -1,6 +1,6 @@
 """One S3 bucket over HTTP: AWS SigV4 signatures, per-object write gates, multipart uploads, deletes and listings.
 
-The transport alone, with no binary-cache rules: `S3BinaryCacheStore` holds one, and so can any store whose objects
+The transport alone, with no binary-cache rules: :class:`S3BinaryCacheStore` holds one, and so can any store whose objects
 live in a bucket. botocore resolves the credentials and signs; aiohttp carries the request. nixidae/nixidae#1840.
 """
 
@@ -41,12 +41,12 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 _UPLOAD_TIMEOUT: Final = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=300)
-"""A stall, not a total. `CompleteMultipartUpload` answers only once the bucket joined the parts."""
+"""A stall, not a total. ``CompleteMultipartUpload`` answers only once the bucket joined the parts."""
 
 _ABORT_TIMEOUT_S: Final = 30
 
 _WRITES: Final = frozenset({"PUT", "POST", "DELETE"})
-"""Methods that write the object they name; `expect` gates them by key."""
+"""Methods that write the object they name; :meth:`expect` gates them by key."""
 
 _GATES_KEPT: Final = 1024
 """Gates past this many are pruned of the idle ones whose interval has run out."""
@@ -61,10 +61,10 @@ class _KeyGate:
 
 
 def _canonical(url: str) -> str:
-    """*url* with its path encoded as SigV4 canonicalises it: every byte but `A-Za-z0-9-._~/`, an escape kept.
+    """*url* with its path encoded as SigV4 canonicalises it: every byte but ``A-Za-z0-9-._~/``, an escape kept.
 
     botocore signs the path as it is given, and a server signs its own encoding of it. R2 answered 403 for the build
-    trace of a derivation with `+` in its name (nixidae/nixidae#1589).
+    trace of a derivation with ``+`` in its name (nixidae/nixidae#1589).
     """
     parts = urlsplit(url)
     return urlunsplit(parts._replace(path=quote(parts.path, safe="/~%")))
@@ -77,9 +77,9 @@ def sent_url(url: str) -> URL:
 
 
 _UNSIGNED_AUTO_HEADERS = ("Content-Type",)
-"""aiohttp adds `Content-Type: application/octet-stream` to any request with a body, `b""` included, after
-the signature is made. Ceph RGW answers such a request `AccessDenied` (measured on sg1, 2026-12-14: a GET of
-`nix-cache-info` 403, the same signature without the header 404); R2 and moto accept it. A content type the
+"""aiohttp adds ``Content-Type: application/octet-stream`` to any request with a body, ``b""`` included, after
+the signature is made. Ceph RGW answers such a request ``AccessDenied`` (measured on sg1, 2026-12-14: a GET of
+``nix-cache-info`` 403, the same signature without the header 404); R2 and moto accept it. A content type the
 caller names is in the signed headers and still goes."""
 
 
@@ -102,9 +102,9 @@ class S3Bucket:
         self.url = url
         prefix = key.strip("/")
         self.prefix = f"{prefix}/" if prefix else ""
-        """The key of every object starts with this; `names` strips it."""
+        """The key of every object starts with this; :meth:`names` strips it."""
         self.root = url.removesuffix(self.prefix)
-        """The bucket's own URL, where `ListObjectsV2` is asked."""
+        """The bucket's own URL, where ``ListObjectsV2`` is asked."""
         self.region = region
         self.profile = profile
         self.label = label
@@ -124,7 +124,7 @@ class S3Bucket:
     def resolve_credentials(self) -> Credentials | None:
         """botocore's chain for *profile*: environment, profile files, SSO, web identity, ECS, IMDS.
 
-        Without credentials Nix warns and sends the request unsigned (`filetransfer.cc:1309`), so a public bucket
+        Without credentials Nix warns and sends the request unsigned (``filetransfer.cc:1309``), so a public bucket
         still answers.
         """
         try:
@@ -141,9 +141,9 @@ class S3Bucket:
     ) -> dict[str, str]:
         """*headers* and the SigV4 headers for *method* on *url* with *body*.
 
-        The payload is always hashed into the signature. botocore leaves an `https` request's payload
-        unsigned unless told (`S3SigV4Auth._should_sha256_sign_payload`), so moto over `http` and R2 over
-        `https` would take different branches; this way both take one.
+        The payload is always hashed into the signature. botocore leaves an ``https`` request's payload
+        unsigned unless told (:meth:`S3SigV4Auth._should_sha256_sign_payload`), so moto over ``http`` and R2 over
+        ``https`` would take different branches; this way both take one.
         """
         credentials = self.credentials
         if credentials is None:
@@ -168,7 +168,7 @@ class S3Bucket:
     async def _request(
         self, method: str, url: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
     ) -> tuple[int, bytes]:
-        """*query* is already encoded; yarl keeps a valid `%XX` as it is, so the signature covers the sent string."""
+        """*query* is already encoded; yarl keeps a valid ``%XX`` as it is, so the signature covers the sent string."""
         url += f"?{query}" if query else ""
         headers = {"Content-Type": content_type} if content_type is not None else {}
         signed = await self.signed(method, url, body, headers)
@@ -189,7 +189,7 @@ class S3Bucket:
     @contextlib.asynccontextmanager
     async def writing(self, name: str) -> AsyncIterator[None]:
         """Hold object *name* for one write: no other write to it until this one ends, and none starting within
-        `key_write_interval` of this one's start (`S3BinaryCacheSpec.key_write_interval`)."""
+        :attr:`key_write_interval` of this one's start (:attr:`S3BinaryCacheSpec.key_write_interval`)."""
         if len(self._gates) > _GATES_KEPT:
             now = time.monotonic()
             for key, idle in list(self._gates.items()):
@@ -205,7 +205,7 @@ class S3Bucket:
     async def expect(
         self, method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
     ) -> bytes:
-        """The body of a request that must answer 2xx with no S3 `<Error>`; `CacheFault` otherwise."""
+        """The body of a request that must answer 2xx with no S3 ``<Error>``; :exc:`CacheFault` otherwise."""
         async with self.writing(name) if method in _WRITES else contextlib.nullcontext():
             status, answer = await self.send(method, name, body, query=query, content_type=content_type)
         return self._checked(method, name, status, answer)
@@ -222,20 +222,20 @@ class S3Bucket:
         return answer
 
     async def exists(self, name: str) -> bool:
-        """Whether the bucket has object *name* now, asked with a HEAD; `CacheFault` when it cannot say."""
+        """Whether the bucket has object *name* now, asked with a HEAD; :exc:`CacheFault` when it cannot say."""
         status, _ = await self.send("HEAD", name)
         if status in (200, 404):
             return status == 200
         raise CacheFault(f"HEAD {name} in '{self.label}': HTTP {status}", status=status)
 
     async def delete(self, name: str) -> None:
-        """Remove object *name*. S3 answers 204 whether or not it was there; `CacheFault` when it refuses."""
+        """Remove object *name*. S3 answers 204 whether or not it was there; :exc:`CacheFault` when it refuses."""
         await self.expect("DELETE", name)
 
     async def names(self, prefix: str = "", *, page_size: int | None = None) -> AsyncIterator[str]:
-        """The name of every object whose name starts with *prefix*, a `ListObjectsV2` page at a time, in key order.
+        """The name of every object whose name starts with *prefix*, a ``ListObjectsV2`` page at a time, in key order.
 
-        *page_size* is `max-keys`; `None` is the bucket's own, 1000 on S3 and R2.
+        *page_size* is ``max-keys``; ``None`` is the bucket's own, 1000 on S3 and R2.
         """
         token: str | None = None
         while True:
@@ -259,8 +259,8 @@ class S3Bucket:
     async def upload(self, name: str, source: Source, *, size: int, compression: NarCompression) -> FileDigest:
         """*source*, *size* bytes, compressed into object *name*: one PUT when it fits a part, else a multipart upload.
 
-        Parts of different objects go up at once, up to `parts_in_flight` over the whole bucket; reading waits for a
-        free slot. The parts of one object are writes to one object, so `writing` sends them one at a time.
+        Parts of different objects go up at once, up to :attr:`parts_in_flight` over the whole bucket; reading waits for a
+        free slot. The parts of one object are writes to one object, so :meth:`writing` sends them one at a time.
         """
         digest = FileDigest()
         squeeze = compressor(compression)
@@ -344,7 +344,7 @@ class S3Bucket:
         return digest
 
     async def put_part(self, name: str, multipart: str, number: int, part: bytes) -> str:
-        """One `UploadPart`; its ETag, which `CompleteMultipartUpload` names it by."""
+        """One ``UploadPart``; its ETag, which ``CompleteMultipartUpload`` names it by."""
         url = urljoin(self.url, name) + f"?partNumber={number}&uploadId={multipart}"
         signed = await self.signed("PUT", url, part)
         try:

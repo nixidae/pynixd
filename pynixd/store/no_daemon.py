@@ -1,10 +1,10 @@
 """The daemon side of a daemonless local store: the store's facts, and no daemon (nixidae/nixidae#1155).
 
-An engine store holds a `NoDaemonStore` as its host, and a relay is a
-`LocalStore` (`LocalSocketStoreSpec.owned`). Both are a `LocalHost`: the
+An engine store holds a :class:`NoDaemonStore` as its host, and a relay is a
+:class:`LocalStore` (:attr:`LocalSocketStoreSpec.owned`). Both are a :class:`LocalHost`: the
 layout, the monitor, nix.conf and what the store builds. This one has no
 connection pool and no reconnect loop, and refuses every operation it would send
-to a daemon. It builds nothing until `SandboxBuilder.probe` proves what
+to a daemon. It builds nothing until :meth:`SandboxBuilder.probe` proves what
 pynixd's sandbox builds (nixidae/nixidae#1541).
 """
 
@@ -33,11 +33,11 @@ if TYPE_CHECKING:
 __all__ = ["NoDaemonStore"]
 
 _NO_DAEMON_FEATURES = frozenset({FEATURE_REALISATION_WITH_PATH, FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS})
-"""What a store with no daemon offers: `WorkerProto::latest` of Nix 2.35 (`worker-protocol.cc:20`).
+"""What a store with no daemon offers: ``WorkerProto::latest`` of Nix 2.35 (``worker-protocol.cc:20``).
 
-`open_local_store` gives a store of Nix 2.35 its schema, so its realisations are
-in `BuildTraceV3`, keyed by derivation path. A store of Nix 2.34 offers none: its
-schema has the `Realisations` table, keyed by the derivation's hash. A store on
+:func:`open_local_store` gives a store of Nix 2.35 its schema, so its realisations are
+in ``BuildTraceV3``, keyed by derivation path. A store of Nix 2.34 offers none: its
+schema has the ``Realisations`` table, keyed by the derivation's hash. A store on
 PostgreSQL has the schema of 2.35 with any Nix, as no Nix reads it.
 """
 
@@ -67,7 +67,7 @@ class NoDaemonStore(LocalHost):
 
     @property
     def probes_own_builder(self) -> bool:
-        """Whether `EngineStore` proves what this store builds; not with `probe: false` or a `feature_matrix`."""
+        """Whether :class:`EngineStore` proves what this store builds; not with ``probe: false`` or a ``feature_matrix``."""
         return self._probe
 
     async def _prepare(self) -> None:

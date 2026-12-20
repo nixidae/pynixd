@@ -1,6 +1,6 @@
 """The NARs of one store: an engine store's dumped from its files, any other store's read from its daemon.
 
-`EngineStore.read_nar` dumps (`EngineStore.nar_pieces`); every other store reads
+:meth:`EngineStore.read_nar` dumps (:meth:`EngineStore.nar_pieces`); every other store reads
 the daemon's NarFromPath (op 38) over one transfer connection.
 """
 
@@ -27,14 +27,14 @@ if TYPE_CHECKING:
 
 
 class NarReader:
-    """`async with NarReader(store) as nars:`, then `nars.read(path, nar_size)` for each path.
+    """``async with NarReader(store) as nars:``, then ``nars.read(path, nar_size)`` for each path.
 
     A daemon read holds one transfer connection for every read of one
     reader. A read left unfinished marks that connection dirty, and the
     pool closes it. A dump (*dump_from*) opens no connection.
 
     *nar_size* is the size the consumer already promised its reader (a
-    `Content-Length`, a frame of path info). A dump of another size raises.
+    ``Content-Length``, a frame of path info). A dump of another size raises.
     """
 
     def __init__(self, store: ScheduledStore | EngineStore, dump_from: EngineStore | None = None) -> None:
