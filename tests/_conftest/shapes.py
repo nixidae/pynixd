@@ -36,10 +36,10 @@ _ATTRS: dict[Shape, tuple[str, str]] = {
 }
 
 
-def expression(shape: Shape, name: str) -> str:
-    """A derivation of *shape* named *name*, with `/bin/sh` for its builder."""
+def expression(shape: Shape, name: str, *, builder: str = '"/bin/sh"', extra: str = "") -> str:
+    """A derivation of *shape* named *name*. *builder* is a Nix expression for a POSIX shell, *extra* more attributes."""
     attrs, _said = _ATTRS[shape]
-    return f'derivation {{ name = "{name}"; system = builtins.currentSystem; builder = "/bin/sh"; {attrs} }}'
+    return f'derivation {{ name = "{name}"; system = builtins.currentSystem; builder = {builder}; {attrs} {extra} }}'
 
 
 def said(shape: Shape) -> str:

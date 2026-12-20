@@ -400,6 +400,8 @@ vivariumLib.mkTest {
   pythonPath = [
     ../../daemon/helpers
     ../../provisioning
+    # `shapes.py`: the derivation shapes the functional suite sends every other builder kind.
+    ../../_conftest
   ]
   # The phases reach the API server through the host's kubeconfig (`k8s_api.py`).
   ++ map (module: "${module}/${pkgs.python3.sitePackages}") (
@@ -841,6 +843,10 @@ vivariumLib.mkTest {
         pod-planner = {
           script = ../../provisioning/kubernetes_pod_planner.py;
           after = [ "pod-recursive" ];
+        };
+        pod-shapes = {
+          script = ../../provisioning/kubernetes_pod_shapes.py;
+          after = [ "pod-planner" ];
         };
         # After the recursive phase, which runs after the preemption phase, for the same reason.
         pod-farm = {
