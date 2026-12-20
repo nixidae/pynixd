@@ -25,4 +25,3 @@ from sphinx_shared import (  # noqa: E402 -- sys.path must be extended first
 )
 
 project = "pynixd"
-copyright = "2025, Carl Andersson"  # noqa: A001 - required Sphinx config name
