@@ -3,10 +3,10 @@
 A recording is bytes. This module finds the handshake and each operation in
 it, and it uses the codecs of this package to do that. A recording that it
 cannot read is a finding: the file says what the daemon really sent, so the
-fault is in the codecs, and `Session.problem` names the operation and the
+fault is in the codecs, and :attr:`Session.problem` names the operation and the
 offset.
 
-## How the two directions divide into operations
+**How the two directions divide into operations**
 
 The request stream divides exactly. Each request starts with the number of
 its operation, and that number gives the type, and the type reads its own
@@ -14,8 +14,8 @@ fields. So the decoder knows where each request ends.
 
 The response stream does not divide that way. To find the end of a response
 the decoder would have to read the type of every response, and two of them
-are not types at all: `NarFromPath` answers with a NAR, and the model of
-`AddToStore` covers its header alone.
+are not types at all: ``NarFromPath`` answers with a NAR, and the model of
+``AddToStore`` covers its header alone.
 
 So the decoder divides the responses by **when the bytes arrived**, which the
 recording states. The protocol is synchronous: a client does not send request
@@ -26,12 +26,12 @@ That rule also holds for the five operations that carry a framed source. The
 daemon writes log messages while the client is still sending frames, and
 those bytes fall inside the window of the operation that they belong to.
 
-## What a response holds
+**What a response holds**
 
-Log messages come first, and then the payload. `logs.read_stream` reads the
-log messages and stops after `STDERR_LAST`, or after an error. What remains
+Log messages come first, and then the payload. :func:`logs.read_stream` reads the
+log messages and stops after :data:`STDERR_LAST`, or after an error. What remains
 is the payload, and the decoder keeps it as bytes. A comparison of two
-recordings compares those bytes, so a NAR and a `ValidPathInfo` both work and
+recordings compares those bytes, so a NAR and a :class:`ValidPathInfo` both work and
 neither needs a model.
 
 Issue nixidae/nixidae#214.
@@ -93,22 +93,22 @@ class Operation:
     """The bytes after the operation number, and before the next request."""
 
     response_payload: bytes
-    """The bytes after `STDERR_LAST`. Empty when the daemon reported an error."""
+    """The bytes after :data:`STDERR_LAST`. Empty when the daemon reported an error."""
 
     logs: tuple[str, ...]
-    """The text of each `STDERR_NEXT`. `diff._compare_logs` reads these."""
+    """The text of each :data:`STDERR_NEXT`. :func:`diff._compare_logs` reads these."""
 
     error: str | None
-    """The message of `STDERR_ERROR`, or None."""
+    """The message of :data:`STDERR_ERROR`, or ``None``."""
 
     request_fields: dict[str, str] | None = None
-    """The request as named fields, or None when the model does not cover it.
+    """The request as named fields, or ``None`` when the model does not cover it.
 
     **A request is compared byte by byte without this, and some of those bytes
-    belong to the run rather than to the answer.** `AddIndirectRoot` carries
-    the `result` symbolic link that `nix build` makes under
-    `nix-build-<pid>-<random>`, so two runs differ there in every pair. A raw
-    comparison can say only "byte 39 differs", and `EXEMPTIONS` has no name to
+    belong to the run rather than to the answer.** ``AddIndirectRoot`` carries
+    the ``result`` symbolic link that ``nix build`` makes under
+    ``nix-build-<pid>-<random>``, so two runs differ there in every pair. A raw
+    comparison can say only "byte 39 differs", and :data:`EXEMPTIONS` has no name to
     reach.
 
     A replacement inside the raw bytes could not answer it either: a string on
@@ -117,16 +117,16 @@ class Operation:
     """
 
     response_fields: dict[str, str] | None = None
-    """The payload as named fields, or None when no model covers it.
+    """The payload as named fields, or ``None`` when no model covers it.
 
     A comparison of the raw payload can say only "byte 224 differs". The
     registration time of a store path lives at byte 224 of one answer and at
     byte 96 of another, and it differs in every pair of runs, because the two
     runs add the path at two times. A name is what makes an answer like that
-    readable, and what lets `EXEMPTIONS` reach one field of it.
+    readable, and what lets :data:`EXEMPTIONS` reach one field of it.
 
-    None for an answer that no model covers: `NarFromPath` sends a NAR, and
-    the model of `AddToStore` covers its header alone.
+    ``None`` for an answer that no model covers: ``NarFromPath`` sends a NAR, and
+    the model of ``AddToStore`` covers its header alone.
     """
 
 
@@ -138,15 +138,15 @@ class Session:
     handshake: Handshake | None = None
     operations: list[Operation] = field(default_factory=list)
     problem: str | None = None
-    """Why the decoder stopped early, or None when it read the whole file."""
+    """Why the decoder stopped early, or ``None`` when it read the whole file."""
 
 
 class _Quiet:
     """A logger that says nothing.
 
     A body that no model covers is the ordinary case here, and the decoder
-    tries every model to find out which. `deserialization_scope` writes the
-    whole traceback of each failure through `ctx.logger`, so without this the
+    tries every model to find out which. :func:`deserialization_scope` writes the
+    whole traceback of each failure through :attr:`ctx.logger`, so without this the
     report of a run holds one traceback for every NAR that passed.
     """
 
@@ -180,11 +180,11 @@ def _flatten(value: object, prefix: str, out: dict[str, str]) -> None:
 
 
 async def _decode_request(op: int, body: bytes, version: int, features: frozenset[str]) -> dict[str, str] | None:
-    """The request of one operation as named fields, or None.
+    """The request of one operation as named fields, or ``None``.
 
-    `body` starts after the 8-byte operation code and any trace context, which is where the model of
+    *body* starts after the 8-byte operation code and any trace context, which is where the model of
     a request starts as well. A framed request carries its source after the
-    model, and `remaining()` is what says so.
+    model, and :meth:`BytesReader.remaining` is what says so.
     """
     request_cls = WIRE_REGISTRY.get(op)
     if request_cls is None:
@@ -208,10 +208,10 @@ async def _decode_request(op: int, body: bytes, version: int, features: frozense
 
 
 async def _decode_body(op: int, payload: bytes, version: int, features: frozenset[str]) -> dict[str, str] | None:
-    """The payload of one answer as named fields, or None.
+    """The payload of one answer as named fields, or ``None``.
 
-    The model of a response reads the log stream first, and `payload` starts
-    after that stream. So this puts one `STDERR_LAST` in front of the payload,
+    The model of a response reads the log stream first, and *payload* starts
+    after that stream. So this puts one :data:`STDERR_LAST` in front of the payload,
     which is the shortest stream that ends at once.
     """
     response_cls = getattr(WIRE_REGISTRY[op], "response_type", None)

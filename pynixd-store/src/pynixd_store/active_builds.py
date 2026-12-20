@@ -1,13 +1,13 @@
-"""The builds that pynixd's own builder runs now, as Determinate Nix's `QueryActiveBuilds` answers them.
+"""The builds that pynixd's own builder runs now, as Determinate Nix's ``QueryActiveBuilds`` answers them.
 
-Determinate keeps a file per build in `<stateDir>/active-builds`, because its builds run in many forked
+Determinate keeps a file per build in ``<stateDir>/active-builds``, because its builds run in many forked
 workers. pynixd builds in one process, so the record stays in memory and no reader races a writer.
 
-NIX-DEFECT (#23): `LocalStore::buildStarted` (`local-store-active-builds.cc:297` of Determinate v3.24.0)
-creates the file, locks it at `:300`, and writes it by path at `:305`. A `queryActiveBuilds` between the
-create and the lock gets the lock and deletes the file (`:242`); the write at `:305` then makes a new file
+NIX-DEFECT (#23): ``LocalStore::buildStarted`` (``local-store-active-builds.cc:297`` of Determinate v3.24.0)
+creates the file, locks it at ``:300``, and writes it by path at ``:305``. A ``queryActiveBuilds`` between the
+create and the lock gets the lock and deletes the file (``:242``); the write at ``:305`` then makes a new file
 that no lock holds, which the next query deletes too, so the build never shows. A query between the lock
-and the write parses an empty file (`:246`) and logs an error. pynixd answers from memory and has neither
+and the write parses an empty file (``:246``) and logs an error. pynixd answers from memory and has neither
 race. Lillecarl/nix#419. nixidae/nixidae#1250.
 """
 
@@ -30,19 +30,19 @@ _PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
 
 @dataclass(frozen=True)
 class ActiveBuild:
-    """`ActiveBuild` (`active-builds.hh:26`): what is known when the builder starts."""
+    """``ActiveBuild`` (``active-builds.hh:26``): what is known when the builder starts."""
 
     main_pid: int
-    """The helper (`builder/child.py`), which runs the builder; for a VM build, the VMM."""
+    """The helper (``builder/child.py``), which runs the builder; for a VM build, the VMM."""
     main_uid: int
     cgroup: Path | None
     start_time: int
     derivation: str
-    """The derivation's base name: `StorePath::to_string` (`active-builds.cc:146`)."""
+    """The derivation's base name: ``StorePath::to_string`` (``active-builds.cc:146``)."""
 
 
 def _user(uid: int) -> dict[str, Any]:
-    """`UserInfo` (`active-builds.cc:39`): a uid without a name in the password database has a null one."""
+    """``UserInfo`` (``active-builds.cc:39``): a uid without a name in the password database has a null one."""
     try:
         name: str | None = pwd.getpwuid(uid).pw_name
     except KeyError:
@@ -55,7 +55,7 @@ def _seconds(ticks: str) -> float:
 
 
 def process_info(pid: int) -> dict[str, Any]:
-    """`getProcessInfo` (`local-store-active-builds.cc:22`). Raises `OSError` for a process that is gone."""
+    """``getProcessInfo`` (``local-store-active-builds.cc:22``). Raises :exc:`OSError` for a process that is gone."""
     proc = Path(f"/proc/{pid}")
     raw = (proc / "cmdline").read_bytes()
     # The owner of the directory, not of `stat`: the kernel gives a zombie's files to root (`:44`).
@@ -81,7 +81,7 @@ def process_info(pid: int) -> dict[str, Any]:
 
 
 def descendants(pid: int) -> set[int]:
-    """`getDescendantPids` (`local-store-active-builds.cc:102`): *pid* and every child below it."""
+    """``getDescendantPids`` (``local-store-active-builds.cc:102``): *pid* and every child below it."""
     found: set[int] = set()
     todo = [pid]
     while todo:
@@ -100,7 +100,7 @@ def _keyed(text: str) -> dict[str, int]:
 
 
 def cgroup_usage(cgroup: Path) -> dict[str, Any]:
-    """`getCgroupStats` (`cgroup.cc:52`): CPU from `cpu.stat`, and anonymous plus mapped file memory."""
+    """``getCgroupStats`` (``cgroup.cc:52``): CPU from ``cpu.stat``, and anonymous plus mapped file memory."""
     usage: dict[str, Any] = {"utime": None, "stime": None, "rss": None}
     with contextlib.suppress(FileNotFoundError):
         cpu = _keyed((cgroup / "cpu.stat").read_text())
@@ -116,9 +116,9 @@ def cgroup_usage(cgroup: Path) -> dict[str, Any]:
 
 
 def build_info(build: ActiveBuild) -> dict[str, Any]:
-    """`ActiveBuildInfo` as `active-builds.cc:160` writes it. `from_json` (`:115`) needs every key but the usage.
+    """``ActiveBuildInfo`` as ``active-builds.cc:160`` writes it. ``from_json`` (``:115``) needs every key but the usage.
 
-    `clientPid` and `clientUid` are null: Nix fills neither (`derivation-builder.cc:538`), and a build of
+    ``clientPid`` and ``clientUid`` are null: Nix fills neither (``derivation-builder.cc:538``), and a build of
     pynixd's queue outlives the client that asked for it.
     """
     usage: dict[str, Any] = {"utime": None, "stime": None, "rss": None}
@@ -172,5 +172,5 @@ class ActiveBuilds:
 
 
 def query(builds: tuple[ActiveBuild, ...]) -> list[dict[str, Any]]:
-    """`LocalStore::queryActiveBuilds` (`local-store-active-builds.cc:231`) over *builds*. It reads `/proc`: blocking."""
+    """``LocalStore::queryActiveBuilds`` (``local-store-active-builds.cc:231``) over *builds*. It reads ``/proc``: blocking."""
     return [build_info(build) for build in builds]

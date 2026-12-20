@@ -24,7 +24,7 @@ WIRE_REGISTRY: dict[int, type[WireRequest]] = {}
 
 @functools.cache
 def _fast_defaults(cls: type[WireResponse]) -> tuple[dict[str, Any], tuple[tuple[str, Callable[[], Any]], ...]]:
-    """What `WireResponse.fast` fills for a field the caller leaves out: the static defaults, and the factories."""
+    """What :meth:`WireResponse.fast` fills for a field the caller leaves out: the static defaults, and the factories."""
     plan = _wire_plan(cls)  # type: ignore[arg-type]  # zuban-bug: zuban checks type[BaseModel] against Hashable through BaseModel's __eq__-derived __hash__ = None; mypy accepts the class object
     defaults = [(name, is_factory, value) for name, is_factory, value in plan.defaults if name != "logs"]
     static = {name: value for name, is_factory, value in defaults if not is_factory}
@@ -74,7 +74,7 @@ class WireRequest(WireModel):
 
 
 async def write_request_prelude(value: WireRequest, ctx: WriteContext) -> None:
-    """The op code, and the trace context after it under `open-telemetry` (`startOp`, `worker-protocol-connection.cc:261`
+    """The op code, and the trace context after it under ``open-telemetry`` (``startOp``, ``worker-protocol-connection.cc:261``
     of Determinate v3.24.0). Both codecs of a request write it here."""
     if ctx.version and ctx.version < value.min_protocol:
         raise UnsupportedProtocolVersion(
@@ -110,7 +110,7 @@ class WireResponse(WireModel):
         as constants. There is nothing to coerce and nothing to refuse, so
         a full pydantic validation only re-checks what an earlier boundary
         already proved. Anything built from untrusted input -- a remote
-        `.narinfo`, a client string -- goes through the validated
+        ``.narinfo``, a client string -- goes through the validated
         constructor instead.
 
         The plan resolves at version 0 with no features, and only its
@@ -119,13 +119,13 @@ class WireResponse(WireModel):
         negotiated version. This sets the body, fills those defaults, and
         gives the response fresh empty logs.
 
-        The logs are fresh per response and not shared: `query_missing` and
-        `set_options` append to the logs of the response they build, and a
+        The logs are fresh per response and not shared: :meth:`query_missing` and
+        :meth:`set_options` append to the logs of the response they build, and a
         shared log would carry one operation's warnings into another's
-        answer. The log is built by hand and not by `model_construct`: an
-        empty log needs no validation, and `model_construct` cost half of
-        this constructor. Both objects take their whole `__dict__` in one
-        assignment, as `model_construct` does: one `object.__setattr__` per
+        answer. The log is built by hand and not by :meth:`model_construct`: an
+        empty log needs no validation, and :meth:`model_construct` cost half of
+        this constructor. Both objects take their whole :attr:`__dict__` in one
+        assignment, as :meth:`model_construct` does: one :meth:`object.__setattr__` per
         field made this 1.9 us and not 1.3 (nixidae/nixidae#1345).
         """
         if not body.keys() <= cls.model_fields.keys():

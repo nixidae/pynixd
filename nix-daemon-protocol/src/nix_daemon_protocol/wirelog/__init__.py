@@ -1,8 +1,8 @@
 """Record what a client and a Nix daemon say to each other, and compare two runs.
 
 pynixd is a proxy, so its contract is that a client cannot tell it apart from
-`nix-daemon`. That is a statement about the wire. This package tests it by
-running one workload twice and comparing the two recordings:
+``nix-daemon``. That is a statement about the wire. This package tests it by
+running one workload twice and comparing the two recordings::
 
     run A:  nix client -- recorder --> nix-daemon
     run B:  nix client -- recorder --> pynixd --> nix-daemon

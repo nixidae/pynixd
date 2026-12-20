@@ -15,14 +15,14 @@ class WireScalarLike(Protocol):
     """One Python value, one string on the wire.
 
     **The codec tests for these methods, not for a base class.**
-    `StorePath` has to stop being a `str` (nixidae/nixidae#393: Nix's own holds the base
+    :class:`StorePath` has to stop being a :class:`str` (nixidae/nixidae#393: Nix's own holds the base
     name and the store directory belongs to the store), and it still has to
-    travel through the same codec. Only `WireScalar` satisfies this today, so
+    travel through the same codec. Only :class:`WireScalar` satisfies this today, so
     nothing moves yet.
 
-    Two readers, as Nix has two: `from_wire` is `Serialise<T>::read`, which
-    parses what a peer sent and takes the read's context (`ReadConn` and the
-    store's config in Nix), and `unchecked` builds a value pynixd made
+    Two readers, as Nix has two: :meth:`from_wire` is ``Serialise<T>::read``, which
+    parses what a peer sent and takes the read's context (``ReadConn`` and the
+    store's config in Nix), and :meth:`unchecked` builds a value pynixd made
     itself, which pydantic reads back.
     """
 
@@ -34,8 +34,8 @@ class WireScalarLike(Protocol):
 
     @classmethod
     def max_wire_length(cls) -> int | None:
-        """The longest string `from_wire` takes, refused unread when longer (`readString(source, max)`); `None` is
-        no limit. Only a store path has one (`StorePath.max_wire_length`)."""
+        """The longest string :meth:`from_wire` takes, refused unread when longer (``readString(source, max)``); ``None`` is
+        no limit. Only a store path has one (:meth:`StorePath.max_wire_length`)."""
         ...
 
     def to_wire(self) -> str: ...
@@ -47,7 +47,7 @@ def is_wire_scalar(ann: object) -> TypeIs[type[WireScalarLike]]:
 
 
 def wire_limit(scalar: type[WireScalarLike]) -> int | None:
-    """The longest wire string *scalar* reads: its `max_wire_length`; `None` is no limit."""
+    """The longest wire string *scalar* reads: its :meth:`WireScalarLike.max_wire_length`; ``None`` is no limit."""
     return scalar.max_wire_length()
 
 
@@ -93,16 +93,16 @@ def wire_scalar_schema(cls: type[WireScalarLike]) -> core_schema.CoreSchema:
     """The pydantic schema for one Python value that travels as one string.
 
     **The instance arm is what lets a scalar keep its own type.** A schema of
-    `str_schema()` alone validates the *input*, so it passes only because a
-    `WireScalar` is a `str`. Give it a scalar that is not one and pydantic
+    :func:`str_schema` alone validates the *input*, so it passes only because a
+    :class:`WireScalar` is a :class:`str`. Give it a scalar that is not one and pydantic
     refuses the value it would itself have produced: "Input should be a valid
     string ... input_type=Tag". Measured in
-    `tests/unit/test_wire_scalar_interface.py`.
+    ``tests/unit/test_wire_scalar_interface.py``.
 
-    Serialization names `to_wire` rather than going through `str()`. The two
-    agree for a `WireScalar`, and they must not be assumed to: `StorePath` is
-    to hold the base name and print the store directory in `__str__` (#4), so
-    `str()` would write the wrong bytes.
+    Serialization names :meth:`to_wire` rather than going through ``str()``. The two
+    agree for a :class:`WireScalar`, and they must not be assumed to: :class:`StorePath` is
+    to hold the base name and print the store directory in :meth:`__str__` (#4), so
+    ``str()`` would write the wrong bytes.
     """
     return core_schema.union_schema(
         [
