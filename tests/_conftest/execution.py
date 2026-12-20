@@ -236,7 +236,7 @@ class Transfer:
     dst: End
     paths: frozenset[StorePath]
     substitute: bool
-    only: frozenset[StorePath] | None = None
+    admit: Callable[[ValidPathInfo], bool] | None = None
 
 
 class Streamed:
@@ -260,10 +260,10 @@ class Streamed:
         peer_store_id: str | None = None,
         direction: Literal["in", "out"] | None = None,
         substitute: bool = False,
-        only: frozenset[StorePath] | None = None,
+        admit: Callable[[ValidPathInfo], bool] | None = None,
     ) -> int:
         del cancel_event, peer_store_id, direction
-        self.calls.append(Transfer(src, dst, frozenset(paths), substitute, only))
+        self.calls.append(Transfer(src, dst, frozenset(paths), substitute, admit))
         if self.before is not None:
             self.before()
         if self.events is not None:

@@ -18,15 +18,24 @@ from pynixd.serde import BuildResultStatus, StorePath
 from pynixd.store.build_pod_parts import PodDisrupted, PodUnplaced
 from tests._conftest.execution import FakeLocal, FakePods, Logs, Streamed, answering, fake_executor, queued
 from tests._conftest.placement import FakeStore
+from tests.unit.test_untrusted_repair import _info as _repair_info
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from nix_daemon_protocol.context import LogSink
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd.connection import ClientConn
 
 OUTPUT = "/nix/store/00000000000000000000000000000001-out"
 OTHER = "/nix/store/00000000000000000000000000000002-other"
+
+
+def _info(path: str) -> ValidPathInfo:
+    """*path*'s info, input-addressed."""
+    return _repair_info().model_copy(update={"path": StorePath(path)})
+
+
 PODS = StoreId("pods")
 
 
@@ -84,13 +93,16 @@ async def test_a_pod_that_realises_another_path_fails_and_nothing_is_pulled() ->
 
 @pytest.mark.anyio
 async def test_the_pull_from_a_pod_takes_its_outputs_alone() -> None:
-    """A pod's grant let it add only its outputs, so the pull is confined to them."""
+    """The pull takes what the pod's grant lets it add: its outputs, and a path its content address names."""
     stream = Streamed()
 
     build = await _run(FakePods(PODS), stream)
 
     assert build.answer.result().result.status == BuildResultStatus.BUILT
-    assert [call.only for call in stream.calls] == [frozenset({StorePath(OUTPUT)})]
+    (call,) = stream.calls
+    assert call.admit is not None
+    assert call.admit(_info(OUTPUT))
+    assert not call.admit(_info(OTHER))
 
 
 @pytest.mark.anyio

@@ -22,6 +22,7 @@ from pynixd_store.store_path import StorePath
 
 from . import metrics
 from .activity import next_activity_id
+from .build_grant import admitted
 from .build_result import result_succeeded
 from .exceptions import BackendError, BuilderGone, InfrastructureError, error_text
 from .execution import (
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.aliases import StorePathSet
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
+    from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
     from .build_queue import QueuedBuild
     from .execution import Answers, BuildConn, Named, Streams, Talks
@@ -411,9 +413,12 @@ class RemoteBuild[T: Talks, L: Answers]:
             pull_started = time.monotonic()
             try:
                 with build.trace.phase(Phase.OUTPUTS):
-                    observation.pull_bytes = await self._pull_with_retries(
-                        build, target, paths, frozenset(paths) if confined else None
+                    admit = (
+                        functools.partial(admitted, frozenset(str(p.with_store_prefix()) for p in paths))
+                        if confined
+                        else None
                     )
+                    observation.pull_bytes = await self._pull_with_retries(build, target, paths, admit)
             except Exception as e:
                 return RemoteOutcome(resp, log_file, pull_error=e)
             observation.pull_ms = ms_since(pull_started)
@@ -587,7 +592,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         await add_temp_roots(conn, output_paths(build, resp))
 
     async def _pull_with_retries(
-        self, build: QueuedBuild, store: T, paths: StorePathSet, only: frozenset[StorePath] | None = None
+        self, build: QueuedBuild, store: T, paths: StorePathSet, admit: Callable[[ValidPathInfo], bool] | None = None
     ) -> int:
         """The pull, tried again when it fails: the build succeeded, and one dropped stream is no reason to fail it.
 
@@ -603,7 +608,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         attempt = 1
         while True:
             try:
-                return await self._pull_outputs(store, paths, only)
+                return await self._pull_outputs(store, paths, admit)
             except Exception as e:
                 if attempt >= _PULL_ATTEMPTS:
                     raise
@@ -620,7 +625,9 @@ class RemoteBuild[T: Talks, L: Answers]:
                 if current is not None:
                     store = current
 
-    async def _pull_outputs(self, store: T, paths: StorePathSet, only: frozenset[StorePath] | None = None) -> int:
+    async def _pull_outputs(
+        self, store: T, paths: StorePathSet, admit: Callable[[ValidPathInfo], bool] | None = None
+    ) -> int:
         """Bring the outputs of a backend build into the local store, answering the NAR bytes moved.
 
         The local store has to hold the paths, and a record of where they came
@@ -663,6 +670,4 @@ class RemoteBuild[T: Talks, L: Answers]:
             store_id=store.store_id,
             count=len(paths),
         )
-        if only is not None:
-            return await self.stream(store, self.local, paths, peer_store_id=store.store_id, direction="in", only=only)
-        return await self.stream(store, self.local, paths, peer_store_id=store.store_id, direction="in")
+        return await self.stream(store, self.local, paths, peer_store_id=store.store_id, direction="in", admit=admit)

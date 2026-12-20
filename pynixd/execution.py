@@ -279,7 +279,7 @@ class Streams[E](Protocol):
         peer_store_id: str | None = None,
         direction: Literal["in", "out"] | None = None,
         substitute: bool = False,
-        only: frozenset[StorePath] | None = None,
+        admit: Callable[[ValidPathInfo], bool] | None = None,
     ) -> Awaitable[int]: ...
 
 
@@ -705,8 +705,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
 
         *charged* is the store a failure counts against and the build is said to run on: *target* itself, or the
         builder whose pod *target* is. *check* reads the response before anything is held or pulled.
-        *confined*: *target* adds its outputs alone, and a path they refer to that the local store lacks fails
-        the pull. *before_complete* runs once the outputs are in, while the client's log still takes lines.
+        *confined*: *target* is a build pod, and the pull takes from it only what its grant lets it add
+        (`build_grant.admitted`): a path they refer to that the local store lacks and that is no output and not
+        content-addressed fails the pull. *before_complete* runs once the outputs are in, while the client's log still takes lines.
         Answers the response that is still to complete, and whether it completed here.
         """
         options = builder_options(build.options, charged, self.local_builder, build.cores_cap)

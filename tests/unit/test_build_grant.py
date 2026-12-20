@@ -17,7 +17,7 @@ from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
-from pynixd.build_grant import BuildGrant
+from pynixd.build_grant import BuildGrant, admitted
 from pynixd.config import PynixdSettings
 from pynixd.connection import Connection
 from pynixd.context import PynixdContext
@@ -114,6 +114,14 @@ def _text_addressed(name: str, references: frozenset[str] = frozenset()) -> Vali
 def test_a_grant_admits_a_path_its_content_address_names() -> None:
     GRANT.check_add(_text_addressed("added"))
     GRANT.check_add(_text_addressed("refers", frozenset({OUTPUT})))
+
+
+def test_the_pull_admits_what_the_push_admits() -> None:
+    """A path a recursive build added reaches central with the output that names it, pushed or pulled."""
+    added = _text_addressed("added")
+    assert admitted(GRANT.outputs, added)
+    assert admitted(GRANT.outputs, _text_addressed("refers", frozenset({OUTPUT})))
+    assert not admitted(GRANT.outputs, added.model_copy(update={"path": PATH}))
 
 
 def test_a_grant_refuses_an_address_that_names_another_path() -> None:

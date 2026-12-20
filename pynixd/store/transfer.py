@@ -19,7 +19,7 @@ from ..session import detached
 from .abilities import WritableStore, require
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.source import Source
@@ -137,7 +137,7 @@ async def stream_paths_store_to_store(
     direction: Literal["in", "out"] | None = None,
     substitute: bool = False,
     flights: Flights | None = None,
-    only: frozenset[StorePath] | None = None,
+    admit: Callable[[ValidPathInfo], bool] | None = None,
 ) -> int:
     """Copy paths from src store to dst via streaming, querying closure first.
 
@@ -157,8 +157,9 @@ async def stream_paths_store_to_store(
     With `flights`, a path another copy sends to dst now is not sent
     again: this copy waits for it, and sends it only if that copy failed.
 
-    With `only`, a path of the closure that dst lacks and `only` does not name fails the copy before any byte
-    moves: a build pod's outputs may refer only to paths central holds (nixidae/nixidae#1560).
+    With `admit`, a path of the closure that dst lacks and `admit` refuses fails the copy before any byte
+    moves: a build pod's outputs may refer only to paths central holds or that it takes from a pod
+    (`build_grant.admitted`, nixidae/nixidae#1560).
 
     Answers the NAR bytes it moved.
     """
@@ -207,10 +208,8 @@ async def stream_paths_store_to_store(
             already_valid=len(check_paths_set),
             to_transfer=len(to_transfer),
         )
-        if only is not None:
-            allowed = {path.with_store_prefix() for path in only}
-            if foreign := sorted(str(i.path) for i in to_transfer if i.path.with_store_prefix() not in allowed):
-                raise BackendError(f"{src.store_id} may not add {', '.join(foreign[:_UNSIZED_PATHS_NAMED])}")
+        if admit is not None and (foreign := sorted(str(i.path) for i in to_transfer if not admit(i))):
+            raise BackendError(f"{src.store_id} may not add {', '.join(foreign[:_UNSIZED_PATHS_NAMED])}")
         try:
             with flights.carrying(dst.store_id, to_transfer) if flights is not None else contextlib.nullcontext():
                 moved = await _stream_checked(src, dst, to_transfer, cancel_event, peer_store_id, direction)

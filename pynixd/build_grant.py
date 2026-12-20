@@ -51,6 +51,23 @@ GRANTED_OPS: Final = ADDS | {
 untrusted client (`recursive.py`). Nothing that deletes or roots for good."""
 
 
+def admitted(outputs: frozenset[str], info: ValidPathInfo) -> bool:
+    """Whether central takes *info* from a build pod: an output, or a path its content address names.
+
+    What a recursive build added, and an output refers to, is content-addressed. Such a path vouches for itself,
+    as for any untrusted client (`pathInfoIsUntrusted`, `local-store.cc:1048`): the store checks the files
+    against the address, and this checks the address against the name. The push (`BuildGrant.check_add`) and the
+    pull (`RemoteBuild`) both ask this, so the two cannot drift apart.
+    """
+    path = str(info.path)
+    if path in outputs:
+        return True
+    try:
+        return is_content_addressed(path, str(info.info.ca or ""), map(str, info.info.references), store_dir())
+    except ValueError:
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class BuildGrant:
     drv_path: str
@@ -63,22 +80,10 @@ class BuildGrant:
             raise ClosingError(f"a build pod for {self.drv_path} may not run operation {op_num}")
 
     def check_add(self, info: ValidPathInfo) -> None:
-        """An output, or a path its content address names: what a recursive build added, which an output refers to.
-
-        A content-addressed path vouches for itself, as for any untrusted client (`pathInfoIsUntrusted`,
-        `local-store.cc:1048`). The check is here because the session skips signatures for the whole add: the
-        store then checks the files against the address, and this checks the address against the name.
-        """
-        path = str(info.path)
-        if path in self.outputs:
-            return
-        try:
-            named = is_content_addressed(path, str(info.info.ca or ""), map(str, info.info.references), store_dir())
-        except ValueError:
-            named = False
-        if not named:
+        """`admitted`, here because the session skips signatures for the whole add."""
+        if not admitted(self.outputs, info):
             raise ClosingError(
-                f"a build pod for {self.drv_path} may not add {path}: it is not an output, and not content-addressed"
+                f"a build pod for {self.drv_path} may not add {info.path}: it is not an output, and not content-addressed"
             )
 
 
