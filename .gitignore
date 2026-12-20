@@ -33,6 +33,9 @@
 #nix
 result
 
+# The API reference pages, which autosummary writes at build time.
+/docs/api/
+
 #AI
 .kilo/plans
 .pi/*

@@ -13,6 +13,7 @@ architecture
 umbrella
 options
 daemon-protocol/index
+api
 ```
 
 Designs: options weighed against measurements, and the one recommended.

@@ -13,6 +13,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.is_valid_path
    :members:
+   :no-index:
 ```
 
 ---
@@ -22,6 +23,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_referrers
    :members:
+   :no-index:
 ```
 
 ---
@@ -31,6 +33,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.add_to_store
    :members:
+   :no-index:
 ```
 
 ---
@@ -42,6 +45,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.build_paths
    :members:
+   :no-index:
 ```
 
 ---
@@ -51,6 +55,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.ensure_path
    :members:
+   :no-index:
 ```
 
 ---
@@ -60,6 +65,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.add_temp_root
    :members:
+   :no-index:
 ```
 
 ---
@@ -69,6 +75,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.add_indirect_root
    :members:
+   :no-index:
 ```
 
 ---
@@ -78,6 +85,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.find_roots
    :members:
+   :no-index:
 ```
 
 ---
@@ -87,6 +95,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.set_options
    :members:
+   :no-index:
 ```
 
 ---
@@ -96,6 +105,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.collect_garbage
    :members:
+   :no-index:
 ```
 
 ---
@@ -105,6 +115,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_all_valid_paths
    :members:
+   :no-index:
 ```
 
 ---
@@ -114,6 +125,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_path_info
    :members:
+   :no-index:
 ```
 
 ---
@@ -123,6 +135,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_path_from_hash_part
    :members:
+   :no-index:
 ```
 
 ---
@@ -132,6 +145,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_valid_paths
    :members:
+   :no-index:
 ```
 
 ---
@@ -141,6 +155,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_substitutable_paths
    :members:
+   :no-index:
 ```
 
 ---
@@ -150,6 +165,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_valid_derivers
    :members:
+   :no-index:
 ```
 
 ---
@@ -159,6 +175,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.optimise_store
    :members:
+   :no-index:
 ```
 
 ---
@@ -168,6 +185,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.verify_store
    :members:
+   :no-index:
 ```
 
 ---
@@ -179,6 +197,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.build_derivation
    :members:
+   :no-index:
 ```
 
 ---
@@ -188,6 +207,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.add_signatures
    :members:
+   :no-index:
 ```
 
 ---
@@ -197,6 +217,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.nar_from_path
    :members:
+   :no-index:
 ```
 
 ---
@@ -206,6 +227,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.add_to_store_nar
    :members:
+   :no-index:
 ```
 
 ---
@@ -215,6 +237,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_missing
    :members:
+   :no-index:
 ```
 
 ---
@@ -224,6 +247,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_derivation_output_map
    :members:
+   :no-index:
 ```
 
 ---
@@ -233,6 +257,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.register_drv_output
    :members:
+   :no-index:
 ```
 
 ---
@@ -242,6 +267,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_realisation
    :members:
+   :no-index:
 ```
 
 ---
@@ -251,6 +277,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.add_multiple_to_store
    :members:
+   :no-index:
 ```
 
 ---
@@ -260,6 +287,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.add_build_log
    :members:
+   :no-index:
 ```
 
 ---
@@ -271,6 +299,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.build_paths_with_results
    :members:
+   :no-index:
 ```
 
 ---
@@ -280,6 +309,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.add_perm_root
    :members:
+   :no-index:
 ```
 
 ---
@@ -291,6 +321,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: pynixd.daemon_extensions.pynixd_collect_garbage
    :members:
+   :no-index:
 ```
 
 ---
@@ -300,6 +331,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: pynixd.daemon_extensions.query_closure
    :members:
+   :no-index:
 ```
 
 ---
@@ -309,6 +341,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: pynixd.daemon_extensions.query_closure_with_info
    :members:
+   :no-index:
 ```
 
 ---
@@ -318,6 +351,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: pynixd.daemon_extensions.query_derivation_output_map_batch
    :members:
+   :no-index:
 ```
 
 ---
@@ -327,6 +361,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: pynixd.daemon_extensions.sign_path_info
    :members:
+   :no-index:
 ```
 
 ---
@@ -336,6 +371,7 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: pynixd.daemon_extensions.probe_systems
    :members:
+   :no-index:
 ```
 
 ---
@@ -345,4 +381,5 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 ```{eval-rst}
 .. automodule:: pynixd.daemon_extensions.probe_features
    :members:
+   :no-index:
 ```

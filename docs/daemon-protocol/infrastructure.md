@@ -13,6 +13,7 @@ The abstract Pydantic base class that auto-generates `to_writer()` and `from_rea
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.wire_message
    :members: WireField, WireModel
+   :no-index:
 ```
 
 ### WireString
@@ -22,6 +23,7 @@ Abstract base for types that are a single length-prefixed UTF-8 string on the wi
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.wire_string
    :members:
+   :no-index:
 ```
 
 ### WireRequest / WireResponse
@@ -31,6 +33,7 @@ Operation base classes. `WireRequest` auto-registers each op in `WIRE_REGISTRY`.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.wire_ops
    :members:
+   :no-index:
 ```
 
 ---
@@ -42,6 +45,7 @@ Context dataclasses passed through the serialization/deserialization pipeline.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.context
    :members:
+   :no-index:
 ```
 
 ---
@@ -51,6 +55,7 @@ Context dataclasses passed through the serialization/deserialization pipeline.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.protocol
    :members:
+   :no-index:
 ```
 
 ---
@@ -60,6 +65,7 @@ Context dataclasses passed through the serialization/deserialization pipeline.
 ```{eval-rst}
 .. automodule:: pynixd.serde.auth
    :members:
+   :no-index:
 ```
 
 ---
@@ -69,6 +75,7 @@ Context dataclasses passed through the serialization/deserialization pipeline.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.ids
    :members:
+   :no-index:
 ```
 
 ---
@@ -78,4 +85,5 @@ Context dataclasses passed through the serialization/deserialization pipeline.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.aliases
    :members:
+   :no-index:
 ```

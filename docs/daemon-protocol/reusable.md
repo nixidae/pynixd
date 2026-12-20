@@ -13,6 +13,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.store_path
    :members:
+   :no-index:
 ```
 
 ### DerivedPath
@@ -20,6 +21,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.derived_path
    :members:
+   :no-index:
 ```
 
 ### DrvOutput
@@ -27,6 +29,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.drv_output
    :members:
+   :no-index:
 ```
 
 ### ContentAddress
@@ -34,6 +37,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.content_address
    :members:
+   :no-index:
 ```
 
 ### NARHash
@@ -41,6 +45,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.nar_hash
    :members:
+   :no-index:
 ```
 
 ### Signature
@@ -48,6 +53,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.signature
    :members:
+   :no-index:
 ```
 
 ---
@@ -59,6 +65,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.basic_derivation
    :members:
+   :no-index:
 ```
 
 ### DerivationOutput
@@ -66,6 +73,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.derivation_output
    :members:
+   :no-index:
 ```
 
 ### UnkeyedValidPathInfo
@@ -73,6 +81,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.path_info
    :members:
+   :no-index:
 ```
 
 ### ValidPathInfo
@@ -80,6 +89,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.valid_path_info
    :members:
+   :no-index:
 ```
 
 ### BuildResult
@@ -87,6 +97,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.build_result
    :members:
+   :no-index:
 ```
 
 ### KeyedBuildResult
@@ -94,6 +105,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.keyed_build_result
    :members:
+   :no-index:
 ```
 
 ### OptMicroseconds
@@ -101,6 +113,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.opt_microseconds
    :members:
+   :no-index:
 ```
 
 ### Realisation
@@ -108,6 +121,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.realisation
    :members:
+   :no-index:
 ```
 
 ### Time
@@ -115,6 +129,7 @@ Single length-prefixed UTF-8 strings on the wire.
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.wire_time
    :members:
+   :no-index:
 ```
 
 ---
@@ -126,4 +141,5 @@ The Nix daemon stderr stream uses a tagged-union wire format: `[uint64 code][mes
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.logs
    :members:
+   :no-index:
 ```
