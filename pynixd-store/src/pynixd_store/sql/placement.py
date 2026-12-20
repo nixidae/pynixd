@@ -1,4 +1,4 @@
-"""The statements over the scheduler's placement trace: `PynixdPlacementDecision` and `PynixdPlacementCandidate`."""
+"""The statements over the scheduler's placement trace: ``PynixdPlacementDecision`` and ``PynixdPlacementCandidate``."""
 
 from __future__ import annotations
 

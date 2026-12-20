@@ -1,8 +1,8 @@
-"""The one way the store engine reads a dump or a NAR, as Nix reads a `Source` (`serialise.hh`).
+"""The one way the store engine reads a dump or a NAR, as Nix reads a :class:`Source` (``serialise.hh``).
 
-A source answers `read(n)` with at most *n* bytes, and `b""` at the end.
-The engine reads it from a worker thread through `BlockingReader`. The
-adapters are `FramedReader` (a client's frames, in `wire`), `Pieces` (an
+A source answers ``read(n)`` with at most *n* bytes, and ``b""`` at the end.
+The engine reads it from a worker thread through :class:`BlockingReader`. The
+adapters are :class:`FramedReader` (a client's frames, in :mod:`wire`), :class:`Pieces` (an
 async iterator: a cache, a daemon, a decompressed file) and the wrappers
 here. This module imports nothing of the wire protocol.
 """
@@ -19,28 +19,28 @@ if TYPE_CHECKING:
     from types import TracebackType
 
 CHUNK = 1024 * 1024
-"""What `BlockingReader` gathers per hop to the event loop: one hop per MiB, not per NAR token or client frame.
+"""What :class:`BlockingReader` gathers per hop to the event loop: one hop per MiB, not per NAR token or client frame.
 
 A source answers with what it has, at most what is asked: a client's frame (32 KiB from Nix), or one piece of a
-decoded cache NAR (`NAR_PIECE`, 1 MiB). At 64 KiB, a piece took 16 hops, and a busy loop made each one wait its turn.
+decoded cache NAR (:data:`NAR_PIECE`, 1 MiB). At 64 KiB, a piece took 16 hops, and a busy loop made each one wait its turn.
 """
 
 
 class Source(Protocol):
     async def read(self, n: int) -> bytes:
-        """At most *n* bytes, and `b""` at the end."""
+        """At most *n* bytes, and ``b""`` at the end."""
         ...
 
     async def skip(self, n: int) -> None:
-        """Discard *n* bytes; `EOFError` when the source ends first."""
+        """Discard *n* bytes; :exc:`EOFError` when the source ends first."""
         ...
 
 
 class Bounded:
-    """`EnsureRead` (`serialise.hh:768`) with a cap: at most *size* bytes, and `finish` skips the rest.
+    """``EnsureRead`` (``serialise.hh:768``) with a cap: at most *size* bytes, and :meth:`finish` skips the rest.
 
-    Nix's parser never reads past a NAR's end, so `EnsureRead` needs no cap.
-    `BlockingReader` reads ahead, and the cap keeps it out of the next record
+    Nix's parser never reads past a NAR's end, so ``EnsureRead`` needs no cap.
+    :class:`BlockingReader` reads ahead, and the cap keeps it out of the next record
     of a shared stream. For a NAR whose end is at *size*, nothing differs.
     """
 
@@ -64,7 +64,7 @@ class Bounded:
 
 
 class Prefixed:
-    """`ChainSource` (`serialise.hh:476`): *prefix*, then what *source* gives."""
+    """``ChainSource`` (``serialise.hh:476``): *prefix*, then what *source* gives."""
 
     def __init__(self, prefix: bytes, source: Source) -> None:
         self._prefix = memoryview(prefix)
@@ -115,10 +115,10 @@ class Metered:
 
 
 class Pieces:
-    """An async iterator of pieces as a source; `aclose` closes the iterator, read to the end or not.
+    """An async iterator of pieces as a source; :meth:`aclose` closes the iterator, read to the end or not.
 
     A daemon connection that streams the pieces leaves dirty when closed
-    mid-NAR, and the pool discards it (`Connection.__aexit__`).
+    mid-NAR, and the pool discards it (:meth:`Connection.__aexit__`).
     """
 
     def __init__(self, pieces: AsyncIterator[bytes]) -> None:
@@ -158,12 +158,12 @@ class Pieces:
 
 
 class BlockingReader:
-    """The sync `read` that `restore_path` takes, over a source, for a worker thread.
+    """The sync ``read`` that :func:`restore_path` takes, over a source, for a worker thread.
 
-    It asks the event loop for `CHUNK` bytes at a time, gathered from as many reads of the source as that takes,
+    It asks the event loop for :data:`CHUNK` bytes at a time, gathered from as many reads of the source as that takes,
     and serves the parser's small reads from that. One hop per 32 KiB client frame halved an import's speed
     (723 MiB: 520 against 1250 MiB/s, nixidae/nixidae#1942). What it reads ahead past the archive is lost, so
-    a source shared with a next record goes in `Bounded` first.
+    a source shared with a next record goes in :class:`Bounded` first.
     """
 
     def __init__(self, source: Source) -> None:

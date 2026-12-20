@@ -1,4 +1,4 @@
-"""The statements of the collector's plan (`gc_sql.SqlPlan`): set algebra over Nix's tables into TEMP tables."""
+"""The statements of the collector's plan (:class:`gc_sql.SqlPlan`): set algebra over Nix's tables into TEMP tables."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 class GcSql:
     schema: tuple[str, ...]
     load_ids: str
-    """Formatted with the `{table}` to fill: `gc_live`, `gc_veto` or `gc_batch`."""
+    """Formatted with the ``{table}`` to fill: ``gc_live``, ``gc_veto`` or ``gc_batch``."""
     load_dead: str
     plan: str
     """The stale dead seeds and everything that refers to them, kept to the dead.
@@ -25,11 +25,11 @@ class GcSql:
     is dead unless the mirror is wrong, so the filter only guards that case."""
     counts: str
     weighed: str
-    """`by_weight`'s order: formatted with the `{score}` of a `DeleteOrder` in this dialect.
-    `before` is what the rows ahead of this one free, which is what
-    `take_until_below_target` tests before it takes a row."""
+    """:func:`by_weight`'s order: formatted with the ``{score}`` of a :class:`DeleteOrder` in this dialect.
+    ``before`` is what the rows ahead of this one free, which is what
+    :func:`take_until_below_target` tests before it takes a row."""
     score: Callable[[DeleteOrder], str]
-    """This dialect's spelling of a `DeleteOrder`."""
+    """This dialect's spelling of a :class:`DeleteOrder`."""
     clear_batch: str
     batch_count: str
     batch_referrers: str
@@ -40,10 +40,10 @@ class GcSql:
     weights_of: str
     batch_edges: str
     load_covered: str
-    """The valid paths `PynixdHeldBy` records under any store of a path set."""
+    """The valid paths ``PynixdHeldBy`` records under any store of a path set."""
     drop_uncovered: str
     """Drops each uncovered planned path and everything it references: Nix refuses to delete a
-    reference while its referrer stays (`gc.cc:653`). What remains is still closed under referrers."""
+    reference while its referrer stays (``gc.cc:653``). What remains is still closed under referrers."""
     planned_counts: str
 
 

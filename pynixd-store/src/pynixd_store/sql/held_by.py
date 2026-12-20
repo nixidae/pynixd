@@ -1,4 +1,4 @@
-"""The statements over `PynixdHeldBy`: the paths a cold tier or a stable substituter holds. nixidae/nixidae#1417."""
+"""The statements over ``PynixdHeldBy``: the paths a cold tier or a stable substituter holds. nixidae/nixidae#1417."""
 
 from __future__ import annotations
 
@@ -10,16 +10,16 @@ from ..db_migrations import HELD_BY_TABLE as T
 @dataclass(frozen=True, slots=True)
 class HeldBySql:
     record: str
-    """`store`, `paths` (a path set), `at`: one row per path; a second answer moves its time."""
+    """``store``, ``paths`` (a path set), ``at``: one row per path; a second answer moves its time."""
     held: str
-    """`paths`, `stores` (path sets): the paths that any of the stores holds."""
+    """``paths``, ``stores`` (path sets): the paths that any of the stores holds."""
     forget: str
-    """`store`, `paths` (a path set): the rows of paths the store no longer holds."""
+    """``store``, ``paths`` (a path set): the rows of paths the store no longer holds."""
     uncovered: str
-    """`after`, `stores` (a path set): `(id, path)` of each valid path above `after` none of the stores holds,
-    by `id`. Nix's `ValidPaths.id` is `AUTOINCREMENT`, so a path registered later has a larger id."""
+    """``after``, ``stores`` (a path set): ``(id, path)`` of each valid path above ``after`` none of the stores holds,
+    by ``id``. Nix's ``ValidPaths.id`` is ``AUTOINCREMENT``, so a path registered later has a larger id."""
     uncovered_of: str
-    """`paths`, `stores` (path sets): the valid paths of `paths` none of the stores holds, by `id`."""
+    """``paths``, ``stores`` (path sets): the valid paths of ``paths`` none of the stores holds, by ``id``."""
 
 
 SQLITE = HeldBySql(

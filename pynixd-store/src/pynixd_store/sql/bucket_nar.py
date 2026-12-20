@@ -1,4 +1,4 @@
-"""The statements over `PynixdBucketNar`: where the NAR of each path of a bucket store is. nixidae/nixidae#1845."""
+"""The statements over ``PynixdBucketNar``: where the NAR of each path of a bucket store is. nixidae/nixidae#1845."""
 
 from __future__ import annotations
 
@@ -10,19 +10,19 @@ from ..db_migrations import BUCKET_NAR_TABLE as T
 @dataclass(frozen=True, slots=True)
 class BucketNarSql:
     intend: str
-    """`path`, `url`, `compression`: the row before the NAR goes up, with no file; a second add starts again."""
+    """``path``, ``url``, ``compression``: the row before the NAR goes up, with no file; a second add starts again."""
     stored: str
-    """`path`, `url`, `compression`, `file_hash`, `file_size`: the object and file the bucket holds now."""
+    """``path``, ``url``, ``compression``, ``file_hash``, ``file_size``: the object and file the bucket holds now."""
     find: str
-    """`path`: `(url, compression, fileHash, fileSize)`."""
+    """``path``: ``(url, compression, fileHash, fileSize)``."""
     stored_at: str
-    """`url`: `(compression, fileHash, fileSize)` of a row whose file is in the bucket."""
+    """``url``: ``(compression, fileHash, fileSize)`` of a row whose file is in the bucket."""
     sharers: str
-    """`url`, `path`: how many rows of other paths name the object."""
+    """``url``, ``path``: how many rows of other paths name the object."""
     forget: str
-    """`path`: the row goes."""
+    """``path``: the row goes."""
     unfinished: str
-    """`(path, url)` of each row whose path is not valid, by path."""
+    """``(path, url)`` of each row whose path is not valid, by path."""
 
 
 SQLITE = BucketNarSql(
