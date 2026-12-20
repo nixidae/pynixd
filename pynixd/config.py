@@ -25,7 +25,7 @@ from .nix_config import NixConfig
 from .store_mode import Storage
 
 STABLE_CACHE = "https://cache.nixos.org"
-"""The cache `gc_stable` holds stable by default: it removes nothing."""
+"""The cache :attr:`gc_stable` holds stable by default: it removes nothing."""
 
 REMOVED_STORE_KEYS: dict[str, str] = {
     "op_routes": "pynixd answers every operation of a store it manages, and its daemon every operation of a relay",
@@ -46,14 +46,14 @@ class ScheduleMode(StrEnum):
 
 
 class NoLocalJobs(StrEnum):
-    """What a client's `--max-jobs 0` makes of a build pynixd could run locally.
+    """What a client's ``--max-jobs 0`` makes of a build pynixd could run locally.
 
-    `remote-only` is Nix: `Worker::waitForBuildSlot` at `worker.cc:262`
-    grants no local slot under 0, and `worker.cc:351` fails when no builder
+    ``remote-only`` is Nix: ``Worker::waitForBuildSlot`` at ``worker.cc:262``
+    grants no local slot under 0, and ``worker.cc:351`` fails when no builder
     can take the build. NIX-DEVIATION (#27): the other two build locally
-    where Nix fails or delegates. `remote-first` builds locally only when no
-    remote store could ever take the build; `one-slot` reads 0 as 1, which
-    `src/libstore/build/worker.cc` never does. Each is opt-in, chosen by
+    where Nix fails or delegates. ``remote-first`` builds locally only when no
+    remote store could ever take the build; ``one-slot`` reads 0 as 1, which
+    ``src/libstore/build/worker.cc`` never does. Each is opt-in, chosen by
     User, and the default stays Nix's. nixidae/nixidae#1003.
     """
 
@@ -110,10 +110,10 @@ class StoreRankingSettings(BaseModel):
     """Points for CPU availability: (1.0 - cpu_utilization) * cpu_idle_weight."""
 
     cpu_pressure_penalty: float = 50.0
-    """Penalty for CPU PSI `some avg10`, a percent: -(cpu_psi / 100 * cpu_pressure_penalty)."""
+    """Penalty for CPU PSI ``some avg10``, a percent: -(cpu_psi / 100 * cpu_pressure_penalty)."""
 
     io_pressure_penalty: float = 50.0
-    """Penalty for IO PSI `some avg10`, a percent: -(io_psi / 100 * io_pressure_penalty)."""
+    """Penalty for IO PSI ``some avg10``, a percent: -(io_psi / 100 * io_pressure_penalty)."""
 
     concurrency_penalty: float = 50.0
     """Penalty per running build: -(running_builds * concurrency_penalty)."""
@@ -128,7 +128,7 @@ class StoreRankingSettings(BaseModel):
     """Seconds every delegation to a remote store is expected to cost before
     and after its build, beside the bytes it moves: the connection, the
     handshake, the input query and the output copy. Measured phases leave this
-    out: a trivial `runCommand` delegated to sg1 records 0 bytes to send, yet
+    out: a trivial ``runCommand`` delegated to sg1 records 0 bytes to send, yet
     the client waits for each round trip (nixidae/nixidae#1125). A guess, not a
     measurement."""
 
@@ -136,16 +136,16 @@ class StoreRankingSettings(BaseModel):
     """Penalty per expected second of delegation, measured per store: -(seconds * penalty).
 
     The local store pays none. 10 makes a 10 s transfer weigh one fully busy
-    CPU (`cpu_idle_weight`). A guess, not a measurement: nixidae/nixidae#1001.
+    CPU (:attr:`cpu_idle_weight`). A guess, not a measurement: nixidae/nixidae#1001.
     """
 
     time_penalty_per_second: float | None = None
     """Penalty per expected second of the whole build on each store, the local store included.
 
-    The seconds are `StoreEstimate.total_seconds`: inputs, dispatch, build
+    The seconds are :attr:`StoreEstimate.total_seconds`: inputs, dispatch, build
     and pull, from the build's history. Where a store has one, it replaces
-    `transfer_penalty_per_second`, which prices only a remote's transfer.
-    `None` keeps the transfer cost alone. nixidae/nixidae#1125.
+    :attr:`transfer_penalty_per_second`, which prices only a remote's transfer.
+    ``None`` keeps the transfer cost alone. nixidae/nixidae#1125.
     """
 
     cpu_reference_seconds: float | None = None
@@ -153,17 +153,17 @@ class StoreRankingSettings(BaseModel):
 
     A shorter build gains less from an idle CPU and crowds a store less, so
     its CPU idle, CPU pressure and herd points scale by
-    `expected / cpu_reference_seconds`. The scaled
-    points order the stores; `min_schedule_score` reads the unscaled load,
-    so a full store stays full. `None` counts them in full.
+    ``expected / cpu_reference_seconds``. The scaled
+    points order the stores; :attr:`min_schedule_score` reads the unscaled load,
+    so a full store stays full. ``None`` counts them in full.
     nixidae/nixidae#1125.
     """
 
     per_core_load: bool = False
-    """Price a running build, and one assigned in this pass, at one core's share of `cpu_idle_weight`.
+    """Price a running build, and one assigned in this pass, at one core's share of :attr:`cpu_idle_weight`.
 
     A store then fills when its builds match its cores, and not after the
-    one or two builds that `concurrency_penalty` and `thundering_herd_penalty`
+    one or two builds that :attr:`concurrency_penalty` and :attr:`thundering_herd_penalty`
     allow an idle store at any size. Those two stay the price for a store
     whose cores are unknown. nixidae/nixidae#1125.
     """
@@ -179,36 +179,36 @@ class StoreRankingSettings(BaseModel):
     same."""
 
     prefer_local_weight: float = 10.0
-    """A `preferLocalBuild` derivation waits for a local slot until the wait
+    """A ``preferLocalBuild`` derivation waits for a local slot until the wait
     passes this many times the best remote's delegation seconds. A guess, not
     a measurement: nixidae/nixidae#1001."""
 
     unmonitored_penalty: float = 1000.0
     """Penalty for a store with no CPU or pressure figure: -(unmonitored_penalty).
 
-    Such a store still gets builds, and `min_schedule_score` does not apply
+    Such a store still gets builds, and :attr:`min_schedule_score` does not apply
     to it, but it ranks under every store pynixd can see. That holds for a
-    builder that refuses SFTP and exec, and for one with `monitor = false`.
-    10 times `cpu_idle_weight`: a monitored store wins until its own
+    builder that refuses SFTP and exec, and for one with ``monitor = false``.
+    10 times :attr:`cpu_idle_weight`: a monitored store wins until its own
     penalties pass this. A guess, not a measurement: nixidae/nixidae#1016.
     """
 
     min_free_bytes: int = 2 * 1024**3
-    """A store whose last sample shows less free disk than this, over its host's own `min-free`, gets no build.
+    """A store whose last sample shows less free disk than this, over its host's own ``min-free``, gets no build.
 
-    A pynixd peer reports its `min-free` with each sample (`DiskSpace.floor_bytes`); other hosts count 0.
+    A pynixd peer reports its ``min-free`` with each sample (:attr:`DiskSpace.floor_bytes`); other hosts count 0.
     nixidae/nixidae#1013.
     """
 
     memory_headroom_bytes: int = Field(default=1024**3, ge=0)
     """Memory left free beside a build's expected peak when placement picks its cores; the pressure limiter's
-    `min_available_memory_mb` by default. nixidae/nixidae#1558."""
+    :attr:`min_available_memory_mb` by default. nixidae/nixidae#1558."""
 
     disk_full_hold_seconds: float = 600.0
     """How long a store that reports no disk figure is held back after "No space left on device"."""
 
     no_local_jobs: NoLocalJobs = NoLocalJobs.remote_only
-    """What a client's `--max-jobs 0` means; `NoLocalJobs` has the three answers."""
+    """What a client's ``--max-jobs 0`` means; :class:`NoLocalJobs` has the three answers."""
 
     min_schedule_score: float = 0.0
     """Minimum score required for a store to be considered. If lower, builds stay queued."""
@@ -253,11 +253,11 @@ class TracingSettings(BaseModel):
     """OpenTelemetry spans of each build's life, sent over OTLP/HTTP. nixidae/nixidae#1570."""
 
     endpoint: str | None = None
-    """The OTLP/HTTP traces URL, such as VictoriaTraces' `http://host:10428/insert/opentelemetry/v1/traces`.
-    `None` sends nothing and starts no exporter."""
+    """The OTLP/HTTP traces URL, such as VictoriaTraces' ``http://host:10428/insert/opentelemetry/v1/traces``.
+    ``None`` sends nothing and starts no exporter."""
 
     bearer_token_file: Path | None = None
-    """A file that holds a bearer token, sent as `Authorization: Bearer <token>`. Read once, at start."""
+    """A file that holds a bearer token, sent as ``Authorization: Bearer <token>``. Read once, at start."""
 
     service_name: str = "pynixd"
 
@@ -285,32 +285,32 @@ class PressureSettings(BaseModel):
     mark the limit falls; under every low mark, with each slot in use, it
     rises; between the two it holds, so one noisy sample cannot flap it.
 
-    Pressure is PSI `avg10` in percent of wall time, for the whole machine.
+    Pressure is PSI ``avg10`` in percent of wall time, for the whole machine.
     """
 
     enabled: bool = True
     """Off: the limit is the build pool size, and nothing moves it."""
 
     interval: float = 2.0
-    """Seconds between two samples. The kernel updates `avg10` every 2 s."""
+    """Seconds between two samples. The kernel updates ``avg10`` every 2 s."""
 
     memory_full_high: float = 2.0
     memory_full_low: float = 0.5
-    """`memory` `full`: each task stalls on memory. Past 2 % the machine thrashes."""
+    """``memory`` ``full``: each task stalls on memory. Past 2 % the machine thrashes."""
 
     memory_full_below_available: float = 0.25
-    """`memory` `full` counts only while `MemAvailable` is under this share of `MemTotal`.
+    """``memory`` ``full`` counts only while ``MemAvailable`` is under this share of ``MemTotal``.
 
     Swap-in of idle pages stalls their owners, and the kernel counts that as
-    host-wide `full`: dynhetz read `full avg10=1.67` with 38 of 64 GB free and
+    host-wide ``full``: dynhetz read ``full avg10=1.67`` with 38 of 64 GB free and
     17 GB swapped out, which held the limit at 1. nixidae/nixidae#1260."""
 
     io_full_high: float = 25.0
     io_full_low: float = 10.0
-    """`io` `full`. Network storage idles at several percent; dynhetz measured 3 %."""
+    """``io`` ``full``. Network storage idles at several percent; dynhetz measured 3 %."""
 
     cpu_some_high: float = 60.0
-    """`cpu` `some` at or past this holds the limit. CPU pressure never lowers
+    """``cpu`` ``some`` at or past this holds the limit. CPU pressure never lowers
     it: a builder with every core busy is the goal, and it does not thrash."""
 
     load_per_core_high: float = 1.5
@@ -318,12 +318,12 @@ class PressureSettings(BaseModel):
     a builder with no PSI."""
 
     min_available_memory_mb: int = 1024
-    """`MemAvailable` under this lowers the limit, and twice this holds it."""
+    """``MemAvailable`` under this lowers the limit, and twice this holds it."""
 
     build_cgroup: Path | None = None
     """The cgroup v2 directory the local store's builds run in, such as
-    `/sys/fs/cgroup/system.slice/nix-daemon.service`. Its memory limits, and its ancestors', bound the room, and its
-    `memory.pressure` and `io.pressure` are the memory and IO signals. `None`: the host's. The NixOS module sets the daemon's unit.
+    ``/sys/fs/cgroup/system.slice/nix-daemon.service``. Its memory limits, and its ancestors', bound the room, and its
+    ``memory.pressure`` and ``io.pressure`` are the memory and IO signals. ``None``: the host's. The NixOS module sets the daemon's unit.
     nixidae/nixidae#1568."""
 
     decrease_factor: float = 0.5
@@ -333,19 +333,19 @@ class PressureSettings(BaseModel):
     """A rise past slow start adds this many builds."""
 
     settle: float = 10.0
-    """Seconds after a change before the next one. `avg10` needs about 10 s to
+    """Seconds after a change before the next one. ``avg10`` needs about 10 s to
     show what a change did; a shorter wait reacts to the old load."""
 
     agent: bool = True
-    """Sample an SSH builder with `pynixd-agent`. Off, or on a builder that
+    """Sample an SSH builder with ``pynixd-agent``. Off, or on a builder that
     cannot run it, pynixd polls the same files over SFTP."""
 
     agents: dict[str, Path] | None = None
-    """System to `pynixd-agent` binary. `None` reads `PYNIXD_AGENTS`, which the
+    """System to ``pynixd-agent`` binary. ``None`` reads ``PYNIXD_AGENTS``, which the
     package sets to the agent of its own system."""
 
     initial_limit: int | None = None
-    """The limit of the first sample. `None` takes the core count of the
+    """The limit of the first sample. ``None`` takes the core count of the
     builder, or 1 when it is unknown. Until the first fall the limit doubles
     at each rise, from this number."""
 
@@ -364,7 +364,7 @@ class StoreSpecBase(BaseModel):
 
     Only reads that take no lock: a GC, a build and anything that waits on
     the GC lock can be silent for a long time and are never cut off.
-    `pynixd state` shows those instead (#93).
+    ``pynixd state`` shows those instead (#93).
     """
     max_lifetime: float = 300.0
     """How long a pooled connection may serve before the pool retires it.
@@ -376,27 +376,27 @@ class StoreSpecBase(BaseModel):
     """
     priority: float = 1.0
     trusted: bool = True
-    """Import a substitute from this store without checking its signatures, as Nix's `?trusted=1`.
+    """Import a substitute from this store without checking its signatures, as Nix's ``?trusted=1``.
 
     A store in the configuration is a builder or a peer, and its outputs are
     unsigned, so it is trusted by default (User's decision, nixidae/nixidae#1008).
     A binary cache is not. A store that a substituter URL opens takes the
-    URL's `trusted`, false when absent, as in Nix (`store_url`).
+    URL's :attr:`trusted`, false when absent, as in Nix (:mod:`pynixd.store_url`).
     """
     want_mass_query: bool | None = None
-    """`?want-mass-query=`: whether `QuerySubstitutablePaths` asks this store (`store-api.cc:526`).
+    """``?want-mass-query=``: whether ``QuerySubstitutablePaths`` asks this store (``store-api.cc:526``).
 
-    `None` is Nix's default: false, and a binary cache reads it from its `nix-cache-info`
-    (`binary-cache-store.cc:66`, which only sets the default).
+    ``None`` is Nix's default: false, and a binary cache reads it from its ``nix-cache-info``
+    (``binary-cache-store.cc:66``, which only sets the default).
     """
     score_penalty: int = 0
     system_score_penalty: dict[str, int] = Field(default_factory=dict)
-    """`score_penalty` for one system's builds only, added to it: a store that should rank under another
+    """:attr:`score_penalty` for one system's builds only, added to it: a store that should rank under another
     for that system, and as usual for every other."""
     mandatory_features: set[str] = Field(default_factory=set)
-    """Features a derivation must require to build here: column 7 of a machines line (`Machine::mandatoryMet`)."""
+    """Features a derivation must require to build here: column 7 of a machines line (``Machine::mandatoryMet``)."""
     pool: str | None = None
-    """The provisioning pool that launched this builder (a reverse store); a client's `builders` may name it."""
+    """The provisioning pool that launched this builder (a reverse store); a client's ``builders`` may name it."""
     last_resort: bool = False
     """Build here only what no other store can: capability, never offload.
 
@@ -407,7 +407,7 @@ class StoreSpecBase(BaseModel):
     nix-community builders. nixidae/nixidae#1018.
     """
     last_resort_systems: set[str] = Field(default_factory=set)
-    """Systems this store builds as `last_resort` does, and every other system as usual.
+    """Systems this store builds as :attr:`last_resort` does, and every other system as usual.
 
     For a system the store runs slowly, such as aarch64-linux under QEMU
     binfmt: a native builder takes it while one is registered.
@@ -416,7 +416,7 @@ class StoreSpecBase(BaseModel):
     gc_max_age: int | None = None
     """Seconds since last reference after which a dead path may be collected.
 
-    `None` keeps the substituter rule: nothing leaves unless a `gc_defer`
+    ``None`` keeps the substituter rule: nothing leaves unless a :attr:`gc_defer`
     store holds it. A number picks the age rule instead, which needs no
     substituter: dead and unreferenced for that long goes, live and fresh
     stays. Setting it is the operator taking ownership of the store's old
@@ -427,7 +427,7 @@ class StoreSpecBase(BaseModel):
     gc_target_usage: float | None = None
     """Disk usage fraction at which a collection pass stops early.
 
-    `None` deletes the whole plan at once. A number bounds the pass by
+    ``None`` deletes the whole plan at once. A number bounds the pass by
     pressure instead: heaviest first, stopping once the freed bytes project
     usage under the fraction. The hourly loop then relieves a full disk over
     several passes rather than emptying the plan in one. A number at or above
@@ -442,8 +442,8 @@ class StoreSpecBase(BaseModel):
     Off everywhere, so planning stays free and deleting stays refused. The
     liveness mirror must show sustained zero-divergence against what Nix
     reports alive before this flips on, and flipping it is the cutover
-    decision, recorded in the config that carries it. `Collector.run`
-    raises `GCNotPermittedError` on EXECUTE while this is off.
+    decision, recorded in the config that carries it. :meth:`Collector.run`
+    raises :exc:`GCNotPermittedError` on EXECUTE while this is off.
     """
     gc_defer: bool = False
     """Whether a path this store holds may leave the local store.
@@ -451,36 +451,36 @@ class StoreSpecBase(BaseModel):
     Off everywhere, so a store that nothing declares drops nothing. An
     air-gapped lab therefore keeps every path until somebody names a
     substituter to defer to. The flag sits on the spec and not in a list of
-    settings, because a substituter that `Server.__init__` reads out of
-    `nix.conf` has no spec: naming one of those would need a second naming
+    settings, because a substituter that :meth:`Server.__init__` reads out of
+    ``nix.conf`` has no spec: naming one of those would need a second naming
     scheme over the generated store ids.
     """
     gc_stable: bool | None = None
     """Whether this store keeps every path it ever held, so a path it holds needs no cold-tier copy.
 
-    `None` is the store kind's default: true for `https://cache.nixos.org`, which removes nothing,
-    false for the rest. A cold tier (`gc_cold`) uploads a closure without the paths a stable store
+    ``None`` is the store kind's default: true for ``https://cache.nixos.org``, which removes nothing,
+    false for the rest. A cold tier (:attr:`gc_cold`) uploads a closure without the paths a stable store
     holds. nixidae/nixidae#1417.
     """
     no_schedule: bool = False
     probe: bool | None = None
     store_path: Path = Path("/")
-    """The root of a chroot store, which `nix daemon --store` takes.
+    """The root of a chroot store, which ``nix daemon --store`` takes.
 
-    `/` is the store of the machine. Three specs declared this with the same
-    default, and `store/daemon.py` read it with `getattr` because the base
+    ``/`` is the store of the machine. Three specs declared this with the same
+    default, and ``store/daemon.py`` read it with :func:`getattr` because the base
     did not have it.
     """
     pressure: PressureSettings | None = None
-    """This store's pressure settings; `None` takes `PynixdSettings.pressure`."""
+    """This store's pressure settings; ``None`` takes :attr:`PynixdSettings.pressure`."""
     max_connections: int | None = None
-    """Connections to this store at once, both pools. `None` takes the
-    transport's default: 64 on a Unix socket, `MaxSessions` less two over SSH
+    """Connections to this store at once, both pools. ``None`` takes the
+    transport's default: 64 on a Unix socket, ``MaxSessions`` less two over SSH
     sessions. The build pool's share is the ceiling of the build limit, so a
     high number here lets pressure decide. An idle nix-daemon worker costs
     about 1 MiB (issue #98)."""
     transfer_connections: int | None = None
-    """How many of `max_connections` serve transfers and reads; `None` is a
+    """How many of :attr:`max_connections` serve transfers and reads; ``None`` is a
     quarter, at least 2."""
     settings: PynixdSettings | None = None
     reconnect: bool = True
@@ -491,8 +491,8 @@ class StoreSpecBase(BaseModel):
         """The three directories of the store that this spec names.
 
         A store that is not relocated has the layout of the chroot that
-        `store_path` names, and `/` is the store of the machine.
-        `LocalSocketStoreSpec` overrides this, because only a local store can
+        :attr:`store_path` names, and ``/`` is the store of the machine.
+        :class:`LocalSocketStoreSpec` overrides this, because only a local store can
         put its store directory and its state directory in two places.
         """
         return StoreLayout.chroot(self.store_path)
@@ -503,22 +503,22 @@ class StoreSpecBase(BaseModel):
         return _feature_matrix_from_config(self.systems, self.system_features)
 
     def stable_by_default(self) -> bool:
-        """What `gc_stable` is when unset."""
+        """What :attr:`gc_stable` is when unset."""
         return False
 
     def reference_key(self) -> object | None:
-        """What makes two substituter URLs one store, or `None` when no URL names this kind.
+        """What makes two substituter URLs one store, or ``None`` when no URL names this kind.
 
-        Nix's `StoreConfig::getReference`: another `?trusted=` is another store.
-        `pynixd.store_url` compares a URL's spec with every running store by it.
+        Nix's ``StoreConfig::getReference``: another ``?trusted=`` is another store.
+        :mod:`pynixd.store_url` compares a URL's spec with every running store by it.
         """
         return None
 
     store_class: ClassVar[str | None] = None
-    """The `pynixd.store` name `to_store` builds, for `load_backend`; `None` for a store no client names."""
+    """The :mod:`pynixd.store` name :meth:`to_store` builds, for :meth:`load_backend`; ``None`` for a store no client names."""
 
     def load_backend(self) -> None:
-        """Import the module of `store_class`. It blocks: a store a client names loads in a worker thread, not on the
+        """Import the module of :attr:`store_class`. It blocks: a store a client names loads in a worker thread, not on the
         event loop, and a daemon loads no backend that neither its settings nor a client name."""
         if self.store_class is not None:
             from .store import load  # noqa: PLC0415 -- `store` imports this module
@@ -540,11 +540,11 @@ class BuildVmSpec(BaseModel):
 
     The guest sees only the build's input closure, through a read-only DAX share, so it keeps no copy of the
     store in its own memory. A build without the sandbox, a fixed-output or impure build, a build for another
-    system, and a build as a build user stay on the host (`pynixd_store.builder.site.choose_site`), and so do a
-    fixed-output and an impure build unless `network` is on.
+    system, and a build as a build user stay on the host (:func:`pynixd_store.builder.site.choose_site`), and so do a
+    fixed-output and an impure build unless :attr:`network` is on.
 
     On a Mac the guest builds aarch64-linux and, through Rosetta, x86_64-linux, and nothing for darwin
-    (nixidae/nixidae#1149). `network` is Linux's alone there: pynixd leaves a fixed-output or impure Linux build
+    (nixidae/nixidae#1149). :attr:`network` is Linux's alone there: pynixd leaves a fixed-output or impure Linux build
     to the store's daemon.
     """
 
@@ -570,9 +570,9 @@ class BuildVmSpec(BaseModel):
 
     passt carries the guest's TCP, UDP and ICMP out through the host's own sockets, and the guest's DNS to the
     host's resolver. NIX-DEVIATION (#27): Nix's fixed-output sandbox shares the host's network namespace
-    (`linux-derivation-builder.cc:576`: `CLONE_NEWNET` for a sandboxed derivation alone), so a fetch reaches every service on the host's loopback and can listen
+    (``linux-derivation-builder.cc:576``: ``CLONE_NEWNET`` for a sandboxed derivation alone), so a fetch reaches every service on the host's loopback and can listen
     on the host's interfaces. In the VM a fetch reaches neither: passt maps no host loopback and forwards no
-    port to the guest. A fetch from `http://127.0.0.1:...` fails here and works in Nix. Measure how many
+    port to the guest. A fetch from ``http://127.0.0.1:...`` fails here and works in Nix. Measure how many
     fixed-output builds fetch from the host's loopback to reverse it. A sandboxed build gets no NIC.
     """
 
@@ -582,51 +582,51 @@ class DarwinBuildVmSpec(BaseModel):
 
     The guest runs the darwin helper, profile and all, and sees the build's input closure alone through a
     read-only share. A build without the sandbox, a build for another system and a recursive build stay on the
-    host (`pynixd_store.builder.site.choose_site`).
+    host (:func:`pynixd_store.builder.site.choose_site`).
     """
 
     snapshot: Path
-    """A directory `darwin_builder.py save` made with `PYNIXD=1` (`vivarium/docs/design/macos-guest-spike`)."""
+    """A directory ``darwin_builder.py save`` made with ``PYNIXD=1`` (``vivarium/docs/design/macos-guest-spike``)."""
 
 
 class RunnerSandboxSpec(BaseModel):
-    """A build pod's runner container (`pynixd_store.builder.runner`, nixidae/nixidae#1560)."""
+    """A build pod's runner container (:mod:`pynixd_store.builder.runner`, nixidae/nixidae#1560)."""
 
     top: Path = Path("/build/runner")
-    """The build's top directory; the runner mounts its `build` directory at `/build` by subPath."""
+    """The build's top directory; the runner mounts its ``build`` directory at ``/build`` by subPath."""
     ready: Path = Path("/build/runner-ready")
     """The file the controller's postStart hook waits for: the runner starts once it exists."""
     container: str = "runner"
     root: Path = Path("/nix/runner")
-    """The runner's chroot in the controller's farm: nixkube binds the runner's store at `root/nix/store`."""
+    """The runner's chroot in the controller's farm: nixkube binds the runner's store at ``root/nix/store``."""
     launch: Path | None = None
-    """The directory shared with the runner's `/bin/launcher` (`pynixd_store.builder.runner.LAUNCH_LOG`). Set, the
+    """The directory shared with the runner's ``/bin/launcher`` (:data:`pynixd_store.builder.runner.LAUNCH_LOG`). Set, the
     build's log and exit status come through it, and the controller needs no access to the Kubernetes API."""
 
 
 class OverlaySpec(BaseModel):
-    """A `local-overlay://` store: `store_path` is the merged directory, an OverlayFS mount that pynixd does not make.
+    """A ``local-overlay://`` store: :attr:`store_path` is the merged directory, an OverlayFS mount that pynixd does not make.
 
-    pynixd builds the daemon's store URI from these, as it does `--store <root>` for a chroot store.
+    pynixd builds the daemon's store URI from these, as it does ``--store <root>`` for a chroot store.
     """
 
     lower_store: Path
-    """The root of the lower store, a plain local store: its paths are at `<lower_store>/nix/store`."""
+    """The root of the lower store, a plain local store: its paths are at ``<lower_store>/nix/store``."""
     upper_layer: Path
     """OverlayFS's upper directory."""
     check_mount: bool = True
-    """`check-mount`: the daemon refuses to start when the mount's lowerdir or upperdir is not these."""
+    """``check-mount``: the daemon refuses to start when the mount's lowerdir or upperdir is not these."""
     remount_hook: Path | None = None
-    """`remount-hook`: run with the store directory after a delete under the upper layer."""
+    """``remount-hook``: run with the store directory after a delete under the upper layer."""
 
 
 class PostgresSpec(BaseModel):
-    """The store database on a PostgreSQL server, in place of `db/db.sqlite`. nixidae/nixidae#1209."""
+    """The store database on a PostgreSQL server, in place of ``db/db.sqlite``. nixidae/nixidae#1209."""
 
     conninfo: SecretStr
-    """A libpq connection string or URI. pynixd logs and reports it as `**********`.
+    """A libpq connection string or URI. pynixd logs and reports it as ``**********``.
 
-    A password can stay out of it: libpq reads `passfile`, `PGPASSFILE` and `PGPASSWORD`.
+    A password can stay out of it: libpq reads ``passfile``, ``PGPASSFILE`` and ``PGPASSWORD``.
     """
     max_conns: int = Field(default=8, ge=1)
     """The connections pynixd holds open to the server."""
@@ -635,53 +635,53 @@ class PostgresSpec(BaseModel):
 
 
 class PythonPluginSpec(BaseModel):
-    """A derivation plugin from a module on pynixd's path (`pynixd.plugins.load_derivation_plugin`)."""
+    """A derivation plugin from a module on pynixd's path (:func:`pynixd.plugins.load_derivation_plugin`)."""
 
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["python"]
     factory: str
-    """`module:callable`, a `pynixd_store.builder.plugin.PluginFactory`."""
+    """``module:callable``, a :data:`pynixd_store.builder.plugin.PluginFactory`."""
     options: dict[str, Any] = Field(default_factory=dict)
     """Given to the factory as they are: each plugin owns their shape."""
 
 
 class ContainerfilePluginSpec(BaseModel):
-    """The `containerfile` plugin: a container engine in the sandbox builds a Containerfile.
+    """The ``containerfile`` plugin: a container engine in the sandbox builds a Containerfile.
 
-    `pynixd_store.builder.containerfile`, nixidae/nixidae#1944. It gives the network and drops the syscall filter
-    for a derivation that requires `containerfile` and `uid-range`; nix.conf must grant `uid-range`
-    (`auto-allocate-uids`, `cgroups`).
+    :mod:`pynixd_store.builder.containerfile`, nixidae/nixidae#1944. It gives the network and drops the syscall filter
+    for a derivation that requires ``containerfile`` and ``uid-range``; nix.conf must grant ``uid-range``
+    (``auto-allocate-uids``, ``cgroups``).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["containerfile"]
     cache_dir: Path | None = None
-    """Where each slot of `auto-allocate-uids` keeps its engines' layers. `None`: `plugins/containerfile` in the
-    store's state directory. The collector deletes a slot's cache whole, by the local store's `gc_max_age` and
-    `gc_target_usage`; the target counts it only on the store's file system (nixidae/nixidae#1946)."""
+    """Where each slot of ``auto-allocate-uids`` keeps its engines' layers. ``None``: ``plugins/containerfile`` in the
+    store's state directory. The collector deletes a slot's cache whole, by the local store's :attr:`gc_max_age` and
+    :attr:`gc_target_usage`; the target counts it only on the store's file system (nixidae/nixidae#1946)."""
     cache_max_bytes: PositiveInt | None = None
     """The most an engine's cache in one slot keeps after a build: the builder prunes it, least recently used
-    first, before the engine exits. `None`: BuildKit's own default, for both engines: 80 % of the cache's disk, at
+    first, before the engine exits. ``None``: BuildKit's own default, for both engines: 80 % of the cache's disk, at
     most 100 GB (nixidae/nixidae#1946)."""
 
 
 DerivationPluginSpec = Annotated[ContainerfilePluginSpec | PythonPluginSpec, Field(discriminator="kind")]
-"""One entry of `derivation_plugins`, by its `kind`."""
+"""One entry of :attr:`derivation_plugins`, by its :attr:`kind`."""
 
 
 class LocalSocketStoreSpec(StoreSpecBase):
     """A store on this machine: one pynixd manages and serves with no daemon, or a relay to a Nix daemon.
 
-    `managed` names the cell (`owned`). pynixd reads and writes the database of a store it manages itself, and a
+    :attr:`managed` names the cell (:attr:`owned`). pynixd reads and writes the database of a store it manages itself, and a
     relay sends every operation to its daemon's Unix socket.
     """
 
     type: Literal["local-socket"] = "local-socket"
 
     overlay: OverlaySpec | None = None
-    """A `local-overlay://` store over a lower store, for a chroot root (`pynixd_store.store_layout.Overlay`)."""
+    """A ``local-overlay://`` store over a lower store, for a chroot root (:class:`pynixd_store.store_layout.Overlay`)."""
 
     lower_store: Annotated[
         Path | None,
@@ -693,8 +693,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
     ] = None
     """The root of an immutable store under this one, such as a build pod's nixkube farm.
 
-    Its paths are valid here, and their files stay at `<lower_store>/nix/store`:
-    no OverlayFS merges the two (`pynixd_store.lower`). pynixd
+    Its paths are valid here, and their files stay at ``<lower_store>/nix/store``:
+    no OverlayFS merges the two (:mod:`pynixd_store.lower`). pynixd
     opens its database read-only and immutable, and writes only this store. It
     needs a store pynixd manages, as a Nix daemon would not know the lower store.
     """
@@ -709,8 +709,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
     ] = None
     """A binary cache that holds the NAR and the narinfo of each path, and no file on this machine.
 
-    The store database stays the authority: it names each path's NAR object (`pynixd_store.bucket_content`).
-    The cache must write, so it names a `secret_key`, and pynixd signs each narinfo with it. pynixd manages the
+    The store database stays the authority: it names each path's NAR object (:mod:`pynixd_store.bucket_content`).
+    The cache must write, so it names a :attr:`secret_key`, and pynixd signs each narinfo with it. pynixd manages the
     store, and it builds nothing itself: a build runs on a remote builder. One pynixd writes a bucket.
     """
 
@@ -722,35 +722,35 @@ class LocalSocketStoreSpec(StoreSpecBase):
             tests=("tests/unit/test_store_seed.py", "tests/functional/test_bucket_seed.py"),
         ),
     ] = None
-    """A Nix store URL, such as `local?root=/data`: a store whose paths this one takes in when a read names one.
+    """A Nix store URL, such as ``local?root=/data``: a store whose paths this one takes in when a read names one.
 
     The store takes in the path's closure, NARs and infos, then answers from its own catalog alone
-    (`docs/design/store-seed.md`). It trusts the seed as configuration, so it checks no signature. A store moving to
+    (``docs/design/store-seed.md``). It trusts the seed as configuration, so it checks no signature. A store moving to
     a bucket names its old store here, and drops it once the old store is no longer needed.
     """
 
     store_dir: Path | None = None
     """The directory in a store path, for a relocated store.
 
-    Set this and `state_dir` together to serve a store that `NIX_STORE_DIR`
-    moved, rather than one that `--store <root>` moved. The two shapes differ:
-    a chroot store keeps `builtins.storeDir` at `/nix/store` and puts the
+    Set this and :attr:`state_dir` together to serve a store that ``NIX_STORE_DIR``
+    moved, rather than one that ``--store <root>`` moved. The two shapes differ:
+    a chroot store keeps ``builtins.storeDir`` at ``/nix/store`` and puts the
     files under the root, and a relocated store moves the store path itself.
-    `pynixd_store/store_layout.py` states both. Issue nixidae/nixidae#215.
+    ``pynixd_store/store_layout.py`` states both. Issue nixidae/nixidae#215.
     """
 
     state_dir: Path | None = None
-    """The directory that holds `db/` and `temproots/`, for a relocated store.
+    """The directory that holds ``db/`` and ``temproots/``, for a relocated store.
 
-    Required with `store_dir`, and refused without it. Nix keeps the two
+    Required with :attr:`store_dir`, and refused without it. Nix keeps the two
     independent, so neither one gives the other.
     """
 
     log_dir: Path | None = None
-    """Nix's `logDir`, where `addBuildLog` writes `drvs/`, for a relocated store.
+    """Nix's ``logDir``, where ``addBuildLog`` writes ``drvs/``, for a relocated store.
 
-    Required with `store_dir`, and refused without it. Nix reads it from
-    `NIX_LOG_DIR` independent of the state (`store-api.cc:1271`), so neither
+    Required with :attr:`store_dir`, and refused without it. Nix reads it from
+    ``NIX_LOG_DIR`` independent of the state (``store-api.cc:1271``), so neither
     directory gives it. A chroot store takes it from the root instead.
     """
 
@@ -758,8 +758,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
     """Where a relay's daemon listens.
 
     An absolute path names the daemon's socket. A relative one names the
-    machine's daemon, `/nix/var/nix/daemon-socket/socket`, which the spec
-    allows only for the store at `/`.
+    machine's daemon, ``/nix/var/nix/daemon-socket/socket``, which the spec
+    allows only for the store at ``/``.
     """
 
     managed: Annotated[
@@ -772,15 +772,15 @@ class LocalSocketStoreSpec(StoreSpecBase):
     ] = None
     """Whether pynixd serves the store itself, with no daemon, rather than relaying to a daemon.
 
-    `None` derives it: a relocated store, or a store root that is not `/`, is
-    always ours to serve. That inference reads a store at `/` as the store of
+    ``None`` derives it: a relocated store, or a store root that is not ``/``, is
+    always ours to serve. That inference reads a store at ``/`` as the store of
     the machine, whose daemon pynixd relays to.
 
-    Set `True` where that premise is false. A container can hold its own store
-    at `/`, with its own `db/db.sqlite` and root in its own namespace, and no
+    Set ``True`` where that premise is false. A container can hold its own store
+    at ``/``, with its own ``db/db.sqlite`` and root in its own namespace, and no
     system daemon at all. Nothing about the store path says so, which is why
-    the inference cannot see it. `False` relays to a daemon: the machine's, or
-    the one `socket_path` names.
+    the inference cannot see it. ``False`` relays to a daemon: the machine's, or
+    the one :attr:`socket_path` names.
 
     nixkube's builder Pods are the case this exists for: each one mounts a
     copy-on-write volume seeded from the node store, keeping the same store
@@ -800,27 +800,27 @@ class LocalSocketStoreSpec(StoreSpecBase):
             details=("immutable",),
         ),
     ] = False
-    """Serve the store as `local?read-only=true` serves it: pynixd changes nothing in it.
+    """Serve the store as ``local?read-only=true`` serves it: pynixd changes nothing in it.
 
     pynixd takes no big lock and no temporary root, and opens the database
-    `mode=ro`, so it sees what another writer commits. Only a store pynixd
+    ``mode=ro``, so it sees what another writer commits. Only a store pynixd
     manages takes it. A write of a path already valid succeeds, and any other
     write fails as Nix's does. nixidae/nixidae#1309.
 
-    NIX-DEVIATION (#27): `LocalStore::openDB` opens every read-only store's
-    database `SQLiteOpenMode::Immutable` (`local-store.cc:514`), and its manual
-    allows the mode only on a read-only file system. pynixd opens `mode=ro`
-    unless `immutable` says the storage cannot change, so a read-only pynixd
+    NIX-DEVIATION (#27): ``LocalStore::openDB`` opens every read-only store's
+    database ``SQLiteOpenMode::Immutable`` (``local-store.cc:514``), and its manual
+    allows the mode only on a read-only file system. pynixd opens ``mode=ro``
+    unless :attr:`immutable` says the storage cannot change, so a read-only pynixd
     may serve a store another process writes. To reverse: a deployment that never serves a live store.
     """
     immutable: bool = False
-    """The storage of a `read_only` store cannot change: a read-only medium, or a snapshot.
+    """The storage of a :attr:`read_only` store cannot change: a read-only medium, or a snapshot.
 
-    SQLite then reads it with `immutable=1`, as a temporary file: no lock, no
-    `-wal` and no `-shm` (`pager.c:5034` of SQLite 3.53). `mode=ro` cannot open
-    a WAL database in a directory pynixd may not write once its `-shm` is gone:
-    it must create one (`os_unix.c:5031`). Wrong when anything writes the store:
-    an immutable reader sees no frame the `-wal` holds.
+    SQLite then reads it with ``immutable=1``, as a temporary file: no lock, no
+    ``-wal`` and no ``-shm`` (``pager.c:5034`` of SQLite 3.53). ``mode=ro`` cannot open
+    a WAL database in a directory pynixd may not write once its ``-shm`` is gone:
+    it must create one (``os_unix.c:5031``). Wrong when anything writes the store:
+    an immutable reader sees no frame the ``-wal`` holds.
     """
     build_vm: Annotated[
         BuildVmSpec | None,
@@ -830,7 +830,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             tests=("tests/functional/test_build_vm.py",),
         ),
     ] = None
-    """Run pynixd's sandboxed builds in a microVM; `None` runs them in the namespace helper alone."""
+    """Run pynixd's sandboxed builds in a microVM; ``None`` runs them in the namespace helper alone."""
     darwin_build_vm: Annotated[
         DarwinBuildVmSpec | None,
         Experiment(
@@ -839,7 +839,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
             tests=("tests/functional/test_build_darwin_vm.py",),
         ),
     ] = None
-    """Run pynixd's sandboxed darwin builds in a macOS guest; `None` runs them on the host."""
+    """Run pynixd's sandboxed darwin builds in a macOS guest; ``None`` runs them on the host."""
     sibling_sandbox: Annotated[
         Path | None,
         Experiment(
@@ -848,8 +848,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
             tests=("tests/provisioning/kubernetes_sibling.py",),
         ),
     ] = None
-    """Run pynixd's sandboxed builds in a pod's sandbox container, which serves `sibling run` in this directory;
-    `None` runs them here. Takes the place of `build_vm`."""
+    """Run pynixd's sandboxed builds in a pod's sandbox container, which serves ``sibling run`` in this directory;
+    ``None`` runs them here. Takes the place of :attr:`build_vm`."""
     runner_sandbox: Annotated[
         RunnerSandboxSpec | None,
         Experiment(
@@ -859,7 +859,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
         ),
     ] = None
     """Run each build in the pod's runner container, which nixkube's NRI plugin makes Nix's sandbox, and whose
-    spec central wrote. `None` runs it here. Takes the place of `build_vm` and `sibling_sandbox`."""
+    spec central wrote. ``None`` runs it here. Takes the place of :attr:`build_vm` and :attr:`sibling_sandbox`."""
     derivation_plugins: Annotated[
         tuple[DerivationPluginSpec, ...],
         Experiment(
@@ -869,11 +869,11 @@ class LocalSocketStoreSpec(StoreSpecBase):
         ),
     ] = ()
     """Plugins that change how pynixd's sandbox builds a derivation that requires their feature
-    (`pynixd_store.builder.plugin`). The store offers each plugin's feature where its sandbox runs on the host,
+    (:mod:`pynixd_store.builder.plugin`). The store offers each plugin's feature where its sandbox runs on the host,
     not in a pod's runner or sandbox container. A plugin that fails to load stops the start.
 
-    A tuple with a plain default, not `default_factory=list`: `experiments.active` reads every store's default on
-    the event loop, and pydantic finds a builtin factory's signature by parsing it (`ast.parse`), which the loop
+    A tuple with a plain default, not ``default_factory=list``: :func:`experiments.active` reads every store's default on
+    the event loop, and pydantic finds a builtin factory's signature by parsing it (:func:`ast.parse`), which the loop
     audit refuses."""
     postgres: Annotated[
         PostgresSpec | None,
@@ -889,7 +889,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
     its big lock and its temporary roots stay in the state directory.
     """
     usage_sample_seconds: float = Field(default=5.0, ge=0)
-    """Seconds between two samples of a running build's cgroup (`builder/cgroup.py`); 0 takes none."""
+    """Seconds between two samples of a running build's cgroup (``builder/cgroup.py``); 0 takes none."""
     roots_host_root: Annotated[
         Path | None,
         Experiment(
@@ -898,19 +898,19 @@ class LocalSocketStoreSpec(StoreSpecBase):
             tests=("tests/unit/test_liveness_roots.py",),
         ),
     ] = None
-    """The host's `/` as pynixd sees it, for a host store served from a pod: nixkube's node binds it at `/host`.
+    """The host's ``/`` as pynixd sees it, for a host store served from a pod: nixkube's node binds it at ``/host``.
 
-    The root walk reads `/run/current-system`, `/home/u/result` and every other target outside the store
-    under it, and every walk refuses to run unless `<roots_host_root>/run/current-system` names a store path.
-    `None` reads them in pynixd's own namespace, as Nix does (`pynixd_store.liveness._walk_link`).
+    The root walk reads ``/run/current-system``, ``/home/u/result`` and every other target outside the store
+    under it, and every walk refuses to run unless ``<roots_host_root>/run/current-system`` names a store path.
+    ``None`` reads them in pynixd's own namespace, as Nix does (:func:`pynixd_store.liveness._walk_link`).
     """
 
     @property
     def environment(self) -> dict[str, str]:
-        """`extra_env`, with `nix_config` after any `NIX_CONFIG` it sets: what the store's Nix runs with.
+        """:attr:`extra_env`, with :attr:`nix_config` after any ``NIX_CONFIG`` it sets: what the store's Nix runs with.
 
-        It renders as `NixConfig.to_nix_config_env` does: a setting it names replaces nix.conf's, except
-        the few that method adds to with an `extra-` prefix.
+        It renders as :meth:`NixConfig.to_nix_config_env` does: a setting it names replaces nix.conf's, except
+        the few that method adds to with an ``extra-`` prefix.
         """
         env = dict(self.extra_env or {})
         if self.nix_config is not None and (rendered := self.nix_config.to_nix_config_env()):
@@ -984,7 +984,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
     def _check_the_two_shapes(self) -> LocalSocketStoreSpec:
         """A relocated store names both of its directories, or neither.
 
-        A default of `/nix/var/nix` for the state would put the temporary
+        A default of ``/nix/var/nix`` for the state would put the temporary
         roots and the database of a relocated store in the store of the
         machine, and nothing would report it.
         """
@@ -1008,10 +1008,10 @@ class LocalSocketStoreSpec(StoreSpecBase):
 
     @property
     def owned(self) -> bool:
-        """Whether pynixd manages the store: `managed`, else a relocated store or a root other than `/`.
+        """Whether pynixd manages the store: :attr:`managed`, else a relocated store or a root other than ``/``.
 
-        The inference reads a store at `/` as the machine's, whose daemon pynixd relays to. A container that holds
-        its own store at `/` with no daemon says `managed = true`: nixkube's daemonless node does.
+        The inference reads a store at ``/`` as the machine's, whose daemon pynixd relays to. A container that holds
+        its own store at ``/`` with no daemon says ``managed = true``: nixkube's daemonless node does.
         """
         if self.managed is not None:
             return self.managed
@@ -1019,7 +1019,7 @@ class LocalSocketStoreSpec(StoreSpecBase):
 
     @property
     def storage(self) -> Storage:
-        """Whether the store may change (`pynixd/store_mode.py`); `ValueError` for `immutable` alone."""
+        """Whether the store may change (``pynixd/store_mode.py``); :exc:`ValueError` for :attr:`immutable` alone."""
         return Storage.of(read_only=self.read_only, immutable=self.immutable)
 
     def layout(self) -> StoreLayout:
@@ -1073,7 +1073,7 @@ class ExternalUnixStoreSpec(StoreSpecBase):
     """A substituter builds nothing, so it is never sent the probe builds."""
 
     def reference_key(self) -> object | None:
-        """`unix://<socket_path>?root=<store_path>`, the trust and `want-mass-query`."""
+        """``unix://<socket_path>?root=<store_path>``, the trust and ``want-mass-query``."""
         return ("unix", self.socket_path, self.store_path, self.trusted, self.want_mass_query)
 
     def to_store(self, store_id: str) -> ExternalUnixStore:
@@ -1086,9 +1086,9 @@ class ExternalUnixStoreSpec(StoreSpecBase):
 
 
 class LocalStoreSubstituterSpec(StoreSpecBase):
-    """A local store at the chroot root `store_path` that pynixd only reads: a substituter URL's `local` store.
+    """A local store at the chroot root :attr:`store_path` that pynixd only reads: a substituter URL's ``local`` store.
 
-    Only a substituter URL makes one (`store_url`), so no configuration file names this type.
+    Only a substituter URL makes one (:mod:`pynixd.store_url`), so no configuration file names this type.
     """
 
     store_class = "LocalStoreSubstituter"
@@ -1099,7 +1099,7 @@ class LocalStoreSubstituterSpec(StoreSpecBase):
     probe: bool | None = False
 
     def reference_key(self) -> object | None:
-        """The root, the trust and `want-mass-query`."""
+        """The root, the trust and ``want-mass-query``."""
         return ("local", self.store_path, self.trusted, self.want_mass_query)
 
     def to_store(self, store_id: str) -> LocalStoreSubstituter:
@@ -1119,7 +1119,7 @@ class ReverseStoreSpec(StoreSpecBase):
 
     type: Literal["reverse"] = "reverse"
     build_cores: int | None = Field(default=None, ge=1)
-    """The most cores one build gets: the builder's own Nix `cores`. `None`: every core its host has."""
+    """The most cores one build gets: the builder's own Nix ``cores``. ``None``: every core its host has."""
 
     def to_store(self, store_id: str) -> DaemonStore:
         raise NotImplementedError("Reverse stores are created dynamically, not from config")
@@ -1129,77 +1129,77 @@ class ReapiSettings(BaseModel):
     """The Remote Execution API server (nixidae/nixidae#1599)."""
 
     path: Path | None = None
-    """A Unix socket for any client, beside the socket of each `reapi` build. Whoever connects runs builds and reads
+    """A Unix socket for any client, beside the socket of each ``reapi`` build. Whoever connects runs builds and reads
     every blob and every store path, so the directory's mode is the access."""
     runner: Path
-    """`nix/reapi/runner.nix`'s program, in the store. It must be valid in the local store."""
+    """``nix/reapi/runner.nix``'s program, in the store. It must be valid in the local store."""
     platform: str = "x86_64-linux"
 
 
 class BuildPodFarmSpec(BaseModel):
-    """Each build pod's `/nix` is a farm of one store path central makes for the build (spike, nixidae/nixidae#1560).
+    """Each build pod's ``/nix`` is a farm of one store path central makes for the build (spike, nixidae/nixidae#1560).
 
     The path is a text file whose references are the build's inputs and every store path the template names,
     so its closure is what the pod runs and builds from. A nixkube node realises it from central, its
-    substituter, and binds each closure path read-only (`presentation: farm`). With nixkube's `storeVolume`
+    substituter, and binds each closure path read-only (``presentation: farm``). With nixkube's ``storeVolume``
     the farm's store is writable, on the pod's own emptyDir, and nixkube's database holds every closure path
-    valid: the pod's pynixd uses `/nix` as its store and copies no input in. A read-only farm instead takes
-    `LocalSocketStoreSpec.lower_store`.
+    valid: the pod's pynixd uses ``/nix`` as its store and copies no input in. A read-only farm instead takes
+    :attr:`LocalSocketStoreSpec.lower_store`.
     """
 
     volume: str
     """The template's CSI volume that central points at the build's path. A template whose pod names a store volume
-    for nixkube's NRI plugin (`STORE_VOLUME_ANNOTATION`) takes the path by annotation instead."""
+    for nixkube's NRI plugin (``STORE_VOLUME_ANNOTATION``) takes the path by annotation instead."""
 
 
 class BuildPodStoreSpec(StoreSpecBase):
-    """Each build a pod of its own from `provisioning.kubernetes.templates`, which dials central (spike).
+    """Each build a pod of its own from ``provisioning.kubernetes.templates``, which dials central (spike).
 
-    The pod registers at central's reverse acceptor at `central_host`, so `reverse_acceptor` must be on, and
+    The pod registers at central's reverse acceptor at :attr:`central_host`, so :attr:`reverse_acceptor` must be on, and
     central builds there as on any reverse builder (pynixd/docs/design/build-pod-isolation.md). A
-    `recursive-nix` build also reaches central's SSH listener, so `ssh_port` must be set. nixidae/nixidae#1560.
+    ``recursive-nix`` build also reaches central's SSH listener, so :attr:`ssh_port` must be set. nixidae/nixidae#1560.
     """
 
     type: Literal["kubernetes-build-pods"] = "kubernetes-build-pods"
     templates: list[str] = Field(min_length=1)
     """The templates of the store's pods, in order of preference. Each pod takes the first that a Ready node
-    takes by its `nodeSelector` and taints, so central lists nodes (cluster-wide `list` on nodes). One store
+    takes by its ``nodeSelector`` and taints, so central lists nodes (cluster-wide ``list`` on nodes). One store
     with a template per kind of node, not a store per kind: each store keeps its own queue and slots."""
     schedule_seconds: float = Field(default=1800.0, gt=0)
     """How long a pod may wait for a node before central deletes it and the build goes back to the queue. A low
     priority pod waits for room on a full cluster, so this is a bound for a pod that no node will take."""
     container: str = "pynixd"
-    """The template's container that runs `pynixd build-pod`: the pod ends with it."""
+    """The template's container that runs ``pynixd build-pod``: the pod ends with it."""
     central_host: str
     central_port: int = 2234
-    """Central's SSH listener, which a pod dials only for a `recursive-nix` build's nested builds."""
+    """Central's SSH listener, which a pod dials only for a ``recursive-nix`` build's nested builds."""
     reverse_port: int = 2235
-    """Central's reverse acceptor (`reverse_acceptor`), where each pod registers with its join ticket."""
+    """Central's reverse acceptor (:attr:`reverse_acceptor`), where each pod registers with its join ticket."""
     register_seconds: float = Field(default=300.0, gt=0)
     """How long a pod that a node took may take to register before central ends it and the build goes back to
     the queue: the image pull, the store and pynixd's start."""
     gc_enabled: bool = False
     farm: BuildPodFarmSpec | None = None
-    """Give each pod a nixkube farm of its build's inputs as its `/nix`; `None` copies the inputs in."""
+    """Give each pod a nixkube farm of its build's inputs as its ``/nix``; ``None`` copies the inputs in."""
     priority_classes: list[str] = []
     """The PriorityClass of a pod by its build's depth in recursive Nix: the first for a client's build, the next
     for a build nested in it, the last for every deeper one. Empty keeps the template's. Each deeper class
-    takes a higher value, all below 0, and `PreemptLowerPriority`: a nested pod on a full cluster then evicts a
+    takes a higher value, all below 0, and ``PreemptLowerPriority``: a nested pod on a full cluster then evicts a
     shallower build pod and no ordinary pod (nixidae/nixidae#1576)."""
     runner_impure_env: dict[str, str] = {}
-    """Nix's `impure-env` for a template with a runner container: what a fixed-output build's `impureEnvVars`
+    """Nix's ``impure-env`` for a template with a runner container: what a fixed-output build's ``impureEnvVars``
     take there. Central writes it into the pod spec, which anyone who reads the pod sees."""
     pod_cores: int = Field(default=8, ge=1)
-    """The most cores a pod's build gets (`NIX_BUILD_CORES`), and the cores of a build with no memory history."""
+    """The most cores a pod's build gets (``NIX_BUILD_CORES``), and the cores of a build with no memory history."""
     cpu_share: float = Field(default=1.0, gt=0, le=1)
     """The part of a build's measured CPU use its pod requests. The request is also the container's CPU weight:
     below 1, more build pods fit a node and a busy node runs its services first. The build's cores stay."""
     pod_memory_bytes: int | None = Field(default=None, gt=0)
-    """The most memory a pod requests. A build whose history needs more at `pod_cores` gets fewer cores, as many
-    as fit. Keep it below a node's free memory, or the pod waits `schedule_seconds` for a node. `None`: no bound."""
+    """The most memory a pod requests. A build whose history needs more at :attr:`pod_cores` gets fewer cores, as many
+    as fit. Keep it below a node's free memory, or the pod waits :attr:`schedule_seconds` for a node. ``None``: no bound."""
 
     def priority_class(self, depth: int) -> str | None:
-        """The PriorityClass of a build pod at *depth*, or `None` for the template's."""
+        """The PriorityClass of a build pod at *depth*, or ``None`` for the template's."""
         if not self.priority_classes:
             return None
         return self.priority_classes[min(depth, len(self.priority_classes) - 1)]
@@ -1223,17 +1223,17 @@ class ReverseAcceptorSettings(BaseModel):
     host: str = ""
     port: int = 2235
     host_key_path: Path | None = Path("/var/lib/pynixd/reverse_acceptor_key")
-    """The key the acceptor logs in to each builder with, made at the first start; `None` makes one per start.
+    """The key the acceptor logs in to each builder with, made at the first start; ``None`` makes one per start.
 
-    A builder with no `controller_keys` records this key on first use and refuses any other
+    A builder with no :attr:`controller_keys` records this key on first use and refuses any other
     (nixidae/nixidae#1811), so a key made per start locks out every such builder at the next restart.
     """
     authorized_builder_keys: list[Path] | None
-    """Builder host public keys the acceptor pins, or `None` for none. An empty list pins no key: only a
+    """Builder host public keys the acceptor pins, or ``None`` for none. An empty list pins no key: only a
     builder with a provisioner's join token registers.
 
     This field has no default, so a configuration has to answer it.
-    `None` accepts any builder key: reachable only for loopback tests
+    ``None`` accepts any builder key: reachable only for loopback tests
     and tunnels that authenticate elsewhere, never for a port the
     internet reaches. A builder the acceptor cannot name registers
     with an arbitrary store_id and receives real builds, so a
@@ -1250,7 +1250,7 @@ class ReverseAcceptorSettings(BaseModel):
     answers. Issue #80.
     """
     max_startups: int = 100
-    """Builders that may dial in and wait for admission at once; one more is closed (OpenSSH's `MaxStartups`)."""
+    """Builders that may dial in and wait for admission at once; one more is closed (OpenSSH's ``MaxStartups``)."""
     login_timeout: float = 120.0
     """Seconds a builder has for the SSH login, and again for its registration answer."""
 
@@ -1273,40 +1273,40 @@ class ReverseInitiatorSettings(BaseModel):
     nix_bin: str = "nix"
     max_jobs: int | None = Field(default=None, ge=1)
     """How many builds this builder takes at once; the controller sizes its
-    build pool to it. `None` takes the CPUs this process may use."""
+    build pool to it. ``None`` takes the CPUs this process may use."""
     server_host_key_paths: list[Path] = Field(default_factory=list)
     controller_keys: list[Path] | None = None
     """OpenSSH public key files of the controllers this builder serves, several keys per file.
 
     On the reverse path the controller is the SSH client, and it logs in with the key at its acceptor's
-    `host_key_path`. `None` serves the key first recorded for the acceptor in `ssh_known_hosts_file`,
+    :attr:`host_key_path`. ``None`` serves the key first recorded for the acceptor in :attr:`ssh_known_hosts_file`,
     and records the first key that logs in (nixidae/nixidae#1811). A join ticket's controller key
     replaces this list. A missing file fails the dial, never opens it. nixidae/security#59."""
     join_ticket: Path | None = None
-    """A `JoinTicket` (JSON) a provisioner gave this machine, read at each dial.
+    """A :class:`JoinTicket` (JSON) a provisioner gave this machine, read at each dial.
 
     Its token goes in the registration, and its host, port and controller key
     replace the settings here. nixidae/nixidae#1198."""
     idle_lease: Path | None = None
-    """Where the `Lease` a controller sends at registration goes, for the idle guard. `None`: nowhere."""
+    """Where the :class:`Lease` a controller sends at registration goes, for the idle guard. ``None``: nowhere."""
     reconnect_min_delay: float = 1.0
     reconnect_max_delay: float = 60.0
     shutdown_on_connect_failure_seconds: float | None = None
     schedule_mode: ScheduleMode = ScheduleMode.proxy
     """How a session the controller opens over this link is served.
 
-    `proxy` sends every build to this machine's local store. `scheduler`
+    ``proxy`` sends every build to this machine's local store. ``scheduler``
     runs it through this instance's own scheduler, so a builder can offer a
     system only one of its stores builds: a macOS host offering
-    `aarch64-linux` through a Linux VM store. `systems` must then name what
+    ``aarch64-linux`` through a Linux VM store. :attr:`systems` must then name what
     those stores cover. A build that comes back to the instance that
-    delegated it fails there at once (`DelegationLoopError`), and that
+    delegated it fails there at once (:exc:`DelegationLoopError`), and that
     instance tries another store.
     """
 
 
 ProviderName = Literal["vivarium", "ec2", "gha", "nomac", "kubernetes"]
-"""A provisioning provider: each has its own settings block in `ProvisioningSettings`."""
+"""A provisioning provider: each has its own settings block in :class:`ProvisioningSettings`."""
 
 
 class ProvisioningPoolSettings(BaseModel):
@@ -1316,13 +1316,13 @@ class ProvisioningPoolSettings(BaseModel):
 
     name: str
     provider: ProviderName | None = None
-    """Who starts this pool's machines; `None` takes `ProvisioningSettings.provider`."""
+    """Who starts this pool's machines; ``None`` takes :attr:`ProvisioningSettings.provider`."""
     template: str
     """The provider's name for the kind of machine: a vivarium template, an EC2 launch template."""
     systems: list[str] = Field(min_length=1)
     features: list[str] = Field(default_factory=list)
     mandatory_features: list[str] = Field(default_factory=list)
-    """Features a build must need to launch a machine of this pool or to run on one (`Machine::mandatoryMet`).
+    """Features a build must need to launch a machine of this pool or to run on one (``Machine::mandatoryMet``).
     Empty: any build its systems and features cover."""
     pressure_wait: float = Field(default=60.0, ge=0)
     """Seconds a build that a busy store holds must wait before it counts as demand. A build that no
@@ -1330,30 +1330,30 @@ class ProvisioningPoolSettings(BaseModel):
     max_instances: int = Field(default=1, ge=0)
     min_instances: int = Field(default=0, ge=0)
     slots: int = Field(default=1, ge=1)
-    """Builds one machine takes at once; its builder declares the same `max_jobs`."""
+    """Builds one machine takes at once; its builder declares the same :attr:`max_jobs`."""
     idle_seconds: float = Field(default=300.0, ge=0)
     """The shortest idle spell that ends a machine. A machine is idle for as long as it took to boot,
-    between this and `idle_max_seconds`: a second launch would cost that boot again."""
+    between this and :attr:`idle_max_seconds`: a second launch would cost that boot again."""
     idle_max_seconds: float | None = Field(default=None, ge=0)
-    """The longest idle spell; `None`: no cap but `launch_timeout`, which bounds the boot."""
+    """The longest idle spell; ``None``: no cap but :attr:`launch_timeout`, which bounds the boot."""
     launch_timeout: float = Field(default=180.0, gt=0)
     """Seconds a machine may take from launch to registration before it is ended. An EC2 builder took
     21-29 s on 2026-11-17."""
     claim_weight: float | None = Field(default=None, gt=0)
     """A build its history expects to run at least this many boots of the pool's machine waits for one, and no
     store outside the pool takes it: a boot is worth paying for a long build only. It waits while the pool can
-    take it: not in a launch's back-off, and not with every slot of `max_instances` taken. `None`: the pool
+    take it: not in a launch's back-off, and not with every slot of :attr:`max_instances` taken. ``None``: the pool
     launches only for builds no store takes now. nixidae/nixidae#1736."""
     boot_seconds: float = Field(default=60.0, gt=0)
-    """The boot `claim_weight` prices until a machine of the pool registers; then its measured boot. An EC2
+    """The boot :attr:`claim_weight` prices until a machine of the pool registers; then its measured boot. An EC2
     Graviton builder of sg1 took 33 s on 2026-12-01."""
     unknown_build_seconds: float = Field(default=30.0, gt=0)
-    """What a pool's backlog counts for a build with no history. With a `claim_weight`, the pool also launches
+    """What a pool's backlog counts for a build with no history. With a :attr:`claim_weight`, the pool also launches
     the machines its backlog pays for: queued builds and builds waiting on their inputs, summed, kept busy for
-    `claim_weight` boots each beside the slots of the stores outside the pool. nixidae/nixidae#1740."""
+    :attr:`claim_weight` boots each beside the slots of the stores outside the pool. nixidae/nixidae#1740."""
     single_use: bool = False
     """Each machine takes one build and is ended when that build ends, so no build sees what another left.
-    `slots` must be 1. nixidae/nixidae#1560."""
+    :attr:`slots` must be 1. nixidae/nixidae#1560."""
 
     @model_validator(mode="after")
     def _single_use_has_one_slot(self) -> ProvisioningPoolSettings:
@@ -1380,23 +1380,23 @@ class Ec2TemplateSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     instance_types: list[str] = Field(min_length=1)
-    """Tried in order: a type with no spot capacity now gives way to the next. All of one `arch`."""
+    """Tried in order: a type with no spot capacity now gives way to the next. All of one :attr:`arch`."""
     arch: Literal["x86_64", "aarch64"] = "x86_64"
-    """The CPU of `instance_types`: it picks the default image and installer."""
+    """The CPU of :attr:`instance_types`: it picks the default image and installer."""
     image: str | None = None
-    """An AMI id, or `resolve:ssm:<parameter>`, which EC2 resolves at each launch. `None`: Ubuntu 26.04 for `arch`."""
+    """An AMI id, or ``resolve:ssm:<parameter>``, which EC2 resolves at each launch. ``None``: Ubuntu 26.04 for :attr:`arch`."""
     root_device: str = "/dev/sda1"
     """The image's root device name: Ubuntu's."""
     root_gib: int = Field(default=64, ge=8)
     subnet_id: str | None = None
-    """`None` takes the default VPC's subnet in a zone EC2 picks."""
+    """``None`` takes the default VPC's subnet in a zone EC2 picks."""
     security_group_ids: list[str] = Field(default_factory=list)
     """A builder only dials out; the default VPC's default group allows that."""
     installer_url: str | None = None
-    """`None`: the `pynixd-installer` release's tarball for `arch`."""
+    """``None``: the ``pynixd-installer`` release's tarball for :attr:`arch`."""
     idle_poweroff: float = Field(default=600.0, gt=0)
     """The builder's own guard: it powers off, and so terminates, after this long with no build, until
-    the controller sends its idle limit at registration (`Lease`). Then the guard uses that limit."""
+    the controller sends its idle limit at registration (:class:`Lease`). Then the guard uses that limit."""
     bootstrap_deadline: float = Field(default=180.0, gt=0)
     """The builder powers off if setting itself up takes longer."""
     max_lifetime: float = Field(default=86400.0, gt=0)
@@ -1425,12 +1425,12 @@ class Ec2Settings(BaseModel):
 
     region: str
     profile: str | None = None
-    """An AWS profile; `None` takes botocore's default chain (environment, instance role)."""
+    """An AWS profile; ``None`` takes botocore's default chain (environment, instance role)."""
     templates: dict[str, Ec2TemplateSettings]
     resource_tags: dict[str, str] = Field(default_factory=lambda: {"pynixd-cloud-builder": "true"})
     """Added to every resource a launch makes, so one tag finds all of them."""
     endpoint: str | None = None
-    """`None` takes the region's public endpoint."""
+    """``None`` takes the region's public endpoint."""
 
 
 class GhaTemplateSettings(BaseModel):
@@ -1442,17 +1442,17 @@ class GhaTemplateSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     runs_on: list[str] = Field(default_factory=lambda: ["ubuntu-latest"], min_length=1)
-    """The job's `runs-on` labels: GitHub's runners, or another service's that runs GitHub Actions jobs."""
+    """The job's ``runs-on`` labels: GitHub's runners, or another service's that runs GitHub Actions jobs."""
     arch: Literal["x86_64", "aarch64"] = "x86_64"
     """The runners' CPU: it picks the default installer."""
     installer_url: str | None = None
-    """`None`: the `pynixd-installer` release's tarball for `arch`."""
+    """``None``: the ``pynixd-installer`` release's tarball for :attr:`arch`."""
     idle_seconds: float = Field(default=600.0, gt=0)
     """The job's own guard ends it after this long with no build, until the controller sends its idle
-    limit at registration (`Lease`). Then the guard uses that limit."""
+    limit at registration (:class:`Lease`). Then the guard uses that limit."""
     bootstrap_minutes: int = Field(default=10, ge=1)
-    """The install step's `timeout-minutes`. A runner's queue time comes before it; the pool's
-    `launch_timeout` must cover both."""
+    """The install step's ``timeout-minutes``. A runner's queue time comes before it; the pool's
+    :attr:`launch_timeout` must cover both."""
 
     @property
     def installer(self) -> str:
@@ -1467,14 +1467,14 @@ class GhaSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     repository: str = Field(pattern=r"^[\w.-]+/[\w.-]+$")
-    """`owner/name`: the repository that holds the workflow and the `PYNIXD_TICKET_KEY` secret."""
+    """``owner/name``: the repository that holds the workflow and the ``PYNIXD_TICKET_KEY`` secret."""
     workflow: str = "pynixd-builder.yml"
-    """The workflow's file name, under `.github/workflows`."""
+    """The workflow's file name, under ``.github/workflows``."""
     ref: str = "main"
     token_file: Path
-    """A GitHub token that may dispatch and cancel the repository's workflow runs (`actions: write`)."""
+    """A GitHub token that may dispatch and cancel the repository's workflow runs (``actions: write``)."""
     ticket_key_file: Path
-    """The key that seals each join ticket: the repository secret `PYNIXD_TICKET_KEY`, base64 of 32 bytes."""
+    """The key that seals each join ticket: the repository secret ``PYNIXD_TICKET_KEY``, base64 of 32 bytes."""
     api_url: str = "https://api.github.com"
     templates: dict[str, GhaTemplateSettings]
     history_seconds: float = Field(default=86400.0, gt=0)
@@ -1492,22 +1492,22 @@ class NomacTemplateSettings(BaseModel):
         "https://github.com/nixidae/nixidae/releases/download/pynixd-installer/pynixd-aarch64-darwin.tar.xz"
     )
     volume: Literal["case-insensitive", "case-sensitive"] = "case-insensitive"
-    """The /nix volume's format, as ghanix's `macosVolume`."""
+    """The /nix volume's format, as ghanix's ``macosVolume``."""
     max_duration_seconds: int = Field(default=8 * 3600, ge=60)
     """NoMac stops the Mac after this long, whatever it does."""
     idle_timeout_seconds: int = Field(default=1800, ge=60, le=3600)
     """NoMac stops the Mac after this long with no command, SSH or CPU use: the end of a Mac whose
-    controller died. The controller ends an idle builder sooner, by the pool's `idle_seconds`."""
+    controller died. The controller ends an idle builder sooner, by the pool's :attr:`idle_seconds`."""
     spend_cap_usd: float = Field(default=2.0, gt=0)
     """NoMac stops the Mac once it has cost this much. A Mac costs $0.90 an hour (2026-11-19)."""
     parallel: bool = False
-    """Start beside a Mac the account already runs. Without it, a start while one runs is `NoCapacity`."""
+    """Start beside a Mac the account already runs. Without it, a start while one runs is ``NoCapacity``."""
     bootstrap_seconds: int = Field(default=600, ge=60, le=3600)
-    """The bootstrap job's own limit. The pool's `launch_timeout` ends a Mac that has not joined sooner."""
+    """The bootstrap job's own limit. The pool's :attr:`launch_timeout` ends a Mac that has not joined sooner."""
 
     @property
     def volume_format(self) -> str:
-        """The format as `diskutil` names it."""
+        """The format as ``diskutil`` names it."""
         return "APFS" if self.volume == "case-insensitive" else "Case-sensitive APFS"
 
 
@@ -1517,7 +1517,7 @@ class NomacSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     api_key_file: Path
-    """A NoMac API key (`nmk_...`)."""
+    """A NoMac API key (``nmk_...``)."""
     api_url: str = "https://nomac.app/api/v1"
     state_file: Path = Path("/var/lib/pynixd/nomac.json")
     """The tags of each start, which a NoMac session cannot carry, and its join ticket until it is used."""
@@ -1532,14 +1532,14 @@ class KubernetesTemplateSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pod: dict[str, Any]  # A Pod manifest: its schema is the API server's, which validates it at each launch.
-    """The pod, as `kubectl` takes it. The provider sets its name, adds a label, the tags annotation and the
-    ticket volume, and `restartPolicy: Never` unless the pod sets one. Its pynixd runs the reverse initiator
-    with `join_ticket` at `ticket_dir`/ticket. The container needs a passwd entry for its uid: without one, uid 0
-    is no `root`, and the controller's session to the builder is an untrusted user's."""
+    """The pod, as ``kubectl`` takes it. The provider sets its name, adds a label, the tags annotation and the
+    ticket volume, and ``restartPolicy: Never`` unless the pod sets one. Its pynixd runs the reverse initiator
+    with :attr:`join_ticket` at :attr:`ticket_dir`/ticket. The container needs a passwd entry for its uid: without one, uid 0
+    is no ``root``, and the controller's session to the builder is an untrusted user's."""
     container: str | None = None
-    """The container the ticket is mounted in; `None`: the first."""
+    """The container the ticket is mounted in; ``None``: the first."""
     build_container: str | None = None
-    """The container the build runs in, which takes a build pod's requests; `None`: *container*. A runner
+    """The container the build runs in, which takes a build pod's requests; ``None``: *container*. A runner
     template's runner container takes them whatever this says."""
     ticket_dir: Path = Path("/run/pynixd-join")
 
@@ -1550,7 +1550,7 @@ class KubernetesSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kubeconfig: Path | None = None
-    """`None`: kr8s' own search, the pod's service account first, then `KUBECONFIG` and `~/.kube/config`."""
+    """``None``: kr8s' own search, the pod's service account first, then ``KUBECONFIG`` and ``~/.kube/config``."""
     context: str | None = None
     namespace: str = "default"
     templates: dict[str, KubernetesTemplateSettings]
@@ -1565,17 +1565,17 @@ class ProvisioningSettings(BaseModel):
     """The provider of each pool that names none."""
     vivarium_socket: Path = Path("/run/vivarium/cloud.sock")
     ec2: Ec2Settings | None = None
-    """Required with `provider = "ec2"`."""
+    """Required with ``provider = "ec2"``."""
     gha: GhaSettings | None = None
-    """Required with `provider = "gha"`."""
+    """Required with ``provider = "gha"``."""
     nomac: NomacSettings | None = None
-    """Required with `provider = "nomac"`."""
+    """Required with ``provider = "nomac"``."""
     kubernetes: KubernetesSettings | None = None
-    """Required with `provider = "kubernetes"`."""
+    """Required with ``provider = "kubernetes"``."""
     owner: str | None = None
-    """The tag that marks this pynixd's machines, so a restart finds them. `None` takes the host name."""
+    """The tag that marks this pynixd's machines, so a restart finds them. ``None`` takes the host name."""
     acceptor_host: str | None = None
-    """The address a launched builder dials, in its join ticket. `None` leaves it to the builder's own settings."""
+    """The address a launched builder dials, in its join ticket. ``None`` leaves it to the builder's own settings."""
     acceptor_port: int | None = None
     pools: Annotated[
         list[ProvisioningPoolSettings],
@@ -1620,19 +1620,19 @@ class SSHSubprocessStoreSpec(StoreSpecBase):
     type: Literal["ssh-subprocess"] = "ssh-subprocess"
     host: str
     port: int | None = 22
-    """`null` takes the `Port` of `ssh_config`, else 22."""
+    """``null`` takes the ``Port`` of :attr:`ssh_config`, else 22."""
     username: str | None = None
     known_hosts: str | list[str] = Field(default_factory=list)
     """Where the host key of this builder is named: a file, or a list of files read when they exist.
 
     A host these files do not name is trusted on first use, as OpenSSH's
-    `StrictHostKeyChecking=accept-new`: pynixd records the key it first
-    presents in `ssh_known_hosts_file` and refuses any other key later. A
-    host they name with other keys is refused. With `ssh_config`, the files
+    ``StrictHostKeyChecking=accept-new``: pynixd records the key it first
+    presents in :attr:`ssh_known_hosts_file` and refuses any other key later. A
+    host they name with other keys is refused. With ``ssh_config``, the files
     it names are read after these. nixidae/nixidae#1811.
 
-    `"accept-any"` accepts any host key, for a loopback connection to a local
-    virtual machine whose key changes at each boot. `null` is the older
+    ``"accept-any"`` accepts any host key, for a loopback connection to a local
+    virtual machine whose key changes at each boot. ``null`` is the older
     spelling of it.
     """
 
@@ -1660,37 +1660,37 @@ class SSHSubprocessStoreSpec(StoreSpecBase):
     read the store's health from, and pynixd learns a backend is down by
     failing to reach it.
 
-    Set `monitor = false` alongside it. The monitor polls over the same
+    Set ``monitor = false`` alongside it. The monitor polls over the same
     connection, so it would hold the builder awake by itself. Issue nixidae/nixidae#203.
     """
 
     host_public_key: str | None = None
-    """The one host key accepted, an OpenSSH public key line; it overrides `known_hosts`.
+    """The one host key accepted, an OpenSSH public key line; it overrides :attr:`known_hosts`.
 
-    Nix's `base64-ssh-public-host-key`, decoded (`ssh.cc:11`).
+    Nix's ``base64-ssh-public-host-key``, decoded (``ssh.cc:11``).
     """
     remote_command: list[str] | None = None
-    """The command that serves the daemon protocol on the host; `None` derives it from `nix_bin` and `store_path`.
+    """The command that serves the daemon protocol on the host; ``None`` derives it from :attr:`nix_bin` and :attr:`store_path`.
 
-    An `ssh-ng://` URL sets Nix's: `remote-program`, `--stdio`, then
-    `--store` and `remote-store` when given (`ssh-store.cc:227`).
+    An ``ssh-ng://`` URL sets Nix's: ``remote-program``, ``--stdio``, then
+    ``--store`` and ``remote-store`` when given (``ssh-store.cc:227``).
     """
     compress: bool = False
-    """SSH compression, as Nix's `compress` (`ssh.cc:107`)."""
+    """SSH compression, as Nix's ``compress`` (``ssh.cc:107``)."""
     connect_timeout: float | None = None
-    """Seconds to reach the host and log in; `None` waits on TCP."""
+    """Seconds to reach the host and log in; ``None`` waits on TCP."""
     ssh_config: list[str] = Field(default_factory=list)
-    """OpenSSH client config files, read at each connect as Nix's `ssh` reads them; a missing one is skipped.
+    """OpenSSH client config files, read at each connect as Nix's ``ssh`` reads them; a missing one is skipped.
 
-    For this host they set `HostName`, `User`, `Port`, `IdentityFile`,
-    `UserKnownHostsFile` and `GlobalKnownHostsFile`, where this spec sets
+    For this host they set ``HostName``, ``User``, ``Port``, ``IdentityFile``,
+    ``UserKnownHostsFile`` and ``GlobalKnownHostsFile``, where this spec sets
     none, with OpenSSH's defaults for the host key files. Empty keeps the
-    host key files of `known_hosts` alone, and `asyncssh` reads
-    `~/.ssh/config` for the other settings.
+    host key files of :attr:`known_hosts` alone, and :mod:`asyncssh` reads
+    ``~/.ssh/config`` for the other settings.
     """
 
     def reference_key(self) -> object | None:
-        """Every setting an `ssh-ng://` URL names, and `no_schedule`, so a configured builder is never a substituter's store."""
+        """Every setting an ``ssh-ng://`` URL names, and :attr:`no_schedule`, so a configured builder is never a substituter's store."""
         return (
             "ssh-ng",
             self.username,
@@ -1734,12 +1734,12 @@ class SSHSocketStoreSpec(StoreSpecBase):
     """Where the host key of this builder is named: a file, or a list of files read when they exist.
 
     A host these files do not name is trusted on first use, as OpenSSH's
-    `StrictHostKeyChecking=accept-new`: pynixd records the key it first
-    presents in `ssh_known_hosts_file` and refuses any other key later. A
+    ``StrictHostKeyChecking=accept-new``: pynixd records the key it first
+    presents in :attr:`ssh_known_hosts_file` and refuses any other key later. A
     host they name with other keys is refused. nixidae/nixidae#1811.
 
-    `"accept-any"` accepts any host key, for a loopback connection to a local
-    virtual machine whose key changes at each boot. `null` is the older
+    ``"accept-any"`` accepts any host key, for a loopback connection to a local
+    virtual machine whose key changes at each boot. ``null`` is the older
     spelling of it.
     """
 
@@ -1767,7 +1767,7 @@ class SSHSocketStoreSpec(StoreSpecBase):
     read the store's health from, and pynixd learns a backend is down by
     failing to reach it.
 
-    Set `monitor = false` alongside it. The monitor polls over the same
+    Set ``monitor = false`` alongside it. The monitor polls over the same
     connection, so it would hold the builder awake by itself. Issue nixidae/nixidae#203.
     """
 
@@ -1781,23 +1781,23 @@ class SSHSocketStoreSpec(StoreSpecBase):
 
 
 NarCompression = Literal["zstd", "xz", "none"]
-"""How a binary cache compresses the NARs it writes; Nix's `compression` names."""
+"""How a binary cache compresses the NARs it writes; Nix's ``compression`` names."""
 
 
 class BinaryCacheSpecBase(StoreSpecBase):
     """A read-only substitution source in Nix's binary cache layout, with health tracking."""
 
     trusted: bool = False
-    """`False` lets the local daemon check each path against its own
-    `trusted-public-keys`, as Nix does for a substituter (`substitution-goal.cc:236`)."""
+    """``False`` lets the local daemon check each path against its own
+    ``trusted-public-keys``, as Nix does for a substituter (``substitution-goal.cc:236``)."""
     store_dir: str | None = None
-    """`?store=`: the store directory the cache serves (`StoreDirConfig::storeDir`); `None` is pynixd's own."""
+    """``?store=``: the store directory the cache serves (``StoreDirConfig::storeDir``); ``None`` is pynixd's own."""
     max_fail_ratio: float = 0.5
     health_window: int = 10
     no_schedule: bool = True
     gc_enabled: bool = False
     drop_unopened: bool = False
-    """An HTTP or S3 cache whose `nix-cache-info` cannot be read refuses to start, as Nix's does. A
+    """An HTTP or S3 cache whose ``nix-cache-info`` cannot be read refuses to start, as Nix's does. A
     substituter that a client names sets it; a configured cache starts with Nix's defaults instead."""
 
     def to_substituter(self, store: Store) -> CacheSubstituter:
@@ -1835,7 +1835,7 @@ class HTTPBinaryCacheSpec(BinaryCacheSpecBase):
         return self.url.rstrip("/") == STABLE_CACHE
 
     def reference_key(self) -> object | None:
-        """The URL with no trailing slash, the store directory, the trust and `want-mass-query`."""
+        """The URL with no trailing slash, the store directory, the trust and ``want-mass-query``."""
         return ("http", self.url.rstrip("/"), self.store_dir, self.trusted, self.want_mass_query)
 
     def to_store(self, store_id: str) -> HTTPBinaryCacheStore:
@@ -1848,25 +1848,25 @@ class HTTPBinaryCacheSpec(BinaryCacheSpecBase):
 
 
 class LocalBinaryCacheSpec(BinaryCacheSpecBase):
-    """A binary cache in a directory, Nix's `file://` store."""
+    """A binary cache in a directory, Nix's ``file://`` store."""
 
     store_class = "LocalBinaryCacheStore"
 
     type: Literal["local-binary-cache"] = "local-binary-cache"
     path: Path
     secret_key: Path | None = None
-    """Nix's `secret-key`: the key file that signs each path pynixd writes. Set, the store writes.
+    """Nix's ``secret-key``: the key file that signs each path pynixd writes. Set, the store writes.
 
-    Configuration only: a client's `file://` substituter never makes pynixd write."""
+    Configuration only: a client's ``file://`` substituter never makes pynixd write."""
     compression: NarCompression = "xz"
-    """Nix's `compression`, with Nix's default (`binary-cache-store.hh:28`)."""
+    """Nix's ``compression``, with Nix's default (``binary-cache-store.hh:28``)."""
 
     @property
     def writable(self) -> bool:
         return self.secret_key is not None
 
     def reference_key(self) -> object | None:
-        """The directory, the store directory, the trust, `want-mass-query`, and what a write needs."""
+        """The directory, the store directory, the trust, ``want-mass-query``, and what a write needs."""
         return (
             "file",
             self.path,
@@ -1887,7 +1887,7 @@ class LocalBinaryCacheSpec(BinaryCacheSpecBase):
 
 
 class S3BinaryCacheSpec(BinaryCacheSpecBase):
-    """A binary cache in an S3 bucket, Nix's `s3://` store: HTTP with SigV4 signatures (`filetransfer.cc:728`)."""
+    """A binary cache in an S3 bucket, Nix's ``s3://`` store: HTTP with SigV4 signatures (``filetransfer.cc:728``)."""
 
     store_class = "S3BinaryCacheStore"
 
@@ -1899,32 +1899,32 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     scheme: str | None = None
     endpoint: str | None = None
     endpoint_file: Path | None = None
-    """A file that holds `endpoint`, read when the store is built: for an endpoint that names an account, which a
-    settings file in the world-readable store must not carry. Not with `endpoint`."""
+    """A file that holds :attr:`endpoint`, read when the store is built: for an endpoint that names an account, which a
+    settings file in the world-readable store must not carry. Not with :attr:`endpoint`."""
     addressing_style: Literal["auto", "path", "virtual"] = "auto"
     profile: str | None = None
-    """The AWS configuration profile the credentials come from; `None` is botocore's default chain."""
+    """The AWS configuration profile the credentials come from; ``None`` is botocore's default chain."""
     max_concurrent: int | None = None
     secret_key: Path | None = None
-    """Nix's `secret-key`: the key file that signs each path pynixd uploads. Set, the store writes.
+    """Nix's ``secret-key``: the key file that signs each path pynixd uploads. Set, the store writes.
 
-    Configuration only: a client's `s3://` substituter never makes pynixd write."""
+    Configuration only: a client's ``s3://`` substituter never makes pynixd write."""
     compression: NarCompression = "zstd"
     multipart_chunk_size: int = 5 * 1024 * 1024
-    """Nix's `multipart-chunk-size`: the smallest part; a large NAR takes larger parts."""
+    """Nix's ``multipart-chunk-size``: the smallest part; a large NAR takes larger parts."""
     parts_in_flight: int = Field(default=8, ge=1)
     """Upload parts in flight at once, over every NAR the store sends. Each holds one part in memory."""
     key_write_interval: float = Field(default=1.0, ge=0)
     """Seconds from the start of one write to an object to the start of the next; writes to one object never overlap.
 
-    R2 allows one write a second to a key, an `UploadPart` included, and answers more with 429 "Reduce your
+    R2 allows one write a second to a key, an ``UploadPart`` included, and answers more with 429 "Reduce your
     concurrent request rate for the same object" (its limits page). Parallel parts of one NAR broke that: on sg1
     one NAR was refused 106 times on 2026-12-02, and the cold tier's backoff stalled every upload behind it. Writes
-    to different objects still go at once, up to `parts_in_flight`."""
+    to different objects still go at once, up to :attr:`parts_in_flight`."""
     gc_cold: bool = False
-    """The collector's cold tier: a path leaves the local store once its closure is here or in a `gc_stable` store.
+    """The collector's cold tier: a path leaves the local store once its closure is here or in a :attr:`gc_stable` store.
 
-    Needs `secret_key`. One store at most carries it. nixidae/nixidae#1417.
+    Needs :attr:`secret_key`. One store at most carries it. nixidae/nixidae#1417.
     """
     gc_cold_verify: bool = False
     """Ask the bucket for each recorded path before a pass deletes it locally: one HEAD a path.
@@ -1937,8 +1937,8 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     def to_substituter(self, store: Store) -> CacheSubstituter:
         """The cold tier holds what the collector took from the local store, so every client reaches it.
 
-        NIX-DEVIATION (#27): `substitution-goal.cc:116` takes a substitute only under the client's
-        `trusted-public-keys`. A cold tier's path is one pynixd signed and the collector deleted from the local
+        NIX-DEVIATION (#27): ``substitution-goal.cc:116`` takes a substitute only under the client's
+        ``trusted-public-keys``. A cold tier's path is one pynixd signed and the collector deleted from the local
         store, so its own key admits it: a client that sends its own keys still gets back what the collector took.
         Without it that client rebuilds the path. Reverse it if the cold tier serves paths pynixd did not upload.
         """
@@ -1957,7 +1957,7 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
         return self.endpoint is not None or self.endpoint_file is not None
 
     def resolved_endpoint(self) -> str | None:
-        """`endpoint`, or what `endpoint_file` holds. Reads the file."""
+        """:attr:`endpoint`, or what :attr:`endpoint_file` holds. Reads the file."""
         if self.endpoint_file is None:
             return self.endpoint
         return self.endpoint_file.read_text().strip()
@@ -1967,7 +1967,7 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
         return self.secret_key is not None
 
     def url(self) -> str:
-        """The HTTP base URL of the cache; `ValueError` with Nix's text for an address Nix refuses."""
+        """The HTTP base URL of the cache; :exc:`ValueError` with Nix's text for an address Nix refuses."""
         return https_url(
             self.bucket,
             self.key,
@@ -2014,10 +2014,10 @@ class GhaCacheSpec(BinaryCacheSpecBase):
 
     type: Literal["gha-cache"] = "gha-cache"
     credentials_file: Path = Path("/etc/pynixd/gha-cache.json")
-    """A JSON object of `ACTIONS_RESULTS_URL`, `ACTIONS_RUNTIME_TOKEN`, `ACTIONS_CACHE_SERVICE_V2` and
-    `ACTIONS_CACHE_MODE`, as the runner names them. It holds a token: mode 0600, root's."""
+    """A JSON object of ``ACTIONS_RESULTS_URL``, ``ACTIONS_RUNTIME_TOKEN``, ``ACTIONS_CACHE_SERVICE_V2`` and
+    ``ACTIONS_CACHE_MODE``, as the runner names them. It holds a token: mode 0600, root's."""
     trusted: bool = True
-    """Its narinfos carry no signature, as magic-nix-cache's do (`main.rs:438`, `?trusted=1`).
+    """Its narinfos carry no signature, as magic-nix-cache's do (``main.rs:438``, ``?trusted=1``).
     A job writes only to its own ref's scope, and any code that can write there can also change the job."""
     uploads: bool = True
     """Upload each output pynixd builds, when the job's cache mode allows writes."""
@@ -2032,9 +2032,9 @@ class GhaCacheSpec(BinaryCacheSpecBase):
     def to_substituter(self, store: Store) -> CacheSubstituter:
         """Asked last, as the store's MNC-DEVIATION says, and in every client's list.
 
-        MNC-DEVIATION (#1398): `main.rs:438` writes the cache into nix.conf's `extra-substituters`,
-        and a client that sends its own `substituters` loses it. A Nix client sends nix.conf's list
-        too, so here the cache joins every client's list; `use-substitutes = false` still leaves it
+        MNC-DEVIATION (#1398): ``main.rs:438`` writes the cache into nix.conf's ``extra-substituters``,
+        and a client that sends its own ``substituters`` loses it. A Nix client sends nix.conf's list
+        too, so here the cache joins every client's list; ``use-substitutes = false`` still leaves it
         out. Reverse it if a job needs to keep this cache out while it substitutes from others.
         """
         return self._cache_substituter(store, asked_last=True, joins_every_client=True)
@@ -2108,7 +2108,7 @@ class PynixdSettings(BaseSettings):
 
     The records are the provisioner's machines, the placement trace and the build observations. pynixd makes
     the file and its directory at the first start. A store pynixd manages keeps them in its store database.
-    `None`, or a file pynixd cannot open, keeps no records there, and provisioning pools then refuse to start.
+    ``None``, or a file pynixd cannot open, keeps no records there, and provisioning pools then refuse to start.
     """
 
     ssh_host: str = "127.0.0.1"
@@ -2116,23 +2116,23 @@ class PynixdSettings(BaseSettings):
     ssh_host_key: Path | None = None
     ssh_max_startups: int = Field(default=100, ge=1)
     """Connections that may wait unauthenticated at once, on each listening socket; one more is
-    closed. OpenSSH's `MaxStartups` drops every new one at 100 by default."""
+    closed. OpenSSH's ``MaxStartups`` drops every new one at 100 by default."""
     ssh_login_timeout: float = Field(default=120.0, gt=0)
-    """Seconds a connection has to authenticate: OpenSSH's `LoginGraceTime`, 120 by default."""
+    """Seconds a connection has to authenticate: OpenSSH's ``LoginGraceTime``, 120 by default."""
     ssh_user_keys: list[Path] = Field(default_factory=list)
-    """`authorized_keys` files whose keys the SSH listener admits as untrusted users.
+    """``authorized_keys`` files whose keys the SSH listener admits as untrusted users.
 
     Read at each authentication, so an edit applies to the next connection.
     No key in either list admits nobody. Issue #94.
     """
     ssh_admin_keys: list[Path] = Field(default_factory=list)
-    """`authorized_keys` files whose keys the SSH listener admits as trusted.
+    """``authorized_keys`` files whose keys the SSH listener admits as trusted.
 
-    What Nix's `trusted-users` grants, tied to the key and never to the
+    What Nix's ``trusted-users`` grants, tied to the key and never to the
     username a client sends.
     """
     ssh_known_hosts_file: Path = SSH_KNOWN_HOSTS_FILE
-    """Where pynixd records the key each SSH peer presents on first use, in OpenSSH's `known_hosts` format.
+    """Where pynixd records the key each SSH peer presents on first use, in OpenSSH's ``known_hosts`` format.
 
     Every SSH connection pynixd dials reads it, unless a pin names the peer's key. A peer recorded here
     that presents another key is refused, and pynixd never rewrites an entry: delete the line to accept
@@ -2142,18 +2142,18 @@ class PynixdSettings(BaseSettings):
     remote_settings: list[str] = Field(default_factory=lambda: ["timeout", "max-silent-time", "keep-going"])
     """The Nix settings pynixd takes from a client on another machine, by name.
 
-    Such a client names `set-options-by-name` (huggorm's Nix) and sends every
-    setting it overrides, its user nix.conf and `NIX_CONFIG` included. A
+    Such a client names ``set-options-by-name`` (huggorm's Nix) and sends every
+    setting it overrides, its user nix.conf and ``NIX_CONFIG`` included. A
     delegating client's
-    `max-jobs = 0` would stop this daemon building, so a setting not listed
+    ``max-jobs = 0`` would stop this daemon building, so a setting not listed
     here is dropped. The trust rules apply first. nixidae/nixidae#1198.
     """
 
     unix_path: Path | None = Path("/run/pynixd/pynixd.sock")
     handover_path: Path | None = None
-    """The control socket of a hand-over: `pynixd handover` takes this process's listeners through it.
+    """The control socket of a hand-over: ``pynixd handover`` takes this process's listeners through it.
 
-    Root only (mode 0600). `None` serves none, and a reload then restarts. docs/design/upgrade-handover.md.
+    Root only (mode 0600). ``None`` serves none, and a reload then restarts. docs/design/upgrade-handover.md.
     """
     drain_limit: float = 86400.0
     """Seconds a process that handed over serves its remaining sessions and builds; then it closes as on a stop."""
@@ -2168,36 +2168,36 @@ class PynixdSettings(BaseSettings):
     http_port: int | None = None
     warm_start: bool = True
     """Load every module the settings run, and compile every wire codec of each protocol pair, in worker
-    threads ahead of use (`instance.preload`, `wire.warm_codecs`).
+    threads ahead of use (:func:`instance.preload`, :func:`wire.warm_codecs`).
 
     A long-lived server gains: none of that work lands on its event loop later. A process that serves one
-    request loses: a build pod paid 0.27 s for `preload` and 140-240 ms for each pair its connections named,
-    for the few codecs it uses. Off, each module and codec loads at its first use (`pynixd build-one`).
+    request loses: a build pod paid 0.27 s for :func:`instance.preload` and 140-240 ms for each pair its connections named,
+    for the few codecs it uses. Off, each module and codec loads at its first use (``pynixd build-one``).
     """
     http_enable_cache: bool = True
     http_enable_metrics: bool = True
     http_metrics_no_auth: bool = True
-    """Serve `/metrics` to any peer, for a Prometheus scraper without credentials.
+    """Serve ``/metrics`` to any peer, for a Prometheus scraper without credentials.
 
     The metrics name each store, each upstream host (credentials removed) and the counts of builds and
-    transfers. Set `False` where the HTTP port faces peers that should not learn those."""
+    transfers. Set ``False`` where the HTTP port faces peers that should not learn those."""
     http_user: str | None = None
     http_pass: str | None = None
     http_htpasswd: Path | None = None
     http_priority: int = 30
     http_idle_timeout: float = 75.0
-    """Seconds an HTTP connection may wait for its next complete request; nginx's `keepalive_timeout`."""
+    """Seconds an HTTP connection may wait for its next complete request; nginx's ``keepalive_timeout``."""
     http_upstream_race: bool = True
     """Answer HTTP cache misses from a race of the HTTP substituters.
 
     Nix asks each substituter in turn for every path. pynixd asks all of
-    its HTTP substituters at once instead: the `.narinfo` goes out from
+    its HTTP substituters at once instead: the ``.narinfo`` goes out from
     the first store that answers, and a NAR the local store does not hold
     streams, decompressed, from the highest-priority store that answered.
     Issue #85, nixidae/nixidae#1137.
     """
     http_upstream_negative_ttl: float = 60.0
-    """How long a total upstream miss stays a miss for one `.narinfo` hash.
+    """How long a total upstream miss stays a miss for one ``.narinfo`` hash.
 
     A repeated miss would otherwise re-race every substituter on each
     request. Brief on purpose: an upstream that just fetched the path
@@ -2282,21 +2282,21 @@ class PynixdSettings(BaseSettings):
     https_key: Path | None = None
 
     reapi: ReapiSettings | None = None
-    """`None` serves none."""
+    """``None`` serves none."""
 
     reverse_acceptor: ReverseAcceptorSettings = Field(
         default_factory=lambda: ReverseAcceptorSettings(authorized_builder_keys=None)
     )
     reverse_initiator: ReverseInitiatorSettings = Field(default_factory=ReverseInitiatorSettings)
     more_reverse_initiators: dict[str, ReverseInitiatorSettings] = Field(default_factory=dict)
-    """Further controllers this builder registers with, each by its own dial, beside `reverse_initiator`.
+    """Further controllers this builder registers with, each by its own dial, beside :attr:`reverse_initiator`.
 
-    A name is a label for the log. Each is off unless it sets `enabled`, as `reverse_initiator` is.
+    A name is a label for the log. Each is off unless it sets :attr:`enabled`, as :attr:`reverse_initiator` is.
     """
     provisioning: ProvisioningSettings = Field(default_factory=ProvisioningSettings)
-    """Off while `pools` is empty. A pool needs the reverse acceptor and the store database."""
+    """Off while :attr:`pools` is empty. A pool needs the reverse acceptor and the store database."""
     pod_name: str | None = None
-    """The pod pynixd runs in, from the downward API. With `pod_uid` and `pod_namespace`, each build pod
+    """The pod pynixd runs in, from the downward API. With :attr:`pod_uid` and :attr:`pod_namespace`, each build pod
     names it as its owner, and the garbage collector deletes the build pods when that pod is gone."""
     pod_uid: str | None = None
     pod_namespace: str | None = None
@@ -2304,19 +2304,19 @@ class PynixdSettings(BaseSettings):
     deletes the pods it owns."""
 
     admin_users: set[str] = Field(default_factory=set)
-    """Deprecated: list the key in `ssh_admin_keys` instead.
+    """Deprecated: list the key in :attr:`ssh_admin_keys` instead.
 
-    A session whose key is in `ssh_user_keys` and whose username is here is
+    A session whose key is in :attr:`ssh_user_keys` and whose username is here is
     trusted. Every key that logs in under one name shares the grant, which
-    is the problem `ssh_admin_keys` solves (nixidae/nixidae#532). Kept so a config
+    is the problem :attr:`ssh_admin_keys` solves (nixidae/nixidae#532). Kept so a config
     that sets it keeps starting: an unknown key fails the whole settings.
     """
 
     session_builder_linger: float = 60.0
-    """Seconds a store of a client's `builders` stays open with no session or build that needs it.
+    """Seconds a store of a client's ``builders`` stays open with no session or build that needs it.
 
-    A reopen costs a `nix daemon` start for a local machine and an SSH
-    handshake for an `ssh-ng://` host, so a client that builds again within
+    A reopen costs a ``nix daemon`` start for a local machine and an SSH
+    handshake for an ``ssh-ng://`` host, so a client that builds again within
     the linger keeps its store. nixidae/nixidae#1243.
     """
 
@@ -2334,17 +2334,17 @@ class PynixdSettings(BaseSettings):
     gc_poll_interval: float = 60.0
     """Seconds between disk-pressure checks.
 
-    The watch reads the disk usage, which costs a `statvfs` and no locks,
+    The watch reads the disk usage, which costs a ``statvfs`` and no locks,
     against the full pass, which traces the roots under the garbage
     collector lock. A minute answers an hour of writes; the full pass stays
-    the backstop for slow drift on `gc_interval`.
+    the backstop for slow drift on :attr:`gc_interval`.
     """
     gc_high_watermark: float | None = None
     """Disk usage fraction that triggers a bounded pass between schedules.
 
-    `None` keeps schedule-only collection. A number runs a pass as soon as
-    the watch reads over it, so a fill spike does not wait out `gc_interval`.
-    The pass is bounded by `gc_target_usage` on the store, which should sit
+    ``None`` keeps schedule-only collection. A number runs a pass as soon as
+    the watch reads over it, so a fill spike does not wait out :attr:`gc_interval`.
+    The pass is bounded by :attr:`gc_target_usage` on the store, which should sit
     below this: the watermark starts relief, the target ends it, and that
     gap is the hysteresis. Without a target the triggered pass is
     unbounded, like the scheduled one.
@@ -2361,7 +2361,7 @@ class PynixdSettings(BaseSettings):
     gc_cold_ahead: float | None = None
     """The disk fraction a stalled drive puts first in the cold tier's upload queue.
 
-    `None` is the gap between `gc_high_watermark` and the store's `gc_target_usage`, one watermark
+    ``None`` is the gap between :attr:`gc_high_watermark` and the store's :attr:`gc_target_usage`, one watermark
     drive, or 0.05 when either is unset. nixidae/nixidae#1417.
     """
     gc_cold_workers: int = Field(default=16, ge=0)
@@ -2371,7 +2371,7 @@ class PynixdSettings(BaseSettings):
     Zero starts no uploader: the collector then deletes only what something else recorded as covered.
     """
     gc_liveness_interval: float | None = None
-    """Seconds between Python liveness refreshes. `None` disables the background watch.
+    """Seconds between Python liveness refreshes. ``None`` disables the background watch.
 
     Stable-root changes also trigger refreshes. Each collection refreshes liveness
     before planning, whether or not the background watch runs.
@@ -2391,24 +2391,24 @@ class PynixdSettings(BaseSettings):
     substitution_health_min_fill_ratio: float = 0.10
     substitution_health_min_success_ratio: float = 0.50
     substitution_query_timeout: float | None = None
-    """Seconds one substituter query may take before it counts as "no substitute"; `None` is no deadline.
+    """Seconds one substituter query may take before it counts as "no substitute"; ``None`` is no deadline.
 
-    Nix sets no deadline on a query (`substitution-goal.cc`), only the transfer's `connect-timeout` and
-    `stalled-download-timeout`. A 2 s deadline under load made pynixd build glibc's bootstrap chain
+    Nix sets no deadline on a query (``substitution-goal.cc``), only the transfer's ``connect-timeout`` and
+    ``stalled-download-timeout``. A 2 s deadline under load made pynixd build glibc's bootstrap chain
     from source instead of substituting it. nixidae/nixidae#1265.
     """
     substitution_import_timeout: float = 300.0
     force_substitute_on_destination: bool = False
     """Answer QueryValidPaths as if the client had set substitute=1.
 
-    NIX-DEVIATION (#27): `daemon.cc:370` reads the substitute flag of op 31
-    and runs `substitutePaths` before `queryValidPaths`, and `copyPaths` at
-    `store-api.cc:1030` passes the client's `--substitute-on-destination`
+    NIX-DEVIATION (#27): ``daemon.cc:370`` reads the substitute flag of op 31
+    and runs ``substitutePaths`` before ``queryValidPaths``, and ``copyPaths`` at
+    ``store-api.cc:1030`` passes the client's ``--substitute-on-destination``
     there. pynixd instead rewrites the flag to 1 on every client op 31 that
     did not set it, so each backend tries its own substituters for the
     missing paths before the client sends them. The difference is worth its
     cost where the destination sits next to a cache and the client does not:
-    the flag is easy to leave out of a plain `nix copy` or a CI step, and
+    the flag is easy to leave out of a plain ``nix copy`` or a CI step, and
     then the whole closure crosses the slow link. It costs where the
     destination's substituter is slow or metered, because the bytes come
     from there instead of the client, so it stays off unless the operator
@@ -2416,7 +2416,7 @@ class PynixdSettings(BaseSettings):
     against the bytes on the substituter link with the flag on and off; a
     parity run with it on reports the extra valid paths, which is the
     intended difference. Off keeps the gates byte-identical, so no
-    `EXEMPTIONS` entry covers this. Issue #54.
+    ``EXEMPTIONS`` entry covers this. Issue #54.
     """
 
     pressure: PressureSettings = Field(default_factory=PressureSettings)
@@ -2467,7 +2467,7 @@ class PynixdSettings(BaseSettings):
 
     @property
     def reverse_initiators(self) -> list[ReverseInitiatorSettings]:
-        """Each enabled initiator: `reverse_initiator`, then `more_reverse_initiators` by name."""
+        """Each enabled initiator: :attr:`reverse_initiator`, then :attr:`more_reverse_initiators` by name."""
         every = [
             self.reverse_initiator,
             *(self.more_reverse_initiators[name] for name in sorted(self.more_reverse_initiators)),
