@@ -2,39 +2,39 @@
 
 A temporary root keeps a store path alive while a client still needs it, and
 it goes away when that client does. Nix writes one file for each process, at
-`<state>/temproots/<pid>`, and the process holds a write lock on that file
+``<state>/temproots/<pid>``, and the process holds a write lock on that file
 for as long as the roots must live. Each root is one store path and one NUL
 byte, appended to the file.
 
-`LocalStore::findTempRoots` reads that directory. A file it can write-lock
+``LocalStore::findTempRoots`` reads that directory. A file it can write-lock
 belongs to a process that is gone, so the collector deletes the file. A file
 it cannot write-lock gives it one root for each path inside. Nix 2.35 uses
-the name for a log line only (`gc.cc:214`). Nix 2.34 reads a pid from it with
-`std::stoi` (`gc.cc:171`), which takes the leading digits and throws on a
-name with none: the whole collection then fails with `error: stoi`. So
+the name for a log line only (``gc.cc:214``). Nix 2.34 reads a pid from it with
+``std::stoi`` (``gc.cc:171``), which takes the leading digits and throws on a
+name with none: the whole collection then fails with ``error: stoi``. So
 pynixd writes one file for each client session, and each name starts with
-pynixd's pid: `<pid>-pynixd-<n>`.
+pynixd's pid: ``<pid>-pynixd-<n>``.
 
-**pynixd forwarded `AddTempRoot` to the upstream daemon, and that is the
-defect of issue #20.** The root then belonged to the upstream connection,
+pynixd forwarded ``AddTempRoot`` to the upstream daemon, and that is the
+defect of issue #20. The root then belonged to the upstream connection,
 and pynixd pools those connections between clients. So the root of a client
 outlived that client, and a discarded connection dropped the root of a client
 that still ran. A root that pynixd writes itself needs no connection at all,
 and its life is exactly the life of the client session.
 
-Nix implements the same three steps in `LocalStore::addTempRoot`, in
-`src/libstore/gc.cc`, and this module follows that function. The lock is
-`flock(2)`, from `src/libstore/unix/pathlocks.cc`.
+Nix implements the same three steps in ``LocalStore::addTempRoot``, in
+``src/libstore/gc.cc``, and this module follows that function. The lock is
+``flock(2)``, from ``src/libstore/unix/pathlocks.cc``.
 
-**The event loop never touches a roots file, `gc.lock` or the collector's
-socket.** A Nix daemon worker serves one client, so it writes inline and a
+The event loop never touches a roots file, ``gc.lock`` or the collector's
+socket. A Nix daemon worker serves one client, so it writes inline and a
 slow disk stalls that client alone. pynixd serves every client on one loop:
-sg1's pynixd-0 wrote 3,344 roots inline on Ceph RBD, one `os.write` took
-3.4 s, and the liveness probe killed the pod. A `RootWriter` thread per state
+sg1's pynixd-0 wrote 3,344 roots inline on Ceph RBD, one ``os.write`` took
+3.4 s, and the liveness probe killed the pod. A :class:`RootWriter` thread per state
 directory does every file operation. A session queues a job and awaits its
 outcome; the thread takes every job already queued, writes the roots of each
-file with one `flock` and one `write`, and wakes the loop once for the pass.
-Measured by `internal.tests.temp-roots` on uvloop, 7,177 roots added one at a
+file with one ``flock`` and one ``write``, and wakes the loop once for the pass.
+Measured by ``internal.tests.temp-roots`` on uvloop, 7,177 roots added one at a
 time: a thread call per root 244 ms, the writer 138 ms, with the longest loop
 stall 0.7 ms; a filesystem frozen for 2 s stalled the inline loop 1.95 s and
 the writer's 2.7 ms.
@@ -75,13 +75,13 @@ TEMP_ROOTS_DIR = "temproots"
 COLLECTOR_ACK = b"1"
 
 PYNIXD_TEMP_ROOTS_INFIX = "-pynixd-"
-"""pynixd's own temporary-roots files are `<pid>-pynixd-<n>`; the module docstring says why the pid is first."""
+"""pynixd's own temporary-roots files are ``<pid>-pynixd-<n>``; the module docstring says why the pid is first."""
 
 PID_LESS_TEMP_ROOTS_PREFIX = "pynixd-"
-"""`pynixd-<pid>-<n>`, a name a stale pynixd file may carry. It stops Nix 2.34's collector, so pynixd reaps it."""
+"""``pynixd-<pid>-<n>``, a name a stale pynixd file may carry. It stops Nix 2.34's collector, so pynixd reaps it."""
 
 RETRY_DELAY = 0.1
-"""How long a root waits before it asks the collector again, with no limit, as `addTempRoot` does (`gc.cc:95-135`).
+"""How long a root waits before it asks the collector again, with no limit, as ``addTempRoot`` does (``gc.cc:95-135``).
 
 A collector can hold the big lock with no socket for long. A daemon worker
 that aborts keeps its lock while the kernel dumps its core: 18 s on dynhetz,
@@ -125,7 +125,7 @@ class WriterClosedError(RuntimeError):
 
 
 class RootWriteError(RuntimeError):
-    """The writer thread raised while it did this job; `__cause__` holds what it raised."""
+    """The writer thread raised while it did this job; ``__cause__`` holds what it raised."""
 
 
 @dataclasses.dataclass(slots=True)
@@ -140,7 +140,7 @@ class _Job:
 
 @dataclasses.dataclass(slots=True, eq=False)
 class _Run:
-    """One `async with` of a `RootWriter`: the thread, its queue, and whether it takes jobs."""
+    """One ``async with`` of a :class:`RootWriter`: the thread, its queue, and whether it takes jobs."""
 
     loop: asyncio.AbstractEventLoop
     jobs: queue.SimpleQueue[_Job | None] = dataclasses.field(default_factory=queue.SimpleQueue)
@@ -153,9 +153,9 @@ class _Run:
 class RootWriter:
     """The thread that does every file operation of one store's temporary roots.
 
-    `async with RootWriter(state) as writer:` runs it; `writer.session()` gives the `TempRoots` of
+    ``async with RootWriter(state) as writer:`` runs it; :meth:`writer.session` gives the :class:`TempRoots` of
     one client session. At exit the thread finishes every queued job, and the owner waits for it
-    up to `SHUTDOWN_SECONDS`. One writer per state directory, not per process: a frozen
+    up to :data:`SHUTDOWN_SECONDS`. One writer per state directory, not per process: a frozen
     filesystem holds only the sessions of the store on it.
     """
 
@@ -353,24 +353,24 @@ def _set_all(jobs: list[_Job]) -> None:
 class TempRoots:
     """One temporary roots file, and the paths that it holds.
 
-    One instance belongs to one client session, made by `RootWriter.session`. `close` releases
+    One instance belongs to one client session, made by :meth:`RootWriter.session`. :meth:`close` releases
     every root of that session at once, and it is the reason this class exists: there is no
     operation in the daemon protocol that removes a temporary root, so the only way to release
     one is to let go of the file.
 
-    The coroutines run on the loop and queue jobs; the `*_now` methods and everything below them
+    The coroutines run on the loop and queue jobs; the ``*_now`` methods and everything below them
     run on the writer's thread alone.
 
     When pynixd cannot write the directory, which happens when it serves the system store as an
-    unprivileged user, `add` answers `False` and `DaemonProxy.add_temp_root` gives the root to
+    unprivileged user, :meth:`add` answers ``False`` and :meth:`DaemonProxy.add_temp_root` gives the root to
     the daemon instead.
     """
 
     def __init__(self, state: Path, writer: RootWriter, *, read_only: bool = False) -> None:
-        """Prepare a roots file under `state`, and open nothing yet.
+        """Prepare a roots file under *state*, and open nothing yet.
 
-        *read_only* is a read-only store: `add` holds every root and writes nothing, as
-        `LocalStore::addTempRoot` (`gc.cc:86`) does, because nothing can be deleted from that store.
+        *read_only* is a read-only store: :meth:`add` holds every root and writes nothing, as
+        ``LocalStore::addTempRoot`` (``gc.cc:86``) does, because nothing can be deleted from that store.
         """
         self.state = state
         self.read_only = read_only
@@ -390,13 +390,13 @@ class TempRoots:
         self._released = False
 
     async def add(self, path: str | StorePath) -> bool:
-        """Hold `path` against the collector until `close`, and say whether it is held."""
+        """Hold *path* against the collector until :meth:`close`, and say whether it is held."""
         return await self.add_many([path])
 
     async def add_many(self, paths: Iterable[str | StorePath]) -> bool:
-        """Hold every one of *paths* until `close`; False when the state directory refused them.
+        """Hold every one of *paths* until :meth:`close`; False when the state directory refused them.
 
-        Raises `RuntimeError` after `close`: a write then would make a file nobody releases.
+        Raises :exc:`RuntimeError` after :meth:`close`: a write then would make a file nobody releases.
         """
         # A `StorePath` is already normalized, so stringifying it is enough:
         # parsing it again costs a prefix strip per root, 7177 times a build.
@@ -416,7 +416,7 @@ class TempRoots:
         return outcome is Outcome.HELD
 
     async def _collect(self, root: str) -> Outcome:
-        """Give *root* to a running collector, asking again with no limit, as Nix's `addTempRoot` does."""
+        """Give *root* to a running collector, asking again with no limit, as Nix's ``addTempRoot`` does."""
         started = time.monotonic()
         reported = False
         while (outcome := await self._writer.submit(self, Kind.COLLECT, [root])) is Outcome.COLLECTING:
@@ -499,7 +499,7 @@ class TempRoots:
             return True
 
     def _write_root(self, root: str) -> bool:
-        """Write `root` under the shared lock, or report the collector running."""
+        """Write *root* under the shared lock, or report the collector running."""
         self._ensure_file()
         gc_lock = self._gc_lock()
         if not self._hold_the_gc_lock(gc_lock):
@@ -511,7 +511,7 @@ class TempRoots:
             fcntl.flock(gc_lock, fcntl.LOCK_UN)
 
     def _write_raw(self, root: str) -> None:
-        """Append `root` to the roots file.
+        """Append *root* to the roots file.
 
         The collector reads the file once and then takes later roots over its
         socket, so Nix writes the root to the file in both cases: the file is
@@ -554,7 +554,7 @@ class TempRoots:
         """One attempt while the collector runs: the socket takes the root, then the file.
 
         The shared lock failed, so the collector holds the big lock. It read
-        the `temproots` directory before this root existed, so the socket is
+        the ``temproots`` directory before this root existed, so the socket is
         how it learns about the root now. The file still gets it as well, for
         the next run of the collector. False asks the caller to try again;
         True is held, or disabled.
@@ -571,7 +571,7 @@ class TempRoots:
     def _hold_the_gc_lock(self, gc_lock: int) -> bool:
         """True when the collector is not running, and pynixd may write.
 
-        The shared lock lasts until the caller releases it with `LOCK_UN`. The
+        The shared lock lasts until the caller releases it with ``LOCK_UN``. The
         collector takes the same file for writing, so it waits for every reader.
         """
         try:
@@ -600,7 +600,7 @@ class TempRoots:
         """Give the root to the collector over its socket.
 
         The collector holds the big lock while it runs, so it reads the
-        `temproots` directory once and takes every later root over this
+        ``temproots`` directory once and takes every later root over this
         socket. It answers one byte for each root that it took.
 
         False asks the caller to try again. The collector may have stopped

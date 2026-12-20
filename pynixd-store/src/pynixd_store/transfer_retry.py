@@ -1,6 +1,6 @@
-"""When Nix's file transfer asks again, and how long it waits: `maybeRetry` (`filetransfer.cc:942`).
+"""When Nix's file transfer asks again, and how long it waits: ``maybeRetry`` (``filetransfer.cc:942``).
 
-`builtin:fetchurl` and the HTTP and S3 binary caches share it, as Nix's `FileTransfer` serves both.
+``builtin:fetchurl`` and the HTTP and S3 binary caches share it, as Nix's ``FileTransfer`` serves both.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 class ErrorKind(StrEnum):
-    """`FileTransfer::Error` (`filetransfer.hh`)."""
+    """``FileTransfer::Error`` (``filetransfer.hh``)."""
 
     NOT_FOUND = "NotFound"
     FORBIDDEN = "Forbidden"
@@ -43,18 +43,18 @@ S3_RETRYABLE: Final = frozenset(
         "ThrottledException",
     }
 )
-"""S3's retryable XML error codes (`filetransfer.cc:794`)."""
+"""S3's retryable XML error codes (``filetransfer.cc:794``)."""
 
 S3_ERROR_CODE: Final = re.compile(r"<Error>.*?<Code>([^<]+)</Code>", re.DOTALL)
 
 RATE_LIMITED: Final = frozenset({429, 503})
-"""The statuses that wait from `filetransfer-retry-delay-rate-limited` (`filetransfer.cc:953`)."""
+"""The statuses that wait from ``filetransfer-retry-delay-rate-limited`` (``filetransfer.cc:953``)."""
 
 _U32_MAX: Final = 2**32 - 1
 
 
 def s3_retryable(status: int, body: str | None) -> bool:
-    """Whether *body* holds an S3 error code that asking again can mend (`filetransfer.cc:787`)."""
+    """Whether *body* holds an S3 error code that asking again can mend (``filetransfer.cc:787``)."""
     if status not in (400, 403, 500, 503) or body is None:
         return False
     match = S3_ERROR_CODE.search(body)
@@ -62,7 +62,7 @@ def s3_retryable(status: int, body: str | None) -> bool:
 
 
 def status_kind(status: int) -> ErrorKind | None:
-    """The kind an HTTP *status* gives a failed transfer, or `None` when the status decides nothing."""
+    """The kind an HTTP *status* gives a failed transfer, or ``None`` when the status decides nothing."""
     if status in (404, 410):
         return ErrorKind.NOT_FOUND
     if status in (401, 407):
@@ -84,7 +84,7 @@ def http_error_kind(status: int, body: str | None) -> ErrorKind:
 def retry_delay_ms(
     attempt: int, base_ms: int, ceil_ms: int, retry_after_ms: int | None, *, jitter: bool, rng: random.Random
 ) -> int:
-    """`computeRetryDelayMs` (`filetransfer.cc:64`) over `clampedExponential` (`filetransfer-impl.hh:23`)."""
+    """``computeRetryDelayMs`` (``filetransfer.cc:64``) over ``clampedExponential`` (``filetransfer-impl.hh:23``)."""
     shift = min(attempt - 1 if attempt else 0, 31)
     backoff = min(base_ms << shift, ceil_ms)
     floor = retry_after_ms or 0
@@ -97,7 +97,7 @@ def retry_delay_ms(
 
 
 def retry_after_ms(value: str) -> int | None:
-    """`Retry-After`: seconds, or an HTTP date (`filetransfer.cc:440`)."""
+    """``Retry-After``: seconds, or an HTTP date (``filetransfer.cc:440``)."""
     if value.isdigit():
         return min(int(value) * 1000, _U32_MAX)
     try:

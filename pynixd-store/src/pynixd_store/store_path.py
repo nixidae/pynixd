@@ -1,10 +1,10 @@
-"""`DrvOutput`, and the one `StorePath` re-exported under its old name.
+""":class:`DrvOutput`, and the one :class:`StorePath` re-exported under its old name.
 
-`StorePath` used to be defined here, and `nix_daemon_protocol.store_path` had
-a second, different one. The two were not `==`, did not hash alike, and a
+:class:`StorePath` used to be defined here, and :mod:`nix_daemon_protocol.store_path` had
+a second, different one. The two were not ``==``, did not hash alike, and a
 dict keyed by one never answered the other (#3). This class moved to
-`nix_daemon_protocol.store_path`, which is where it has to live: the protocol
-package decodes a store path and must not import `pynixd`.
+:mod:`nix_daemon_protocol.store_path`, which is where it has to live: the protocol
+package decodes a store path and must not import :mod:`pynixd`.
 
 The name stays here because most of pynixd imports it from here.
 """
