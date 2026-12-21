@@ -106,7 +106,8 @@ def _check(items: tuple[Item, ...]) -> None:
     if not items or items[0].path != b"":
         raise ManifestError("a manifest starts with its root")
     open_ = _Open()
-    for item in items:
+    files: dict[bytes, tuple[int, bool]] = {}
+    for index, item in enumerate(items):
         if item.path:
             parent, _, name = item.path.rpartition(b"/")
             _check_name(name)
@@ -118,7 +119,7 @@ def _check(items: tuple[Item, ...]) -> None:
             if name <= open_.last[-1]:
                 raise ManifestError(f"'{_text(item.path)}' is out of order")
             open_.last[-1] = name
-        elif open_.paths:
+        elif index:
             raise ManifestError("a manifest has one root")
         if len(open_.paths) >= MAX_DEPTH:
             raise ManifestError(f"'{_text(item.path)}' exceeds the NAR depth of {MAX_DEPTH}")
@@ -129,6 +130,9 @@ def _check(items: tuple[Item, ...]) -> None:
             case Kind.REGULAR:
                 if len(item.digest) != DIGEST_SIZE or item.size < 0:
                     raise ManifestError(f"'{_text(item.path)}' has no valid digest or size")
+                # The digest covers the content and the executable mark, so one digest is one size and one mark.
+                if files.setdefault(item.digest, (item.size, item.executable)) != (item.size, item.executable):
+                    raise ManifestError(f"'{_text(item.path)}' has the digest of a file of another size or mode")
             case Kind.SYMLINK:
                 if not 0 < len(item.target) <= MAX_TARGET:
                     raise ManifestError(f"'{_text(item.path)}' has no valid target")

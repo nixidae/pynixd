@@ -217,6 +217,13 @@ def _file(path: bytes) -> Item:
         ([Item(b"", Kind.REGULAR, size=1, digest=b"short")], "valid digest"),
         ([Item(b"", Kind.SYMLINK)], "valid target"),
         ([Item(b"", Kind.REGULAR, size=0, digest=DIGEST), _file(b"a")], "not inside an open directory"),
+        ([Item(b"", Kind.REGULAR, size=1, digest=DIGEST), Item(b"", Kind.REGULAR, size=1, digest=DIGEST)], "one root"),
+        ([Item(b"", Kind.SYMLINK, target=b"x"), Item(b"", Kind.REGULAR, size=1, digest=DIGEST)], "one root"),
+        ([DIRECTORY, _file(b"a"), Item(b"b", Kind.REGULAR, size=2, digest=DIGEST)], "another size or mode"),
+        (
+            [DIRECTORY, _file(b"a"), Item(b"b", Kind.REGULAR, executable=True, size=1, digest=DIGEST)],
+            "another size or mode",
+        ),
     ],
 )
 def test_a_manifest_no_nar_could_have_is_refused(items: list[Item], message: str) -> None:
