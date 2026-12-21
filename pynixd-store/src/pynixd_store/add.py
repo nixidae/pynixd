@@ -287,8 +287,11 @@ class TempDir:
             os.close(fd)
 
     def remove(self) -> None:
-        delete_path(self.path)
-        os.close(self.fd)
+        """Delete the tree, and let go of the lock even when the delete fails: an unlocked tree is the collector's."""
+        try:
+            delete_path(self.path)
+        finally:
+            os.close(self.fd)
 
 
 def delete_path(path: Path) -> None:
