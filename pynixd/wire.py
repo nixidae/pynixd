@@ -672,6 +672,10 @@ class UnixNixWriter(NixWriter):
         self._draining = anyio.Lock(fast_acquire=True)
 
     def _write_to_transport(self, data: bytes) -> None:
+        # A transport the peer closed: uvloop drops the bytes while it closes and raises `RuntimeError` once it has
+        # closed, and asyncio drops them with a log line. The peer is gone either way; the drain says `BrokenPipeError`.
+        if self._transport.is_closing():
+            raise BrokenPipeError("the peer closed the connection")
         self.bytes_written += len(data)
         self._transport.write(data)
 
