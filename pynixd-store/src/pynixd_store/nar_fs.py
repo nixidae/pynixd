@@ -94,7 +94,7 @@ def dump_path(path: Path) -> Generator[bytes]:
             yield from contents(at)
         elif stat.S_ISDIR(st.st_mode):
             out.extend(_string(b"directory"))
-            for name, on_disk in sorted(_unhacked(at).items()):
+            for name, on_disk in sorted(nar_names(at).items()):
                 out.extend(_string(b"entry") + _string(b"(") + _string(b"name") + _string(name) + _string(b"node"))
                 yield from node(os.path.join(at, on_disk), depth + 1)
                 out.extend(_string(b")"))
@@ -128,7 +128,7 @@ _UNHACKED_INVALID: Final = {b"": "cannot be empty", b".": "cannot be '.'", b".."
 """What removing the suffix alone can leave, with ``BadFilename::describe``'s words (``filename.cc``)."""
 
 
-def _unhacked(at: bytes) -> dict[bytes, bytes]:
+def nar_names(at: bytes) -> dict[bytes, bytes]:
     """Each entry of the directory *at* by its NAR name, to its name on disk (``archive.cc:86-101``)."""
     names = os.listdir(at)
     if not archive_settings.use_case_hack:
