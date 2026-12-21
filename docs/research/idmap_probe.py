@@ -77,7 +77,9 @@ def idmapped_bind(source: Path, target: Path, owner: int, builder: int) -> None:
     ns = userns_fd(owner, builder)
     attr = MountAttr(MOUNT_ATTR_IDMAP, 0, 0, ns)
     check(
-        libc.syscall(SYS_MOUNT_SETATTR, tree, b"", AT_EMPTY_PATH | AT_RECURSIVE, ctypes.byref(attr), ctypes.sizeof(attr)),
+        libc.syscall(
+            SYS_MOUNT_SETATTR, tree, b"", AT_EMPTY_PATH | AT_RECURSIVE, ctypes.byref(attr), ctypes.sizeof(attr)
+        ),
         "mount_setattr",
     )
     check(libc.syscall(SYS_MOVE_MOUNT, tree, b"", -100, os.fsencode(target), MOVE_MOUNT_F_EMPTY_PATH), "move_mount")

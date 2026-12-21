@@ -93,7 +93,10 @@ async def main() -> None:
         tg.start_soon(other)
     print("order:", order, f"{time.monotonic() - start:.2f}s")
     print("reclaimable:", [(p.name, p.garbage) for p in await plugin.reclaimable()])
-    print("reclaim electron:", await plugin.reclaim(next(p for p in await plugin.reclaimable() if p.name == "electron"), None))
+    print(
+        "reclaim electron:",
+        await plugin.reclaim(next(p for p in await plugin.reclaimable() if p.name == "electron"), None),
+    )
 
 
 anyio.run(main)
