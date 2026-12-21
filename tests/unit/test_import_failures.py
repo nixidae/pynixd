@@ -213,14 +213,14 @@ async def test_a_full_disk_mid_file_leaves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_optimise: bool
 ) -> None:
     nar = _tree(tmp_path / "src")
-    create = nar_fs._create
+    create = nar_fs.create_file
 
     def full(at: bytes, *, executable: bool) -> Any:
         return _FullDisk(create(at, executable=executable), LARGE // 2)
 
     async with _engine(tmp_path / "root") as engine:
         before = _store_entries(engine)
-        monkeypatch.setattr(nar_fs, "_create", full)
+        monkeypatch.setattr(nar_fs, "create_file", full)
         with pytest.raises(OSError, match="No space left on device") as raised:
             await engine.add_to_store(
                 _info(hashlib.sha256(nar).digest(), len(nar)),
@@ -230,7 +230,7 @@ async def test_a_full_disk_mid_file_leaves_nothing(
                 fsync=False,
             )
         assert raised.value.errno == errno.ENOSPC
-        monkeypatch.setattr(nar_fs, "_create", create)
+        monkeypatch.setattr(nar_fs, "create_file", create)
         await _left_clean(engine, before, nar, auto_optimise=auto_optimise)
 
 

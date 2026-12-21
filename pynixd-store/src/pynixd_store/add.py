@@ -40,6 +40,7 @@ from . import optimise
 from .builder.refscan import scan_for_references
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
 from .hintfmt import magenta
+from .manifest import ManifestError, restore_manifest
 from .nar_check import (
     AddError as AddError,
     GitMode as GitMode,
@@ -62,6 +63,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.protocol import Verbosity
 
     from .engine import StoreEngine
+    from .manifest import Fetch, Manifest
     from .source import Source
 
     Report = Callable[[Verbosity, str], Awaitable[None]]
@@ -534,6 +536,21 @@ def tree_stage(tree: Path) -> Stage:
     return stage
 
 
+def manifest_stage(found: Manifest, fetch: Fetch) -> Stage:
+    """The tree of *found* from ``.links`` hits and fetched files (:func:`manifest.restore_manifest
+    <pynixd_store.manifest.restore_manifest>`), then the tree hashed.
+
+    The hash reads every file, hits too: file digests do not give the NAR hash, and a hit trusts its entry's name
+    (``docs/design/delta-transfer.md``).
+    """
+
+    def stage(staged: Path, links_dir: Path | None) -> Staged:
+        links = restore_manifest(staged, found, links_dir, fetch)
+        return Staged(*_nar_hash(staged), links)
+
+    return stage
+
+
 async def stage_into_place(
     engine: StoreEngine,
     info: ValidPathInfo,
@@ -547,7 +564,7 @@ async def stage_into_place(
         staged = temp.path / "x"
         try:
             done = await anyio.to_thread.run_sync(stage, staged, placement.inline_links_dir)
-        except ArchiveError as error:
+        except (ArchiveError, ManifestError) as error:
             raise AddError(str(error)) from error
         refuse_nar(path, parse_any_sha256(str(info.info.nar_hash)), done.nar_hash, done.nar_size, info.info.nar_size)
         if info.info.ca:

@@ -9,7 +9,8 @@ A digest is the SHA-256 of the file's own NAR, as :func:`optimise.link_name <pyn
 computes it: it covers the executable mark, so two files with one digest are the same node.
 
 :func:`scan` walks the tree once. :func:`manifest` then names each file from the ``.links`` index, and hashes only a
-file the index cannot name.
+file the index cannot name. On the receiving side, :func:`restore_manifest` builds the tree from ``.links`` hits and
+fetches only the misses.
 """
 
 from __future__ import annotations
@@ -22,9 +23,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from .nar_fs import nar_names, nar_sha256
+from .nar_fs import (
+    InlineLinks,
+    copy_path,
+    create_file,
+    file_hasher,
+    file_trailer,
+    link_entry,
+    nar_names,
+    nar_sha256,
+    symlink_name,
+)
 from .nar_parse import MAX_DEPTH, MAX_NAME, MAX_TARGET, NAR_MAGIC
-from .utils import nix32_decode
+from .utils import nix32_decode, nix32_encode
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -250,6 +261,95 @@ def nar_from(found: Manifest, content: Callable[[bytes], Iterable[bytes]]) -> It
         closed = open_.pop()
         out.extend(_string(b")") + (_string(b")") if closed else b""))
     yield bytes(out)
+
+
+type Fetch = Callable[[list[bytes]], Callable[[int], bytes]]
+"""Given the digests a restore lacks, in order, a ``read`` of their contents one after the other."""
+
+
+def restore_manifest(dest: Path, found: Manifest, links_dir: Path | None, fetch: Fetch) -> InlineLinks | None:
+    """The tree *found* describes, at *dest*, which must not exist, with each file a ``.links`` hit or fetched.
+
+    A file whose entry in *links_dir* exists becomes a hard link to it, and the link is the pin: a collector that
+    removes the entry after the link leaves this name, and the content with it (``collect.unlink_named``). A link the
+    file system refuses, or an entry of another size or mode, is a miss. Each missing digest is fetched once, after
+    every hit is linked, and must hash to its digest; later files with that digest are links to the first.
+
+    The answer is :func:`restore_path <pynixd_store.nar_fs.restore_path>`'s: *missed* names each file the restore
+    created, so the placement links it without reading it. Without *links_dir* every file is fetched, and the answer
+    is ``None``. The caller checks the tree's NAR hash: a hit trusts its entry's name.
+    """
+    root = os.fsencode(dest)
+    links = InlineLinks(os.fsencode(links_dir)) if links_dir is not None else None
+    staged: dict[bytes, bytes] = {}
+    wanted: dict[bytes, list[Item]] = {}
+    for item in found.items:
+        at = _at(root, item)
+        match item.kind:
+            case Kind.DIRECTORY:
+                os.mkdir(at, 0o777)
+            case Kind.SYMLINK:
+                os.symlink(item.target, at)
+                if links is not None:
+                    links.missed[at[len(root) :]] = symlink_name(item.target)
+            case Kind.REGULAR:
+                if (first := staged.get(item.digest)) is not None and link_entry(first, at):
+                    continue
+                if item.digest in wanted:
+                    wanted[item.digest].append(item)
+                elif links is not None and _hit(links, item, at):
+                    staged[item.digest] = at
+                else:
+                    wanted[item.digest] = [item]
+    if wanted:
+        read = fetch(list(wanted))
+        for digest, items in wanted.items():
+            first = _at(root, items[0])
+            _write(first, items[0], read)
+            for item in items[1:]:
+                at = _at(root, item)
+                if not link_entry(first, at):
+                    copy_path(Path(os.fsdecode(first)), Path(os.fsdecode(at)))
+                if links is not None:
+                    links.missed[at[len(root) :]] = nix32_encode(digest)
+            if links is not None:
+                links.missed[first[len(root) :]] = nix32_encode(digest)
+    return links
+
+
+def _at(root: bytes, item: Item) -> bytes:
+    return root + b"/" + item.path if item.path else root
+
+
+def _hit(links: InlineLinks, item: Item, at: bytes) -> bool:
+    entry = os.path.join(links.links_dir, nix32_encode(item.digest).encode())
+    try:
+        st = os.lstat(entry)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size != item.size or bool(st.st_mode & stat.S_IXUSR) != item.executable:
+        return False
+    if not link_entry(entry, at):
+        return False
+    links.hits += 1
+    links.hit_bytes += item.size
+    return True
+
+
+def _write(at: bytes, item: Item, read: Callable[[int], bytes]) -> None:
+    hasher = file_hasher(item.executable, item.size)
+    with create_file(at, executable=item.executable) as file:
+        left = item.size
+        while left:
+            piece = read(min(left, _CHUNK))
+            if not piece:
+                raise ManifestError(f"the content of '{_text(item.path)}' ends early")
+            left -= len(piece)
+            file.write(piece)
+            hasher.update(piece)
+    hasher.update(file_trailer(item.size))
+    if hasher.digest() != item.digest:
+        raise ManifestError(f"the content sent for '{_text(item.path)}' does not match its digest")
 
 
 def encode(found: Manifest) -> Iterator[bytes]:

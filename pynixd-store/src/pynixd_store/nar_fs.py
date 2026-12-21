@@ -212,12 +212,12 @@ def restore_path(dest: Path, read: Callable[[int], bytes], links: InlineLinks | 
                     at = os.path.join(directory.path, name)
                 case Regular(executable=executable, size=size):
                     if links is None:
-                        open_nodes.append(_create(at, executable=executable))
+                        open_nodes.append(create_file(at, executable=executable))
                     elif size <= INLINE_LINK_LIMIT:
                         open_nodes.append(_HeldFile(at, executable, size))
                     else:
-                        created = _create(at, executable=executable)
-                        open_nodes.append(_HashedFile(at, created, _file_hasher(executable, size), size))
+                        created = create_file(at, executable=executable)
+                        open_nodes.append(_HashedFile(at, created, file_hasher(executable, size), size))
                 case Contents(data=data):
                     file = open_nodes[-1]
                     if file is None or isinstance(file, _OpenDirectory):
@@ -227,7 +227,7 @@ def restore_path(dest: Path, read: Callable[[int], bytes], links: InlineLinks | 
                     if links is None:
                         os.symlink(target, at)
                     else:
-                        _place_held(at, _symlink_name(target), len(target), links, held_names, root_length, target)
+                        _place_held(at, symlink_name(target), len(target), links, held_names, root_length, target)
                     open_nodes.append(None)
                 case End():
                     node = open_nodes.pop()
@@ -240,7 +240,7 @@ def restore_path(dest: Path, read: Callable[[int], bytes], links: InlineLinks | 
                         node.file.close()
                         if links is None:
                             raise TypeError("a hashed file without `.links`")
-                        node.hasher.update(_file_trailer(node.size))
+                        node.hasher.update(file_trailer(node.size))
                         links.missed[node.at[root_length:]] = nix32_encode(node.hasher.digest())
                     elif node is not None and not isinstance(node, _OpenDirectory):
                         node.close()
@@ -282,24 +282,26 @@ _CLOSE: Final = _string(b")")
 _SYMLINK_HEAD: Final = b"".join(map(_string, (NAR_MAGIC, b"(", b"type", b"symlink", b"target")))
 
 
-def _file_hasher(executable: bool, size: int) -> hashlib._Hash:
+def file_hasher(executable: bool, size: int) -> hashlib._Hash:
     """SHA-256 over the single-file NAR of a file, up to its first byte: what :func:`optimise.link_name` hashes."""
     return hashlib.sha256(_REGULAR_HEAD + (_EXECUTABLE if executable else b"") + _CONTENTS + struct.pack("<Q", size))
 
 
-def _file_trailer(size: int) -> bytes:
+def file_trailer(size: int) -> bytes:
+    """What :func:`file_hasher` takes after the file's *size* bytes, to end the single-file NAR."""
     return b"\0" * (-size % 8) + _CLOSE
 
 
 def _file_name(executable: bool, size: int, pieces: Iterable[bytes]) -> str:
-    hasher = _file_hasher(executable, size)
+    hasher = file_hasher(executable, size)
     for piece in pieces:
         hasher.update(piece)
-    hasher.update(_file_trailer(size))
+    hasher.update(file_trailer(size))
     return nix32_encode(hasher.digest())
 
 
-def _symlink_name(target: bytes) -> str:
+def symlink_name(target: bytes) -> str:
+    """The ``.links`` name of a symlink to *target*."""
     return nix32_encode(hashlib.sha256(_SYMLINK_HEAD + _string(target) + _CLOSE).digest())
 
 
@@ -325,24 +327,26 @@ def _place_held(  # noqa: PLR0913 -- one node's coordinates and the restore's st
     except FileNotFoundError:
         st = None
     # A wrong size or type is a corrupt entry; the placement replaces it (`optimise_path`).
-    if st is not None and st.st_size == size and stat.S_ISLNK(st.st_mode) == is_symlink and _link(entry, at):
+    if st is not None and st.st_size == size and stat.S_ISLNK(st.st_mode) == is_symlink and link_entry(entry, at):
         links.hits += 1
         links.hit_bytes += size
         return
     first = held_names.get(name)
-    if first is not None and _link(first, at):
+    if first is not None and link_entry(first, at):
         return
     if isinstance(content, bytes):
         os.symlink(content, at)
     else:
-        with _create(at, executable=content.executable) as file:
+        with create_file(at, executable=content.executable) as file:
             for piece in content.pieces:
                 file.write(piece)
     held_names[name] = at
     links.missed[at[root_length:]] = name
 
 
-def _link(existing: bytes, at: bytes) -> bool:
+def link_entry(existing: bytes, at: bytes) -> bool:
+    """Hard-link *existing* at *at*; ``False`` when the file system refuses the link for a reason
+    :data:`_HIT_REFUSED` names, so the caller writes the bytes instead."""
     try:
         os.link(existing, at, follow_symlinks=False)
     except OSError as error:
@@ -360,7 +364,8 @@ class _OpenDirectory:
     The key is the folded name, the value the first spelling and its collision count."""
 
 
-def _create(at: bytes, *, executable: bool) -> BinaryIO:
+def create_file(at: bytes, *, executable: bool) -> BinaryIO:
+    """A new file at *at*, open to write, as ``RestoreSink`` creates it; *executable* gives it every execute bit."""
     # O_EXCL with O_CREAT follows no symlink in the last component (`fs-sink.cc:268`).
     fd = os.open(at, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o666)
     if executable:
