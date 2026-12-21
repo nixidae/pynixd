@@ -1,7 +1,7 @@
 """The `impure-cache` derivation plugin: a named directory that outlives the build, one build at a time.
 
 Research prototype. A derivation that requires the feature names a cache with `impureCacheKey`. The plugin binds
-`<cache_root>/<key>/tree` at `/impure-cache`, writable, and holds `<key>.lock` for the whole build, so builds of one
+`<cache_root>/<key>/tree` at `/build/impure-cache` (`IN_SANDBOX`), writable, and holds `<key>.lock` for the whole build, so builds of one
 key queue and builds of different keys run side by side.
 
 Files in the tree belong to root on disk. The bind is an idmapped mount that shows them as the build user's, so
@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Final
 import anyio
 import anyio.to_thread
 
+from .env import SANDBOX_BUILD_DIR
 from .plugin import IMPURE_CACHE_FEATURE, Reclaimable, SandboxAdditions, SandboxBind, SandboxShape
 
 if TYPE_CHECKING:
@@ -41,7 +42,10 @@ if TYPE_CHECKING:
 
 FEATURE: Final = IMPURE_CACHE_FEATURE
 KEY_ATTRIBUTE: Final = "impureCacheKey"
-IN_SANDBOX: Final = "/impure-cache"
+IN_SANDBOX: Final = f"{SANDBOX_BUILD_DIR}/impure-cache"
+"""Inside the build directory, not at the root: nixpkgs' cc and ld wrappers refuse an absolute path outside the
+store, `/tmp` and `$NIX_BUILD_TOP` (`NIX_ENFORCE_PURITY`), and a build in the tree links by absolute path, as
+rustc does. The bind mounts after the build directory's own, so it lands on top of it."""
 VARIABLE: Final = "PYNIXD_IMPURE_CACHE"
 _KEY: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _DELETING: Final = ".deleting-"

@@ -26,7 +26,7 @@ The derivation requires the feature and names its cache:
 stdenv.mkDerivation {
   requiredSystemFeatures = [ "impure-cache" ];
   impureCacheKey = "domicile-engine-aarch64-linux-06c90870b8f98498";
-  # The tree is at $PYNIXD_IMPURE_CACHE, which is /impure-cache.
+  # The tree is at $PYNIXD_IMPURE_CACHE, which is /build/impure-cache.
 }
 ```
 
@@ -49,7 +49,13 @@ For a build that requires the feature, the plugin:
 2. Clones `<cache_root>/<key>/tree` with `open_tree`, makes the clone an
    idmapped mount that shows disk ids `0..` as the build's ids, sets it
    `nosuid,nodev`, and moves it under `<cache_root>/.mounts/`.
-3. Binds that mount at `/impure-cache` and sets `PYNIXD_IMPURE_CACHE`.
+3. Binds that mount at `/build/impure-cache` and sets `PYNIXD_IMPURE_CACHE`.
+   The tree sits inside the build directory, not at the root: nixpkgs' cc
+   and ld wrappers refuse an absolute path outside the store, `/tmp` and
+   `$NIX_BUILD_TOP`, and rustc links by absolute path. At `/impure-cache`
+   every Chromium proc-macro link failed with `impure path ... used in
+   link`. The bind mounts after the build directory's own, so it lands on
+   top of it.
 4. After the build, unmounts it and frees the lock. The lock's mtime is the
    last use; the build cannot touch it.
 
@@ -174,6 +180,11 @@ Domicile's `nix/native.nix` builds the engine with `--arg cached true`
   instance without the plugin sends the build to a builder that has it, and
   the builder sees the front's trusted key, not the client
   (nixidae/nixidae#1953).
-- **The fixed bind point.** Every key mounts at `/impure-cache`. A build that
-  needs a tree at its source path cannot have one; Domicile moves the whole
-  tree into the cache instead.
+- **The fixed bind point.** Every key mounts at `/build/impure-cache`. A
+  build that needs a tree at its source path cannot have one; Domicile moves
+  the whole tree into the cache instead.
+- **A pool predicts only the features it lists.** Nix grants `big-parallel`
+  and the other default features on every builder, but the controller reads
+  a pool's features from its settings alone. A pool must list each default
+  feature a build may require, or the build fails while no builder is up.
+  The pool could add Nix's defaults itself.

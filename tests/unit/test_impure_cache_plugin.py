@@ -9,8 +9,10 @@ import pytest
 from nix_daemon_protocol.basic_derivation import BasicDerivation
 from pynixd.config import ImpureCachePluginSpec, LocalSocketStoreSpec
 from pynixd.plugins import derivation_plugins
+from pynixd_store.builder.env import SANDBOX_BUILD_DIR
 from pynixd_store.builder.impure_cache import (
     FEATURE,
+    IN_SANDBOX,
     ImpureCachePlugin,
     caches,
     close_key,
@@ -46,6 +48,12 @@ def test_the_configuration_may_move_the_trees(tmp_path: Path) -> None:
 
 def test_the_spec_names_the_plugins_feature(tmp_path: Path) -> None:
     assert ImpureCachePluginSpec.feature == ImpureCachePlugin(tmp_path).feature == "impure-cache"
+
+
+def test_the_tree_is_inside_the_build_directory() -> None:
+    """nixpkgs' linker wrapper refused every Chromium proc-macro link with `impure path ... used in link` while the
+    tree was at `/impure-cache`: it accepts absolute paths in the store, `/tmp` and `$NIX_BUILD_TOP` only."""
+    assert IN_SANDBOX.startswith(f"{SANDBOX_BUILD_DIR}/")
 
 
 @pytest.mark.parametrize(
