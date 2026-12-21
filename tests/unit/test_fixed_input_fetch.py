@@ -61,10 +61,10 @@ def _info(path: str, *, ca: str = "", deriver: str | None = None, size: int = 96
     )
 
 
-def _fod(out: str = FOD) -> Derivation:
+def _fod(out: str = FOD, platform: str = "aarch64-linux") -> Derivation:
     return parse_drv(
         f'Derive([("out","{out}","r:sha256","{"0" * 64}")],[("{CURL_DRV}",["out"])],["{BUILDER}"],'
-        f'"aarch64-linux","/bin/sh",["-c","fetch"],[("out","{out}")])'
+        f'"{platform}","/bin/sh",["-c","fetch"],[("out","{out}")])'
     )
 
 
@@ -191,6 +191,22 @@ async def test_a_valid_deriver_stands_in_for_the_recorded_one(recorded: str | No
         [_info(FOD, ca=FIXED, deriver=recorded, size=GB), _info(BUILDER), _info(CURL)],
         {FOD_DRV: _fod(), CURL_DRV: _curl()},
         {FOD: {FOD_DRV}},
+    )
+
+    await _prepare(builder, local)
+
+    assert [str(r.drv_path) for r in builder.fetches()] == [FOD_DRV]
+
+
+@pytest.mark.anyio
+async def test_a_deriver_for_another_platform_is_passed_over() -> None:
+    x86_drv = f"/nix/store/{'0' * 32}-chromium-src.tar.zst.drv"
+    builder = _Builder({CURL, BUILDER})
+    builder.systems = {"aarch64-linux"}
+    local = FakeLocal(
+        [_info(FOD, ca=FIXED, size=GB), _info(BUILDER), _info(CURL)],
+        {x86_drv: _fod(platform="x86_64-linux"), FOD_DRV: _fod(), CURL_DRV: _curl()},
+        {FOD: {x86_drv, FOD_DRV}},
     )
 
     await _prepare(builder, local)

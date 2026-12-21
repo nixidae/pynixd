@@ -23,6 +23,7 @@ from .build_result import result_succeeded
 from .exceptions import BackendError, error_text
 from .execution import add_temp_roots
 from .goals.resolution import resolve_derivation
+from .system_features import BUILTIN_SYSTEM
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Set
@@ -139,7 +140,7 @@ class FixedInputFetch[T: Talks, L: Answers]:
         found = candidates(infos, held, min_bytes)
         fetches: list[Fetch] = []
         for info in found:
-            if (fetch := await self._fetch_from_any_deriver(info)) is not None:
+            if (fetch := await self._fetch_from_any_deriver(info, target.systems)) is not None:
                 fetches.append(fetch)
         log.info(
             "fixed_input_fetch_planned",
@@ -150,19 +151,21 @@ class FixedInputFetch[T: Talks, L: Answers]:
         )
         return fetches
 
-    async def _fetch_from_any_deriver(self, info: ValidPathInfo) -> Fetch | None:
-        """The fetch of *info*'s path from the first derivation in the store that gives it.
+    async def _fetch_from_any_deriver(self, info: ValidPathInfo, systems: Set[str] | None) -> Fetch | None:
+        """The fetch of *info*'s path from the first derivation in the store that gives it and *systems* build.
 
         The recorded deriver is only the first derivation that made the path. Another evaluation makes other `.drv`
         files with the same fixed output, and a collection can delete the first: on dynhetz 86 of the 90 recorded
-        derivers of Domicile's large inputs were gone. `queryValidDerivers` names the ones there are.
+        derivers of Domicile's large inputs were gone. `queryValidDerivers` names the ones there are. A fixed output
+        is the same on every platform, so an x86_64 evaluation's `.drv` gives the path too, and an aarch64 builder
+        refuses it.
         """
         # The wire says "no deriver" with an empty path, not `None`.
         recorded = [StorePath(str(info.info.deriver))] if info.info.deriver else []
         others = sorted(await self.local.query_valid_derivers(info.path) - set(recorded), key=str)
         for drv_path in [*recorded, *others]:
             drv = await self.local.read_derivation(drv_path)
-            if drv is None:
+            if drv is None or (systems is not None and drv.platform not in {*systems, BUILTIN_SYSTEM}):
                 continue
             inputs = {StorePath(path): await self.local.read_derivation(path) for path in drv.input_drvs}
             if (fetch := fetch_of(info, drv_path, drv, inputs)) is not None:

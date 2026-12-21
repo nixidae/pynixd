@@ -170,6 +170,8 @@ class Talks(Reads, Protocol):
 
     fetch_fixed_inputs_from: int | None
     """`StoreSpecBase.fetch_fixed_inputs_from`: from which NAR size this builder fetches a fixed-output input itself."""
+    systems: set[str] | None
+    """The systems this store builds; `None`: any."""
 
     def build_conn(self, options: SetOptionsRequest | None = None, /) -> AbstractAsyncContextManager[BuildConn]: ...
     def transfer_conn(self) -> AbstractAsyncContextManager[BuildConn]: ...

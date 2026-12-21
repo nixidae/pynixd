@@ -41,7 +41,9 @@ store with the setting, `pynixd/input_fetch.py` then runs before the push:
    derivation that made the path. A new evaluation makes other `.drv` files
    with the same output, and a collection can delete the first one. On
    dynhetz, 86 of the 90 recorded derivers of Domicile's large inputs were
-   gone. Resolve the derivation as `EnsureDerivedPathGoal` does, with the
+   gone. Skip a derivation for a platform the builder does not build: a fixed
+   output is the same on every platform, so an `x86_64-linux` evaluation's
+   `.drv` gives the path too. Resolve the derivation as `EnsureDerivedPathGoal` does, with the
    static output paths of its input derivations. An input derivation that is
    missing or content-addressed drops the candidate. One log line,
    `fixed_input_fetch_planned`, counts the candidates and the fetches.
