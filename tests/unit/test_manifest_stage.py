@@ -112,7 +112,7 @@ def _stage(
     assert [found.items[position].digest for position in pending.positions] == list(pending.wanted)
     read = peer.fetch(list(pending.wanted)) if pending.wanted else io.BytesIO().read
     staged = store.root / ".stage-new"
-    opened.rename(staged)
+    manifest.move_pending(opened, staged, pending)
     links = manifest.write_misses(staged, pending, read)
     assert read(1) == b""
     return staged, links, hashlib.sha256(_nar(staged)).digest()
@@ -280,3 +280,22 @@ def test_content_that_is_not_the_digest_is_refused(tmp_path: Path, damage: str, 
 
     with pytest.raises(ManifestError, match=message):
         _stage(store, _manifest(new), peer, store.links_dir)
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["miss", "hit"])
+def test_a_root_that_is_one_file_is_staged(tmp_path: Path, held: bool) -> None:
+    """A path whose root is a regular file: a miss has no node until the peer sends it, so nothing moves before
+    (``tests/functional/test_delta_differential.py`` draws such roots)."""
+    store = _store(tmp_path)
+    new = tmp_path / "file"
+    new.write_bytes(b"one file\n" * 10)
+    if held:
+        store.place_nar(new, "old-path")
+    peer = _Peer(new)
+    found = _manifest(new)
+
+    staged, _links, nar_hash = _stage(store, found, peer, store.links_dir)
+
+    assert peer.asked == ([] if held else [[found.items[0].digest]])
+    assert nar_hash == hashlib.sha256(_nar(new)).digest()
+    assert _nar(staged) == _nar(new)

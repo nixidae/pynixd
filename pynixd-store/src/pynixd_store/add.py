@@ -40,7 +40,7 @@ from . import optimise
 from .builder.refscan import scan_for_references
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
 from .hintfmt import magenta
-from .manifest import ManifestError, write_misses
+from .manifest import ManifestError, move_pending, write_misses
 from .nar_check import (
     AddError as AddError,
     GitMode as GitMode,
@@ -549,7 +549,7 @@ def delta_stage(opened: OpenDelta, source: Source) -> Stage:
 
     def stage(staged: Path, links_dir: Path | None) -> Staged:
         del links_dir
-        os.rename(opened.tree, staged)
+        move_pending(opened.tree, staged, opened.pending)
         read = BlockingReader(source)
         links = write_misses(staged, opened.pending, read)
         if read(1):

@@ -319,6 +319,16 @@ def link_hits(dest: Path, found: Manifest, links_dir: Path | None) -> Pending:
     return Pending(found, links, wanted, positions, sum(found.items[position].size for position in positions))
 
 
+def move_pending(src: Path, dest: Path, pending: Pending) -> None:
+    """Move the tree :func:`link_hits` made at *src* to *dest*, where :func:`write_misses` completes it.
+
+    A root that is a file the peer sends has no node yet, so nothing moves: :func:`write_misses` writes it at *dest*.
+    Positions rise from 0, the root.
+    """
+    if pending.positions[:1] != [0]:
+        os.rename(src, dest)
+
+
 def write_misses(dest: Path, pending: Pending, read: Callable[[int], bytes]) -> InlineLinks | None:
     """The files *pending* lacks, written into its tree, now at *dest*: the contents of :attr:`Pending.positions` one
     after the other, each of which must hash to its digest. Later files with a digest are links to the first.
