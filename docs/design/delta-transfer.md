@@ -216,6 +216,48 @@ check, and make the cold read faster with read-ahead on several threads.
 - A sender with no index works too. It reads every file once to make the
   manifest, which costs what `read_nar` costs today.
 
+## Compression
+
+Measured on dynhetz, 2026-12-21: one zstd stream over a corpus's files,
+read into memory first, so the numbers are the codec's alone. Single
+thread unless marked. The script and its output are on
+nixidae/nixidae#1976.
+
+| corpus | codec | ratio | compress MiB/s | decompress MiB/s |
+| --- | --- | --- | --- | --- |
+| source tree, 33k files, 400 MiB | zstd 1 | 3.97 | 497 | 646 |
+| | zstd -3 | 3.45 | 569 | 642 |
+| | zstd 3 | 4.22 | 359 | 590 |
+| | zstd 1, 8 threads | 3.96 | 1537 | 686 |
+| | zlib 6 (SSH `compress`) | 4.02 | 54 | 357 |
+| Chromium binaries, 540 MiB | zstd 1 | 2.93 | 318 | 558 |
+| | zstd 1, 8 threads | 2.92 | 1384 | 595 |
+| | zlib 6 (SSH `compress`) | 3.12 | 31 | 274 |
+| gzip blobs, 6.2 GiB | zstd 1 | 1.00 | 423 | 640 |
+
+A stream moves at the slowest of three rates: compression, decompression,
+and the link times the ratio. So compression pays while the link is slower
+than the codec:
+
+- At 1 Gbit/s, zstd 1 moves source 4.0 times and binaries 2.7 times faster
+  than raw bytes.
+- At 10 Gbit/s, single-thread zstd 1 is slower than raw bytes (0.4 times
+  on source). With 8 threads, decompression (about 650 MiB/s, one thread)
+  sets the limit, near 5 Gbit/s.
+- Compressed content (gzip, xz, images) gains nothing and costs CPU.
+- SSH's zlib compresses at 31-54 MiB/s, which limits a link to 250-450
+  Mbit/s. It is the wrong place to compress on a fast link.
+
+For the Chromium case, the delta already removes almost every byte, so
+compression acts on the manifest (2.1 times, see above) and the few
+missing files. It matters when many files are missing: the first push to
+a new store, and output pulls.
+
+Proposed: the delta ops carry the codec in the request (`none` or
+`zstd`), so each transfer chooses. Default zstd level 1, threads from the
+sender's free cores, for the manifest and the file stream; a store setting
+turns it off for a fast local link.
+
 ## Out of scope
 
 - `repair`: it must check every entry, as `Placement.inline_links_dir` says.
@@ -235,17 +277,21 @@ Open:
 
 4. The threshold: measured on that hop. Start at 64 MiB of NAR.
 5. The Chromium tree's file count, which sets the per-file terms above.
+6. Compression: zstd level 1 on by default, off per store (proposed).
 
 ## Steps
 
-1. Manifest format and the sender (index, check, hash fallback), with a
-   round-trip test: manifest plus contents gives the same NAR.
-2. The manifest stage, used in-process between two engine stores, with
-   tests for a hit, a miss, a duplicate digest, `ENOENT` at link time and a
-   wrong digest.
+1. Done: manifest format and the sender (index, check, hash fallback),
+   with a round-trip test: manifest plus contents gives the same NAR.
+2. Done: the manifest stage, with tests for a hit, a miss, a duplicate
+   digest, both orders of the race with the collector, a corrupt entry and
+   a wrong digest.
 3. The extension ops, the admin check and the abilities. The receiving ops
    are named in the handshake only with `auto-optimise-store`, and a test
    shows a store without it, and a nix-daemon peer, get the NAR route.
-4. The transfer split, fallback and metrics; a guest test with two pynixd
-   engine stores, one changed file in a large path, bytes moved asserted.
-5. Measure on the real hop and set the threshold.
+4. The transfer split, fallback and metrics.
+5. A vivarium test with two pynixd guests and engine stores. One changed
+   file in a large path: it asserts the bytes that crossed, compares the
+   time with the NAR route, and runs a collection on the receiver while a
+   delta is staged.
+6. Measure on the real hop and set the threshold.
