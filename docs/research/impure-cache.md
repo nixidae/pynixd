@@ -446,6 +446,31 @@ one constant in patch 0304 (`delay_based_time_source.cc`).
 - A fresh builder's input upload from the controller ran at about 9 MB/s, more than 12 GB. It costs more than
   the compile it feeds.
 
+## The builder fetches its fixed-output inputs (2026-12-21)
+
+The same cold build, with `fetch_fixed_inputs_from = 8 MiB` on the pool
+(`design/fixed-input-fetch.md`). A fresh c8g.metal-48xl, an empty tree, and a
+patch 0304 value no earlier build used.
+
+| | pushed from dynhetz | fetched by the builder |
+| --- | --- | --- |
+| builder boot | not recorded | 34 s |
+| plan, roots, fetchers' own inputs | none | 2 min 40 s |
+| fixed-output inputs | in the push | 57 paths, 10.9 GB, 10 min 41 s |
+| push of the rest | about 30 min, more than 12 GB | about 3 min 25 s |
+| engine phases (unpack to ninja) | 20 min 15 s | 19 min 41 s |
+| submit to output | 58 min | 47 min 34 s |
+
+- The fetches run at about 17 MB/s together. Each one is a single
+  `BuildDerivation` on one of the builder's 16 transfer connections, and the
+  largest (the 1.6 GB Chromium source) sets the end.
+- 3 fetches failed with "platform mismatch": `queryValidDerivers` named an
+  `x86_64-linux` `.drv` first. The push sent them. The plan now skips such a
+  derivation.
+- The packaging step fetched 2 more inputs, 1.1 GB.
+- About 5 minutes before the launch are evaluation and local substitution on
+  dynhetz. Both runs pay it.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
