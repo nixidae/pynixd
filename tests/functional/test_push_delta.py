@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd.delta import on_a_thread, read_positions
+from pynixd.delta import DeltaError, on_a_thread, read_positions
 from pynixd.exceptions import BackendError
 from pynixd.serde import (
     AddDeltaFilesRequest,
@@ -211,7 +211,7 @@ async def test_content_that_does_not_match_its_digest_is_refused(tmp_path: Path)
             Scanned(entry.item, bytes(damaged), entry.inode, entry.device) if entry.disk == changed else entry
             for entry in outgoing.scanned
         )
-        with pytest.raises(BackendError, match="does not match its digest"):
+        with pytest.raises(DeltaError, match="does not match its digest"):
             await DaemonWrites(peer).push_delta(info, Outgoing(outgoing.manifest, scanned), dont_check_sigs=True)
         assert not await receiver.engine.is_valid_path_uncached(second)
     assert not _stages(receiver)
@@ -253,7 +253,7 @@ async def test_a_store_that_does_not_optimise_refuses_a_delta_and_closes(tmp_pat
         client(socket, tmp_path / "b") as peer,
     ):
         info, outgoing = await _sent(sender, second)
-        with pytest.raises(BackendError, match="takes no delta"):
+        with pytest.raises(DeltaError, match="takes no delta"):
             await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True)
         assert not await receiver.engine.is_valid_path_uncached(second)
 
@@ -267,7 +267,7 @@ async def test_an_untrusted_client_may_not_push_a_delta(tmp_path: Path) -> None:
         client(socket, tmp_path / "b") as peer,
     ):
         info, outgoing = await _sent(sender, second)
-        with pytest.raises(BackendError, match="requires administrative privileges"):
+        with pytest.raises(DeltaError, match="requires administrative privileges"):
             await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True)
         assert not await receiver.engine.is_valid_path_uncached(second)
 
@@ -330,7 +330,7 @@ async def test_a_bad_first_file_closes_the_session_before_the_rest_crosses(
             Scanned(entry.item, bytes(damaged), entry.inode, entry.device) if entry.item.path == b"a-first" else entry
             for entry in outgoing.scanned
         )
-        with pytest.raises(BackendError, match="does not match its digest"):
+        with pytest.raises(DeltaError, match="does not match its digest"):
             await DaemonWrites(peer).push_delta(info, Outgoing(outgoing.manifest, scanned), dont_check_sigs=True)
         assert not await receiver.engine.is_valid_path_uncached(path)
     closing = [record.getMessage() for record in caplog.records if "handle_op_closing" in record.getMessage()]

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd.delta import send_positions
+from pynixd.delta import DeltaError, send_positions
 from pynixd.exceptions import BackendError
 from pynixd.serde import DeltaCodec, ReadDeltaFilesRequest, ReadDeltaFilesResponse
 from pynixd.serde.context import ReadContext
@@ -130,8 +130,9 @@ async def test_a_file_that_changed_after_the_manifest_is_refused(
     ):
         sink = _sink(local)
         _after_open(sink, damage, monkeypatch)
-        with pytest.raises(AddError, match="does not match its digest"):
+        with pytest.raises(DeltaError, match="does not match its digest") as caught:
             await pull_delta(peer, await _info(source, second), sink, dont_check_sigs=True, client=WriteClient())
+        assert isinstance(caught.value.__cause__, AddError)
         assert not await local.engine.is_valid_path_uncached(second)
         # The source goes on serving: the broken pull's connection is gone, not back in the pool.
         assert await peer.is_valid_path(StorePath(path=second))
@@ -155,8 +156,9 @@ async def test_a_source_whose_file_breaks_off_ends_the_stream_at_once(
         # The scan sees the file; the read, after `STDERR_LAST`, cannot open it.
         _after_open(sink, lambda: changed.chmod(0), monkeypatch)
         started = time.monotonic()
-        with pytest.raises(EOFError):
+        with pytest.raises(DeltaError) as caught:
             await pull_delta(peer, await _info(source, second), sink, dont_check_sigs=True, client=WriteClient())
+        assert isinstance(caught.value.__cause__, EOFError)
         assert time.monotonic() - started < 2
         assert not await local.engine.is_valid_path_uncached(second)
 

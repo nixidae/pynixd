@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import struct
 from typing import TYPE_CHECKING, Final
@@ -10,13 +11,15 @@ from typing import TYPE_CHECKING, Final
 import anyio
 import anyio.to_thread
 
+from nix_daemon_protocol.exceptions import DaemonProtocolError
 from pynixd_store.errors import PynixdError
 from pynixd_store.manifest import ManifestError, decode
 
+from .exceptions import error_text, leaves
 from .wire import send_framed
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Generator
+    from collections.abc import AsyncGenerator, Generator, Iterator
 
     from pynixd_store.manifest import Manifest
 
@@ -32,7 +35,29 @@ POSITION_SIZE: Final = 8
 
 
 class DeltaError(PynixdError):
-    """A peer broke the exchange: a manifest that does not decode, or contents other than what was asked."""
+    """A delta transfer failed: a peer broke the exchange, refused it, or went away. A copy sends the path as a NAR
+    instead."""
+
+
+_BROKEN: Final = (PynixdError, DaemonProtocolError, OSError, EOFError, ValueError)
+"""What a delta exchange raises when the peer, the connection or the files fail. ``ValueError`` holds
+:class:`~pynixd_store.manifest.ManifestError`."""
+
+
+@contextlib.contextmanager
+def failing_as_delta(what: str) -> Iterator[None]:
+    """Raise a failure of the exchange in the block as :class:`DeltaError`, with *what* in front of its text.
+
+    Cancellation and a bug outside :data:`_BROKEN` pass through unchanged, so a fallback never hides them.
+    """
+    try:
+        yield
+    except DeltaError:
+        raise
+    except Exception as error:
+        if not all(isinstance(leaf, _BROKEN) for leaf in leaves(error)):
+            raise
+        raise DeltaError(f"{what}: {error_text(error)}") from error
 
 
 async def read_manifest(frames: FramedReader) -> Manifest:

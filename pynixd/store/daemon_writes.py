@@ -37,7 +37,7 @@ from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResp
 from pynixd_store.manifest import ManifestError, encode, files_at, read_files
 from pynixd_store.source import Pieces
 
-from ..delta import on_a_thread, read_positions
+from ..delta import failing_as_delta, on_a_thread, read_positions
 from ..exceptions import BackendError
 from ..serde import (
     AddDeltaFilesRequest,
@@ -229,8 +229,13 @@ class DaemonWrites:
         Answers the bytes of those files.
 
         Each body is sent beside the read of its answer, as AddToStoreNar's is, so a refusal stops the send. The
-        receiver holds the path and its stage for the session, so the pool closes the connection after.
+        receiver holds the path and its stage for the session, so the pool closes the connection after. Every failure
+        of the exchange is a :class:`~pynixd.delta.DeltaError`.
         """
+        with failing_as_delta(f"the delta of '{info.path}' to {self.store.store_id}"):
+            return await self._push_delta(info, outgoing, dont_check_sigs=dont_check_sigs)
+
+    async def _push_delta(self, info: ValidPathInfo, outgoing: Outgoing, *, dont_check_sigs: bool) -> int:
         logs = current().client
         options = _options_of(logs)
         async with self.store.transfer_conn(options) as conn:

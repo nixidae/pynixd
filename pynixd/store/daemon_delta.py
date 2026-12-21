@@ -11,8 +11,7 @@ from typing import TYPE_CHECKING
 
 from pynixd_store.source import Empty
 
-from ..delta import read_manifest, send_positions
-from ..exceptions import BackendError
+from ..delta import DeltaError, failing_as_delta, read_manifest, send_positions
 from ..serde import (
     AddDeltaFilesRequest,
     DeltaCodec,
@@ -41,10 +40,17 @@ async def pull_delta(
 
     *client* roots the path in the sink's store, as for any add, and the caller holds its references there. A failure
     while files are unread leaves the connection in the middle of an operation, so the pool closes it: draining the
-    rest could mean gigabytes.
+    rest could mean gigabytes. Every failure of the exchange is a :class:`~pynixd.delta.DeltaError`.
     """
+    with failing_as_delta(f"the delta of '{info.path}' from {store.store_id}"):
+        return await _pull_delta(store, info, sink, dont_check_sigs=dont_check_sigs, client=client)
+
+
+async def _pull_delta(
+    store: DaemonStore, info: ValidPathInfo, sink: EngineWrites, *, dont_check_sigs: bool, client: WriteClient
+) -> int:
     if not store.gives_deltas:
-        raise BackendError(f"{store.store_id} gives no delta")
+        raise DeltaError(f"{store.store_id} gives no delta")
     logs = current().client
     path = StorePath(path=str(info.path))
     async with store.transfer_conn() as conn:
