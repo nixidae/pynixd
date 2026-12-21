@@ -122,8 +122,8 @@ let
 in
 vivariumLib.mkTest {
   name = "pynixd-delta-transfer";
-  # A UML sender stopped answering during `nix store add` of the first tree
-  # (2026-12-21); QEMU runs every phase.
+  # A UML guest stops answering after the trees are written, with no pynixd
+  # operation run (nixidae/nixidae#1979). QEMU runs every phase.
   backend = "qemu";
 
   pythonPath = [
