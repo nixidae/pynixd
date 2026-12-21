@@ -92,7 +92,7 @@ async def test_content_that_does_not_match_its_digest_is_refused(tmp_path: Path)
         damaged = (tmp_path / "damaged").resolve()
         damaged.write_bytes(bytes(len(CHANGED[1])))
         scanned = tuple(
-            Scanned(entry.item, bytes(damaged), entry.inode) if entry.disk == changed else entry
+            Scanned(entry.item, bytes(damaged), entry.inode, entry.device) if entry.disk == changed else entry
             for entry in outgoing.scanned
         )
         with pytest.raises(BackendError, match="does not match its digest"):

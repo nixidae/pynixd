@@ -20,6 +20,7 @@ from pynixd_store.manifest import (
     Kind,
     Manifest,
     ManifestError,
+    Scanned,
     decode,
     encode,
     file_inodes,
@@ -167,6 +168,25 @@ def test_an_index_name_that_is_not_the_file_is_hashed(tmp_path: Path, entry: str
     inode = (root / "share" / "large").stat().st_ino
 
     found = manifest(scan(root), links_dir=links_dir, named={inode: name})
+
+    large = {item.path: item for item in found.items}[b"share/large"]
+    assert nix32_encode(large.digest) == optimise.link_name(root / "share" / "large")
+
+
+def test_an_index_name_for_the_same_inode_on_another_device_is_hashed(tmp_path: Path) -> None:
+    """A lower store's file can have the inode number of an entry on the store's own device."""
+    root = tmp_path / "root"
+    _tree(root)
+    links_dir = _links(tmp_path)
+    name = nix32_encode(DIGEST)
+    os.link(root / "share" / "large", links_dir / name)
+    inode = (root / "share" / "large").stat().st_ino
+    scanned = [
+        Scanned(entry.item, entry.disk, entry.inode, entry.device + 1) if entry.inode == inode else entry
+        for entry in scan(root)
+    ]
+
+    found = manifest(scanned, links_dir=links_dir, named={inode: name})
 
     large = {item.path: item for item in found.items}[b"share/large"]
     assert nix32_encode(large.digest) == optimise.link_name(root / "share" / "large")

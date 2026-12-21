@@ -91,6 +91,7 @@ class Scanned:
     item: Item
     disk: bytes
     inode: int
+    device: int
 
 
 @dataclass(slots=True)
@@ -159,13 +160,13 @@ def scan(root: Path) -> list[Scanned]:
         st = os.lstat(disk)
         if stat.S_ISREG(st.st_mode):
             item = Item(path, Kind.REGULAR, executable=bool(st.st_mode & stat.S_IXUSR), size=st.st_size)
-            found.append(Scanned(item, disk, st.st_ino))
+            found.append(Scanned(item, disk, st.st_ino, st.st_dev))
         elif stat.S_ISDIR(st.st_mode):
-            found.append(Scanned(Item(path, Kind.DIRECTORY), disk, st.st_ino))
+            found.append(Scanned(Item(path, Kind.DIRECTORY), disk, st.st_ino, st.st_dev))
             for name, on_disk in sorted(nar_names(disk).items()):
                 node(os.path.join(disk, on_disk), path + b"/" + name if path else name)
         elif stat.S_ISLNK(st.st_mode):
-            found.append(Scanned(Item(path, Kind.SYMLINK, target=os.readlink(disk)), disk, st.st_ino))
+            found.append(Scanned(Item(path, Kind.SYMLINK, target=os.readlink(disk)), disk, st.st_ino, st.st_dev))
         else:
             raise ValueError(f"file '{os.fsdecode(disk)}' has an unsupported type")
 
@@ -182,28 +183,29 @@ def manifest(scanned: Iterable[Scanned], *, links_dir: Path | None, named: Mappi
     """The manifest of what :func:`scan` found, each file named by the index or else hashed.
 
     *named* maps an inode to its ``.links`` name (the index's answer). The index is best effort: a name counts only
-    when ``.links/<name>`` is that same inode, so the file is the entry, and the entry's name is its digest. Any
-    other file is read and hashed.
+    when ``.links/<name>`` is that same inode on the same device, so the file is the entry, and the entry's name is
+    its digest. Any other file is read and hashed.
     """
     items: list[Item] = []
     for entry in scanned:
         item = entry.item
         if item.kind is Kind.REGULAR:
-            digest = _indexed(entry.inode, links_dir, named) or nar_sha256(Path(os.fsdecode(entry.disk))).digest()
+            digest = _indexed(entry, links_dir, named) or nar_sha256(Path(os.fsdecode(entry.disk))).digest()
             item = Item(item.path, item.kind, executable=item.executable, size=item.size, digest=digest)
         items.append(item)
     return Manifest(tuple(items))
 
 
-def _indexed(inode: int, links_dir: Path | None, named: Mapping[int, str]) -> bytes | None:
-    name = named.get(inode)
+def _indexed(entry: Scanned, links_dir: Path | None, named: Mapping[int, str]) -> bytes | None:
+    name = named.get(entry.inode)
     if name is None or links_dir is None:
         return None
     try:
         st = os.stat(links_dir / name, follow_symlinks=False)
     except FileNotFoundError:
         return None
-    if st.st_ino != inode:
+    # A lower store's file can have the inode number of an entry on another device.
+    if (st.st_ino, st.st_dev) != (entry.inode, entry.device):
         return None
     try:
         digest = nix32_decode(name)
