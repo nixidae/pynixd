@@ -396,6 +396,13 @@ class StoreSpecBase(BaseModel):
     for that system, and as usual for every other."""
     mandatory_features: set[str] = Field(default_factory=set)
     """Features a derivation must require to build here: column 7 of a machines line (`Machine::mandatoryMet`)."""
+    fetch_fixed_inputs_from: int | None = Field(default=None, ge=0)
+    """NAR bytes from which a fixed-output input this builder lacks is fetched here, not pushed; `None`: never.
+
+    The builder builds the input's fixed-output derivation, so it downloads from upstream and checks the hash.
+    For a builder whose link to the internet is faster than its link to pynixd: an EC2 builder took the
+    Chromium sources at 9 MB/s from dynhetz. A fetch that fails falls back to the push.
+    `docs/design/fixed-input-fetch.md`."""
     pool: str | None = None
     """The provisioning pool that launched this builder (a reverse store); a client's `builders` may name it."""
     last_resort: bool = False
@@ -1351,6 +1358,8 @@ class ProvisioningPoolSettings(BaseModel):
     mandatory_features: list[str] = Field(default_factory=list)
     """Features a build must need to launch a machine of this pool or to run on one (`Machine::mandatoryMet`).
     Empty: any build its systems and features cover."""
+    fetch_fixed_inputs_from: int | None = Field(default=None, ge=0)
+    """`StoreSpecBase.fetch_fixed_inputs_from` of each machine's store."""
     pressure_wait: float = Field(default=60.0, ge=0)
     """Seconds a build that a busy store holds must wait before it counts as demand. A build that no
     store can take counts at once."""

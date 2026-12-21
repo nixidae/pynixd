@@ -134,6 +134,7 @@ class FakeStore:
         self.runs_daemon = True
         self.cores: int | None = None
         self.build_cores: int | None = None
+        self.fetch_fixed_inputs_from: int | None = None
         self.events: list[str] | None = None
         """Each connection taken and given back, when a test watches the order."""
         self.conn = FakeConn()

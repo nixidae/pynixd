@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 import anyio
 import structlog
 
-from nix_daemon_protocol.logs import LogResult, LogStartActivity, LogStartActivityStringly, LogStopActivity
+from nix_daemon_protocol.logs import LogNext, LogResult, LogStartActivity, LogStartActivityStringly, LogStopActivity
 from pynixd_store.build_stats import BuildObservation
 from pynixd_store.store_path import StorePath
 
@@ -38,6 +38,7 @@ from .execution import (
     with_build_times,
     without_error_prefix,
 )
+from .input_fetch import FixedInputFetch
 from .placement import ms_since
 from .pod_size import size_pod
 from .store.build_pod_parts import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_references, farm_text, runner_references
@@ -355,6 +356,7 @@ class RemoteBuild[T: Talks, L: Answers]:
     ) -> None:
         self.local = local
         self.stream = stream
+        self.fetch_fixed_inputs = FixedInputFetch[T, L](local, stream)
         self._current = current
         self.strip_handled_features = strip_handled_features
         self.pull_backoff = pull_backoff
@@ -456,6 +458,15 @@ class RemoteBuild[T: Talks, L: Answers]:
             missing_paths = set()
         if not missing_paths:
             return 0
+        if substitute and (min_bytes := store.fetch_fixed_inputs_from) is not None:
+            fetched = await self.fetch_fixed_inputs(store, conn, missing_paths, min_bytes)
+            if fetched.paths:
+                await build.post_log_and_fanout(
+                    LogNext(
+                        text=f"pynixd: {store.store_id} fetched {len(fetched.paths)} fixed-output inputs, "
+                        f"{fetched.nar_bytes / 1e9:.1f} GB\n"
+                    )
+                )
         log.debug("build_sending_inputs", build_id=build.build_id, store_id=store.store_id, count=len(missing_paths))
         return await self.stream(
             self.local, store, missing_paths, peer_store_id=store.store_id, direction="out", substitute=substitute

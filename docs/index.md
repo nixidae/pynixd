@@ -27,6 +27,7 @@ design/build-pods
 design/build-pod-isolation
 design/containerfile
 design/daemonless
+design/fixed-input-fetch
 design/impure-cache
 design/liveness
 design/store-architecture

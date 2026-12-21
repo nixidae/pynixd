@@ -98,6 +98,7 @@ class _World:
         claim_weight: float | None = None,
         features: list[str] | None = None,
         derivation_plugins: list[BuiltinPluginSpec] | None = None,
+        fetch_fixed_inputs_from: int | None = None,
     ) -> None:
         self.db = db
         self.records = InstanceState(db)
@@ -118,6 +119,7 @@ class _World:
                     features=features or mandatory_features or [],
                     derivation_plugins=derivation_plugins or [],
                     mandatory_features=mandatory_features or [],
+                    fetch_fixed_inputs_from=fetch_fixed_inputs_from,
                     pressure_wait=60.0,
                     max_instances=2,
                     idle_seconds=60.0,
@@ -217,6 +219,7 @@ async def test_a_waiting_build_launches_a_builder_whose_ticket_joins_once(world:
     assert joined is not None
     assert joined.store_id == store_id_of(row.id)
     assert joined.mandatory_features == frozenset(), "a pool with no mandatory features sets none"
+    assert joined.fetch_fixed_inputs_from is None, "a builder fetches no input itself unless its pool says so"
     assert await world.provisioner.join(ticket.token) is None, "a token joined twice"
     assert await world.provisioner.join("not-a-token") is None
 
@@ -524,6 +527,26 @@ async def test_a_build_that_needs_a_pools_plugin_launches_a_builder_that_loads_i
     ticket = with_plugin.ticket(launched.provider_id)
     assert ticket.derivation_plugins == [{"kind": "impure-cache"}]
     assert ticket.system_features == ["impure-cache"]
+
+
+async def test_a_builder_fetches_fixed_inputs_as_its_pool_says(tmp_path: Path) -> None:
+    layout = StoreLayout.chroot(tmp_path)
+    os.close(open_local_store(layout, {}, "2.35.0"))
+    db = await LocalStoreDB.open(layout)
+    store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    async with db:
+        world = _World(db, scheduler, _Provider(), fetch_fixed_inputs_from=1 << 20)
+        scheduler.add_dynamic_feature("aarch64-linux")
+        await world.wait_for("1")
+        await world.provisioner.step()
+        [launched] = world.provider.machines_.values()
+
+        joined = await world.provisioner.join(world.ticket(launched.provider_id).token)
+
+    assert joined is not None
+    assert joined.fetch_fixed_inputs_from == 1 << 20
 
 
 def test_a_pools_plugins_add_their_features_and_appear_once() -> None:

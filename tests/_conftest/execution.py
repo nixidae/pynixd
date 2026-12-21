@@ -50,15 +50,22 @@ if TYPE_CHECKING:
     from pynixd.serde import SetOptionsRequest
     from pynixd.service import StoreService
     from pynixd_store.build_stats import BuildObservation, DerivationIdentity
+    from pynixd_store.drv_parser import Derivation
 
 
 class FakeLocal:
     """The local store: it holds *infos*, and answers every closure query with all of them."""
 
-    def __init__(self, infos: Iterable[ValidPathInfo] = ()) -> None:
+    def __init__(
+        self, infos: Iterable[ValidPathInfo] = (), derivations: Mapping[str, Derivation] | None = None
+    ) -> None:
         self.store_id = LOCAL_STORE_ID
         self.infos = list(infos)
+        self.derivations = dict(derivations or {})
         self.realisations: dict[DrvOutput, Realisation] = {}
+
+    async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
+        return self.derivations.get(str(drv_store_path))
 
     async def query_valid_paths(
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
@@ -153,6 +160,10 @@ class FakeSandbox:
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
         del realisation, drv_path
+
+    async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
+        del drv_store_path
+        return None
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
         del key, drv_path, by_path

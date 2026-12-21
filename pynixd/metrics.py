@@ -399,6 +399,18 @@ STORE_TRANSFER_PATHS = Counter(
     ["store_id", "direction"],
 )
 
+FIXED_INPUT_FETCHES = Counter(
+    "pynixd_fixed_input_fetches_total",
+    "Fixed-output inputs a builder built from their derivation instead of a push (`input_fetch`)",
+    ["store_id", "result"],  # fetched, failed, dropped (an input of the fetcher was nowhere)
+)
+
+FIXED_INPUT_FETCHED_BYTES = Counter(
+    "pynixd_fixed_input_fetched_nar_bytes_total",
+    "NAR bytes of the fixed-output inputs a builder fetched itself, which no push sent",
+    ["store_id"],
+)
+
 
 _STORE_TRANSFER_SERIES: dict[tuple[str, str], tuple[Counter, Counter]] = {}
 """Resolved children per (store id, direction), after `OpSeries`.

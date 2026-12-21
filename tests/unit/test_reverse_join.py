@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import asyncssh
 import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd.reverse_client import _ReverseSSHServer
 from pynixd.reverse_server import Admitted, _local_peer, admit, reverse_spec
+from pynixd.store.reverse import ReverseStore
 
 
 def _key() -> asyncssh.SSHKey:
@@ -115,3 +118,10 @@ def test_a_provisioned_store_carries_its_pools_mandatory_features() -> None:
     spec = reverse_spec({"systems": ["x86_64-linux"], "system_features": ["aws"]}, "provisioned-p1", frozenset({"aws"}))
     assert spec.mandatory_features == {"aws"}
     assert reverse_spec({}, "b").mandatory_features == set()
+
+
+def test_a_provisioned_store_fetches_fixed_inputs_as_its_pool_says() -> None:
+    reg: dict[str, object] = {"systems": ["aarch64-linux"]}
+    store = ReverseStore(reverse_spec(reg, "provisioned-p1", fetch_fixed_inputs_from=1 << 20), cast("Any", object()))
+    assert store.fetch_fixed_inputs_from == 1 << 20
+    assert reverse_spec(reg, "b").fetch_fixed_inputs_from is None

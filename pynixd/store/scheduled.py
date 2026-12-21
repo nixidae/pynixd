@@ -105,6 +105,7 @@ class ScheduledStore(Store):
         self.last_resort = spec.last_resort
         self.last_resort_systems = frozenset(spec.last_resort_systems)
         self.mandatory_features = frozenset(spec.mandatory_features)
+        self.fetch_fixed_inputs_from = spec.fetch_fixed_inputs_from
         self.gc_enabled = spec.gc_enabled
         self.gc_max_age = spec.gc_max_age
         self.gc_target_usage = spec.gc_target_usage

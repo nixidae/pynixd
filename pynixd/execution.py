@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.build_stats import DerivationIdentity
     from pynixd_store.builder.settings import BuildSettings
+    from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import MarkKind
 
     from .build_queue import BuildQueue, QueuedBuild
@@ -136,6 +137,7 @@ class Answers(Reads, Protocol):
     """The local store, as execution reads and writes it: it also takes the realisations of what was built."""
 
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None: ...
+    async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None: ...
 
 
 class BuildConn(Protocol):
@@ -164,6 +166,9 @@ class Talks(Reads, Protocol):
 
     @property
     def cores(self) -> int | None: ...
+
+    fetch_fixed_inputs_from: int | None
+    """`StoreSpecBase.fetch_fixed_inputs_from`: from which NAR size this builder fetches a fixed-output input itself."""
 
     def build_conn(self, options: SetOptionsRequest | None = None, /) -> AbstractAsyncContextManager[BuildConn]: ...
     def transfer_conn(self) -> AbstractAsyncContextManager[BuildConn]: ...

@@ -146,6 +146,7 @@ class Provisioner:
             for pool in settings.pools
         }
         """By pool, the plugin specs its tickets carry, as the installer reads them."""
+        self._fetch_fixed_inputs_from = {pool.name: pool.fetch_fixed_inputs_from for pool in settings.pools}
         self.owner = settings.owner or socket.gethostname()
         self._wake = anyio.Event()
         self._idle_since: dict[str, float] = {}
@@ -552,6 +553,7 @@ class Provisioner:
             frozenset() if pool is None else pool.mandatory_features,
             Lease(idle_seconds=idle, boot_seconds=boot),
             pool=row.pool,
+            fetch_fixed_inputs_from=self._fetch_fixed_inputs_from.get(row.pool),
         )
 
     def _joined_store(self, store: Builder) -> None:
