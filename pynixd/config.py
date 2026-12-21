@@ -16,6 +16,7 @@ from pydantic_settings import (
 )
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
+from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEATURE
 from pynixd_store.s3_url import https_url
 from pynixd_store.store_layout import Overlay, StoreLayout
 
@@ -657,6 +658,7 @@ class ContainerfilePluginSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["containerfile"]
+    feature: ClassVar[str] = CONTAINERFILE_FEATURE
     cache_dir: Path | None = None
     """Where each slot of `auto-allocate-uids` keeps its engines' layers. `None`: `plugins/containerfile` in the
     store's state directory. The collector deletes a slot's cache whole, by the local store's `gc_max_age` and
@@ -667,7 +669,27 @@ class ContainerfilePluginSpec(BaseModel):
     most 100 GB (nixidae/nixidae#1946)."""
 
 
-DerivationPluginSpec = Annotated[ContainerfilePluginSpec | PythonPluginSpec, Field(discriminator="kind")]
+class ImpureCachePluginSpec(BaseModel):
+    """The `impure-cache` plugin: a named, writable tree that outlives the build, one build of a name at a time.
+
+    `pynixd_store.builder.impure_cache`. A derivation that requires `impure-cache` names its tree with
+    `impureCacheKey`; the tree needs a file system with idmapped mounts (ext4, xfs, btrfs, tmpfs).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["impure-cache"]
+    feature: ClassVar[str] = IMPURE_CACHE_FEATURE
+    cache_root: Path | None = None
+    """Where the trees and their locks live. `None`: `plugins/impure-cache` in the store's state directory."""
+
+
+BuiltinPluginSpec = Annotated[ContainerfilePluginSpec | ImpureCachePluginSpec, Field(discriminator="kind")]
+"""A plugin pynixd ships, whose feature its kind names: what a provisioning pool may give its builders."""
+
+DerivationPluginSpec = Annotated[
+    ContainerfilePluginSpec | ImpureCachePluginSpec | PythonPluginSpec, Field(discriminator="kind")
+]
 """One entry of `derivation_plugins`, by its `kind`."""
 
 

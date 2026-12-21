@@ -41,7 +41,7 @@ import anyio.to_thread
 
 from ..hintfmt import magenta
 from . import users as build_users
-from .plugin import Reclaimable, SandboxAdditions, SandboxBind, SandboxShape
+from .plugin import CONTAINERFILE_FEATURE, Reclaimable, SandboxAdditions, SandboxBind, SandboxShape
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
     from .plugin import PluginBuild
 
-FEATURE: Final = "containerfile"
+FEATURE: Final = CONTAINERFILE_FEATURE
 CACHE_IN_SANDBOX: Final = "/containerfile-cache"
 """At the top: the helper makes each directory above a bind as host root, which the build does not own, and an
 engine writes under `/var`. A `uid-range` build owns `/` and may mount over `/var`."""

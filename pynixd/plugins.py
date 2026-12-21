@@ -22,11 +22,12 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from pynixd_store.builder import containerfile
+from pynixd_store.builder import containerfile, impure_cache
 from pynixd_store.builder.containerfile import ContainerfilePlugin
+from pynixd_store.builder.impure_cache import ImpureCachePlugin
 from pynixd_store.builder.plugin import DerivationPlugin, DerivationPlugins, PluginContext, PluginError
 
-from .config import ContainerfilePluginSpec, PythonPluginSpec
+from .config import ContainerfilePluginSpec, ImpureCachePluginSpec, PythonPluginSpec
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -49,6 +50,8 @@ def _derivation_plugin(spec: DerivationPluginSpec, context: PluginContext) -> De
             return ContainerfilePlugin(
                 spec.cache_dir or context.state_dir / "plugins" / containerfile.FEATURE, spec.cache_max_bytes
             )
+        case ImpureCachePluginSpec():
+            return ImpureCachePlugin(spec.cache_root or context.state_dir / "plugins" / impure_cache.FEATURE)
         case PythonPluginSpec():
             return load_derivation_plugin(spec.factory, spec.options, context)
 

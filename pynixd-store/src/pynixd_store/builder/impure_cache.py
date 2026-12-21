@@ -24,22 +24,22 @@ import secrets
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import anyio.to_thread
 
-from .plugin import Reclaimable, SandboxAdditions, SandboxBind, SandboxShape
+from .plugin import IMPURE_CACHE_FEATURE, Reclaimable, SandboxAdditions, SandboxBind, SandboxShape
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import AsyncIterator
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
 
-    from .plugin import PluginBuild, PluginContext
+    from .plugin import PluginBuild
     from .users import BuildUser
 
-FEATURE: Final = "impure-cache"
+FEATURE: Final = IMPURE_CACHE_FEATURE
 KEY_ATTRIBUTE: Final = "impureCacheKey"
 IN_SANDBOX: Final = "/impure-cache"
 VARIABLE: Final = "PYNIXD_IMPURE_CACHE"
@@ -113,9 +113,7 @@ class ImpureCachePlugin:
         mount: Path | None = None
         try:
             tree = self.cache_root / key / "tree"
-            mount = await anyio.to_thread.run_sync(
-                mount_for, self.cache_root, tree, build.user, build.drv_path.name
-            )
+            mount = await anyio.to_thread.run_sync(mount_for, self.cache_root, tree, build.user, build.drv_path.name)
             yield SandboxAdditions(binds=(SandboxBind(IN_SANDBOX, mount),), env={VARIABLE: IN_SANDBOX})
         finally:
             with anyio.CancelScope(shield=True), anyio.move_on_after(_TEARDOWN_SECONDS):
@@ -191,9 +189,7 @@ def mount_for(cache_root: Path, tree: Path, user: BuildUser | None, build: str) 
             if userns >= 0:
                 os.close(userns)
         _check(
-            _libc.syscall(
-                _SYS_MOVE_MOUNT, detached, b"", _AT_FDCWD, os.fsencode(target), _MOVE_MOUNT_F_EMPTY_PATH
-            ),
+            _libc.syscall(_SYS_MOVE_MOUNT, detached, b"", _AT_FDCWD, os.fsencode(target), _MOVE_MOUNT_F_EMPTY_PATH),
             "move_mount",
         )
     except BaseException:
@@ -300,10 +296,3 @@ def _remove(tree: Path) -> int:
                 inodes[st.st_dev, st.st_ino] = st.st_blocks * 512
     shutil.rmtree(tree)
     return sum(inodes.values())
-
-
-def make(options: Mapping[str, Any], context: PluginContext) -> ImpureCachePlugin:  # Any: `PluginFactory`'s JSON
-    """`PythonPluginSpec` factory: `{"kind": "python", "factory": "pynixd_store.builder.impure_cache:make",
-    "options": {"cache_root": "/var/cache/pynixd-impure"}}`."""
-    root = options.get("cache_root")
-    return ImpureCachePlugin(Path(root) if root else context.state_dir / "plugins" / FEATURE)

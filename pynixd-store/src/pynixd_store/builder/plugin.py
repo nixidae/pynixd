@@ -23,7 +23,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
+
+CONTAINERFILE_FEATURE: Final = "containerfile"
+"""The feature of `containerfile.ContainerfilePlugin`."""
+IMPURE_CACHE_FEATURE: Final = "impure-cache"
+"""The feature of `impure_cache.ImpureCachePlugin`."""
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
