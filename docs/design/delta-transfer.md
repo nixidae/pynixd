@@ -1,6 +1,6 @@
 # Delta transfer: send only the files the receiver lacks
 
-Status: investigation, 2026-12-21 (nixidae/nixidae#1976). Not built. Open
+Status: designed, 2026-12-21 (nixidae/nixidae#1976). Not built. The
 decisions are at the end.
 
 ## The problem
@@ -73,6 +73,12 @@ In croshome on 2026-12-21:
 - sg1's pynixd and its reverse builders: their configuration is not in
   croshome. A reverse builder runs `nix-daemon --stdio`, which forwards to
   the builder's pynixd, so the ops reach it.
+- Provisioned builders (`nix/installer/install.py`): `managed = true`, and
+  `auto-optimise-store` only through `--extra-conf`.
+
+The Chromium tree goes from dynhetz to provisioned AWS builders, which
+start with a store remembered from earlier instances. That store must
+keep `.links`, so the builder needs `auto-optimise-store`.
 
 ## The shape
 
@@ -204,15 +210,18 @@ check, and make the cold read faster with read-ahead on several threads.
   feed it to its nix-daemon: that saves the network and not the write.
   Later, if a relay hop carries large paths.
 
-## Open decisions
+## Decisions
 
-1. Pins: hard links into the stage (proposed), or temp roots on the owning
-   paths with a new digest index.
-2. `narHash`: always read and check (proposed), or trust `.links` for some
-   peers.
-3. The hop: where the Chromium tree is made and where it goes, its file
-   count, and whether sg1's receivers optimise their stores.
+User, 2026-12-21:
+
+1. Pins: hard links into the stage, not temp roots on the owning paths.
+2. `narHash`: the receiver always reads and checks the finished tree.
+3. The hop: dynhetz to provisioned AWS builders with a remembered store.
+
+Open:
+
 4. The threshold: measured on that hop. Start at 64 MiB of NAR.
+5. The Chromium tree's file count, which sets the per-file terms above.
 
 ## Steps
 
