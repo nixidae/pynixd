@@ -419,6 +419,33 @@ Startup cost of one build on the real tree, measured above:
 - Native EFS stays as the fallback for a tree that must be reachable from any AZ at once. It is fine for siso
   (2 minutes cold) and too slow for ninja.
 
+## Domicile's engine on the plugin (2026-12-21)
+
+`nix/native.nix --arg cached true` in Domicile, Chromium 161.0.8206.0 for aarch64-linux, on one c8g.metal-48xl
+spot builder (192 cores) in eu-north-1. The tree is on the builder's root disk (gp3, 600 GiB). The edit changes
+one constant in patch 0304 (`delay_based_time_source.cc`).
+
+| | uncached, warm builder | cached, cold tree | cached, one-line edit |
+| --- | --- | --- | --- |
+| input upload from the controller | none | about 30 min | none |
+| unpack | 39 s | 57 s | 44 s |
+| patch | 2 min 45 s | 2 min 39 s | 2 min 44 s |
+| configure (with the sync) | under 30 s | 2 min 22 s | 33 s |
+| ninja | 59,998 steps, 14 min 35 s | 59,998 steps, 14 min 17 s | 10 steps |
+| submit to output | about 20 min | 58 min | 8 min 25 s |
+
+- The sync of an edit: 999,995 files skipped by size and mtime, 143,165 compared by content and equal, 2
+  changed. A cold sync copies 1,247,130 entries inside configure.
+- Ninja's 10 steps: the edited file, its archive, `libdomicile_engine.so`, the V8 snapshot generator, the
+  snapshot, `chrome`, and two Node actions that run every time.
+- Building in the tree costs nothing: 14 min 17 s against 14 min 35 s.
+- About 4 minutes of an edit are unpack, patch and configure; the patch phase alone is 2 min 44 s. Most of it is
+  extrapolated to be `patchShebangs .`: on dynhetz it took 7.6 s for the 413 rewrites in the `src` tarball's
+  523k files, about 15 ms a rewrite, and the build rewrites 5,502. The 335 Domicile patches apply in 1.2 s.
+- The rest, about 4 minutes, is the links, the V8 snapshot and packaging.
+- A fresh builder's input upload from the controller ran at about 9 MB/s, more than 12 GB. It costs more than
+  the compile it feeds.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
