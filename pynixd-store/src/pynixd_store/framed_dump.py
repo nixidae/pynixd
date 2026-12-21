@@ -25,6 +25,7 @@ from .add import AddError
 from .builder.refscan import RefScanner
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash
 from .errors import NoFiles
+from .payload import Nar
 from .source import Prefixed
 from .text_add import regular_framing
 
@@ -86,7 +87,7 @@ async def add_framed_dump(
                 provenance=provenance,
             ),
         )
-        await engine.add_to_store(info, spool.source(head, tail), repair=repair, report=report)
+        await engine.add_to_store(info, Nar(spool.source(head, tail)), repair=repair, report=report)
         return path
     finally:
         spool.close()

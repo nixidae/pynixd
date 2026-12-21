@@ -29,6 +29,7 @@ from pynixd_store.add import AddError
 from pynixd_store.collect import GCOptions, LinksCleanup
 from pynixd_store.content_address import Method, parse_method_algo, text_needs_sha256
 from pynixd_store.errors import PynixdError
+from pynixd_store.payload import Nar, Tree
 from pynixd_store.source import Metered
 
 from . import metrics
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.add import ImportSettings
     from pynixd_store.engine import StoreEngine
+    from pynixd_store.payload import Payload
     from pynixd_store.source import Source
 
     from .connection import ClientConn, Connection
@@ -267,7 +269,7 @@ class EngineWrites:
     async def _engine_add(
         self,
         info: ValidPathInfo,
-        source: Source,
+        payload: Payload,
         settings: ImportSettings,
         *,
         repair: bool,
@@ -275,7 +277,7 @@ class EngineWrites:
         client: WriteClient,
         root: bool,
     ) -> None:
-        """``LocalStore::addToStore`` (``local-store.cc:1046``): the signatures, then the root, then the NAR."""
+        """``LocalStore::addToStore`` (``local-store.cc:1046``): the signatures, then the root, then the bytes."""
         try:
             if not dont_check_sigs and settings.require_sigs:
                 await self._check_signatures(info, settings)
@@ -284,7 +286,7 @@ class EngineWrites:
             await self._before_import()
             await self.engine.add_to_store(
                 info,
-                source,
+                payload,
                 repair=repair,
                 ignored_acls=settings.ignored_acls,
                 auto_optimise=_override("auto-optimise-store"),
@@ -303,7 +305,7 @@ class EngineWrites:
         meter = _add_meter(client)
         await self._engine_add(
             info,
-            Metered(source, meter.on_bytes),
+            Nar(Metered(source, meter.on_bytes)),
             await self.engine.settings(),
             repair=write.repair,
             dont_check_sigs=dont_check_sigs,
@@ -378,7 +380,7 @@ class EngineWrites:
             # `daemon.cc:518`: each path is added with the op's repair flag.
             await self._engine_add(
                 copied,
-                nar,
+                Nar(nar),
                 settings,
                 repair=write.repair,
                 dont_check_sigs=dont_check_sigs,
@@ -495,10 +497,9 @@ class EngineWrites:
         await self.refuse(pynixd_import(info, repair=repair))
         await self.engine.import_nar(
             info,
-            source,
+            Tree(tree) if tree is not None and self.engine.keeps_files else Nar(source),
             dont_check_sigs=dont_check_sigs,
             repair=repair,
-            tree=tree if self.engine.keeps_files else None,
         )
 
     async def register_in_place(self, infos: Sequence[ValidPathInfo], *, dont_check_sigs: bool) -> None:

@@ -28,6 +28,7 @@ from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import copy_path, dump_path
+from pynixd_store.payload import Nar, Tree
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
 from tests._conftest.loop_files import LoopFileCalls
@@ -101,18 +102,13 @@ def _info(nar: bytes) -> ValidPathInfo:
     )
 
 
-async def _unread() -> AsyncIterator[bytes]:
-    raise AssertionError("a tree import read the NAR")
-    yield b""  # an async generator, so the raise waits for the first read
-
-
 async def test_add_to_store_makes_no_file_call_on_the_loop(tmp_path: Path) -> None:
     nar = _tree(tmp_path / "src")
     path = PATH
     info = _info(nar)
     async with _engine(tmp_path / "root") as engine:
         with LoopFileCalls() as loop:
-            await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
+            await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=False, auto_optimise=False, fsync=False)
         assert await engine.is_valid_path_uncached(str(path))
     assert loop.calls == []
 
@@ -135,7 +131,7 @@ async def test_imports_of_one_path_past_the_thread_limit_finish(tmp_path: Path) 
         limiter.total_tokens = before
 
     async def upload() -> None:
-        await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
+        await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=False, auto_optimise=False, fsync=False)
 
     try:
         async with _engine(tmp_path / "root") as engine, anyio.create_task_group() as outer:
@@ -173,11 +169,11 @@ async def test_add_dump_makes_no_file_call_on_the_loop(tmp_path: Path) -> None:
     assert loop.calls == []
 
 
-async def test_a_tree_import_copies_the_files_reads_no_nar_and_makes_no_file_call_on_the_loop(tmp_path: Path) -> None:
+async def test_a_tree_import_copies_the_files_and_makes_no_file_call_on_the_loop(tmp_path: Path) -> None:
     nar = _tree(tmp_path / "src")
     async with _engine(tmp_path / "root") as engine, engine.roots:
         with LoopFileCalls() as loop:
-            await engine.import_nar(_info(nar), Pieces(_unread()), dont_check_sigs=True, tree=tmp_path / "src")
+            await engine.import_nar(_info(nar), Tree(tmp_path / "src"), dont_check_sigs=True)
         assert await engine.is_valid_path_uncached(str(PATH))
         real = engine.layout.real_store_dir / PATH.name
         assert b"".join(dump_path(real)) == nar
@@ -196,5 +192,5 @@ async def test_a_tree_import_hashes_the_copy_not_the_source(tmp_path: Path, monk
     monkeypatch.setattr(add, "copy_path", corrupting)
     async with _engine(tmp_path / "root") as engine, engine.roots:
         with pytest.raises(AddError, match="hash mismatch"):
-            await engine.import_nar(_info(nar), Pieces(_unread()), dont_check_sigs=True, tree=tmp_path / "src")
+            await engine.import_nar(_info(nar), Tree(tmp_path / "src"), dont_check_sigs=True)
         assert not await engine.is_valid_path_uncached(str(PATH))

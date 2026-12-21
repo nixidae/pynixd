@@ -31,8 +31,8 @@ if TYPE_CHECKING:
 
     from .drv_parser import Derivation
     from .engine import Report, StoreEngine
+    from .payload import Payload
     from .register import DrvReader
-    from .source import Source
     from .store_layout import StoreLayout
 
 
@@ -68,9 +68,9 @@ class Content(Protocol):
         ...
 
     def put(
-        self, info: ValidPathInfo, source: Source, *, repair: bool, valid: bool, options: PutOptions, tree: Path | None
+        self, info: ValidPathInfo, payload: Payload, *, repair: bool, valid: bool, options: PutOptions
     ) -> AbstractAsyncContextManager[Placed]:
-        """Store and check *info*'s bytes from *source*, or from the files at *tree*, under :meth:`hold`.
+        """Store and check *info*'s bytes from *payload*, under :meth:`hold`.
 
         *valid* is the engine's answer under the lock: the add repairs a valid path. The engine registers the
         path in the body. A body that raises leaves no bytes that a later add or the sweep cannot remove.
@@ -207,13 +207,13 @@ class DiskContent(Attached):
 
     @asynccontextmanager
     async def put(
-        self, info: ValidPathInfo, source: Source, *, repair: bool, valid: bool, options: PutOptions, tree: Path | None
+        self, info: ValidPathInfo, payload: Payload, *, repair: bool, valid: bool, options: PutOptions
     ) -> AsyncIterator[Placed]:
-        """Restore the NAR, or copy *tree*, to a temporary, check it, and rename it into place (:func:`add.one_unit`)."""
+        """Make the files from *payload* in a temporary, check them, and rename them into place (:func:`add.one_unit`)."""
         del valid
         engine = self.engine
         real = self.layout.real_path(info.path)
-        stage = add.tree_stage(tree) if tree is not None else add.nar_stage(source)
+        stage = add.stage_of(payload)
         async with add.one_unit(engine, {str(info.path): real}):
             placement = await add.placement_for(
                 engine, options.ignored_acls, repair, options.auto_optimise, options.fsync

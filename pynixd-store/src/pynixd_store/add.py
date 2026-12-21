@@ -51,6 +51,7 @@ from .nar_check import (
     refuse_nar,
 )
 from .nar_fs import ArchiveError, InlineLinks, copy_path, dump_path, restore_path
+from .payload import Delta, Nar, Tree
 from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
 from .source import BlockingReader, Prefixed, read_up_to
@@ -64,6 +65,7 @@ if TYPE_CHECKING:
 
     from .engine import StoreEngine
     from .manifest import Fetch, Manifest
+    from .payload import Payload
     from .source import Source
 
     Report = Callable[[Verbosity, str], Awaitable[None]]
@@ -549,6 +551,17 @@ def manifest_stage(found: Manifest, fetch: Fetch) -> Stage:
         return Staged(*_nar_hash(staged), links)
 
     return stage
+
+
+def stage_of(payload: Payload) -> Stage:
+    """The stage that makes a path's files from *payload*."""
+    match payload:
+        case Nar(source):
+            return nar_stage(source)
+        case Tree(files):
+            return tree_stage(files)
+        case Delta(found, fetch):
+            return manifest_stage(found, fetch)
 
 
 async def stage_into_place(

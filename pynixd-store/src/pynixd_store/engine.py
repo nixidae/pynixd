@@ -35,6 +35,7 @@ from .local_store_db import LocalStoreDB
 from .lower import Lower, LowerKind, LowerPathNeedsSync
 from .nix_config import nix_at_least
 from .nix_tables import path_info
+from .payload import Nar
 from .temp_roots import GC_SOCKET_PATH, RootWriter, TempRoots
 from .utils import nix32_encode
 
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from .content_address import Method
     from .drv_parser import Derivation
     from .local_store_db import SyncReader
+    from .payload import Payload
     from .source import Source
     from .store_layout import StoreLayout
 
@@ -449,22 +451,20 @@ class StoreEngine:
     async def add_to_store(
         self,
         info: ValidPathInfo,
-        source: Source,
+        payload: Payload,
         *,
         repair: bool,
         ignored_acls: frozenset[str] = add.IGNORED_ACLS,
         auto_optimise: bool | None = None,
         fsync: bool | None = None,
         report: Report | None = None,
-        tree: Path | None = None,
     ) -> None:
         """``LocalStore::addToStore`` (``local-store.cc:1046``) after the signature check, for a path the caller roots.
 
-        It reads the NAR from *source*, or nothing when the path is valid, or nothing when *tree* gives the
-        files. What is left is the caller's: the rest of the frames (``FramedSource``, ``daemon.cc:946``), or the
-        rest of a ``Bounded`` path (``EnsureRead::finish``, ``daemon.cc:564``). *auto_optimise* and *fsync* are the
-        session's overrides; ``None`` reads the store's setting. *report* gets each warning Nix prints while it
-        registers the path.
+        It reads the path's bytes from *payload*, or nothing when the path is valid. What is left is the caller's:
+        the rest of the frames (``FramedSource``, ``daemon.cc:946``), or the rest of a ``Bounded`` path
+        (``EnsureRead::finish``, ``daemon.cc:564``). *auto_optimise* and *fsync* are the session's overrides;
+        ``None`` reads the store's setting. *report* gets each warning Nix prints while it registers the path.
         """
         path = str(info.path)
         try:
@@ -478,24 +478,23 @@ class StoreEngine:
             if valid and not repair:
                 return
             options = PutOptions(ignored_acls, auto_optimise, fsync)
-            await self._put_held(info, source, repair=repair, valid=valid, options=options, report=report, tree=tree)
+            await self._put_held(info, payload, repair=repair, valid=valid, options=options, report=report)
 
     async def _put_held(
         self,
         info: ValidPathInfo,
-        source: Source,
+        payload: Payload,
         *,
         repair: bool,
         valid: bool,
         options: PutOptions,
         report: Report | None,
-        tree: Path | None = None,
     ) -> None:
         """The add under the path's lock: the bytes, the checks of registration, the publish, then the rows.
 
         Only the rows' commit is shielded: a publish to a bucket stays cancellable.
         """
-        async with self.content.put(info, source, repair=repair, valid=valid, options=options, tree=tree) as placed:
+        async with self.content.put(info, payload, repair=repair, valid=valid, options=options) as placed:
             await self._register_lower_first([placed.info])
             registrations = await self.prepare_registrations([placed.info], report, placed.read)
             await self.content.publish(placed.info)
@@ -505,21 +504,19 @@ class StoreEngine:
     async def import_nar(
         self,
         info: ValidPathInfo,
-        source: Source,
+        payload: Payload,
         *,
         dont_check_sigs: bool,
         repair: bool = False,
-        tree: Path | None = None,
     ) -> None:
         """AddToStoreNar for pynixd's own callers: the substitution queue and the HTTP cache's upload.
 
-        *tree* is the path's files in a store on this machine: they are copied by the kernel
-        (:func:`add.tree_stage`), and *source* is not read. A store with no files refuses it.
+        A store with no files takes a :class:`~pynixd_store.payload.Nar` alone.
 
         No client session holds the path, so the import holds its own temporary
         root, as the daemon worker of a transfer connection did.
         """
-        if tree is not None and not self.keeps_files:
+        if not isinstance(payload, Nar) and not self.keeps_files:
             raise NoFiles(f"store {self._name} takes no tree of files for '{magenta(info.path)}': only a NAR")
         settings = await self.settings()
         if not dont_check_sigs and settings.require_sigs:
@@ -533,7 +530,7 @@ class StoreEngine:
         try:
             if not await roots.add(info.path):
                 raise add.AddError(f"pynixd cannot write a temporary root for '{magenta(info.path)}'")
-            await self.add_to_store(info, source, repair=repair, ignored_acls=settings.ignored_acls, tree=tree)
+            await self.add_to_store(info, payload, repair=repair, ignored_acls=settings.ignored_acls)
         finally:
             with anyio.CancelScope(shield=True):
                 await roots.close()

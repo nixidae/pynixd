@@ -40,18 +40,19 @@ from .hintfmt import magenta
 from .nar_check import CheckedSource, NarCheck, check_source
 from .nar_parse import Contents, NarParser, Regular
 from .path_locks import PathLocks
+from .payload import Nar
 from .source import Pieces
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
     from contextlib import AbstractAsyncContextManager
-    from pathlib import Path
 
     from nix_daemon_protocol.signature import Signature
 
     from .content import PutOptions
     from .drv_parser import Derivation
     from .engine import Report
+    from .payload import Payload
     from .source import Source
     from .store_layout import StoreLayout
 
@@ -214,7 +215,7 @@ class BucketContent(Attached):
 
     @asynccontextmanager
     async def put(
-        self, info: ValidPathInfo, source: Source, *, repair: bool, valid: bool, options: PutOptions, tree: Path | None
+        self, info: ValidPathInfo, payload: Payload, *, repair: bool, valid: bool, options: PutOptions
     ) -> AsyncIterator[Placed]:
         """The NAR object, checked as it streams, under its row; the shape of :func:`add.stage_into_place`.
 
@@ -224,8 +225,9 @@ class BucketContent(Attached):
         the body, when no other row names it. The ACLs, optimisation and fsync of a store with files do not apply.
         """
         del repair, options
-        if tree is not None:
+        if not isinstance(payload, Nar):
             raise NoFiles(f"store {self._name} takes no tree of files for '{magenta(info.path)}': only a NAR")
+        source = payload.source
         engine = self.engine
         db = engine.db
         path = str(info.path)
