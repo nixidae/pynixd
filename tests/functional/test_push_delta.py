@@ -16,6 +16,7 @@ import pytest
 from pynixd import delta
 from pynixd.delta import DeltaError, on_a_thread, read_positions
 from pynixd.exceptions import BackendError
+from pynixd.proxy import DaemonProxy
 from pynixd.serde import (
     AddDeltaFilesRequest,
     AddDeltaFilesResponse,
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd.connection import Connection
     from pynixd.store.engine_store import EngineStore
+    from pynixd_store.store_path import StorePath
 
 
 async def _sent(sender: EngineStore, path: str) -> tuple[ValidPathInfo, Outgoing]:
@@ -313,6 +315,34 @@ async def test_a_manifest_over_the_cap_ends_the_session_unread(tmp_path: Path, m
         with pytest.raises(EOFError):
             await conn.r.read_uint64()
         assert not _stages(receiver)
+
+
+async def test_a_failed_temp_root_leaves_the_session_in_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The temporary root comes after the manifest: rooted first, a failure there answered an error with the
+    manifest's frames still unread, and the session read them as the next operation."""
+    second = await add(tmp_path / "a", version(tmp_path, 2))
+    refused: list[str] = []
+    rooted = DaemonProxy.add_temp_root
+
+    async def refuse_once(proxy: DaemonProxy, path: str | StorePath) -> None:
+        if str(path) == second and not refused:
+            refused.append(str(path))
+            raise RuntimeError("no temporary root today")
+        await rooted(proxy, path)
+
+    monkeypatch.setattr(DaemonProxy, "add_temp_root", refuse_once)
+    async with (
+        pynixd(tmp_path, "a", optimise=True) as (sender, _socket),
+        pynixd(tmp_path, "b", optimise=True) as (_receiver, socket),
+        client(socket, tmp_path / "b") as peer,
+        peer.transfer_conn() as conn,
+    ):
+        conn.holds_roots = True
+        info, outgoing = await _sent(sender, second)
+        with pytest.raises(BackendError, match="no temporary root today"):
+            await _query_missing(conn, info, outgoing)
+        assert refused
+        assert await _query_missing(conn, info, outgoing)
 
 
 async def test_a_path_whose_every_file_is_a_hit_takes_no_file(tmp_path: Path) -> None:

@@ -12,12 +12,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from pynixd import delta
 from pynixd.delta import DeltaError, send_positions
 from pynixd.exceptions import BackendError
 from pynixd.serde import DeltaCodec, ReadDeltaFilesRequest, ReadDeltaFilesResponse
 from pynixd.serde.context import ReadContext
 from pynixd.store.daemon_delta import pull_delta
 from pynixd.store.engine_store import delta_sink
+from pynixd.wire import FRAME_PIECE
 from pynixd.write_router import WriteClient
 from pynixd_store.nar_check import AddError
 from pynixd_store.store_path import StorePath
@@ -189,6 +191,27 @@ async def test_the_source_refuses_positions_its_manifest_lacks_and_the_session_g
             await conn.w.drain()
             with pytest.raises(BackendError, match=message):
                 await conn.read_reply(ReadDeltaFilesResponse, ReadContext.from_conn(conn))
+
+
+async def test_positions_over_the_cap_end_the_session_unread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A frame that declares 2^40 bytes of positions: the source stops a piece past the cap and closes, rather than
+    drain a stream the peer may make endless."""
+    monkeypatch.setattr(delta, "MAX_POSITIONS_BYTES", 1024)
+    second = await add(tmp_path / "a", version(tmp_path, 2))
+    async with (
+        pynixd(tmp_path, "a", optimise=True) as (_source, sending),
+        client(sending, tmp_path / "a") as peer,
+        peer.transfer_conn() as conn,
+    ):
+        conn.holds_roots = True
+        await conn.send_request(ReadDeltaFilesRequest(path=StorePath(path=second), codec=DeltaCodec.NONE))
+        conn.w.write_uint64(1 << 40)
+        conn.w.write(bytes(2 * FRAME_PIECE))
+        await conn.w.drain()
+        with pytest.raises(BackendError, match=r"the positions of .* failed: .*over \d+ positions"):
+            await conn.read_reply(ReadDeltaFilesResponse, ReadContext.from_conn(conn))
+        with pytest.raises(EOFError):
+            await conn.r.read_uint64()
 
 
 @pytest.mark.parametrize(("optimise", "trusted"), [(False, True), (True, False), (True, True)])
