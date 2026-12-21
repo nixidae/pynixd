@@ -361,14 +361,68 @@ Dirty tracking with one incremental build's writes (`mutate.py`: append to 12k f
 A block delta and a file delta are the same size here. The objects dominate both, and the 12k appended files cost
 little. The overlay layer is easier to ship and to stack.
 
+EBS key tree: gp3, 100 GiB, 16,000 IOPS, 1,000 MiB/s, XFS, same host (c7gd.4xlarge caps EBS at 20k IOPS):
+
+| | Result |
+|---|---|
+| create volume / attach (API to attached) | ~15.5 s / 15.7 s |
+| fill from NVMe (tar pipe) | 367 s: the same as NVMe, so the reading side is the limit |
+| cold stat, 64 threads | 34 s (NVMe-class) |
+| cold serial stat | 53 s, 44.5 µs/file |
+| cold reads, 1 GiB, 64 threads | 248 MiB/s |
+| full snapshot | 138 s |
+| one incremental build's writes (`mutate.py`) | 30 s (10 s on NVMe) |
+| incremental snapshot | 51 s; 7.9 GB of changed 512 KiB blocks (2.4 GB written: XFS spreads writes) |
+| restore from snapshot, lazy | mount 0.05 s; 64-thread stat 34 s, serial 53 s: the same as the source volume |
+| restore at 300 MiB/s initialization rate | 64-thread stat 70 s while blocks stream in; fully initialized after 201 s |
+
+A restored volume works at once. Lazy loading did not slow metadata here, probably because XFS metadata sits in
+few blocks that the first walk pulls in. The initialization rate is for steady read throughput later, and it
+slowed the walk during the fill.
+
 JuiceFS 1.4.2 with Aurora PostgreSQL 18.7 Serverless v2 (same AZ, 0.15 ms query round trip, 1.5 ms commit):
 ~110 creates/s at 64 threads, 8–12 ms per metadata transaction, Aurora CPU 25–45% at 9–15 ACU. Each create is
 one transaction of several statements under a per-inode lock (`pkg/meta/sql.go` `txn`). Five times slower
 than native EFS at creates; dropped, with ElastiCache (no persistence) and local Redis.
+
+## Comparison: where a key tree lives on a spot builder
+
+Startup cost of one build on the real tree, measured above:
+
+| Key tree on | Getting it ready | cold 64-thread stat (siso) | cold serial stat (ninja) |
+|---|---|---|---|
+| native EFS | mount | 127 s | 26 min; 5.5 s after the prewalk with `actimeo=3600` |
+| XFS image on EFS, copied to NVMe | 42 s copy + 9 s mount | 31 s | 12 s |
+| EBS gp3 16k, restored from snapshot | ~31 s create + attach | 34 s | 53 s |
+| EROFS lz4 base + overlay layers, from S3 or EFS | download 12.7 GB + layers | 33 s | 26 s |
+
+### EBS and availability zones
+
+- A gp3 volume lives in one AZ. Multi-AZ volumes exist but do not support Spot Instances (EBS user guide,
+  "Multi-AZ volumes"), so they are out.
+- Each key has one volume and the volume's AZ. The scheduler launches that key's builder in that AZ: one EC2
+  template per AZ, through `template.subnet_id` (`provisioning/ec2.py`). The attach is the lock: EBS lets one
+  instance attach a gp3 volume at a time.
+- After each build: unmount, snapshot. Snapshots are incremental and regional, so they are the durable copy and
+  the way out of an AZ. One build here added 7.9 GB of changed blocks.
+- When the key's AZ has no spot capacity: create a volume from the latest snapshot in another AZ (usable at once,
+  as measured), and move the key there. The old volume is deleted after the next snapshot.
+- Lazy restore works for a fresh builder too, so the volume can be deleted between builds and recreated from the
+  snapshot. Snapshot storage ($0.0475/GB) is then the only cost at rest.
+
+### Recommendation
+
+- The store on EFS: shared, regional, written once per path.
+- Key trees on EBS: one gp3 volume per key, pinned to an AZ, snapshot after every build. Metadata runs at local
+  speed, the attach gives exclusive access, and snapshots give change tracking and AZ moves for free. It needs no
+  EFS tuning outside AWS's recommended options.
+- Native EFS stays as the fallback for a tree that must be reachable from any AZ at once. It is fine for siso
+  (2 minutes cold) and too slow for ninja.
 
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
    to it and drop the runner service. Measure against the 6-minute incremental figure.
 2. A cache-only REAPI mode in pynixd: ActionCache + CAS, no Execution. Measure siso hit rates on a pin bump.
-3. The EBS snapshot chain, only when spot builders are wanted.
+3. EBS key trees for spot builders: volume per key, AZ-pinned templates, snapshot after release, restore into
+   another AZ when capacity moves.
