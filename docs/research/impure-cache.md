@@ -317,6 +317,49 @@ only" advice, and another writer's change stays invisible for an hour, which the
 Loopback XFS image on EFS, 200k-file synthetic: create 14 s (local speed), unmount flushes in 0.5 s, attach and
 mount at a fresh lease take 0.24 s.
 
+Moving the tree to and from NVMe (same host, 16 cores; tar of the tree is 26.6 GB and takes 371 s single-threaded,
+which is the cost of reading 1.2 M files once):
+
+| Codec on that tar | compress | size | decompress |
+|---|---|---|---|
+| zstd -1 -T16 | 19 s | 7.40 GB | 24 s |
+| zstd -3 -T16 | 11 s | 6.81 GB | 25 s |
+| zstd -9 -T16 | 36 s | 6.13 GB | 23 s |
+| zstd -3 --long=27 -T16 | 30 s | 6.14 GB | 23 s |
+| **pzstd -3 -p16** | 18 s | 6.84 GB | **2.2 s** |
+| lz4 -1 | 55 s | 9.93 GB | 18 s |
+| xz -1 -T16 | 155 s | 6.18 GB | 19 s |
+
+zstd decompresses one frame in one thread, whatever `-T` says. pzstd writes independent frames and decompresses
+them in parallel: ten times faster. Decompression is never the bottleneck once the frames are independent.
+
+| Tree as one image | build | size | cold serial stat | cold stat, 64 threads |
+|---|---|---|---|---|
+| EROFS, no compression | 143 s | 25.4 GB | 38 s | 40 s |
+| EROFS lz4 | 92 s (76 s from a tar) | 12.7 GB | 26 s, 22 µs | 33 s |
+| EROFS lz4hc | 184 s | 11.6 GB | 26 s | 35 s |
+| EROFS zstd-3 | 165 s | 9.9 GB | 27 s | 34 s |
+| EROFS zstd-3, 64 KiB clusters | 186 s | 9.3 GB | 28 s | 34 s |
+| XFS image on NVMe | 369 s fill | 29.3 GB allocated | 12 s, 10 µs | 31 s |
+
+| Other transfer shapes | Result |
+|---|---|
+| 128 tar.zst packs by file list, 16 at a time | create 25 s, 7.19 GB; extract 46 s |
+| XFS image NVMe → EFS, 8 dd streams | 48 s (~610 MiB/s) |
+| XFS image EFS → NVMe, 8 dd streams | 42 s (~690 MiB/s); losetup + mount 8.8 s |
+| xxh128 of the image in 4 MiB chunks, 16 processes | 21 s |
+
+Dirty tracking with one incremental build's writes (`mutate.py`: append to 12k files, 2,000 new 1 MiB objects,
+1,000 deletes; 10 s on plain XFS):
+
+| Layer | write time | delta | delta zstd | replay |
+|---|---|---|---|---|
+| dm-snapshot, 8 KiB chunks, under XFS | 8.2 s | 2.42 GB | 0.61 GB | attach + mount 0.10 s |
+| overlayfs upper over EROFS lz4 | 10.0 s | 2.33 GB, 30.5k entries | upper → EROFS layer: 2.9 s, 2.21 GB | stacked mount 0.01 s |
+
+A block delta and a file delta are the same size here. The objects dominate both, and the 12k appended files cost
+little. The overlay layer is easier to ship and to stack.
+
 JuiceFS 1.4.2 with Aurora PostgreSQL 18.7 Serverless v2 (same AZ, 0.15 ms query round trip, 1.5 ms commit):
 ~110 creates/s at 64 threads, 8–12 ms per metadata transaction, Aurora CPU 25–45% at 9–15 ACU. Each create is
 one transaction of several statements under a per-inode lock (`pkg/meta/sql.go` `txn`). Five times slower
