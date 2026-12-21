@@ -1,7 +1,7 @@
 # Delta transfer: send only the files the receiver lacks
 
-Status: designed, 2026-12-21 (nixidae/nixidae#1976). Not built. The
-decisions are at the end.
+Status: built, 2026-12-21 (nixidae/nixidae#1976): steps 1 to 5 below.
+The decisions are at the end.
 
 ## The problem
 
@@ -74,9 +74,10 @@ It changes nothing that Nix sees:
 
 The receiver must own its store directory and keep `.links`: a pynixd
 engine store (`managed = true`) with `auto-optimise-store`. A pushing
-sender only reads files, so any pynixd store with files can push. A pull
-source must be an engine store with `auto-optimise-store` too: without the
-`.links` index, each `QueryDeltaManifest` would hash the whole path. A Nix client
+sender and a pull source must be engine stores with `auto-optimise-store`
+too (`gives_deltas`): without the `.links` index, each manifest would hash
+the whole path. Delta transfer is an extra of a store that optimises, and
+every other store keeps the NAR route. A Nix client
 and a nix-daemon receiver speak none of the ops; they keep the NAR route.
 A bucket store has no files and is out.
 
@@ -98,7 +99,7 @@ keep `.links`, so the builder needs `auto-optimise-store`.
 
 ## The shape
 
-### Push: the local store sends to a remote pynixd (builder inputs)
+### The ops
 
 Each direction is two extension ops on one connection: a query, and an op
 that moves the files. The query holds what the second op needs for the
