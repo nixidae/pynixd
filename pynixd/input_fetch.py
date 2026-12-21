@@ -62,7 +62,8 @@ def candidates(infos: Iterable[ValidPathInfo], held: Set[StorePath], min_bytes: 
         for info in infos
         if info.path not in held
         and info.info.nar_size >= min_bytes
-        and info.info.deriver is not None
+        # The wire says "no deriver" with an empty path, not `None`.
+        and info.info.deriver
         and str(info.info.ca).startswith(FIXED_ADDRESS_PREFIX)
     ]
 
@@ -123,6 +124,10 @@ class FixedInputFetch[T: Talks, L: Answers]:
         except (BackendError, OSError, ConnectionError) as e:
             log.warning("fixed_input_fetch_skipped", store_id=target.store_id, error=error_text(e))
             return Fetched()
+        except Exception:
+            # The fetch only saves a push, so an unexpected error leaves every path to the push.
+            log.exception("fixed_input_fetch_skipped", store_id=target.store_id)
+            return Fetched()
         done: list[Fetch] = []
         async with anyio.create_task_group() as tg:
             for fetch in fetches:
@@ -179,6 +184,9 @@ async def _fetch(target: Talks, fetch: Fetch, done: list[Fetch]) -> None:
         async with target.transfer_conn() as conn:
             response = await conn.call(fetch.request, raise_on_error=True)
     except (BackendError, OSError, ConnectionError) as e:
+        error = error_text(e)
+    except Exception as e:
+        log.exception("fixed_input_fetch_crashed", store_id=target.store_id, path=str(fetch.path))
         error = error_text(e)
     else:
         if result_succeeded(response.result):

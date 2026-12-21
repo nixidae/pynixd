@@ -86,6 +86,7 @@ def test_a_fixed_path_the_builder_lacks_is_a_candidate() -> None:
         pytest.param(_fixed(), {StorePath(path=FOD)}, id="held"),
         pytest.param(_fixed(GB - 1), set(), id="small"),
         pytest.param(_info(FOD, ca=FIXED, size=GB), set(), id="no-deriver"),
+        pytest.param(_info(FOD, ca=FIXED, deriver="", size=GB), set(), id="empty-deriver"),
         pytest.param(_info(FOD, ca=f"text:sha256:{'0' * 52}", deriver=FOD_DRV, size=GB), set(), id="text"),
         pytest.param(_info(LIB, deriver=FOD_DRV, size=GB), set(), id="input-addressed"),
     ],
@@ -211,6 +212,23 @@ async def test_a_failed_fetch_leaves_the_path_to_the_push() -> None:
 
     assert len(builder.fetches()) == 1
     assert StorePath(path=FOD) not in builder.held
+    assert b"fetched" not in log
+    assert [{str(p) for p in call.paths} for call in stream.calls] == [{FOD}]
+
+
+@pytest.mark.anyio
+async def test_an_error_in_the_plan_leaves_the_path_to_the_push() -> None:
+    builder = _Builder({CURL, BUILDER})
+    local = _local()
+
+    async def unreadable(drv_store_path: object) -> None:
+        raise ValueError(f"{drv_store_path!r} is not a path of the store")
+
+    local.read_derivation = unreadable  # type: ignore[method-assign]
+
+    stream, log = await _prepare(builder, local)
+
+    assert builder.fetches() == []
     assert b"fetched" not in log
     assert [{str(p) for p in call.paths} for call in stream.calls] == [{FOD}]
 

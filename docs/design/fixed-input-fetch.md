@@ -48,7 +48,9 @@ store with the setting, `pynixd/input_fetch.py` then runs before the push:
    on the builder, so no fetch holds one connection and waits for another.
    The transfer connection count caps how many run at a time.
 5. **Push.** The push runs as before. Its validity check skips what the
-   builder fetched, and sends what a failed or dropped fetch left.
+   builder fetched, and sends what a failed or dropped fetch left. An error
+   in any step above, an unexpected one included, leaves every path to the
+   push. It never fails the build.
 
 The build log gets one line: `pynixd: <store> fetched N fixed-output inputs,
 X GB`.
