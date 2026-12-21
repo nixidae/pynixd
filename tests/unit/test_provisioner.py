@@ -15,8 +15,10 @@ from structlog.testing import capture_logs
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from pynixd.ahead import Ahead, AheadKind, Tally
 from pynixd.config import (
+    BuiltinPluginSpec,
     GhaSettings,
     GhaTemplateSettings,
+    ImpureCachePluginSpec,
     ProvisioningPoolSettings,
     ProvisioningSettings,
     PynixdSettings,
@@ -95,6 +97,7 @@ class _World:
         mandatory_features: list[str] | None = None,
         claim_weight: float | None = None,
         features: list[str] | None = None,
+        derivation_plugins: list[BuiltinPluginSpec] | None = None,
     ) -> None:
         self.db = db
         self.records = InstanceState(db)
@@ -113,6 +116,7 @@ class _World:
                     template="worker",
                     systems=["aarch64-linux"],
                     features=features or mandatory_features or [],
+                    derivation_plugins=derivation_plugins or [],
                     mandatory_features=mandatory_features or [],
                     pressure_wait=60.0,
                     max_instances=2,
@@ -494,6 +498,59 @@ async def gated(tmp_path: Path) -> AsyncIterator[_World]:
         # `Provisioner.run` registers its pools so; the tests drive `step` alone.
         scheduler.add_dynamic_feature("aarch64-linux", "aws")
         yield world
+
+
+@pytest.fixture
+async def with_plugin(tmp_path: Path) -> AsyncIterator[_World]:
+    """The world with a pool whose machines load the impure-cache plugin."""
+    layout = StoreLayout.chroot(tmp_path)
+    os.close(open_local_store(layout, {}, "2.35.0"))
+    db = await LocalStoreDB.open(layout)
+    store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    async with db:
+        world = _World(db, scheduler, _Provider(), derivation_plugins=[ImpureCachePluginSpec(kind="impure-cache")])
+        scheduler.add_dynamic_feature("aarch64-linux", "impure-cache")
+        yield world
+
+
+async def test_a_build_that_needs_a_pools_plugin_launches_a_builder_that_loads_it(with_plugin: _World) -> None:
+    await with_plugin.wait_for("1", features="impure-cache")
+
+    await with_plugin.provisioner.step()
+
+    [launched] = with_plugin.provider.machines_.values()
+    ticket = with_plugin.ticket(launched.provider_id)
+    assert ticket.derivation_plugins == [{"kind": "impure-cache"}]
+    assert ticket.system_features == ["impure-cache"]
+
+
+def test_a_pools_plugins_add_their_features_and_appear_once() -> None:
+    pool = ProvisioningPoolSettings.model_validate(
+        {
+            "name": "p",
+            "template": "t",
+            "systems": ["x"],
+            "features": ["big"],
+            "derivation_plugins": [{"kind": "impure-cache"}],
+        }
+    )
+    assert pool.all_features == {"big", "impure-cache"}
+    assert pool_of(pool).features == frozenset({"big", "impure-cache"})
+    with pytest.raises(ValueError, match="more than once"):
+        ProvisioningPoolSettings.model_validate(
+            {"name": "p", "template": "t", "systems": ["x"], "derivation_plugins": [{"kind": "impure-cache"}] * 2}
+        )
+    with pytest.raises(ValueError, match="python"):
+        ProvisioningPoolSettings.model_validate(
+            {
+                "name": "p",
+                "template": "t",
+                "systems": ["x"],
+                "derivation_plugins": [{"kind": "python", "factory": "m:f"}],
+            }
+        )
 
 
 async def test_a_build_that_needs_no_mandatory_feature_launches_nothing(gated: _World) -> None:

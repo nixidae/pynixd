@@ -8,7 +8,7 @@ one minute. None finished in 55 minutes.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -43,6 +43,8 @@ def _nix_config(max_jobs: int, cores: int) -> dict[str, Any]:  # Any: `nix confi
 
 
 class _Ctx:
+    stores: ClassVar[dict[str, object]] = {}
+
     class local_store:  # noqa: N801 -- stands in for an attribute
         class daemon_client:  # noqa: N801
             systems = ("x86_64-linux",)
@@ -50,6 +52,21 @@ class _Ctx:
         @staticmethod
         async def read_nix_config() -> dict[str, Any]:
             return _nix_config(2, 8)
+
+
+def test_the_builder_declares_its_plugins_features() -> None:
+    class _Sandbox:
+        plugin_features = frozenset({"impure-cache"})
+
+    class _Local:
+        sandbox_builder = _Sandbox()
+
+    class _WithPlugins(_Ctx):
+        stores: ClassVar[dict[str, object]] = {"local": _Local()}
+
+    settings = ReverseInitiatorSettings(system_features=["aws-spot-big"])
+    initiator = reverse_client.ReverseInitiator(_WithPlugins(), settings)  # type: ignore[arg-type]
+    assert initiator._registration_info["system_features"] == ["aws-spot-big", "impure-cache"]  # noqa: SLF001
 
 
 @pytest.mark.parametrize(("configured", "sent"), [(6, 6), (None, os.process_cpu_count() or 1)])

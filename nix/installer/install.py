@@ -133,20 +133,23 @@ def nix_conf(bundle: Bundle, trusted_users: list[str], extra: str, *, darwin: bo
 def pynixd_conf(
     gha_cache: bool,
     reverse_initiator: dict[str, object] | None = None,  # object: JSON, which `ReverseInitiatorSettings` parses
+    derivation_plugins: list[object] | None = None,  # object: JSON, which `DerivationPluginSpec` parses
 ) -> dict[str, object]:  # object: JSON, which `PynixdSettings` parses
     """pynixd on the daemon socket, serving the machine's store `/` with no daemon under it.
 
     With *gha_cache*, also the job's GitHub Actions cache, from `GHA_CACHE_CREDENTIALS`. With
     *reverse_initiator*, the machine is a builder: pynixd dials a controller and registers this store.
+    With *derivation_plugins*, the store loads them.
     """
-    stores: dict[str, object] = {
-        "local": {
-            "type": "local-socket",
-            "store_path": "/",
-            # A store at `/` reads as the machine's own daemon's unless it says otherwise.
-            "managed": True,
-        },
+    local: dict[str, object] = {
+        "type": "local-socket",
+        "store_path": "/",
+        # A store at `/` reads as the machine's own daemon's unless it says otherwise.
+        "managed": True,
     }
+    if derivation_plugins:
+        local["derivation_plugins"] = derivation_plugins
+    stores: dict[str, object] = {"local": local}
     if gha_cache:
         stores["gha-cache"] = {"type": "gha-cache", "credentials_file": str(GHA_CACHE_CREDENTIALS)}
     conf: dict[str, object] = {
@@ -175,13 +178,22 @@ def idle_units(guard: Path, seconds: float) -> dict[str, str]:
     }
 
 
-def builder_settings(ticket: JoinTicket) -> tuple[dict[str, object], str]:  # object: JSON, as `pynixd_conf` takes
-    """The reverse initiator settings and the `nix.conf` lines of a builder set up from *ticket*."""
+@dataclass(frozen=True, slots=True)
+class BuilderSettings:
+    """What a builder set up from a join ticket writes: `pynixd_conf`'s inputs and `nix.conf` lines."""
+
+    initiator: dict[str, object]  # object: JSON, which `ReverseInitiatorSettings` parses
+    extra_conf: str
+    derivation_plugins: list[object]  # object: JSON, which `DerivationPluginSpec` parses
+
+
+def builder_settings(ticket: JoinTicket) -> BuilderSettings:
+    """The settings of a builder set up from *ticket*."""
     initiator: dict[str, object] = {"join_ticket": str(JOIN_TICKET), "system_features": ticket.system_features}
     if ticket.max_jobs is not None:
         initiator["max_jobs"] = ticket.max_jobs
     extra = f"extra-system-features = {' '.join(ticket.system_features)}\n" if ticket.system_features else ""
-    return initiator, extra
+    return BuilderSettings(initiator, extra, list(ticket.derivation_plugins))
 
 
 def open_sealed_ticket(environ: dict[str, str]) -> JoinTicket:
@@ -301,6 +313,7 @@ def install(
     gha_cache: Path | None = None,
     reverse_initiator: dict[str, object] | None = None,  # object: JSON, which `ReverseInitiatorSettings` parses
     idle_poweroff: float | None = None,
+    derivation_plugins: list[object] | None = None,  # object: JSON, which `DerivationPluginSpec` parses
 ) -> None:
     if idle_poweroff is not None and DARWIN:
         raise SystemExit("pynixd-install: --idle-poweroff needs systemd")
@@ -319,7 +332,8 @@ def install(
     _run([str(bundle.nix / "bin" / "nix-store"), "--load-db"], stdin=ROOT / "reginfo")
     _run([str(bundle.nix / "bin" / "nix-env"), "--profile", str(PROFILE), "--set", str(bundle.profile)])
     _write(NIX_CONF, nix_conf(bundle, trusted_users, extra, darwin=DARWIN, case_sensitive=case_sensitive(ROOT)))
-    _write(PYNIXD_CONF, json.dumps(pynixd_conf(gha_cache is not None, reverse_initiator), indent=2) + "\n")
+    conf = pynixd_conf(gha_cache is not None, reverse_initiator, derivation_plugins)
+    _write(PYNIXD_CONF, json.dumps(conf, indent=2) + "\n")
     DAEMON_SOCKET.parent.mkdir(parents=True, exist_ok=True)
     if DARWIN:
         start_launchd(bundle)
@@ -344,6 +358,12 @@ def main() -> None:
         help="make this machine a builder: a JSON file of pynixd's reverse_initiator settings",
     )
     parser.add_argument(
+        "--derivation-plugins",
+        type=Path,
+        metavar="SPECS",
+        help="a JSON file of a list of derivation plugin specs the local store loads",
+    )
+    parser.add_argument(
         "--idle-poweroff",
         type=float,
         metavar="SECONDS",
@@ -362,14 +382,20 @@ def main() -> None:
     reverse_initiator = None if args.reverse_initiator is None else json.loads(args.reverse_initiator.read_text())
     if reverse_initiator is not None and not isinstance(reverse_initiator, dict):
         raise SystemExit(f"pynixd-install: {args.reverse_initiator} holds no JSON object")
+    plugins = None if args.derivation_plugins is None else json.loads(args.derivation_plugins.read_text())
+    if plugins is not None and not isinstance(plugins, list):
+        raise SystemExit(f"pynixd-install: {args.derivation_plugins} holds no JSON list")
     if args.sealed_join_ticket:
-        if reverse_initiator is not None:
-            raise SystemExit("pynixd-install: --sealed-join-ticket and --reverse-initiator exclude each other")
+        if reverse_initiator is not None or plugins is not None:
+            raise SystemExit(
+                "pynixd-install: --sealed-join-ticket excludes --reverse-initiator and --derivation-plugins"
+            )
         ticket = open_sealed_ticket(dict(os.environ))
         write_ticket(ticket)
-        reverse_initiator, features = builder_settings(ticket)
-        extra = features + extra
-    install(Bundle.read(ROOT), args.trusted_user, extra, args.gha_cache, reverse_initiator, args.idle_poweroff)
+        settings = builder_settings(ticket)
+        reverse_initiator, plugins = settings.initiator, settings.derivation_plugins
+        extra = settings.extra_conf + extra
+    install(Bundle.read(ROOT), args.trusted_user, extra, args.gha_cache, reverse_initiator, args.idle_poweroff, plugins)
 
 
 if __name__ == "__main__":

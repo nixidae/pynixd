@@ -90,7 +90,7 @@ def pool_of(settings: ProvisioningPoolSettings) -> Pool:
     return Pool(
         name=settings.name,
         systems=frozenset(settings.systems),
-        features=frozenset(settings.features),
+        features=frozenset(settings.all_features),
         mandatory_features=frozenset(settings.mandatory_features),
         pressure_wait=settings.pressure_wait,
         max_instances=settings.max_instances,
@@ -141,6 +141,11 @@ class Provisioner:
         """By pool, the systems and features a machine of it proved it lacks, and none proved since."""
         self.pools = list(self._predicted.values())
         self._templates = {pool.name: pool.template for pool in settings.pools}
+        self._plugins = {
+            pool.name: [spec.model_dump(mode="json", exclude_none=True) for spec in pool.derivation_plugins]
+            for pool in settings.pools
+        }
+        """By pool, the plugin specs its tickets carry, as the installer reads them."""
         self.owner = settings.owner or socket.gethostname()
         self._wake = anyio.Event()
         self._idle_since: dict[str, float] = {}
@@ -449,6 +454,7 @@ class Provisioner:
             controller_key=self._controller_key,
             system_features=sorted(pool.features),
             max_jobs=pool.slots,
+            derivation_plugins=self._plugins[pool_name],
         )
         tags = {OWNER_TAG: self.owner, INSTANCE_TAG: instance_id, POOL_TAG: pool_name}
         try:

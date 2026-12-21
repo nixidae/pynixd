@@ -207,6 +207,7 @@ def test_the_bootstrap_is_python_that_never_prints_the_ticket() -> None:
     assert printed
     assert not any("TICKET" in call or "ticket" in call for call in printed)
     assert "--idle-poweroff" in script
+    assert '"--derivation-plugins", "/etc/pynixd/derivation-plugins.json"' in script
 
 
 FAKE_SYSTEMD = """#!/bin/sh

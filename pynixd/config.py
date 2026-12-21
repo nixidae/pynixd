@@ -1343,6 +1343,11 @@ class ProvisioningPoolSettings(BaseModel):
     """The provider's name for the kind of machine: a vivarium template, an EC2 launch template."""
     systems: list[str] = Field(min_length=1)
     features: list[str] = Field(default_factory=list)
+    derivation_plugins: list[BuiltinPluginSpec] = Field(default_factory=list)
+    """Plugins each machine's store loads: the join ticket carries them, and the installer configures them
+    (`--derivation-plugins`). Their features join `features`. Built-in kinds only: the controller places builds
+    by a plugin's feature before any machine exists, so it must know the feature without loading the plugin.
+    A template's installer must know `--derivation-plugins`."""
     mandatory_features: list[str] = Field(default_factory=list)
     """Features a build must need to launch a machine of this pool or to run on one (`Machine::mandatoryMet`).
     Empty: any build its systems and features cover."""
@@ -1385,7 +1390,7 @@ class ProvisioningPoolSettings(BaseModel):
 
     @model_validator(mode="after")
     def _mandatory_are_features(self) -> ProvisioningPoolSettings:
-        if extra := set(self.mandatory_features) - set(self.features):
+        if extra := set(self.mandatory_features) - self.all_features:
             raise ValueError(f"pool {self.name}: mandatory features not in its features: {sorted(extra)}")
         return self
 
@@ -1394,6 +1399,18 @@ class ProvisioningPoolSettings(BaseModel):
         if self.idle_max_seconds is not None and self.idle_max_seconds < self.idle_seconds:
             raise ValueError(f"pool {self.name}: idle_max_seconds is less than idle_seconds")
         return self
+
+    @model_validator(mode="after")
+    def _one_plugin_per_feature(self) -> ProvisioningPoolSettings:
+        kinds = [spec.kind for spec in self.derivation_plugins]
+        if twice := sorted({kind for kind in kinds if kinds.count(kind) > 1}):
+            raise ValueError(f"pool {self.name}: derivation_plugins names {twice} more than once")
+        return self
+
+    @property
+    def all_features(self) -> set[str]:
+        """`features` and the features of `derivation_plugins`: what a machine of this pool declares."""
+        return set(self.features) | {spec.feature for spec in self.derivation_plugins}
 
 
 class Ec2TemplateSettings(BaseModel):

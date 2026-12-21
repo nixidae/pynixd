@@ -150,6 +150,12 @@ try:
     with open("/etc/pynixd/extra-nix.conf", "w") as out:
         if ticket["system_features"]:
             out.write("extra-system-features = " + " ".join(ticket["system_features"]) + "\\n")
+    # Only with plugins: an installer older than `--derivation-plugins` still sets up a pool without them.
+    plugins = []
+    if ticket.get("derivation_plugins"):
+        with open("/etc/pynixd/derivation-plugins.json", "w") as out:
+            json.dump(ticket["derivation_plugins"], out)
+        plugins = ["--derivation-plugins", "/etc/pynixd/derivation-plugins.json"]
     unzstd = subprocess.Popen(["zstd", "-dc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     untar = subprocess.Popen(["tar", "-x", "-C", "/"], stdin=unzstd.stdout)
     unzstd.stdout.close()
@@ -164,6 +170,7 @@ try:
             "--reverse-initiator", "/etc/pynixd/reverse-initiator.json",
             "--extra-conf", "/etc/pynixd/extra-nix.conf",
             "--idle-poweroff", str(IDLE),
+            *plugins,
         ],
         check=True,
     )

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd.config import PynixdSettings
+from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.provisioning.ticket import JoinTicket, seal
 
 if TYPE_CHECKING:
@@ -46,6 +46,20 @@ def test_a_builder_conf_parses_as_pynixd_settings_with_the_initiator_on() -> Non
     assert initiator.enabled
     assert initiator.join_ticket == Path("/etc/pynixd/join-ticket.json")
     assert initiator.max_jobs == 4
+
+
+def test_a_ticket_s_plugins_reach_the_local_store() -> None:
+    ticket = JoinTicket(token="t", system_features=["impure-cache"], derivation_plugins=[{"kind": "impure-cache"}])
+    settings = install.builder_settings(ticket)
+    conf = install.pynixd_conf(False, settings.initiator, settings.derivation_plugins)
+    assert [spec.kind for spec in _local(conf).derivation_plugins] == ["impure-cache"]
+    assert _local(install.pynixd_conf(False, settings.initiator)).derivation_plugins == ()
+
+
+def _local(conf: dict[str, object]) -> LocalSocketStoreSpec:  # object: JSON, which `PynixdSettings` parses
+    local = PynixdSettings.model_validate_json(json.dumps(conf)).stores["local"]
+    assert isinstance(local, LocalSocketStoreSpec)
+    return local
 
 
 def test_a_conf_without_the_initiator_keeps_it_off() -> None:
@@ -145,9 +159,9 @@ def test_a_missing_variable_is_named() -> None:
 
 
 def test_a_ticket_gives_the_builder_its_features_and_slots() -> None:
-    initiator, extra = install.builder_settings(JoinTicket(token="t", system_features=["gha", "kvm"], max_jobs=3))
-    conf = install.pynixd_conf(False, initiator)
+    builder = install.builder_settings(JoinTicket(token="t", system_features=["gha", "kvm"], max_jobs=3))
+    conf = install.pynixd_conf(False, builder.initiator)
     settings = PynixdSettings.model_validate_json(json.dumps(conf)).reverse_initiator
     assert (settings.join_ticket, settings.max_jobs) == (install.JOIN_TICKET, 3)
-    assert extra == "extra-system-features = gha kvm\n"
-    assert install.builder_settings(JoinTicket(token="t"))[1] == ""
+    assert builder.extra_conf == "extra-system-features = gha kvm\n"
+    assert install.builder_settings(JoinTicket(token="t")).extra_conf == ""

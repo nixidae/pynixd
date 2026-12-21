@@ -168,10 +168,13 @@ async def test_a_ready_mac_gets_one_bootstrap_job_that_carries_the_ticket_in_its
     assert entry["ticket"] is None, "a used ticket is not kept"
 
 
-def test_the_builder_files_are_what_the_installer_writes_from_the_same_ticket() -> None:
-    initiator, extra = builder_files(TICKET)
-    expected_initiator, expected_extra = install.builder_settings(JoinTicket.model_validate_json(TICKET))
-    assert (json.loads(initiator), extra) == (expected_initiator, expected_extra)
+@pytest.mark.parametrize("plugins", [[], [{"kind": "impure-cache"}]])
+def test_the_builder_files_are_what_the_installer_writes_from_the_same_ticket(plugins: list[object]) -> None:
+    ticket = json.dumps({**json.loads(TICKET), "derivation_plugins": plugins})
+    initiator, extra, plugin_file = builder_files(ticket)
+    expected = install.builder_settings(JoinTicket.model_validate_json(ticket))
+    assert (json.loads(initiator), extra) == (expected.initiator, expected.extra_conf)
+    assert (json.loads(plugin_file) if plugin_file else []) == expected.derivation_plugins
 
 
 async def test_a_session_the_provider_did_not_start_is_never_listed_or_ended(

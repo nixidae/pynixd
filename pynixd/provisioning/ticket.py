@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from typing import Final
+from typing import Any, Final
 
 import nacl.exceptions
 import nacl.utils
@@ -46,6 +46,9 @@ class JoinTicket(BaseModel):
     image, declares them; the builder's pynixd does not read them."""
     max_jobs: int | None = None
     """The pool's slots, for the same machine set-up."""
+    derivation_plugins: list[dict[str, Any]] = []  # Any: `DerivationPluginSpec`'s JSON, which the installer passes on
+    """The pool's plugins, for the same machine set-up: the builder's store loads them. The ticket keeps them as
+    JSON, so that this module stays free of pynixd's configuration and the installer of pydantic models."""
 
 
 class Lease(BaseModel):

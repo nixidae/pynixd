@@ -63,7 +63,12 @@ sudo mkdir -p /etc/pynixd
 printf '%s' "$PYNIXD_TICKET" | sudo sh -c 'umask 077 && cat > /etc/pynixd/join-ticket.json'
 printf '%s' "$PYNIXD_INITIATOR" | sudo sh -c 'cat > /etc/pynixd/reverse-initiator.json'
 printf '%s' "$PYNIXD_EXTRA_CONF" | sudo sh -c 'cat > /etc/pynixd/extra-nix.conf'
-sudo /nix/.pynixd/install --reverse-initiator /etc/pynixd/reverse-initiator.json --extra-conf /etc/pynixd/extra-nix.conf
+plugins=()
+if [ -n "$PYNIXD_PLUGINS" ]; then
+  printf '%s' "$PYNIXD_PLUGINS" | sudo sh -c 'cat > /etc/pynixd/derivation-plugins.json'
+  plugins=(--derivation-plugins /etc/pynixd/derivation-plugins.json)
+fi
+sudo /nix/.pynixd/install --reverse-initiator /etc/pynixd/reverse-initiator.json --extra-conf /etc/pynixd/extra-nix.conf "${plugins[@]}"
 """
 """The job that makes a fresh Mac a builder. The ticket travels in the job's environment, never its command
 line or output. Its file is made under umask 077, so no other user can read it at any moment.
@@ -102,8 +107,9 @@ class State(BaseModel):
     """By request key."""
 
 
-def builder_files(ticket: str) -> tuple[str, str]:
-    """The reverse initiator settings and the `nix.conf` lines of a builder set up from *ticket*.
+def builder_files(ticket: str) -> tuple[str, str, str]:
+    """The reverse initiator settings, the `nix.conf` lines and the derivation plugins (empty for none) of a builder
+    set up from *ticket*.
 
     The same as the installer's `builder_settings`, which the installer tarball holds and pynixd does not.
     """
@@ -115,7 +121,8 @@ def builder_files(ticket: str) -> tuple[str, str]:
     if parsed.max_jobs is not None:
         initiator["max_jobs"] = parsed.max_jobs
     extra = f"extra-system-features = {' '.join(parsed.system_features)}\n" if parsed.system_features else ""
-    return json.dumps(initiator), extra
+    plugins = json.dumps(parsed.derivation_plugins) if parsed.derivation_plugins else ""
+    return json.dumps(initiator), extra, plugins
 
 
 def start_body(template: NomacTemplateSettings) -> dict[str, object]:  # object: the start's JSON
@@ -271,7 +278,7 @@ class NomacProvider:
         if entry.ticket is None or entry.session_id is None:
             return False
         template = self._template(entry.template)
-        initiator, extra = builder_files(entry.ticket)
+        initiator, extra, plugins = builder_files(entry.ticket)
         status, body = await self._call(
             "POST",
             f"/mac/sessions/{entry.session_id}/jobs",
@@ -283,6 +290,7 @@ class NomacProvider:
                     "PYNIXD_TICKET": entry.ticket,
                     "PYNIXD_INITIATOR": initiator,
                     "PYNIXD_EXTRA_CONF": extra,
+                    "PYNIXD_PLUGINS": plugins,
                     "PYNIXD_INSTALLER": template.installer_url,
                     "PYNIXD_VOLUME": template.volume_format,
                 },
