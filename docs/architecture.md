@@ -109,7 +109,7 @@ this table to the declarations.
 | `darwin_build_vm` | sandboxed darwin builds in a macOS guest |
 | `sibling_sandbox` | sandboxed builds in a Kubernetes pod's sandbox container |
 | `runner_sandbox` | each build in a Kubernetes pod's runner container, which nixkube's NRI plugin makes the sandbox |
-| `derivation_plugins` | plugins that change the sandbox of a derivation that requires their feature, such as `containerfile` |
+| `derivation_plugins` | plugins that change the sandbox of a derivation that requires their feature: `containerfile` (`design/containerfile`), `impure-cache` (`design/impure-cache`); a provisioning pool gives them to its builders |
 | `postgres` | the store database on a PostgreSQL server; no daemon |
 | `roots_host_root` | GC root targets outside the store read under the host's `/`, for a host store served from a pod |
 
