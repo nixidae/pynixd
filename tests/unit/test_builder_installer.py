@@ -48,17 +48,6 @@ def test_a_builder_conf_parses_as_pynixd_settings_with_the_initiator_on() -> Non
     assert initiator.max_jobs == 4
 
 
-def test_a_builder_with_the_impure_cache_feature_loads_its_plugin() -> None:
-    initiator = {"join_ticket": "/etc/pynixd/join-ticket.json", "system_features": ["aws-spot-big", "impure-cache"]}
-    settings = PynixdSettings.model_validate_json(json.dumps(install.pynixd_conf(False, initiator)))
-    plugins = settings.stores["local"].derivation_plugins
-    assert [p.factory for p in plugins] == ["pynixd_store.builder.impure_cache:make"]
-
-    plain = {"join_ticket": "/etc/pynixd/join-ticket.json", "system_features": ["aws-spot-big"]}
-    settings = PynixdSettings.model_validate_json(json.dumps(install.pynixd_conf(False, plain)))
-    assert settings.stores["local"].derivation_plugins == ()
-
-
 def test_a_conf_without_the_initiator_keeps_it_off() -> None:
     assert not PynixdSettings.model_validate_json(json.dumps(install.pynixd_conf(False))).reverse_initiator.enabled
 

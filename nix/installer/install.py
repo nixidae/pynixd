@@ -60,9 +60,6 @@ BUILD_GID: Final = 350
 FIRST_BUILD_UID: Final = 351
 BUILD_USERS: Final = 32
 SOCKET_WAIT: Final = 60.0
-# A builder whose features name the research impure-cache plugin's loads it (`builder/impure_cache.py`).
-IMPURE_CACHE_FEATURE: Final = "impure-cache"
-IMPURE_CACHE_FACTORY: Final = "pynixd_store.builder.impure_cache:make"
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,16 +139,14 @@ def pynixd_conf(
     With *gha_cache*, also the job's GitHub Actions cache, from `GHA_CACHE_CREDENTIALS`. With
     *reverse_initiator*, the machine is a builder: pynixd dials a controller and registers this store.
     """
-    local: dict[str, object] = {
-        "type": "local-socket",
-        "store_path": "/",
-        # A store at `/` reads as the machine's own daemon's unless it says otherwise.
-        "managed": True,
+    stores: dict[str, object] = {
+        "local": {
+            "type": "local-socket",
+            "store_path": "/",
+            # A store at `/` reads as the machine's own daemon's unless it says otherwise.
+            "managed": True,
+        },
     }
-    features = reverse_initiator.get("system_features") if reverse_initiator is not None else None
-    if isinstance(features, list) and IMPURE_CACHE_FEATURE in features:
-        local["derivation_plugins"] = [{"kind": "python", "factory": IMPURE_CACHE_FACTORY}]
-    stores: dict[str, object] = {"local": local}
     if gha_cache:
         stores["gha-cache"] = {"type": "gha-cache", "credentials_file": str(GHA_CACHE_CREDENTIALS)}
     conf: dict[str, object] = {
