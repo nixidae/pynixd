@@ -636,7 +636,11 @@ class SSHNixWriter(NixWriter):
         self.writer.write(data)
 
     async def _drain_transport(self) -> None:
-        await self.writer.drain()
+        # asyncssh re-raises the connection's error here, which is no OSError: the reader's EOFError has its twin.
+        try:
+            await self.writer.drain()
+        except ssh_connection_lost():
+            raise BrokenPipeError("SSH connection lost") from None
 
     def _transport_is_dirty(self) -> bool:
         return self.writer.channel.get_write_buffer_size() > 0
