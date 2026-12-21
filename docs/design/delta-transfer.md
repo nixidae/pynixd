@@ -1,0 +1,227 @@
+# Delta transfer: send only the files the receiver lacks
+
+Status: investigation, 2026-12-21 (nixidae/nixidae#1976). Not built. Open
+decisions are at the end.
+
+## The problem
+
+A store path is the unit of transfer. One changed file gives a new store
+path, and `stream_paths_store_to_store` sends its whole NAR again. A
+Chromium source tree is about 12 GB. One patch to it sends 12 GB to each
+builder, and the builder writes most of the 12 GB again.
+
+A store with `auto-optimise-store` already holds each distinct file once,
+under `.links/<nix32 of the file's NAR SHA-256>`. The name covers the type,
+the executable bit and the content (`nar_fs.nar_sha256`, `_symlink_name`).
+So the receiver can say which files of a new path it already holds, and the
+sender can skip them.
+
+## Measurements
+
+dynhetz, btrfs, `.links` with 2.48M entries. The script and its output are
+in a comment on nixidae/nixidae#1976. The first hash round read a cold
+cache as far as a user can make one (no `drop_caches`).
+
+| 41k-file source tree, 723 MB | value | per file |
+| --- | --- | --- |
+| files, unique digests | 38 851, 37 269 | |
+| files with no `.links` entry | 2 (1.6 KB) | |
+| manifest (name, kind, size, digest), raw / zstd | 2.56 MB / 1.22 MB | 66 B / 31 B |
+| sender: walk, `lstat`, inode to digest (1) | 1.03 s | 26 µs |
+| receiver: `link(2)` of every file (2) | 0.89 s | 23 µs |
+| receiver: NAR hash of the tree (`dump_path`), cold / warm | 4.93 s / 0.94 s | 96 µs cold penalty |
+
+1. From a map made by one listing of `.links` (1.1 s), not from
+   `LinkTables.named` and the `stat` check below.
+2. A floor: links into a fresh directory, not lookups in a 2.5M-entry
+   `.links`. The user-owned stores under `~/dedup-bench` allow the real
+   measurement.
+
+A 6.8 GB tree of 9 large files hashes in 6.2-6.4 s in both rounds, about
+1.1 GB/s. So the cold penalty follows the file count, not the bytes.
+
+For a tree of B bytes and F files, one file changed:
+
+| step | today (full NAR) | delta |
+| --- | --- | --- |
+| network | B | 31 B × F of manifest, plus the changed file |
+| sender reads | B | nothing (the index names each digest) |
+| receiver writes | the files above 64 KiB (67% of the bytes in the 41k tree) | the changed file |
+| receiver reads to check `narHash` | nothing extra (hashed as it streams) | B / 1.1 GB/s, plus 96 µs × F when cold |
+| per-file metadata | | 49 µs × F (walk and link) |
+
+For Chromium, B = 12 GB gives 11 s of hashing plus the per-file terms. F is
+not measured. On a WAN link (dynhetz to sg1 or to shitbox) the delta wins
+by minutes. On 10 Gbit/s with a cold receiver cache, the check read can
+cost as much as the network saves. A measurement on the real hop sets the
+threshold.
+
+## Which stores can take part
+
+The receiver must own its store directory and keep `.links`: a pynixd
+engine store (`managed = true`) with `auto-optimise-store`. The sender
+only reads files, so any pynixd store can send, a relay too. A Nix client
+and a nix-daemon receiver speak none of the ops; they keep the NAR route.
+A bucket store has no files and is out.
+
+In croshome on 2026-12-21:
+
+- dynhetz and hetztop: `managed = true` and `auto-optimise-store = true`.
+  Both can receive.
+- shitbox: `managed = true`, and no `auto-optimise-store` in its
+  configuration. It can send. It cannot receive until it optimises.
+- sg1's pynixd and its reverse builders: their configuration is not in
+  croshome. A reverse builder runs `nix-daemon --stdio`, which forwards to
+  the builder's pynixd, so the ops reach it.
+
+## The shape
+
+### Push: the local store sends to a remote pynixd (builder inputs)
+
+One extension op, `AddDelta(info, manifest)`, with an answer in the middle.
+Both ends are pynixd, so the op may do what Nix's ops do not:
+
+1. The sender writes the request and the manifest: the NAR's tree, with
+   each regular file and symlink given by its digest instead of its content.
+   Small files may stay inline (threshold to measure).
+2. The receiver creates a `TempDir` (as `stage_into_place` does), makes the
+   directories, and `link(2)`s each digest it holds from `.links` into its
+   place. Each refusal that `nar_fs._HIT_REFUSED` names (`ENOENT`,
+   `EMLINK`, `ENOSPC`) and each size or type that does not match (as
+   `_place_held` checks) is a miss. The receiver writes the indexes of the
+   missing digests back on the same connection.
+3. The sender writes the content of each missing digest once, framed, in
+   manifest order. A digest that occurs twice in the path is sent once and
+   linked for the rest.
+4. The receiver checks each received file against its digest, hashes the
+   finished tree, compares `narHash` (and the content address of a CA
+   path), then places and registers it with the code that exists today.
+   Then the usual stderr stream and response.
+
+The stage lives in the handler, so the handler's `finally` removes it, as
+in `stage_into_place`. A handler that streams overrides `handle` and reads
+`ctx.proxy.r` (`AddToStoreNar` does). The sender holds one pooled
+connection for the op. The other shape is two ops with the stage held in
+the session; it needs a stage id and a lifetime rule, and gains nothing.
+
+### Pull: the local store takes from a remote pynixd (builder outputs, backend pulls)
+
+1. `AddTempRoot` on the remote for the path (the op exists; the root
+   belongs to the session).
+2. Extension op `QueryManifest(path)`: the manifest of step 1 above.
+3. The local store stages it as in step 2 above, with no round trip.
+4. Extension op `ReadFiles(path, indexes)`: the framed contents of the
+   missing files. Then step 4 above.
+
+Both directions use one manifest format, one staging function and one
+check. Only the wire ops differ.
+
+## Who may call the ops
+
+`Role.ADMIN` only, refused with `ClosingError` before `startWork`, as
+`PynixdCollectGarbage` and `SignPathInfo` refuse. The reasons:
+
+- A `.links` name is the NAR hash of a one-file path. A caller who knows a
+  digest but not the content could add a content-addressed one-file path
+  with that hash, have the receiver link the content, and read it back.
+- The miss list tells the caller whether the receiver holds a given file.
+
+An untrusted client keeps the NAR route. The peers that move large paths
+(central and its builders) connect as admins.
+
+## Where it plugs in
+
+- **Stage.** `add.Stage` is a function from a staging directory to
+  `Staged`. A third stage beside `nar_stage` and `tree_stage` builds the
+  tree from a manifest, hits and received files. `refuse_nar`,
+  `refuse_ca`, `_move_into_place`, `link_named` and `LinkTables.record`
+  stay as they are. The received files go into `InlineLinks.missed`, so the
+  placement links them by name without reading them again. The stage needs
+  a pause between its two halves (the miss list goes to the peer), so it is
+  two calls, not one.
+- **Abilities.** `ManifestSource` (gives a manifest and files by digest)
+  and `ManifestSink` (stages from a manifest). An engine store with
+  `.links` has both; another local store has the source half. A daemon
+  store has them only when the peer named the ops as features in the
+  handshake: pynixd offers `get_extension_features()` there
+  (`connection.py`, `proxy.py`), and nix-daemon names none.
+- **Transfer.** `_stream_checked` keeps the references-first order. It
+  splits the ordered list into runs: a path at or above the threshold, with
+  a source and a sink that can, goes by delta; each run of other paths
+  stays one `AddMultipleToStore`. `Flights`, the self-heal rounds and
+  `remember_copied` apply per path as now. The metrics count the bytes that
+  crossed, not `nar_size`.
+- **Fallback.** Any error in the delta route sends that path's NAR. A
+  failed `narHash` check after a delta also falls back once, and is logged.
+
+## Pinning: why the receiver's hits cannot vanish
+
+A hit is a hard link from `.links` into the flocked `TempDir`. The link
+itself is the pin: the inode now has a name the collector does not delete.
+
+- The collector skips a locked `tmp-` directory (`collector.py`,
+  `lock_tmp_dir`).
+- `collect.unlink_named` unlinks an entry when `stat` shows one link.
+  If the stage links after that `stat` and before the unlink, the staged
+  file keeps the inode and the content. Only the `.links` name goes, and
+  the next `OptimiseStore` makes it again. If the stage links after the
+  unlink, `link(2)` fails with `ENOENT` and the file is sent. Both outcomes
+  are correct. `InlineLinks` hits have the same race today.
+
+Temp roots on the store paths that own each digest are the other option.
+They need a digest-to-store-path index. None exists: `PynixdLink` maps
+inode to digest. Such an index must change on every import and every
+collection, and a root holds the whole path when the transfer needs one
+file.
+
+On the sender, temp roots are the right tool: a pull roots the source path
+on the remote for the session's life.
+
+## Verification
+
+SHA-256 does not compose, so file digests do not give `narHash`. The
+receiver must read every byte of the finished tree to check it, as
+`tree_stage` does. The alternative is to register a `narHash` that pynixd
+never computed, which trusts that every `.links` entry still holds the
+content its name says. The check also catches a stale sender index (an
+inode that a collection freed and a new file reused). Proposed: always
+check, and make the cold read faster with read-ahead on several threads.
+
+## Sender digests
+
+- `LinkTables.named(inodes)` gives the digest of each inode in one query.
+  The table is best effort. Each answer is checked with one `stat` of
+  `.links/<name>`: the same inode means the file is that entry.
+- A file with no row or no entry (never optimised, `EMLINK`, an empty
+  file): the sender hashes it.
+- A sender with no index works too. It reads every file once to make the
+  manifest, which costs what `read_nar` costs today.
+
+## Out of scope
+
+- `repair`: it must check every entry, as `Placement.inline_links_dir` says.
+- A relay receiver. It could rebuild the full NAR from its `.links` and
+  feed it to its nix-daemon: that saves the network and not the write.
+  Later, if a relay hop carries large paths.
+
+## Open decisions
+
+1. Pins: hard links into the stage (proposed), or temp roots on the owning
+   paths with a new digest index.
+2. `narHash`: always read and check (proposed), or trust `.links` for some
+   peers.
+3. The hop: where the Chromium tree is made and where it goes, its file
+   count, and whether sg1's receivers optimise their stores.
+4. The threshold: measured on that hop. Start at 64 MiB of NAR.
+
+## Steps
+
+1. Manifest format and the sender (index, check, hash fallback), with a
+   round-trip test: manifest plus contents gives the same NAR.
+2. The manifest stage, used in-process between two engine stores, with
+   tests for a hit, a miss, a duplicate digest, `ENOENT` at link time and a
+   wrong digest.
+3. The extension ops, the admin check and the abilities.
+4. The transfer split, fallback and metrics; a guest test with two pynixd
+   engine stores, one changed file in a large path, bytes moved asserted.
+5. Measure on the real hop and set the threshold.

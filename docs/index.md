@@ -29,6 +29,7 @@ design/build-pods
 design/build-pod-isolation
 design/containerfile
 design/daemonless
+design/delta-transfer
 design/liveness
 design/store-architecture
 design/store-engine
