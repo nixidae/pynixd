@@ -440,6 +440,40 @@ def record_store_transfer(
     path_child.inc(paths)
 
 
+# The paths of a store-to-store copy that went as a delta (`docs/design/delta-transfer.md`). Their NAR bytes count in
+# `pynixd_store_transfer_nar_bytes_total` as well; the files that crossed are what the link carried. One `.inc()` per
+# path, like the series above.
+
+STORE_DELTA_NAR_BYTES = Counter(
+    "pynixd_store_delta_nar_bytes_total",
+    "NAR bytes of the paths a copy sent as a delta",
+    ["store_id", "direction"],
+)
+
+STORE_DELTA_CROSSED_BYTES = Counter(
+    "pynixd_store_delta_crossed_bytes_total",
+    "File bytes that crossed for the paths a copy sent as a delta",
+    ["store_id", "direction"],
+)
+
+STORE_DELTA_FALLBACKS = Counter(
+    "pynixd_store_delta_fallbacks_total",
+    "Paths whose delta failed, so the copy sent the NAR",
+    ["store_id", "direction"],
+)
+
+
+def record_delta(store_id: str, direction: Literal["in", "out"], nar_bytes: int, crossed: int) -> None:
+    """Count one path that a copy sent as a delta: its NAR size, and the bytes of the files that crossed."""
+    STORE_DELTA_NAR_BYTES.labels(store_id=store_id, direction=direction).inc(nar_bytes)
+    STORE_DELTA_CROSSED_BYTES.labels(store_id=store_id, direction=direction).inc(crossed)
+
+
+def record_delta_fallback(store_id: str, direction: Literal["in", "out"]) -> None:
+    """Count one path whose delta failed, so the copy sent its NAR."""
+    STORE_DELTA_FALLBACKS.labels(store_id=store_id, direction=direction).inc()
+
+
 # --- Connection pools ---
 
 POOL_CONNECTIONS_CREATED = Counter(

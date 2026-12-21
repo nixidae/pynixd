@@ -229,14 +229,25 @@ An untrusted client keeps the NAR route. The peers that move large paths
   `daemon_delta.pull_delta` adds the path to `delta_sink`'s store, rooted
   by the caller's `WriteClient`, and answers the bytes of the files that
   crossed.
-- **Transfer.** `_stream_checked` keeps the references-first order. It
-  splits the ordered list into runs: a path at or above the threshold, with
-  a source and a sink that can, goes by delta; each run of other paths
+- **Transfer.** `delta_route.delta_route(src, dst)` gives a copy its delta
+  route: a push when `src` gives deltas and `dst` is a daemon store that
+  takes them, a pull when `src` is a daemon store that gives them and `dst`
+  takes them, else none. `_stream_checked` keeps the references-first
+  order and splits it (`transfer.runs`): a path whose NAR is at least
+  `DELTA_MIN_NAR_SIZE` goes alone by delta, and each run of other paths
   stays one `AddMultipleToStore`. `Flights`, the self-heal rounds and
-  `remember_copied` apply per path as now. The metrics count the bytes that
-  crossed, not `nar_size`.
-- **Fallback.** Any error in the delta route sends that path's NAR. A
-  failed `narHash` check after a delta also falls back once, and is logged.
+  `remember_copied` apply as before.
+- **Metrics.** `pynixd_store_transfer_nar_bytes_total` counts every path's
+  `nar_size`, a delta's too. Per peer and direction,
+  `pynixd_store_delta_nar_bytes_total` counts the NAR bytes of the paths
+  that went by delta, `pynixd_store_delta_crossed_bytes_total` the file
+  bytes that crossed for them, and `pynixd_store_delta_fallbacks_total` the
+  deltas that failed.
+- **Fallback.** `push_delta` and `pull_delta` raise every failure of the
+  exchange as `DeltaError` (`delta.failing_as_delta`): a peer or a
+  connection that breaks, a refusal, a digest or `narHash` mismatch. The
+  copy logs `delta_fell_back_to_nar` and sends that path's NAR.
+  Cancellation, and an error outside those classes (a bug), pass through.
 
 ## Pinning: why the receiver's hits cannot vanish
 
@@ -366,7 +377,10 @@ Open:
    and only with `auto-optimise-store`. Tests show a store without it, a
    client that is not an administrator, and a nix-daemon peer see no delta
    op, and that a collection between the two push ops frees no hit.
-4. The transfer split, fallback and metrics.
+4. Done: the transfer split, the fallback and the metrics, with tests for
+   a push and a pull through a copy, a path under the threshold, a refused
+   push and a refused pull that fall back to the NAR, and a nix-daemon peer
+   with no route.
 5. A vivarium test with two pynixd guests and engine stores. One changed
    file in a large path: it asserts the bytes that crossed, compares the
    time with the NAR route, and runs a collection on the receiver while a

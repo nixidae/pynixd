@@ -14,9 +14,11 @@ from pynixd_store.source import Pieces
 from pynixd_store.store_path import StorePath
 
 from .. import metrics
+from ..delta import DeltaError
 from ..exceptions import BackendError, leaves
 from ..session import detached
 from .abilities import WritableStore, require
+from .delta_route import DELTA_MIN_NAR_SIZE, delta_route
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterable, Iterator
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
     from pynixd_store.source import Source
 
     from .base import Store
+    from .delta_route import DeltaRoute
 
 
 log = structlog.get_logger(__name__)
@@ -138,6 +141,7 @@ async def stream_paths_store_to_store(
     substitute: bool = False,
     flights: Flights | None = None,
     admit: Callable[[ValidPathInfo], bool] | None = None,
+    delta_min_nar_size: int = DELTA_MIN_NAR_SIZE,
 ) -> int:
     """Copy paths from src store to dst via streaming, querying closure first.
 
@@ -160,6 +164,9 @@ async def stream_paths_store_to_store(
     With *admit*, a path of the closure that dst lacks and *admit* refuses fails the copy before any byte
     moves: a build pod's outputs may refer only to paths central holds or that it takes from a pod
     (``build_grant.admitted``, nixidae/nixidae#1560).
+
+    A path with a NAR of at least *delta_min_nar_size* goes as a delta when both ends can
+    (:func:`~pynixd.store.delta_route.delta_route`), and as a NAR when the delta fails.
 
     Answers the NAR bytes it moved.
     """
@@ -212,7 +219,9 @@ async def stream_paths_store_to_store(
             raise BackendError(f"{src.store_id} may not add {', '.join(foreign[:_UNSIZED_PATHS_NAMED])}")
         try:
             with flights.carrying(dst.store_id, to_transfer) if flights is not None else contextlib.nullcontext():
-                moved = await _stream_checked(src, dst, to_transfer, cancel_event, peer_store_id, direction)
+                moved = await _stream_checked(
+                    src, dst, to_transfer, cancel_event, peer_store_id, direction, delta_min_nar_size
+                )
         except Exception as e:
             refused = _refused_as_invalid(e)
             healed = [info for info in closure if str(info.path) == refused and info.path in check_paths_set]
@@ -241,6 +250,7 @@ async def _stream_checked(
     cancel_event: anyio.Event | None,
     peer_store_id: str | None,
     direction: Literal["in", "out"] | None,
+    delta_min_nar_size: int,
 ) -> int:
     """Steps 3 and 4 of :func:`stream_paths_store_to_store` for one selection, answering the NAR bytes moved."""
     if not to_transfer:
@@ -262,21 +272,87 @@ async def _stream_checked(
             f"so {dst.store_id} cannot be told how much to read. A size of zero means unknown.",
         )
 
-    # 3. Stream the missing paths: each NAR is the source's `read_nar`, on the route the source picks, and *dst*
-    # adds them all as one AddMultipleToStore, on the route it picks. The source's pool gives each read the
-    # connection that the read before it gave back.
+    # 3. Stream the missing paths. A run of paths goes as one AddMultipleToStore: each NAR is the source's `read_nar`,
+    # on the route the source picks, and *dst* adds them on the route it picks. The source's pool gives each read the
+    # connection that the read before it gave back. A large path goes alone as a delta when both ends can.
+    route = delta_route(src, dst, min_nar_size=delta_min_nar_size)
+    sent: list[ValidPathInfo] = []
     with detached():
-        await require(dst, WritableStore).add_multiple_to_store(
-            len(to_transfer), _nars_of(src, to_transfer, cancel_event), dont_check_sigs=True
-        )
+        for by_delta, run in runs(to_transfer, route.takes if route is not None else None):
+            if cancel_event and cancel_event.is_set():
+                log.info("stream_paths_transfer_cancelled")
+                break
+            if by_delta and route is not None:
+                await _send_delta(route, src, dst, run[0], cancel_event, peer_store_id, direction)
+            else:
+                await _send_nars(src, dst, run, cancel_event)
+            sent += run
 
-    moved = sum(info.info.nar_size for info in to_transfer)
+    moved = sum(info.info.nar_size for info in sent)
     if peer_store_id is not None and direction is not None:
-        metrics.record_store_transfer(peer_store_id, direction, moved, len(to_transfer))
+        metrics.record_store_transfer(peer_store_id, direction, moved, len(sent))
 
     # 4. Update destination store's knowledge.
-    dst.remember_copied(to_transfer)
+    dst.remember_copied(sent)
     return moved
+
+
+def runs(
+    infos: list[ValidPathInfo], by_delta: Callable[[ValidPathInfo], bool] | None
+) -> Iterator[tuple[bool, list[ValidPathInfo]]]:
+    """*infos* in their order, as runs for one AddMultipleToStore each and single paths that go *by_delta*.
+
+    The order holds: a path's references stay before it, as :func:`_referenced_first` placed them.
+    """
+    run: list[ValidPathInfo] = []
+    for info in infos:
+        if by_delta is not None and by_delta(info):
+            if run:
+                yield False, run
+                run = []
+            yield True, [info]
+        else:
+            run.append(info)
+    if run:
+        yield False, run
+
+
+async def _send_nars(src: Store, dst: Store, run: list[ValidPathInfo], cancel_event: anyio.Event | None) -> None:
+    await require(dst, WritableStore).add_multiple_to_store(
+        len(run), _nars_of(src, run, cancel_event), dont_check_sigs=True
+    )
+
+
+async def _send_delta(
+    route: DeltaRoute,
+    src: Store,
+    dst: Store,
+    info: ValidPathInfo,
+    cancel_event: anyio.Event | None,
+    peer_store_id: str | None,
+    direction: Literal["in", "out"] | None,
+) -> None:
+    """*info*'s path as a delta, else as a NAR: a peer that breaks the exchange costs the files sent so far."""
+    try:
+        crossed = await route.send(info)
+    except DeltaError as error:
+        log.warning(
+            "delta_fell_back_to_nar",
+            src=src.store_id,
+            dst=dst.store_id,
+            path=str(info.path),
+            way=route.direction,
+            error=str(error),
+        )
+        if peer_store_id is not None and direction is not None:
+            metrics.record_delta_fallback(peer_store_id, direction)
+        await _send_nars(src, dst, [info], cancel_event)
+        return
+    log.debug(
+        "delta_sent", src=src.store_id, dst=dst.store_id, path=str(info.path), crossed=crossed, way=route.direction
+    )
+    if peer_store_id is not None and direction is not None:
+        metrics.record_delta(peer_store_id, direction, info.info.nar_size, crossed)
 
 
 async def _nars_of(
