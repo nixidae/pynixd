@@ -25,7 +25,7 @@ from pynixd_store.manifest import (
     encode,
     file_inodes,
     files_at,
-    first_positions,
+    link_hits,
     manifest,
     nar_from,
     read_files,
@@ -317,23 +317,30 @@ def test_content_of_the_wrong_size_is_refused(tmp_path: Path, delta: int) -> Non
 
 
 def test_a_source_reads_the_files_a_peer_names_by_position_with_a_scan_alone(tmp_path: Path) -> None:
-    """A pull names each file by its position in the manifest's items: the source maps it with :func:`scan`, which
-    hashes nothing, and the bytes it reads are the contents of the digests asked for, in their order."""
+    """A receiver names each file it lacks by its position in the manifest's items: the source maps it with
+    :func:`scan`, which hashes nothing, and the bytes it reads are the contents of the missing digests, in order."""
     root = tmp_path / "root"
     _tree(root)
     found = manifest(scan(root), links_dir=None, named={})
     contents = _contents(root)
-    asked = list(reversed(found.digests()))
 
-    positions = first_positions(found, asked)
+    pending = link_hits(tmp_path / "stage", found, None)
 
-    assert [found.items[position].digest for position in positions] == asked
-    assert b"".join(read_files(files_at(scan(root), positions))) == b"".join(contents[digest] for digest in asked)
+    assert list(pending.wanted) == list(found.digests())
+    assert pending.size == sum(found.digests().values())
+    sent = b"".join(read_files(files_at(scan(root), pending.positions)))
+    assert sent == b"".join(contents[digest] for digest in pending.wanted)
 
 
 @pytest.mark.parametrize(
     ("positions", "message"),
-    [([99], "out of range"), ([-1], "out of range"), ([2, 2], "given twice"), ([0], "not a regular file")],
+    [
+        ([99], "out of range"),
+        ([-1], "out of range"),
+        ([2, 2], "out of order"),
+        ([4, 2], "out of order"),
+        ([0], "not a regular file"),
+    ],
 )
 def test_a_position_that_names_no_file_of_the_scan_is_refused(
     tmp_path: Path, positions: list[int], message: str

@@ -4,12 +4,18 @@ These operations intentionally do not belong to the reusable Nix daemon
 protocol package: upstream Nix daemons do not define their opcodes.
 """
 
-from .add_delta import (
-    AddDeltaRequest as AddDeltaRequest,
-    AddDeltaResponse as AddDeltaResponse,
-    AddDeltaWanted as AddDeltaWanted,
+from .delta import (
+    AddDeltaFilesRequest as AddDeltaFilesRequest,
+    AddDeltaFilesResponse as AddDeltaFilesResponse,
     DeltaCodec as DeltaCodec,
     DeltaSinkRequest as DeltaSinkRequest,
+    DeltaSourceRequest as DeltaSourceRequest,
+    QueryDeltaManifestRequest as QueryDeltaManifestRequest,
+    QueryDeltaManifestResponse as QueryDeltaManifestResponse,
+    QueryDeltaMissingRequest as QueryDeltaMissingRequest,
+    QueryDeltaMissingResponse as QueryDeltaMissingResponse,
+    ReadDeltaFilesRequest as ReadDeltaFilesRequest,
+    ReadDeltaFilesResponse as ReadDeltaFilesResponse,
 )
 from .probe_features import ProbeFeaturesRequest as ProbeFeaturesRequest, ProbeFeaturesResponse as ProbeFeaturesResponse
 from .probe_systems import ProbeSystemsRequest as ProbeSystemsRequest, ProbeSystemsResponse as ProbeSystemsResponse
@@ -31,12 +37,5 @@ from .query_closure_with_info import (
 from .query_derivation_output_map_batch import (
     DerivationOutputMapBatchResponse as DerivationOutputMapBatchResponse,
     QueryDerivationOutputMapBatchRequest as QueryDerivationOutputMapBatchRequest,
-)
-from .read_delta import (
-    DeltaSourceRequest as DeltaSourceRequest,
-    QueryManifestRequest as QueryManifestRequest,
-    QueryManifestResponse as QueryManifestResponse,
-    ReadFilesRequest as ReadFilesRequest,
-    ReadFilesResponse as ReadFilesResponse,
 )
 from .sign_path_info import SignPathInfoRequest as SignPathInfoRequest, SignPathInfoResponse as SignPathInfoResponse

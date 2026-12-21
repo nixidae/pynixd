@@ -46,7 +46,8 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.add import ImportSettings
     from pynixd_store.engine import StoreEngine
-    from pynixd_store.manifest import Fetch, Manifest
+    from pynixd_store.manifest import Manifest
+    from pynixd_store.open_delta import OpenDelta
     from pynixd_store.payload import Payload
     from pynixd_store.source import Source
 
@@ -315,23 +316,32 @@ class EngineWrites:
         )
         meter.finish()
 
-    async def add_delta(
-        self, write: Write, found: Manifest, fetch: Fetch, *, dont_check_sigs: bool, client: WriteClient
-    ) -> None:
-        """AddDelta (op 116): AddToStoreNar's route, with the files from ``.links`` and *fetch*. The client holds the
-        path already."""
+    async def open_delta(self, write: Write, found: Manifest) -> OpenDelta | None:
+        """The stage of a delta (:meth:`StoreEngine.open_delta <pynixd_store.engine.StoreEngine.open_delta>`), or
+        ``None`` when the path is valid already. The client holds the path already, and closes what it gets."""
         info = write.info
         if info is None:
-            raise ValueError("AddDelta carries its info")
+            raise ValueError("a delta carries its info")
+        await self.refuse(write)
+        if not write.repair and await self.engine.is_valid_path_uncached(str(info.path)):
+            return None
+        return await self.engine.open_delta(info, found)
+
+    async def add_delta(
+        self, write: Write, opened: OpenDelta, source: Source, *, dont_check_sigs: bool, client: WriteClient
+    ) -> None:
+        """AddToStoreNar's route, with the tree *opened* holds and the files it lacks from *source*. *client* roots the
+        path before its bytes, as for any add."""
+        info = opened.info
         await self.refuse(write)
         await self._engine_add(
             info,
-            Delta(found, fetch),
+            Delta(opened, source),
             await self.engine.settings(),
             repair=write.repair,
             dont_check_sigs=dont_check_sigs,
             client=client,
-            root=False,
+            root=True,
         )
 
     async def add_to_store_from_dump(

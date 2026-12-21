@@ -386,20 +386,10 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 
 ---
 
-### Op 116 — AddDelta (streaming request, answer mid-op)
+### Ops 116 to 119 — QueryDeltaMissing, AddDeltaFiles, QueryDeltaManifest, ReadDeltaFiles (framed bodies)
 
 ```{eval-rst}
-.. automodule:: pynixd.daemon_extensions.add_delta
-   :members:
-   :no-index:
-```
-
----
-
-### Ops 117 and 118 — QueryManifest and ReadFiles (streaming responses)
-
-```{eval-rst}
-.. automodule:: pynixd.daemon_extensions.read_delta
+.. automodule:: pynixd.daemon_extensions.delta
    :members:
    :no-index:
 ```

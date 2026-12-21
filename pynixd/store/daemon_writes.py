@@ -34,22 +34,23 @@ from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest, AddToStor
 from nix_daemon_protocol.optimise_store import OptimiseStoreRequest, OptimiseStoreResponse
 from nix_daemon_protocol.store_path import StoreBaseName
 from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResponse
-from pynixd_store.manifest import encode
+from pynixd_store.manifest import ManifestError, encode, files_at, read_files
 from pynixd_store.source import Pieces
 
-from ..delta import on_a_thread
+from ..delta import on_a_thread, read_positions
 from ..exceptions import BackendError
 from ..serde import (
-    AddDeltaRequest,
-    AddDeltaResponse,
-    AddDeltaWanted,
+    AddDeltaFilesRequest,
+    AddDeltaFilesResponse,
     AddToStoreRequest,
     DeltaCodec,
+    QueryDeltaMissingRequest,
+    QueryDeltaMissingResponse,
     StorePath,
 )
 from ..serde.context import ReadContext
 from ..session import current
-from ..wire import FramedWriter, send_framed, send_raw
+from ..wire import FramedReader, FramedWriter, send_framed, send_raw
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
@@ -223,40 +224,49 @@ class DaemonWrites:
                 conn,
             )
 
-    async def add_delta(self, info: ValidPathInfo, outgoing: Outgoing, *, dont_check_sigs: bool = False) -> int:
-        """AddDelta (op 116) to a pynixd that takes deltas: the manifest, then the files it lacks. Answers the bytes of
-        those files.
+    async def push_delta(self, info: ValidPathInfo, outgoing: Outgoing, *, dont_check_sigs: bool = False) -> int:
+        """QueryDeltaMissing, then AddDeltaFiles, to a pynixd that takes deltas: the manifest, then the files it lacks.
+        Answers the bytes of those files.
 
-        Each half is sent beside the read of its answer, as AddToStoreNar is. A failure after the answer leaves the
-        connection in the middle of the operation, so the pool closes it.
+        Each body is sent beside the read of its answer, as AddToStoreNar's is, so a refusal stops the send. The
+        receiver holds the path and its stage for the session, so the pool closes the connection after.
         """
-        request = AddDeltaRequest(info=info, dont_check_sigs=bool(dont_check_sigs), codec=DeltaCodec.NONE)
         logs = current().client
         options = _options_of(logs)
-        sizes = outgoing.manifest.digests()
-        digests = list(sizes)
         async with self.store.transfer_conn(options) as conn:
+            conn.holds_roots = True
             await conn.apply_options(options)
-            await conn.send_request(request)
+            await conn.send_request(QueryDeltaMissingRequest(info=info, codec=DeltaCodec.NONE))
             await conn.w.drain()
             async with Pieces(on_a_thread(encode(outgoing.manifest))) as manifest:
-                wanted = await _answer_beside_send(
+                missing = await _answer_beside_send(
                     lambda go_on: send_framed(manifest.read, conn.w, go_on=go_on),
-                    lambda: conn.read_reply(AddDeltaWanted, ReadContext.from_conn(conn, sink=logs)),
+                    lambda: conn.read_reply(QueryDeltaMissingResponse, ReadContext.from_conn(conn, sink=logs)),
                     conn,
                 )
-            if any(not 0 <= index < len(digests) for index in wanted.indexes) or len(set(wanted.indexes)) != len(
-                wanted.indexes
-            ):
-                raise BackendError(f"{self.store.store_id} asked for digests the manifest of '{info.path}' lacks")
-            asked = [digests[index] for index in wanted.indexes]
-            async with Pieces(on_a_thread(outgoing.contents(asked))) as contents:
+            if missing.valid:
+                return 0
+            positions = await read_positions(FramedReader(conn.r))
+
+            def files_and_size() -> tuple[list[tuple[bytes, int]], int]:
+                files = files_at(outgoing.scanned, positions)
+                return files, sum(size for _, size in files)
+
+            try:
+                files, size = await anyio.to_thread.run_sync(files_and_size)
+            except ManifestError as error:
+                raise BackendError(f"{self.store.store_id} asked for files of '{info.path}': {error}") from error
+            await conn.send_request(
+                AddDeltaFilesRequest(path=info.path, dont_check_sigs=bool(dont_check_sigs), codec=DeltaCodec.NONE)
+            )
+            await conn.w.drain()
+            async with Pieces(on_a_thread(read_files(files))) as contents:
                 await _answer_beside_send(
                     lambda go_on: send_framed(contents.read, conn.w, go_on=go_on),
-                    lambda: conn.read_reply(AddDeltaResponse, ReadContext.from_conn(conn, sink=logs)),
+                    lambda: conn.read_reply(AddDeltaFilesResponse, ReadContext.from_conn(conn, sink=logs)),
                     conn,
                 )
-        return sum(sizes[digest] for digest in asked)
+        return size
 
     async def add_to_store_from_dump(
         self,

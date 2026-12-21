@@ -1,4 +1,4 @@
-"""Where an add takes a path's bytes from: a NAR, a tree of files on this machine, or a manifest and a fetch.
+"""Where an add takes a path's bytes from: a NAR, a tree of files on this machine, or an open delta and its files.
 
 The engine reads none of them when the path is valid already. A content with no files (a bucket's) takes a NAR
 only, and refuses the other two with :exc:`~pynixd_store.errors.NoFiles`.
@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from .manifest import Fetch, Manifest
+    from .open_delta import OpenDelta
     from .source import Source
 
 
@@ -33,11 +33,11 @@ class Tree:
 
 @dataclass(frozen=True, slots=True)
 class Delta:
-    """The path's tree as *manifest* gives it: each file from ``.links`` when the store holds it, else from *fetch*
-    (:func:`add.manifest_stage <pynixd_store.add.manifest_stage>`)."""
+    """The path's tree held in *opened*, with its hits linked, and the files it lacks read from *source*
+    (:func:`add.delta_stage <pynixd_store.add.delta_stage>`)."""
 
-    manifest: Manifest
-    fetch: Fetch
+    opened: OpenDelta
+    source: Source
 
 
 type Payload = Nar | Tree | Delta

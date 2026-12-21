@@ -64,9 +64,9 @@ It changes nothing that Nix sees:
 - The ops are pynixd extension ops. A peer uses them only when the other
   end named them in the handshake. A Nix client or nix-daemon names none,
   so it gets the NAR route of today, byte for byte.
-- A pynixd names the receiving op and the source ops only when its store
-  has `auto-optimise-store`. Without it, a pynixd peer also takes the NAR
-  route.
+- A pynixd names the delta ops only to an administrator, and only when its
+  store has `auto-optimise-store`. Without them, a pynixd peer also takes
+  the NAR route.
 - No existing op, wire field or store format changes. A failed delta falls
   back to the NAR route for that path.
 
@@ -76,7 +76,7 @@ The receiver must own its store directory and keep `.links`: a pynixd
 engine store (`managed = true`) with `auto-optimise-store`. A pushing
 sender only reads files, so any pynixd store with files can push. A pull
 source must be an engine store with `auto-optimise-store` too: without the
-`.links` index, each `QueryManifest` would hash the whole path. A Nix client
+`.links` index, each `QueryDeltaManifest` would hash the whole path. A Nix client
 and a nix-daemon receiver speak none of the ops; they keep the NAR route.
 A bucket store has no files and is out.
 
@@ -100,52 +100,82 @@ keep `.links`, so the builder needs `auto-optimise-store`.
 
 ### Push: the local store sends to a remote pynixd (builder inputs)
 
-One extension op, `AddDelta(info, manifest)`, with an answer in the middle.
-Both ends are pynixd, so the op may do what Nix's ops do not:
+Each direction is two extension ops on one connection: a query, and an op
+that moves the files. The query holds what the second op needs for the
+rest of the session, and the pool closes the connection after, so nothing
+held reaches another client. `pynixd/daemon_extensions/delta.py` defines
+the four ops.
 
-1. The sender writes the request and the manifest: the NAR's tree, with
-   each regular file and symlink given by its digest instead of its content.
-   Small files may stay inline (threshold to measure).
-2. The receiver creates a `TempDir` (as `stage_into_place` does), makes the
-   directories, and `link(2)`s each digest it holds from `.links` into its
-   place. Each refusal that `nar_fs._HIT_REFUSED` names (`ENOENT`,
-   `EMLINK`, `ENOSPC`) and each size or type that does not match (as
-   `_place_held` checks) is a miss. The receiver writes the indexes of the
-   missing digests back on the same connection.
-3. The sender writes the content of each missing digest once, framed, in
-   manifest order. A digest that occurs twice in the path is sent once and
-   linked for the rest.
-4. The receiver checks each received file against its digest, hashes the
+| Op | No. | Body | Answer |
+| --- | --- | --- | --- |
+| `QueryDeltaMissing(info)` | 116 | framed manifest | `valid`, then framed positions |
+| `AddDeltaFiles(path, dont_check_sigs)` | 117 | framed contents | none |
+| `QueryDeltaManifest(path)` | 118 | none | `STDERR_LAST`, then framed manifest |
+| `ReadDeltaFiles(path)` | 119 | framed positions | `STDERR_LAST`, then framed contents |
+
+A position is the index of a regular file in the manifest's items. The
+receiver names each missing digest by its first file, so positions rise
+strictly, and the contents come in that order. A source maps positions with
+a scan alone and hashes nothing. Positions travel as little-endian 64-bit
+integers in a framed stream, coded on a worker thread: in a wire model's
+list, 500 000 of them took 62 ms of the event loop.
+
+### Push: the local store sends to a remote pynixd (builder inputs)
+
+1. `QueryDeltaMissing`: the sender writes the request and the manifest:
+   the NAR's tree, with each regular file given by its digest instead of
+   its content.
+2. The receiver holds the path for the session, as `AddTempRoot` does. If
+   the path is valid, it answers `valid` and nothing is open. Else it opens
+   a delta (`pynixd_store.open_delta`): a locked `TempDir`, with the
+   directories made and each digest it holds `link(2)`ed from `.links` into
+   place (`manifest.link_hits`). Each refusal that `nar_fs._HIT_REFUSED`
+   names, and each size or mode that does not match, is a miss. It answers
+   the positions of the misses. The session holds one open delta; a second
+   query replaces it.
+3. `AddDeltaFiles`: the sender writes the content of each missing digest
+   once, framed, in the order of the positions. It sends the body beside
+   the read of the answer, as AddToStoreNar does.
+4. The receiver takes the path's lock, checks validity again, moves the
+   open tree into the add's stage, and writes the files into it
+   (`manifest.write_misses`). Each must hash to its digest, and a byte past
+   the last file is refused before the path registers. Then it hashes the
    finished tree, compares `narHash` (and the content address of a CA
-   path), then places and registers it with the code that exists today.
-   Then the usual stderr stream and response.
+   path), and places and registers it with the code that exists today.
 
-The stage lives in the handler, so the handler's `finally` removes it, as
-in `stage_into_place`. A handler that streams overrides `handle` and reads
-`ctx.proxy.r` (`AddToStoreNar` does). The sender holds one pooled
-connection for the op. The other shape is two ops with the stage held in
-the session; it needs a stage id and a lifetime rule, and gains nothing.
+The open delta takes no path lock and writes no row, so a peer that never
+sends the files blocks no other add of the path. A failure in step 4 while
+contents are unread closes the session: the sender reads the error beside
+its send and stops, so a failure in the first file does not cost the rest
+of a 12 GB send. A failure after the last byte is an error reply, and the
+session goes on.
 
 ### Pull: the local store takes from a remote pynixd (builder outputs, backend pulls)
 
-One connection carries the pull:
+1. `QueryDeltaManifest`: the source holds the path for the session and
+   answers its manifest.
+2. The local store opens a delta as in step 2 above, with no round trip.
+3. `ReadDeltaFiles`: the positions of the misses. The source refuses a
+   position out of range or out of order, and one that is not a regular
+   file, before `STDERR_LAST`, and then streams the contents. The local
+   store sends no `ReadDeltaFiles` when it lacks no file. Then step 4
+   above, with this connection's stream as the contents.
 
-1. Extension op `QueryManifest(path)` (117): the source holds the path for
-   the session, as `AddTempRoot` does, and answers the manifest of step 1
-   above. The pool closes the connection after the pull, so the root is
-   the pull's alone.
-2. The local store stages it as in step 2 above, with no round trip.
-3. Extension op `ReadFiles(path, positions)` (118): the framed contents of
-   the missing files. A position is the index in the manifest's items of
-   the first regular file with a missing digest. The source maps it with a
-   scan alone and hashes nothing, so `ReadFiles` keeps no state between
-   the two ops. It refuses a position out of range, one given twice, and
-   one that is not a regular file, before `STDERR_LAST`. The local store
-   sends no `ReadFiles` when it lacks no file. Then step 4 above.
+No error fits in a stream after `STDERR_LAST`, so a failure there ends the
+session at once with nothing more written (`ResponseBroken`), and the
+puller reads the end of the stream. A failure of the local stage leaves
+contents unread, so the pool closes that connection: draining the rest
+could mean gigabytes.
 
-A failure after `STDERR_LAST` ends the session, as in `NarFromPath`. A
-failure of the local stage leaves contents unread, so the pool closes that
-connection: draining the rest could mean gigabytes.
+### What keeps each thing alive
+
+| Thing | Held by | Until |
+| --- | --- | --- |
+| The path on the pushing sender | the caller, as for a NAR read | the push ends |
+| The path on a pull source | the source session's temp root | the connection closes |
+| The path being added | the receiving session's temp root | the session ends |
+| A hit on the receiver | its hard link in the open delta | the add, or the session's end |
+| The open delta's directory | the session (`DaemonProxy.open_delta`) | the add, or the session's end |
 
 Both directions use one manifest format, one staging function and one
 check. Only the wire ops differ.
@@ -165,35 +195,40 @@ An untrusted client keeps the NAR route. The peers that move large paths
 
 ## Where it plugs in
 
+- **Open delta.** `StoreEngine.open_delta` links the hits into a locked
+  `TempDir` (`manifest.link_hits`) and answers an `OpenDelta`, which the
+  caller closes. It takes the hits from the store's own `.links`, whatever
+  a session asks of `auto-optimise-store`: that option decides how the add
+  places the files it writes.
 - **Stage.** `add.Stage` is a function from a staging directory to
-  `Staged`. A third stage beside `nar_stage` and `tree_stage` builds the
-  tree from a manifest, hits and received files. `refuse_nar`,
-  `refuse_ca`, `_move_into_place`, `link_named` and `LinkTables.record`
-  stay as they are. The received files go into `InlineLinks.missed`, so the
-  placement links them by name without reading them again. The stage is
-  one call on a worker thread. It calls `fetch` once with the digests it
-  lacks, and `fetch` sends the miss list to the peer and gives the stage
-  a reader of the contents (`manifest.Fetch`).
+  `Staged`. A third stage beside `nar_stage` and `tree_stage`,
+  `delta_stage`, moves the open tree into the stage and writes the received
+  files into it (`manifest.write_misses`). `refuse_nar`, `refuse_ca`,
+  `_move_into_place`, `link_named` and `LinkTables.record` stay as they
+  are. The received files go into `InlineLinks.missed`, so the placement
+  links them by name without reading them again.
 - **Payload.** The engine's add takes one `payload.Payload`: a `Nar`, a
-  `Tree` or a `Delta`. A content with no files (a bucket) takes a `Nar`
-  only. So a delta goes through the same path lock, checks and
-  registration as a NAR import (`EngineWrites.add_delta`).
+  `Tree` or a `Delta` (an open delta and a source of its files). A content
+  with no files (a bucket) takes a `Nar` only. So a delta goes through the
+  same path lock, checks and registration as a NAR import
+  (`EngineWrites.open_delta`, `EngineWrites.add_delta`).
 - **Who takes a delta.** `Store.takes_deltas`. An engine store takes one
   when it keeps files, has `auto-optimise-store` and a database that
-  writes. A daemon store takes one when its peer named `AddDelta` in the
-  handshake. pynixd names the receiving ops (`DeltaSinkRequest`) only when
-  `delta_sink(local_store)` answers, and nix-daemon names none. A relay
+  writes. A daemon store takes one when its peer named both push ops.
+  pynixd names them (`DeltaSinkRequest`) only to an administrator, and only
+  when `delta_sink(local_store)` answers; nix-daemon names none. A relay
   takes no delta: its daemon would need the exchange forwarded.
 - **Sender.** `StoreEngine.outgoing(path)` scans the path's files and
-  names each one from the index (`manifest.Outgoing`).
-  `DaemonWrites.add_delta` sends it and answers the bytes of the files
-  that crossed.
+  names each one from the index (`manifest.Outgoing`), each step that
+  visits every file on a worker thread. `DaemonWrites.push_delta` sends it
+  and answers the bytes of the files that crossed.
 - **Source.** A daemon store gives deltas (`Store.gives_deltas`) when its
-  peer named `QueryManifest`. pynixd names the source ops
-  (`DeltaSourceRequest`) only when `delta_source(local_store)` answers: an
-  engine store with files and `auto-optimise-store`.
-  `daemon_delta.pull_delta` stages the path into `delta_sink`'s store and
-  answers the bytes of the files that crossed.
+  peer named both pull ops. pynixd names them (`DeltaSourceRequest`) only
+  to an administrator, and only when `delta_source(local_store)` answers:
+  an engine store with files and `auto-optimise-store`.
+  `daemon_delta.pull_delta` adds the path to `delta_sink`'s store, rooted
+  by the caller's `WriteClient`, and answers the bytes of the files that
+  crossed.
 - **Transfer.** `_stream_checked` keeps the references-first order. It
   splits the ordered list into runs: a path at or above the threshold, with
   a source and a sink that can, goes by delta; each run of other paths
@@ -302,18 +337,21 @@ User, 2026-12-21:
 1. Pins: hard links into the stage, not temp roots on the owning paths.
 2. `narHash`: the receiver always reads and checks the finished tree.
 3. The hop: dynhetz to provisioned AWS builders with a remembered store.
-4. One `AddDelta` per large path, not one op for a closure. A query op
-   and a send op would need the stage held between them, or the pins
-   would lapse. The transfer sends references first, so a file that two
-   paths share is a hit for the second. A batch op (many manifests, one
-   miss list, one stream) saves one round trip per path. It waits until
-   step 6 shows that latency matters on the real hop.
+4. One delta per large path, not one op for a closure. The transfer sends
+   references first, so a file that two paths share is a hit for the
+   second. A batch op (many manifests, one miss list, one stream) saves one
+   round trip per path. It waits until step 6 shows that latency matters
+   on the real hop.
+5. A query op and a files op in each direction, with the session holding
+   the open delta and the path between them: the RPC stays one request and
+   one answer per op. Names: `QueryDeltaMissing` and `AddDeltaFiles` for a
+   push, `QueryDeltaManifest` and `ReadDeltaFiles` for a pull.
 
 Open:
 
-5. The threshold: measured on that hop. Start at 64 MiB of NAR.
-6. The Chromium tree's file count, which sets the per-file terms above.
-7. Compression: zstd level 1 on by default, off per store (proposed).
+6. The threshold: measured on that hop. Start at 64 MiB of NAR.
+7. The Chromium tree's file count, which sets the per-file terms above.
+8. Compression: zstd level 1 on by default, off per store (proposed).
 
 ## Steps
 
@@ -322,10 +360,12 @@ Open:
 2. Done: the manifest stage, with tests for a hit, a miss, a duplicate
    digest, both orders of the race with the collector, a corrupt entry and
    a wrong digest.
-3. Done: push, `AddDelta` (op 116), and pull, `QueryManifest` (op 117)
-   and `ReadFiles` (op 118). Administrators only, named in the handshake
-   only with `auto-optimise-store`. Tests show a store without it, and a
-   nix-daemon peer, name no delta op.
+3. Done: push, `QueryDeltaMissing` and `AddDeltaFiles` (ops 116, 117),
+   and pull, `QueryDeltaManifest` and `ReadDeltaFiles` (ops 118, 119).
+   Administrators only, named in the handshake only to an administrator
+   and only with `auto-optimise-store`. Tests show a store without it, a
+   client that is not an administrator, and a nix-daemon peer see no delta
+   op, and that a collection between the two push ops frees no hit.
 4. The transfer split, fallback and metrics.
 5. A vivarium test with two pynixd guests and engine stores. One changed
    file in a large path: it asserts the bytes that crossed, compares the

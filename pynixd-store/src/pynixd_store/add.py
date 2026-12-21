@@ -40,7 +40,7 @@ from . import optimise
 from .builder.refscan import scan_for_references
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
 from .hintfmt import magenta
-from .manifest import ManifestError, restore_manifest
+from .manifest import ManifestError, write_misses
 from .nar_check import (
     AddError as AddError,
     GitMode as GitMode,
@@ -64,7 +64,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.protocol import Verbosity
 
     from .engine import StoreEngine
-    from .manifest import Fetch, Manifest
+    from .open_delta import OpenDelta
     from .payload import Payload
     from .source import Source
 
@@ -538,16 +538,22 @@ def tree_stage(tree: Path) -> Stage:
     return stage
 
 
-def manifest_stage(found: Manifest, fetch: Fetch) -> Stage:
-    """The tree of *found* from ``.links`` hits and fetched files (:func:`manifest.restore_manifest
-    <pynixd_store.manifest.restore_manifest>`), then the tree hashed.
+def delta_stage(opened: OpenDelta, source: Source) -> Stage:
+    """The tree *opened* holds, moved into the stage, with the files *source* sends written in (:func:`manifest.write_misses
+    <pynixd_store.manifest.write_misses>`), then the tree hashed.
 
-    The hash reads every file, hits too: file digests do not give the NAR hash, and a hit trusts its entry's name
-    (``docs/design/delta-transfer.md``).
+    The hits are the ones linked when the delta opened, from the store's ``.links``. A byte past the last file is
+    refused before the path registers. The hash reads every file, hits too: file digests do not give the NAR hash, and
+    a hit trusts its entry's name (``docs/design/delta-transfer.md``).
     """
 
     def stage(staged: Path, links_dir: Path | None) -> Staged:
-        links = restore_manifest(staged, found, links_dir, fetch)
+        del links_dir
+        os.rename(opened.tree, staged)
+        read = BlockingReader(source)
+        links = write_misses(staged, opened.pending, read)
+        if read(1):
+            raise ManifestError("the peer sent more than the files asked for")
         return Staged(*_nar_hash(staged), links)
 
     return stage
@@ -560,8 +566,8 @@ def stage_of(payload: Payload) -> Stage:
             return nar_stage(source)
         case Tree(files):
             return tree_stage(files)
-        case Delta(found, fetch):
-            return manifest_stage(found, fetch)
+        case Delta(opened, source):
+            return delta_stage(opened, source)
 
 
 async def stage_into_place(

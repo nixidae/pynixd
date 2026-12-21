@@ -35,6 +35,7 @@ from .connection import ClientConn
 from .exceptions import (
     ClosingError,
     OpNotImplementedError,
+    ResponseBroken,
     error_text,
     error_traces,
 )
@@ -72,6 +73,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 
     from nix_daemon_protocol.wire_ops import WireRequest
+    from pynixd_store.open_delta import OpenDelta
 
     from .build_grant import BuildGrant
     from .build_queue import BuildQueue
@@ -219,6 +221,8 @@ class DaemonProxy:
         self._op_timing: dict[int, tuple[int, float]] = {}
         self._encode_timing: dict[int, tuple[int, float]] = {}
         self._temp_roots: TempRoots | None = None
+        self.open_delta: OpenDelta | None = None
+        """The stage QueryDeltaMissing opened for the session's AddDeltaFiles; :meth:`_session_cleanup` closes it."""
         self._sync_reader_ready = False
         self._metrics_enabled = ctx.settings.metrics_enabled
         # The Prometheus children for (op, result), looked up once per series.
@@ -329,6 +333,9 @@ class DaemonProxy:
                 self.ctx.sessions.untrack(session)
 
     async def _session_cleanup(self) -> None:
+        if self.open_delta is not None:
+            await self.open_delta.close()
+            self.open_delta = None
         if self._temp_roots is not None:
             await self._temp_roots.close()
         self._close_sync_reader()
@@ -457,10 +464,11 @@ class DaemonProxy:
         # Op 48 has no fallback: a store whose builds pynixd cannot see would answer an empty list while they run.
         if self.scheduler is not None and self.scheduler.answers_active_builds:
             our_features.add(wire.FEATURE_QUERY_ACTIVE_BUILDS)
-        # A peer sends a delta only to a pynixd that names the ops; any other store gets the NAR, as from Nix.
-        if delta_sink(self.local_store) is not None:
+        # A peer moves a delta only with a pynixd that names the ops; any other store gets the NAR, as from Nix.
+        # The ops are for administrators, and a peer that sees them named tries them: a refusal ends its session.
+        if self.role >= Role.ADMIN and delta_sink(self.local_store) is not None:
             our_features |= delta_sink_features()
-        if delta_source(self.local_store) is not None:
+        if self.role >= Role.ADMIN and delta_source(self.local_store) is not None:
             our_features |= delta_source_features()
 
         # Only build-capable stores contribute scheduling capabilities.
@@ -595,6 +603,11 @@ class DaemonProxy:
                 await self.client.flush()
                 await self.send_error(str(ex))
                 await self._linger_before_close()
+                break
+            except ResponseBroken as ex:
+                result = "error"
+                error = error_text(ex)
+                log.warning("handle_op_response_broken", name=op_name, reason=error)
                 break
             except Unsupported as ex:
                 # After `startWork`, as Nix's `require<T>` throws: the op fails and the session stays.

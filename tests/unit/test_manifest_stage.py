@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pynixd_store import collect, manifest
-from pynixd_store.add import IGNORED_ACLS, Placement, _move_into_place, delete_path, manifest_stage, stage_nar
+from pynixd_store.add import IGNORED_ACLS, Placement, _move_into_place, delete_path, stage_nar
 from pynixd_store.manifest import Kind, Manifest, ManifestError, scan
 from pynixd_store.nar_fs import InlineLinks, dump_path, link_entry, nar_sha256
 from pynixd_store.utils import nix32_encode
@@ -102,9 +102,20 @@ def _store(tmp_path: Path) -> _Store:
 def _stage(
     store: _Store, found: Manifest, peer: _Peer, links_dir: Path | None
 ) -> tuple[Path, InlineLinks | None, bytes]:
+    """Both halves of a delta: the hits linked when it opens, then the misses written, as the peer sends them.
+
+    The tree moves between the halves, as it does from the open delta's directory into the add's stage.
+    """
+    opened = store.root / ".open-new"
+    pending = manifest.link_hits(opened, found, links_dir)
+    assert pending.positions == sorted(pending.positions)
+    assert [found.items[position].digest for position in pending.positions] == list(pending.wanted)
+    read = peer.fetch(list(pending.wanted)) if pending.wanted else io.BytesIO().read
     staged = store.root / ".stage-new"
-    done = manifest_stage(found, peer.fetch)(staged, links_dir)
-    return staged, done.links, done.nar_hash
+    opened.rename(staged)
+    links = manifest.write_misses(staged, pending, read)
+    assert read(1) == b""
+    return staged, links, hashlib.sha256(_nar(staged)).digest()
 
 
 def _changed(tmp_path: Path) -> tuple[_Store, Path, _Peer]:

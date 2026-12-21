@@ -35,6 +35,7 @@ from .local_store_db import LocalStoreDB
 from .lower import Lower, LowerKind, LowerPathNeedsSync
 from .nix_config import nix_at_least
 from .nix_tables import path_info
+from .open_delta import OpenDelta, open_delta
 from .payload import Nar
 from .temp_roots import GC_SOCKET_PATH, RootWriter, TempRoots
 from .utils import nix32_encode
@@ -186,16 +187,37 @@ class StoreEngine:
         Each file is named by the ``.links`` index when the index and the entry agree, and hashed otherwise. The
         caller holds the path, as for :meth:`nar_pieces`.
         """
-        scanned = await self.scanned(path)
-        named = await self.db.links.named(manifest.file_inodes(scanned))
+        root = self.files_of(path)
+
+        def scanned_and_inodes() -> tuple[tuple[manifest.Scanned, ...], set[int]]:
+            scanned = manifest.scan(root)
+            return tuple(scanned), manifest.file_inodes(scanned)
+
+        # A path can hold millions of files: every step that visits each one runs off the loop.
+        scanned, inodes = await anyio.to_thread.run_sync(scanned_and_inodes)
+        named = await self.db.links.named(inodes)
         found = await anyio.to_thread.run_sync(
             partial(manifest.manifest, scanned, links_dir=self.layout.links_dir, named=named)
         )
-        return manifest.Outgoing(found, tuple(scanned))
+        return manifest.Outgoing(found, scanned)
 
-    async def scanned(self, path: StorePath | str) -> list[manifest.Scanned]:
+    async def scanned(self, path: StorePath | str) -> tuple[manifest.Scanned, ...]:
         """The nodes of valid *path* in the order of its manifest, with no file read: what a peer's positions name."""
-        return await anyio.to_thread.run_sync(manifest.scan, self.files_of(path))
+        root = self.files_of(path)
+        return await anyio.to_thread.run_sync(lambda: tuple(manifest.scan(root)))
+
+    async def open_delta(self, info: ValidPathInfo, found: manifest.Manifest) -> OpenDelta:
+        """*info*'s tree from *found*, with each file this store's ``.links`` holds linked, held open for the files a
+        peer then sends (:mod:`~pynixd_store.open_delta`). The caller closes it.
+
+        The hits come from the store's own ``.links`` whatever a session asks of ``auto-optimise-store``: that option
+        decides how the add places the files it writes, and a store takes deltas only when it optimises.
+        """
+        if not self.keeps_files:
+            raise NoFiles(f"store {self._name} keeps no files on this machine, so '{magenta(info.path)}' has none here")
+        settings = await self.settings()
+        links_dir = self.layout.links_dir if settings.auto_optimise_store else None
+        return await open_delta(self.layout.real_store_dir, links_dir, info, found)
 
     async def nar_pieces(self, path: StorePath | str) -> AsyncGenerator[bytes]:
         """The NAR of valid *path* (``Store::narFromPath``, ``store-api.cc:385``): the lower store's files, or the content's."""

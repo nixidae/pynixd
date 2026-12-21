@@ -71,6 +71,6 @@ def test_the_delta_ops_are_named_apart() -> None:
     """A store that does not optimise names none of them, so a peer sends it the NAR (``DaemonProxy.server_features``)."""
     sink = pynixd.protocol.delta_sink_features()
     source = pynixd.protocol.delta_source_features()
-    assert sink == {"AddDelta"}
-    assert source == {"QueryManifest", "ReadFiles"}
+    assert sink == {"QueryDeltaMissing", "AddDeltaFiles"}
+    assert source == {"QueryDeltaManifest", "ReadDeltaFiles"}
     assert not (sink | source) & pynixd.protocol.get_extension_features()

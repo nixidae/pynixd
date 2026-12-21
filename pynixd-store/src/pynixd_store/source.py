@@ -36,6 +36,18 @@ class Source(Protocol):
         ...
 
 
+class Empty:
+    """A source with no bytes."""
+
+    async def read(self, n: int) -> bytes:
+        del n
+        return b""
+
+    async def skip(self, n: int) -> None:
+        if n:
+            raise EOFError(f"an empty source has no {n} bytes")
+
+
 class Bounded:
     """``EnsureRead`` (``serialise.hh:768``) with a cap: at most *size* bytes, and :meth:`finish` skips the rest.
 

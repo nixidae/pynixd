@@ -30,11 +30,13 @@ from .._lazy import ssh_errors
 from ..exceptions import BackendError, PynixdError
 from ..nar import NarRegular, parse_nar
 from ..serde import (
-    AddDeltaRequest,
+    AddDeltaFilesRequest,
     AddToStoreRequest,
     DrvOutput,
-    QueryManifestRequest,
+    QueryDeltaManifestRequest,
+    QueryDeltaMissingRequest,
     QueryRealisationResponse,
+    ReadDeltaFilesRequest,
     Realisation,
     StorePath,
 )
@@ -781,13 +783,13 @@ class DaemonStore(
 
     @property
     def takes_deltas(self) -> bool:
-        # A pynixd names AddDelta only when its store optimises (`DaemonProxy.server_features`); nix-daemon never does.
-        return AddDeltaRequest.name in self.features
+        # A pynixd names the ops only to an administrator, and only when its store optimises
+        # (`DaemonProxy.server_features`); nix-daemon never does.
+        return {QueryDeltaMissingRequest.name, AddDeltaFilesRequest.name} <= self.features
 
     @property
     def gives_deltas(self) -> bool:
-        # The same: QueryManifest only from a pynixd whose store optimises.
-        return QueryManifestRequest.name in self.features
+        return {QueryDeltaManifestRequest.name, ReadDeltaFilesRequest.name} <= self.features
 
     async def op_query_active_builds(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryActiveBuilds (op 48), to a daemon that names ``queryActiveBuilds`` alone.

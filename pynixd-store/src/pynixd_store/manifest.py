@@ -9,8 +9,8 @@ A digest is the SHA-256 of the file's own NAR, as :func:`optimise.link_name <pyn
 computes it: it covers the executable mark, so two files with one digest are the same node.
 
 :func:`scan` walks the tree once. :func:`manifest` then names each file from the ``.links`` index, and hashes only a
-file the index cannot name. On the receiving side, :func:`restore_manifest` builds the tree from ``.links`` hits and
-fetches only the misses.
+file the index cannot name. On the receiving side, :func:`link_hits` builds the tree from ``.links`` hits, and
+:func:`write_misses` then writes the files the peer sends.
 """
 
 from __future__ import annotations
@@ -269,27 +269,35 @@ def nar_from(found: Manifest, content: Callable[[bytes], Iterable[bytes]]) -> It
     yield bytes(out)
 
 
-type Fetch = Callable[[list[bytes]], Callable[[int], bytes]]
-"""Given the digests a restore lacks, in order, a ``read`` of their contents one after the other."""
+@dataclass(frozen=True, slots=True)
+class Pending:
+    """A tree :func:`link_hits` made: every node but the files it lacks, which :func:`write_misses` writes.
+
+    *wanted* maps each missing digest to the positions of its files in the manifest's items, in order. Its first file
+    is the one the peer sends, so :attr:`positions` rise strictly.
+    """
+
+    found: Manifest
+    links: InlineLinks | None
+    wanted: dict[bytes, list[int]]
+    positions: list[int]
+    size: int
+    """The bytes of the files at :attr:`positions`: what the peer sends."""
 
 
-def restore_manifest(dest: Path, found: Manifest, links_dir: Path | None, fetch: Fetch) -> InlineLinks | None:
-    """The tree *found* describes, at *dest*, which must not exist, with each file a ``.links`` hit or fetched.
+def link_hits(dest: Path, found: Manifest, links_dir: Path | None) -> Pending:
+    """The tree *found* describes, at *dest*, which must not exist, with each file whose entry *links_dir* holds.
 
-    A file whose entry in *links_dir* exists becomes a hard link to it, and the link is the pin: a collector that
-    removes the entry after the link leaves this name, and the content with it (``collect.unlink_named``). A link the
-    file system refuses, or an entry of another size or mode, is a miss. Each missing digest is fetched once, after
-    every hit is linked, and must hash to its digest; later files with that digest are links to the first.
-
-    The answer is :func:`restore_path <pynixd_store.nar_fs.restore_path>`'s: *missed* names each file the restore
-    created, so the placement links it without reading it. Without *links_dir* every file is fetched, and the answer
-    is ``None``. The caller checks the tree's NAR hash: a hit trusts its entry's name.
+    Such a file becomes a hard link to its entry, and the link is the pin: a collector that removes the entry after
+    the link leaves this name, and the content with it (``collect.unlink_named``). The pin lasts as long as the tree,
+    however long the peer takes to send the rest. A link the file system refuses, or an entry of another size or mode,
+    is a miss. Without *links_dir* every file is a miss.
     """
     root = os.fsencode(dest)
     links = InlineLinks(os.fsencode(links_dir)) if links_dir is not None else None
     staged: dict[bytes, bytes] = {}
-    wanted: dict[bytes, list[Item]] = {}
-    for item in found.items:
+    wanted: dict[bytes, list[int]] = {}
+    for position, item in enumerate(found.items):
         at = _at(root, item)
         match item.kind:
             case Kind.DIRECTORY:
@@ -302,24 +310,37 @@ def restore_manifest(dest: Path, found: Manifest, links_dir: Path | None, fetch:
                 if (first := staged.get(item.digest)) is not None and link_entry(first, at):
                     continue
                 if item.digest in wanted:
-                    wanted[item.digest].append(item)
+                    wanted[item.digest].append(position)
                 elif links is not None and _hit(links, item, at):
                     staged[item.digest] = at
                 else:
-                    wanted[item.digest] = [item]
-    if wanted:
-        read = fetch(list(wanted))
-        for digest, items in wanted.items():
-            first = _at(root, items[0])
-            _write(first, items[0], read)
-            for item in items[1:]:
-                at = _at(root, item)
-                if not link_entry(first, at):
-                    copy_path(Path(os.fsdecode(first)), Path(os.fsdecode(at)))
-                if links is not None:
-                    links.missed[at[len(root) :]] = nix32_encode(digest)
+                    wanted[item.digest] = [position]
+    positions = [files[0] for files in wanted.values()]
+    return Pending(found, links, wanted, positions, sum(found.items[position].size for position in positions))
+
+
+def write_misses(dest: Path, pending: Pending, read: Callable[[int], bytes]) -> InlineLinks | None:
+    """The files *pending* lacks, written into its tree, now at *dest*: the contents of :attr:`Pending.positions` one
+    after the other, each of which must hash to its digest. Later files with a digest are links to the first.
+
+    The answer is :func:`restore_path <pynixd_store.nar_fs.restore_path>`'s: *missed* names each file written, so the
+    placement links it without reading it; ``None`` without a ``.links`` directory. The caller checks the tree's NAR
+    hash: a hit trusts its entry's name.
+    """
+    root = os.fsencode(dest)
+    links = pending.links
+    items = pending.found.items
+    for digest, positions in pending.wanted.items():
+        first = _at(root, items[positions[0]])
+        _write(first, items[positions[0]], read)
+        for position in positions[1:]:
+            at = _at(root, items[position])
+            if not link_entry(first, at):
+                copy_path(Path(os.fsdecode(first)), Path(os.fsdecode(at)))
             if links is not None:
-                links.missed[first[len(root) :]] = nix32_encode(digest)
+                links.missed[at[len(root) :]] = nix32_encode(digest)
+        if links is not None:
+            links.missed[first[len(root) :]] = nix32_encode(digest)
     return links
 
 
@@ -349,37 +370,21 @@ class Outgoing:
     manifest: Manifest
     scanned: tuple[Scanned, ...]
 
-    def contents(self, wanted: Iterable[bytes]) -> Generator[bytes]:
-        """The bytes of each *wanted* digest in turn, from the first file that has it.
-
-        The receiver reads exactly the size the manifest gives, so a file that changed size since the scan is
-        refused. One that changed in place reaches the receiver, whose digest check refuses it.
-        """
-        yield from read_files(files_at(self.scanned, first_positions(self.manifest, wanted)))
-
-
-def first_positions(found: Manifest, digests: Iterable[bytes]) -> list[int]:
-    """The position in *found*'s items of the first regular file with each of *digests*, in their order."""
-    first: dict[bytes, int] = {}
-    for position, item in enumerate(found.items):
-        if item.kind is Kind.REGULAR:
-            first.setdefault(item.digest, position)
-    return [first[digest] for digest in digests]
-
 
 def files_at(scanned: Sequence[Scanned], positions: Iterable[int]) -> list[tuple[bytes, int]]:
     """The disk name and size of the regular file at each of *positions* in *scanned*.
 
     The positions are the manifest's, which holds one item for each node :func:`scan` finds, in the same order: so a
-    source maps a peer's positions with a scan alone, and hashes nothing. Refuses a position out of range, one given
-    twice, and one that is not a regular file.
+    source maps a peer's positions with a scan alone, and hashes nothing. The receiver sends the contents in the
+    order a sender reads them, so the positions rise strictly (:attr:`Pending.positions`). Refuses a position out of
+    range or out of order, and one that is not a regular file.
     """
     files: list[tuple[bytes, int]] = []
-    seen: set[int] = set()
+    last = -1
     for position in positions:
-        if not 0 <= position < len(scanned) or position in seen:
-            raise ManifestError(f"position {position} is out of range or given twice")
-        seen.add(position)
+        if not last < position < len(scanned):
+            raise ManifestError(f"position {position} is out of range or out of order")
+        last = position
         entry = scanned[position]
         if entry.item.kind is not Kind.REGULAR:
             raise ManifestError(f"position {position} is not a regular file")

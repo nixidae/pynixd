@@ -125,6 +125,14 @@ class ClosingError(PynixdError):
     """
 
 
+class ResponseBroken(PynixdError):
+    """A streamed response that failed after ``STDERR_LAST``: the session ends at once, with nothing more written.
+
+    The client reads the stream, so an error written there would read as stream bytes, and the client would wait for
+    the rest of a frame its length never sent. A close shows it the end of the stream at once.
+    """
+
+
 class DelegationLoopError(PynixdError):
     """A delegated build that this instance already delegated to another store.
 

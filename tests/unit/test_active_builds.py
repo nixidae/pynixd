@@ -21,6 +21,7 @@ from pynixd import wire
 from pynixd.proxy import DaemonProxy
 from pynixd.recursive import RestrictedError, RestrictedProxy
 from pynixd.scheduler import merged_active_builds
+from pynixd.serde.auth import Role
 from pynixd.store.daemon import DaemonStore
 from pynixd_store import active_builds
 from pynixd_store.active_builds import ActiveBuild, ActiveBuilds
@@ -92,6 +93,7 @@ def _named(*, answers: bool) -> set[str]:
         pynixd_features=frozenset(),
         scheduler=SimpleNamespace(answers_active_builds=answers),
         local_store=SimpleNamespace(),
+        role=Role.USER,
     )
     return DaemonProxy.server_features(cast("DaemonProxy", proxy), frozenset())
 

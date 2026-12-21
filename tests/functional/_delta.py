@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import shutil
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.ids import StoreId
@@ -39,6 +40,13 @@ def version(base: Path, number: int) -> Path:
         (tree / "new").write_bytes(NEW)
         (tree / "sub" / "new-again").write_bytes(NEW)
     return tree
+
+
+def renamed(tree: Path, name: str) -> Path:
+    """*tree* copied under *name*: another store path with the same files."""
+    copy = tree.parent / name
+    shutil.copytree(tree, copy, symlinks=True)
+    return copy
 
 
 async def add(root: Path, tree: Path) -> str:
