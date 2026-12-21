@@ -23,8 +23,11 @@ from pynixd_store.manifest import (
     decode,
     encode,
     file_inodes,
+    files_at,
+    first_positions,
     manifest,
     nar_from,
+    read_files,
     scan,
 )
 from pynixd_store.nar_fs import dump_path, nar_sha256
@@ -284,3 +287,32 @@ def test_content_of_the_wrong_size_is_refused(tmp_path: Path, delta: int) -> Non
 
     with pytest.raises(ManifestError, match="is not"):
         _rebuilt(found, contents)
+
+
+def test_a_source_reads_the_files_a_peer_names_by_position_with_a_scan_alone(tmp_path: Path) -> None:
+    """A pull names each file by its position in the manifest's items: the source maps it with :func:`scan`, which
+    hashes nothing, and the bytes it reads are the contents of the digests asked for, in their order."""
+    root = tmp_path / "root"
+    _tree(root)
+    found = manifest(scan(root), links_dir=None, named={})
+    contents = _contents(root)
+    asked = list(reversed(found.digests()))
+
+    positions = first_positions(found, asked)
+
+    assert [found.items[position].digest for position in positions] == asked
+    assert b"".join(read_files(files_at(scan(root), positions))) == b"".join(contents[digest] for digest in asked)
+
+
+@pytest.mark.parametrize(
+    ("positions", "message"),
+    [([99], "out of range"), ([-1], "out of range"), ([2, 2], "given twice"), ([0], "not a regular file")],
+)
+def test_a_position_that_names_no_file_of_the_scan_is_refused(
+    tmp_path: Path, positions: list[int], message: str
+) -> None:
+    root = tmp_path / "root"
+    _tree(root)
+
+    with pytest.raises(ManifestError, match=message):
+        files_at(scan(root), positions)

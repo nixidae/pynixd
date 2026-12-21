@@ -221,6 +221,12 @@ class EngineStore(Store):
         """Files on this machine, ``auto-optimise-store`` (the hits come from ``.links``), and a database that writes."""
         return self._optimises and self.engine.keeps_files and self.engine.writable and not self.storage.read_only
 
+    @property
+    def gives_deltas(self) -> bool:
+        """Files on this machine, and ``auto-optimise-store``: the ``.links`` index names most files of a manifest, so
+        a query hashes few. Without it, each query would hash the whole path."""
+        return self._optimises and self.engine.keeps_files
+
     async def trust_policy(self) -> TrustPolicy:
         return await self.host.trust_policy()
 
@@ -1063,4 +1069,11 @@ def delta_sink(store: Store) -> EngineWrites | None:
     """
     if isinstance(store, EngineStore) and store.takes_deltas:
         return store.router
+    return None
+
+
+def delta_source(store: Store) -> EngineStore | None:
+    """*store* when a peer may read a path of it as a delta (:attr:`Store.gives_deltas`). A relay gives none."""
+    if isinstance(store, EngineStore) and store.gives_deltas:
+        return store
     return None

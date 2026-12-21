@@ -37,6 +37,7 @@ from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResp
 from pynixd_store.manifest import encode
 from pynixd_store.source import Pieces
 
+from ..delta import on_a_thread
 from ..exceptions import BackendError
 from ..serde import (
     AddDeltaRequest,
@@ -51,7 +52,7 @@ from ..session import current
 from ..wire import FramedWriter, send_framed, send_raw
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 
     from nix_daemon_protocol.collect_garbage import CollectGarbageRequest, CollectGarbageResponse
     from nix_daemon_protocol.signature import Signature
@@ -119,15 +120,6 @@ async def _answer_beside_send[T](
     if broken is not None:
         raise broken
     return answers[0]
-
-
-async def _on_a_thread(pieces: Generator[bytes]) -> AsyncGenerator[bytes]:
-    """Each piece of *pieces* read on a worker thread, as :func:`dump_tree <pynixd_store.content.dump_tree>` does."""
-    try:
-        while (piece := await anyio.to_thread.run_sync(next, pieces, None)) is not None:
-            yield piece
-    finally:
-        pieces.close()
 
 
 def _options_of(client: ClientConn | None) -> SetOptionsRequest | None:
@@ -247,7 +239,7 @@ class DaemonWrites:
             await conn.apply_options(options)
             await conn.send_request(request)
             await conn.w.drain()
-            async with Pieces(_on_a_thread(encode(outgoing.manifest))) as manifest:
+            async with Pieces(on_a_thread(encode(outgoing.manifest))) as manifest:
                 wanted = await _answer_beside_send(
                     lambda go_on: send_framed(manifest.read, conn.w, go_on=go_on),
                     lambda: conn.read_reply(AddDeltaWanted, ReadContext.from_conn(conn, sink=logs)),
@@ -258,7 +250,7 @@ class DaemonWrites:
             ):
                 raise BackendError(f"{self.store.store_id} asked for digests the manifest of '{info.path}' lacks")
             asked = [digests[index] for index in wanted.indexes]
-            async with Pieces(_on_a_thread(outgoing.contents(asked))) as contents:
+            async with Pieces(on_a_thread(outgoing.contents(asked))) as contents:
                 await _answer_beside_send(
                     lambda go_on: send_framed(contents.read, conn.w, go_on=go_on),
                     lambda: conn.read_reply(AddDeltaResponse, ReadContext.from_conn(conn, sink=logs)),

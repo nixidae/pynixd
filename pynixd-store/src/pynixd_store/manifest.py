@@ -38,7 +38,7 @@ from .nar_parse import MAX_DEPTH, MAX_NAME, MAX_TARGET, NAR_MAGIC
 from .utils import nix32_decode, nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 
 MAGIC: Final = b"pynixd-manifest-1"
 DIGEST_SIZE: Final = 32
@@ -349,13 +349,42 @@ class Outgoing:
         The receiver reads exactly the size the manifest gives, so a file that changed size since the scan is
         refused. One that changed in place reaches the receiver, whose digest check refuses it.
         """
-        files: dict[bytes, tuple[bytes, int]] = {}
-        for entry, item in zip(self.scanned, self.manifest.items, strict=True):
-            if item.kind is Kind.REGULAR:
-                files.setdefault(item.digest, (entry.disk, item.size))
-        for digest in wanted:
-            disk, size = files[digest]
-            yield from _read_file(disk, size)
+        yield from read_files(files_at(self.scanned, first_positions(self.manifest, wanted)))
+
+
+def first_positions(found: Manifest, digests: Iterable[bytes]) -> list[int]:
+    """The position in *found*'s items of the first regular file with each of *digests*, in their order."""
+    first: dict[bytes, int] = {}
+    for position, item in enumerate(found.items):
+        if item.kind is Kind.REGULAR:
+            first.setdefault(item.digest, position)
+    return [first[digest] for digest in digests]
+
+
+def files_at(scanned: Sequence[Scanned], positions: Iterable[int]) -> list[tuple[bytes, int]]:
+    """The disk name and size of the regular file at each of *positions* in *scanned*.
+
+    The positions are the manifest's, which holds one item for each node :func:`scan` finds, in the same order: so a
+    source maps a peer's positions with a scan alone, and hashes nothing. Refuses a position out of range, one given
+    twice, and one that is not a regular file.
+    """
+    files: list[tuple[bytes, int]] = []
+    seen: set[int] = set()
+    for position in positions:
+        if not 0 <= position < len(scanned) or position in seen:
+            raise ManifestError(f"position {position} is out of range or given twice")
+        seen.add(position)
+        entry = scanned[position]
+        if entry.item.kind is not Kind.REGULAR:
+            raise ManifestError(f"position {position} is not a regular file")
+        files.append((entry.disk, entry.item.size))
+    return files
+
+
+def read_files(files: Iterable[tuple[bytes, int]]) -> Generator[bytes]:
+    """The bytes of each of *files* in turn, exactly the size its scan gave."""
+    for disk, size in files:
+        yield from _read_file(disk, size)
 
 
 def _read_file(disk: bytes, size: int) -> Iterator[bytes]:

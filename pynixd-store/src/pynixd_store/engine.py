@@ -186,13 +186,16 @@ class StoreEngine:
         Each file is named by the ``.links`` index when the index and the entry agree, and hashed otherwise. The
         caller holds the path, as for :meth:`nar_pieces`.
         """
-        root = self.files_of(path)
-        scanned = await anyio.to_thread.run_sync(manifest.scan, root)
+        scanned = await self.scanned(path)
         named = await self.db.links.named(manifest.file_inodes(scanned))
         found = await anyio.to_thread.run_sync(
             partial(manifest.manifest, scanned, links_dir=self.layout.links_dir, named=named)
         )
         return manifest.Outgoing(found, tuple(scanned))
+
+    async def scanned(self, path: StorePath | str) -> list[manifest.Scanned]:
+        """The nodes of valid *path* in the order of its manifest, with no file read: what a peer's positions name."""
+        return await anyio.to_thread.run_sync(manifest.scan, self.files_of(path))
 
     async def nar_pieces(self, path: StorePath | str) -> AsyncGenerator[bytes]:
         """The NAR of valid *path* (``Store::narFromPath``, ``store-api.cc:385``): the lower store's files, or the content's."""

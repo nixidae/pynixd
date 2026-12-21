@@ -393,3 +393,13 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
    :members:
    :no-index:
 ```
+
+---
+
+### Ops 117 and 118 — QueryManifest and ReadFiles (streaming responses)
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.read_delta
+   :members:
+   :no-index:
+```

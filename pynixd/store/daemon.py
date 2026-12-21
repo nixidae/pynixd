@@ -33,6 +33,7 @@ from ..serde import (
     AddDeltaRequest,
     AddToStoreRequest,
     DrvOutput,
+    QueryManifestRequest,
     QueryRealisationResponse,
     Realisation,
     StorePath,
@@ -782,6 +783,11 @@ class DaemonStore(
     def takes_deltas(self) -> bool:
         # A pynixd names AddDelta only when its store optimises (`DaemonProxy.server_features`); nix-daemon never does.
         return AddDeltaRequest.name in self.features
+
+    @property
+    def gives_deltas(self) -> bool:
+        # The same: QueryManifest only from a pynixd whose store optimises.
+        return QueryManifestRequest.name in self.features
 
     async def op_query_active_builds(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryActiveBuilds (op 48), to a daemon that names ``queryActiveBuilds`` alone.

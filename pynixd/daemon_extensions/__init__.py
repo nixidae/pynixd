@@ -32,4 +32,11 @@ from .query_derivation_output_map_batch import (
     DerivationOutputMapBatchResponse as DerivationOutputMapBatchResponse,
     QueryDerivationOutputMapBatchRequest as QueryDerivationOutputMapBatchRequest,
 )
+from .read_delta import (
+    DeltaSourceRequest as DeltaSourceRequest,
+    QueryManifestRequest as QueryManifestRequest,
+    QueryManifestResponse as QueryManifestResponse,
+    ReadFilesRequest as ReadFilesRequest,
+    ReadFilesResponse as ReadFilesResponse,
+)
 from .sign_path_info import SignPathInfoRequest as SignPathInfoRequest, SignPathInfoResponse as SignPathInfoResponse

@@ -59,11 +59,18 @@ def test_pynixd_advertises_each_operation_it_adds() -> None:
     so a comparison against it holds whatever the flag says.
     """
     added = {request.name for code, request in WIRE_REGISTRY.items() if code not in _STANDARD_CODES}
-    assert pynixd.protocol.get_extension_features() | pynixd.protocol.delta_sink_features() == added
+    named = (
+        pynixd.protocol.get_extension_features()
+        | pynixd.protocol.delta_sink_features()
+        | pynixd.protocol.delta_source_features()
+    )
+    assert named == added
 
 
 def test_the_delta_ops_are_named_apart() -> None:
     """A store that does not optimise names none of them, so a peer sends it the NAR (``DaemonProxy.server_features``)."""
-    delta = pynixd.protocol.delta_sink_features()
-    assert "AddDelta" in delta
-    assert not delta & pynixd.protocol.get_extension_features()
+    sink = pynixd.protocol.delta_sink_features()
+    source = pynixd.protocol.delta_source_features()
+    assert sink == {"AddDelta"}
+    assert source == {"QueryManifest", "ReadFiles"}
+    assert not (sink | source) & pynixd.protocol.get_extension_features()

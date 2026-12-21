@@ -2,18 +2,14 @@
 
 from __future__ import annotations
 
-import io
-from typing import TYPE_CHECKING, ClassVar, Final
+from typing import TYPE_CHECKING, ClassVar
 
-import anyio
 import anyio.from_thread
-import anyio.to_thread
 import structlog
 
-from pynixd_store.errors import PynixdError
-from pynixd_store.manifest import ManifestError, decode
 from pynixd_store.source import BlockingReader, Bounded
 
+from ..delta import DeltaError, read_manifest
 from ..exceptions import ClosingError
 from ..serde import AddDeltaRequest, AddDeltaResponse, AddDeltaWanted
 from ..serde.auth import Role
@@ -32,34 +28,6 @@ if TYPE_CHECKING:
     from ..serde.context import RequestContext
 
 logger = structlog.get_logger(__name__)
-
-MAX_MANIFEST_BYTES: Final = 1 << 30
-"""The longest manifest the receiver reads: 16 million files at the 66 bytes a file measured (nixidae/nixidae#1976)."""
-
-MAX_ITEMS: Final = 1 << 24
-"""The most items the receiver decodes: the same 16 million files."""
-
-
-class DeltaError(PynixdError):
-    """The sender broke the exchange: a manifest that does not decode, or contents beyond what was asked."""
-
-
-async def _read_manifest(frames: FramedReader) -> Manifest:
-    """The manifest the sender framed, decoded on a worker thread; refuses one over :data:`MAX_MANIFEST_BYTES`."""
-    data = bytearray()
-    while chunk := await frames.next_chunk():
-        data += chunk
-        if len(data) > MAX_MANIFEST_BYTES:
-            raise DeltaError(f"a manifest over {MAX_MANIFEST_BYTES} bytes")
-
-    def decoded() -> Manifest:
-        stream = io.BytesIO(data)
-        found = decode(stream.read, max_items=MAX_ITEMS)
-        if stream.tell() != len(data):
-            raise ManifestError(f"{len(data) - stream.tell()} bytes after the manifest")
-        return found
-
-    return await anyio.to_thread.run_sync(decoded)
 
 
 class _Exchange:
@@ -120,7 +88,7 @@ class AddDeltaHandler(Handler):
         await ctx.proxy.add_temp_root(req.info.path)
         frames = FramedReader(ctx.proxy.r)
         try:
-            found = await _read_manifest(frames)
+            found = await read_manifest(frames)
         finally:
             await frames.ensure_eof()
         exchange = _Exchange(ctx.proxy, found)

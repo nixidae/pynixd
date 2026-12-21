@@ -64,16 +64,19 @@ It changes nothing that Nix sees:
 - The ops are pynixd extension ops. A peer uses them only when the other
   end named them in the handshake. A Nix client or nix-daemon names none,
   so it gets the NAR route of today, byte for byte.
-- A pynixd names the receiving ops only when its store has
-  `auto-optimise-store`. Without it, a pynixd peer also takes the NAR route.
+- A pynixd names the receiving op and the source ops only when its store
+  has `auto-optimise-store`. Without it, a pynixd peer also takes the NAR
+  route.
 - No existing op, wire field or store format changes. A failed delta falls
   back to the NAR route for that path.
 
 ## Which stores can take part
 
 The receiver must own its store directory and keep `.links`: a pynixd
-engine store (`managed = true`) with `auto-optimise-store`. The sender
-only reads files, so any pynixd store can send, a relay too. A Nix client
+engine store (`managed = true`) with `auto-optimise-store`. A pushing
+sender only reads files, so any pynixd store with files can push. A pull
+source must be an engine store with `auto-optimise-store` too: without the
+`.links` index, each `QueryManifest` would hash the whole path. A Nix client
 and a nix-daemon receiver speak none of the ops; they keep the NAR route.
 A bucket store has no files and is out.
 
@@ -125,12 +128,24 @@ the session; it needs a stage id and a lifetime rule, and gains nothing.
 
 ### Pull: the local store takes from a remote pynixd (builder outputs, backend pulls)
 
-1. `AddTempRoot` on the remote for the path (the op exists; the root
-   belongs to the session).
-2. Extension op `QueryManifest(path)`: the manifest of step 1 above.
-3. The local store stages it as in step 2 above, with no round trip.
-4. Extension op `ReadFiles(path, indexes)`: the framed contents of the
-   missing files. Then step 4 above.
+One connection carries the pull:
+
+1. Extension op `QueryManifest(path)` (117): the source holds the path for
+   the session, as `AddTempRoot` does, and answers the manifest of step 1
+   above. The pool closes the connection after the pull, so the root is
+   the pull's alone.
+2. The local store stages it as in step 2 above, with no round trip.
+3. Extension op `ReadFiles(path, positions)` (118): the framed contents of
+   the missing files. A position is the index in the manifest's items of
+   the first regular file with a missing digest. The source maps it with a
+   scan alone and hashes nothing, so `ReadFiles` keeps no state between
+   the two ops. It refuses a position out of range, one given twice, and
+   one that is not a regular file, before `STDERR_LAST`. The local store
+   sends no `ReadFiles` when it lacks no file. Then step 4 above.
+
+A failure after `STDERR_LAST` ends the session, as in `NarFromPath`. A
+failure of the local stage leaves contents unread, so the pool closes that
+connection: draining the rest could mean gigabytes.
 
 Both directions use one manifest format, one staging function and one
 check. Only the wire ops differ.
@@ -173,6 +188,12 @@ An untrusted client keeps the NAR route. The peers that move large paths
   names each one from the index (`manifest.Outgoing`).
   `DaemonWrites.add_delta` sends it and answers the bytes of the files
   that crossed.
+- **Source.** A daemon store gives deltas (`Store.gives_deltas`) when its
+  peer named `QueryManifest`. pynixd names the source ops
+  (`DeltaSourceRequest`) only when `delta_source(local_store)` answers: an
+  engine store with files and `auto-optimise-store`.
+  `daemon_delta.pull_delta` stages the path into `delta_sink`'s store and
+  answers the bytes of the files that crossed.
 - **Transfer.** `_stream_checked` keeps the references-first order. It
   splits the ordered list into runs: a path at or above the threshold, with
   a source and a sink that can, goes by delta; each run of other paths
@@ -301,10 +322,10 @@ Open:
 2. Done: the manifest stage, with tests for a hit, a miss, a duplicate
    digest, both orders of the race with the collector, a corrupt entry and
    a wrong digest.
-3. Push done: `AddDelta` (op 116), administrators only, named in the
-   handshake only with `auto-optimise-store`. Tests show a store without
-   it, and a nix-daemon peer, name no delta op. The pull ops
-   (`QueryManifest`, `ReadFiles`) remain.
+3. Done: push, `AddDelta` (op 116), and pull, `QueryManifest` (op 117)
+   and `ReadFiles` (op 118). Administrators only, named in the handshake
+   only with `auto-optimise-store`. Tests show a store without it, and a
+   nix-daemon peer, name no delta op.
 4. The transfer split, fallback and metrics.
 5. A vivarium test with two pynixd guests and engine stores. One changed
    file in a large path: it asserts the bytes that crossed, compares the

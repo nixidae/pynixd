@@ -5,7 +5,8 @@ Private op allocation (Nix owns 1-50 and 1000+; keep out of both):
 105 query_closure_with_info, 106 query_derivation_output_map_batch,
 107 sign_path_info, 108 probe_systems, 109 probe_features, 110 roots_report,
 111 state, 112 host_health, 113 host_health stream, 114 gha_cache_wait, 115 reserved: a build pod's job, an
-op no handler serves, 116 add_delta. Next free: 100, 102, 103, 117+.
+op no handler serves, 116 add_delta, 117 query_manifest and 118 read_files (read_delta). Next free: 100, 102, 103,
+119+.
 """
 
 from . import (
@@ -29,6 +30,7 @@ from . import (
     pynixd_host_health,  # noqa: F401
     pynixd_roots_report,  # noqa: F401
     pynixd_state,  # noqa: F401
+    read_delta,  # noqa: F401
     realisation,  # noqa: F401
     set_options,  # noqa: F401
     sign_path_info,  # noqa: F401
