@@ -57,15 +57,23 @@ class FakeLocal:
     """The local store: it holds *infos*, and answers every closure query with all of them."""
 
     def __init__(
-        self, infos: Iterable[ValidPathInfo] = (), derivations: Mapping[str, Derivation] | None = None
+        self,
+        infos: Iterable[ValidPathInfo] = (),
+        derivations: Mapping[str, Derivation] | None = None,
+        derivers: Mapping[str, set[str]] | None = None,
     ) -> None:
         self.store_id = LOCAL_STORE_ID
         self.infos = list(infos)
         self.derivations = dict(derivations or {})
+        self.derivers = dict(derivers or {})
+        """By output path, the `.drv` files `queryValidDerivers` answers."""
         self.realisations: dict[DrvOutput, Realisation] = {}
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         return self.derivations.get(str(drv_store_path))
+
+    async def query_valid_derivers(self, path: StorePath) -> set[StorePath]:
+        return {StorePath(path=p) for p in self.derivers.get(str(path), set())}
 
     async def query_valid_paths(
         self, paths: Iterable[StorePath], *, substitute: bool = False, logs: ClientConn | None = None
@@ -164,6 +172,10 @@ class FakeSandbox:
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         del drv_store_path
         return None
+
+    async def query_valid_derivers(self, path: StorePath) -> set[StorePath]:
+        del path
+        return set()
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
         del key, drv_path, by_path

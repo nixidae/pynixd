@@ -56,14 +56,12 @@ class Fetched:
 
 
 def candidates(infos: Iterable[ValidPathInfo], held: Set[StorePath], min_bytes: int) -> list[ValidPathInfo]:
-    """The paths of *infos* that the builder does not hold, at least *min_bytes* big, with a fixed address and a deriver."""
+    """The paths of *infos* that the builder does not hold, at least *min_bytes* big, with a fixed address."""
     return [
         info
         for info in infos
         if info.path not in held
         and info.info.nar_size >= min_bytes
-        # The wire says "no deriver" with an empty path, not `None`.
-        and info.info.deriver
         and str(info.info.ca).startswith(FIXED_ADDRESS_PREFIX)
     ]
 
@@ -138,16 +136,38 @@ class FixedInputFetch[T: Talks, L: Answers]:
         """The fetches that give *target* the fixed-output paths of the closure of *paths* it lacks."""
         infos = await self.local.query_closure_with_info(paths)
         held = await target.query_valid_paths({info.path for info in infos}, substitute=True)
+        found = candidates(infos, held, min_bytes)
         fetches: list[Fetch] = []
-        for info in candidates(infos, held, min_bytes):
-            drv_path = StorePath(str(info.info.deriver))
+        for info in found:
+            if (fetch := await self._fetch_from_any_deriver(info)) is not None:
+                fetches.append(fetch)
+        log.info(
+            "fixed_input_fetch_planned",
+            store_id=target.store_id,
+            candidates=len(found),
+            fetches=len(fetches),
+            nar_bytes=sum(f.nar_size for f in fetches),
+        )
+        return fetches
+
+    async def _fetch_from_any_deriver(self, info: ValidPathInfo) -> Fetch | None:
+        """The fetch of *info*'s path from the first derivation in the store that gives it.
+
+        The recorded deriver is only the first derivation that made the path. Another evaluation makes other `.drv`
+        files with the same fixed output, and a collection can delete the first: on dynhetz 86 of the 90 recorded
+        derivers of Domicile's large inputs were gone. `queryValidDerivers` names the ones there are.
+        """
+        # The wire says "no deriver" with an empty path, not `None`.
+        recorded = [StorePath(str(info.info.deriver))] if info.info.deriver else []
+        others = sorted(await self.local.query_valid_derivers(info.path) - set(recorded), key=str)
+        for drv_path in [*recorded, *others]:
             drv = await self.local.read_derivation(drv_path)
             if drv is None:
                 continue
             inputs = {StorePath(path): await self.local.read_derivation(path) for path in drv.input_drvs}
             if (fetch := fetch_of(info, drv_path, drv, inputs)) is not None:
-                fetches.append(fetch)
-        return fetches
+                return fetch
+        return None
 
     async def _inputs_on(self, target: T, conn: BuildConn, fetches: list[Fetch]) -> list[Fetch]:
         """Root the inputs of *fetches* on *conn*, put them on *target*, and answer the fetches whose inputs are there.

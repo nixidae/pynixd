@@ -32,13 +32,19 @@ off. A static store can set it in its own spec.
 store with the setting, `pynixd/input_fetch.py` then runs before the push:
 
 1. **Candidates.** From the closure of the paths the builder still lacks, take
-   each path at least the threshold big, with a `fixed:` content address and a
-   deriver. A `text:` path (a `.drv`, `toFile`) and an input-addressed path are
-   never candidates.
-2. **Plan.** Read the deriver from the local store. Keep it only if it is
-   fixed-output and gives that path. Resolve it as `EnsureDerivedPathGoal`
-   does, with the static output paths of its input derivations. An input
-   derivation that is missing or content-addressed drops the candidate.
+   each path at least the threshold big, with a `fixed:` content address. A
+   `text:` path (a `.drv`, `toFile`) and an input-addressed path are never
+   candidates.
+2. **Plan.** Find a derivation in the local store that is fixed-output and
+   gives that path: the recorded deriver first, then each one that
+   `queryValidDerivers` names. The recorded deriver is only the first
+   derivation that made the path. A new evaluation makes other `.drv` files
+   with the same output, and a collection can delete the first one. On
+   dynhetz, 86 of the 90 recorded derivers of Domicile's large inputs were
+   gone. Resolve the derivation as `EnsureDerivedPathGoal` does, with the
+   static output paths of its input derivations. An input derivation that is
+   missing or content-addressed drops the candidate. One log line,
+   `fixed_input_fetch_planned`, counts the candidates and the fetches.
 3. **Inputs.** Root the fetchers' inputs (`curl`, the builder script) on the
    build's connection, then put on the builder the ones it lacks: its
    substituters first, then a push. An input that neither side holds drops its
@@ -66,8 +72,9 @@ build has in the sandbox.
 
 - A fetch does not recurse. The fetcher's own inputs come from the builder's
   substituters or from a push, not from another fetch.
-- The deriver must be in pynixd's local store. A path that arrived by
-  substitution without its `.drv` is pushed.
+- Some derivation of the path must be in pynixd's local store. A path that
+  arrived by substitution, with no evaluation since that made its `.drv`, is
+  pushed.
 - An upstream that is down or rate-limits fails the fetch. The push then sends
   the path, so the build is slower but does not fail.
 

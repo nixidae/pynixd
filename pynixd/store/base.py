@@ -24,6 +24,7 @@ from nix_daemon_protocol.logging import reply_error
 from nix_daemon_protocol.logs import LogError
 from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartRequest
 from nix_daemon_protocol.query_path_info import QueryPathInfoRequest
+from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.is_valid_path import IsValidPathResponse
     from nix_daemon_protocol.query_path_from_hash_part import QueryPathFromHashPartResponse
     from nix_daemon_protocol.query_path_info import QueryPathInfoResponse
+    from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversResponse
     from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
     from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
     from pynixd_store.drv_parser import Derivation
@@ -401,6 +403,11 @@ class Store(ABC):
         """The realisation of *key* this store holds: Nix's `queryRealisation`. *by_path* names a binary cache's file layout."""
         del by_path
         return await query_realisation_over_wire(self, key, drv_path)
+
+    async def query_valid_derivers(self, path: StorePath) -> set[StorePath]:
+        """The `.drv` files in this store that give *path*: Nix's `queryValidDerivers` (`store-api.hh:603`)."""
+        response: QueryValidDeriversResponse = _answered(await self.execute(QueryValidDeriversRequest(path=path)))
+        return set(response.paths)
 
     @abstractmethod
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:

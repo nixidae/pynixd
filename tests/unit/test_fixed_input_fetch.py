@@ -76,8 +76,16 @@ def _fixed(size: int = GB) -> ValidPathInfo:
     return _info(FOD, ca=FIXED, deriver=FOD_DRV, size=size)
 
 
-def test_a_fixed_path_the_builder_lacks_is_a_candidate() -> None:
-    assert [i.path for i in candidates([_fixed()], set(), GB)] == [StorePath(path=FOD)]
+@pytest.mark.parametrize(
+    "info",
+    [
+        pytest.param(_fixed(), id="deriver"),
+        pytest.param(_info(FOD, ca=FIXED, size=GB), id="no-deriver"),
+        pytest.param(_info(FOD, ca=FIXED, deriver="", size=GB), id="empty-deriver"),
+    ],
+)
+def test_a_fixed_path_the_builder_lacks_is_a_candidate(info: ValidPathInfo) -> None:
+    assert [i.path for i in candidates([info], set(), GB)] == [StorePath(path=FOD)]
 
 
 @pytest.mark.parametrize(
@@ -85,8 +93,6 @@ def test_a_fixed_path_the_builder_lacks_is_a_candidate() -> None:
     [
         pytest.param(_fixed(), {StorePath(path=FOD)}, id="held"),
         pytest.param(_fixed(GB - 1), set(), id="small"),
-        pytest.param(_info(FOD, ca=FIXED, size=GB), set(), id="no-deriver"),
-        pytest.param(_info(FOD, ca=FIXED, deriver="", size=GB), set(), id="empty-deriver"),
         pytest.param(_info(FOD, ca=f"text:sha256:{'0' * 52}", deriver=FOD_DRV, size=GB), set(), id="text"),
         pytest.param(_info(LIB, deriver=FOD_DRV, size=GB), set(), id="input-addressed"),
     ],
@@ -169,6 +175,27 @@ async def test_the_builder_fetches_a_fixed_input_and_the_build_says_so() -> None
     assert b"provisioned-aws fetched 1 fixed-output inputs, 1.0 GB" in log
     # The push still runs, and its own validity check skips what the builder fetched.
     assert len(stream.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        pytest.param(f"/nix/store/{'e' * 32}-chromium-src.tar.zst.drv", id="recorded-deriver-gone"),
+        pytest.param(None, id="no-recorded-deriver"),
+    ],
+)
+@pytest.mark.anyio
+async def test_a_valid_deriver_stands_in_for_the_recorded_one(recorded: str | None) -> None:
+    builder = _Builder({CURL, BUILDER})
+    local = FakeLocal(
+        [_info(FOD, ca=FIXED, deriver=recorded, size=GB), _info(BUILDER), _info(CURL)],
+        {FOD_DRV: _fod(), CURL_DRV: _curl()},
+        {FOD: {FOD_DRV}},
+    )
+
+    await _prepare(builder, local)
+
+    assert [str(r.drv_path) for r in builder.fetches()] == [FOD_DRV]
 
 
 @pytest.mark.anyio
