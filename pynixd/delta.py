@@ -39,9 +39,17 @@ class DeltaError(PynixdError):
     instead."""
 
 
-_BROKEN: Final = (PynixdError, DaemonProtocolError, OSError, EOFError, ValueError)
+_BROKEN: Final = (
+    PynixdError,
+    DaemonProtocolError,
+    OSError,
+    EOFError,
+    ValueError,
+    anyio.BrokenResourceError,
+    anyio.EndOfStream,
+)
 """What a delta exchange raises when the peer, the connection or the files fail. ``ValueError`` holds
-:class:`~pynixd_store.manifest.ManifestError`."""
+:class:`~pynixd_store.manifest.ManifestError`. Not ``anyio.ClosedResourceError``: pynixd closed that stream itself."""
 
 
 @contextlib.contextmanager
