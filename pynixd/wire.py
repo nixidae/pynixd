@@ -15,7 +15,7 @@ import os
 import socket
 import struct
 import time
-from typing import TYPE_CHECKING, Any, Protocol, overload
+from typing import TYPE_CHECKING, Any, Final, Protocol, overload
 
 import anyio
 import anyio.to_thread
@@ -102,6 +102,9 @@ def _env_int(name: str, default: int) -> int:
 _CHUNK_SIZE = _env_int("PYNIXD_CHUNK_SIZE", 1024 * 1024)
 
 _SSH_WINDOW_SIZE = _env_int("PYNIXD_SSH_WINDOW", 16 * 1024 * 1024)
+
+FRAME_PIECE: Final = 1024 * 1024
+"""The most :class:`FramedReader` reads of one frame at a time. Nix frames 32 KiB; a peer may declare any size."""
 
 _SSH_READ_AHEAD = 16 * 1024  # read-ahead size to amortize asyncssh lock overhead
 
@@ -959,25 +962,37 @@ class FramedReader(NixReader):
         self._buf = bytearray()
         self._pos = 0
         self._eof = False
+        self._left = 0
+        """Bytes of the current frame not read from :attr:`_src` yet."""
 
     def _compact(self) -> None:
         if self._pos > 0:
             del self._buf[: self._pos]
             self._pos = 0
 
+    async def _piece(self) -> bytes:
+        """The next :data:`FRAME_PIECE` bytes at most of the stream, ``b""`` at its end.
+
+        The peer declares each frame's size; reading a frame whole would let one header of 2^40 bytes fill memory
+        before any limit of the caller sees a byte.
+        """
+        if self._eof:
+            return b""
+        while self._left == 0:
+            self._left = await self._src.read_uint64()
+            if self._left == 0:
+                self._eof = True
+                return b""
+        data = await self._src.readexactly(min(self._left, FRAME_PIECE))
+        self._left -= len(data)
+        return data
+
     async def readexactly(self, n: int) -> bytes:
         while (len(self._buf) - self._pos) < n:
-            if self._eof:
+            data = await self._piece()
+            if not data:
                 have = len(self._buf) - self._pos
                 raise EOFError(f"Framed stream ended, need {n} bytes, have {have}")
-            size = await self._src.read_uint64()
-            if size == 0:
-                self._eof = True
-                have = len(self._buf) - self._pos
-                if have < n:
-                    raise EOFError(f"Framed stream ended, need {n} bytes, have {have}")
-                break
-            data = await self._src.readexactly(size)
             self._buf.extend(data)
         result = bytes(self._buf[self._pos : self._pos + n])
         self._pos += n
@@ -986,7 +1001,7 @@ class FramedReader(NixReader):
         return result
 
     async def next_chunk(self) -> bytes:
-        """What is buffered, else the next frame whole; ``b""`` at the end.
+        """What is buffered, else the next frame, :data:`FRAME_PIECE` bytes at most; ``b""`` at the end.
 
         A reader on another thread pays one hop per call, so a frame is the unit, not a token.
         """
@@ -995,13 +1010,7 @@ class FramedReader(NixReader):
             self._buf.clear()
             self._pos = 0
             return rest
-        if self._eof:
-            return b""
-        size = await self._src.read_uint64()
-        if size == 0:
-            self._eof = True
-            return b""
-        return await self._src.readexactly(size)
+        return await self._piece()
 
     async def read(self, n: int) -> bytes:
         """At most *n* bytes of the next frame, ``b""`` at the end: the store engine's ``Source``."""
@@ -1034,17 +1043,9 @@ class FramedReader(NixReader):
         This is important to ensure the underlying reader is positioned
         correctly for the next operation.
         """
-        if self._eof:
-            # We already saw the 0 frame, but there might be unread data in _buf.
-            # However, for protocol sync, seeing the 0 frame from _src is what matters.
-            return
-
-        while True:
-            size = await self._src.read_uint64()
-            if size == 0:
-                self._eof = True
-                break
-            await self._src.readexactly(size)
+        # Data still in _buf does not matter: for protocol sync, seeing the 0 frame from _src is what matters.
+        while await self._piece():
+            pass
 
     async def is_dirty(self) -> bool:
         if self._pos < len(self._buf):

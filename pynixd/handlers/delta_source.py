@@ -90,8 +90,11 @@ class ReadDeltaFilesHandler(Handler):
         frames = FramedReader(ctx.proxy.r)
         try:
             positions = await read_positions(frames)
-        finally:
-            await frames.ensure_eof()
+        except Exception as exc:
+            if not frames.at_eof:
+                # The rest of the positions is unread, and may be endless: the session ends rather than drain it.
+                raise ClosingError(f"pynixd: the positions of '{req.path}' failed: {error_text(exc)}") from exc
+            raise
         path = str(req.path)
         await _held(ctx, source, path)
         scanned = await source.engine.scanned(path)

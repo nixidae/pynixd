@@ -47,12 +47,16 @@ class QueryDeltaMissingHandler(Handler):
         structlog.contextvars.bind_contextvars(operation=type(self).__name__)
         req = await read_request(QueryDeltaMissingRequest, ctx.proxy.read_context)
         sink = _sink(ctx, req.name)
-        await ctx.proxy.add_temp_root(req.info.path)
         frames = FramedReader(ctx.proxy.r)
         try:
             found = await read_manifest(frames)
-        finally:
-            await frames.ensure_eof()
+        except Exception as exc:
+            if not frames.at_eof:
+                # The rest of the manifest is unread, and may be endless: the session ends rather than drain it.
+                raise ClosingError(f"pynixd: the manifest of '{req.info.path}' failed: {error_text(exc)}") from exc
+            raise
+        # After the body: an error before it would leave the manifest's frames to be read as the next op.
+        await ctx.proxy.add_temp_root(req.info.path)
         # One open delta for each session: a second query replaces the first.
         if ctx.proxy.open_delta is not None:
             await ctx.proxy.open_delta.close()

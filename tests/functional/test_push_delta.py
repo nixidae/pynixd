@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from pynixd import delta
 from pynixd.delta import DeltaError, on_a_thread, read_positions
 from pynixd.exceptions import BackendError
 from pynixd.serde import (
@@ -24,7 +25,7 @@ from pynixd.serde import (
 )
 from pynixd.serde.context import ReadContext
 from pynixd.store.daemon_writes import DaemonWrites
-from pynixd.wire import FramedReader, send_framed
+from pynixd.wire import FRAME_PIECE, FramedReader, send_framed
 from pynixd_store.manifest import Kind, Outgoing, Scanned, encode, files_at, read_files
 from pynixd_store.source import Pieces
 from pynixd_store.utils import nix32_encode
@@ -288,6 +289,30 @@ async def test_the_session_goes_on_after_a_refused_manifest(tmp_path: Path) -> N
         with pytest.raises(BackendError, match="ManifestError"):
             await conn.read_reply(QueryDeltaMissingResponse, ReadContext.from_conn(conn))
         assert await _query_missing(conn, info, outgoing)
+
+
+async def test_a_manifest_over_the_cap_ends_the_session_unread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A frame that declares 2^40 bytes: the receiver stops at the cap, a piece past it, and closes rather than
+    drain the rest. Read whole, the frame would have filled memory before the cap saw a byte."""
+    monkeypatch.setattr(delta, "MAX_MANIFEST_BYTES", 1024)
+    second = await add(tmp_path / "a", version(tmp_path, 2))
+    async with (
+        pynixd(tmp_path, "a", optimise=True) as (sender, _socket),
+        pynixd(tmp_path, "b", optimise=True) as (receiver, socket),
+        client(socket, tmp_path / "b") as peer,
+        peer.transfer_conn() as conn,
+    ):
+        conn.holds_roots = True
+        info, _ = await _sent(sender, second)
+        await conn.send_request(QueryDeltaMissingRequest(info=info, codec=DeltaCodec.NONE))
+        conn.w.write_uint64(1 << 40)
+        conn.w.write(bytes(2 * FRAME_PIECE))
+        await conn.w.drain()
+        with pytest.raises(BackendError, match="a manifest over 1024 bytes"):
+            await conn.read_reply(QueryDeltaMissingResponse, ReadContext.from_conn(conn))
+        with pytest.raises(EOFError):
+            await conn.r.read_uint64()
+        assert not _stages(receiver)
 
 
 async def test_a_path_whose_every_file_is_a_hit_takes_no_file(tmp_path: Path) -> None:
