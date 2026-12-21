@@ -56,6 +56,19 @@ by minutes. On 10 Gbit/s with a cold receiver cache, the check read can
 cost as much as the network saves. A measurement on the real hop sets the
 threshold.
 
+## Compatibility with Nix
+
+The delta route is an extra of pynixd, on stores with `auto-optimise-store`.
+It changes nothing that Nix sees:
+
+- The ops are pynixd extension ops. A peer uses them only when the other
+  end named them in the handshake. A Nix client or nix-daemon names none,
+  so it gets the NAR route of today, byte for byte.
+- A pynixd names the receiving ops only when its store has
+  `auto-optimise-store`. Without it, a pynixd peer also takes the NAR route.
+- No existing op, wire field or store format changes. A failed delta falls
+  back to the NAR route for that path.
+
 ## Which stores can take part
 
 The receiver must own its store directory and keep `.links`: a pynixd
@@ -230,7 +243,9 @@ Open:
 2. The manifest stage, used in-process between two engine stores, with
    tests for a hit, a miss, a duplicate digest, `ENOENT` at link time and a
    wrong digest.
-3. The extension ops, the admin check and the abilities.
+3. The extension ops, the admin check and the abilities. The receiving ops
+   are named in the handshake only with `auto-optimise-store`, and a test
+   shows a store without it, and a nix-daemon peer, get the NAR route.
 4. The transfer split, fallback and metrics; a guest test with two pynixd
    engine stores, one changed file in a large path, bytes moved asserted.
 5. Measure on the real hop and set the threshold.
