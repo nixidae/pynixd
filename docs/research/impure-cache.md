@@ -352,10 +352,11 @@ them in parallel: ten times faster. Decompression is never the bottleneck once t
 Dirty tracking with one incremental build's writes (`mutate.py`: append to 12k files, 2,000 new 1 MiB objects,
 1,000 deletes; 10 s on plain XFS):
 
-| Layer | write time | delta | delta zstd | replay |
-|---|---|---|---|---|
-| dm-snapshot, 8 KiB chunks, under XFS | 8.2 s | 2.42 GB | 0.61 GB | attach + mount 0.10 s |
-| overlayfs upper over EROFS lz4 | 10.0 s | 2.33 GB, 30.5k entries | upper → EROFS layer: 2.9 s, 2.21 GB | stacked mount 0.01 s |
+| Layer | write time | delta | delta packed | replay | cold stat after replay |
+|---|---|---|---|---|---|
+| dm-snapshot, 8 KiB chunks, under XFS | 9.0 s | 2.42 GB | zstd: 0.61 GB in 3.2 s | attach + mount 0.09 s | 31 s at 64 threads |
+| qcow2 over a raw base, qemu-nbd | 9.4 s | 3.51 GB | — | — | 15.5 s serial, 12.9 µs/file |
+| overlayfs upper over EROFS lz4 | 10.2 s | 2.33 GB, 30.5k entries | EROFS layer: 2.21 GB in 2.9 s | stacked mount 0.01 s | 34 s at 64 threads |
 
 A block delta and a file delta are the same size here. The objects dominate both, and the 12k appended files cost
 little. The overlay layer is easier to ship and to stack.
