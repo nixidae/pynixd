@@ -1,7 +1,7 @@
 # Upgrading pynixd without losing builds
 
-Status: proposal, 2026-10-22. Nothing here is implemented in pynixd. The
-measurements come from `tests.handover` (`tests/derivations/handover`), a
+Status: implemented. `pynixd handover` is the NixOS unit's `ExecReload=`
+(`nix/nixos/default.nix`). The measurements below, from 2026-10-22, come from `tests.handover` (`tests/derivations/handover`), a
 vivarium UML guest with pynixd in `replace` mode and small toy units
 (`tests/handover/toy.py`). Each toy proves one thing that systemd or
 nix-daemon does. None of them is pynixd.

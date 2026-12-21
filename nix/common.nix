@@ -29,7 +29,7 @@ in
     enable = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Enable pynixd, a Python Nix daemon protocol proxy.";
+      description = "Enable pynixd, a Nix daemon in Python.";
     };
 
     mode = lib.mkOption {
@@ -58,9 +58,11 @@ in
         store directly for a user who can write it, so root's `nix`
         reaches neither daemon unless it passes `--store daemon`.
 
-        pynixd builds nothing itself in either mode: every build and every
-        write to the store goes to nix-daemon, with its build users and its
-        sandbox.
+        For the machine's store at `/`, pynixd builds nothing itself in
+        either mode: every build and every write to that store goes to
+        nix-daemon, with its build users and its sandbox. A store that
+        pynixd serves itself, a relocated one or one with `managed`, builds
+        in pynixd's own sandbox.
       '';
     };
 

@@ -4,7 +4,14 @@
 
 > Built by us with a bunch of AI models
 
-A Nix daemon protocol proxy and distributed build cache implemented in Python using AsyncSSH. pynixd acts as an intermediary between Nix clients and remote builders, providing query caching, build deduplication, and intelligent scheduling across multiple build backends.
+A Nix daemon in Python. pynixd speaks the daemon protocol to every Nix client:
+`nix build` on the machine, `ssh-ng://` remote builds, and other pynixd
+instances.
+
+Beside the machine's nix-daemon, pynixd relays store writes and builds to it
+and schedules builds across machines. On a store of its own, pynixd is the
+whole daemon: store database, sandbox, builds and garbage collection, all in
+Python, with no nix-daemon.
 
 ## nixidae
 
@@ -15,157 +22,35 @@ ownership boundary and the compatibility contract.
 
 ## Features
 
-- **Nix Daemon Protocol Proxy**: Implements the Nix daemon wire protocol over SSH, allowing Nix clients to connect and route builds to remote machines
-- **Build Caching**: Deduplicates concurrent builds for the same derivation, reducing redundant work
-- **Multi-Backend Scheduling**: Distributes builds across SSH-connected builder machines with locality-aware scheduling
-- **Local Query Cache**: Serves path queries (IsValidPath, QueryPathInfo, NarFromPath) from a local store, avoiding repeated remote lookups
-- **HTTP Binary Cache**: Optional built-in HTTP cache server for serving NARs to substituters
-- **Proactive Path Transfer**: Prefetches input paths to backup backends while waiting for primary slots
+- **Scheduling across machines.** Clients that ask for one derivation get one
+  build. pynixd ranks each store by the inputs it already holds, its idle CPU,
+  its pressure and its build history. A failing store cools down.
+- **A build limit that follows pressure.** The number of builds on a machine
+  follows cgroup v2 PSI, the way TCP follows a link: slow start, then back off.
+- **Garbage collection by last use.** pynixd records when a client last named
+  each path. Under disk pressure, large paths that nobody used for a long time
+  go first. A closure can go to an S3 bucket before it leaves the disk.
+- **Derivation plugins.** A derivation that asks for a plugin's system feature
+  builds in pynixd's sandbox, shaped by Python: network, bind mounts, state.
+  The built-in `containerfile` plugin builds a Dockerfile with buildah.
+- **Upgrades that keep builds alive.** On a NixOS switch, `pynixd handover`
+  gives the listening sockets to the new process, and the old one finishes its
+  builds.
+- **Experiments, each a switch.** A store on an S3 bucket, builds in libkrun
+  microVMs or Kubernetes pods, a store database on PostgreSQL, builders started
+  on demand, a Remote Execution API server. `pynixd state` lists the ones that
+  are on.
+- **And the rest of a daemon.** An HTTP binary cache, signing, an SSH server,
+  builders behind NAT that dial in, Prometheus metrics and OpenTelemetry spans.
 
-## Architecture
+## Documentation
 
-```
-┌─────────────┐     ┌──────────────┐     ┌─────────────┐
-│   Client    │────▶│   pynixd     │────▶│   Local     │
-│  Connection │     │   Router     │     │   Store     │
-└─────────────┘     └──────┬───────┘     └─────────────┘
-                           │
-                    ┌──────▼───────┐
-                    │ Build Queue  │
-                    │   Scheduler  │
-                    └──────┬───────┘
-                           │
-         ┌─────────────────┼─────────────────┐
-         ▼                 ▼                 ▼
-   ┌───────────┐   ┌───────────┐   ┌───────────┐
-   │  Backend  │   │  Backend  │   │  Backend  │
-   │  (SSH)    │   │  (SSH)    │   │  (SSH)    │
-   └───────────┘   └───────────┘   └───────────┘
-```
-
-### Components
-
-- **ClientConnection**: Handles Nix protocol exchange with connected clients
-- **LocalStore**: Connects to local nix-daemon for queries and cache storage
-- **BuildQueue**: Global queue for build deduplication and scheduling
-- **Scheduler**: Assigns builds to backends based on locality and slot availability
-- **BackendPool**: Manages persistent SSH connections to builder machines
-- **OutputPuller**: Pulls build outputs from builders to local store after successful builds
-
-## Installation
-
-```bash
-pip install .
-```
-
-Or with [uv](https://github.com/astral-sh/uv):
-
-```bash
-uv pip install .
-```
-
-## Usage
-
-### Configuration
-
-pynixd is configured entirely via environment variables and a backend definition file.
-
-**Backend Definition File** (JSON):
-
-```json
-[
-  {
-    "type": "ssh-subprocess",
-    "host": "builder1.example.com",
-    "id": "builder1",
-    "username": "nix",
-    "max_builds": 4,
-    "supported_systems": ["x86_64-linux"]
-  },
-  {
-    "type": "ssh-subprocess",
-    "host": "builder2.example.com",
-    "id": "builder2",
-    "username": "nix",
-    "max_builds": 2,
-    "supported_systems": ["x86_64-linux", "aarch64-linux"]
-  }
-]
-```
-
-**Store Types**:
-- `ssh-subprocess`: SSH with `nix-daemon --stdio` (recommended)
-- `ssh-socket`: SSH tunnel to remote Unix socket
-- `local-socket`: Local daemon via Unix socket
-- `local-subprocess`: Local nix-daemon subprocess
-
-### Running pynixd
-
-```bash
-export PYNIXD_BACKEND_FILE=/path/to/backends.json
-export PYNIXD_HOST=0.0.0.0
-export PYNIXD_PORT=2234
-export PYNIXD_LOG_LEVEL=INFO
-
-python -m pynixd
-```
-
-### Environment Variables
-
-**SSH Server**:
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `PYNIXD_HOST` | `127.0.0.1` | Listen address |
-| `PYNIXD_PORT` | `2234` | Listen port |
-| `PYNIXD_HOST_KEY` | _(generated)_ | Path to SSH host key |
-| `PYNIXD_BACKEND_FILE` | _(required)_ | JSON file with backend definitions |
-| `PYNIXD_DEV` | `0` | Dev mode: spawn N local builders |
-| `PYNIXD_LOG_LEVEL` | `WARNING` | Log level: DEBUG, INFO, WARNING, ERROR |
-
-**HTTP Binary Cache**:
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `PYNIXD_HTTP_PORT` | `0` | HTTP cache port (0 to disable) |
-| `PYNIXD_HTTP_HOST` | `0.0.0.0` | HTTP listen address |
-| `PYNIXD_HTTP_USER` | _(none)_ | HTTP basic auth username |
-| `PYNIXD_HTTP_PASS` | _(none)_ | HTTP basic auth password |
-| `PYNIXD_HTTP_PRIORITY` | `30` | Binary cache priority |
-
-### Development Mode
-
-For local testing without SSH:
-
-```bash
-export PYNIXD_DEV=2  # spawn 2 local builders
-export PYNIXD_LOG_LEVEL=DEBUG
-python -m pynixd
-```
-
-### Nix Client Usage
-
-Point Nix at pynixd's SSH socket:
-
-```bash
-nix build --builders ssh-ng://localhost?port=2234 /path/to/expr
-```
-
-Or via Nix daemon configuration in `nix.conf`:
-
-```
-builders = ssh-ng://localhost?port=2234
-```
-
-## Dependencies
-
-Versions are managed by nixpkgs:
-
-- Python >= 3.12
-- asyncssh
-- aiohttp
-- aiosqlite >= 0.21
-- pyinstrument
-
-[Documentation](https://nixidae.org/pynixd/)
+- [Getting started](https://nixidae.org/pynixd/getting-started.html): the
+  NixOS module, `beside` and `replace` modes.
+- [Architecture](https://nixidae.org/pynixd/architecture.html): stores,
+  builds, maintenance and the list of experiments.
+- [NixOS module options](https://nixidae.org/pynixd/options.html).
+- [Design](https://nixidae.org/pynixd/): options weighed against measurements.
 
 ---
 
