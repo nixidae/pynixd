@@ -4,6 +4,13 @@ These operations intentionally do not belong to the reusable Nix daemon
 protocol package: upstream Nix daemons do not define their opcodes.
 """
 
+from .add_delta import (
+    AddDeltaRequest as AddDeltaRequest,
+    AddDeltaResponse as AddDeltaResponse,
+    AddDeltaWanted as AddDeltaWanted,
+    DeltaCodec as DeltaCodec,
+    DeltaSinkRequest as DeltaSinkRequest,
+)
 from .probe_features import ProbeFeaturesRequest as ProbeFeaturesRequest, ProbeFeaturesResponse as ProbeFeaturesResponse
 from .probe_systems import ProbeSystemsRequest as ProbeSystemsRequest, ProbeSystemsResponse as ProbeSystemsResponse
 from .protocol import PynixdGCAction as PynixdGCAction

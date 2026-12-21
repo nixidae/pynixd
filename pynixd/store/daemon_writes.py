@@ -34,18 +34,29 @@ from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest, AddToStor
 from nix_daemon_protocol.optimise_store import OptimiseStoreRequest, OptimiseStoreResponse
 from nix_daemon_protocol.store_path import StoreBaseName
 from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResponse
+from pynixd_store.manifest import encode
+from pynixd_store.source import Pieces
 
-from ..serde import AddToStoreRequest, StorePath
+from ..exceptions import BackendError
+from ..serde import (
+    AddDeltaRequest,
+    AddDeltaResponse,
+    AddDeltaWanted,
+    AddToStoreRequest,
+    DeltaCodec,
+    StorePath,
+)
 from ..serde.context import ReadContext
 from ..session import current
 from ..wire import FramedWriter, send_framed, send_raw
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator, Iterable
 
     from nix_daemon_protocol.collect_garbage import CollectGarbageRequest, CollectGarbageResponse
     from nix_daemon_protocol.signature import Signature
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
+    from pynixd_store.manifest import Outgoing
     from pynixd_store.source import Source
 
     from ..connection import ClientConn, Connection
@@ -108,6 +119,15 @@ async def _answer_beside_send[T](
     if broken is not None:
         raise broken
     return answers[0]
+
+
+async def _on_a_thread(pieces: Generator[bytes]) -> AsyncGenerator[bytes]:
+    """Each piece of *pieces* read on a worker thread, as :func:`dump_tree <pynixd_store.content.dump_tree>` does."""
+    try:
+        while (piece := await anyio.to_thread.run_sync(next, pieces, None)) is not None:
+            yield piece
+    finally:
+        pieces.close()
 
 
 def _options_of(client: ClientConn | None) -> SetOptionsRequest | None:
@@ -210,6 +230,41 @@ class DaemonWrites:
                 lambda: AddToStoreNarResponse.from_reader(ReadContext.from_conn(conn, sink=logs)),
                 conn,
             )
+
+    async def add_delta(self, info: ValidPathInfo, outgoing: Outgoing, *, dont_check_sigs: bool = False) -> int:
+        """AddDelta (op 116) to a pynixd that takes deltas: the manifest, then the files it lacks. Answers the bytes of
+        those files.
+
+        Each half is sent beside the read of its answer, as AddToStoreNar is. A failure after the answer leaves the
+        connection in the middle of the operation, so the pool closes it.
+        """
+        request = AddDeltaRequest(info=info, dont_check_sigs=bool(dont_check_sigs), codec=DeltaCodec.NONE)
+        logs = current().client
+        options = _options_of(logs)
+        sizes = outgoing.manifest.digests()
+        digests = list(sizes)
+        async with self.store.transfer_conn(options) as conn:
+            await conn.apply_options(options)
+            await conn.send_request(request)
+            await conn.w.drain()
+            async with Pieces(_on_a_thread(encode(outgoing.manifest))) as manifest:
+                wanted = await _answer_beside_send(
+                    lambda go_on: send_framed(manifest.read, conn.w, go_on=go_on),
+                    lambda: conn.read_reply(AddDeltaWanted, ReadContext.from_conn(conn, sink=logs)),
+                    conn,
+                )
+            if any(not 0 <= index < len(digests) for index in wanted.indexes) or len(set(wanted.indexes)) != len(
+                wanted.indexes
+            ):
+                raise BackendError(f"{self.store.store_id} asked for digests the manifest of '{info.path}' lacks")
+            asked = [digests[index] for index in wanted.indexes]
+            async with Pieces(_on_a_thread(outgoing.contents(asked))) as contents:
+                await _answer_beside_send(
+                    lambda go_on: send_framed(contents.read, conn.w, go_on=go_on),
+                    lambda: conn.read_reply(AddDeltaResponse, ReadContext.from_conn(conn, sink=logs)),
+                    conn,
+                )
+        return sum(sizes[digest] for digest in asked)
 
     async def add_to_store_from_dump(
         self,

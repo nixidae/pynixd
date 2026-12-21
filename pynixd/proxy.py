@@ -46,7 +46,7 @@ from .handlers.add_to_store import AddToStoreHandler
 from .handlers.add_to_store_nar import AddToStoreNarHandler
 from .handlers.build_derivation import BuildDerivationHandler
 from .handlers.nar_from_path import NarFromPathHandler
-from .protocol import DELEGATION_FEATURE, get_extension_features
+from .protocol import DELEGATION_FEATURE, delta_sink_features, get_extension_features
 from .serde import (
     BuildMode,
     BuildPathsRequest,
@@ -65,6 +65,7 @@ from .serde.protocol import OptTrusted, Verbosity
 from .service import StoreService, served
 from .session import Session, entered
 from .store.abilities import Ability, IndexedStore, Unsupported, WritableStore, require
+from .store.engine_store import delta_sink
 from .tracing import NO_OP_TRACE, OpTrace, SessionIdentity
 
 if TYPE_CHECKING:
@@ -456,6 +457,9 @@ class DaemonProxy:
         # Op 48 has no fallback: a store whose builds pynixd cannot see would answer an empty list while they run.
         if self.scheduler is not None and self.scheduler.answers_active_builds:
             our_features.add(wire.FEATURE_QUERY_ACTIVE_BUILDS)
+        # A peer sends a delta only to a pynixd that names the ops; any other store gets the NAR, as from Nix.
+        if delta_sink(self.local_store) is not None:
+            our_features |= delta_sink_features()
 
         # Only build-capable stores contribute scheduling capabilities.
         # Substituters are deliberately `no_schedule`; advertising

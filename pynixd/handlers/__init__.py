@@ -5,11 +5,12 @@ Private op allocation (Nix owns 1-50 and 1000+; keep out of both):
 105 query_closure_with_info, 106 query_derivation_output_map_batch,
 107 sign_path_info, 108 probe_systems, 109 probe_features, 110 roots_report,
 111 state, 112 host_health, 113 host_health stream, 114 gha_cache_wait, 115 reserved: a build pod's job, an
-op no handler serves. Next free: 100, 102, 103, 116+.
+op no handler serves, 116 add_delta. Next free: 100, 102, 103, 117+.
 """
 
 from . import (
     add_build_log,  # noqa: F401
+    add_delta,  # noqa: F401
     add_indirect_root,  # noqa: F401
     add_multiple_to_store,  # noqa: F401
     add_perm_root,  # noqa: F401

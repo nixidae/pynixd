@@ -148,6 +148,8 @@ class EngineStore(Store):
         self._big_locks: list[int] = []
         #: Held for each write of :data:`unclean.MARKER`; ``None`` while this store keeps no marker.
         self._marker_lock: anyio.Lock | None = None
+        #: The store's ``auto-optimise-store``, read at :meth:`start`: the handshake asks it with no wait.
+        self._optimises = False
         # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
         self.auto_gc = (
             None
@@ -213,6 +215,11 @@ class EngineStore(Store):
         """The database keeps it, when pynixd reads one with the column."""
         db = self.engine.db
         return db.active and db.sql.nix.provenance
+
+    @property
+    def takes_deltas(self) -> bool:
+        """Files on this machine, ``auto-optimise-store`` (the hits come from ``.links``), and a database that writes."""
+        return self._optimises and self.engine.keeps_files and self.engine.writable and not self.storage.read_only
 
     async def trust_policy(self) -> TrustPolicy:
         return await self.host.trust_policy()
@@ -975,6 +982,7 @@ class EngineStore(Store):
                     await self.engine.db.close()
                     self.engine.db = LocalStoreDB.inactive(self.layout)
         self.engine.hashes_self_reference_positions = hashes_self_reference_positions(self.host.nix_version)
+        self._optimises = (await self.engine.settings()).auto_optimise_store
         if self.engine.writes and self.engine.writable and self.engine.db.active and not self.storage.read_only:
             await self._check_unclean_stop()
             self._marker_lock = anyio.Lock()
@@ -1046,3 +1054,13 @@ def write_router(store: Store) -> StoreWrites:
     if client is None:
         raise TypeError(f"store {store.store_id} has no daemon to write to")
     return RelayWrites(DaemonWrites(client))
+
+
+def delta_sink(store: Store) -> EngineWrites | None:
+    """The engine's writes of *store* when a peer may add a path to it as a delta (:attr:`Store.takes_deltas`).
+
+    A relay takes none, whatever its daemon names: its daemon would need the exchange forwarded.
+    """
+    if isinstance(store, EngineStore) and store.takes_deltas:
+        return store.router
+    return None

@@ -22,7 +22,7 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
-from . import add, collect, nar_fs, optimise, register, roots, verify
+from . import add, collect, manifest, nar_fs, optimise, register, roots, verify
 from .active_builds import ActiveBuilds
 from .collector import Collection
 from .content import DiskContent, PutOptions, dump_tree
@@ -179,6 +179,20 @@ class StoreEngine:
         if self.lower is not None and self.lower.holds_files_of(path):
             return self.lower.files_of(path)
         return self.layout.real_path(path)
+
+    async def outgoing(self, path: StorePath | str) -> manifest.Outgoing:
+        """The manifest of valid *path* with its files, for a peer that takes deltas (``docs/design/delta-transfer.md``).
+
+        Each file is named by the ``.links`` index when the index and the entry agree, and hashed otherwise. The
+        caller holds the path, as for :meth:`nar_pieces`.
+        """
+        root = self.files_of(path)
+        scanned = await anyio.to_thread.run_sync(manifest.scan, root)
+        named = await self.db.links.named(manifest.file_inodes(scanned))
+        found = await anyio.to_thread.run_sync(
+            partial(manifest.manifest, scanned, links_dir=self.layout.links_dir, named=named)
+        )
+        return manifest.Outgoing(found, tuple(scanned))
 
     async def nar_pieces(self, path: StorePath | str) -> AsyncGenerator[bytes]:
         """The NAR of valid *path* (``Store::narFromPath``, ``store-api.cc:385``): the lower store's files, or the content's."""

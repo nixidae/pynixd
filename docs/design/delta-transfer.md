@@ -155,15 +155,24 @@ An untrusted client keeps the NAR route. The peers that move large paths
   tree from a manifest, hits and received files. `refuse_nar`,
   `refuse_ca`, `_move_into_place`, `link_named` and `LinkTables.record`
   stay as they are. The received files go into `InlineLinks.missed`, so the
-  placement links them by name without reading them again. The stage needs
-  a pause between its two halves (the miss list goes to the peer), so it is
-  two calls, not one.
-- **Abilities.** `ManifestSource` (gives a manifest and files by digest)
-  and `ManifestSink` (stages from a manifest). An engine store with
-  `.links` has both; another local store has the source half. A daemon
-  store has them only when the peer named the ops as features in the
-  handshake: pynixd offers `get_extension_features()` there
-  (`connection.py`, `proxy.py`), and nix-daemon names none.
+  placement links them by name without reading them again. The stage is
+  one call on a worker thread. It calls `fetch` once with the digests it
+  lacks, and `fetch` sends the miss list to the peer and gives the stage
+  a reader of the contents (`manifest.Fetch`).
+- **Payload.** The engine's add takes one `payload.Payload`: a `Nar`, a
+  `Tree` or a `Delta`. A content with no files (a bucket) takes a `Nar`
+  only. So a delta goes through the same path lock, checks and
+  registration as a NAR import (`EngineWrites.add_delta`).
+- **Who takes a delta.** `Store.takes_deltas`. An engine store takes one
+  when it keeps files, has `auto-optimise-store` and a database that
+  writes. A daemon store takes one when its peer named `AddDelta` in the
+  handshake. pynixd names the receiving ops (`DeltaSinkRequest`) only when
+  `delta_sink(local_store)` answers, and nix-daemon names none. A relay
+  takes no delta: its daemon would need the exchange forwarded.
+- **Sender.** `StoreEngine.outgoing(path)` scans the path's files and
+  names each one from the index (`manifest.Outgoing`).
+  `DaemonWrites.add_delta` sends it and answers the bytes of the files
+  that crossed.
 - **Transfer.** `_stream_checked` keeps the references-first order. It
   splits the ordered list into runs: a path at or above the threshold, with
   a source and a sink that can, goes by delta; each run of other paths
@@ -272,12 +281,18 @@ User, 2026-12-21:
 1. Pins: hard links into the stage, not temp roots on the owning paths.
 2. `narHash`: the receiver always reads and checks the finished tree.
 3. The hop: dynhetz to provisioned AWS builders with a remembered store.
+4. One `AddDelta` per large path, not one op for a closure. A query op
+   and a send op would need the stage held between them, or the pins
+   would lapse. The transfer sends references first, so a file that two
+   paths share is a hit for the second. A batch op (many manifests, one
+   miss list, one stream) saves one round trip per path. It waits until
+   step 6 shows that latency matters on the real hop.
 
 Open:
 
-4. The threshold: measured on that hop. Start at 64 MiB of NAR.
-5. The Chromium tree's file count, which sets the per-file terms above.
-6. Compression: zstd level 1 on by default, off per store (proposed).
+5. The threshold: measured on that hop. Start at 64 MiB of NAR.
+6. The Chromium tree's file count, which sets the per-file terms above.
+7. Compression: zstd level 1 on by default, off per store (proposed).
 
 ## Steps
 
@@ -286,9 +301,10 @@ Open:
 2. Done: the manifest stage, with tests for a hit, a miss, a duplicate
    digest, both orders of the race with the collector, a corrupt entry and
    a wrong digest.
-3. The extension ops, the admin check and the abilities. The receiving ops
-   are named in the handshake only with `auto-optimise-store`, and a test
-   shows a store without it, and a nix-daemon peer, get the NAR route.
+3. Push done: `AddDelta` (op 116), administrators only, named in the
+   handshake only with `auto-optimise-store`. Tests show a store without
+   it, and a nix-daemon peer, name no delta op. The pull ops
+   (`QueryManifest`, `ReadFiles`) remain.
 4. The transfer split, fallback and metrics.
 5. A vivarium test with two pynixd guests and engine stores. One changed
    file in a large path: it asserts the bytes that crossed, compares the

@@ -88,7 +88,10 @@ def test_a_cgroup_gives_cpu_time_and_mapped_memory(tmp_path: Path) -> None:
 
 def _named(*, answers: bool) -> set[str]:
     proxy = SimpleNamespace(
-        stores={}, pynixd_features=frozenset(), scheduler=SimpleNamespace(answers_active_builds=answers)
+        stores={},
+        pynixd_features=frozenset(),
+        scheduler=SimpleNamespace(answers_active_builds=answers),
+        local_store=SimpleNamespace(),
     )
     return DaemonProxy.server_features(cast("DaemonProxy", proxy), frozenset())
 

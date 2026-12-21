@@ -29,7 +29,7 @@ from pynixd_store.add import AddError
 from pynixd_store.collect import GCOptions, LinksCleanup
 from pynixd_store.content_address import Method, parse_method_algo, text_needs_sha256
 from pynixd_store.errors import PynixdError
-from pynixd_store.payload import Nar, Tree
+from pynixd_store.payload import Delta, Nar, Tree
 from pynixd_store.source import Metered
 
 from . import metrics
@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.add import ImportSettings
     from pynixd_store.engine import StoreEngine
+    from pynixd_store.manifest import Fetch, Manifest
     from pynixd_store.payload import Payload
     from pynixd_store.source import Source
 
@@ -313,6 +314,25 @@ class EngineWrites:
             root=False,
         )
         meter.finish()
+
+    async def add_delta(
+        self, write: Write, found: Manifest, fetch: Fetch, *, dont_check_sigs: bool, client: WriteClient
+    ) -> None:
+        """AddDelta (op 116): AddToStoreNar's route, with the files from ``.links`` and *fetch*. The client holds the
+        path already."""
+        info = write.info
+        if info is None:
+            raise ValueError("AddDelta carries its info")
+        await self.refuse(write)
+        await self._engine_add(
+            info,
+            Delta(found, fetch),
+            await self.engine.settings(),
+            repair=write.repair,
+            dont_check_sigs=dont_check_sigs,
+            client=client,
+            root=False,
+        )
 
     async def add_to_store_from_dump(
         self,

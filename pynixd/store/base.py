@@ -209,6 +209,12 @@ class Store(ABC):
         return False
 
     @property
+    def takes_deltas(self) -> bool:
+        """Whether pynixd may add a path to this store as a manifest and the files it lacks
+        (``docs/design/delta-transfer.md``)."""
+        return False
+
+    @property
     def store_dir(self) -> str:
         """The store directory whose paths this store names (``StoreDirConfig::storeDir``): pynixd's own here."""
         return store_dir()

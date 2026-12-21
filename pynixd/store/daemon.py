@@ -30,6 +30,7 @@ from .._lazy import ssh_errors
 from ..exceptions import BackendError, PynixdError
 from ..nar import NarRegular, parse_nar
 from ..serde import (
+    AddDeltaRequest,
     AddToStoreRequest,
     DrvOutput,
     QueryRealisationResponse,
@@ -776,6 +777,11 @@ class DaemonStore(
     def keeps_provenance(self) -> bool:
         # Determinate Nix names it only with the `provenance` experimental feature (`daemon.cc:1165` of v3.24.0).
         return wire.FEATURE_PROVENANCE in self.features
+
+    @property
+    def takes_deltas(self) -> bool:
+        # A pynixd names AddDelta only when its store optimises (`DaemonProxy.server_features`); nix-daemon never does.
+        return AddDeltaRequest.name in self.features
 
     async def op_query_active_builds(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryActiveBuilds (op 48), to a daemon that names ``queryActiveBuilds`` alone.

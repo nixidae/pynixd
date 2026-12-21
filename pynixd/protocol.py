@@ -6,6 +6,7 @@ Protocol versions 1.35+ are supported (negotiated per connection).
 from nix_daemon_protocol.wire_ops import WIRE_REGISTRY
 
 from . import serde as serde
+from .daemon_extensions import DeltaSinkRequest
 
 DELEGATION_FEATURE = "pynixd-delegation"
 """The feature a pynixd names when it connects to a store as a client.
@@ -17,5 +18,10 @@ only the features it knows, so a plain daemon ignores the name.
 
 
 def get_extension_features() -> set[str]:
-    """Return all pynixd extension operation names."""
-    return {cls.name for cls in WIRE_REGISTRY.values() if cls.is_extension}
+    """The names of pynixd's extension operations that every pynixd serves."""
+    return {cls.name for cls in WIRE_REGISTRY.values() if cls.is_extension and not issubclass(cls, DeltaSinkRequest)}
+
+
+def delta_sink_features() -> set[str]:
+    """The names of the operations a store that takes deltas serves; pynixd names them only for such a store."""
+    return {cls.name for cls in WIRE_REGISTRY.values() if issubclass(cls, DeltaSinkRequest)}

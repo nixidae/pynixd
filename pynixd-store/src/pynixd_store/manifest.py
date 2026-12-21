@@ -38,7 +38,7 @@ from .nar_parse import MAX_DEPTH, MAX_NAME, MAX_TARGET, NAR_MAGIC
 from .utils import nix32_decode, nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 
 MAGIC: Final = b"pynixd-manifest-1"
 DIGEST_SIZE: Final = 32
@@ -336,6 +336,44 @@ def _hit(links: InlineLinks, item: Item, at: bytes) -> bool:
     return True
 
 
+@dataclass(frozen=True, slots=True)
+class Outgoing:
+    """A path's manifest with the nodes :func:`scan` found for it, in the same order: what a sender reads files from."""
+
+    manifest: Manifest
+    scanned: tuple[Scanned, ...]
+
+    def contents(self, wanted: Iterable[bytes]) -> Generator[bytes]:
+        """The bytes of each *wanted* digest in turn, from the first file that has it.
+
+        The receiver reads exactly the size the manifest gives, so a file that changed size since the scan is
+        refused. One that changed in place reaches the receiver, whose digest check refuses it.
+        """
+        files: dict[bytes, tuple[bytes, int]] = {}
+        for entry, item in zip(self.scanned, self.manifest.items, strict=True):
+            if item.kind is Kind.REGULAR:
+                files.setdefault(item.digest, (entry.disk, item.size))
+        for digest in wanted:
+            disk, size = files[digest]
+            yield from _read_file(disk, size)
+
+
+def _read_file(disk: bytes, size: int) -> Iterator[bytes]:
+    fd = os.open(disk, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        left = size
+        while left:
+            piece = os.read(fd, min(left, _CHUNK))
+            if not piece:
+                raise ManifestError(f"'{_text(disk)}' is shorter than the {size} bytes of its scan")
+            left -= len(piece)
+            yield piece
+        if os.read(fd, 1):
+            raise ManifestError(f"'{_text(disk)}' is longer than the {size} bytes of its scan")
+    finally:
+        os.close(fd)
+
+
 def _write(at: bytes, item: Item, read: Callable[[int], bytes]) -> None:
     hasher = file_hasher(item.executable, item.size)
     with create_file(at, executable=item.executable) as file:
@@ -352,7 +390,7 @@ def _write(at: bytes, item: Item, read: Callable[[int], bytes]) -> None:
         raise ManifestError(f"the content sent for '{_text(item.path)}' does not match its digest")
 
 
-def encode(found: Manifest) -> Iterator[bytes]:
+def encode(found: Manifest) -> Generator[bytes]:
     """*found* on the wire: :data:`MAGIC`, the item count, then each item's fields as NAR strings and numbers."""
     out = bytearray(_string(MAGIC) + struct.pack("<Q", len(found.items)))
     for item in found.items:

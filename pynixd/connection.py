@@ -425,7 +425,7 @@ class Connection:
             await self.send_request(request, traceparent)
             await self.w.drain()
             resp_cls = type(request).response_type
-            return await self._read_reply(
+            return await self.read_reply(
                 resp_cls,
                 ReadContext.from_conn(
                     self,
@@ -460,12 +460,14 @@ class Connection:
             framed.write(payload)
             await framed.finalize()
             resp_cls = type(request).response_type
-            return await self._read_reply(resp_cls, ReadContext.from_conn(self))
+            return await self.read_reply(resp_cls, ReadContext.from_conn(self))
         finally:
             self.current_op = None
 
-    async def _read_reply(self, resp_cls: type[WireModel], ctx: ReadContext) -> Any:
-        """Read the reply to a request sent whole, and keep an error reply for :meth:`__aexit__`."""
+    async def read_reply[M: WireModel](self, resp_cls: type[M], ctx: ReadContext) -> M:
+        """Read a reply, and keep an error reply for :meth:`__aexit__`: the daemon ended the operation, and the
+        connection closes with no complaint of a dirty one. A caller that streams a body after the request reads
+        its answers here."""
         try:
             return await resp_cls.from_reader(ctx)
         except Exception as e:

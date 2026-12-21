@@ -383,3 +383,13 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
    :members:
    :no-index:
 ```
+
+---
+
+### Op 116 — AddDelta (streaming request, answer mid-op)
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.add_delta
+   :members:
+   :no-index:
+```
