@@ -7,7 +7,7 @@ client names in `builders`.
 
 `tests/unit/test_architecture_doc.py` holds this file to the code: each file path and each class or constant
 name in back quotes must exist. The [glossary](glossary.md) defines the terms. The designs behind each part are in
-`docs/design/`. nixidae/nixidae#1318 is the plan to restructure what this map shows.
+`docs/design/`.
 
 ## Packages
 
@@ -16,6 +16,12 @@ name in back quotes must exist. The [glossary](glossary.md) defines the terms. T
 | `nix-daemon-protocol` | the wire types: requests, responses, store paths, path infos, derivations | nothing of the other two |
 | `pynixd-store` | the engine: Nix's `LocalStore` in Python, and the local builder | `nix-daemon-protocol` |
 | `pynixd` | the server: transports, sessions, handlers, stores, the router, goals, the queue, the scheduler | both |
+
+A program that needs only the wire protocol depends on `nix-daemon-protocol` alone. The operations that only pynixd
+has, such as `PynixdState`, are in `pynixd/daemon_extensions/`, not in that package.
+
+pynixd imports no other project of nixidae at run time. Its tests use [huggorm](https://nixidae.org/huggorm/), which
+runs Nix's own client code: it is the oracle of `tests/differential/` and the client of `tests/client/`.
 
 ## One client operation
 

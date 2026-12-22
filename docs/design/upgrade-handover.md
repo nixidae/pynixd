@@ -277,7 +277,7 @@ longest build: hours, on dynhetz. And every new client waits as long.
 | A `systemctl restart` by hand | loses all | loses all | keeps (fd store survives restart) | loses the draining process | as C | blocks as D |
 | Evidence | measured | measured | measured (toy) | measured (toy) | measured (premises) | measured (backlog only) |
 
-## Open questions for the owner
+## Open questions at the time
 
 - How long may a drain run on dynhetz before the old process is killed?
   Builds there run for hours.
@@ -289,8 +289,7 @@ longest build: hours, on dynhetz. And every new client waits as long.
 
 ## Implementation (B), from 2026-11-18
 
-User chose B on 2026-11-18 (nixidae/nixidae#1519). The work stays off `main`, on bookmark `pynixd-handover`, until the
-checks below pass in vivarium.
+The maintainer chose B on 2026-11-18 (nixidae/nixidae#1519).
 
 Mechanics, as measured above:
 

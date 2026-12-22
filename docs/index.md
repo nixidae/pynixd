@@ -7,46 +7,61 @@ daemon: store database, sandbox, builds and garbage collection, with no
 nix-daemon. [Architecture](architecture.md) lists the experiments.
 
 ```{toctree}
-:maxdepth: 2
-:caption: Contents
+:maxdepth: 1
+:caption: Start
 
 getting-started
-architecture
-umbrella
-options
-settings
-command
-glossary
-daemon-protocol/index
-api
 ```
-
-Designs: options weighed against measurements, and the one recommended.
 
 ```{toctree}
 :maxdepth: 1
-:caption: Design
+:caption: Reference
 
-design/builder
-design/build-pods
-design/build-pod-isolation
-design/containerfile
-design/daemonless
-design/delta-transfer
-design/liveness
+options
+settings
+command
+api
+glossary
+daemon-protocol/index
+```
+
+How pynixd works. The architecture is the map, and each page after it is the
+design of one part that is built, with the measurements behind its choices.
+
+```{toctree}
+:maxdepth: 1
+:caption: Explanation
+
+architecture
 design/store-architecture
 design/store-engine
 design/store-interface
 design/store-model
 design/store-seed
+design/daemonless
+design/builder
+design/containerfile
+design/build-pod-isolation
+design/delta-transfer
 design/upgrade-handover
 ```
 
-Working notes: rough records from the work, kept for contributors.
+Designs that no code follows yet.
 
 ```{toctree}
 :maxdepth: 1
-:caption: Working notes
+:caption: Proposals, not built
 
-Overview <notes/index>
+design/liveness
+```
+
+What was tried and measured, kept for contributors. Newer pages replace parts
+of these.
+
+```{toctree}
+:maxdepth: 1
+:caption: Records
+
+design/build-pods
+Working notes <notes/index>
 ```

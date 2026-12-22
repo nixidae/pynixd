@@ -311,14 +311,14 @@ advertise 1.38 support" is now under-specified.
 
 **[read]** `4125ece6c`, John Ericson, 2026-03-20, "Separate building/scheduling
 from storage". It is in HEAD. The message calls it *"the major first step of
-#5025"*.
+NixOS/nix#5025"*.
 
 It pulls the build methods out of `Store` into a new `Builder` class, and lets
 some stores give a `Builder`. `Worker` implements `Builder`, so a `Worker` can
 own or borrow stores and be one scheduler, rather than each `Store` method
 making a `Worker` behind the scenes.
 
-Issue #5025 is *"use the store interface for `--builders`"*. Its end state
+Issue NixOS/nix#5025 is *"use the store interface for `--builders`"*. Its end state
 deletes the build hook: a `--builders` entry becomes a plain `Store` that the
 local `Worker` drives. That is the seam this whole note is trying to build by
 hand.
@@ -378,7 +378,7 @@ one that works unprivileged.
    would make the topologies above stop being workarounds.
 
    **Partly answered: see Fact 11.** Upstream is doing the larger version of
-   this in #5025, and the first step is in HEAD. The remaining question is
+   this in NixOS/nix#5025, and the first step is in HEAD. The remaining question is
    whether to wait, or to add the narrow `scheduler-only` param now. Waiting
    costs nothing if topology B is correct, because topology B takes no lock in
    the first place. Decide this after the Fact 2 measurement.

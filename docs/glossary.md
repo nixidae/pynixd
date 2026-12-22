@@ -196,12 +196,6 @@ The pattern used to separate protocol IO from logic:
 2. **Logic Hook** (`execute`): Implements optimizations and core business logic.
 3. **Transport** (`call`): Low-level wire protocol implementation for upstream communication.
 
-### Umbrella Repository
-A repository that composes related projects while their package ownership and
-physical source layout remain independent. For nixidae, this means composing
-`huggorm` and `pynixd` through explicit versioned package or service
-boundaries; it does not imply sibling-relative Python imports.
-
 ### Daemon Protocol Package
 The reusable `nix_daemon_protocol` Python package. It contains the standard
 Nix daemon wire codecs and protocol value models, but no daemon scheduling,

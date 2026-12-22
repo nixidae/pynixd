@@ -1,6 +1,6 @@
 # The store model: what pynixd takes from Nix's store classes
 
-Status: accepted by User, 2026-11-04, at nixidae ca0d513c. Commits 1–4 are
+Status: accepted 2026-11-04, at nixidae ca0d513c. Commits 1–4 are
 implemented. It prepares `ssh-ng://` substituters for nixidae/nixidae#1155
 (`daemonless.md`). Nix 2.35.2 is the reference.
 
@@ -74,7 +74,7 @@ Nine sites go and four stay. The narinfo race is a cache ability, as Nix's
 ## What pynixd does not take
 
 - `ssh://` (`LegacySSHStore`), `mounted-ssh-ng://`, the overlay store.
-  User's decision, 2026-11-04. Each stays on the daemon.
+  The maintainer's decision, 2026-11-04. Each stays on the daemon.
 - The `Config`/`Store` class pair: the spec already is the config.
 - Virtual multiple inheritance.
 

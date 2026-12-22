@@ -1,6 +1,6 @@
 # A store's seed, and a bucket central's boot closure
 
-Status: design, 2026-12-14. Builds on `store-architecture.md` (built,
+Status: built (`pynixd/store/seed.py`), designed 2026-12-14. Builds on `store-architecture.md` (built,
 steps 1 to 11). Two problems that a move from a disk central to a bucket
 central shows (nixkube `internal.ciMatrix.central-migrate`):
 
@@ -9,7 +9,7 @@ central shows (nixkube `internal.ciMatrix.central-migrate`):
 2. A bucket store keeps no files on this machine. pynixd still needs its own
    closure on a local disk to start.
 
-User's decision (2026-12-14): "If a path is available on a store that isn't
+The maintainer's decision (2026-12-14): "If a path is available on a store that isn't
 local store and required for the local_store it should of course be
 imported." And: at pod start, the boot closure comes from the bucket onto
 the local disk.

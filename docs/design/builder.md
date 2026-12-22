@@ -1,6 +1,6 @@
 # The builder: what pynixd takes from Nix's local builder
 
-Status: accepted by User, 2026-11-04, with pynixd's own helper as the child.
+Status: accepted 2026-11-04, with pynixd's own helper as the child.
 It is row 6 of `daemonless.md` (op 36, nixidae/nixidae#1155). Nix 2.35.3 is
 the reference; paths are under `src/libstore/`.
 
@@ -207,7 +207,7 @@ rebuilt output to `<path>.check` and names it in the error (`:1553`).
 | lacks | cgroups, `uid-range` (one uid mapped), a build user as root | nothing by design |
 | costs | one dependency; the seccomp program is still pynixd's | ~400 lines and Nix's traps (`setgroups`, the uid map handshake, `/dev/pts`) |
 
-User chose the helper: one implementation serves the first version and the
+The maintainer chose the helper: one implementation serves the first version and the
 later root and build-user row, with cgroups and `uid-range`, and with no
 external dependency. It is a separate Python process, single-threaded, that
 does what Nix's `startChild` and `enterChroot` do and then `execve`s the
@@ -349,7 +349,7 @@ closure, and the host's store the closure of the package's venv, whose
 interpreter runs the helper. The guest's page cache keeps no copy of either.
 
 A fixed-output or impure build stays on the namespace helper unless
-`build_vm.network` is on (User, 2026-11-14, over the 2026-11-06 choice). Then
+`build_vm.network` is on (2026-11-14, over the 2026-11-06 choice). Then
 the guest gets eth0, a virtio-net NIC on a socketpair that one passt process
 per build serves: passt carries the guest's sockets out through the host's,
 forwards no port in, maps no host loopback, and sends DNS to the host's

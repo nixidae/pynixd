@@ -344,7 +344,7 @@ turns it off for a fast local link.
 
 ## Decisions
 
-User, 2026-12-21:
+The maintainer, 2026-12-21:
 
 1. Pins: hard links into the stage, not temp roots on the owning paths.
 2. `narHash`: the receiver always reads and checks the finished tree.
