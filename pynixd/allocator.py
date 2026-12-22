@@ -13,7 +13,7 @@ from .config import StoreRankingSettings
 from .system_features import PYNIXD_HANDLED_FEATURES, effective_required_features
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 
     from nix_daemon_protocol.ids import StoreId
     from pynixd_store.build_stats import StoreEstimate
@@ -84,6 +84,12 @@ class Candidate(SessionMember, Protocol):
     def cores(self) -> int | None: ...
     @property
     def build_cores(self) -> int | None: ...
+    def supports_derivation(self, system: str, features: set[str], /) -> bool: ...
+
+
+class Capable(Protocol):
+    """A store as far as its platforms and features go."""
+
     def supports_derivation(self, system: str, features: set[str], /) -> bool: ...
 
 
@@ -588,6 +594,40 @@ def builds_externally(build: Placeable) -> bool:
     """An external builder of the local store takes *build* before the platform and feature checks
     (``derivation-building-goal.cc:343``)."""
     return build.request.derivation.platform in build.external_systems
+
+
+def can_build_here(platform: str, features: set[str], local: Capable | None, external_systems: frozenset[str]) -> bool:
+    """Whether the local store could ever build a derivation of *platform* that needs *features*, or an external
+    builder of it could.
+
+    A capability, not a placement: health, draining and the queue do not count. *features* are the effective
+    ones (:func:`effective_required_features`). *external_systems* are the systems the local store's external
+    builders take (:func:`builds_externally`). The goal asks this before the build exists, to let the inputs of a
+    build that must go elsewhere wait (``docs/design/deferred-inputs.md``).
+    """
+    if local is None:
+        return False
+    if platform in external_systems:
+        return True
+    return local.supports_derivation(platform, features)
+
+
+async def can_build_locally(
+    platform: str,
+    features: set[str],
+    local: Capable | None,
+    external_systems: Callable[[], Awaitable[frozenset[str]]] | None,
+) -> bool:
+    """:func:`can_build_here`, reading *external_systems* only when the local store's own platforms say no.
+
+    Every derivation with inputs asks this, so the usual answer must cost one synchronous check: reading the
+    external builders reads the Nix configuration.
+    """
+    if can_build_here(platform, features, local, frozenset()):
+        return True
+    if external_systems is None:
+        return False
+    return can_build_here(platform, features, local, await external_systems())
 
 
 def incapable_reason(store: Candidate, build: Placeable, features: set[str], *, local: bool = False) -> str | None:

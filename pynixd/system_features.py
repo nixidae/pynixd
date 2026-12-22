@@ -96,8 +96,15 @@ def effective_required_features(derivation: BasicDerivation) -> set[str]:
     that cannot build such an output is not picked. ``advanced-attrs.cc`` of
     Nix's unit tests is the test.
     """
-    features = derivation.required_system_features - PYNIXD_HANDLED_FEATURES
-    if any(output.kind in UNKNOWN_PATH_KINDS for output in derivation.outputs.values()):
+    known_paths = not any(output.kind in UNKNOWN_PATH_KINDS for output in derivation.outputs.values())
+    return required_features(derivation.required_system_features, known_paths=known_paths)
+
+
+def required_features(required: set[str], *, known_paths: bool) -> set[str]:
+    """:func:`effective_required_features` from the parts a parsed ``.drv`` has too: its features, and whether every
+    output's path is known."""
+    features = required - PYNIXD_HANDLED_FEATURES
+    if not known_paths:
         features.add(SystemFeature.CA_DERIVATIONS)
     return features
 
