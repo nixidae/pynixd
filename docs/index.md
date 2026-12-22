@@ -41,6 +41,15 @@ design/store-seed
 design/upgrade-handover
 ```
 
+Research: measurements and options behind a design, kept as they were taken.
+
+```{toctree}
+:maxdepth: 1
+:caption: Research
+
+research/impure-cache
+```
+
 Working notes: rough records from the work, kept for contributors.
 
 ```{toctree}
