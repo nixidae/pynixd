@@ -12,10 +12,34 @@ from .protocol import PynixdGCAction  # noqa: TC001
 
 
 class PynixdCollectGarbageResponse(WireResponse):
-    """PynixdCollectGarbage response — store paths deleted + bytes freed."""
+    """PynixdCollectGarbage response — the paths and their bytes, and for a dry-run what an execute takes of them.
+
+    An execute stops at the store's ``gc_target_usage``, and a dry-run
+    answers every droppable path. The fields after :attr:`bytes` say how the
+    two differ (nixidae/nixidae#2017). An execute leaves them unset.
+    """
 
     store_paths: set[StorePath] = WireField(default_factory=set)
+    """The paths deleted, or every path a dry-run may delete."""
     bytes: int = 0
+    """The bytes freed. A dry-run sums NAR sizes: an upper bound."""
+    used: int = 0
+    """Bytes used of :attr:`capacity`: the store's file system, or its bucket."""
+    capacity: int = 0
+    """``0`` when the usage is unknown."""
+    has_target: bool = False
+    target_used: int = 0
+    """The use an execute stops at, when :attr:`has_target`."""
+    may_execute: bool = False
+    """The store permits an execute (``gc_allow_execute``)."""
+    would_take: int = 0
+    """The paths an execute takes now."""
+    would_free: int = 0
+    """About the bytes it frees: disk blocks or objects up to the target, NAR sizes with no target."""
+    dead_bytes: int = 0
+    """NAR bytes of every dead path, those too young for ``gc_max_age`` included. ``0`` when the plan has no count."""
+    held_back: int = 0
+    """Paths the plan leaves because the cold tier does not hold them."""
 
 
 class PynixdCollectGarbageRequest(WireRequest):

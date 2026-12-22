@@ -489,6 +489,31 @@ async def test_an_execute_pass_under_target_weighs_nothing(tmp_path: Path, monke
 
 
 @pytest.mark.anyio
+async def test_a_dry_run_over_target_foretells_the_execute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """80 of 100 against 0.5: both paths may go, `B` alone reaches the target, and `B` is what goes."""
+    _readings(monkeypatch, (80, 100), (80, 100), (80, 100), (50, 100))
+    collector, local, _state_dir = _collector(tmp_path, gc_target_usage=0.5, sizes={A: 30, B: 30})
+
+    planned = await collector.run(PynixdGCAction.DRY_RUN)
+    assert local.deleted == []
+    done = await collector.run(PynixdGCAction.EXECUTE)
+
+    assert {str(path) for path in planned.store_paths} == {A, B}
+    assert (planned.would_take, planned.would_free, planned.may_execute) == (1, 30, True)
+    assert local.deleted == [B]
+    assert (len(done.store_paths), done.bytes) == (planned.would_take, planned.would_free)
+
+
+@pytest.mark.anyio
+async def test_a_dry_run_without_a_target_foretells_the_whole_plan(tmp_path: Path) -> None:
+    collector, _local, _state_dir = _collector(tmp_path)
+
+    planned = await collector.run(PynixdGCAction.DRY_RUN)
+
+    assert (planned.would_take, planned.would_free, planned.has_target) == (2, 300, False)
+
+
+@pytest.mark.anyio
 async def test_bounds_below_zero_are_refused(tmp_path: Path) -> None:
     collector, _local, _state_dir = _collector(tmp_path)
 

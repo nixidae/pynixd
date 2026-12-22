@@ -123,6 +123,9 @@ class _MemoryPlan:
         self._weights: dict[str, tuple[int, int]] = {}
         self.size = len(planned)
         self.spared = len(planned & vetoed)
+        # Its rules count neither: the planners answer the final set alone.
+        self.dead_bytes = 0
+        self.uncovered = 0
 
     async def weighed(
         self, *, order: DeleteOrder, now: int, bound: Bound | None, limit: int | None
@@ -215,7 +218,8 @@ class Collector:
         The pass deletes in :attr:`self.order`, and a dry-run lists what goes
         first. The pressure bound narrows execute passes only: a dry-run
         answers the whole plan, so an under-target disk does not read as
-        clean (#73). *limit* takes the head of
+        clean (#73), and says beside it what an execute would take now
+        (nixidae/nixidae#2017). *limit* takes the head of
         that order, and *target_usage* overrides the store's bound for one
         pass; both narrow only, and neither is plannable below zero.
 
@@ -275,6 +279,12 @@ class Collector:
             return await self._reclaim_plugin_state(action, empty, target, job)
         tier = cold_tier_of(self.ctx)
         response, before = await self._pass(action, limit, target, usage, job, tier)
+        if action != PynixdGCAction.EXECUTE:
+            response.may_execute = local.gc_allow_execute
+            if usage is not None:
+                response.used, response.capacity = usage
+                response.has_target = target is not None
+                response.target_used = int(usage[1] * (target or 0.0))
         if action == PynixdGCAction.EXECUTE and target is not None and before is not None and limit is None:
             response = await self._until_under_target(response, before, target, job, tier)
         if limit is None:
@@ -383,7 +393,7 @@ class Collector:
         last: tuple[int, int] | None = None
         for plugin, piece in plan.pressed:
             if action != PynixdGCAction.EXECUTE:
-                await self._reclaim(action, plugin, piece, None, now, job)
+                await job.say(f"over the target, would delete {self._piece(plugin, piece, now)}")
                 continue
             # Settled only once something here freed blocks: `syncfs` before the first reading buys nothing.
             usage = await (self.planner().settled_usage() if freed else self._usage(local))
@@ -398,7 +408,14 @@ class Collector:
             got = await self._reclaim(action, plugin, piece, usage[0] - int(usage[1] * target), now, job)
             last = usage if got else None
             freed += got
-        return PynixdCollectGarbageResponse(store_paths=response.store_paths, bytes=response.bytes + freed)
+        response.bytes += freed
+        return response
+
+    @staticmethod
+    def _piece(plugin: ReclaimingPlugin, piece: Reclaimable, now: float) -> str:
+        """*piece* in the words of a pass's lines."""
+        why = "left by an interrupted delete" if piece.garbage else f"idle {int(now - piece.last_used)} s"
+        return f"{plugin.name} state '{piece.name}', {why}"
 
     async def _reclaim(
         self,
@@ -410,10 +427,7 @@ class Collector:
         job: _Job,
     ) -> int:
         """Delete one piece of plugin state, or say a dry run would; the bytes freed."""
-        idle = int(now - piece.last_used)
-        what = f"{plugin.name} state '{piece.name}', " + (
-            "left by an interrupted delete" if piece.garbage else f"idle {idle} s"
-        )
+        what = self._piece(plugin, piece, now)
         if action != PynixdGCAction.EXECUTE:
             await job.say(f"would delete {what}")
             return 0
@@ -427,7 +441,13 @@ class Collector:
             log.info("gc_plugin_state_busy", plugin=plugin.name, piece=piece.name)
             await job.say(f"kept {plugin.name} state '{piece.name}': a build uses it")
             return 0
-        log.info("gc_plugin_state_deleted", plugin=plugin.name, piece=piece.name, idle=idle, bytes=freed)
+        log.info(
+            "gc_plugin_state_deleted",
+            plugin=plugin.name,
+            piece=piece.name,
+            idle=int(now - piece.last_used),
+            bytes=freed,
+        )
         await job.say(f"deleted {what}: {freed} bytes freed")
         return freed
 
@@ -453,14 +473,9 @@ class Collector:
         vetoed = await self._veto_closure(volatile)
         if usage is None and target is not None:
             log.warning("gc_no_disk_usage")
-        # A dry-run answers the plan, not the pressure: the store's
-        # `gc_target_usage` bounds what an execute pass deletes, but a
-        # dry-run reports what is droppable, so an under-target disk does
-        # not read as clean. Issue #73. An execute pass reaching here is
-        # over its target, so the bound has a nonzero total.
         bound = (
             Bound(used=usage[0], total=usage[1], target=target)
-            if action == PynixdGCAction.EXECUTE and target is not None and usage is not None
+            if target is not None and usage is not None and over_target(usage, target)
             else None
         )
         empty = PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
@@ -480,52 +495,18 @@ class Collector:
                     f"plan: {droppable} droppable paths; the first {len(rows)} hold up to "
                     f"{render_size(sum(size for _, size, _ in rows))}"
                 )
+                head, freeing = rows, sum(size for _, size, _ in rows)
                 if bound is not None:
-                    job.run.enter(GCPhase.MEASURING)
-                    need = bound.used - int(bound.target * bound.total)
-                    taken = await self.planner().take_to_free([path for path, _, _ in rows], need)
-                    if taken is None:
-                        counted = None
-                        head = take_until_below_target(
-                            [(path, size) for path, size, _ in rows], bound.used, bound.total, bound.target
-                        )
-                    else:
-                        head, counted = taken
-                    rows = rows[: len(head)]
-                    log.info(
-                        "gc_bounded_pass",
-                        target=bound.target,
-                        usage=bound.used / bound.total,
-                        need=need,
-                        freed_on_disk=counted,
-                        nar_bytes=sum(size for _, size, _ in rows),
-                        batch=len(rows),
-                        planned=plan.size,
-                    )
-                    freeing = sum(size for _, size, _ in rows) if counted is None else counted
-                    await job.say(
-                        f"target: usage goes from {bound.used / bound.total:.1%} to {bound.target:.1%} without the first "
-                        f"{len(rows)} paths, about {render_size(freeing)}"
-                        if freeing >= need
-                        else f"target: the whole plan frees about {render_size(freeing)}, and reaching "
-                        f"{bound.target:.1%} takes {render_size(need)}"
-                    )
-                weights = {path: (size, age) for path, size, age in rows}
-                batch = [path for path, _, _ in rows]
-                if not batch:
-                    return empty, None
-                if not plan.whole(batch):
-                    # Slicing breaks the referrer closure the planners promise, and
-                    # gc.cc refuses a batch whose referrer rides below the slice.
-                    # Re-close: referrers in the plan join, seeds that escape it drop.
-                    # Issues #69 and #70.
-                    batch = await plan.close_batch(batch)
-                    weights |= await plan.weights_of([path for path in batch if path not in weights], now)
+                    head, freeing = await self._head(rows, bound, job)
                 if action != PynixdGCAction.EXECUTE:
-                    self._log_top(batch, weights)
-                    nar_bytes = sum(weights[path][0] for path in batch)
-                    planned = {StorePath(path) for path in batch}
-                    return PynixdCollectGarbageResponse(store_paths=planned, bytes=nar_bytes), None
+                    # A dry-run answers the plan, not the pressure: under its target, a store with
+                    # droppable paths must not read as clean. Issue #73.
+                    under = target is not None and usage is not None and bound is None
+                    return await self._planned(plan, rows, now, [] if under else head, 0 if under else freeing), None
+                rows = head
+                if not rows:
+                    return empty, None
+                batch = await self._closed(plan, [path for path, _, _ in rows])
                 batch = await plan.order_batch(batch)
         except DatabaseError:
             # Fail closed: a plan the database could not finish deletes nothing.
@@ -537,6 +518,79 @@ class Collector:
             return empty, None
         before = await self._usage(self.ctx.local_store)
         return await self._delete(batch, job), before
+
+    async def _head(
+        self, rows: list[tuple[str, int, int]], bound: Bound, job: _Job
+    ) -> tuple[list[tuple[str, int, int]], int]:
+        """The first of *rows* whose deletes bring the usage to *bound*, and about the bytes they free."""
+        job.run.enter(GCPhase.MEASURING)
+        need = bound.used - int(bound.target * bound.total)
+        taken = await self.planner().take_to_free([path for path, _, _ in rows], need)
+        if taken is None:
+            counted = None
+            paths = take_until_below_target(
+                [(path, size) for path, size, _ in rows], bound.used, bound.total, bound.target
+            )
+        else:
+            paths, counted = taken
+        head = rows[: len(paths)]
+        nar_bytes = sum(size for _, size, _ in head)
+        log.info(
+            "gc_bounded_pass",
+            target=bound.target,
+            usage=bound.used / bound.total,
+            need=need,
+            freed_on_disk=counted,
+            nar_bytes=nar_bytes,
+            batch=len(head),
+            planned=len(rows),
+        )
+        freeing = nar_bytes if counted is None else counted
+        if freeing >= need:
+            text = (
+                f"target: the first {len(head)} paths free about {render_size(freeing)}, "
+                f"and usage goes from {bound.used / bound.total:.1%} to {bound.target:.1%}"
+            )
+        else:
+            text = (
+                f"target: the whole plan frees about {render_size(freeing)}, "
+                f"and {bound.target:.1%} takes {render_size(need)}"
+            )
+        await job.say(text)
+        return head, freeing
+
+    @staticmethod
+    async def _closed(plan: SqlPlan | _MemoryPlan, batch: list[str]) -> list[str]:
+        """*batch* closed under referrers again.
+
+        Slicing breaks the referrer closure the planners promise, and gc.cc
+        refuses a batch whose referrer rides below the slice. Referrers in the
+        plan join, seeds that escape it drop. Issues #69 and #70.
+        """
+        return batch if not batch or plan.whole(batch) else await plan.close_batch(batch)
+
+    async def _planned(
+        self,
+        plan: SqlPlan | _MemoryPlan,
+        rows: list[tuple[str, int, int]],
+        now: int,
+        head: list[tuple[str, int, int]],
+        freeing: int,
+    ) -> PynixdCollectGarbageResponse:
+        """A dry-run's answer: *rows* closed under referrers, and *head*, which an execute takes, counted the same way."""
+        weights = {path: (size, age) for path, size, age in rows}
+        batch = await self._closed(plan, [path for path, _, _ in rows])
+        weights |= await plan.weights_of([path for path in batch if path not in weights], now)
+        self._log_top(batch, weights)
+        takes = len(batch) if len(head) == len(rows) else len(await self._closed(plan, [path for path, _, _ in head]))
+        return PynixdCollectGarbageResponse(
+            store_paths={StorePath(path) for path in batch},
+            bytes=sum(weights[path][0] for path in batch),
+            would_take=takes,
+            would_free=freeing,
+            dead_bytes=plan.dead_bytes,
+            held_back=plan.uncovered,
+        )
 
     async def _cold_still_holds(self, tier: ColdTier, batch: list[str], job: _Job) -> bool:
         """Whether the bucket still holds every path of *batch* its record covers.

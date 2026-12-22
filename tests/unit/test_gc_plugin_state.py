@@ -225,9 +225,10 @@ async def test_a_dry_run_lists_the_whole_plan_and_deletes_nothing(
     resp = await collector.run(PynixdGCAction.DRY_RUN)
 
     assert plugin.needs == []
-    assert [text for text in _texts(resp) if text.startswith("would delete holding")] == [
+    # An execute deletes the piece on the store's disk only over the target, so the line says so.
+    assert [text for text in _texts(resp) if "would delete holding" in text] == [
         "would delete holding state 'elsewhere', idle 600 s",
-        "would delete holding state 'here', idle 300 s",
+        "over the target, would delete holding state 'here', idle 300 s",
     ]
 
 

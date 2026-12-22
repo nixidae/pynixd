@@ -136,6 +136,10 @@ async def test_dry_run_reports_droppable_under_target(monkeypatch: pytest.Monkey
 
     assert {str(path) for path in resp.store_paths} == {A}
     assert local.deleted == []
+    # And says that an execute takes none of it: nixidae/nixidae#2017.
+    assert (resp.would_take, resp.would_free) == (0, 0)
+    assert (resp.used, resp.capacity, resp.has_target, resp.target_used) == (61, 100, True, 70)
+    assert not resp.may_execute
 
 
 @pytest.mark.anyio

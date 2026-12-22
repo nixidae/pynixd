@@ -88,6 +88,9 @@ class SqlPlan:
         self._sql = session.sql.gc
         self.size = 0
         self.spared = 0
+        self.dead_bytes = 0
+        #: Paths :meth:`cover` took out of the plan.
+        self.uncovered = 0
 
     @classmethod
     @asynccontextmanager
@@ -121,6 +124,7 @@ class SqlPlan:
         )
         self.size = counts.planned
         self.spared = counts.spared
+        self.dead_bytes = counts.reclaimable_bytes
         return counts
 
     async def cover(self, stores: Iterable[str]) -> int:
@@ -132,7 +136,8 @@ class SqlPlan:
         if row is None:
             raise RuntimeError("the plan counts returned no row")
         self.size, self.spared = int(row[0]), int(row[1])
-        return before - self.size
+        self.uncovered = before - self.size
+        return self.uncovered
 
     def whole(self, batch: list[str]) -> bool:
         """Whether *batch* is every planned path the veto left.

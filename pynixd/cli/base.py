@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,7 @@ import anyio
 import structlog
 
 from nix_daemon_protocol.ids import StoreId
+from nix_daemon_protocol.logs import LogNext
 
 from ..config import LocalSocketStoreSpec, PynixdSettings
 from ..exceptions import PynixdError
@@ -22,8 +24,18 @@ if TYPE_CHECKING:
     import argparse
     from collections.abc import AsyncIterator, Awaitable, Callable
 
+    from nix_daemon_protocol.logs import LogMessage
+
 PYNIXD_SOCKET = Path("/run/pynixd/pynixd.sock")
 NIX_DAEMON_SOCKET = Path("/nix/var/nix/daemon-socket/socket")
+
+
+class StderrLines:
+    """The daemon's log lines on stderr as they arrive: an operation over a big store runs for minutes."""
+
+    async def send(self, message: LogMessage, /) -> None:
+        if isinstance(message, LogNext) and (text := message.text.rstrip("\n")):
+            print(text, file=sys.stderr, flush=True)  # noqa: T201
 
 
 def add_socket_argument(parser: argparse.ArgumentParser) -> None:
