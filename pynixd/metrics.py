@@ -144,6 +144,11 @@ BUILDS_COMPLETED = Counter(
     ["status"],  # success, failure
 )
 
+OUTPUTS_DEFERRED = Counter(
+    "pynixd_outputs_deferred_total",
+    "Outputs of remote builds left on the builder because no goal needed them here (docs/design/deferred-outputs.md)",
+)
+
 # --- Store Metrics ---
 
 STORE_CPU_UTILIZATION = Gauge(

@@ -121,6 +121,8 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
     absent_inputs: dict[StorePath, DeferredPath] = field(default_factory=dict)
     """The deferred inputs the ensure goals found for this build, for :attr:`QueuedBuild.absent_inputs`."""
     _build_id: BuildId | None = None
+    _wants_here: bool | None = None
+    """:meth:`wanted`: ``None`` until an ensure goal says; a caller that says nothing needs the outputs here."""
     _finished: bool = False
     _reached_the_queue: anyio.Event = field(default_factory=anyio.Event)
     """Set when the build is on the queue, or when this goal ends without one.
@@ -137,6 +139,22 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
     def defer_inputs(self, absent: Mapping[StorePath, DeferredPath]) -> None:
         """Add the deferred inputs one ensure goal found; every goal that shares this build adds its own."""
         self.absent_inputs.update(absent)
+
+    def wanted(self, *, here: bool) -> None:
+        """An ensure goal waits for this build; *here*: it needs the outputs in the local store.
+
+        Only deferrable input goals alone let the outputs stay on the builder (``docs/design/deferred-outputs.md``).
+        A goal that needs them here after the build reached the queue tells the queued build.
+        """
+        if here:
+            self._wants_here = True
+            scheduler = self.engine.ctx.scheduler
+            if self._build_id is not None and scheduler is not None:
+                queued = scheduler.queue.by_id.get(self._build_id)
+                if queued is not None:
+                    queued.wants_here = True
+        elif self._wants_here is None:
+            self._wants_here = False
 
     async def wait_until_it_reached_the_queue(self) -> None:
         """Return when the build is on the queue, or when this goal ended."""
@@ -216,14 +234,19 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
                 delegated=any(c.delegated for c in self._subscribers),
                 askers=list(self._subscribers),
                 absent_inputs=self.absent_inputs,
+                outputs_here=self._wants_here is not False,
             )
         except DelegationLoopError as exc:
             return goal_failure(str(exc))
+        queued = self.engine.ctx.scheduler.queue.by_id.get(build_id)
         # The build is on the queue now, so the next root goal of the request
         # may enqueue behind it and the order of the queue decides. Issue nixidae/nixidae#246.
         self._reached_the_queue.set()
         async with self._lock:
             self._build_id = build_id
+            if queued is not None and self._wants_here:
+                # A goal that said so before `_build_id` named the build: `wanted` could not reach it then.
+                queued.wants_here = True
             subscribers = list(self._subscribers)
             self._subscribers.clear()
 
@@ -269,8 +292,9 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         # Measured: 2.0498 s for each failed build of
         # `nix build -f fod-failing.nix -j1 -L`, holding 226 `IsValidPath`
         # queries and nothing else. Issue nixidae/nixidae#326.
+        held = dict(queued.held_outputs) if queued is not None and result_succeeded(response.result) else {}
         if result_succeeded(response.result):
-            await self._wait_for_local_paths(produced)
+            await self._wait_for_local_paths(produced - held.keys())
 
         status = response.result.status
         if not produced and status == BuildResultStatus.BUILT:
@@ -289,6 +313,7 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
             # not to run. Issue nixidae/nixidae#325.
             abandoned=not result_succeeded(response.result) and not response.result.error_msg,
             raised=str(response.result.error_msg) if status == BuildResultStatus.RAISED else None,
+            absent=held,
         )
 
     async def _wait_within_my_limits(

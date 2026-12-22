@@ -318,6 +318,11 @@ class ScheduledStore(Store):
     def transfer_conn(self, options: SetOptionsRequest | None = None) -> AbstractAsyncContextManager[Connection]:
         """A connection for a transfer."""
 
+    async def open_hold(self) -> Connection:
+        """A connection outside the pools that holds built outputs here for a request (``output_holds.py``); any task
+        may close it."""
+        return await self.create_conn()
+
     @abstractmethod
     async def answer_handshake(self) -> None:
         """Open one new session and close it; raise when nothing answers."""

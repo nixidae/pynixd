@@ -273,8 +273,9 @@ class FakeScheduler:
         delegated: bool = False,
         askers: Sequence[ClientConn] = (),
         absent_inputs: object = None,
+        outputs_here: bool = True,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
-        del request, from_goal_path, goal_request_id, delegated, askers, absent_inputs
+        del request, from_goal_path, goal_request_id, delegated, askers, absent_inputs, outputs_here
         self.options = options
         self.answer = Answer()
         self.started.set()

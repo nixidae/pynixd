@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from nix_daemon_protocol.derived_path import DerivedPath
+from nix_daemon_protocol.ids import StoreId
+from pynixd.deferred import DeferredPath
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.results import GoalResult, goal_success
 from pynixd.serde import BuildMode, DrvOutput as SerdeDrvOutput, IsValidPathResponse, Realisation
@@ -36,11 +38,14 @@ from pynixd_store.store_layout import StoreLayout
 from pynixd_store.store_path import DrvOutput, StorePath
 from pynixd_store.utils import nix32_encode
 from tests import goal_fakes
+from tests._conftest.probe import info
 from tests._conftest.wire_answers import valid_path_over_execute
 from tests.goal_fakes import FakeGoalEngine, FakeSubstituteGoal
 from tests.goal_group import result_of
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from pynixd.goals.engine import GoalEngine
     from pynixd.serde import BuildDerivationRequest
 
@@ -288,3 +293,62 @@ async def test_the_realisation_names_the_derivation_that_made_it() -> None:
     assert name == "out"
     assert len(digest) == 64
     assert int(digest, 16) >= 0, "the hash is hexadecimal"
+
+
+class _HeldBuildGoal(FakeBuildGoal):
+    """A build that left its outputs on its builder: a deferrable goal asked first (docs/design/deferred-outputs.md)."""
+
+    def __init__(self, request: BuildDerivationRequest) -> None:
+        super().__init__(request)
+        self.wants: list[bool] = []
+
+    def wanted(self, *, here: bool) -> None:
+        self.wants.append(here)
+
+    async def result(self) -> GoalResult:
+        result = await super().result()
+        result.produced_paths = {StorePath(path) for path in _OUT_PATH.values()}
+        result.absent = {
+            StorePath(path): DeferredPath(info(path), (), held_by=StoreId("aws-arm-big-1"))
+            for path in _OUT_PATH.values()
+        }
+        return result
+
+
+class _Bringer:
+    def __init__(self, events: list[str]) -> None:
+        self.brought: list[set[StorePath]] = []
+        self.events = events
+
+    async def bring_here(self, drv_path: str, absent: object, paths: Iterable[StorePath]) -> None:
+        del drv_path, absent
+        self.events.append("pull")
+        self.brought.append(set(paths))
+
+
+@pytest.mark.anyio
+async def test_a_root_goal_pulls_outputs_its_build_left_on_the_builder() -> None:
+    engine = FakeEngine()
+    events: list[str] = []
+    scheduler = _Bringer(events)
+    engine.ctx.scheduler = scheduler  # type: ignore[attr-defined]  # bring_here is all the goal reads of it
+
+    async def hold(result: Any) -> None:
+        del result
+        events.append("root")
+
+    engine.hold_what_it_made = hold  # type: ignore[method-assign]
+    built: list[_HeldBuildGoal] = []
+
+    async def build_goal(request: BuildDerivationRequest) -> _HeldBuildGoal:
+        built.append(_HeldBuildGoal(request))
+        return built[-1]
+
+    engine.get_build_derivation_goal = build_goal  # type: ignore[method-assign]
+
+    result = await result_of(_goal(engine, f"{_DRV}!out"))
+
+    assert built[0].wants == [True], "a root goal needs the outputs here"
+    assert events[:2] == ["root", "pull"], "the client's roots hold the outputs before the pull's end"
+    assert scheduler.brought == [{StorePath(path) for path in _OUT_PATH.values()}]
+    assert result.absent == {}

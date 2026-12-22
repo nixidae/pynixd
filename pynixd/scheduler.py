@@ -252,6 +252,7 @@ class Scheduler:
                 stream=stream,
                 current=self._current,
                 strip_handled_features=self.allocator.strip_handled_features,
+                holds=self.queue.holds,
             ),
             marks=lambda: local.db,
             records=lambda: ctx.instance_state,
@@ -261,7 +262,9 @@ class Scheduler:
             trace=self.trace,
             ca_derivations=lambda: "ca-derivations" in ctx.trust.experimental_features,
             builder_may_come=self.placer.builder_may_come,
-            stager=Stager(local, importer, self._staging_roots),
+            stager=Stager(
+                local, importer, self._staging_roots, puller=lambda hold: functools.partial(self._pull_held, hold)
+            ),
         )
         for builder in [*self.stores.values(), *([] if self.local_builder is None else [self.local_builder])]:
             self._watch(builder.store)
@@ -466,6 +469,22 @@ class Scheduler:
             with anyio.CancelScope(shield=True):
                 await session.close()
 
+    async def bring_here(
+        self, drv_path: str, absent: Mapping[StorePath, DeferredPath], paths: Collection[StorePath]
+    ) -> None:
+        """Pull into the local store the closure of *paths* that a build of *drv_path* left on its builder.
+
+        For a goal that needs outputs here after the build deferred them (``docs/design/deferred-outputs.md``): the
+        same staging as a build's inputs. Raises :exc:`InputsUnavailable` for a path no pull brought.
+        """
+        async with self.executor.stager.staging(drv_path, absent) as staged:
+            await staged.into_local(paths)
+
+    async def _pull_held(self, hold: Hold, store_id: StoreId, paths: Collection[StorePath]) -> set[StorePath]:
+        """Pull paths a build left on *store_id* under one staging's roots (``docs/design/deferred-outputs.md``)."""
+        await hold(paths)
+        return await self.executor.pull_held(store_id, paths)
+
     async def can_build_here(self, platform: str, features: set[str], options: SetOptionsRequest | None) -> bool:
         """Whether the local store could ever build a derivation of *platform* needing *features*, under the client's
         *options* (:func:`can_build_here`).
@@ -539,12 +558,13 @@ class Scheduler:
         slot_of: StorePath | None = None,
         service: StoreService | None = None,
         absent_inputs: Mapping[StorePath, DeferredPath] | None = None,
+        outputs_here: bool = True,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         """Add a build to the queue and trigger the scheduler. *askers* go to :meth:`BuildQueue.enqueue`.
 
         *slot_of* is the derivation of a running build that waits for this one (:attr:`QueuedBuild.slot_of`). *service* is
         what the build builds for (:attr:`QueuedBuild.service`); ``None`` is the instance's. *absent_inputs* are the
-        deferred inputs of the build (:attr:`QueuedBuild.absent_inputs`).
+        deferred inputs of the build (:attr:`QueuedBuild.absent_inputs`). *outputs_here*: as :meth:`BuildQueue.enqueue`'s.
         """
         t0 = time.monotonic()
         hint = None
@@ -570,6 +590,7 @@ class Scheduler:
             askers=askers,
             builders=builders,
             pools=pools,
+            outputs_here=outputs_here,
         )
         queued = self.queue.by_id.get(res[0])
         if queued is not None and slot_of is not None:

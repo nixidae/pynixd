@@ -222,6 +222,8 @@ class DaemonStore(
         self.max_lifetime = spec.max_lifetime
         self.read_timeout = spec.read_timeout
         self.conn_counter = 0
+        self.holds_open = 0
+        """Connections from :meth:`open_hold` not closed yet."""
 
         build_slots, transfer_slots = self._pool_sizes(spec)
         self.build_pool, self.transfer_pool = (
@@ -278,9 +280,24 @@ class DaemonStore(
         return sum([await pool.retire_idle() for pool in self.pools])
 
     async def _on_a_pool_empty(self) -> None:
-        """:meth:`_on_pool_empty`, once both pools are empty: they share one transport."""
-        if all(not (pool.active_connections or pool.idle_conns or pool.all_conns) for pool in self.pools):
+        """:meth:`_on_pool_empty`, once both pools are empty and no hold is open: they share one transport."""
+        if not self.holds_open and all(
+            not (pool.active_connections or pool.idle_conns or pool.all_conns) for pool in self.pools
+        ):
             await self._on_pool_empty()
+
+    async def open_hold(self) -> Connection:
+        """A connection outside the pools; the transport stays while it is open (an SSH store drops it otherwise)."""
+        conn = await self._create_conn_with_counter()
+        self.holds_open += 1
+        conn.on_close = self._hold_closed
+        return conn
+
+    def _hold_closed(self, _conn: Connection) -> None:
+        """A hold closed: the transport goes too when nothing else uses it."""
+        self.holds_open -= 1
+        if self._background.open:
+            self._background.spawn(self._on_a_pool_empty)
 
     async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
         """Put a text file in the store of the daemon, and answer the path it took.

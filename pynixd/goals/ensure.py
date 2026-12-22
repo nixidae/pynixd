@@ -36,6 +36,7 @@ from ..serde import (
     Realisation,
 )
 from ..session import detached
+from ..staging import InputsUnavailable
 from ..store.base import unmarked
 from ..system_features import required_features
 from .dependencies import DependencyGroupGoal
@@ -712,6 +713,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         build_goal = await self.engine.get_build_derivation_goal(request)
         if absent_inputs := {path: deferred for result in child_results for path, deferred in result.absent.items()}:
             build_goal.defer_inputs(absent_inputs)
+        build_goal.wanted(here=not self.deferrable)
         async with self._lock:
             self._build_goal = build_goal
             subscribers = list(self._subscribers)
@@ -730,6 +732,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         self._release_ahead()
         self._note_that_it_decided()
         result = await self._timed("build", self.run_child(build_goal))
+        if result.absent and not self.deferrable:
+            result = await self._timed("pull the held outputs", self._bring_here(result, str(build_drv_path)))
         self.outcome = Outcome.BUILT if result_succeeded(result.result) else Outcome.FAILED
         if checking and impure and result_succeeded(result.result):
             # `assertPathValidity` (`derivation-goal.cc:417`): an impure output has no realisation to name.
@@ -1696,6 +1700,25 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     def _input_mode(self) -> BuildMode:
         """``derivation-resolution-goal.cc:46``: an input builds normally, unless the request repairs."""
         return BuildMode.NORMAL if self.build_mode == BuildMode.CHECK else self.build_mode
+
+    async def _bring_here(self, result: GoalResult, drv_path: str) -> GoalResult:
+        """*result* with its outputs in the local store: the build left them on its builder for a deferrable goal,
+        and this goal needs them here (``docs/design/deferred-outputs.md``).
+
+        A pull that brings nothing fails the goal as a lost deferred input does: ``TransientFailure``.
+        """
+        scheduler = self.engine.ctx.scheduler
+        if scheduler is None:
+            return goal_failure("pynixd: outputs held on a builder need a configured scheduler")
+        # Before the pull: the staging's roots end with it, and nothing may collect the outputs in between.
+        await self.engine.hold_what_it_made(result)
+        try:
+            await scheduler.bring_here(drv_path, result.absent, result.produced_paths)
+        except InputsUnavailable as e:
+            return goal_failure(str(e), BuildResultStatus.TRANSIENT_FAILURE)
+        here = result.copy()
+        here.absent = {}
+        return here
 
     async def _defer_known_outputs(self, output_paths: Mapping[str, StorePath | None]) -> GoalResult | None:
         """Name each output without importing it, when a substituter serves every one the local store lacks.

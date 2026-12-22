@@ -24,6 +24,7 @@ from . import metrics
 from .activity import next_activity_id
 from .build_grant import admitted
 from .build_result import result_succeeded
+from .deferred import DeferredPath
 from .exceptions import BackendError, BuilderGone, InfrastructureError, error_text
 from .execution import (
     ROOTS_CLOSE_SECONDS,
@@ -45,7 +46,7 @@ from .store.build_pod_parts import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_refere
 from .tracing import Phase
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 
     from nix_daemon_protocol.aliases import StorePathSet
     from nix_daemon_protocol.ids import StoreId
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
     from .build_queue import QueuedBuild
     from .execution import Answers, BuildConn, Named, Streams, Talks
     from .monitor import ResourceMonitor
+    from .output_holds import OutputHolds
     from .pressure import BuildLimit
     from .psi import CpuUtil
     from .serde import BuildDerivationResponse, SetOptionsRequest
@@ -354,9 +356,13 @@ class RemoteBuild[T: Talks, L: Answers]:
         pull_backoff: float = PULL_BACKOFF_SECONDS,
         silent_build_probe: float = SILENT_BUILD_PROBE,
         handshake_timeout: float = HANDSHAKE_TIMEOUT,
+        holds: OutputHolds | None = None,
     ) -> None:
         self.local = local
         self.stream = stream
+        self.holds = holds
+        """Where a build whose outputs no goal needs here leaves them (``docs/design/deferred-outputs.md``);
+        ``None`` pulls every output."""
         self.fetch_fixed_inputs = FixedInputFetch[T, L](local, stream)
         self._current = current
         self.strip_handled_features = strip_handled_features
@@ -374,10 +380,13 @@ class RemoteBuild[T: Talks, L: Answers]:
         *,
         confined: bool,
         staged: Staged | None = None,
+        may_defer: bool = False,
     ) -> RemoteOutcome:
         """The inputs on *target*, the build, and on success the outputs back; measured in :attr:`build.observation`.
 
-        *staged* holds the build's deferred inputs (:meth:`prepare_build`, :meth:`Staged.before_pull`).
+        *staged* holds the build's deferred inputs (:meth:`prepare_build`, :meth:`Staged.before_pull`). *may_defer*:
+        when no goal needs the outputs here (:meth:`_defers`), they stay on *target*, held for the requests that
+        hold the build, and nothing is pulled (``docs/design/deferred-outputs.md``).
 
         The build connection's daemon worker roots the inputs and the outputs. Before it ends, a transfer
         connection roots the outputs again (:meth:`_hold_outputs`) and holds them until the pull ends. The build
@@ -413,6 +422,9 @@ class RemoteBuild[T: Talks, L: Answers]:
                 # until the builder collected it. nixidae/nixidae#998.
                 if not result_succeeded(resp.result):
                     return RemoteOutcome(resp, log_file)
+                # Inside the build connection, whose worker still roots the outputs.
+                if may_defer and self._defers(build) and await self._leave_on_builder(build, target, resp):
+                    return RemoteOutcome(resp, log_file, deferred=True)
                 await self._hold_outputs(held, build, target, resp)
             paths = output_paths(build, resp)
             log.info("pulling_paths", store_id=target.store_id, count=len(paths))
@@ -603,6 +615,56 @@ class RemoteBuild[T: Talks, L: Answers]:
                 return
             answered_at = time.monotonic()
 
+    def _defers(self, build: QueuedBuild) -> bool:
+        """Whether the outputs may stay on the builder: no goal needs them here, a request holds the build, and
+        the derivation names every output path, so no realisation points at a path the local store lacks."""
+        return (
+            self.holds is not None
+            and not build.wants_here
+            and bool(build.holders)
+            and all(output.path for output in build.request.derivation.outputs.values())
+        )
+
+    async def _leave_on_builder(self, build: QueuedBuild, target: T, resp: BuildDerivationResponse) -> bool:
+        """Hold the outputs on *target* for the requests of *build*, and name each path the local store lacks.
+
+        ``False`` when the local store holds the whole closure already: the pull costs nothing then.
+        """
+        if self.holds is None:
+            return False
+        outputs = output_paths(build, resp)
+        infos = await target.query_closure_with_info(outputs)
+        here = await self.local.query_valid_paths({info.path for info in infos})
+        absent = {info.path: DeferredPath(info, (), held_by=target.store_id) for info in infos if info.path not in here}
+        if not absent:
+            return False
+        try:
+            await self.holds.hold(target, outputs, build.holders)
+        except Exception as e:  # noqa: BLE001 -- the build succeeded; the pull below brings the outputs as before
+            log.warning("outputs_hold_failed", build_id=build.build_id, store_id=target.store_id, error=error_text(e))
+            return False
+        build.held_outputs = absent
+        metrics.OUTPUTS_DEFERRED.inc(len(outputs))
+        log.info(
+            "outputs_deferred",
+            build_id=build.build_id,
+            store_id=target.store_id,
+            outputs=len(outputs),
+            paths=len(absent),
+            nar_bytes=sum(d.info.info.nar_size for d in absent.values()),
+        )
+        return True
+
+    async def pull_held(self, store_id: StoreId, paths: Collection[StorePath]) -> int:
+        """Pull *paths* that a build left on *store_id* (:meth:`_leave_on_builder`); answer the NAR bytes moved.
+
+        The same pull as a build's, with its retries. Raises :exc:`BackendError` when the store is gone.
+        """
+        store = self._current(store_id)
+        if store is None:
+            raise BackendError(f"pynixd: store {store_id}, which held {len(paths)} outputs, is gone")
+        return await self._pull_with_retries(None, store, set(paths))
+
     async def _hold_outputs(
         self, held: contextlib.AsyncExitStack, build: QueuedBuild, store: T, resp: BuildDerivationResponse
     ) -> None:
@@ -619,9 +681,15 @@ class RemoteBuild[T: Talks, L: Answers]:
         await add_temp_roots(conn, output_paths(build, resp))
 
     async def _pull_with_retries(
-        self, build: QueuedBuild, store: T, paths: StorePathSet, admit: Callable[[ValidPathInfo], bool] | None = None
+        self,
+        build: QueuedBuild | None,
+        store: T,
+        paths: StorePathSet,
+        admit: Callable[[ValidPathInfo], bool] | None = None,
     ) -> int:
         """The pull, tried again when it fails: the build succeeded, and one dropped stream is no reason to fail it.
+
+        *build* is ``None`` for outputs a build left on *store* (:meth:`pull_held`).
 
         A 1.6 GB output once failed with "0 bytes read", and the same pull
         worked minutes later. nixidae/nixidae#942. A pull again skips what
@@ -641,7 +709,7 @@ class RemoteBuild[T: Talks, L: Answers]:
                     raise
                 log.warning(
                     "output_pull_retrying",
-                    build_id=build.build_id,
+                    build_id=None if build is None else build.build_id,
                     store_id=store.store_id,
                     attempt=attempt,
                     error=error_text(e),

@@ -55,7 +55,7 @@ from .trust import warning_text
 from .wire import FEATURE_ADD_TEMP_ROOTS
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping, MutableMapping
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, MutableMapping
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.aliases import StorePathSet
@@ -163,6 +163,12 @@ class BuildConn(Protocol):
     ) -> Any: ...
 
 
+class HoldConn(BuildConn, Protocol):
+    """A connection of its own, outside the store's pools, that any task may close."""
+
+    async def close(self) -> None: ...
+
+
 class Talks(Reads, Protocol):
     """The store a builder talks to: its build and transfer connections."""
 
@@ -176,6 +182,7 @@ class Talks(Reads, Protocol):
 
     def build_conn(self, options: SetOptionsRequest | None = None, /) -> AbstractAsyncContextManager[BuildConn]: ...
     def transfer_conn(self) -> AbstractAsyncContextManager[BuildConn]: ...
+    async def open_hold(self) -> HoldConn: ...
     async def answer_handshake(self) -> None: ...
 
 
@@ -267,6 +274,7 @@ class PostBuild(Protocol):
         on_log: Callable[[LogMessage], Awaitable[None]],
         /,
     ) -> str | None: ...
+    async def configured(self, options: SetOptionsRequest | None, /) -> bool: ...
 
 
 class Pods(Named, Protocol):
@@ -568,6 +576,8 @@ class RemoteOutcome:
     response: BuildDerivationResponse
     log_file: bytes | None
     pull_error: Exception | None = None
+    deferred: bool = False
+    """The outputs stayed on the builder: :attr:`QueuedBuild.held_outputs`."""
 
 
 class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
@@ -746,7 +756,17 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         Answers the response that is still to complete, and whether it completed here.
         """
         options = builder_options(build.options, charged, self.local_builder, build.cores_cap)
-        outcome = await self.remote.build(build, target, charged, options, check, confined=confined, staged=staged)
+        may_defer = await self._may_defer(build, charged, confined=confined)
+        outcome = await self.remote.build(
+            build,
+            target,
+            charged,
+            options,
+            check,
+            confined=confined,
+            staged=staged,
+            may_defer=may_defer,
+        )
         resp = outcome.response
         await self._record_kill(build, resp)
         succeeded = result_succeeded(resp.result)
@@ -763,6 +783,12 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 await build.post_log_and_fanout(LogNext(text=warning))
         if not succeeded:
             return resp, False
+        if outcome.deferred:
+            # Nothing came here: nothing to sign, no location, no local hook. The builder ran its own hook.
+            await self._record_observation(build, resp)
+            await self.queue.complete(build.build_id, resp)
+            self.trigger()
+            return resp, True
         # The outputs first, and the completion after. It ran the other way
         # round and logged a collection failure on the server, so a client
         # held a successful BuildResult and then asked the local store for a
@@ -784,6 +810,17 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         await self.queue.complete(build.build_id, resp)
         self.trigger()
         return resp, True
+
+    async def _may_defer(self, build: QueuedBuild, charged: S, *, confined: bool) -> bool:
+        """Whether a run of *build* on *charged* may leave its outputs there (``docs/design/deferred-outputs.md``).
+
+        Not a build pod's, which ends with the build; not a client's own builder's, which pynixd signs nothing
+        from; not when the local store's post-build hook runs for the client, as it must for each built output.
+        A build a goal wants here asks nothing more: :attr:`QueuedBuild.wants_here` only turns true later.
+        """
+        if build.wants_here or confined or charged is self.local_builder or charged.session_only:
+            return False
+        return self.post_build_hook is None or not await self.post_build_hook.configured(build.options)
 
     async def _fail_unbuildable(self, build: QueuedBuild, message: str) -> None:
         log.info("build_unbuildable", build_id=build.build_id, error=message)
@@ -1027,6 +1064,25 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 await self.local.register_drv_output(Realisation(id=key, out_path=path), StorePath(str(drv_path)))
             except BackendError as e:
                 log.warning("build_trace_not_recorded", build_id=build.build_id, error=error_text(e))
+
+    async def pull_held(self, store_id: StoreId, paths: Collection[StorePath]) -> set[StorePath]:
+        """Pull *paths* that a build left on *store_id* into the local store; answer the ones the local store holds.
+
+        The outputs among them are signed and located as :meth:`keep_outputs` does for a build's own pull
+        (``docs/design/deferred-outputs.md``).
+        """
+        await self.remote.pull_held(store_id, paths)
+        built = self.queue.holds.outputs(store_id) & set(paths)
+        signer = self._signer()
+        if signer is not None and built:
+            await signer.sign_pulled(built)
+        for path in built:
+            self.output_locations[str(path)] = store_id
+        # The realisation the build's own pull would have written (nixidae/nixidae#1719).
+        for build in self.queue.queue:
+            if build.held_outputs.keys() & built and build.answer.done():
+                await self.record_the_build_trace(build, build.answer.result())
+        return await self.local.query_valid_paths(paths)
 
     async def keep_outputs(
         self,

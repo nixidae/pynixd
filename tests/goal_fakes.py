@@ -33,6 +33,10 @@ class FakeBuildGoal:
     async def wait_until_it_reached_the_queue(self) -> None:
         """This fake needs no queue, so the build is on it at once."""
 
+    def wanted(self, *, here: bool) -> None:
+        """An ensure goal says whether it needs the outputs here; this fake builds nothing to hold."""
+        del here
+
     async def result(self) -> GoalResult:
         return goal_success()
 

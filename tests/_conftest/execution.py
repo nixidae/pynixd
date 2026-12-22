@@ -141,6 +141,8 @@ class FakeSandbox:
     """Runs with the build's log sink before `build` answers: a build that prints as it runs."""
     settings: BuildSettings | None = None
     hook_failure: str | None = None
+    hook_set: bool = False
+    """Whether a post-build hook is configured (`PostBuildHook.configured`)."""
     db: FakeRecords = field(default_factory=FakeRecords)
     roots: FakeRoots = field(default_factory=FakeRoots)
     hooks: list[set[StorePath]] = field(default_factory=list)
@@ -216,6 +218,10 @@ class FakeSandbox:
 
     async def sign_pulled(self, out_paths: Iterable[StorePath]) -> None:
         self.signed.append(set(out_paths))
+
+    async def configured(self, options: SetOptionsRequest | None) -> bool:
+        del options
+        return self.hook_set
 
 
 class FakePods:
@@ -422,6 +428,7 @@ def fake_executor(
             pull_backoff=0.0,
             silent_build_probe=silent_build_probe,
             handshake_timeout=handshake_timeout,
+            holds=queue.holds,
         ),
         marks=lambda: None,
         records=lambda: None if here is None else here.db,

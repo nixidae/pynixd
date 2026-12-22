@@ -568,6 +568,11 @@ class PostBuildHook:
             return None
         return await self.run(settings, request.drv_path, out_paths, on_log)
 
+    async def configured(self, options: SetOptionsRequest | None) -> bool:
+        """Whether :meth:`after` runs a hook for a client with *options*."""
+        settings = BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(options))
+        return bool(settings.post_build_hook)
+
     async def run(
         self,
         settings: BuildSettings,

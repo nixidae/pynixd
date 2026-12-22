@@ -419,7 +419,9 @@ class Provisioner:
         store_id = store_id_of(row.id)
         builds = sum(1 for build in self._scheduler.queue.building if build.assigned_store_id == store_id)
         pending = row.state == PENDING
-        if pending or builds:
+        # Outputs a build left there are the next build's inputs (docs/design/deferred-outputs.md).
+        holding = self._scheduler.queue.holds.holding(store_id)
+        if pending or builds or holding:
             self._idle_since.pop(row.id, None)
             idle_since = None
         else:

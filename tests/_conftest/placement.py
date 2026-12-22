@@ -92,6 +92,10 @@ class FakeConn:
             await self.during(sink)
         return await self.answer(request)
 
+    async def close(self) -> None:
+        if self.events is not None:
+            self.events.append("closed")
+
 
 class FakeStore:
     """A healthy, unmonitored store that builds every system unless *systems* names them."""
@@ -185,6 +189,14 @@ class FakeStore:
 
     def transfer_conn(self) -> contextlib.AbstractAsyncContextManager[FakeConn]:
         return self._held("transfer")
+
+    async def open_hold(self) -> FakeConn:
+        """A connection of its own, for an output hold: its events say ``hold conn``, then ``hold``, ``closed``."""
+        if self.events is not None:
+            self.events.append("hold conn")
+        conn = FakeConn(self.conn.standard_features, self.events)
+        conn.answer = self.conn.answer
+        return conn
 
 
 @dataclass

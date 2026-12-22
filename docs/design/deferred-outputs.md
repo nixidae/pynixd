@@ -41,27 +41,54 @@ A remote run pulls its outputs, as today, unless **every** goal that waits on
 the build is a deferrable input goal (`EnsureDerivedPathGoal.deferrable`, the
 policy of `deferred-inputs.md`: a parent the local store can never build).
 Then it skips the pull, keeps the hold, and answers the build with the
-outputs as `DeferredPath(HeldBy(store))`. The wanters are read when the build
-ends, not when it is queued.
+outputs as `DeferredPath(held_by=store)`, in `QueuedBuild.held_outputs` and
+the build goal's `GoalResult.absent`.
+
+`QueuedBuild.wants_here` carries the wanters. It is `True` by default, so a
+standalone `BuildDerivation`, a check and a repair pull. A build goal sets it
+`False` only when every ensure goal that waits on it is deferrable
+(`BuildDerivationGoal.wanted`). A second asker of the same queued build, or a
+goal that joins after the build reached the queue, can only set it `True`. The
+run reads it when the build ends.
 
 A root goal, or any goal that asks for valid, makes the run pull: a build
 anyone needs here comes here, as today.
 
+A run defers only when all of these hold; otherwise it pulls as today:
+
+- a request holds the build (`QueuedBuild.holders`): the hold ends with it;
+- the derivation names every output path, so no realisation in the local
+  store points at a path it lacks;
+- the builder is not the local builder, not a build pod, and not a client's
+  own (`session_only`) builder, whose outputs pynixd does not sign;
+- the local store lacks part of the outputs' closure;
+- the local store runs no post-build hook for the client: the hook runs for
+  each built output once it is here (`PostBuildHook.configured`);
+- the hold roots the outputs. A hold that fails (a reverse builder that came
+  back on a new connection) logs `outputs_hold_failed`, and the run pulls.
+
 ### 2. A later valid-wanter pulls
 
 A goal that asks for valid after the build ended deferred (a root request for
-the same output, a sandbox build of a parent) pulls it then, through the same
-`_pull_with_retries` from the holding store, under a root session as the
-stager's imports. One code path pulls in both cases.
+the same output, a sandbox build of a parent) pulls it then
+(`EnsureDerivedPathGoal._bring_here`, `Scheduler.bring_here`): the stager's
+`into_local` under a root session, which pulls held paths through
+`Executor.pull_held` and `RemoteBuild.pull_held`, the same
+`_pull_with_retries` as a build's. `Executor.pull_held` signs and locates the
+outputs among the pulled paths, as `keep_outputs` does, and records their
+build trace (nixidae/nixidae#1719). The goal roots the outputs for its
+client before the pull, so no collection takes them between the staging's
+roots and the answer.
 
 ### 3. The parent's run
 
 The parent carries `HeldBy` paths in `QueuedBuild.absent_inputs`, as
 substituter paths today.
 
-- **Placement**: `transfer_seconds` prices a `HeldBy(S)` input at zero for S
-  and at its NAR size for any other store (a pull to here, then a push).
-  The ranking rule is unchanged; the price makes S win.
+- **Placement**: no change. `missing_input_bytes` asks each store which input
+  paths it holds. S holds the held paths, so they cost nothing there; any
+  other store pays their NAR size. The ranking rule is unchanged; the price
+  makes S win.
 - **Staging on S**: `prepare_build` asks S, which holds the path: nothing
   moves.
 - **Staging elsewhere**: the stager pulls the path from S into the local
@@ -75,8 +102,19 @@ substituter paths today.
 
 | thing | held by | until |
 | --- | --- | --- |
-| the output on S | the run's hold session on S (`_hold_outputs`), handed to the deferred result | the request that built it ends |
-| S itself | the provisioner counts a store with a held deferred output as busy | the hold ends |
+| the output on S | `OutputHolds` (`output_holds.py`): one connection to S, outside its pools, with temporary roots | the last request that holds a build there ends (`BuildQueue.release_request`) |
+| S, for the controller | the provisioner counts a store with a held output as busy | the hold ends |
+| S, for itself | the idle guard counts a session that holds temporary roots (`ClientRow.holds_roots`) as serving | the hold connection closes |
+
+The hold is not the build's pooled transfer connection. A pool slot held for
+a whole request starves the pulls and pushes that share the pool, and a
+pooled connection's context ends in the task that opened it. The hold
+connection is rooted while the build connection still roots the outputs, so
+no collection runs between the two.
+
+Temporary roots end only with their connection, so a released output stays
+rooted until every hold on its store ends. A request lives minutes, so that
+costs disk on a builder that stays up anyway.
 
 A hold on a store that ends (spot notice, crash) loses the output. Staging
 then raises `InputsUnavailable` and the parent fails `TRANSIENT_FAILURE`, as
@@ -119,7 +157,8 @@ User, 2026-12-22: no handicap on the usual paths.
    lost path named; a second request builds stage A again.
 5. A single remote build that a client asks for: pulled as today, and no
    hold outlives the run.
-6. The provisioner does not end S while it holds a deferred output.
+6. The provisioner does not end S while it holds a deferred output, and the
+   idle guard on S counts the holding session as serving.
 
 ## Measure
 

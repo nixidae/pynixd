@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.store_path import StorePath
 from pynixd.deferred import DeferredPath
 from pynixd.staging import InputsUnavailable, Stager, deferred_closure
@@ -135,3 +136,70 @@ async def test_an_input_no_import_gives_fails_the_build_by_name() -> None:
 
     assert raised.value.paths == {SRC}
     assert "x.drv" in str(raised.value)
+
+
+ENGINE = StorePath("/nix/store/55555555555555555555555555555555-engine")
+BUILDER = StoreId("aws-arm-big-1")
+
+
+class _Pulls:
+    """Pulls from a builder that holds *held*; the pull lands each path's closure, as a pull of outputs does."""
+
+    def __init__(self, local: _Store, held: Collection[StorePath], brings_too: Collection[StorePath] = ()) -> None:
+        self.local = local
+        self.held = set(held)
+        self.brings_too = set(brings_too)
+        self.calls: list[tuple[StoreId, list[StorePath]]] = []
+
+    def puller(self, _hold: Any) -> Any:
+        async def run(store_id: StoreId, paths: Collection[StorePath]) -> set[StorePath]:
+            self.calls.append((store_id, sorted(paths, key=str)))
+            brought = set(paths) & self.held
+            if brought:
+                self.local.valid |= brought | self.brings_too
+            return brought
+
+        return run
+
+
+@pytest.mark.anyio
+async def test_a_path_a_build_left_on_its_builder_is_pulled_from_that_builder() -> None:
+    """``docs/design/deferred-outputs.md``: the pull brings its closure, so the substituter import skips SRC."""
+    absent = dict(ABSENT) | {ENGINE: DeferredPath(info(str(ENGINE), str(SRC)), (), held_by=BUILDER)}
+    local, imports = _Store([LIBC]), _Imports([CLANG, LLVM, SRC])
+    pulls = _Pulls(local, [ENGINE], brings_too=[SRC])
+    stager = Stager(local, imports.importer, imports.roots, puller=pulls.puller)
+
+    async with stager.staging("drv", absent) as staged:
+        imported = await staged.into_local([ENGINE])
+
+    assert pulls.calls == [(BUILDER, [ENGINE])]
+    assert imports.calls == [], "the pull brought SRC with ENGINE"
+    assert imported == {ENGINE, SRC}
+
+
+@pytest.mark.anyio
+async def test_a_held_path_on_the_target_moves_nowhere() -> None:
+    absent = {ENGINE: DeferredPath(info(str(ENGINE)), (), held_by=BUILDER)}
+    local, imports = _Store([]), _Imports([])
+    pulls = _Pulls(local, [ENGINE])
+    stager = Stager(local, None, imports.roots, puller=pulls.puller)
+
+    async with stager.staging("drv", absent) as staged:
+        assert await staged.into_local([ENGINE], target=_Store([ENGINE])) == set()
+
+    assert pulls.calls == []
+
+
+@pytest.mark.anyio
+async def test_a_held_path_whose_builder_is_gone_is_unavailable() -> None:
+    absent = {ENGINE: DeferredPath(info(str(ENGINE)), (), held_by=BUILDER)}
+    local, imports = _Store([]), _Imports([])
+    pulls = _Pulls(local, [])
+    stager = Stager(local, None, imports.roots, puller=pulls.puller)
+
+    async with stager.staging("drv", absent) as staged:
+        with pytest.raises(InputsUnavailable) as raised:
+            await staged.into_local([ENGINE])
+
+    assert raised.value.paths == {ENGINE}

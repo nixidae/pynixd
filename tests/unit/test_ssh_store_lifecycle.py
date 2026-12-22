@@ -38,6 +38,7 @@ from pynixd.store.ssh import SSHStore, SSHSubprocessStore
 from pynixd_store.background import Background
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 
@@ -139,6 +140,39 @@ async def test_a_persistent_transport_survives_an_empty_pool() -> None:
 
     assert store.disconnects == 0
     assert store.conn is not None
+
+
+class _HoldConn:
+    """Calls its close hook as :meth:`Connection.close` does."""
+
+    def __init__(self) -> None:
+        self.on_close: Callable[[_HoldConn], None] | None = None
+
+    async def close(self) -> None:
+        if self.on_close is not None:
+            self.on_close(self)
+
+
+@pytest.mark.anyio
+async def test_an_on_demand_transport_stays_while_a_hold_is_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hold of built outputs is a channel outside the pools (``docs/design/deferred-outputs.md``)."""
+    store = _store(persistent=False)
+    await store.ensure_ssh()
+    conn = _HoldConn()
+
+    async def dial() -> _HoldConn:
+        return conn
+
+    monkeypatch.setattr(store, "create_conn", dial)
+    held = await store.open_hold()
+    await store._on_a_pool_empty()
+    assert store.disconnects == 0, "the empty pools dropped the transport under an open hold"
+
+    await held.close()
+    assert store.holds_open == 0
+    await store._on_a_pool_empty()
+
+    assert store.disconnects == 1, "the last user of the transport went"
 
 
 @pytest.mark.anyio

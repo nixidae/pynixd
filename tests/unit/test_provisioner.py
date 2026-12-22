@@ -38,6 +38,7 @@ from pynixd_store.database import DatabaseError
 from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
+from tests._conftest.placement import FakeConn
 from tests.functional.mock_store import MockStore
 from tests.unit.test_local_build_slots import _options
 
@@ -267,6 +268,40 @@ async def test_an_idle_builder_ends_after_its_idle_time(world: _World) -> None:
     assert world.provider.terminated == [launched.provider_id]
     assert world.removed == [store_id]
     assert await world.records.provisioned.live() == []
+
+
+@dataclasses.dataclass
+class _Holding:
+    """A builder store as an output hold sees it."""
+
+    store_id: StoreId
+
+    async def open_hold(self) -> FakeConn:
+        return FakeConn()
+
+
+async def test_a_builder_that_holds_outputs_for_a_request_is_not_idle(world: _World) -> None:
+    """``docs/design/deferred-outputs.md``: the outputs a build left there are the next build's inputs."""
+    await world.wait_for("1")
+    await world.provisioner.step()
+    [launched] = world.provider.machines_.values()
+    joined = await world.provisioner.join(world.ticket(launched.provider_id).token)
+    assert joined is not None
+    await world.provisioner.step()
+    holds = world.scheduler.queue.holds
+    await holds.hold(_Holding(joined.store_id), [StorePath(path="/nix/store/" + "1" * 32 + "-out")], [RequestId(9)])
+    await world.finish_all()
+
+    await world.provisioner.step()
+    world.now += 120
+    await world.provisioner.step()
+    assert world.provider.terminated == [], "it holds outputs"
+
+    await holds.release(RequestId(9))
+    await world.provisioner.step()
+    world.now += 61
+    await world.provisioner.step()
+    assert world.provider.terminated == [launched.provider_id]
 
 
 async def test_a_builder_that_booted_long_is_told_and_given_its_boot_time_to_idle(world: _World) -> None:

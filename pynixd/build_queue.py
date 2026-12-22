@@ -20,6 +20,7 @@ from . import metrics, wire
 from .activity import next_activity_id
 from .answer import Answer
 from .exceptions import DelegationLoopError
+from .output_holds import OutputHolds
 from .serde import BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from .serde.context import WriteContext
 from .session import NO_SESSION, SharedGroup
@@ -165,6 +166,13 @@ class QueuedBuild:
         The goals named them without importing them, since the local store cannot build this derivation. Staging
         imports into the local store only those the target needs from it (``docs/design/deferred-inputs.md``).
         """
+        self.wants_here = True
+        """Whether a goal needs the outputs in the local store: a goal that is no deferrable input goal asked for
+        the build. Read when a remote build ends; ``False`` leaves the outputs on the builder, in
+        :attr:`held_outputs` (``docs/design/deferred-outputs.md``)."""
+        self.held_outputs: dict[StorePath, DeferredPath] = {}
+        """The outputs a remote build left on its builder, and each path of their closure the local store lacks,
+        with the builder's info: :attr:`DeferredPath.held_by` names it."""
         self.substitutes_pending: dict[StoreId, int] = {}
         """The stores whose price counted inputs of unknown substitutability as sent, with :meth:`Substitutes.generation` then."""
         self.inputs_measured: set[StoreId] = set()
@@ -697,6 +705,8 @@ class BuildQueue:
         """``keep-going`` of each live goal request; a request with no options keeps going."""
         # The builds each goal request holds, so one release finds them all.
         self._held: dict[RequestId, set[BuildId]] = {}
+        self.holds = OutputHolds()
+        """The outputs remote builds left on their builders, rooted until the requests that built them end."""
         self.lock: anyio.Lock = anyio.Lock()
         self.tracing: Tracing = NO_TRACING
 
@@ -808,8 +818,12 @@ class BuildQueue:
         askers: Sequence[ClientConn] = (),
         builders: frozenset[StoreId] | None = None,
         pools: frozenset[str] = frozenset(),
+        outputs_here: bool = True,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         """Add a build to the queue (deduplicates if already present).
+
+        *outputs_here* is ``False`` for a deferrable input goal alone (:attr:`QueuedBuild.wants_here`): one asker
+        that needs the outputs here makes the build pull them.
 
         *askers* are the clients of the request. They become :attr:`QueuedBuild.askers` of a new build; a
         deduplicated build keeps its own, since those clients join it.
@@ -851,6 +865,7 @@ class BuildQueue:
                     if asker.traceparent:
                         existing.trace.joined(asker.traceparent)
                 existing.from_goal_path = existing.from_goal_path or from_goal_path
+                existing.wants_here = existing.wants_here or outputs_here
                 # Under the same lock as the dedup. A hold taken after
                 # `enqueue` returned could find the build cancelled between
                 # the two calls, by another request that let go in that moment.
@@ -887,6 +902,7 @@ class BuildQueue:
                 spill_dir=self._spill_dir,
             )
             build.from_goal_path = from_goal_path
+            build.wants_here = outputs_here
             build.builders = builders
             build.pools = pools
             build.askers.update(askers)
@@ -1024,6 +1040,8 @@ class BuildQueue:
             self._given_up.discard(request_id)
             self._max_jobs.pop(request_id, None)
             self._keeps_going.pop(request_id, None)
+        # Outside the lock: the close may wait for a builder that is gone.
+        await self.holds.release(request_id)
         await self.prune()
 
     async def get_pending(self) -> list[QueuedBuild]:

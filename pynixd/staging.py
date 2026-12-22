@@ -20,6 +20,7 @@ from .exceptions import PynixdError
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping, Set
 
+    from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.signing import KeyOverrides
 
@@ -53,6 +54,10 @@ class Closures(ClosureReader, Protocol):
 
 type Import = Callable[[Collection[StorePath], tuple[str, ...], KeyOverrides], Awaitable[set[StorePath]]]
 """Import paths into the local store from these substituters under these keys; answer the ones it then holds."""
+
+type Pull = Callable[[StoreId, Collection[StorePath]], Awaitable[set[StorePath]]]
+"""Pull paths a build left on this store into the local store (``docs/design/deferred-outputs.md``); answer the ones
+it then holds."""
 
 
 def deferred_closure(
@@ -95,12 +100,18 @@ class Staged:
     """The staging of one run: what it imported is rooted until the run ends."""
 
     def __init__(
-        self, drv_path: str, local: Closures, absent: Mapping[StorePath, DeferredPath], importer: Import | None
+        self,
+        drv_path: str,
+        local: Closures,
+        absent: Mapping[StorePath, DeferredPath],
+        importer: Import | None,
+        puller: Pull | None = None,
     ) -> None:
         self.drv_path = drv_path
         self.local = local
         self.absent = absent
         self._import = importer
+        self._pull = puller
         self.view = InputView(local, absent)
 
     async def into_local(self, paths: Iterable[StorePath], target: Closures | None = None) -> set[StorePath]:
@@ -118,14 +129,25 @@ class Staged:
         lacking = set(wanted) - await self.local.query_valid_paths(set(wanted))
         if not lacking:
             return set()
-        if self._import is None:
-            raise InputsUnavailable(self.drv_path, lacking)
         groups: dict[tuple[tuple[str, ...], KeyOverrides], list[StorePath]] = {}
+        pulls: dict[StoreId, list[StorePath]] = {}
         for path in sorted(lacking, key=str):
-            groups.setdefault((wanted[path].substituter_ids, wanted[path].keys), []).append(path)
+            deferred = wanted[path]
+            if deferred.held_by is not None:
+                pulls.setdefault(deferred.held_by, []).append(path)
+            else:
+                groups.setdefault((deferred.substituter_ids, deferred.keys), []).append(path)
         imported: set[StorePath] = set()
+        # The held paths first: the pull brings their closure, which often holds a substituter path too.
+        for store_id, group in pulls.items():
+            imported |= await self._pulled(store_id, group)
+        if pulls and groups:
+            imported |= await self.local.query_valid_paths(lacking - imported)
         for (ids, keys), group in groups.items():
-            imported |= await self._import(group, ids, keys)
+            if self._import is None:
+                break
+            if rest := [p for p in group if p not in imported]:
+                imported |= await self._import(rest, ids, keys)
         if still := lacking - imported:
             raise InputsUnavailable(self.drv_path, still)
         log.info(
@@ -135,6 +157,16 @@ class Staged:
             nar_bytes=sum(wanted[p].info.info.nar_size for p in imported if p in wanted),
         )
         return imported
+
+    async def _pulled(self, store_id: StoreId, paths: list[StorePath]) -> set[StorePath]:
+        """The paths of *paths* a pull from *store_id* brought; a failed pull brings none, and its reason is logged."""
+        if self._pull is None:
+            return set()
+        try:
+            return await self._pull(store_id, paths)
+        except Exception as e:  # noqa: BLE001 -- the caller names every path no pull brought: InputsUnavailable
+            log.warning("staging_pull_failed", drv=self.drv_path, store_id=store_id, paths=len(paths), error=str(e))
+            return set()
 
     async def before_pull(self, outputs: Iterable[StorePath], target: Closures) -> None:
         """Import the deferred inputs the outputs refer to, so the pull takes them from a substituter, not the builder.
@@ -161,7 +193,8 @@ type Hold = Callable[[Collection[StorePath]], Awaitable[None]]
 class Stager:
     """Opens the staging of each run. *importer* and *roots* are ``None`` where the instance cannot substitute.
 
-    *roots* opens a temporary roots session for one staging; *importer* imports under that session's hold.
+    *roots* opens a temporary roots session for one staging; *importer* imports under that session's hold, and
+    *puller* pulls under it the paths a build left on its builder (``docs/design/deferred-outputs.md``).
     """
 
     def __init__(
@@ -169,16 +202,24 @@ class Stager:
         local: Closures,
         importer: Callable[[Hold], Import] | None,
         roots: Callable[[], contextlib.AbstractAsyncContextManager[Hold]] | None,
+        puller: Callable[[Hold], Pull] | None = None,
     ) -> None:
         self.local = local
         self._importer = importer
         self._roots = roots
+        self._puller = puller
 
     @contextlib.asynccontextmanager
     async def staging(self, drv_path: str, absent: Mapping[StorePath, DeferredPath]) -> AsyncIterator[Staged]:
         """The staging of a run of *drv_path*. With nothing deferred: no root session, and nothing it does queries."""
-        if not absent or self._importer is None or self._roots is None:
+        if not absent or (self._importer is None and self._puller is None) or self._roots is None:
             yield Staged(drv_path, self.local, absent, None)
             return
         async with self._roots() as hold:
-            yield Staged(drv_path, self.local, absent, self._importer(hold))
+            yield Staged(
+                drv_path,
+                self.local,
+                absent,
+                None if self._importer is None else self._importer(hold),
+                None if self._puller is None else self._puller(hold),
+            )
