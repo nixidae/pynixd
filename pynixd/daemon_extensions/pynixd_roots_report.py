@@ -15,6 +15,8 @@ class RootsReportRow(WireModel):
     group: str = ""
     since: int = 0
     """When the root appeared, in seconds since the epoch; ``0`` is unknown."""
+    detail: str = WireField(default="", text_errors="surrogateescape")
+    """The oldest process of a session, or the client behind a temporary root."""
     matched: bool = False
     """The request's ``without`` and ``older_than`` take it away."""
     full_paths: int = 0

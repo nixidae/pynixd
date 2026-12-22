@@ -411,7 +411,9 @@ def test_label_roots_names_each_shape(tmp_path: Path) -> None:
     assert by_label["gcroot:gcroots/auto/rel-target"] == {paths["c"]}
     assert by_label["profile:profiles/profile"] == {paths["a"]}
     assert by_label["temproot:999"] == {paths["b"], paths["d"]}
-    assert {f"{paths['c']}-prog", paths["a"]} <= by_label["proc"]
+    assert by_label["proc:kernel"] == {f"{paths['c']}-modprobe"}
+    # The fixture's process has no `stat`, as one that ended meanwhile: its paths still count.
+    assert {f"{paths['c']}-prog", paths["a"]} <= by_label["proc:other"]
     link = os.lstat(state / "gcroots" / "auto" / "direct")  # noqa: ASYNC240 -- test assertion
     since = {root.label: root.since for root in roots}
     assert since["gcroot:gcroots/auto/direct"] == int(link.st_mtime)

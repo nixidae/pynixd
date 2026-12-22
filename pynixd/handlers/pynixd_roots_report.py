@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, ClassVar
 from anyio.to_thread import run_sync
 
 from nix_daemon_protocol.logs import LogNext
-from pynixd_store.root_labels import label_roots, matches
+from pynixd_store.root_labels import Holder, label_roots, matches
 
 from ..daemon_extensions.pynixd_roots_report import (
     PynixdRootsReportRequest,
@@ -24,6 +24,7 @@ from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
+    from ..sessions import ClientSessions
 
 
 PROGRESS_SECONDS = 5.0
@@ -50,7 +51,13 @@ class PynixdRootsReportHandler(Handler):
         if layout is None or db is None:
             return PynixdRootsReportResponse(rows=[])
         await _say("reading the roots")
-        walk = partial(label_roots, layout.state_dir, str(layout.store_dir), host_root=layout.host_root)
+        walk = partial(
+            label_roots,
+            layout.state_dir,
+            str(layout.store_dir),
+            host_root=layout.host_root,
+            holders=temp_root_holders(ctx.proxy.ctx.sessions),
+        )
         roots = await run_sync(walk)
         now = time.time()
         older_than = req.older_than if req.has_older_than else None
@@ -67,6 +74,7 @@ class PynixdRootsReportHandler(Handler):
                     label=row.root.label,
                     group=row.root.group,
                     since=row.root.since or 0,
+                    detail=row.root.detail,
                     matched=row.root in gone,
                     **asdict(row.storage),
                 )
@@ -79,6 +87,23 @@ class PynixdRootsReportHandler(Handler):
             freed_paths=report.selected.exclusive_paths,
             freed_bytes=report.selected.exclusive_bytes,
         )
+
+
+def temp_root_holders(sessions: ClientSessions) -> dict[str, Holder]:
+    """The client behind each temporary roots file of this process, by the file's name.
+
+    A file of this process that no session names holds pynixd's own roots, and gets pynixd's command.
+    """
+    now, monotonic = time.time(), time.monotonic()
+    holders: dict[str, Holder] = {}
+    for proxy in sessions.proxies():
+        if proxy.temp_roots_name is None:
+            continue
+        pid = "" if proxy.pid is None else f" pid {proxy.pid}"
+        op = "idle" if proxy.current_op is None else proxy.current_op[0]
+        since = int(now - (monotonic - proxy.connected_at))
+        holders[proxy.temp_roots_name] = Holder(f"{proxy.transport} client {proxy.username}{pid}, {op}", since)
+    return holders
 
 
 async def _say(text: str) -> None:

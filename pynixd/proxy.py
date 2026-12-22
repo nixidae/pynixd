@@ -855,6 +855,11 @@ class DaemonProxy:
             self._temp_roots = self.local_store.root_writer.session(read_only=self.local_store.layout.read_only)
         return self._temp_roots
 
+    @property
+    def temp_roots_name(self) -> str | None:
+        """The name of this session's file under ``temproots``; ``None`` before its first root."""
+        return None if self._temp_roots is None else self._temp_roots.path.name
+
     async def add_temp_roots(self, paths: Collection[StorePath]) -> None:
         """:meth:`add_temp_root` for many paths, in one job of the store's root writer (:meth:`TempRoots.add_many`)."""
         if await self._session_roots().add_many(paths):

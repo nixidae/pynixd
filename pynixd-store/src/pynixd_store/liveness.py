@@ -265,19 +265,31 @@ def _walk_proc(pid: Path, roots: Labeled, store_dir: str) -> None:
 
 def _walk_runtime_roots(proc_dir: Path, roots: Labeled, store_dir: str) -> None:
     """``findRuntimeRootsUnchecked``, without the censoring."""
+    for pid in _pids(proc_dir):
+        _walk_live_proc(pid, roots, store_dir)
+    _walk_kernel_files(proc_dir, roots)
+
+
+def _pids(proc_dir: Path) -> list[Path]:
+    """The directory of each process under *proc_dir*."""
     try:
-        entries = list(os.scandir(proc_dir))
+        return [Path(entry.path) for entry in os.scandir(proc_dir) if entry.name.isdigit()]
     except OSError as exc:
         if _suppressed(exc):
-            return
+            return []
         raise
-    for entry in entries:
-        if entry.name.isdigit():
-            try:
-                _walk_proc(Path(entry.path), roots, store_dir)
-            except OSError as exc:
-                if not _suppressed(exc):
-                    raise
+
+
+def _walk_live_proc(pid: Path, roots: Labeled, store_dir: str) -> None:
+    """:func:`_walk_proc` of a process that may end meanwhile."""
+    try:
+        _walk_proc(pid, roots, store_dir)
+    except OSError as exc:
+        if not _suppressed(exc):
+            raise
+
+
+def _walk_kernel_files(proc_dir: Path, roots: Labeled) -> None:
     for name in ("modprobe", "fbsplash", "poweroff_cmd"):
         kernel_file = proc_dir / "sys" / "kernel" / name
         try:
@@ -453,11 +465,23 @@ def walk_volatile(state_dir: Path, store_dir: str, proc_dir: Path | None = None)
     return {path for target in targets if (path := _store_path_of(target, store_dir)) is not None}
 
 
-def walk_runtime_paths(store_dir: str, proc_dir: Path | None = None) -> set[str]:
-    """The store paths the running processes and the kernel's own files name."""
-    targets: Labeled = {}
-    _walk_runtime_roots(proc_dir if proc_dir is not None else Path("/proc"), targets, store_dir)
-    return {path for target in targets if (path := _store_path_of(target, store_dir)) is not None}
+def walk_runtime_paths(store_dir: str, proc_dir: Path | None = None) -> dict[int | None, set[str]]:
+    """The store paths each running process names, by pid, and under ``None`` those of the kernel's own files."""
+    proc = proc_dir if proc_dir is not None else Path("/proc")
+    named: dict[int | None, set[str]] = {}
+
+    def keep(owner: int | None, targets: Labeled) -> None:
+        if paths := {path for target in targets if (path := _store_path_of(target, store_dir)) is not None}:
+            named[owner] = paths
+
+    for pid in _pids(proc):
+        targets: Labeled = {}
+        _walk_live_proc(pid, targets, store_dir)
+        keep(int(pid.name), targets)
+    kernel: Labeled = {}
+    _walk_kernel_files(proc, kernel)
+    keep(None, kernel)
+    return named
 
 
 def unlink_stale_auto_roots(

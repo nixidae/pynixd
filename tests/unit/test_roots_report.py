@@ -29,6 +29,7 @@ from pynixd.daemon_extensions.pynixd_roots_report import (
 from pynixd.handlers.pynixd_roots_report import PynixdRootsReportHandler
 from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext, WriteContext
+from pynixd.sessions import ClientSessions
 from pynixd.wire import BytesReader, BytesWriter
 from pynixd_store.local_store_db import LocalStoreDB, RootsReport, RootStorage
 from pynixd_store.root_labels import LabeledRoot
@@ -170,7 +171,7 @@ class FakeProxy:
         self.version = VERSION
         self.standard_features: frozenset[str] = frozenset()
         self.local_store = local_store
-        self.ctx = SimpleNamespace(local_store=local_store)
+        self.ctx = SimpleNamespace(local_store=local_store, sessions=ClientSessions())
         self.client: Any = None
         self.errors: list[str] = []
 
@@ -202,7 +203,7 @@ async def _handle(
     if labeled is None:
         store: FakeStore = FakeStore(db, None)
     else:
-        monkeypatch.setattr(roots_handler, "label_roots", lambda *args, host_root: labeled)
+        monkeypatch.setattr(roots_handler, "label_roots", lambda *args, host_root, holders: labeled)
         store = FakeStore(db, StoreLayout.chroot(tmp_path))
     writer = BytesWriter("test")
     await (request or PynixdRootsReportRequest()).to_writer(WriteContext(writer=writer, version=VERSION))
@@ -277,6 +278,30 @@ async def test_the_handler_reports_nothing_without_a_layout(tmp_path: Path, monk
     assert proxy.errors == []
     assert isinstance(resp, PynixdRootsReportResponse)
     assert resp.rows == []
+
+
+@pytest.mark.anyio
+async def test_a_temporary_root_names_its_client() -> None:
+    """One pynixd holds a file per client, so its pid alone says nothing (nixidae/nixidae#2018)."""
+    sessions = ClientSessions()
+    now = time.monotonic()
+    fields: dict[str, Any] = {"transport": "unix", "username": "u", "connected_at": now - 60, "pid": 7}
+    for client in (
+        SimpleNamespace(temp_roots_name="1-pynixd-3", current_op=("BuildPaths", now), **fields),
+        SimpleNamespace(temp_roots_name="1-pynixd-4", current_op=None, **{**fields, "pid": None}),
+        SimpleNamespace(temp_roots_name=None, current_op=None, **fields),
+    ):
+        sessions.track(client)  # type: ignore[arg-type]  # a fake proxy
+
+    holders = roots_handler.temp_root_holders(sessions)
+
+    assert {name: holder.detail for name, holder in holders.items()} == {
+        "1-pynixd-3": "unix client u pid 7, BuildPaths",
+        "1-pynixd-4": "unix client u, idle",
+    }
+    since = holders["1-pynixd-3"].since
+    assert since is not None
+    assert abs(time.time() - 60 - since) < 5
 
 
 @pytest.mark.anyio

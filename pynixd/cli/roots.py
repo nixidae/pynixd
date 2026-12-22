@@ -66,6 +66,13 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="A row per root, not per group",
     )
     parser.add_argument(
+        "--group",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="A row per root of this group alone, such as 'processes' (repeatable)",
+    )
+    parser.add_argument(
         "--top",
         type=int,
         default=20,
@@ -124,12 +131,21 @@ async def _roots_main(args: argparse.Namespace) -> None:
         print(json.dumps(as_json(resp, what_if=what_if), indent=2))  # noqa: T201
         return
     now = time.time()
-    lines = (
-        what_if_lines(resp, args.top, now)
-        if what_if
-        else table(resp.rows if args.expand else resp.groups, args.top, now)
-    )
+    if what_if:
+        lines = what_if_lines(resp, args.top, now)
+    elif args.group:
+        lines = table(members(resp, args.group), args.top, now)
+    else:
+        lines = table(resp.rows if args.expand else resp.groups, args.top, now)
     print("\n".join(lines))  # noqa: T201
+
+
+def members(resp: PynixdRootsReportResponse, names: Sequence[str]) -> list[RootsReportRow]:
+    """The roots of the groups *names*. A name that is no group exits: an empty table would read as no roots."""
+    known = {group.name for group in resp.groups}
+    if unknown := [name for name in names if name not in known]:
+        raise SystemExit(f"pynixd roots: error: no group {unknown[0]!r}; the groups are {', '.join(sorted(known))}")
+    return [row for row in resp.rows if row.group in names]
 
 
 def table(rows: Sequence[RootsReportRow | RootsReportGroup], top: int, now: float) -> list[str]:
@@ -137,7 +153,7 @@ def table(rows: Sequence[RootsReportRow | RootsReportGroup], top: int, now: floa
     ranked = sorted(rows, key=lambda row: row.exclusive_bytes, reverse=True)
     lines = [f"{'EXCLUSIVE':>10}{'EXCL_PATHS':>12}{'FULL':>10}{'PATHS':>9}{'AGE':>6}  ROOT"]
     for row in ranked[:top]:
-        name = row.label if isinstance(row, RootsReportRow) else f"{row.name} ({row.roots})"
+        name = f"{row.label}  {row.detail}".rstrip() if isinstance(row, RootsReportRow) else f"{row.name} ({row.roots})"
         lines.append(
             f"{_human(row.exclusive_bytes):>10}{row.exclusive_paths:>12}{_human(row.full_bytes):>10}"
             f"{row.full_paths:>9}{_age(row.since, now):>6}  {name}"

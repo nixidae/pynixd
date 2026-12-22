@@ -50,6 +50,9 @@ A local store whose NARs and narinfos are in a binary cache, with no file on thi
 ### Watermarks
 Two fractions that bound a store under pressure. Over the high one (`gc_high_watermark`) the collector starts, and at the low one (the store's `gc_target_usage`) it stops. They are fractions of what `store_usage` (`pynixd/gc.py`) reads: the file system that holds the store, or the `bucket_capacity` of a bucket store. A bucket reports no size, so its usage is the catalog's sum of object sizes, plus what a listing finds that no path names (`BucketMeter`, `pynixd-store/src/pynixd_store/bucket_gc.py`).
 
+### Root Group
+The roots an operator removes together: a profile's generations, the `result` links, the running processes (`link_group` and `label_roots` in `pynixd-store/src/pynixd_store/root_labels.py`). `pynixd roots` counts exclusive storage per group, because roots that share their paths each keep little alone. The processes of one session under one cgroup unit are one root.
+
 ### Content
 The part of a `StoreEngine` that says where a store's bytes are (`Content`, `pynixd-store/src/pynixd_store/content.py`). The engine runs Nix's algorithms (add, register, collect, verify) and calls its content for the bytes: put, read, remove, hash, keep a build log. `DiskContent` keeps a tree in the store directory; `OverlayContent` (`overlay.py`) keeps the upper layer of an OverlayFS mount; `BucketContent` keeps NAR objects in a binary cache and keeps no file on this machine (`keeps_files` is false).
 

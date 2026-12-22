@@ -31,7 +31,9 @@ if TYPE_CHECKING:
 LONG = "gcroot:/home/user/a/deep/directory/whose/name/passes/the/old/column/result"
 NOW = int(time.time())
 ROWS = [
-    RootsReportRow(label="small", full_paths=2, full_bytes=1500, exclusive_paths=1, exclusive_bytes=1000),
+    RootsReportRow(
+        label="small", group="other links", full_paths=2, full_bytes=1500, exclusive_paths=1, exclusive_bytes=1000
+    ),
     RootsReportRow(
         label=LONG,
         since=NOW - 3 * 86400 - 60,
@@ -114,6 +116,27 @@ async def test_expand_is_a_row_per_root_and_a_long_label_moves_no_column(
     assert {line.index(name) for line, name in zip(lines[1:], (LONG, "mid", "small"), strict=True)} == {
         lines[0].index("ROOT")
     }
+
+
+@pytest.mark.anyio
+async def test_a_group_shows_its_roots_and_who_holds_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A process root is a number without the command behind it (nixidae/nixidae#2018)."""
+    row = RootsReportRow(label="proc:run-7.scope:41", group="other links", detail="python -m pytest (and 3 more)")
+    monkeypatch.setitem(globals(), "ROWS", [*ROWS, row])
+    await _roots(monkeypatch, "--group", "other links")
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 3
+    assert lines[1].endswith("  small")
+    assert lines[2].endswith("  proc:run-7.scope:41  python -m pytest (and 3 more)")
+
+
+@pytest.mark.anyio
+async def test_an_unknown_group_names_the_known_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(SystemExit, match="no group 'procs'; the groups are other links, system generations"):
+        await _roots(monkeypatch, "--group", "procs")
 
 
 @pytest.mark.anyio
