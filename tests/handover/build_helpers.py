@@ -39,11 +39,13 @@ def nix_string(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+async def builder_pids(vm: Machine, job: str) -> list[int]:
+    """The pids of the build's shells that still run. Their arguments carry the job's name."""
+    return [p["pid"] for p in await vm.processes() if p["name"] == "sh" and f"tick {job} " in p["cmdline"]]
+
+
 async def builder_alive(vm: Machine, job: str) -> bool:
-    """Whether the build's shell still runs. Its arguments carry the job's name."""
-    # `-ww`: off a terminal, ps cuts `args` at 80 columns, before the job's name.
-    processes = (await vm.succeed("ps -ww -eo pid,args")).stdout
-    return any(line.split()[1:2] == ["sh"] and f"tick {job} " in line for line in processes.splitlines())
+    return bool(await builder_pids(vm, job))
 
 
 async def until(check: Callable[[], Awaitable[bool]], timeout: float, step: float = 0.5) -> float | None:

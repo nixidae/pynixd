@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from build_helpers import (
     background,
     builder_alive,
+    builder_pids,
     client_build,
     client_outcome,
     long_drv,
@@ -26,7 +27,7 @@ MARKER = "/nix/var/nix/pynixd-running"
 
 
 async def alive(vm: Machine, pid: str) -> bool:
-    return (await vm.execute(f"test -d /proc/{pid}")).returncode == 0
+    return any(p["pid"] == int(pid) for p in await vm.processes())
 
 
 async def gone(vm: Machine, pid: str) -> bool:
@@ -38,12 +39,8 @@ async def journal(vm: Machine) -> str:
 
 
 async def build_cgroups(vm: Machine, job: str) -> list[str]:
-    """The cgroup of each running shell of *job*'s build."""
-    processes = (await vm.succeed("ps -ww -eo pid,args")).stdout
-    pids = [
-        line.split()[0] for line in processes.splitlines() if line.split()[1:2] == ["sh"] and f"tick {job} " in line
-    ]
-    return [(await read(vm, f"/proc/{pid}/cgroup")) for pid in pids]
+    """The cgroup of each running shell of *job*'s build. The agent's process list has no cgroup field."""
+    return [(await read(vm, f"/proc/{pid}/cgroup")) for pid in await builder_pids(vm, job)]
 
 
 async def switch(vm: Machine, name: str, problems: list[str]) -> tuple[str, str]:
