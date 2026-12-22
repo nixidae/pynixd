@@ -471,6 +471,52 @@ patch 0304 value no earlier build used.
 - About 5 minutes before the launch are evaluation and local substitution on
   dynhetz. Both runs pay it.
 
+## The remembered store, live (2026-12-22)
+
+`store_volume` on `spot-arm-big`: 300 GiB gp3, 6,000 IOPS, 500 MiB/s
+(`design/remembered-store.md`). A cold build (patch 0304 at 504) created the
+volume; an edit (505) then ran on a second launch over the same volume.
+
+| | cold, new volume | edit, second launch |
+| --- | --- | --- |
+| volume | created at the launch | found by its tag |
+| attach after `RunInstances` | 5 s | 5 s |
+| registered after `RunInstances` | 33 s | 31 s |
+| fixed-output fetches | 60 planned, 11.1 GB; 3 failed | 0 planned |
+| ninja steps | 59,998 | 10 |
+| cache sync | 1,247,131 added | 999,995 unchanged, 2 changed |
+| delta, dynhetz to builder (NAR / crossed) | 4.39 GB / 3.83 GB | 257 MB / 0 |
+| delta, builder to dynhetz (NAR / crossed) | 1.71 GB / 1.10 GB | 1.71 GB / 977 MB |
+| submit to output | 53 min 9 s | 18 min 10 s |
+
+- The second launch is warm on the input side: no fetch, ninja's 10 steps,
+  and none of the inputs crosses.
+- The output side is not free. The edit pulls three new outputs back,
+  1.71 GB of NAR: `domicile-engine-native` 983 MB, `domicile` 432 MB and
+  the engine build output, about 290 MB. 977 MB of it crosses (57 %). The
+  relinked binaries differ whole, and delta skips only unchanged files.
+  pynixd does not log the split per path.
+- Both builders ran on `c8g.48xlarge`, not `c8g.metal-48xl`: the metal type
+  had no spot capacity in eu-north-1a (`ec2_no_capacity`, 11:21:44), and
+  the volume pins the pool to that zone. The cold build is 5.5 min slower
+  than the metal cold build of 2026-12-21 (47 min 34 s); the type is one
+  difference, not a proven cause.
+- 2 of the 3 failed fetches lost the builder's database lock
+  (nixidae/nixidae#2012); the third failed upstream. The push covered them.
+- The edit started at about 11:13:08 UTC and launched its builder at
+  11:21:46: 8.6 min on dynhetz first. In that window the client log shows
+  34 paths substituted from the R2 cold tier (LLVM and Rust toolchains,
+  openjdk, source trees), all of which the builder already held. The log
+  has no times per path, so the split between evaluation, substitution and
+  queueing is not measured. The cold build had the same wait, about
+  10 min (client connect 10:06:14, launch 10:16:25).
+- dynhetz's GC pass at 11:15:09 deleted 130 paths (22 GB), among them
+  `0xaf6xfq…-clang-24`, one of the paths the edit had just substituted.
+  Whether the build still needed it then is not known.
+- On a builder that is already up, an edit took 8 min 25 s (2026-12-21).
+  The time from a request to a running build on a fresh launch is now set
+  on dynhetz, before the launch, not on the builder.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`

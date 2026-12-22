@@ -150,7 +150,10 @@ the volume too.
 4. Done: garbage collection on the builder; a clean stop on the spot
    notice. The installer test's second install passes the bootstrap's
    flags; the notice itself is proved live.
-5. Measure on `aws-arm-big`: an edit, a pin bump, an interruption.
+5. Measure on `aws-arm-big`: an edit, a pin bump, an interruption. The
+   cold build and the edit are measured (`research/impure-cache.md`, "The
+   remembered store, live"): the second launch is warm. A pin bump and an
+   interruption are still to do.
 6. Collect when the builder goes idle: once its last build and connection
    end, it runs a collection pass, so the next instance mounts a store
    that is already pruned (User, 2026-12-22).
