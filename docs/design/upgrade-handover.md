@@ -518,16 +518,27 @@ advisory lock can stay as the fast path while both ends are alive.
 tests.builder-takeover measures it: a client pynixd whose only store for a feature is another pynixd, reached over
 pynixd's own SSH listener as sg1's clients reach it. Each phase ends the builder in the middle of a build.
 
-| Phase | Failure | Without the wait (`unreachable_wait = 0`) | With it |
+| Phase | Failure | Without the wait (`unreachable_wait = 0`) | With it (60 s in the test) |
 | --- | --- | --- | --- |
-| `crash` | SIGKILL, systemd starts it 5 s later | fails in 2 s: three refused connects used the build's three attempts | passes, 41 s |
-| `outage` | gone 45 s, as long as a lease change | fails at the first refused connect | passes, 89 s |
-| `vanish` | its address silent 75 s, then a new process | passes: the store is in cooldown, so no connect is tried | passes, 107 s |
+| `crash` | SIGKILL, systemd starts it 5 s later | fails in 2 s: three refused connects used the build's three attempts | passes, 42 s |
+| `gone` | SIGKILL, never started again | | the build fails with the store's error 63 s after |
+| `outage`, after `gone` | gone 45 s, as long as a lease change | fails at the first refused connect | passes, 144 s |
+| `vanish` | its address silent 75 s, then a new process | passes: the store is in cooldown, so no connect is tried | passes, 108 s |
 
 A connection that fails before a request reaches the store is the store's failure, not the build's
 (`StoreUnreachable`, the glossary's "Unreachable store"). The build waits for the store up to `unreachable_wait`
-(600 s, per store), then fails it with the store's last error. The build of `crash` and `outage` started on the
-builder a second time and returned its output to the client. nixidae/nixidae#1901.
+(600 s by default, per store), then fails it with the store's last error. The build of `crash` and `outage`
+started on the builder a second time and returned its output to the client. nixidae/nixidae#1901.
+
+Three parts make the wait end, each found by a run without it:
+
+- The wait is measured in placement, from the first pass that finds the store unhealthy, and the scheduler runs a
+  pass when it ends. A failed reconnect renews the store's cooldown, so the build got no attempt and its wait never
+  ended: `gone` waited 540 s, until the test's own timeout.
+- At the end of the wait the store reconnects at once, and only a reconnect that started after the end may fail
+  the store. After `gone` the reconnect delay stood at minutes, and `outage` failed while the builder answered.
+- That reconnect skips the SSH connect backoff. A connect that failed at the same time set it again, and `gone`
+  took 123 s.
 
 ### Question 1: what a standby serves
 

@@ -97,6 +97,8 @@ vivariumLib.mkTest {
           # As shitbox dials dynhetz.
           monitor = false;
           probe = false;
+          # Longer than `outage`, short enough that `gone` ends in minutes.
+          unreachable_wait = 60;
         };
       })
     ];
@@ -134,13 +136,19 @@ vivariumLib.mkTest {
   };
   phases.outage = {
     script = ../../builder_takeover/outage.py;
-    # Each failure phase starts the builder itself, so one failing leaves the next its own verdict.
-    after = [ "ready" ];
+    # After `gone` on purpose: the long outage leaves the client's reconnect delay and cooldown at their
+    # ceilings, and a short outage must still end in a build. Each phase starts the builder itself.
+    after = [ "gone" ];
     description = "the builder is gone for 45 s mid-build, as long as a lease takeover";
   };
   phases.vanish = {
     script = ../../builder_takeover/vanish.py;
     after = [ "ready" ];
     description = "the builder's address goes silent for 75 s mid-build, and a new process answers";
+  };
+  phases.gone = {
+    script = ../../builder_takeover/gone.py;
+    after = [ "ready" ];
+    description = "the builder dies mid-build for good: the build fails with its error in bounded time";
   };
 }
