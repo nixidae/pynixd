@@ -19,7 +19,7 @@ import socket
 import subprocess
 import sys
 from enum import StrEnum
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 import anyio
 import anyio.to_thread
@@ -34,7 +34,7 @@ from pynixd_store.db_migrations import TARGET_VERSION
 from .config import LocalSocketStoreSpec
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, MutableMapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
     from pathlib import Path
 
     from .config import PynixdSettings
@@ -43,6 +43,8 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 PROTOCOL: Final = 1
+LINE_END: Final = b"\n"
+"""Each control message is one line of JSON."""
 LISTEN_FDS_ENV: Final = "PYNIXD_LISTEN_FDS"
 """The listeners a successor inherits, as :class:`Inherited` JSON. Not ``LISTEN_FDS``: ``LISTEN_PID`` needs the child's pid
 before exec, which a spawner in Python does not have."""
@@ -53,6 +55,8 @@ MAX_FDS: Final = 64
 READY_TIMEOUT: Final = 300.0
 """A start opens the stores and binds every listener: 2 s in a guest. The limit is for a successor that hangs."""
 STOP_TIMEOUT: Final = 30.0
+ADOPT_TIMEOUT: Final = 30.0
+"""Between :class:`Adopted` and :class:`Commit` the draining main only closes its copies: milliseconds."""
 
 
 class ListenerName(StrEnum):
@@ -135,6 +139,45 @@ def _canonical(value: object) -> object:
     return value
 
 
+class SessionState(BaseModel):
+    """What a Unix client's session agreed with the old main, so the successor serves it with no handshake."""
+
+    model_config = ConfigDict(extra="ignore")
+    version: int
+    standard_features: list[str]
+    delegated: bool
+    options: dict[str, object] | None
+    """:class:`SetOptionsRequest`'s fields; the wire model has no JSON schema of its own."""
+    pynixd_options: dict[str, str]
+    schedule_mode: str
+    temp_roots: str | None
+    """The roots file whose descriptor comes after the client's, or ``None`` with no descriptor."""
+
+
+class Adopt(_Message):
+    """From a draining main: serve this idle client. The client's socket comes first, then its roots file.
+
+    No ``schema_version``: a successor that predates this reads an :class:`Offer`, fails, and closes, and the
+    session stays where it is.
+    """
+
+    kind: Literal["adopt"] = "adopt"
+    session: SessionState
+
+
+class Adopted(_Message):
+    """From the successor: it holds the descriptors, or why it refuses. It reads nothing from the client yet."""
+
+    pid: int
+    refused: str | None = None
+
+
+class Commit(_Message):
+    """From the draining main, once it let go of the client: the successor serves from here."""
+
+    serve: bool = True
+
+
 class Answer(_Message):
     """From the old main: its listeners, in the order of the fds that come with it, or why it refuses."""
 
@@ -215,13 +258,17 @@ class Handing(Protocol):
 
     async def drain(self) -> None: ...
 
+    def adoption_refusal(self, state: SessionState) -> str | None: ...
+
+    def serve_adopted(self, state: SessionState, client: socket.socket, roots: int | None) -> None: ...
+
 
 async def _read_line(stream: BufferedByteReceiveStream) -> bytes:
-    return await stream.receive_until(b"\n", MESSAGE_LIMIT)
+    return await stream.receive_until(LINE_END, MESSAGE_LIMIT)
 
 
 async def _send(stream: UNIXSocketStream, message: _Message, fds: Sequence[int] = ()) -> None:
-    data = message.model_dump_json().encode() + b"\n"
+    data = message.model_dump_json().encode() + LINE_END
     if fds:
         await stream.send_fds(data, fds)
     else:
@@ -280,8 +327,19 @@ class HandoverControl:
                 log.exception("handover_failed")
 
     async def _hand_over(self, stream: UNIXSocketStream, server: Handing) -> None:
+        data, fds = await stream.receive_fds(MESSAGE_LIMIT, MAX_FDS)
         reader = BufferedByteReceiveStream(stream)
-        offer = Offer.model_validate_json(await _read_line(reader))
+        if LINE_END not in data:
+            data += await _read_line(reader)
+        line, rest = data.split(LINE_END, 1)
+        if rest:
+            reader.feed_data(rest)
+        if json.loads(line).get("kind") == Adopt.model_fields["kind"].default:
+            await self._adopt(stream, reader, Adopt.model_validate_json(line), fds, server)
+            return
+        for fd in fds:
+            os.close(fd)
+        offer = Offer.model_validate_json(line)
         refused = await server.handover_refusal(offer)
         if refused is not None:
             log.warning("handover_refused", reason=refused)
@@ -306,6 +364,40 @@ class HandoverControl:
         await server.drain()
         await _send(stream, Drained(pid=os.getpid()))
 
+    async def _adopt(
+        self, stream: UNIXSocketStream, reader: BufferedByteReceiveStream, adopt: Adopt, fds: list[int], server: Handing
+    ) -> None:
+        """Take an idle client from a draining main. It serves the client only after :class:`Commit`.
+
+        Before that, the draining main may still serve it, so nothing here reads the client's socket. Without a
+        commit, this closes its copies with no ``shutdown``: the connection stays the other process's.
+        """
+        expected = 2 if adopt.session.temp_roots is not None else 1
+        refused = server.adoption_refusal(adopt.session)
+        if refused is None and len(fds) != expected:
+            refused = f"{len(fds)} descriptors came, not {expected}"
+        if refused is not None:
+            for fd in fds:
+                os.close(fd)
+            log.info("session_adoption_refused", reason=refused)
+            await _send(stream, Adopted(pid=os.getpid(), refused=refused))
+            return
+        client = socket.socket(fileno=fds[0])
+        roots = fds[1] if expected == 2 else None
+        committed = False
+        try:
+            await _send(stream, Adopted(pid=os.getpid()))
+            with anyio.fail_after(ADOPT_TIMEOUT):
+                committed = Commit.model_validate_json(await _read_line(reader)).serve
+        finally:
+            if committed:
+                server.serve_adopted(adopt.session, client, roots)
+            else:
+                log.warning("session_adoption_abandoned")
+                client.close()  # No `shutdown`: the draining main's copy keeps the connection.
+                if roots is not None:
+                    os.close(roots)
+
     async def aclose(self, *, unlink: bool) -> None:
         self._accepting.cancel()
         if self._accept_started:
@@ -314,6 +406,32 @@ class HandoverControl:
         if unlink and self.owns_path:
             with contextlib.suppress(FileNotFoundError):
                 await anyio.Path(self.path).unlink()
+
+
+async def offer_session(
+    path: Path, state: SessionState, client: int, roots: int | None, let_go: Callable[[], Awaitable[None]]
+) -> str | None:
+    """Give an idle client to the successor on *path*: ``None`` once it serves the client, else why it stays here.
+
+    *let_go* runs once the successor holds the descriptors and before the commit; after it, this process must not
+    touch the client. Only an answer decides: a session that waits for one stays held, never served twice.
+    """
+    try:
+        stream = await anyio.connect_unix(path)
+    except OSError as ex:
+        return f"no successor answers on {path}: {ex.strerror}"
+    async with stream:
+        reader = BufferedByteReceiveStream(stream)
+        try:
+            await _send(stream, Adopt(session=state), [client] if roots is None else [client, roots])
+            answer = Adopted.model_validate_json(await _read_line(reader))
+        except (anyio.EndOfStream, anyio.BrokenResourceError, anyio.IncompleteRead, ValidationError, OSError) as ex:
+            return f"the successor did not take the client: {ex!r}"
+        if answer.refused is not None:
+            return f"pynixd {answer.pid} refuses the client: {answer.refused}"
+        await let_go()
+        await _send(stream, Commit())
+    return None
 
 
 class HandoverError(Exception):
@@ -358,9 +476,9 @@ async def _offer(path: Path, offer: Offer) -> tuple[UNIXSocketStream, BufferedBy
     await _send(stream, offer)
     data, fds = await stream.receive_fds(MESSAGE_LIMIT, MAX_FDS)
     buffered = BufferedByteReceiveStream(stream)
-    if b"\n" not in data:
+    if LINE_END not in data:
         data += await _read_line(buffered)
-    answer = Answer.model_validate_json(data.split(b"\n", 1)[0])
+    answer = Answer.model_validate_json(data.split(LINE_END, 1)[0])
     if answer.refused is not None:
         for fd in fds:
             os.close(fd)

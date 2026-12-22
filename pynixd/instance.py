@@ -70,7 +70,7 @@ from .store.served import ServedLocalStore
 from .store_url import reference_key, substituter_spec
 from .tcp_listen import adopt_tcp
 from .tracing import NO_TRACING
-from .unix_server import UnixServer, bind_unix_server, serve_unix_clients
+from .unix_server import UnixServer, bind_unix_server, serve_adopted, serve_unix_clients
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
@@ -85,7 +85,7 @@ if TYPE_CHECKING:
     from .build_queue import QueuedBuild
     from .cold_tier import ColdUploader
     from .daemon_extensions.pynixd_collect_garbage import PynixdCollectGarbageResponse
-    from .handover import Inherited, Offer
+    from .handover import Inherited, Offer, SessionState
     from .http_server import PynixdHttpServer
     from .provisioning.provider import Provider
     from .provisioning.provisioner import Provisioner
@@ -687,6 +687,46 @@ class Server:
                 return f"{live} provisioned builders are live, and none passes to a successor yet"
         return None
 
+    def adoption_refusal(self, state: SessionState) -> str | None:
+        """Why this process cannot serve a client its draining predecessor offers, or ``None``."""
+        if self.draining:
+            return "it is draining"
+        if self.unix_server is None:
+            return "it serves no Unix socket"
+        if not wire.MINIMUM_PROTOCOL <= state.version <= wire.PROTOCOL_VERSION:
+            return f"it does not speak protocol {wire.proto_str(state.version)}"
+        known = wire.STANDARD_FEATURES | wire.PYNIXD_FEATURES | {wire.FEATURE_SET_OPTIONS_BY_NAME}
+        if unknown := set(state.standard_features) - known:
+            return f"it does not know the features {sorted(unknown)}"
+        if (
+            state.temp_roots is not None
+            and Path(state.temp_roots).parent != self.ctx.local_store.layout.state_dir / "temproots"
+        ):
+            return f"the roots file {state.temp_roots} is not this store's"
+        return None
+
+    def serve_adopted(self, state: SessionState, client: socket.socket, roots: int | None) -> None:
+        held = (
+            None
+            if roots is None or state.temp_roots is None
+            else self.ctx.local_store.root_writer.adopt(Path(state.temp_roots), roots)
+        )
+        serve_adopted(self.ctx, self._spawn, state, client, held)
+
+    async def _move_idle_sessions(self) -> None:
+        """Give each idle Unix client to the successor, which listens on the control socket this process left."""
+        path = self.settings.handover_path
+        if path is None or not self.settings.drain_moves_sessions:
+            return
+        for proxy in self.ctx.sessions.proxies():
+            if proxy.move_refusal() is not None:
+                continue
+            try:
+                await proxy.move(path)
+            except Exception:
+                # After the successor took the client, a failed commit leaves it to nobody: the client sees EOF.
+                log.exception("client_session_move_failed")
+
     def handover_abandoned(self) -> None:
         if self.provisioner is not None:
             self.provisioner.launches_held = False
@@ -779,6 +819,7 @@ class Server:
         with anyio.move_on_after(self.settings.drain_limit) as limit:
             # Polled: sessions and builds end in many places, and none of them signals a waiter.
             while self._holds_work():
+                await self._move_idle_sessions()
                 await self._release_reverse_builders()
                 await anyio.sleep(DRAIN_POLL)
         if limit.cancelled_caught:

@@ -3,7 +3,8 @@
 `op_loop` is called unbound (`DaemonProxy.op_loop(proxy)`), so this needs
 every attribute the loop touches: `r`, `w`, `client`, `session`, `dispatch`,
 `send_error`, `version`, `standard_features`, `write_context`, `_op_timing`, `_op_metrics`,
-`_metrics_enabled`, `ctx.tracing`, `identity` and `_client_traceparent`. When the
+`_metrics_enabled`, `ctx.tracing`, `identity`, `_client_traceparent`, `_parked_at`, and the reader's
+`read_ahead` and `bytes_read`. When the
 loop grows a new attribute, this is the one place to add it, and every
 loop test fails together instead of one fake drifting silently.
 """
@@ -27,6 +28,10 @@ class LoopReader:
     def __init__(self, ops: Sequence[int]) -> None:
         self.remaining = list(ops)
         self.reads = 0
+        self.bytes_read = 0
+
+    def read_ahead(self) -> bool:
+        return False
 
     async def read_uint64(self) -> int:
         self.reads += 1
@@ -52,6 +57,7 @@ class LoopProxy:
         self.ctx = SimpleNamespace(tracing=NO_TRACING)
         self.identity = SessionIdentity(session="loop", user="tester", role="user", transport="unix", pid=None)
         self._client_traceparent = ""
+        self._parked_at: int | None = None
         self.errors: list[str] = []
         self.dispatched: list[int] = []
         self._op_timing: dict[int, tuple[int, float]] = {}

@@ -168,6 +168,13 @@ class NixReader:
     async def readexactly(self, n: int) -> bytes:
         raise NotImplementedError
 
+    def read_ahead(self) -> bool:
+        """Whether this process may hold bytes of the peer that its transport no longer has.
+
+        Only :class:`UnixNixReader` knows, and says no; a session with another reader never moves.
+        """
+        return True
+
     async def discard_until_eof(self) -> int:
         """Drop what the peer still sends, read-ahead included, until it closes; how many bytes that was."""
         raise NotImplementedError
@@ -438,6 +445,27 @@ class UnixNixReader(NixReader):
     def has_unread(self) -> bool:
         # Not the read-ahead: a read that waits for more holds its partial message there.
         return _queued(self.stream) or bool(_peek(self._sock))
+
+    def read_ahead(self) -> bool:
+        return self._pos < len(self._buf)
+
+    @property
+    def sock(self) -> socket.socket:
+        return self._sock
+
+    def hold(self) -> bool:
+        """Stop the transport's reads, when no byte of the peer is in this process; False leaves it reading.
+
+        Synchronous, so nothing arrives between the check and the pause: what the peer sends next stays in the
+        socket, and goes with its descriptor.
+        """
+        if self.read_ahead() or _queued(self.stream):
+            return False
+        self.stream._transport.pause_reading()  # type: ignore[attr-defined]  # anyio's asyncio SocketStream
+        return True
+
+    def unhold(self) -> None:
+        self.stream._transport.resume_reading()  # type: ignore[attr-defined]  # anyio's asyncio SocketStream
 
     def peer_closed(self) -> bool:
         # The transport reads only inside `receive`, so an idle close waits in

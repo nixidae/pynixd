@@ -23,7 +23,7 @@ from .config import ScheduleMode
 from .hangup import wait_for_socket_hangup
 from .proxy import DaemonProxy
 from .trust import PeerRefusedError, authorise, peer_of
-from .unix_socket import PeerGoneError, as_link
+from .unix_socket import PeerGoneError, UnixLink, as_link, let_go, link_socket
 from .wire import UnixNixReader, UnixNixWriter
 
 if TYPE_CHECKING:
@@ -32,7 +32,11 @@ if TYPE_CHECKING:
 
     from anyio.abc import SocketStream
 
+    from pynixd_store.temp_roots import TempRoots
+
     from .context import PynixdContext
+    from .handover import SessionState
+    from .serde.auth import Role
 
     type Spawn = Callable[..., None]
 
@@ -190,24 +194,76 @@ def serve_unix_clients(
             await stream.aclose()
             return
         log.info("unix_client_connected", pid=peer.pid, user=user, role=role.name)
-        fd = sock.fileno()
-        try:
-            proxy = DaemonProxy(
-                UnixNixReader(link, identifier="client"),
-                UnixNixWriter(link, identifier="client"),
-                ctx=ctx,
-                role=role,
-                username=user or "<unknown>",
-                schedule_mode=schedule_mode or ScheduleMode.auto,
-                transport="unix",
-                hangup=lambda: wait_for_socket_hangup(fd),
-                pid=peer.pid,
-            )
-            await proxy.run()
-        except Exception:
-            log.exception("unix_proxy_session_failed")
-        finally:
-            anyio.notify_closing(sock)
-            await stream.aclose()
+        await run_unix_session(link, ctx, role, user, peer.pid, schedule_mode or ScheduleMode.auto)
 
     server.serve(spawn, handle_client)
+
+
+async def run_unix_session(
+    link: UnixLink,
+    ctx: PynixdContext,
+    role: Role,
+    user: str | None,
+    pid: int | None,
+    schedule_mode: ScheduleMode,
+    resumed: SessionState | None = None,
+    roots: TempRoots | None = None,
+) -> None:
+    """Serve one Unix client on *link* to its end; *resumed* and *roots* are a predecessor's session."""
+    stream, sock = link.stream, link.sock
+    fd = sock.fileno()
+    proxy: DaemonProxy | None = None
+    try:
+        proxy = DaemonProxy(
+            UnixNixReader(link, identifier="client"),
+            UnixNixWriter(link, identifier="client"),
+            ctx=ctx,
+            role=role,
+            username=user or "<unknown>",
+            schedule_mode=schedule_mode,
+            transport="unix",
+            hangup=lambda: wait_for_socket_hangup(fd),
+            pid=pid,
+        )
+        proxy.resumed = resumed
+        if roots is not None:
+            proxy.adopt_roots(roots)
+        await proxy.run()
+    except Exception:
+        log.exception("unix_proxy_session_failed")
+    finally:
+        anyio.notify_closing(sock)
+        if proxy is not None and proxy.moved:
+            # `aclose` sends `shutdown`, which would end the connection the successor serves now.
+            let_go(link)
+        else:
+            await stream.aclose()
+
+
+def serve_adopted(
+    ctx: PynixdContext, spawn: Spawn, state: SessionState, client: socket.socket, roots: TempRoots | None
+) -> None:
+    """Serve a client a draining predecessor moved here, from its next op. Its role is the peer's, asked again."""
+
+    async def adopted() -> None:
+        try:
+            link = await link_socket(client)
+        except Exception:
+            log.exception("unix_adopted_link_failed")
+            client.close()
+            if roots is not None:
+                await roots.close()
+            return
+        try:
+            peer = peer_of(link.sock)
+            role, user = await anyio.to_thread.run_sync(authorise, peer, ctx.trust)
+        except Exception as ex:  # noqa: BLE001 -- any refusal ends this one session, as at accept
+            log.warning("unix_adopted_client_refused", error=str(ex))
+            let_go(link)
+            if roots is not None:
+                await roots.close()
+            return
+        log.info("unix_client_adopted", pid=peer.pid, user=user, role=role.name)
+        await run_unix_session(link, ctx, role, user, peer.pid, ScheduleMode(state.schedule_mode), state, roots)
+
+    spawn(adopted)

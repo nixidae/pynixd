@@ -93,6 +93,11 @@ async def as_link(stream: SocketStream) -> UnixLink:
         raise
 
 
+def let_go(link: UnixLink) -> None:
+    """Close this process's side of *link* with no ``shutdown``: another process holds the connection now."""
+    link.stream._transport.abort()  # type: ignore[attr-defined]  # anyio's asyncio SocketStream; `aclose` sends EOF
+
+
 async def link_socket(sock: socket.socket) -> UnixLink:
     """A connected Unix socket as a link; the link owns it from here."""
     return UnixLink(await SocketStream.from_socket(sock), sock)

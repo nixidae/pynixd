@@ -2410,6 +2410,11 @@ class PynixdSettings(BaseSettings):
     """
     drain_limit: float = 86400.0
     """Seconds a process that handed over serves its remaining sessions and builds; then it closes as on a stop."""
+    drain_moves_sessions: bool = True
+    """A draining process gives each idle Unix client to its successor, with the client's temporary roots.
+
+    Off, an idle client such as ``nix repl`` keeps the old process for up to :attr:`drain_limit`.
+    """
 
     # `""`, and not `"0.0.0.0"`. asyncio reads an empty host as "every
     # interface" and binds one socket per family, so the server answers over

@@ -30,6 +30,7 @@ from pynixd_store.temp_roots import TempRoots
 
 from . import handshake, metrics, wire
 from ._lazy import ssh_connection_lost
+from .command_options import PynixdOption
 from .config import ScheduleMode
 from .connection import ClientConn
 from .daemon_extensions import DELTA_ZSTD_FEATURE
@@ -48,6 +49,7 @@ from .handlers.add_to_store import AddToStoreHandler
 from .handlers.add_to_store_nar import AddToStoreNarHandler
 from .handlers.build_derivation import BuildDerivationHandler
 from .handlers.nar_from_path import NarFromPathHandler
+from .handover import SessionState, offer_session
 from .protocol import DELEGATION_FEATURE, delta_sink_features, delta_source_features, get_extension_features
 from .serde import (
     BuildMode,
@@ -60,6 +62,7 @@ from .serde import (
     QueryPathInfoRequest,
     QueryValidPathsRequest,
     QueryValidPathsResponse,
+    SetOptionsRequest,
 )
 from .serde.auth import Role
 from .serde.context import ReadContext, RequestContext as RequestContext, WriteContext
@@ -69,9 +72,11 @@ from .session import Session, entered
 from .store.abilities import Ability, IndexedStore, Unsupported, WritableStore, require
 from .store.engine_store import delta_sink, delta_source
 from .tracing import NO_OP_TRACE, OpTrace, SessionIdentity
+from .wire import UnixNixReader
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+    from pathlib import Path
 
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.open_delta import OpenDelta
@@ -80,6 +85,7 @@ if TYPE_CHECKING:
     from .build_queue import BuildQueue
     from .context import PynixdContext
     from .scheduler import Scheduler
+    from .sessions import Session as TrackedSession
     from .store import LocalStore, Store
     from .store.served import ServedLocalStore
     from .wire import NixReader, NixWriter
@@ -225,6 +231,14 @@ class DaemonProxy:
         self.open_delta: OpenDelta | None = None
         """The stage QueryDeltaMissing opened for the session's AddDeltaFiles; :meth:`_session_cleanup` closes it."""
         self._sync_reader_ready = False
+        self.resumed: SessionState | None = None
+        """A session a draining predecessor moved here: :meth:`run` takes its state instead of a handshake."""
+        self.moved = False
+        """The session went to a successor: the transport closes with no ``shutdown``, and the roots stay."""
+        self._parked_at: int | None = None
+        """:attr:`NixReader.bytes_read` when :meth:`op_loop` began to wait for an op with nothing read ahead."""
+        self._moving: anyio.Event | None = None
+        self._tracked: TrackedSession | None = None
         self._metrics_enabled = ctx.settings.metrics_enabled
         # The Prometheus children for (op, result), looked up once per series.
         self._op_metrics: dict[tuple[str, str], metrics.OpSeries] = {}
@@ -310,14 +324,17 @@ class DaemonProxy:
         metrics.DAEMON_SESSIONS.labels(transport=self.transport).inc()
         # Register before the handshake: from here on this session exists,
         # and shutdown must answer it. Issue #64.
-        session = self.ctx.sessions.track(self)
+        session = self._tracked = self.ctx.sessions.track(self)
         try:
             with session.scope:
                 async with anyio.create_task_group() as tg:
                     if self._hangup is not None:
                         tg.start_soon(self._cancel_on_hangup, tg.cancel_scope)
                     try:
-                        await self.handshake()
+                        if self.resumed is None:
+                            await self.handshake()
+                        else:
+                            await self._resume(self.resumed)
                         self._open_sync_reader()
                         await self.op_loop()
                     finally:
@@ -334,11 +351,18 @@ class DaemonProxy:
                 self.ctx.sessions.untrack(session)
 
     async def _session_cleanup(self) -> None:
+        if self._moving is not None:
+            # A hangup cancels the session mid-move; the roots are the successor's once it commits.
+            with anyio.CancelScope(shield=True):
+                await self._moving.wait()
         if self.open_delta is not None:
             await self.open_delta.close()
             self.open_delta = None
         if self._temp_roots is not None:
-            await self._temp_roots.close()
+            if self.moved:
+                await self._temp_roots.detach()
+            else:
+                await self._temp_roots.close()
         self._close_sync_reader()
         if not self._op_timing:
             return
@@ -392,6 +416,89 @@ class DaemonProxy:
         elapsed = time.monotonic() - started
         count, acc = self._encode_timing.get(op_num, (0, 0.0))
         self._encode_timing[op_num] = (count + 1, acc + elapsed)
+
+    # ── Moving to a successor ────────────────────────────────────────
+
+    def move_refusal(self) -> str | None:
+        """Why this session cannot go to a successor now. ``None`` has stopped its reads, for :meth:`move`.
+
+        It moves only while :meth:`op_loop` waits for an op with no byte of the client in this process: what the
+        client sends next is in the socket and goes with it. docs/design/upgrade-handover.md.
+        """
+        reader = self.r
+        if self.transport != "unix" or not isinstance(reader, UnixNixReader):
+            return f"a {self.transport} session"
+        if self.grant is not None:
+            return "a build pod's session"
+        if self.open_delta is not None:
+            return "a delta is open"
+        if self._moving is not None or self.moved:
+            return "it moves already"
+        if self.current_op is not None or self._parked_at is None or reader.bytes_read != self._parked_at:
+            return "an operation runs"
+        if self._temp_roots is not None:
+            try:
+                self._temp_roots.handing()
+            except RuntimeError as ex:
+                return str(ex)
+        if not reader.hold():
+            return "a request arrives"
+        return None
+
+    async def move(self, path: Path) -> bool:
+        """Give the session :meth:`move_refusal` held to the successor on *path*; False serves it on here."""
+        reader = self.r
+        if not isinstance(reader, UnixNixReader):
+            raise TypeError("only a Unix session moves")
+        moving = self._moving = anyio.Event()
+        try:
+            roots = self._temp_roots.handing() if self._temp_roots is not None else None
+            refused = await offer_session(path, self._state(), reader.sock.fileno(), roots, self._let_go)
+        finally:
+            self._moving = None
+            moving.set()
+        if refused is None:
+            log.info("client_session_moved", pid=self.pid)
+            return True
+        reader.unhold()
+        log.info("client_session_stays", pid=self.pid, reason=refused)
+        return False
+
+    async def _let_go(self) -> None:
+        self.moved = True
+        if self._tracked is not None:
+            self._tracked.scope.cancel()
+
+    def _state(self) -> SessionState:
+        options = self.client.options
+        return SessionState(
+            version=self.version,
+            standard_features=sorted(self.standard_features),
+            delegated=self.client.delegated,
+            options=None if options is None else options.model_dump(mode="json"),
+            pynixd_options={str(name): value for name, value in self.client.pynixd_options.items()},
+            schedule_mode=self.schedule_mode.value,
+            temp_roots=None
+            if self._temp_roots is None or self._temp_roots.handing() is None
+            else str(self._temp_roots.path),
+        )
+
+    def adopt_roots(self, roots: TempRoots) -> None:
+        """The roots file the predecessor's session wrote: this session adds to it, and releases it at its end."""
+        self._temp_roots = roots
+
+    async def _resume(self, state: SessionState) -> None:
+        """What :meth:`handshake` agreed in the predecessor, taken as it was: the client sends no second handshake."""
+        self.version = state.version
+        self.standard_features = frozenset(state.standard_features)
+        self.client.standard_features = self.standard_features
+        self.client.delegated = state.delegated
+        self.client.pynixd_options = {PynixdOption(name): value for name, value in state.pynixd_options.items()}
+        if state.options is not None:
+            self.client.options = SetOptionsRequest.model_validate(state.options)
+        await wire.warm_codecs(self.version, self.standard_features)
+        await wire.warm_codecs(wire.PROTOCOL_VERSION, self.standard_features)
+        log.info("client_session_resumed", negotiated_version=wire.proto_str(self.version))
 
     # ── Handshake ────────────────────────────────────────────────────
 
@@ -558,7 +665,11 @@ class DaemonProxy:
         """
         while True:
             try:
-                op_num = await self.r.read_uint64()
+                self._parked_at = None if self.r.read_ahead() else self.r.bytes_read
+                try:
+                    op_num = await self.r.read_uint64()
+                finally:
+                    self._parked_at = None
                 if wire.FEATURE_OPEN_TELEMETRY in self.standard_features:
                     # Before the op is known (`daemon.cc:1225` of Determinate v3.24.0): an unknown op reads it too.
                     self._client_traceparent = await self.r.read_string()
