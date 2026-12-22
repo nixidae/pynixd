@@ -16,7 +16,7 @@ import aiohttp
 from .provider import Machine, MachineState, NoCapacity, NotFound, ProviderError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 SOCKET = "/run/vivarium/cloud.sock"
 
@@ -80,6 +80,10 @@ class VivariumProvider:
     async def machines(self, tags: Mapping[str, str]) -> list[Machine]:
         body = await self._call("GET", "/v1/instances", params={f"tag:{key}": value for key, value in tags.items()})
         return [machine(view) for view in body["instances"]]
+
+    async def converge(self, machines: Sequence[Machine]) -> float | None:
+        del machines
+        return None
 
     async def close(self) -> None:
         await self._session.close()

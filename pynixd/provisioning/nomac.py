@@ -41,7 +41,7 @@ from .provider import Machine, MachineState, NoCapacity, NotFound, ProviderError
 from .ticket import JoinTicket
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from ..config import NomacSettings, NomacTemplateSettings
 
@@ -350,6 +350,10 @@ class NomacProvider:
             if all(one.tags.get(key) == value for key, value in tags.items()):
                 found.append(one)
         return found
+
+    async def converge(self, machines: Sequence[Machine]) -> float | None:
+        del machines
+        return None
 
     async def close(self) -> None:
         await self._http.close()

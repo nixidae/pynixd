@@ -453,6 +453,10 @@ class KubernetesProvider:
         found = [one for pod in pods if isinstance(pod, dict) and (one := machine(pod)) is not None]
         return [one for one in found if all(one.tags.get(key) == value for key, value in tags.items())]
 
+    async def converge(self, machines: Sequence[Machine]) -> float | None:
+        del machines
+        return None
+
     async def close(self) -> None:
         # kr8s keeps one client per argument set for the thread and has no close.
         self._api = None

@@ -46,7 +46,7 @@ from ..reverse_server import Admitted
 from ..state_models import ProvisionedRow
 from .decide import EndReason, Held, InstanceState, Pool, backlog_machines, claiming_pool, decide
 from .demand import backlogs, counts, launchable, want_of, wants
-from .provider import MachineState, NoCapacity, ProviderError
+from .provider import INSTANCE_TAG, OWNER_TAG, POOL_TAG, MachineState, NoCapacity, ProviderError
 from .ticket import JoinTicket, Lease
 
 if TYPE_CHECKING:
@@ -64,9 +64,6 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-OWNER_TAG = "pynixd-owner"
-INSTANCE_TAG = "pynixd-instance"
-POOL_TAG = "pynixd-pool"
 EARLY_ENDS = frozenset({EndReason.GONE, EndReason.DISCONNECTED, EndReason.LAUNCH_TIMEOUT})
 """Ends that say the machine did not do its job: each one doubles the pool's wait before its next launch."""
 BACKOFF_CEILING = 600.0
@@ -262,6 +259,7 @@ class Provisioner:
         rows = await self._tables.live()
         listed = await self._listed()
         await self._end_untracked(listed, {row.id for row in rows})
+        converging = await self._converge(listed)
         machines = {machine.tags[INSTANCE_TAG]: machine for _, machine in listed if INSTANCE_TAG in machine.tags}
         for row in list(rows):
             machine = machines.get(row.id)
@@ -297,7 +295,8 @@ class Provisioner:
                 if not await self._launch(pool_name, now):
                     self._cool(pool_name, now + self._settings.heartbeat)
                     break
-        return self._until_next(held, now)
+        until = self._until_next(held, now)
+        return until if converging is None else min(until, converging)
 
     def _paid(self) -> dict[str, int]:
         """By pool, the machines its backlog pays for (:func:`backlog_machines`). nixidae/nixidae#1740."""
@@ -373,6 +372,22 @@ class Provisioner:
                 continue
             found.extend((provider, machine) for machine in listed)
         return found
+
+    async def _converge(self, listed: Sequence[tuple[Provider, Machine]]) -> float | None:
+        """Have each provider bring its live machines to what their launch asked; the soonest it wants to look again."""
+        waits: list[float] = []
+        for provider in self._providers.values():
+            live = [machine for owner, machine in listed if owner is provider and not machine.gone]
+            if not live:
+                continue
+            try:
+                wait = await provider.converge(live)
+            except ProviderError:
+                log.warning("provisioning_converge_failed", provider=provider.name, exc_info=True)
+                wait = self._settings.heartbeat
+            if wait is not None:
+                waits.append(wait)
+        return min(waits, default=None)
 
     async def _end_untracked(self, listed: Sequence[tuple[Provider, Machine]], tracked: Set[str]) -> None:
         """Terminate each machine of this owner that no live row tracks.

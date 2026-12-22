@@ -27,7 +27,7 @@ from .provider import Machine, MachineState, NotFound, ProviderError
 from .ticket import seal, ticket_key
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from ..config import GhaSettings, GhaTemplateSettings
 
@@ -192,6 +192,10 @@ class GhaProvider:
         elif etag is not None:
             pages[url] = (etag, body)
         return list(body["workflow_runs"])
+
+    async def converge(self, machines: Sequence[Machine]) -> float | None:
+        del machines
+        return None
 
     async def close(self) -> None:
         await self._http.close()

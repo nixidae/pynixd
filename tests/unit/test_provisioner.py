@@ -27,15 +27,8 @@ from pynixd.context import PynixdContext
 from pynixd.pressure import BuildLimit
 from pynixd.provisioning.decide import Backlog, EndReason
 from pynixd.provisioning.demand import backlogs
-from pynixd.provisioning.provider import Machine, MachineState, NoCapacity, ProviderError
-from pynixd.provisioning.provisioner import (
-    INSTANCE_TAG,
-    OWNER_TAG,
-    Provisioner,
-    pool_of,
-    store_id_of,
-    token_sha256,
-)
+from pynixd.provisioning.provider import INSTANCE_TAG, OWNER_TAG, Machine, MachineState, NoCapacity, ProviderError
+from pynixd.provisioning.provisioner import Provisioner, pool_of, store_id_of, token_sha256
 from pynixd.provisioning.ticket import JoinTicket, Lease
 from pynixd.scheduler import Scheduler
 from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode, BuildResultStatus, StorePath
@@ -49,7 +42,7 @@ from tests.functional.mock_store import MockStore
 from tests.unit.test_local_build_slots import _options
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import AsyncIterator, Mapping, Sequence
     from pathlib import Path
 
     from nix_daemon_protocol.ids import BuildId
@@ -65,6 +58,9 @@ class _Provider:
         self.capacity = 10
         self.launches = 0
         self.terminated: list[str] = []
+        self.converged: list[list[str]] = []
+        """The provider ids of each :meth:`converge` call."""
+        self.converge_answer: float | None = None
 
     async def launch(self, template: str, tags: Mapping[str, str], user_data: str) -> Machine:
         self.launches += 1
@@ -83,6 +79,10 @@ class _Provider:
 
     async def machines(self, tags: Mapping[str, str]) -> list[Machine]:
         return [m for m in self.machines_.values() if all(m.tags.get(k) == v for k, v in tags.items())]
+
+    async def converge(self, machines: Sequence[Machine]) -> float | None:
+        self.converged.append([m.provider_id for m in machines])
+        return self.converge_answer
 
     async def close(self) -> None:
         pass
@@ -369,6 +369,25 @@ async def test_a_step_ends_a_machine_of_this_owner_that_no_row_tracks(world: _Wo
         await world.provisioner.step()
     assert world.provider.terminated == ["worker-1"]
     assert any(entry["event"] == "provisioning_untracked_terminated" for entry in logs)
+
+
+async def test_a_step_converges_live_machines_and_comes_back_when_the_provider_asks(world: _World) -> None:
+    await world.wait_for("1")
+    await world.provisioner.step()
+    [launched] = world.provider.machines_.values()
+    world.provider.converge_answer = 5.0
+
+    until = await world.provisioner.step()
+
+    assert world.provider.converged[-1] == [launched.provider_id]
+    assert until <= 5.0
+
+
+async def test_a_step_leaves_converge_out_when_no_machine_lives(world: _World) -> None:
+    world.provider.converge_answer = 5.0
+    until = await world.provisioner.step()
+    assert world.provider.converged == []
+    assert until > 5.0
 
 
 async def test_a_terminate_that_failed_is_tried_again_by_the_next_step(world: _World) -> None:

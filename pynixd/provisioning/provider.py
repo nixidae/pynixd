@@ -13,7 +13,12 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
+
+OWNER_TAG = "pynixd-owner"
+"""The pynixd whose machines these are: a restart finds its own by it."""
+INSTANCE_TAG = "pynixd-instance"
+POOL_TAG = "pynixd-pool"
 
 
 class MachineState(StrEnum):
@@ -66,6 +71,14 @@ class Provider(Protocol):
 
     async def machines(self, tags: Mapping[str, str]) -> list[Machine]:
         """Every machine that carries all of *tags*, ended ones included."""
+        ...
+
+    async def converge(self, machines: Sequence[Machine]) -> float | None:
+        """Bring *machines*, as :meth:`machines` listed them, to what their launch asked for after the launch call.
+
+        Answer the seconds until it should be asked again, or ``None`` when nothing waits. An EC2 store volume
+        attaches here, once its instance runs and its last instance let it go.
+        """
         ...
 
     async def close(self) -> None: ...
