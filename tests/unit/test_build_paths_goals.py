@@ -259,7 +259,11 @@ async def test_a_slow_root_goal_is_a_span_with_its_branch_and_steps() -> None:
     engine = FakeEngine(
         {
             slow_path: FakeEnsureGoal(
-                cast("GoalEngine", None), goal_success(), before_result=lambda: anyio.sleep(SLOW_ROOT_GOAL_SECONDS)
+                # Past the threshold, not on it: the loop's millisecond timer can wake a hair before the wall clock
+                # that the span measures reaches it.
+                cast("GoalEngine", None),
+                goal_success(),
+                before_result=lambda: anyio.sleep(SLOW_ROOT_GOAL_SECONDS * 2),
             ),
             fast_path: FakeEnsureGoal(cast("GoalEngine", None), goal_success()),
         }
