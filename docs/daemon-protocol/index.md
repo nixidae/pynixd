@@ -24,7 +24,7 @@ the outermost message boundary, then re-raise the original exception. Events
 contain message type, protocol version, operation (when known), reader ID, and
 exception type; they never include raw wire payload data.
 
-[nix-protocol]: https://github.com/NixOS/nix/blob/master/src/libstore/build/worker-protocol.hh
+[nix-protocol]: https://github.com/NixOS/nix/blob/master/src/libstore/include/nix/store/worker-protocol.hh
 
 ## How it works
 
