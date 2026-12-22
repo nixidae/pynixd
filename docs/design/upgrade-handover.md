@@ -420,6 +420,69 @@ Rollout: the first switch from a pynixd without the control socket finds nobody 
 Every switch after that hands over. A `systemctl restart pynixd` by hand still ends a drain in progress
 (point 6 above).
 
+## Phase 2: HA on Kubernetes, a bucket store on PostgreSQL
+
+Target (User, 2026-12-22): pynixd in Kubernetes, as on sg1. The store is a bucket store (NARs in S3) whose
+database is on PostgreSQL. Every build runs on an external builder, so pynixd keeps no store files and runs no
+build. nixidae/nixidae#1407 holds the outline of 2026-11-16: the active instance holds a PostgreSQL session
+advisory lock, and a standby waits on it. A schema migration stops the other instances (nixidae/nixidae#1402).
+
+Phase 1 does not carry over: its rules rest on `flock`, and two pods share no file. Two instances can only meet in
+PostgreSQL and in the bucket.
+
+What assumes one instance today (read, not run):
+
+| Piece | Today | With two instances |
+| --- | --- | --- |
+| Bucket path and object locks (`bucket_content.py`, `PathLocks`) | in the process: "one writer per bucket" | the standby writes nothing, or each lock becomes a row lock or an advisory lock in PostgreSQL |
+| Build queue and scheduler (`BuildQueue`, `QueuedBuild.holders`) | in memory | lost at a takeover; see question 3 |
+| Builder registrations (reverse acceptor, provisioned machines) | in memory and in `InstanceState` rows | builders dial the active instance only |
+| Singleton loops: GC, cold tier, liveness | one per process | run only while the instance holds the lock |
+| Path-info cache | per process | an entry can outlive a delete by the other instance |
+| Client sessions (ssh-ng, the daemon wire) | per TCP connection | lost with the pod; a stock Nix client does not reconnect |
+
+### Fencing
+
+A session advisory lock ends when PostgreSQL sees its connection end. A killed pod's kernel closes the socket at
+once. A lost node or a network partition closes nothing: PostgreSQL holds the lock until TCP keepalive gives up
+(`tcp_keepalives_idle`, the kernel's 2 h by default). An instance that loses its lock connection can also still
+write over its pool. So the lock alone does not fence.
+
+Recommended: a lease row with an epoch. The active instance renews `(holder, epoch, expires)` every few seconds.
+Each write transaction checks the epoch in the same transaction (`SELECT ... FOR SHARE` on the lease row), so an
+instance whose lease another one took fails its next write. A standby takes over when the lease expires. The
+advisory lock can stay as the fast path while both ends are alive.
+
+### Question 1: what a standby serves
+
+| Option | Cost | Gain |
+| --- | --- | --- |
+| **A. Nothing: not ready until it holds the lease** (recommended) | a standby is idle capacity | one writer, so the bucket locks stay in the process; no second code path |
+| B. Reads: path info and NARs from the bucket; writes refused or forwarded | every op needs a read/write split, and a forward path | spreads read load |
+
+### Question 2: how a client finds the active instance
+
+| Option | Cost | Gain |
+| --- | --- | --- |
+| **A. One Service, and a readiness probe that passes only with the lease** (recommended) | a takeover waits for the probe period plus endpoint propagation, a few seconds | no RBAC; works with every client and builder |
+| B. The active pod labels itself, and the Service selects the label | RBAC to patch pods; a stale label after a hard kill | a faster switch |
+
+### Question 3: what a takeover does with builds
+
+The external builders run the builds, so a build can outlive the active instance. The question is whether its
+result can.
+
+| Option | Cost | Gain |
+| --- | --- | --- |
+| A. A build dies with the instance; the client asks again | a lost build costs its whole time; a stock client fails and does not retry | nothing to build |
+| **B. The builder uploads each output's NAR and narinfo to the bucket; the active instance registers the rows** (recommended first step) | builders need write credentials for the bucket; the builder protocol carries an "uploaded" step; a new active instance registers what a builder uploaded for its predecessor | a finished build survives a takeover: the client's retry finds the output. The active instance stays the one writer of rows, so Question 1's A holds. It writes an intent row per output path before it dispatches the build, as an add writes its row first today (`bucket_content.py`, step 1). The NAR's key is its hash, which nobody knows before the build, but the narinfo's key is the output path's hash part: a new active instance reads the narinfo of each open intent row and registers it. The add order already writes the narinfo before the rows (steps 4 and 5). No bucket listing. Not for content-addressed outputs, whose paths are known only after the build |
+| C. Durable builds and re-attach: a build table in PostgreSQL, and builder links that resume (pyterm's `tether`: sessions that resend unacked messages, and `SessionServer.hand_over()`) | a new builder protocol in place of ssh-ng; tether has no repository of its own yet | a running build survives a takeover too, and its log stream resumes |
+
+B does not exclude C: C can come later on the same build table.
+
+Not covered by any option: a client's own session dies with the pod, because the Nix wire protocol does not
+resume. The client sees an error and must retry.
+
 ## What to expect where
 
 Each cell says how it is known: **measured** (a run, with its date), **read** (code or documentation), or
