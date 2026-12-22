@@ -29,6 +29,7 @@ design/build-pods
 design/build-pod-isolation
 design/containerfile
 design/daemonless
+design/deferred-inputs
 design/delta-transfer
 design/fixed-input-fetch
 design/impure-cache
