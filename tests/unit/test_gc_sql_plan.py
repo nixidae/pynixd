@@ -21,7 +21,7 @@ import pytest
 from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE, apply_migrations
 from pynixd_store.gc import SPACE_TIME, by_weight, take_until_below_target
-from pynixd_store.gc_sql import Bound, SqlPlan, referrer_first
+from pynixd_store.gc_sql import Bound, SqlPlan, behind_referrers, referrer_first
 from pynixd_store.postgres_db import PostgresBackend, PostgresDatabase
 from pynixd_store.sql import POSTGRES, SQLITE
 from pynixd_store.sqlite_db import SqliteDatabase
@@ -272,6 +272,25 @@ def _delete_refs(store: Store, conninfo: str | None) -> None:
     else:
         with psycopg.connect(conninfo, autocommit=True) as server:
             server.execute("DELETE FROM Refs")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("seed", SEEDS)
+async def test_a_batch_behind_its_referrers_may_stop_at_any_path(
+    tmp_path: Path, conninfo: str | None, seed: int
+) -> None:
+    store = await _store(tmp_path, seed, conninfo)
+    async with SqlPlan.open(store.database) as plan:
+        await plan.plan(live=store.live, vetoed=store.vetoed, cutoff=None)
+        rows = await plan.weighed(order=SPACE_TIME, now=NOW, bound=None, limit=None)
+        closed = await plan.close_batch([path for path, _, _ in rows[: max(1, len(rows) // 3)]])
+        ordered = behind_referrers(closed, await plan.references_in(closed))
+
+    assert sorted(ordered) == sorted(closed)
+    for end in range(len(ordered) + 1):
+        assert _up(store.refs, set(ordered[:end])) == set(ordered[:end])
+    # The heaviest path waits for its own referrers and for nothing else.
+    assert set(ordered[: ordered.index(closed[0]) + 1]) == _up(store.refs, {closed[0]})
 
 
 @pytest.mark.anyio

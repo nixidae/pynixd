@@ -47,7 +47,7 @@ from pynixd_store.gc import (
     plan_plugin_state,
     take_until_below_target,
 )
-from pynixd_store.gc_sql import Bound, SqlPlan, referrer_first
+from pynixd_store.gc_sql import Bound, SqlPlan, behind_referrers, referrer_first
 from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.optimise import render_size
 
@@ -150,10 +150,15 @@ class _MemoryPlan:
         return {path: self._weights[path] for path in paths if path in self._weights}
 
     async def close_batch(self, batch: list[str]) -> list[str]:
-        return await self._collector.planner().close_batch(batch, self._planned)
+        # A veto that fell back to its seeds is not closed under references, so a vetoed path can refer to one
+        # here: that one stays.
+        return await self._collector.planner().close_batch(batch, self._planned - self._vetoed)
 
     async def order_batch(self, batch: list[str]) -> list[str]:
         return await self._collector._order_batch(self._collector.ctx.local_store, batch)
+
+    async def references_in(self, batch: list[str]) -> dict[str, set[str]]:
+        return await self._collector._references(self._collector.ctx.local_store, batch) or {}
 
 
 @dataclass(eq=False, slots=True)
@@ -497,7 +502,7 @@ class Collector:
                 )
                 head, freeing = rows, sum(size for _, size, _ in rows)
                 if bound is not None:
-                    head, freeing = await self._head(rows, bound, job)
+                    head, freeing = await self._head(plan, rows, bound, now, job)
                 if action != PynixdGCAction.EXECUTE:
                     # A dry-run answers the plan, not the pressure: under its target, a store with
                     # droppable paths must not read as clean. Issue #73.
@@ -520,20 +525,22 @@ class Collector:
         return await self._delete(batch, job), before
 
     async def _head(
-        self, rows: list[tuple[str, int, int]], bound: Bound, job: _Job
+        self, plan: SqlPlan | _MemoryPlan, rows: list[tuple[str, int, int]], bound: Bound, now: int, job: _Job
     ) -> tuple[list[tuple[str, int, int]], int]:
-        """The first of *rows* whose deletes bring the usage to *bound*, and about the bytes they free."""
+        """The first of *rows*, with their referrers, whose deletes bring the usage to *bound*, and about the bytes.
+
+        A path takes its referrers along, and they free bytes too: uncounted, they take the store below its
+        target. They only add, so the paths that suffice without them are enough to look at.
+        """
         job.run.enter(GCPhase.MEASURING)
         need = bound.used - int(bound.target * bound.total)
-        taken = await self.planner().take_to_free([path for path, _, _ in rows], need)
-        if taken is None:
-            counted = None
-            paths = take_until_below_target(
-                [(path, size) for path, size, _ in rows], bound.used, bound.total, bound.target
-            )
-        else:
-            paths, counted = taken
-        head = rows[: len(paths)]
+        head, counted = await self._take(rows, bound, need)
+        closed = await self._closed(plan, [path for path, _, _ in head])
+        if set(closed) != {path for path, _, _ in head}:
+            weights = {path: (size, age) for path, size, age in head}
+            weights |= await plan.weights_of([path for path in closed if path not in weights], now)
+            ordered = behind_referrers(closed, await plan.references_in(closed))
+            head, counted = await self._take([(path, *weights[path]) for path in ordered], bound, need)
         nar_bytes = sum(size for _, size, _ in head)
         log.info(
             "gc_bounded_pass",
@@ -559,6 +566,16 @@ class Collector:
         await job.say(text)
         return head, freeing
 
+    async def _take(
+        self, rows: list[tuple[str, int, int]], bound: Bound, need: int
+    ) -> tuple[list[tuple[str, int, int]], int | None]:
+        """The first of *rows* that free *need* bytes, and the bytes; ``None`` when only NAR sizes could say."""
+        taken = await self.planner().take_to_free([path for path, _, _ in rows], need)
+        if taken is not None:
+            return rows[: len(taken[0])], taken[1]
+        sized = [(path, size) for path, size, _ in rows]
+        return rows[: len(take_until_below_target(sized, bound.used, bound.total, bound.target))], None
+
     @staticmethod
     async def _closed(plan: SqlPlan | _MemoryPlan, batch: list[str]) -> list[str]:
         """*batch* closed under referrers again.
@@ -582,7 +599,7 @@ class Collector:
         batch = await self._closed(plan, [path for path, _, _ in rows])
         weights |= await plan.weights_of([path for path in batch if path not in weights], now)
         self._log_top(batch, weights)
-        takes = len(batch) if len(head) == len(rows) else len(await self._closed(plan, [path for path, _, _ in head]))
+        takes = len(batch) if head == rows else len(await self._closed(plan, [path for path, _, _ in head]))
         return PynixdCollectGarbageResponse(
             store_paths={StorePath(path) for path in batch},
             bytes=sum(weights[path][0] for path in batch),
@@ -926,19 +943,22 @@ class Collector:
 
     async def _order_batch(self, local: Store, batch: list[str]) -> list[str]:
         """Resolve the whole graph in Python before dividing it into delete groups."""
-        if not batch:
-            return []
+        references = await self._references(local, batch) if batch else None
+        return [] if references is None else referrer_first(batch, references)
+
+    async def _references(self, local: Store, batch: list[str]) -> dict[str, set[str]] | None:
+        """What each path of *batch* refers to, or ``None`` when *local* does not answer for all of them."""
         try:
             with unmarked():
                 response = await local.execute(QueryPathInfosRequest(paths={StorePath(path) for path in batch}))
         except Exception:
             log.warning("gc_delete_order_failed", exc_info=True)
-            return []
+            return None
         references = {str(info.path): {str(ref) for ref in info.info.references} for info in response.infos}
         if not set(batch) <= references.keys():
             log.warning("gc_delete_order_incomplete", asked=len(batch), answered=len(references))
-            return []
-        return referrer_first(batch, references)
+            return None
+        return references
 
     async def _held_by(self, store: Store, paths: set[StorePath]) -> set[StorePath]:
         """The paths of *paths* that *store* confirms it has.
