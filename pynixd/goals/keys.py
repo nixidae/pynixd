@@ -43,6 +43,15 @@ class BuildDerivationKey:
 
 
 @dataclass(frozen=True)
+class ProbePathKey:
+    """Deduplication key for ProbePathGoal instances: the substituters and keys decide the answer, as for a substitute."""
+
+    path: str
+    substituter_fingerprint: str
+    keys: KeyOverrides = ()
+
+
+@dataclass(frozen=True)
 class SubstitutePathKey:
     """Deduplication key for SubstitutePathGoal instances."""
 

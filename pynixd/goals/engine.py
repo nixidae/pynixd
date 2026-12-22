@@ -36,11 +36,11 @@ from ..tracing import NO_OP_TRACE
 from ..trust import plugin_refusal
 from .build_derivation import BuildDerivationGoal
 from .ensure import EnsureDerivedPathGoal
-from .keys import BuildDerivationKey, EnsureDerivedPathKey, SubstitutePathKey, keys_for
+from .keys import BuildDerivationKey, EnsureDerivedPathKey, ProbePathKey, SubstitutePathKey, keys_for
 from .query_missing import QueryMissingPlanGoal
 from .requests import BuildPathsWithResultsGoal
 from .results import goal_failure, goal_success
-from .substitute import SubstituteAttempt, SubstitutePathGoal, substituter_fingerprint
+from .substitute import ProbePathGoal, SubstituteAttempt, SubstitutePathGoal, substituter_fingerprint
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
@@ -476,6 +476,20 @@ class GoalEngine:
                 goal = SubstitutePathGoal(self, path, substituter_ids, repair=repair, ca=ca, keys=keys)
                 self._goals[key] = goal
             if not isinstance(goal, SubstitutePathGoal):
+                raise TypeError(f"goal key collision for {key}")
+            return goal
+
+    async def get_probe_path_goal(
+        self, path: StorePath, substituter_ids: tuple[str, ...], *, keys: KeyOverrides = ()
+    ) -> ProbePathGoal:
+        """Return a deduplicated ProbePathGoal for *path*, under the client's *keys*."""
+        key = ProbePathKey(str(path), substituter_fingerprint(substituter_ids), keys)
+        async with self._lock:
+            goal = self._goals.get(key)
+            if goal is None:
+                goal = ProbePathGoal(self, path, substituter_ids, keys=keys)
+                self._goals[key] = goal
+            if not isinstance(goal, ProbePathGoal):
                 raise TypeError(f"goal key collision for {key}")
             return goal
 

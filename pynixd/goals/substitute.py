@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar
 
 import anyio
@@ -16,6 +16,7 @@ from pynixd_store.hintfmt import magenta
 from pynixd_store.store_path import StorePath
 
 from ..activity import fields, next_activity_id
+from ..deferred import DeferredPath
 from ..serde import BuildResultStatus
 from ..session import detached
 from ..store.base import unmarked
@@ -26,7 +27,7 @@ from .goal import ExecutionGoal
 from .results import GoalResult, goal_failure, goal_success
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Mapping
 
     from nix_daemon_protocol.logs import LogMessage
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
@@ -55,18 +56,128 @@ class SubstituteAttempt:
     result: GoalResult
 
 
-class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
+@dataclass(frozen=True)
+class Availability:
+    """Whether a path could be substituted, as :class:`SubstitutePathGoal` decides ``found``, without the import."""
+
+    found: bool
+    absent: Mapping[StorePath, DeferredPath] = field(default_factory=dict)
+    """Each path of the closure that the local store lacks, with its substituter's info and the trust that found it."""
+
+
+class _PathGoal[T](ExecutionGoal[T]):
+    """What a goal that asks the substituters for one path shares: the hold, the check and the signed candidate."""
+
+    may_reach_a_root_goal: ClassVar[bool] = False
+    """A path goal reaches path goals alone, and no root goal.
+
+    :attr:`Goal.may_reach_a_root_goal` gives the rule. Issue nixidae/nixidae#246.
+    """
+
+    def __init__(
+        self,
+        engine: GoalEngine,
+        path: StorePath,
+        substituter_ids: tuple[str, ...],
+        *,
+        ca: ContentAddress | None = None,
+        keys: KeyOverrides = (),
+    ) -> None:
+        """*ca* is the path's content address, which lets a substituter of another store directory hold it
+        (``substitution-goal.cc:66``). *keys* are the client's key settings, which the signatures must meet.
+        """
+        super().__init__(engine)
+        self.path = path
+        self.substituter_ids = substituter_ids
+        self.ca = ca
+        self.keys = keys
+        self._watchers: list[ClientConn] = []
+        self._watch_lock = anyio.Lock()
+
+    async def _hold(self) -> None:
+        """The session's root, before the check, as `PathSubstitutionGoal::init` takes it (`substitution-goal.cc:33`).
+
+        Without it a reference that is valid, or that its goal imported under a root of the import alone, has no
+        root until the request answers, and a collector of a shared store deletes it while the referrer downloads.
+        """
+        if self.engine.hold is not None:
+            await self.engine.hold([self.path])
+
+    async def _signed_candidate(self, queue: SubstitutionQueue) -> tuple[SubstitutionCandidate | None, bool]:
+        """The first substitute the client's keys accept, and whether pynixd checked its signatures."""
+        stores = queue.stores_with_ids(self.substituter_ids)
+        return await self._first_signed(queue, await queue.get_substituters(self.path, stores, ca=self.ca))
+
+    async def _say(self, message: LogMessage) -> None:
+        async with self._watch_lock:
+            watchers = list(self._watchers)
+        for client in watchers:
+            await client.send(message)
+
+    async def _first_signed(
+        self, queue: SubstitutionQueue, candidates: list[SubstitutionCandidate]
+    ) -> tuple[SubstitutionCandidate | None, bool]:
+        """The first of *candidates* the client's keys accept, and whether pynixd checked it (``substitution-goal.cc:116``).
+
+        Nix checks before the download and warns for each substitute it skips, then tries the next substituter.
+        """
+        router = write_router(self.engine.ctx.local_store)
+        for candidate in candidates:
+            if candidate.substituter.trusted or candidate.substituter.vouches_for(candidate.path_info):
+                return candidate, True
+            verdict = await router.signatures(candidate.path_info, dict(self.keys))
+            if verdict is not Signatures.UNTRUSTED:
+                return candidate, verdict is Signatures.TRUSTED
+            queue.forget_refused(self.path, candidate.substituter.store_id)
+            text = (
+                f"ignoring substitute for '{magenta(self.path)}' from '{magenta(candidate.substituter.store.human_readable_uri())}',"
+                " as it's not signed by any of the keys in 'trusted-public-keys'"
+            )
+            await self._say(LogNext(text=warning_text(text)))
+        return None, False
+
+    async def _is_valid_local_path(self, path: StorePath) -> bool:
+        with unmarked(), detached():
+            return await self.engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
+
+
+class ProbePathGoal(_PathGoal[Availability]):
+    """Answer whether :class:`SubstitutePathGoal` would find a path, and import nothing.
+
+    The same signed candidate and the same references decide it, so a deferred input
+    (``docs/design/deferred-inputs.md``) is one the later import can have. A path the local store holds is held for
+    the session, as the substitute goal holds it, so it is still there when the build's inputs are staged.
+    """
+
+    async def _run(self) -> Availability:
+        await self._hold()
+        if await self._is_valid_local_path(self.path):
+            return Availability(found=True)
+        scheduler = self.engine.ctx.scheduler
+        if scheduler is None:
+            return Availability(found=False)
+        candidate, _checked = await self._signed_candidate(scheduler.substitution_queue)
+        if candidate is None:
+            return Availability(found=False)
+        references = [
+            await self.engine.get_probe_path_goal(reference, self.substituter_ids, keys=self.keys)
+            for reference in sorted(_references(candidate.path_info), key=str)
+            if reference != self.path
+        ]
+        absent = {self.path: DeferredPath(candidate.path_info, self.substituter_ids, self.keys)}
+        for reference in await self.run_children(references):
+            if not reference.found:
+                return Availability(found=False)
+            absent.update(reference.absent)
+        return Availability(found=True, absent=absent)
+
+
+class SubstitutePathGoal(_PathGoal[SubstituteAttempt]):
     """Substitute one store path and its reference closure.
 
     The goal writes its own messages to each client that waits on it, as ``PathSubstitutionGoal`` does: the
     copy, and why it failed. One goal serves every request for its path, so a reference that two
     requests share writes its failure once to each client.
-    """
-
-    may_reach_a_root_goal: ClassVar[bool] = False
-    """A substitute goal reaches substitute goals alone, and no root goal.
-
-    :attr:`Goal.may_reach_a_root_goal` gives the rule. Issue nixidae/nixidae#246.
     """
 
     def __init__(
@@ -82,18 +193,11 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
         """Initialize the goal with the path to substitute and eligible substituter IDs.
 
         With *repair*, a valid path is substituted again (``substitution-goal.cc:36``); its references are not.
-        *ca* is the path's content address, which lets a substituter of another store directory hold it
-        (``substitution-goal.cc:66``). *keys* are the client's key settings, which the signatures must meet.
+        *ca* and *keys* as for :class:`_PathGoal`.
         """
-        super().__init__(engine)
-        self.path = path
-        self.substituter_ids = substituter_ids
+        super().__init__(engine, path, substituter_ids, ca=ca, keys=keys)
         self.repair = repair
-        self.ca = ca
-        self.keys = keys
-        self._watchers: list[ClientConn] = []
         self._references: list[SubstitutePathGoal] = []
-        self._watch_lock = anyio.Lock()
 
     async def subscribe(self, client: ClientConn | None) -> None:
         """Send *client* the messages of this goal and of the goals for its references."""
@@ -119,19 +223,9 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
         for reference in references:
             await reference.unsubscribe(client)
 
-    async def _say(self, message: LogMessage) -> None:
-        async with self._watch_lock:
-            watchers = list(self._watchers)
-        for client in watchers:
-            await client.send(message)
-
     async def _run(self) -> SubstituteAttempt:
         log.debug("substitute_path_start", path=str(self.path), substituters=self.substituter_ids)
-        # The session's root, before the check, as `PathSubstitutionGoal::init` takes it (`substitution-goal.cc:33`).
-        # Without it a reference that is valid, or that its goal imported under a root of the import alone, has no
-        # root until the request answers, and a collector of a shared store deletes it while the referrer downloads.
-        if self.engine.hold is not None:
-            await self.engine.hold([self.path])
+        await self._hold()
         if not self.repair and await self._is_valid_local_path(self.path):
             log.debug("substitute_path_already_valid", path=str(self.path))
             result = goal_success()
@@ -149,10 +243,7 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
             )
 
         queue = scheduler.substitution_queue
-        stores = queue.stores_with_ids(self.substituter_ids)
-        candidate, checked = await self._first_signed(
-            queue, await queue.get_substituters(self.path, stores, ca=self.ca)
-        )
+        candidate, checked = await self._signed_candidate(queue)
         if candidate is None:
             log.info("substitute_path_miss", path=str(self.path))
             return SubstituteAttempt(
@@ -229,28 +320,6 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
         result.resolved_outputs["out"] = self.path
         return SubstituteAttempt(found=True, result=result)
 
-    async def _first_signed(
-        self, queue: SubstitutionQueue, candidates: list[SubstitutionCandidate]
-    ) -> tuple[SubstitutionCandidate | None, bool]:
-        """The first of *candidates* the client's keys accept, and whether pynixd checked it (``substitution-goal.cc:116``).
-
-        Nix checks before the download and warns for each substitute it skips, then tries the next substituter.
-        """
-        router = write_router(self.engine.ctx.local_store)
-        for candidate in candidates:
-            if candidate.substituter.trusted or candidate.substituter.vouches_for(candidate.path_info):
-                return candidate, True
-            verdict = await router.signatures(candidate.path_info, dict(self.keys))
-            if verdict is not Signatures.UNTRUSTED:
-                return candidate, verdict is Signatures.TRUSTED
-            queue.forget_refused(self.path, candidate.substituter.store_id)
-            text = (
-                f"ignoring substitute for '{magenta(self.path)}' from '{magenta(candidate.substituter.store.human_readable_uri())}',"
-                " as it's not signed by any of the keys in 'trusted-public-keys'"
-            )
-            await self._say(LogNext(text=warning_text(text)))
-        return None, False
-
     @contextlib.asynccontextmanager
     async def _copying(self, source: Store) -> AsyncIterator[None]:
         """``actSubstitute`` (``substitution-goal.cc:230``) and the ``actCopyPath`` of ``copyStorePath`` (``store-api.cc:914``) under it."""
@@ -282,10 +351,6 @@ class SubstitutePathGoal(ExecutionGoal[SubstituteAttempt]):
             with anyio.CancelScope(shield=True):
                 await self._say(LogStopActivity(act_id=copy))
                 await self._say(LogStopActivity(act_id=substitute))
-
-    async def _is_valid_local_path(self, path: StorePath) -> bool:
-        with unmarked(), detached():
-            return await self.engine.ctx.local_store.is_valid_path(StorePath(path=str(path)))
 
 
 def substituter_fingerprint(substituter_ids: tuple[str, ...]) -> str:
