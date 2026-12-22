@@ -1,11 +1,23 @@
 # Nix's functional tests, against a daemon
 
-Nix carries 203 functional test scripts. They encode what the daemon protocol
+Nix 2.35 carries 212 functional tests. They encode what the daemon protocol
 must do. pynixd sits in the middle of that protocol, so the scripts test
 pynixd as well, when a pynixd daemon answers them.
 
-Issue #19 holds the plan and the measurements. This file gives the mode and
-the commands.
+nixidae/nixidae#408 holds the plan and the measurements. This file gives the
+mode and the commands. The daily `pynixd-tests` workflow runs the suite.
+
+**The result on 2026-12-22, Nix 2.35.2, run 51063667928: no regression.**
+
+| run     | OK  | FAIL | SKIP |
+| ------- | --- | ---- | ---- |
+| control | 176 | 5    | 31   |
+| pynixd  | 179 | 2    | 31   |
+
+`main:db-migration` and `main:structured-attrs` fail in both. Three
+`main:build-remote-*` tests pass with pynixd alone. "The measurement" and the
+sections under it are the record of 2026-08: they say how the suite reached
+this result, and "now" in them is that month.
 
 ## The mode, and why Nix does not run it
 
@@ -14,7 +26,7 @@ Nix runs the suite two ways, and neither one tests the daemon fully:
 1. The plain derivation runs with `NIX_REMOTE=''`. The client speaks to the
    local store, and no daemon takes part.
 2. `tests/nixos/functional/common.nix` sets `NIX_REMOTE=daemon`, and it also
-   sets `isTestOnNixOS=1`. **79 of the 209 scripts call `TODO_NixOS`**, which
+   sets `isTestOnNixOS=1`. **79 script files call `TODO_NixOS`**, which
    skips the test under that flag. `ca/common.sh` and `dyn-drv/common.sh` call
    it, so both suites skip there.
 
@@ -22,8 +34,8 @@ So the ca suite and the dyn-drv suite have **no daemon coverage upstream**.
 
 This directory makes the third mode: one store for each test, as in mode 1,
 and a daemon, as in mode 2. `setup.py` applies the patches to reach it, and
-each patch names its reason in the file. A fifth patch rewrote the layout of
-the store of each test, and issue nixidae/nixidae#215 removed it.
+each patch names its reason in the file. An earlier patch rewrote the layout
+of the store of each test, and nixidae/nixidae#215 removed it.
 
 ## Run it
 
@@ -37,9 +49,9 @@ nix build --file . internal.nixFunctionalTests.default --out-link result
 ./result/bin/pynixd-nixft-nix_2_35 all
 ```
 
-`nix_2_34`, `nix_2_35` and `git` are the versions, and they are the versions
-that `supportedNixFloor` in `default.nix` selects. `default` is the one of
-`nixVersions.latest`. The commands are:
+`nix_2_34`, `nix_2_35` and `git` are the versions that `supportedNixFloor` in
+`default.nix` selects. `determinate` is Determinate Nix. `default` is the one
+of `nixVersions.latest`. The commands are:
 
 | command   | what it does                                           |
 | --------- | ------------------------------------------------------ |
@@ -48,6 +60,12 @@ that `supportedNixFloor` in `default.nix` selects. `default` is the one of
 | `pynixd`  | run the suite against pynixd                            |
 | `compare` | state which tests pynixd alone fails                    |
 | `all`     | all four, in that order                                 |
+| `status`  | the totals of the run in the work directory, while it goes on |
+| `detail NAME [control\|pynixd]` | the whole output of one test      |
+
+`all` keeps the control log in `~/.cache/pynixd-nixft/control` and uses it
+again while the Nix, the suite and the arguments stay the same. An empty
+`NIXFT_CONTROL_CACHE` turns that off.
 
 The stream mode reads the wire instead of the verdict of each script:
 
@@ -62,7 +80,9 @@ The stream mode reads the wire instead of the verdict of each script:
 ### From a darwin host: `nixft.sh`
 
 The suite needs Linux, and a darwin host reaches Linux through the `vzrun`
-builder. Use `nixft.sh` there, and give it the same commands:
+builder. `nixft.sh` is the script for that, with the same commands. **It does
+not run in this repository**: it reads a `nix/source.nix` that does not exist
+(nixidae/nixidae#2091). The rest of this section says what it is made to do:
 
 ```sh
 ./pynixd/nix/functional-tests/nixft.sh pynixd --suite ca
@@ -93,7 +113,7 @@ default: `nixVersions.latest`, because pynixd runs against the newest release.
     --work /scratch/nixft-234 all --suite ca
 ```
 
-**2.35 is the only arm that can see the gap of issue #14.** The protocol
+**2.35 is the only arm that can see the gap of nixidae/nixidae#403.** The protocol
 number stopped at 1.38 and each new capability is a feature name; 2.34 offers
 none of them, so a run against 2.34 measures nothing about the features that
 `DrvOutput` and `UnkeyedRealisation` now hang on. 2.35 offers
@@ -164,8 +184,9 @@ passes that path, and it reads `nixft-remote.sh` out of it as well.
 Each further argument goes to `meson test`, so `control --suite ca` runs one
 suite and `control gc fetchurl` runs two tests.
 
-`NIXFT_WORK` names the work directory, and `JOBS` gives the number of tests at
-a time. The default is one.
+`NIXFT_WORK` names the work directory, at most 60 characters, by default
+`/tmp/pynixd-nixft/<version>`. `JOBS` gives the number of tests at a time. The
+default is one.
 
 **Match the version of the daemon to the version of the tests.** The scripts
 travel with the *client*, so the suite states the version of the client. Each
@@ -177,9 +198,9 @@ the program in the Linux machine and then run the same store path there. The
 store is shared, so one build serves both.
 
 ```sh
-# On the host. `source.nix` filters the checkout into the shared store.
-SRC=$(nix eval --raw --impure --expr \
-    '(import ./nix/source.nix { lib = (import <nixpkgs> {}).lib; })')
+# On the host, in `pynixd/`. `fetchGit` copies the tracked files of the
+# checkout into the shared store.
+SRC=$(nix eval --raw --impure --expr '"${builtins.fetchGit ../.}/pynixd"')
 
 # In the machine.
 vzrun \
@@ -269,13 +290,13 @@ and `TEST_NAME`, which meson sets, so the two runs write the same names.
 second one.
 
 **Some differences are on purpose, and `wirelog compare` lists each one with
-its reason.** The name and the version of pynixd, the protocol version it
-presents, the features it adds, the trust it reports, and the registration
-time of a store path. The last one is a difference of the two runs and not of
-the two daemons: they add the same path at two times.
+its reason.** The version pynixd states, the protocol version it presents, the
+features it adds, the trust it reports, and the registration time of a store
+path. The last one is a difference of the two runs and not of the two daemons:
+they add the same path at two times.
 
 **A build holds its temporary roots for the lifetime of the connection, and
-the GC tests read that as a defect.** Issue #20 records the decision: a
+the GC tests read that as a defect.** nixidae/nixidae#409 records the decision: a
 long-lived daemon that holds a path is not a fault, and `max_lifetime` bounds
 how long it lasts. `simple`, `gc`, `ca/gc`, `dependencies`, `build-delete`,
 `gc-concurrent`, `optimise-store`, `multiple-outputs` and `selfref-gc` differ
@@ -365,7 +386,7 @@ So the summary of this mode reads `same`, `different`, `missing`, `extra` and
 `missing` and `extra` are different findings and used to share one counter,
 which made the full-suite run say "missing: 8" when it missed nothing. Each
 `EXTRA` line carries the path count of the store, because zero paths is a
-state directory pynixd created and Nix did not -- issue #42 -- and any other
+state directory pynixd created and Nix did not -- nixidae/nixidae#438 -- and any other
 number is something else.
 
 **`NOISE` is not an exemption table.** An exemption covers a difference
@@ -381,7 +402,7 @@ the whole reason this half exists, and it showed on the first run.
 
 Half of it is fixed. pynixd registered the corrected realisation id only when
 the derivation "needed" one, and an input-addressed output never does, so the
-id the client reads never reached the store. Issue #40, and the store
+id the client reads never reached the store. nixidae/nixidae#433, and the store
 comparison no longer reports the missing key.
 
 What remains is an *extra* key: pynixd resolves this derivation where Nix
@@ -394,25 +415,24 @@ rather than a fix, and the verdict needs the table below.
 pynixd registers realisations for the `dev` and `foo` outputs of a
 multi-output CA derivation, and the daemon leaves them unregistered. This is
 the store-side view of the `QueryDerivationOutputMap` difference that the
-wire comparison already reports, and issue #39 holds the verdict.
+wire comparison already reports, and nixidae/nixidae#431 holds the verdict.
 
 **This comparison has no exemption table.** `wirelog/diff.py` carries
 `EXEMPTIONS` for the differences that have a reason, and nothing here does,
-so a difference with a verdict reports for ever. Issue #39.
+so a difference with a verdict reports for ever. nixidae/nixidae#431.
 
 ### The same mode, without the suite
 
 `pynixd/tests/parity/test_wire_parity.py` runs one small workload the same
-way, with the same recorder and the same comparison. It needs no Linux and no
-builder of Nix, so it runs in the dev shell of any host and it takes eight
-seconds.
+way, with the same recorder and the same comparison. It is the `parity` suite
+of `internal.tests.guest`, which took 52 s on 2026-11-11.
 
 It found four more defects, and each one is a difference that no script of
 the suite reports:
 
 1. `nix store gc` deleted nothing through pynixd. An idle pooled connection
    kept a worker of the daemon alive, and that worker held the temporary root
-   of the path. Issue #20.
+   of the path. nixidae/nixidae#409.
 2. `QueryPathInfo` answered `sha256:<digest>` where `nix-daemon` answers the
    digest alone. The fast path of pynixd read the `narHash` column of the
    database, and that column carries the name of the algorithm. No client
@@ -430,8 +450,9 @@ the suite reports:
    raised `RuntimeError` for `BuildMode.CHECK` and for `BuildMode.REPAIR`, so
    those two commands, and `nix-store --realise --check`, `--repair-path` and
    `--verify --repair`, all failed through pynixd and passed through
-   `nix-daemon`. Neither mode is a build that pynixd can schedule, so the
-   request goes straight to the local store now.
+   `nix-daemon`. The correction sent the request straight to the local store.
+   pynixd's goals build both modes themselves today, except where
+   `_the_store_answers` in `goals/engine.py` says otherwise.
 
 **The lesson is the size of the workload.** Sixty commands find what 207
 scripts do not, because a script reads its own exit status and this reads the
@@ -449,9 +470,9 @@ with the relocated store layout that the suite itself sets.
 
 **1 regression**: a test that the control passes and pynixd fails.
 
-| test              | why                                              |
-| ----------------- | ------------------------------------------------ |
-| `main:store-info` | permanent, and the next section gives the reason |
+| test              | why                                                      |
+| ----------------- | -------------------------------------------------------- |
+| `main:store-info` | "The version in the handshake" below gives the reason    |
 
 **The other two regressions are gone, and issue nixidae/nixidae#246 took them.**
 `ca:new-build-cmd` and `main:build` were **one assertion**, at
@@ -461,12 +482,12 @@ order of `Goal::key()`, which is the order that `Worker::run` steps them, so
 `-j1` over the four failing derivations of `fod-failing.nix` names x1 the way
 Nix does. `dispatch_order.py` holds the reason and the measurement.
 
-`main:multiple-outputs-substitute-failure` moved SKIP to FAIL. Issue #24
+`main:multiple-outputs-substitute-failure` moved SKIP to FAIL. nixidae/nixidae#413
 holds it: the managed upstream daemon did not start, which is a fault of the
 harness rather than of the subject of the test.
 
 `main:multiple-outputs`, `main:gc-concurrent` and `main:build-delete` come and
-go between runs, and all three are the #20 family. Read a single failure of
+go between runs, and all three are the nixidae/nixidae#409 family. Read a single failure of
 one of them as a report of that issue, and not as a new one.
 
 **12 tests fail in both arms.** Those are a defect of Nix or of this harness,
@@ -517,7 +538,7 @@ error: the daemon is missing the 'realisation-with-path-not-hash' protocol
 feature, needed to support content-addressing derivations
 ```
 
-**That was issue #14, measured.** The protocol number stopped at 1.38 and
+**That was nixidae/nixidae#403, measured.** The protocol number stopped at 1.38 and
 each new capability is a feature name. 2.34 offers none of them, so every
 measurement of this suite before that one was taken against the one version
 that cannot see the gap.
@@ -540,7 +561,7 @@ The control answers 19 OK / 1 FAIL / 4 SKIP at every one of them.
 
 **The two arms agree now.** The one regression left is `ca:new-build-cmd`,
 and it is the same regression that 2.34 has, which issue nixidae/nixidae#235 holds. So the
-feature work of issue #14 costs nothing that the floor does not cost too.
+feature work of nixidae/nixidae#403 costs nothing that the floor does not cost too.
 
 Run both arms after a change to a codec. They should give the same two
 numbers, and a difference between them is the report.
@@ -566,27 +587,27 @@ control run, so that patch was breaking a test of Nix on its own.
 `nested-sandboxing` still fails, and its cause is not the layout.
 
 The count was 40 before issues nixidae/nixidae#217, nixidae/nixidae#218, nixidae/nixidae#219, nixidae/nixidae#221, nixidae/nixidae#222, nixidae/nixidae#223 and nixidae/nixidae#224.
-Issues #20 and nixidae/nixidae#214 then took it from 29 to 9, in five steps: 29, 19, 15,
+nixidae/nixidae#409 and nixidae/nixidae#214 then took it from 29 to 9, in five steps: 29, 19, 15,
 11, 9. Each one is below.
 
 `compare` reports no "other change" now. Three tests moved from SKIP to FAIL
 in an earlier run -- `local-overlay-store:delete-duplicate`,
 `local-overlay-store:stale-file-handle` and
 `main:multiple-outputs-substitute-failure` -- and all three skip again, in
-both runs. Issue #22 holds the first two, and the cause is not proven: the
-run that reported them differs from this one in the corrections of #20 and
+both runs. nixidae/nixidae#411 holds the first two, and the cause is not proven: the
+run that reported them differs from this one in the corrections of nixidae/nixidae#409 and
 nixidae/nixidae#214, and in nothing that touches the shape of a store.
 
-### A regression that stays
+### The version in the handshake
 
 `main:store-info` reads the version out of `nix store info`, and it greps for
-`Version: 2.34.8`. pynixd answers `Version: pynixd-0.1.0`, because it is not
-Nix and it says so in the handshake. `wirelog compare` holds the same
-difference as the `handshake.nix_version` exemption, and that exemption is on
-purpose.
+`Version: 2.34.8`. In these runs pynixd answered `Version: pynixd-0.1.0`, so
+this test was the regression.
 
-So this test counts as a regression in every run, and no correction is
-planned. The GC tests above are the other permanent group.
+It passes now. pynixd answers the version of the daemon behind it
+(`_version_for_the_client` in `proxy.py`), and `pynixd-0.1.0` only where no
+daemon states one. `wirelog compare` still exempts the difference, as
+`handshake.nix_version`.
 
 ### A log line that stays different
 
@@ -604,8 +625,8 @@ so it walks once.
 **pynixd keeps one walk.** A second walk of the closure buys one log line, and
 pynixd already holds the answer in its substitution queue. Writing the line a
 second time without the walk would be a line that no work produced. The
-marker at `pynixd/goals/query_missing.py:209` names the defect of Nix, and
-issue #23 tracks the list of such markers.
+`NIX-DEFECT (#23)` marker in `pynixd/goals/query_missing.py` names the defect of
+Nix, and nixidae/nixidae#412 tracks the list of such markers.
 
 No script of the suite reads this line, so no test moves either way. Issue
 nixidae/nixidae#228 holds the measurement.
@@ -794,7 +815,7 @@ This is the second time the harness, and not pynixd, decided what a test
 said. The `$HOME` table above is the first. Read a control failure as a
 question about the harness before you read it as a defect of Nix.
 
-`main:multiple-outputs` is a `#20` difference now, and not one of the three
+`main:multiple-outputs` is a nixidae/nixidae#409 difference now, and not one of the three
 above. `nix store delete --ignore-liveness` cannot delete a path that a temp
 root holds: `collectGarbage` of Nix reads the temp roots whatever that option
 says. Add it to the list of GC tests above.

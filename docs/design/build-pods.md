@@ -2,10 +2,18 @@
 
 Status: record of the first design, 2026-11-23, and of its spike. The store
 type `kubernetes-build-pods` is built.
-[Build pods: one store per container](build-pod-isolation.md) replaces the
-sandbox, the inputs and the log path of this page. nixidae/nixidae#1560 holds the measurements
-as they were taken. "Open decisions" at the end lists what this page does not
-settle.
+[Build pods: one store per container](build-pod-isolation.md) replaces these
+parts of this page:
+
+- the sandbox, the inputs and the log path;
+- the job, the key and the result: the pod runs `pynixd build-pod`, registers
+  once at central's reverse acceptor, and central runs the build over that
+  connection. Only a `recursive-nix` build gets an SSH key and a grant;
+- `pynixd build-one`, `result_message`, `result_token` and `result_line`, which
+  do not exist.
+
+nixidae/nixidae#1560 holds the measurements as they were taken. "Open
+decisions" at the end holds each question of the first design with its answer.
 
 Each fact is marked **measured** (a named vivarium run) or **read** (source or
 documentation, not run). Numbers come from QEMU guests. UML numbers are
