@@ -2,8 +2,14 @@
 
 The controller ends an idle builder itself. This guard ends one that a dead,
 unreachable or wrong controller never ends. A systemd timer runs it each
-minute. Quiet means no build process runs and the store database has not
-changed. A cloud machine launched to terminate on shutdown then costs nothing.
+minute. Quiet means no build process runs, pynixd serves no client
+operation (`PYNIXD`) and the store database has not changed. A cloud
+machine launched to terminate on shutdown then costs nothing.
+
+A build process is not all of a build: Nix registers the output as root
+after it ends, and for a large tree writes nothing for longer than the limit
+(nixidae/nixidae#2045). The operation that waits for it stays in flight in
+pynixd, which `pynixd state` reports.
 
 A controller that admits the builder sends its idle limit (`pynixd-lease`),
 and the builder's pynixd writes it to `LEASE`. The guard then ends the
@@ -41,6 +47,10 @@ BUILD_UIDS: Final = 128 << 16
 WAIT_INTERVAL: Final = 15.0
 LEASE: Final = Path("/run/pynixd-idle/lease.json")
 """`ReverseInitiatorSettings.idle_lease` of a builder the installer sets up."""
+PYNIXD: Final = Path("/nix/var/nix/profiles/default/bin/pynixd")
+"""The installer's profile (`install.PROFILE`). It binds pynixd to Nix's own socket, where `pynixd state` looks."""
+STATE_TIMEOUT: Final = 20.0
+"""A pynixd that cannot answer in this long serves nothing the guard should wait for."""
 LEASE_MARGIN: Final = 60.0
 """Past the controller's own end: its step comes each `heartbeat` (30 s by default), the guard's each minute."""
 
@@ -48,6 +58,40 @@ LEASE_MARGIN: Final = 60.0
 def building(uids: Iterable[int]) -> bool:
     """Whether a process runs as an auto-allocated build user: a build in progress writes nothing until it ends."""
     return any(FIRST_BUILD_UID <= uid < FIRST_BUILD_UID + BUILD_UIDS for uid in uids)
+
+
+def serving(state: str | None, own_pid: int) -> bool:
+    """Whether `pynixd state --section clients` names an operation in flight, the guard's own request aside."""
+    if state is None:
+        return False
+    try:
+        clients = json.loads(state).get("clients") or []
+    except (ValueError, AttributeError):
+        return False
+    return any(
+        isinstance(client, dict) and client.get("op") is not None and client.get("pid") != own_pid for client in clients
+    )
+
+
+def read_state(pynixd: Path | None) -> tuple[str | None, int]:
+    """pynixd's clients as JSON, and the pid that asked; ``None`` when there is no pynixd to ask or it does not answer."""
+    if pynixd is None:
+        return None, 0
+    try:
+        with subprocess.Popen(
+            [str(pynixd), "state", "--json", "--section", "clients"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ) as asking:
+            try:
+                out, _ = asking.communicate(timeout=STATE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                asking.kill()
+                return None, asking.pid
+    except OSError:
+        return None, 0
+    return (out if asking.returncode == 0 else None), asking.pid
 
 
 def quiet_for(now: float, booted: float, changes: Iterable[float]) -> float:
@@ -93,10 +137,10 @@ def _mtimes(paths: Iterable[Path]) -> list[float]:
     return times
 
 
-def quiet() -> float:
-    """Seconds this machine has been quiet; 0 while a build runs."""
+def quiet(pynixd: Path | None = None) -> float:
+    """Seconds this machine has been quiet; 0 while a build runs or pynixd serves an operation."""
     now = time.time()
-    if building(process_uids()):
+    if building(process_uids()) or serving(*read_state(pynixd)):
         SEEN.parent.mkdir(parents=True, exist_ok=True)
         SEEN.touch()
         return 0.0
@@ -108,14 +152,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="pynixd-idle-guard", description=__doc__.splitlines()[0])
     parser.add_argument("seconds", type=float, help="power off after this many quiet seconds, until a lease comes")
     parser.add_argument("--wait", action="store_true", help="return once quiet, instead of powering off")
+    parser.add_argument("--pynixd", type=Path, default=PYNIXD, help="the pynixd to ask for operations in flight")
     args = parser.parse_args()
     if args.wait:
         # Neither a build's start nor its end notifies anyone, so the guard looks again, as its timer does.
-        while (spell := quiet()) < (seconds := limit(args.seconds, read_lease())):
+        while (spell := quiet(args.pynixd)) < (seconds := limit(args.seconds, read_lease())):
             time.sleep(WAIT_INTERVAL)
         print(f"pynixd-idle-guard: quiet for {spell:.0f} s of {seconds:.0f} s, ending", file=sys.stderr)
         return
-    spell = quiet()
+    spell = quiet(args.pynixd)
     seconds = limit(args.seconds, read_lease())
     if spell < seconds:
         return
