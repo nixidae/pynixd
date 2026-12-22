@@ -18,14 +18,17 @@ from pynixd.deferred import DeferredPath
 from pynixd.goals.engine import GoalEngine
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.placement import TransferEstimator
-from pynixd.serde import BuildMode, BuildResultStatus
+from pynixd.serde import BuildMode, BuildResultStatus, QueryValidPathsRequest, QueryValidPathsResponse
 from pynixd.serde.auth import Role
-from pynixd.staging import InputsUnavailable
-from tests._conftest.execution import FakeLocal, fake_executor, queued
+from pynixd.staging import InputsUnavailable, Staged
+from tests._conftest.execution import FakeConn, FakeLocal, Streamed, fake_executor, queued
 from tests._conftest.placement import FakeStore
 from tests._conftest.probe import info
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.context import PynixdContext
 
 INPUT = "/nix/store/11111111111111111111111111111111-clang"
@@ -60,6 +63,42 @@ async def test_placement_sizes_a_deferred_input_from_its_narinfo() -> None:
     sizes = await TransferEstimator._input_closure(build, FakeLocal([info(LIBC, nar_size=300)]))  # type: ignore[arg-type]  # noqa: SLF001 -- the step under test
 
     assert sizes == {StorePath(INPUT): 7000, StorePath(LIBC): 300}
+
+
+class _Recorded(Staged):
+    def __init__(self, events: list[str]) -> None:
+        super().__init__("x.drv", FakeLocal([]), {StorePath(INPUT): DeferredPath(info(INPUT), ("r2",))}, None)
+        self.events = events
+        self.asked: list[set[str]] = []
+
+    async def into_local(self, paths: Iterable[StorePath], target: object = None) -> set[StorePath]:
+        del target
+        self.events.append("import")
+        self.asked.append({str(p) for p in paths})
+        return set()
+
+
+@pytest.mark.anyio
+async def test_a_deferred_input_the_builder_lacks_is_imported_before_the_push() -> None:
+    """The push reads the local store, so the import goes between the builder's answer and the copy."""
+    events: list[str] = []
+
+    async def lacks_all(request: WireRequest) -> QueryValidPathsResponse:
+        if isinstance(request, QueryValidPathsRequest):
+            events.append("check")
+        return QueryValidPathsResponse(paths=set())
+
+    queue = BuildQueue()
+    store = FakeStore(StoreId("aws"))
+    store.answer = lacks_all
+    build = await queued(queue, input_srcs=[INPUT])
+    executor = fake_executor(queue, {store.store_id: store}, local=FakeLocal([]), stream=Streamed(events))
+    staged = _Recorded(events)
+
+    await executor.remote.prepare_build(build, store, FakeConn(events=events), staged)
+
+    assert events == ["hold", "check", "import", "copy"]
+    assert staged.asked == [{INPUT}]
 
 
 class _Scheduler:
