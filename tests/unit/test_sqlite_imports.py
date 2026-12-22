@@ -25,6 +25,7 @@ ALLOWED = {
 
 POSTGRES_ALLOWED = {
     "pynixd-store/src/pynixd_store/postgres_db.py": "the PostgreSQL engine: its pool and its sessions",
+    "pynixd-store/src/pynixd_store/lease.py": "the lease on a PostgreSQL store database: a connection outside the pool",
 }
 
 

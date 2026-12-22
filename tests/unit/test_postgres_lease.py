@@ -1,0 +1,233 @@
+"""The lease and its fence on PostgreSQL (`pynixd_store/lease.py`, `postgres_db.py`, `postgres_schema.FENCE_FUNCTION`).
+
+docs/design/upgrade-handover.md, "The lease": the ordering claims, each on two connections to one database and no
+pynixd. Each test that shows a refusal also shows the same write pass where the fence allows it.
+"""
+
+from __future__ import annotations
+
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import anyio
+import psycopg
+import pytest
+
+from pynixd_store.db_migrations import SCHEMA_TABLE
+from pynixd_store.lease import Lease, LeaseTiming
+from pynixd_store.postgres_db import LeaseLost, PostgresBackend
+from pynixd_store.postgres_schema import LEASE_TABLE
+from pynixd_store.sql import POSTGRES
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+FAST = LeaseTiming(ttl=3.0, renew=0.5, grace=0.5)
+"""Long enough that a holder keeps its lease through a migration; each wait below derives from it."""
+TAKEOVER = FAST.ttl + FAST.grace + 5
+"""The bound of a take that waits out the other holder's lease."""
+TOUCH = f"UPDATE {SCHEMA_TABLE} SET updatedAt = updatedAt WHERE id = 1"
+"""A write to a fenced table that changes nothing."""
+
+
+@dataclass
+class Pinned:
+    """A :class:`~pynixd_store.postgres_db.Fence` that answers one epoch, whatever the lease says."""
+
+    epoch: int | None
+    checks: bool = True
+    refused: list[str] = field(default_factory=list)
+
+    def lost(self, reason: str) -> None:
+        self.refused.append(reason)
+
+
+@asynccontextmanager
+async def _backend(conninfo: str, fence: Lease | Pinned | None) -> AsyncIterator[PostgresBackend]:
+    backend = PostgresBackend(conninfo, POSTGRES, fence=fence)
+    await backend.open()
+    try:
+        yield backend
+    finally:
+        await backend.close()
+
+
+HELD = 2
+"""The epoch of ``a``: a setup instance migrated under epoch 1 and released it."""
+
+
+async def _holder(conninfo: str, *, local_deadline: bool = True) -> Lease:
+    """Instance ``a`` holds the lease of a migrated schema, with its whole ``ttl`` left.
+
+    A setup instance migrates and releases first: a migration under load outlasted ``FAST.ttl``.
+    """
+    setup = Lease(conninfo, "setup", FAST, local_deadline=False)
+    assert await setup.take() == 1
+    async with _backend(conninfo, setup) as backend:
+        assert (await backend.migrate()).usable
+    await setup.release()
+    lease = Lease(conninfo, "a", FAST, local_deadline=local_deadline)
+    assert await lease.take() == HELD
+    return lease
+
+
+async def _touch(backend: PostgresBackend) -> None:
+    async with backend.connection() as session, session.transaction():
+        await session.execute(TOUCH)
+
+
+async def test_the_holder_writes_and_a_standby_waits(postgres_conninfo: str) -> None:
+    a = await _holder(postgres_conninfo)
+    async with _backend(postgres_conninfo, a) as backend:
+        await _touch(backend)
+    b = Lease(postgres_conninfo, "b", FAST)
+    with anyio.move_on_after(0.5) as waited:
+        await b.take()
+    assert waited.cancelled_caught
+    assert b.epoch is None
+
+
+async def test_a_write_after_a_take_fails(postgres_conninfo: str) -> None:
+    """``a`` keeps writing past its local deadline (the control knob), so only the database refuses it."""
+    a = await _holder(postgres_conninfo, local_deadline=False)
+    b = Lease(postgres_conninfo, "b", FAST)
+    with anyio.fail_after(TAKEOVER):
+        assert await b.take() == HELD + 1
+    async with _backend(postgres_conninfo, a) as stale:
+        with pytest.raises(LeaseLost):
+            await _touch(stale)
+    # The refusal reaches the lease, whatever the caller did with the error: `keep` stops the instance.
+    assert a.epoch is None
+    with anyio.fail_after(FAST.renew + 1), pytest.raises(LeaseLost, match="refused a write"):
+        await a.keep()
+    pinned = Pinned(HELD + 1)
+    async with _backend(postgres_conninfo, pinned) as current:
+        await _touch(current)
+    assert pinned.refused == []
+
+
+async def test_without_the_lease_read_a_stale_write_lands(postgres_conninfo: str) -> None:
+    """The control of the test above: with neither fence (``checks`` and ``local_deadline`` off) it lands."""
+    a = await _holder(postgres_conninfo, local_deadline=False)
+    with anyio.fail_after(TAKEOVER):
+        assert await Lease(postgres_conninfo, "b", FAST).take() == HELD + 1
+    a.checks = False
+    async with _backend(postgres_conninfo, a) as stale:
+        await _touch(stale)
+
+
+async def test_a_write_outside_a_transaction_fails(postgres_conninfo: str) -> None:
+    a = await _holder(postgres_conninfo)
+    async with _backend(postgres_conninfo, a) as backend:
+        # The control: the same statement in a transaction that read the lease.
+        await _touch(backend)
+        async with backend.connection() as session:
+            with pytest.raises(LeaseLost):
+                await session.execute(TOUCH)
+    # The refusal reached the lease: this instance writes no more.
+    assert a.epoch is None
+
+
+async def test_an_instance_with_no_lease_cannot_write_where_one_is_held(postgres_conninfo: str) -> None:
+    await _holder(postgres_conninfo)
+    async with _backend(postgres_conninfo, None) as unfenced:
+        with pytest.raises(LeaseLost):
+            await _touch(unfenced)
+
+
+async def test_a_database_with_no_lease_table_takes_every_write(postgres_conninfo: str) -> None:
+    """One instance alone, as before the lease: the trigger is on each table and allows each write."""
+    async with _backend(postgres_conninfo, None) as backend:
+        assert (await backend.migrate()).usable
+        async with backend.connection() as session:
+            await session.execute(TOUCH)
+        await _touch(backend)
+
+
+async def test_the_local_deadline_refuses_a_write_before_the_server_does(postgres_conninfo: str) -> None:
+    a = await _holder(postgres_conninfo)
+    await anyio.sleep(FAST.ttl + 0.1)
+    assert a.epoch is None
+    async with _backend(postgres_conninfo, a) as backend:
+        with pytest.raises(LeaseLost, match="holds no lease"):
+            await _touch(backend)
+    async with _backend(postgres_conninfo, Pinned(HELD)) as nobody_took_it:
+        await _touch(nobody_took_it)
+
+
+async def test_a_take_waits_for_a_write_in_flight(postgres_conninfo: str) -> None:
+    """``FOR KEY SHARE`` against the take's ``FOR UPDATE``: the write commits under the old epoch, then the take."""
+    a = await _holder(postgres_conninfo, local_deadline=False)
+    b = Lease(postgres_conninfo, "b", FAST)
+    taken = anyio.Event()
+
+    async def take() -> None:
+        await b.take()
+        taken.set()
+
+    async with _backend(postgres_conninfo, a) as backend, anyio.create_task_group() as tg:
+        async with backend.connection() as session, session.transaction():
+            await anyio.sleep(FAST.ttl + FAST.grace + 0.2)
+            tg.start_soon(take)
+            with anyio.move_on_after(1.0):
+                await taken.wait()
+            assert not taken.is_set()
+            await session.execute(TOUCH)
+        with anyio.fail_after(TAKEOVER):
+            await taken.wait()
+        with pytest.raises(LeaseLost):
+            await _touch(backend)
+
+
+async def test_a_renew_does_not_wait_for_a_writer(postgres_conninfo: str) -> None:
+    """A write transaction stays open for twice ``ttl``; the holder keeps its lease through it."""
+    a = await _holder(postgres_conninfo)
+    async with _backend(postgres_conninfo, a) as backend, anyio.create_task_group() as tg:
+        tg.start_soon(a.keep)
+        async with backend.connection() as session, session.transaction():
+            await anyio.sleep(2 * FAST.ttl)
+            await session.execute(TOUCH)
+        assert a.epoch == HELD
+        tg.cancel_scope.cancel()
+
+
+async def test_a_holder_that_cannot_renew_loses_the_lease(postgres_conninfo: str) -> None:
+    """The control of the test above: ``keep`` does raise when a renew waits past the local deadline."""
+    a = await _holder(postgres_conninfo)
+    with psycopg.connect(postgres_conninfo, autocommit=True) as blocker, blocker.transaction():
+        blocker.execute(f"SELECT 1 FROM {LEASE_TABLE} FOR UPDATE")
+        started = time.monotonic()
+        with anyio.fail_after(TAKEOVER), pytest.raises(LeaseLost):
+            await a.keep()
+    assert time.monotonic() - started < FAST.ttl + 1
+    assert a.epoch is None
+
+
+async def test_a_release_hands_over_at_once(postgres_conninfo: str) -> None:
+    slow = LeaseTiming(ttl=30.0, renew=10.0, grace=10.0)
+    a = Lease(postgres_conninfo, "a", slow)
+    await a.take()
+    b = Lease(postgres_conninfo, "b", slow)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(b.take)
+        await anyio.sleep(0.3)
+        started = time.monotonic()
+        await a.release()
+    assert time.monotonic() - started < 3
+    assert b.epoch == 2
+
+
+async def test_every_table_carries_the_fence(postgres_conninfo: str) -> None:
+    await _holder(postgres_conninfo)
+    with psycopg.connect(postgres_conninfo, autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT c.relname, EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgname = 'pynixd_fence')"
+            " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE c.relkind IN ('r', 'p') AND n.nspname = current_schema()"
+        ).fetchall()
+    fenced = {name: has for name, has in rows}
+    assert fenced.pop(LEASE_TABLE.lower()) is False
+    assert len(fenced) > 10, fenced
+    assert [name for name, has in fenced.items() if not has] == []

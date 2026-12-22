@@ -23,7 +23,7 @@ keeps the behaviour of the other columns the same as in SQLite:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 
@@ -50,7 +50,12 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-__all__ = ["BASE_VERSION", "STEPS", "TARGET_VERSION", "migrate"]
+__all__ = ["BASE_VERSION", "FENCE_FUNCTION", "LEASE_LOST_SQLSTATE", "LEASE_TABLE", "STEPS", "TARGET_VERSION", "migrate"]
+
+LEASE_TABLE: Final = "PynixdLease"
+"""The lease of the active instance (:mod:`lease`). No fence trigger on it: a take and a renew write it."""
+LEASE_LOST_SQLSTATE: Final = "PX001"
+"""The SQLSTATE of the fence trigger's refusal (:data:`FENCE_FUNCTION`)."""
 
 BASE_VERSION = 12
 """The pynixd schema version the PostgreSQL tables start at."""
@@ -327,6 +332,7 @@ async def migrate(session: Session) -> SchemaState:
                     f" {BASE_VERSION} to {TARGET_VERSION}",
                 )
             applied = await _steps(session, version)
+            await _fence_every_table(session)
             if applied:
                 log.info("pynixd_schema_migrated", engine="postgresql", version=TARGET_VERSION, applied=list(applied))
             return SchemaState(version=TARGET_VERSION, usable=True, applied=applied)
@@ -338,8 +344,45 @@ async def migrate(session: Session) -> SchemaState:
             (BASE_VERSION,),
         )
         applied = ("base", *await _steps(session, BASE_VERSION))
+        await _fence_every_table(session)
     log.info("pynixd_schema_created", engine="postgresql", version=TARGET_VERSION)
     return SchemaState(version=TARGET_VERSION, usable=True, applied=applied)
+
+
+FENCE_FUNCTION = f"""
+CREATE OR REPLACE FUNCTION pynixd_fence() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF coalesce(current_setting('pynixd.epoch', true), '') = ''
+        AND to_regclass('{LEASE_TABLE.lower()}') IS NOT NULL THEN
+        RAISE EXCEPTION 'pynixd: a write to %% outside a transaction that holds the lease', TG_TABLE_NAME
+            USING ERRCODE = '{LEASE_LOST_SQLSTATE}';
+    END IF;
+    RETURN NULL;
+END
+$$
+"""
+"""The fence in the database (docs/design/upgrade-handover.md, "The lease"). A fenced write transaction sets
+``pynixd.epoch`` when it reads the lease (:mod:`postgres_db`); a write without it fails. A pooled connection reads
+``''``, not ``NULL``, after an earlier ``SET LOCAL``. With no lease table, one instance writes alone and the trigger
+allows every write."""
+
+_UNFENCED_TABLES = f"""
+SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p') AND n.nspname = current_schema() AND c.relname <> '{LEASE_TABLE.lower()}'
+AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgname = 'pynixd_fence')
+ORDER BY c.relname
+"""
+
+
+async def _fence_every_table(session: Session) -> None:
+    """Put the fence trigger on each table of the schema that lacks it, so a table a later step adds gets it too."""
+    await session.execute(FENCE_FUNCTION)
+    for (table,) in await session.fetchall(_UNFENCED_TABLES):
+        name = '"' + str(table).replace('"', '""') + '"'
+        await session.execute(
+            f"CREATE TRIGGER pynixd_fence BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name} "
+            "FOR EACH STATEMENT EXECUTE FUNCTION pynixd_fence()"
+        )
 
 
 async def _steps(session: Session, version: int) -> tuple[str, ...]:

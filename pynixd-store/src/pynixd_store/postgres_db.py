@@ -12,7 +12,7 @@ psycopg's placeholder parser, because the parameters default to ``()`` and not t
 from __future__ import annotations
 
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import anyio
 import psycopg
@@ -20,7 +20,7 @@ import structlog
 from psycopg_pool import AsyncConnectionPool
 
 from . import postgres_schema
-from .database import DatabaseError, Params, Row
+from .database import DatabaseError, LeaseLost, Params, Row
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Iterator
@@ -31,45 +31,95 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-__all__ = ["PostgresBackend", "PostgresDatabase", "translated"]
+__all__ = ["Fence", "LeaseLost", "PostgresBackend", "PostgresDatabase", "translated"]
 
 _POOL_CLOSE_SECONDS = 5.0
+
+_FENCE_READ: Final = (
+    f"SELECT set_config('pynixd.epoch', epoch::text, true) FROM {postgres_schema.LEASE_TABLE} "
+    "WHERE name = 'store' AND epoch = %s FOR KEY SHARE"
+)
+"""The lease, read once per write transaction. ``FOR KEY SHARE`` holds a take back until the transaction ends, and
+lets a renew through. The setting is what the fence trigger asserts."""
+_FENCE_UNCHECKED: Final = "SELECT set_config('pynixd.epoch', %s::text, true)"
+"""A test's control (``LeaseSpec.fence_database``): the trigger's setting, and no lease read."""
+
+
+class Fence(Protocol):
+    """What a write transaction checks: the epoch this instance holds, or ``None`` when it holds none."""
+
+    @property
+    def epoch(self) -> int | None: ...
+
+    @property
+    def checks(self) -> bool:
+        """``False`` only in a test's control: a transaction sets the epoch and reads no lease."""
+        ...
+
+    def lost(self, reason: str) -> None:
+        """A write was refused. Many callers log a :exc:`DatabaseError` and go on, so the session tells the fence."""
+        ...
+
+
+@contextmanager
+def _fenced(fence: Fence | None) -> Iterator[None]:
+    """:func:`translated`, and a refusal of the fence reaches *fence* whatever the caller does with it."""
+    try:
+        with translated():
+            yield
+    except LeaseLost as exc:
+        if fence is not None:
+            fence.lost(str(exc))
+        raise
 
 
 @contextmanager
 def translated() -> Iterator[None]:
-    """psycopg's errors as :exc:`DatabaseError`; the pool's own (:exc:`PoolTimeout`, :exc:`PoolClosed`) are psycopg's too."""
+    """psycopg's errors as :exc:`DatabaseError`; the pool's own (:exc:`PoolTimeout`, :exc:`PoolClosed`) are psycopg's too.
+
+    The fence trigger's refusal is :exc:`LeaseLost`.
+    """
     try:
         yield
     except psycopg.Error as exc:
+        if exc.sqlstate == postgres_schema.LEASE_LOST_SQLSTATE:
+            raise LeaseLost(str(exc)) from exc
         raise DatabaseError(str(exc)) from exc
+
+
+def _fenced_epoch(fence: Fence) -> int:
+    epoch = fence.epoch
+    if epoch is None:
+        raise LeaseLost("this instance holds no lease, and its store database takes writes under one")
+    return epoch
 
 
 class PostgresSession:
     """A :class:`Session` over one psycopg connection in autocommit mode."""
 
-    def __init__(self, conn: psycopg.AsyncConnection, sql: Statements) -> None:
+    def __init__(self, conn: psycopg.AsyncConnection, sql: Statements, fence: Fence | None = None) -> None:
         self._conn = conn
         self.sql = sql
+        self._fence = fence
 
     async def fetchone(self, sql: str, params: Params = ()) -> Row | None:
-        with translated():
+        with _fenced(self._fence):
             cursor = await self._conn.execute(sql, params)
             row = await cursor.fetchone()
         return None if row is None else tuple(row)
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
-        with translated():
+        with _fenced(self._fence):
             cursor = await self._conn.execute(sql, params)
             return [tuple(row) for row in await cursor.fetchall()]
 
     async def execute(self, sql: str, params: Params = ()) -> int:
-        with translated():
+        with _fenced(self._fence):
             cursor = await self._conn.execute(sql, params)
             return cursor.rowcount
 
     async def executemany(self, sql: str, rows: Iterable[Params]) -> None:
-        with translated():
+        with _fenced(self._fence):
             async with self._conn.cursor() as cursor:
                 await cursor.executemany(sql, rows)
 
@@ -84,6 +134,13 @@ class PostgresSession:
     async def transaction(self) -> AsyncIterator[None]:
         await self.execute("BEGIN")
         try:
+            if self._fence is not None:
+                epoch = _fenced_epoch(self._fence)
+                if not self._fence.checks:
+                    await self.fetchone(_FENCE_UNCHECKED, (epoch,))
+                elif await self.fetchone(_FENCE_READ, (epoch,)) is None:
+                    self._fence.lost(f"another instance took the lease of epoch {epoch}")
+                    raise LeaseLost(f"another instance took the lease of epoch {epoch}")
             yield
             await self.execute("COMMIT")
         except BaseException:
@@ -99,31 +156,39 @@ class PostgresSession:
 class PostgresSyncSession:
     """A :class:`SyncSession` over one synchronous psycopg connection in autocommit mode."""
 
-    def __init__(self, conn: psycopg.Connection, sql: Statements) -> None:
+    def __init__(self, conn: psycopg.Connection, sql: Statements, fence: Fence | None = None) -> None:
         self._conn = conn
         self.sql = sql
+        self._fence = fence
 
     def fetchone(self, sql: str, params: Params = ()) -> Row | None:
-        with translated():
+        with _fenced(self._fence):
             row = self._conn.execute(sql, params).fetchone()
         return None if row is None else tuple(row)
 
     def fetchall(self, sql: str, params: Params = ()) -> list[Row]:
-        with translated():
+        with _fenced(self._fence):
             return [tuple(row) for row in self._conn.execute(sql, params).fetchall()]
 
     def execute(self, sql: str, params: Params = ()) -> int:
-        with translated():
+        with _fenced(self._fence):
             return self._conn.execute(sql, params).rowcount
 
     def executemany(self, sql: str, rows: Iterable[Params]) -> None:
-        with translated(), self._conn.cursor() as cursor:
+        with _fenced(self._fence), self._conn.cursor() as cursor:
             cursor.executemany(sql, rows)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
         self.execute("BEGIN")
         try:
+            if self._fence is not None:
+                epoch = _fenced_epoch(self._fence)
+                if not self._fence.checks:
+                    self.fetchone(_FENCE_UNCHECKED, (epoch,))
+                elif self.fetchone(_FENCE_READ, (epoch,)) is None:
+                    self._fence.lost(f"another instance took the lease of epoch {epoch}")
+                    raise LeaseLost(f"another instance took the lease of epoch {epoch}")
             yield
             self.execute("COMMIT")
         except BaseException:
@@ -137,9 +202,10 @@ class PostgresSyncSession:
 class PostgresDatabase:
     """The :class:`Database` of one PostgreSQL database: connections of their own, outside the pool."""
 
-    def __init__(self, conninfo: str, sql: Statements) -> None:
+    def __init__(self, conninfo: str, sql: Statements, fence: Fence | None = None) -> None:
         self.conninfo = conninfo
         self.sql = sql
+        self._fence = fence
 
     @asynccontextmanager
     async def snapshot(self) -> AsyncIterator[Session]:
@@ -161,7 +227,7 @@ class PostgresDatabase:
         with translated():
             conn = psycopg.connect(self.conninfo, autocommit=True, options=options)
         try:
-            yield PostgresSyncSession(conn, self.sql)
+            yield PostgresSyncSession(conn, self.sql, self._fence)
         finally:
             conn.close()
 
@@ -179,10 +245,20 @@ class PostgresBackend:
     PostgreSQL has no other database to fall back to, so it does not start.
     """
 
-    def __init__(self, conninfo: str, sql: Statements, *, max_conns: int = 8, open_seconds: float = 30.0) -> None:
+    def __init__(
+        self,
+        conninfo: str,
+        sql: Statements,
+        *,
+        max_conns: int = 8,
+        open_seconds: float = 30.0,
+        fence: Fence | None = None,
+    ) -> None:
         self.conninfo = conninfo
         self.sql = sql
         self.open_seconds = open_seconds
+        self.fence = fence
+        """The lease each write transaction checks; ``None`` for a database that one instance writes alone."""
         self.synchronous: str | None = None
         """Not read: PostgreSQL has no ``pragma synchronous``, and the server's own ``synchronous_commit`` stands."""
         # The pool runs its workers as asyncio tasks of its own (`psycopg_pool/pool_async.py`):
@@ -215,13 +291,13 @@ class PostgresBackend:
         with translated():
             conn = await self._pool.getconn()
         try:
-            yield PostgresSession(conn, self.sql)
+            yield PostgresSession(conn, self.sql, self.fence)
         finally:
             with anyio.CancelScope(shield=True), translated():
                 await self._pool.putconn(conn)
 
     def database(self) -> PostgresDatabase:
-        return PostgresDatabase(self.conninfo, self.sql)
+        return PostgresDatabase(self.conninfo, self.sql, self.fence)
 
     def sync_reader(self) -> None:
         """None: a session's reads go through the pool. :class:`SyncReader` exists to skip SQLite's thread hop."""

@@ -28,6 +28,10 @@ class DatabaseBusy(DatabaseError):
     """Another connection held SQLite's lock for longer than the busy timeout: the same statement can pass later."""
 
 
+class LeaseLost(DatabaseError):
+    """Another instance holds the lease now, or this one could not renew it before its local deadline."""
+
+
 type Row = tuple[Any, ...]  # Any: a column's type is the schema's, and each caller unpacks its own statement.
 type Params = Sequence[object] | Mapping[str, object]
 
