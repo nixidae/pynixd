@@ -4,13 +4,33 @@ A Nix daemon in Python. pynixd speaks the daemon protocol to every Nix client.
 Beside the machine's nix-daemon, it relays store writes and builds to it and
 schedules builds across machines. On a store of its own, it is the whole
 daemon: store database, sandbox, builds and garbage collection, with no
-nix-daemon. [Architecture](architecture.md) lists the experiments.
+nix-daemon.
+
+The guides configure the NixOS module. On macOS, import the
+nix-darwin module `nix/darwin` from the source of pynixd: it has the same options,
+and no `replace` mode. In a Kubernetes
+cluster, [nixkube](https://nixidae.org/nixkube/) runs pynixd for its nodes and
+builders.
 
 ```{toctree}
 :maxdepth: 1
 :caption: Start
 
 getting-started
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Guides
+
+guides/remote-builders
+guides/reverse-builder
+guides/binary-cache
+guides/no-daemon
+guides/garbage-collection
+guides/s3
+guides/monitoring
+guides/upgrades
 ```
 
 ```{toctree}

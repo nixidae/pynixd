@@ -30,5 +30,8 @@ pynixd then takes the socket of nix-daemon, and nix-daemon runs behind it.
 
 ## Next steps
 
-- {doc}`options` lists every option of the module.
+- {doc}`guides/remote-builders` sends builds to other machines.
+- {doc}`guides/monitoring` shows what pynixd does.
+- {doc}`options` lists every option of the module, and {doc}`settings` everything
+  that goes in `services.pynixd.settings`.
 - {doc}`daemon-protocol/index` describes the protocol that pynixd speaks.

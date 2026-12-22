@@ -1,0 +1,60 @@
+# Use a builder behind NAT
+
+A laptop or a home server has no address that others can reach. A *reverse
+builder* connects out instead. It runs pynixd and dials the *controller*, the
+pynixd that has the builds. The controller then sends builds over that
+connection.
+
+## Make the keys
+
+Each side proves who it is with a key.
+
+On the builder, make the key it answers with:
+
+```console
+$ sudo mkdir --parents /var/lib/pynixd
+$ sudo ssh-keygen -t ed25519 -N "" -f /var/lib/pynixd/builder_key
+```
+
+The controller makes its key at the first start, in
+`/var/lib/pynixd/reverse_acceptor_key`. Print the public half:
+
+```console
+$ sudo ssh-keygen -y -f /var/lib/pynixd/reverse_acceptor_key
+```
+
+## The controller
+
+```{literalinclude} reverse-controller.nix
+:language: nix
+```
+
+`authorized_builder_keys` holds the public keys of the builders. It has no
+default. The value `null` accepts any machine that dials in, and such a machine
+then gets real builds. Use `null` only where nobody else can reach the port.
+
+## The builder
+
+```{literalinclude} reverse-builder.nix
+:language: nix
+```
+
+- `store_id` is the name of the builder in the state and the metrics of the
+  controller.
+- `system_features` offers a feature. The Nix of the builder must have it too, in
+  `nix.settings.system-features`, or it refuses the build.
+- Without `controller_keys`, the builder records the first controller that logs
+  in and refuses another one later.
+
+The builder dials again when the connection ends, with a longer wait each time.
+
+## Check it
+
+The controller shows the builder as a store:
+
+```console
+$ sudo pynixd state --section stores
+```
+
+One builder can serve more controllers. Give each one an entry in
+`more_reverse_initiators`.
