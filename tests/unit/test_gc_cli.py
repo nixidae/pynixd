@@ -58,9 +58,19 @@ def _args(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> argparse.Namespace:
     monkeypatch.setattr(gc_cli, "open_pynixd", open_pynixd)
     monkeypatch.setattr(gc_cli, "load_settings", lambda: SimpleNamespace(unix_path="/sock"))
     monkeypatch.setattr(gc_cli, "setup_logging", lambda settings: None)
-    fields = {"store": None, "execute": False, "limit": None, "show_paths": False, "socket": None}
+    fields = {"execute": False, "limit": None, "show_paths": False, "socket": None}
     fields.update(kwargs)
     return argparse.Namespace(**fields)
+
+
+def test_a_store_name_is_refused() -> None:
+    """The daemon collects its local store alone: a name it would ignore must not parse (nixidae/nixidae#2015)."""
+    parser = argparse.ArgumentParser()
+    gc_cli.register(parser.add_subparsers())
+
+    assert parser.parse_args(["gc", "--execute"]).execute
+    with pytest.raises(SystemExit):
+        parser.parse_args(["gc", "--store", "local"])
 
 
 @pytest.mark.anyio

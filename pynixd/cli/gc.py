@@ -1,4 +1,4 @@
-"""pynixd gc — trigger garbage collection on stores."""
+"""pynixd gc — collect garbage in the daemon's local store, the one store it collects."""
 
 from __future__ import annotations
 
@@ -16,12 +16,7 @@ if TYPE_CHECKING:
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Register the ``gc`` subcommand on the root argument parser."""
-    parser = subparsers.add_parser("gc", help="Trigger garbage collection on stores")
-    parser.add_argument(
-        "--store",
-        help="Only run GC on this store (default: all stores)",
-        default=None,
-    )
+    parser = subparsers.add_parser("gc", help="Collect garbage in the daemon's local store")
     parser.add_argument(
         "--execute",
         action="store_true",
