@@ -1,0 +1,42 @@
+asyncssh 2.24.0 (and 2.25.0 upstream) dereferences a channel's session after
+the session request succeeds, without checking that it still exists. When the
+SSH connection closes between the reply and the resumption of the opening
+task, _cleanup() has set _session to None, and opening a process raises
+AttributeError: 'NoneType' object has no attribute 'session_started'.
+pynixd retries a build on a dropped store, but an AttributeError is a bug, not
+a dropped store, so the build failed outright (shitbox, 2026-12-20,
+nixidae/nixidae#1901). The patch raises ChannelOpenError, the same error a
+channel gets when the connection closes while it waits to open. The same race
+after the PTY request leaves _conn None at the X11 step, so that step checks
+it too.
+The same change is Lillecarl/asyncssh#1, for ronf/asyncssh after review.
+Drop it when nixpkgs' asyncssh carries the check.
+
+--- a/asyncssh/channel.py
++++ b/asyncssh/channel.py
+@@ -1210,6 +1210,12 @@
+         if x11_forwarding:
+             self.logger.debug1('  X11 forwarding enabled')
+
++            if self._conn is None:
++                # The connection closed after the PTY request succeeded
++                # but before this task resumed, and cleanup dropped it
++                raise ChannelOpenError(OPEN_CONNECT_FAILED,
++                                       'SSH connection closed')
++
+             try:
+                 attach_result: Optional[Tuple[bytes, bytes, int]] = \
+                     await self._conn.attach_x11_listener(
+@@ -1261,6 +1267,12 @@
+             raise ChannelOpenError(OPEN_REQUEST_SESSION_FAILED,
+                                    'Session request failed')
+
++        if self._session is None:
++            # The connection closed after the session request succeeded
++            # but before this task resumed, and cleanup dropped the session
++            raise ChannelOpenError(OPEN_CONNECT_FAILED,
++                                   'SSH connection closed')
++
+         self._session.session_started()
+         self._conn.create_task(self._start_reading(), self.logger)
+

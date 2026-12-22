@@ -56,6 +56,9 @@ let
       });
   aiohttp = aiohttpFor pkgs.python3;
 
+  # A channel opened on a closing connection raised AttributeError (nixidae/nixidae#1901).
+  asyncsshPatches = [ ./nix/asyncssh-session-after-close.patch ];
+
   # Until libfuse/pyfuse3 takes `enable_parallel_dirops`: the patch says why.
   pyfuse3Patches = [ ./nix/pyfuse3-parallel-dirops.patch ];
   pyfuse3 = pkgs.python3Packages.pyfuse3.overridePythonAttrs (old: {
@@ -228,8 +231,10 @@ let
     lookups of nettle (UMAC) and liboqs (post-quantum key exchange) cost 520 ms of
     pynixd's 1.48 s, once for each build pod, and both answered "absent". Named, nettle
     gives UMAC and liboqs gives sntrup761x25519-sha512, which OpenSSH offers first.
+    The patch file says why it is there.
   */
   asyncssh = pkgs.python3Packages.asyncssh.overridePythonAttrs (old: {
+    patches = (old.patches or [ ]) ++ asyncsshPatches;
     postPatch =
       let
         so = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
@@ -518,6 +523,12 @@ let
         # Built by nixpkgs' Rust hooks, as the product's is, against this set's interpreter.
         pynixd-native = ps.liftNixpkgsPackage devPython (
           devPython.pkgs.callPackage ./nix/pynixd-native.nix { }
+        );
+        asyncssh = ps.liftNixpkgsPackage devPython (
+          devPython.pkgs.asyncssh.overridePythonAttrs (old: {
+            patches = (old.patches or [ ]) ++ asyncsshPatches;
+            doCheck = false;
+          })
         );
         pynixd = pySelf.callPackage (own "pynixd" ./.) { };
         nix-daemon-protocol = pySelf.callPackage (own "nix-daemon-protocol" ./nix-daemon-protocol) { };
