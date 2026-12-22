@@ -25,11 +25,14 @@ from .goal import ExecutionGoal
 from .results import GoalResult, goal_failure
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from nix_daemon_protocol.ids import BuildId
 
     from ..answer import Answer
     from ..build_queue import QueuedBuild
     from ..connection import ClientConn
+    from ..deferred import DeferredPath
     from ..serde import SetOptionsRequest
     from .engine import GoalEngine
 
@@ -115,6 +118,8 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
     request: BuildDerivationRequest
     _subscribers: list[ClientConn] = field(default_factory=list)
     _active_subscribers: list[ClientConn] = field(default_factory=list)
+    absent_inputs: dict[StorePath, DeferredPath] = field(default_factory=dict)
+    """The deferred inputs the ensure goals found for this build, for :attr:`QueuedBuild.absent_inputs`."""
     _build_id: BuildId | None = None
     _finished: bool = False
     _reached_the_queue: anyio.Event = field(default_factory=anyio.Event)
@@ -128,6 +133,10 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
     def __post_init__(self) -> None:
         """Initialize the ExecutionGoal base with the shared engine."""
         ExecutionGoal.__init__(self, self.engine)
+
+    def defer_inputs(self, absent: Mapping[StorePath, DeferredPath]) -> None:
+        """Add the deferred inputs one ensure goal found; every goal that shares this build adds its own."""
+        self.absent_inputs.update(absent)
 
     async def wait_until_it_reached_the_queue(self) -> None:
         """Return when the build is on the queue, or when this goal ended."""
@@ -206,6 +215,7 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
                 options=options,
                 delegated=any(c.delegated for c in self._subscribers),
                 askers=list(self._subscribers),
+                absent_inputs=self.absent_inputs,
             )
         except DelegationLoopError as exc:
             return goal_failure(str(exc))

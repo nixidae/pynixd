@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 
     from ..connection import ClientConn
     from ..context import PynixdContext
-    from ..serde import BasicDerivation, BuildPathsWithResultsResponse
+    from ..serde import BasicDerivation, BuildPathsWithResultsResponse, SetOptionsRequest
     from ..serde.auth import Role
     from ..substitution_queue import SubstitutionQueue
     from .goal import Goal
@@ -215,6 +215,13 @@ class GoalEngine:
         scheduler = self.ctx.scheduler
         if scheduler is not None:
             scheduler.ahead.release(drv_path)
+
+    async def builds_elsewhere(self, platform: str, features: set[str], options: SetOptionsRequest | None) -> bool:
+        """Whether a scheduler that stages deferred inputs must build this elsewhere (:meth:`Scheduler.can_build_here`)."""
+        scheduler = self.ctx.scheduler
+        if scheduler is None or not scheduler.defers_inputs:
+            return False
+        return not await scheduler.can_build_here(platform, features, options)
 
     async def subscribe_build(self, build_id: BuildId, client: ClientConn) -> bool:
         """Subscribe *client* to real-time log output for the given *build_id*."""
@@ -432,13 +439,18 @@ class GoalEngine:
         substituter_ids: tuple[str, ...],
         *,
         keys: KeyOverrides = (),
+        deferrable: bool = False,
     ) -> EnsureDerivedPathGoal:
-        """Return a deduplicated EnsureDerivedPathGoal for the given derived path, under the client's *keys*."""
-        key = EnsureDerivedPathKey(str(path), substituter_fingerprint(substituter_ids), build_mode, keys)
+        """Return a deduplicated EnsureDerivedPathGoal for the given derived path, under the client's *keys*.
+
+        *deferrable*: the goal may answer an output a substituter serves without importing it
+        (:attr:`EnsureDerivedPathGoal.deferrable`).
+        """
+        key = EnsureDerivedPathKey(str(path), substituter_fingerprint(substituter_ids), build_mode, keys, deferrable)
         async with self._lock:
             goal = self._goals.get(key)
             if goal is None:
-                goal = EnsureDerivedPathGoal(self, path, build_mode, substituter_ids, keys=keys)
+                goal = EnsureDerivedPathGoal(self, path, build_mode, substituter_ids, keys=keys, deferrable=deferrable)
                 self._goals[key] = goal
             if not isinstance(goal, EnsureDerivedPathGoal):
                 raise TypeError(f"goal key collision for {key}")
@@ -501,8 +513,11 @@ class GoalEngine:
         substitutes: bool = True,
         ids: tuple[str, ...] | None = None,
         client: ClientConn | None = None,
+        keys: KeyOverrides | None = None,
     ) -> dict[StorePath, SubstituteAttempt]:
         """Substitute each path with its closure, all at once: one goal for each, as ``Store::buildPaths`` makes.
+
+        *keys* are the key settings the substitutes must meet; ``None`` takes *client*'s.
 
         Each goal writes its copy and its failure to *client*.
 
@@ -527,7 +542,7 @@ class GoalEngine:
             return attempts
         async with self.running():
             try:
-                keys = keys_for(client)
+                keys = keys if keys is not None else keys_for(client)
                 goals = {path: await self.get_substitute_path_goal(path, ids, keys=keys) for path in missing}
 
                 async def run_one(path: StorePath, goal: SubstitutePathGoal) -> None:

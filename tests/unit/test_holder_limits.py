@@ -96,7 +96,9 @@ class _QueueScheduler:
         options: SetOptionsRequest | None,
         delegated: bool = False,
         askers: Sequence[ClientConn] = (),
+        absent_inputs: object = None,
     ) -> object:
+        del absent_inputs
         return await self.queue.enqueue(
             request,
             from_goal_path=from_goal_path,

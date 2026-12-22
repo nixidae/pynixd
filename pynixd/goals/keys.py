@@ -31,6 +31,8 @@ class EnsureDerivedPathKey:
     """A check of a derivation and the normal build of it as an input are two goals."""
     keys: KeyOverrides = ()
     """The client's key settings: they decide which substitute the goal may take."""
+    deferrable: bool = False
+    """An input that may stay where a substituter serves it, and a path the local store must hold, are two goals."""
 
 
 @dataclass(frozen=True)

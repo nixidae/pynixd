@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from pynixd_store.memory_model import MemoryModel
 
     from .connection import ClientConn
+    from .deferred import DeferredPath
     from .placement_trace import PlacementDecision
     from .serde import BuildDerivationRequest, SetOptionsRequest
     from .service import StoreService
@@ -157,6 +158,12 @@ class QueuedBuild:
         """The closure of the inputs in the local store, with NAR sizes, once an estimate read it.
 
         Kept for the build: a read for each use took 40 % of the GIL in a storm of small builds.
+        """
+        self.absent_inputs: dict[StorePath, DeferredPath] = {}
+        """Deferred inputs: paths of the input closure the local store does not hold, with a substituter's narinfo.
+
+        The goals named them without importing them, since the local store cannot build this derivation. Staging
+        imports into the local store only those the target needs from it (``docs/design/deferred-inputs.md``).
         """
         self.substitutes_pending: dict[StoreId, int] = {}
         """The stores whose price counted inputs of unknown substitutability as sent, with :meth:`Substitutes.generation` then."""

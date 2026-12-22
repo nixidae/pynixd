@@ -300,7 +300,7 @@ async def test_nested_goals_record_the_complete_output_chain(chain: tuple[str, .
 
     class Engine(FakeEngine):
         async def get_ensure_derived_path_goal(
-            self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = ()
+            self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = (), deferrable: bool = False
         ) -> FakeChildGoal:
             del build_mode, substituter_ids
             requested.append(dp)
@@ -340,7 +340,7 @@ async def test_a_chain_past_a_plain_output_fails_as_nix_fails() -> None:
 
     class Engine(FakeEngine):
         async def get_ensure_derived_path_goal(
-            self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = ()
+            self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = (), deferrable: bool = False
         ) -> FakeChildGoal:
             del build_mode, substituter_ids
             requested.append(dp)

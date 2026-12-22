@@ -37,70 +37,104 @@ An input goal asks for an output to be **available**, not valid here. A root
 goal, which the client asked for, still asks for valid.
 
 - An output that the local store holds is available.
-- An output that a substituter the client allows serves is available. The goal
-  keeps the narinfo as a `ValidPathInfo` and imports nothing
-  (`SubstitutionQueue.can_substitute` / query result).
+- An output that a substituter serves is available, as `ProbePathGoal`
+  decides it: the same signed candidate and the same references that make
+  `SubstitutePathGoal` find it, without the import. The goal keeps a
+  `DeferredPath` for each path of the closure the local store lacks: the
+  narinfo, and the substituter ids and keys that found it.
 - Anything else is built, as today. Its outputs come back to the local store
   as today.
 
-The goal key carries the mode, so an available-goal and a valid-goal for one
-path never share a result. The goal does not ask placement anything.
+`EnsureDerivedPathGoal.deferrable` marks an input goal that may answer so, and
+the goal key carries it, so a deferring goal and an importing goal for one
+path never share a result. The parent sets it from one policy,
+`_lets_inputs_wait`: a normal build of a derivation the local store could never
+build (`Scheduler.can_build_here`, a capability, not a placement), that does
+not resolve, whose client did not ask for `--fallback`. The defer step also
+needs `substitutes_allowed`.
 
 A derivation that resolves (`Derivation.should_resolve`) asks its inputs for
 valid, as today: resolving writes a `.drv` whose references must be valid
 here. That keeps content-addressed builds on the old path.
 
-### 2. The build carries its input closure
+### 2. The build carries its deferred inputs
 
-`InputClosure` is a value: each path of the closure of the build's inputs with
-its `ValidPathInfo`, and for each path its source, local or a substituter. The
-goal builds it once, before the queue: the local part from the store, and the
-deferred part by walking narinfo references, which may lead back into the
-local store. `QueuedBuild.input_closure` (today `dict[StorePath, int]`)
-becomes this value.
+The parent merges its children's deferred paths into
+`QueuedBuild.absent_inputs`, through the build goal and
+`Scheduler.build_derivation`. `InputView` answers a closure as if they were
+imported: the local part from the store, the deferred part from the narinfos.
+With nothing deferred it is the store's own single query.
 
-- Placement reads sizes from it, as before. Nothing in placement changes but
-  the type it reads.
-- `input_fetch` reads candidates and their infos from it, instead of from the
-  local store. Derivers still come from the local store, where the `.drv`
-  files are.
+- Placement sizes the input closure through the view when a build has
+  deferred inputs, and through the store as before when it has none.
+- `input_fetch` reads candidates and their infos through the view. Derivers
+  still come from the local store, where the `.drv` files are.
 
-### 3. Staging: one step makes the closure present on the target
+### 3. Staging: the run imports what its target needs
 
-`Stager.stage(closure, target)` makes the closure valid on the target store.
-Every branch of `Executor.run` calls it, and nothing else moves inputs.
+`Stager.staging(drv, absent)` opens the staging of one run in `Executor.run`,
+around every branch.
 
 - **Remote target**: what `prepare_build` does today, in the same order. The
   builder substitutes from its own substituters, fixed-input fetch runs, and
   then the push. Before the push, the local store imports only the deferred
   paths in the push set. A builder that holds everything costs no import.
-- **Local target** (sandbox, the local daemon, a pod fed from the local
-  store): the local store imports the deferred paths, through
-  `SubstitutionQueue`, before the build starts.
+- **Build pod**: a remote build (`_build_remote(..., confined=True)`), so
+  as above.
+- **Local target** (a sandbox, the local daemon): the local store imports
+  every deferred input before the build starts. The policy makes this rare:
+  only when placement disagrees with the capability check.
 
 Staging happens inside the build's run, as the push does today, so placement
 already prices it as transfer for that store.
 
-### 4. A failure goes back to the goal
+**The import.** The scheduler gives the executor a `Stager`, as it gives
+`RemoteBuild`. For each run it opens one root session on the local store
+(`root_writer.session`, as a client session does) and closes it when the run
+ends, so an imported path outlives the push and the pull. It imports through
+`GoalEngine.substitute_paths`, the primitive build pods already use
+(`valid_substituting`).
 
-A deferred path can stop being available: the substituter lost it, or the
-network failed. Staging then ends the run with `InputsUnavailable(paths)`. It
-is not a retryable build failure: a retry would stage the same path again.
+**The client's trust travels with the path.** A probe decided "available"
+under the client's substituters and trusted keys. An import under the
+daemon's would accept a signature the client refused, or refuse one it
+accepted. So each deferred path carries the substituter ids and key
+overrides its probe used, and the stager imports each group under its own.
 
-The build goal hands that outcome to the `EnsureDerivationGoal` that queued
-it. That goal asks the named inputs again in valid mode. They now take
-today's path: substitute, or build under `--fallback`, or fail with
-`_substitutes_failed`. Then it queues the build again. A second
-`InputsUnavailable` for the same path fails the goal. So `--fallback` keeps its
-meaning, and the loop lives in the goal, not in the scheduler.
+### 4. A failure ends the build
+
+A deferred path can stop being available between the probe and the staging:
+the substituter lost it, the network failed, or the import refused it. Staging
+then raises `InputsUnavailable(paths)`, and the executor fails the build with
+`TRANSIENT_FAILURE` and the words Nix gives a failed substitute. It is not
+retryable: another store would stage the same path.
+
+There is no retry in the goal: several ensure goals share one build goal, so
+no single owner could take it back. A client with `--fallback` never defers,
+so its meaning holds. A new request probes again: an input that is gone then
+takes the usual path and builds. **Known gap:** the eager path builds an input
+whose substitute vanished during the import (`gone`); a deferred build fails
+that request instead.
 
 ### 5. The output pull
 
-An output may refer to a deferred input that the local store lacks. The pull
-then brings that path from the builder. `InputClosure` knows such a path is
-substitutable, so the pull may stage it locally from the substituter instead.
-This is measured before it is built: the Domicile pull moved 983 MB in 28 s,
-and its outputs may refer to no deferred path at all.
+An output may refer to a deferred input that the local store lacks. Before
+the pull, `Staged.before_pull` asks the builder for the outputs' closure, once
+and only for a build with deferred inputs, and imports the deferred paths it
+names. A confined pull (a build pod) refuses a path the local store lacks
+that is no output, so there it is required; elsewhere it saves the builder
+link. A path no import gives is left to the pull.
+
+## A build the local store can take pays nothing
+
+User, 2026-12-22: deferral must not slow the usual paths. So:
+
+- The policy runs for each derivation with inputs. For one the local store
+  builds it is one synchronous platform and feature check; only a
+  derivation the local store cannot build reads the external builders.
+- A goal that is not deferrable runs exactly as before: no probe, the same key.
+- A build with no deferred inputs stages nothing: no root session, no query.
+- Each of these has a test.
 
 ## What does not change
 
@@ -144,10 +178,20 @@ and its outputs may refer to no deferred path at all.
 4. **A confined pull needs section 5.** A pod's pull fails on a referenced
    path the local store lacks. Read `build_in_pod`: a confined target imports
    locally before the pull.
+   *Answered:* a pod build is `_build_remote(..., confined=True)`, so its
+   inputs go through `prepare_build` like any remote build. Its pull stages
+   the deferred paths that the outputs refer to into the local store first;
+   for a confined pull that is required, for an open pull it saves the
+   builder link. A sandbox build copies from the local store
+   (`send_inputs`), so the local store imports its deferred paths first.
 5. **Lazy local half.** Only the deferred infos exist before the queue; the
    local part stays lazy, as `_input_closure` is now. Check what the
    substituted branch writes in `_say_what_it_produced`: a deferred result
    records nothing that implies local validity.
+   *Answered:* it writes realisations only when `needs_realisations`. A
+   deferred result skips the step: its parent reads `resolved_outputs`, and
+   only an output whose path the derivation names is deferred, so no floating
+   content-addressed output ever is.
 
 ## Tests, each red first
 

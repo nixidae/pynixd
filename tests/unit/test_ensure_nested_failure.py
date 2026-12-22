@@ -54,7 +54,7 @@ class FakeEngine:
         del result
 
     async def get_ensure_derived_path_goal(
-        self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = ()
+        self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = (), deferrable: bool = False
     ) -> FakeOuterGoal:
         del dp, build_mode, substituter_ids
         return FakeOuterGoal()
@@ -106,7 +106,7 @@ class FakeTwoStepEngine(FakeEngine):
         self.inner = FakeInnerGoal()
 
     async def get_ensure_derived_path_goal(
-        self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = ()
+        self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = (), deferrable: bool = False
     ) -> FakeOuterGoal:
         del build_mode, substituter_ids
         return self.inner if INNER in str(dp) else FakeProducerGoal()

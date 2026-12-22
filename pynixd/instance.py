@@ -43,7 +43,7 @@ from .exceptions import GCNotPermittedError, error_text
 from .execution import output_paths
 from .gc import Collector, cold_tier_of
 from .goals import GoalEngine
-from .goals.substitute_paths import valid_substituting
+from .goals.substitute_paths import staging_importer, valid_substituting
 from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
 from .health import HealthReport, LoopLagMonitor, StallWatchdog, WorkerThreadMonitor
 from .liveness_watch import DirtyFlag, StableRootsWatch
@@ -280,7 +280,7 @@ class Server:
             _stores=stores,
         )
 
-        self.ctx.scheduler = Scheduler(self.ctx)
+        self.ctx.scheduler = Scheduler(self.ctx, staging_importer(lambda: GoalEngine(self.ctx, Role.ADMIN)))
         sessions = self.ctx.sessions
         self.ctx.session_builders = SessionBuilders(
             settings,

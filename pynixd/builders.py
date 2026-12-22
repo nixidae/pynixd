@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from .pressure import BuildLimit
     from .psi import CpuUtil
     from .serde import BuildDerivationResponse, SetOptionsRequest
+    from .staging import ClosureReader, Staged
     from .store.base import Store
     from .store.build_pods import BuildPodStore, PodAttempt, PodTimes
     from .store.engine_store import EngineStore
@@ -372,8 +373,11 @@ class RemoteBuild[T: Talks, L: Answers]:
         check: Callable[[BuildDerivationResponse], BuildDerivationResponse] | None,
         *,
         confined: bool,
+        staged: Staged | None = None,
     ) -> RemoteOutcome:
         """The inputs on *target*, the build, and on success the outputs back; measured in :attr:`build.observation`.
+
+        *staged* holds the build's deferred inputs (:meth:`prepare_build`, :meth:`Staged.before_pull`).
 
         The build connection's daemon worker roots the inputs and the outputs. Before it ends, a transfer
         connection roots the outputs again (:meth:`_hold_outputs`) and holds them until the pull ends. The build
@@ -393,7 +397,7 @@ class RemoteBuild[T: Talks, L: Answers]:
                 )
                 inputs_started = time.monotonic()
                 with build.trace.phase(Phase.INPUTS):
-                    observation.inputs_bytes = await self.prepare_build(build, target, conn)
+                    observation.inputs_bytes = await self.prepare_build(build, target, conn, staged)
                 observation.inputs_ms = ms_since(inputs_started)
                 await say_where_it_builds(build, charged)
                 with build.trace.phase(Phase.BUILD):
@@ -415,6 +419,8 @@ class RemoteBuild[T: Talks, L: Answers]:
             pull_started = time.monotonic()
             try:
                 with build.trace.phase(Phase.OUTPUTS):
+                    if staged is not None:
+                        await staged.before_pull(paths, target)
                     admit = (
                         functools.partial(admitted, frozenset(str(p.with_store_prefix()) for p in paths))
                         if confined
@@ -426,13 +432,16 @@ class RemoteBuild[T: Talks, L: Answers]:
             observation.pull_ms = ms_since(pull_started)
         return RemoteOutcome(resp, log_file)
 
-    async def prepare_build(self, build: QueuedBuild, store: T, conn: BuildConn) -> int:
+    async def prepare_build(self, build: QueuedBuild, store: T, conn: BuildConn, staged: Staged | None = None) -> int:
         """Hold the inputs on the builder and send what it lacks; answer the NAR bytes sent.
 
         All operations that must happen before the build request is sent
-        to the backend daemon.
+        to the backend daemon. *staged* knows the build's deferred inputs: their closure comes from its view, and
+        the local store imports only the ones the builder still lacks before the push
+        (``docs/design/deferred-inputs.md``).
         """
         self.strip_handled_features(build)
+        closures = staged.view if staged is not None else self.local
 
         # The builder substitutes first, and pynixd pushes only what no
         # substituter of the builder holds: a builder next to a cache pulls
@@ -443,7 +452,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         substitute = True
         if input_srcs:
             paths_to_check = {StorePath(path=str(p)) for p in input_srcs}
-            await self.hold_inputs_on(conn, paths_to_check, build.input_closure)
+            await self.hold_inputs_on(conn, paths_to_check, build.input_closure, closures)
             try:
                 valid_paths = [str(cp) for cp in await store.query_valid_paths(paths_to_check, substitute=True)]
                 known = [str(p) for p in input_srcs if str(p) in valid_paths]
@@ -459,7 +468,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         if not missing_paths:
             return 0
         if substitute and (min_bytes := store.fetch_fixed_inputs_from) is not None:
-            fetched = await self.fetch_fixed_inputs(store, conn, missing_paths, min_bytes)
+            fetched = await self.fetch_fixed_inputs(store, conn, missing_paths, min_bytes, closures)
             if fetched.paths:
                 await build.post_log_and_fanout(
                     LogNext(
@@ -467,13 +476,19 @@ class RemoteBuild[T: Talks, L: Answers]:
                         f"{fetched.nar_bytes / 1e9:.1f} GB\n"
                     )
                 )
+        if staged is not None:
+            await staged.into_local(missing_paths, target=store)
         log.debug("build_sending_inputs", build_id=build.build_id, store_id=store.store_id, count=len(missing_paths))
         return await self.stream(
             self.local, store, missing_paths, peer_store_id=store.store_id, direction="out", substitute=substitute
         )
 
     async def hold_inputs_on(
-        self, conn: BuildConn, inputs: set[StorePath], known: Mapping[StorePath, int] | None = None
+        self,
+        conn: BuildConn,
+        inputs: set[StorePath],
+        known: Mapping[StorePath, int] | None = None,
+        closures: ClosureReader | None = None,
     ) -> None:
         """Root the closure of *inputs* on the builder, for the build connection's life; *known* is that closure, if read.
 
@@ -482,10 +497,11 @@ class RemoteBuild[T: Talks, L: Answers]:
         check and the copy is neither sent nor present, and the copy fails on
         it. The whole closure and not the inputs alone, because a root keeps
         alive only the closure of a path that is valid, and an input the
-        builder lacks protects none of its references there. Issue #887.
+        builder lacks protects none of its references there. Issue #887. *closures* reads the closure: the local
+        store, or the view of a build with deferred inputs.
         """
         if known is None:
-            closure = await self.local.query_closure_with_info(inputs)
+            closure = await (closures if closures is not None else self.local).query_closure_with_info(inputs)
             known = {info.path: info.info.nar_size for info in closure}
         await add_temp_roots(conn, inputs | known.keys())
 

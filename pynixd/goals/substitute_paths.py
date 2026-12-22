@@ -29,9 +29,12 @@ from ..store.engine_store import EngineStore
 from ..trust import warning_text
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Collection, Iterable
+
+    from pynixd_store.signing import KeyOverrides
 
     from ..connection import ClientConn
+    from ..staging import Import
     from ..store import Store
     from ..substitution_queue import SubstitutionQueue
     from .engine import GoalEngine, Hold
@@ -86,6 +89,22 @@ async def substitute_paths(
         text = no_substituter(failed[0]) if len(failed) == 1 else f"build of {magenta(names)} failed"
         await client.send(LogNext(text=warning_text(text)))
     return request.model_copy(update={"substitute": 0})
+
+
+def staging_importer(engine: Callable[[], GoalEngine]) -> Callable[[Hold], Import]:
+    """Staging's import (:class:`Stager`): the substitute goals of a fresh *engine*, under the substituters and keys
+    that deferred each path, rooted by the staging's *hold*. Answers the paths the local store then holds."""
+
+    def importer(hold: Hold) -> Import:
+        async def run(paths: Collection[StorePath], ids: tuple[str, ...], keys: KeyOverrides) -> set[StorePath]:
+            attempts = await engine().substitute_paths(paths, hold, ids=ids, keys=keys)
+            return {
+                path for path, attempt in attempts.items() if attempt.found and result_succeeded(attempt.result.result)
+            }
+
+        return run
+
+    return importer
 
 
 async def valid_substituting(

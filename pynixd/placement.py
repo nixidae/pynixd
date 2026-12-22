@@ -48,6 +48,7 @@ from .config import NoLocalJobs
 from .exceptions import BackendError, InfrastructureError, error_text
 from .placement_trace import CandidateTrace, Outcome, PlacementDecision
 from .serde import BuildMode, BuildResultStatus, LogNext
+from .staging import InputView
 from .substitutes import Substitutes
 from .system_features import BUILTIN_SYSTEM, effective_required_features
 
@@ -360,10 +361,19 @@ class TransferEstimator:
 
     @staticmethod
     async def _input_closure(build: QueuedBuild, local: Store) -> dict[StorePath, int]:
-        """The NAR size of each path in the closure of the build's inputs."""
+        """The NAR size of each path in the closure of the build's inputs.
+
+        A deferred input's size is its narinfo's (:class:`InputView`); a build with none reads the store alone.
+        """
         if build.input_closure is None:
             inputs = build.request.derivation.input_srcs
-            build.input_closure = await local.query_closure_sizes(inputs) if inputs else {}
+            if not inputs:
+                build.input_closure = {}
+            elif build.absent_inputs:
+                closure = await InputView(local, build.absent_inputs).query_closure_with_info(set(inputs))
+                build.input_closure = {info.path: info.info.nar_size for info in closure}
+            else:
+                build.input_closure = await local.query_closure_sizes(inputs)
         return build.input_closure
 
     async def _link(self, store_id: StoreId) -> StoreLink:

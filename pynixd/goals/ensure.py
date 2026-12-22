@@ -37,6 +37,7 @@ from ..serde import (
 )
 from ..session import detached
 from ..store.base import unmarked
+from ..system_features import required_features
 from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
 from .query_missing import substitutes_allowed
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
     from pynixd_store.signing import KeyOverrides
 
     from ..connection import ClientConn
+    from ..deferred import DeferredPath
     from ..serde import BasicDerivation
     from .build_derivation import BuildDerivationGoal
     from .dispatch_order import DispatchTurn
@@ -69,6 +71,7 @@ class Outcome(StrEnum):
     OPAQUE = "opaque"
     NESTED = "nested"
     SUBSTITUTED = "substituted"
+    DEFERRED = "deferred"
     ALREADY_REALISED = "already realised"
     REALISED_UPSTREAM = "realised upstream"
     CUT_OFF = "cut off"
@@ -135,6 +138,12 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
     substituter_ids: tuple[str, ...]
     keys: KeyOverrides = ()
     """The client's key settings, which every substitute of this goal must meet."""
+    deferrable: bool = False
+    """The goal may answer an output that a substituter serves without importing it.
+
+    Only an input of a derivation the local store cannot build is deferrable: its build runs elsewhere, and the
+    step that runs it stages the input where it runs (``docs/design/deferred-inputs.md``, nixidae/nixidae#2022).
+    """
     _subscribers: list[ClientConn] = field(default_factory=list)
     _watchers: list[ClientConn] = field(default_factory=list)
     """Every client that ever subscribed, for a line that this goal writes.
@@ -542,6 +551,15 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             repaired = await self._repair_if_valid(parsed, drv_path, early_outputs)
             if repaired is not None:
                 return repaired.with_dynamic_outputs(self.derived_path.base_store_path())
+        # Only what the client and the derivation let a substituter give (`misc.cc:240`): deferring is a promise that
+        # one will, at staging.
+        client = next((c for c in self._watchers if c.options is not None), None)
+        if self.deferrable and not (checking or repairing or impure) and substitutes_allowed(parsed, client):
+            deferred = await self._timed("defer the known outputs", self._defer_known_outputs(early_outputs))
+            if deferred is not None:
+                log.debug("ensure_derivation_deferred", drv_path=str(drv_path), absent=len(deferred.absent))
+                self.outcome = Outcome.DEFERRED
+                return deferred.with_dynamic_outputs(self.derived_path.base_store_path())
         substituted = (
             None
             if repairing
@@ -692,6 +710,8 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             build_mode=self.build_mode,
         )
         build_goal = await self.engine.get_build_derivation_goal(request)
+        if absent_inputs := {path: deferred for result in child_results for path, deferred in result.absent.items()}:
+            build_goal.defer_inputs(absent_inputs)
         async with self._lock:
             self._build_goal = build_goal
             subscribers = list(self._subscribers)
@@ -1579,6 +1599,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """Each input goal's result, beside the input node it builds an output of."""
         child_goals: list[EnsureDerivedPathGoal] = []
         nodes: list[InputNode] = []
+        deferrable = await self._lets_inputs_wait(parsed)
         for input_drv_path, output_names in parsed.input_drvs.items():
             needed_outputs = await self._input_outputs_requiring_goals(
                 StorePath(input_drv_path),
@@ -1586,7 +1607,9 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
             )
             for output_name in output_names:
                 if output_name in needed_outputs:
-                    child_goals.append(await self._child_goal(StorePath(input_drv_path), output_name))
+                    child_goals.append(
+                        await self._child_goal(StorePath(input_drv_path), output_name, deferrable=deferrable)
+                    )
                     nodes.append((str(input_drv_path), ()))
 
         for input_drv_path, node in parsed.dynamic_input_drvs.items():
@@ -1640,16 +1663,66 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
                 needed.add(output_name)
         return needed
 
-    async def _child_goal(self, drv_path: StorePath, output_name: str) -> EnsureDerivedPathGoal:
+    async def _child_goal(
+        self, drv_path: StorePath, output_name: str, *, deferrable: bool = False
+    ) -> EnsureDerivedPathGoal:
         dp = DerivedPath.built(drv_path, OutputsNames(frozenset({output_name})))
         return await self.engine.get_ensure_derived_path_goal(
-            dp, self._input_mode, self.substituter_ids, keys=self.keys
+            dp, self._input_mode, self.substituter_ids, keys=self.keys, deferrable=deferrable
         )
+
+    async def _lets_inputs_wait(self, parsed: Derivation) -> bool:
+        """Whether this derivation's inputs may stay where a substituter serves them (``docs/design/deferred-inputs.md``).
+
+        Only when the local store could never build the derivation, so its build runs elsewhere and staging puts
+        the inputs there. Not for a check, a repair or an impure derivation, which build here or read the store.
+        Not for a derivation that resolves: the resolved ``.drv`` names its inputs as references, which must be
+        valid here. Not under ``--fallback``: a deferred input that cannot be had at staging fails the build, where
+        the usual path would build the input instead.
+        """
+        if self.build_mode != BuildMode.NORMAL or parsed.is_impure:
+            return False
+        ca_derivations = parsed.is_fixed_output and "ca-derivations" in self.engine.ctx.trust.experimental_features
+        if parsed.should_resolve(ca_derivations=ca_derivations):
+            return False
+        options = next((c.options for c in self._watchers if c.options is not None), None)
+        if options is not None and options.try_fallback:
+            return False
+        known_paths = all(path and path.base() for path in parsed.output_paths().values())
+        features = required_features(parsed.required_system_features, known_paths=known_paths)
+        return await self.engine.builds_elsewhere(parsed.platform, features, options)
 
     @property
     def _input_mode(self) -> BuildMode:
         """``derivation-resolution-goal.cc:46``: an input builds normally, unless the request repairs."""
         return BuildMode.NORMAL if self.build_mode == BuildMode.CHECK else self.build_mode
+
+    async def _defer_known_outputs(self, output_paths: Mapping[str, StorePath | None]) -> GoalResult | None:
+        """Name each output without importing it, when a substituter serves every one the local store lacks.
+
+        ``None`` takes the usual path: an output with no path (a floating content-addressed one), an output no
+        substituter serves by :class:`ProbePathGoal`'s rules, or outputs the local store holds already. The answer
+        carries in :attr:`GoalResult.absent` the narinfo of each path of their closure that the local store lacks;
+        the build that needs them stages them where it runs. Nothing is produced here, so nothing is held for the
+        client, and no realisation is written: only an output whose path the derivation names is deferred.
+        """
+        if not output_paths or any(path is None or not path.base() for path in output_paths.values()):
+            return None
+        absent: dict[StorePath, DeferredPath] = {}
+        for path in output_paths.values():
+            if path is None:
+                return None
+            probe = await self.engine.get_probe_path_goal(path, self.substituter_ids, keys=self.keys)
+            availability = await self.run_child(probe)
+            if not availability.found:
+                return None
+            absent.update(availability.absent)
+        if not absent:
+            return None
+        result = goal_success()
+        result.resolved_outputs = {name: path for name, path in output_paths.items() if path is not None}
+        result.absent = absent
+        return result
 
     async def _try_substitute_known_outputs(
         self, output_paths: Mapping[str, StorePath | None], ca: ContentAddress | None = None

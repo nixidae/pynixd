@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from pynixd_store.drv_parser import Derivation
 
     from .execution import Answers, BuildConn, Streams, Talks
+    from .staging import ClosureReader
 
 log = structlog.get_logger(__name__)
 
@@ -107,16 +108,19 @@ class FixedInputFetch[T: Talks, L: Answers]:
         self.local = local
         self.stream = stream
 
-    async def __call__(self, target: T, conn: BuildConn, paths: Set[StorePath], min_bytes: int) -> Fetched:
+    async def __call__(
+        self, target: T, conn: BuildConn, paths: Set[StorePath], min_bytes: int, closures: ClosureReader | None = None
+    ) -> Fetched:
         """Have *target* fetch the fixed-output paths of the closure of *paths* it lacks; answer what it fetched.
 
         *conn* is the build's connection: it roots the fetchers' inputs for the build's life. Each fetch runs on a
         transfer connection of its own, the one the push of its path would take. A fetch takes its connection after
         every input is on *target*, so no fetch holds one connection and waits for another. A path that no fetch
-        gives stays missing, and the caller's push sends it.
+        gives stays missing, and the caller's push sends it. *closures* reads the closure of *paths*: the local
+        store, or the view of a build whose deferred inputs the local store does not hold.
         """
         try:
-            fetches = await self.plan(target, paths, min_bytes)
+            fetches = await self.plan(target, paths, min_bytes, closures)
             if not fetches:
                 return Fetched()
             fetches = await self._inputs_on(target, conn, fetches)
@@ -133,9 +137,11 @@ class FixedInputFetch[T: Talks, L: Answers]:
                 tg.start_soon(_fetch, target, fetch, done)
         return Fetched(frozenset(f.path for f in done), sum(f.nar_size for f in done))
 
-    async def plan(self, target: T, paths: Set[StorePath], min_bytes: int) -> list[Fetch]:
+    async def plan(
+        self, target: T, paths: Set[StorePath], min_bytes: int, closures: ClosureReader | None = None
+    ) -> list[Fetch]:
         """The fetches that give *target* the fixed-output paths of the closure of *paths* it lacks."""
-        infos = await self.local.query_closure_with_info(paths)
+        infos = await (closures if closures is not None else self.local).query_closure_with_info(paths)
         held = await target.query_valid_paths({info.path for info in infos}, substitute=True)
         found = candidates(infos, held, min_bytes)
         fetches: list[Fetch] = []

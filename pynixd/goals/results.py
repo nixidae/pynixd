@@ -11,6 +11,8 @@ from ..serde import BuildResult, BuildResultStatus
 if TYPE_CHECKING:
     from pynixd_store.store_path import StorePath
 
+    from ..deferred import DeferredPath
+
 
 type DynamicPathMap = dict[tuple["StorePath | str", ...], "StorePath"]
 
@@ -41,6 +43,12 @@ class GoalResult:
     #: (:attr:`BuildResultStatus.RAISED`), or one pynixd raises where Nix does.
     #: ``None`` for every other result. Issues nixidae/nixidae#1277 and nixidae/nixidae#1276.
     raised: str | None = None
+    #: The paths of the closure of :attr:`resolved_outputs` that the local store
+    #: lacks, each with the narinfo of the substituter that serves it. Not empty
+    #: only for an input that the goal deferred: it names the outputs, imports
+    #: nothing, and the build that needs them stages them where it runs.
+    #: ``docs/design/deferred-inputs.md``, nixidae/nixidae#2022.
+    absent: dict[StorePath, DeferredPath] = field(default_factory=dict)
 
     def copy(self) -> GoalResult:
         """Return a shallow copy of this GoalResult with independent collections."""
@@ -52,6 +60,7 @@ class GoalResult:
             failing_derivation=self.failing_derivation,
             abandoned=self.abandoned,
             raised=self.raised,
+            absent=dict(self.absent),
         )
 
     def with_dynamic_outputs(self, drv_path: StorePath) -> GoalResult:

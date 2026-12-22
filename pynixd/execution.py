@@ -46,6 +46,7 @@ from .serde import (
     Realisation,
     SetOptionsRequest,
 )
+from .staging import InputsUnavailable, Staged, Stager
 from .store.base import get_current_system
 from .store.build_pod_parts import PodDisrupted, PodUnplaced, checked_result
 from .system_features import effective_required_features
@@ -603,6 +604,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         trace: PlacementTrace,
         ca_derivations: Callable[[], bool] = lambda: False,
         builder_may_come: Callable[[QueuedBuild, set[str]], bool] = lambda _build, _features: False,
+        stager: Stager | None = None,
     ) -> None:
         self.queue = queue
         self.local = local
@@ -632,6 +634,8 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         """Whether the local store keeps a build trace: ``ca-derivations`` is on."""
         self.builder_may_come = builder_may_come
         """Whether a builder that is not registered yet may still take a build: :meth:`Placer.builder_may_come`."""
+        self.stager = stager if stager is not None else Stager(local, None, None)
+        """Imports a build's deferred inputs where its run needs them; by default it imports nothing."""
 
     async def run(self, build: QueuedBuild, store: S) -> None:
         """Run *build* on *store*: its inputs there, the build, and its outputs back.
@@ -660,26 +664,33 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         build_resp: BuildDerivationResponse | None = None
         completed = False
         try:
-            if (pods := self._pods(store)) is not None:
-                build_resp, completed = await self.build_in_pod(build, pods, store)
-                if build_resp is not None and not completed:
-                    await self.queue.complete(build.build_id, build_resp)
-                    self.trigger()
-                return
-            if (sandbox := self._sandbox(store)) is not None:
-                settings = await sandbox.local_build_settings(build.request, build.options)
-                if isinstance(settings, NotBuiltHere):
-                    await self._fail_unbuildable(build, settings.refusal(str(build.request.drv_path), store.store_id))
-                else:
-                    await self.build_in_sandbox_holding(build, store, sandbox, capped(settings, build.cores_cap))
-                return
-            build_resp, completed = await self._build_remote(build, self._talks(store), store)
+            async with self.stager.staging(str(build.request.drv_path), build.absent_inputs) as staged:
+                if (pods := self._pods(store)) is not None:
+                    build_resp, completed = await self.build_in_pod(build, pods, store, staged)
+                    if build_resp is not None and not completed:
+                        await self.queue.complete(build.build_id, build_resp)
+                        self.trigger()
+                    return
+                if (sandbox := self._sandbox(store)) is not None:
+                    settings = await sandbox.local_build_settings(build.request, build.options)
+                    if isinstance(settings, NotBuiltHere):
+                        refusal = settings.refusal(str(build.request.drv_path), store.store_id)
+                        await self._fail_unbuildable(build, refusal)
+                    else:
+                        # A build here reads its inputs from the local store: every deferred one comes in first.
+                        await staged.into_local(StorePath(str(p)) for p in build.request.derivation.input_srcs)
+                        await self.build_in_sandbox_holding(build, store, sandbox, capped(settings, build.cores_cap))
+                    return
+                build_resp, completed = await self._build_remote(build, self._talks(store), store, staged=staged)
 
         except Exception as e:
             # Decided by the leaves: a task group on the way wraps a
             # BackendError in a group, which no `except BackendError` matches.
             # A dropped connection is the builder's fault as well: a keepalive
             # that closes a silent peer raises here. nixidae/nixidae#1063.
+            if unavailable := [leaf for leaf in leaves(e) if isinstance(leaf, InputsUnavailable)]:
+                await self._fail_unavailable(build, unavailable)
+                return
             reason = error_text(e)
             retryable = (BackendError, InfrastructureError, EOFError, OSError, *ssh_errors())
             if all(isinstance(leaf, retryable) for leaf in leaves(e)):
@@ -700,6 +711,18 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             await self.queue.complete(build.build_id, build_resp)
             self.trigger()
 
+    async def _fail_unavailable(self, build: QueuedBuild, unavailable: list[InputsUnavailable]) -> None:
+        """Fail *build* for deferred inputs no import gave, with the words Nix gives a failed substitute.
+
+        Not retryable: another store would stage the same path. A client with ``--fallback`` never deferred, and a
+        new request probes again, so an input that went away builds there (``docs/design/deferred-inputs.md``).
+        """
+        paths = sorted(str(path) for leaf in unavailable for path in leaf.paths)
+        log.warning("build_inputs_unavailable", build_id=build.build_id, paths=paths)
+        await build.post_log_and_fanout(LogNext(text=f"pynixd: {unavailable[0]}\n"))
+        await self.queue.fail(build.build_id, str(unavailable[0]), BuildResultStatus.TRANSIENT_FAILURE)
+        self.trigger()
+
     async def _build_remote(
         self,
         build: QueuedBuild,
@@ -709,8 +732,11 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         *,
         confined: bool = False,
         before_complete: Callable[[], Awaitable[None]] | None = None,
+        staged: Staged | None = None,
     ) -> tuple[BuildDerivationResponse | None, bool]:
         """Build *build* on *target* over the daemon protocol, then decide what its answer means.
+
+        *staged* holds the build's deferred inputs, for :meth:`RemoteBuild.build`.
 
         *charged* is the store a failure counts against and the build is said to run on: *target* itself, or the
         builder whose pod *target* is. *check* reads the response before anything is held or pulled.
@@ -720,7 +746,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         Answers the response that is still to complete, and whether it completed here.
         """
         options = builder_options(build.options, charged, self.local_builder, build.cores_cap)
-        outcome = await self.remote.build(build, target, charged, options, check, confined=confined)
+        outcome = await self.remote.build(build, target, charged, options, check, confined=confined, staged=staged)
         resp = outcome.response
         await self._record_kill(build, resp)
         succeeded = result_succeeded(resp.result)
@@ -874,13 +900,13 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         self.trigger()
 
     async def build_in_pod(
-        self, build: QueuedBuild, store: Pods, charged: S
+        self, build: QueuedBuild, store: Pods, charged: S, staged: Staged | None = None
     ) -> tuple[BuildDerivationResponse | None, bool]:
         """A pod of its own builds it, as a reverse builder that takes this build alone (:meth:`PodBuilder.pod_for`).
 
         The build takes the path of any remote build (:meth:`_build_remote`) inside the attempt, charged to
         *charged*, so it completes before the pod is deleted. A pod that Kubernetes takes for another goes back
-        to the queue, with no failure counted.
+        to the queue, with no failure counted. *staged* holds the build's deferred inputs.
         """
         attempt: PodAttempt | None = None
         try:
@@ -898,6 +924,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                     check=functools.partial(checked_result, build.request),
                     confined=True,
                     before_complete=report_times,
+                    staged=staged,
                 )
         except PodUnplaced:
             build.pod_unplaced = True

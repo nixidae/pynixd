@@ -36,11 +36,12 @@ from .ahead import Ahead, AheadKind
 from .allocator import (
     BuildAllocator,
     TelemetryStoreRanker,
+    can_build_locally,
 )
 from .build_queue import BuildQueue, QueuedBuild
 from .builders import Builder, PodBuilder, RemoteBuild
 from .command_options import PynixdOption
-from .exceptions import PynixdError, error_text
+from .exceptions import BackendError, PynixdError, error_text
 from .execution import Executor
 from .placement import (
     Placer,
@@ -55,6 +56,7 @@ from .serde import (
 )
 from .service import served
 from .session import detached
+from .staging import Stager
 from .store import DaemonStore, ScheduledStore, is_build_pod_store
 from .store.engine_store import EngineStore, write_router
 from .store.served import ServedLocalStore
@@ -63,7 +65,7 @@ from .substitution_queue import SubstitutionQueue
 from .system_features import effective_required_features
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence, Set
+    from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence, Set
 
     from anyio.abc import TaskGroup
 
@@ -75,6 +77,7 @@ if TYPE_CHECKING:
     from .answer import Answer
     from .connection import ClientConn
     from .context import PynixdContext
+    from .deferred import DeferredPath
     from .psi import SystemHealth
     from .serde import (
         BasicDerivation,
@@ -83,6 +86,7 @@ if TYPE_CHECKING:
         SetOptionsRequest,
     )
     from .service import StoreService
+    from .staging import Hold, Import
     from .store.base import Store
     from .store.local_daemon import LocalStore
     from .store.local_engine_store import LocalEngineStore
@@ -155,8 +159,14 @@ class Scheduler:
     def __init__(
         self,
         ctx: PynixdContext,
+        importer: Callable[[Hold], Import] | None = None,
     ) -> None:
+        """*importer* imports a build's deferred inputs into the local store (:class:`Stager`); the instance gives
+        it, from the goal layer above this one. Without it nothing is imported, and nothing defers either.
+        """
         self.ctx = ctx
+        self.defers_inputs = importer is not None
+        """Whether a goal may leave an input where a substituter serves it: staging can import it later."""
         self.queue = BuildQueue()
         metrics.watch_queue(self.queue)
         metrics.watch_waiting(lambda: state.pending_reasons(self))
@@ -251,6 +261,7 @@ class Scheduler:
             trace=self.trace,
             ca_derivations=lambda: "ca-derivations" in ctx.trust.experimental_features,
             builder_may_come=self.placer.builder_may_come,
+            stager=Stager(local, importer, self._staging_roots),
         )
         for builder in [*self.stores.values(), *([] if self.local_builder is None else [self.local_builder])]:
             self._watch(builder.store)
@@ -439,6 +450,33 @@ class Scheduler:
 
         self.trigger()
 
+    @contextlib.asynccontextmanager
+    async def _staging_roots(self) -> AsyncIterator[Hold]:
+        """A temporary roots session for one staging, as a client session has: an import outlives the run's push."""
+        local = self.local_store
+        session = local.root_writer.session(read_only=local.layout.read_only)
+
+        async def hold(paths: Collection[StorePath]) -> None:
+            if not await session.add_many(paths):
+                raise BackendError(f"pynixd: store {local.store_id} cannot hold staged inputs against its collector")
+
+        try:
+            yield hold
+        finally:
+            with anyio.CancelScope(shield=True):
+                await session.close()
+
+    async def can_build_here(self, platform: str, features: set[str], options: SetOptionsRequest | None) -> bool:
+        """Whether the local store could ever build a derivation of *platform* needing *features*, under the client's
+        *options* (:func:`can_build_here`).
+
+        Every derivation with inputs asks this, so the answer for one the local store builds costs one synchronous
+        check: only a derivation it cannot build reads the external builders, which reads the Nix configuration.
+        """
+        sandbox = self.local_store.sandbox_builder
+        external = None if sandbox is None else functools.partial(sandbox.external_builder_systems, options)
+        return await can_build_locally(platform, features, self.local_builder, external)
+
     async def reach(
         self, options: SetOptionsRequest | None, askers: Sequence[ClientConn]
     ) -> tuple[frozenset[StoreId] | None, frozenset[str]]:
@@ -500,11 +538,13 @@ class Scheduler:
         askers: Sequence[ClientConn] = (),
         slot_of: StorePath | None = None,
         service: StoreService | None = None,
+        absent_inputs: Mapping[StorePath, DeferredPath] | None = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         """Add a build to the queue and trigger the scheduler. *askers* go to :meth:`BuildQueue.enqueue`.
 
         *slot_of* is the derivation of a running build that waits for this one (:attr:`QueuedBuild.slot_of`). *service* is
-        what the build builds for (:attr:`QueuedBuild.service`); ``None`` is the instance's.
+        what the build builds for (:attr:`QueuedBuild.service`); ``None`` is the instance's. *absent_inputs* are the
+        deferred inputs of the build (:attr:`QueuedBuild.absent_inputs`).
         """
         t0 = time.monotonic()
         hint = None
@@ -542,6 +582,15 @@ class Scheduler:
             queued.memory_model = memory
         if queued is not None and queued.cores_used is None:
             queued.cores_used = cores_used
+        if queued is not None and absent_inputs:
+            queued.absent_inputs.update(absent_inputs)
+            log.info(
+                "build_inputs_deferred",
+                build_id=queued.build_id,
+                drv=str(request.drv_path),
+                paths=len(queued.absent_inputs),
+                nar_bytes=sum(d.info.info.nar_size for d in queued.absent_inputs.values()),
+            )
         sandbox = self.local_store.sandbox_builder
         if queued is not None and sandbox is not None:
             queued.external_systems |= await sandbox.external_builder_systems(options)

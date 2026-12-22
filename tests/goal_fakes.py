@@ -94,15 +94,20 @@ class FakeGoalEngine:
     def release_expected(self, drv_path: str) -> None:
         del drv_path
 
+    async def builds_elsewhere(self, platform: str, features: Any, options: Any) -> bool:
+        """No scheduler: no input waits for a builder."""
+        del platform, features, options
+        return False
+
     async def get_build_derivation_goal(self, request: BuildDerivationRequest) -> FakeBuildGoal:
         goal = FakeBuildGoal(request)
         self.build_goals.append(goal)
         return goal
 
     async def get_ensure_derived_path_goal(
-        self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = ()
+        self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = (), deferrable: bool = False
     ) -> FakeChildGoal:
-        del dp, build_mode, substituter_ids, keys
+        del dp, build_mode, substituter_ids, keys, deferrable
         goal = self.child_goal()
         self.child_goals.append(goal)
         return goal

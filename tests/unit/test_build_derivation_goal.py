@@ -55,8 +55,9 @@ class FakeScheduler:
         options: SetOptionsRequest | None = None,
         delegated: bool = False,
         askers: Sequence[ClientConn] = (),
+        absent_inputs: object = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
-        del request, options, delegated, askers
+        del request, options, delegated, askers, absent_inputs
         self.goal_request_id = goal_request_id
         if not from_goal_path:
             raise RuntimeError("BuildDerivationGoal must mark scheduler builds as goal-owned")

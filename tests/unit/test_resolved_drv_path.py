@@ -152,7 +152,7 @@ class FakeEngine(FakeGoalEngine):
         self.ctx = cast("Any", _Ctx(self.local_store))
 
     async def get_ensure_derived_path_goal(
-        self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = ()
+        self, dp: Any, build_mode: int, substituter_ids: Any, *, keys: object = (), deferrable: bool = False
     ) -> Any:
         del dp, build_mode, substituter_ids
         raise AssertionError("the output of the input is valid, so no child goal runs")
