@@ -504,15 +504,38 @@ volume; an edit (505) then ran on a second launch over the same volume.
 - 2 of the 3 failed fetches lost the builder's database lock
   (nixidae/nixidae#2012); the third failed upstream. The push covered them.
 - The edit started at about 11:13:08 UTC and launched its builder at
-  11:21:46: 8.6 min on dynhetz first. In that window the client log shows
-  34 paths substituted from the R2 cold tier (LLVM and Rust toolchains,
-  openjdk, source trees), all of which the builder already held. The log
-  has no times per path, so the split between evaluation, substitution and
-  queueing is not measured. The cold build had the same wait, about
-  10 min (client connect 10:06:14, launch 10:16:25).
+  11:21:46: 8.6 min on dynhetz first. The request's spans in VictoriaTraces
+  (trace `c6eb18bd…`, and the client's other requests by `client_pid`)
+  split it:
+
+  | UTC | what | time |
+  | --- | --- | --- |
+  | 11:13:09 | `EnsurePath` during evaluation: a 221 MB source, substituted | 67 s |
+  | 11:14:25 | one `AddToStore` from the client | 65 s |
+  | 11:15:32 | about 450 `.drv` adds, then `BuildPathsWithResults` at 11:15:56 | 24 s |
+  | 11:15:56 | from the request to the engine build's queue entry: dynhetz substitutes its 34 inputs from R2 and cache.nixos.org | 347 s |
+  | 11:21:43 | the build is queued; `wait` "no store is a candidate now"; launch 11:21:46, joined 11:22:17 | 35 s |
+  | 11:22:18 | on the builder: inputs 7 s (nothing crossed), build 332 s, outputs 7 s | 346 s |
+
+  The root goal is `domicile-0.0.0`, so its `pynixd.step.inputs` (783 s)
+  holds the engine and native builds too; the 347 s is the request start to
+  the first `build` span. The trace holds no build span before that one, so
+  the 347 s is substitution and goal work, not building. No span covers an
+  input goal (nixidae/nixidae#1713). The builder held all 34 paths.
+  Evaluation (the first 2.6 min) is outside pynixd's scheduling. The cold
+  build had the same shape, about 10 min (client connect 10:06:14,
+  launch 10:16:25).
+- The order is the cause. `EnsureDerivationGoal` realises every input in the
+  local store (`goals/ensure.py`, step `inputs`) before it queues the build.
+  The builder is asked which inputs it has only afterwards, in
+  `RemoteBuild.prepare_build`. The pool launches on a queued build that has
+  no candidate. `Ahead` would launch earlier, but only a pool with
+  `claim_weight` turns it on, and `aws-arm-big` has none. Turned on, it hides
+  the 35 s boot inside the 347 s; it does not remove the 347 s.
 - dynhetz's GC pass at 11:15:09 deleted 130 paths (22 GB), among them
-  `0xaf6xfq…-clang-24`, one of the paths the edit had just substituted.
-  Whether the build still needed it then is not known.
+  `0xaf6xfq…-clang-24`. That was the cold build's copy: the edit's request
+  came at 11:15:56, and the edit then substituted the same clang again. So
+  GC on dynhetz deleted an input 47 s before a build needed it.
 - On a builder that is already up, an edit took 8 min 25 s (2026-12-21).
   The time from a request to a running build on a fresh launch is now set
   on dynhetz, before the launch, not on the builder.
