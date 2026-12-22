@@ -41,6 +41,7 @@ async def test(vms: Machines) -> None:
     await builder.succeed("systemctl is-active pynixd.service")
     await builder.succeed(f"{INSTALLED_NIX}/nix-store --check-validity {out}")
     assert await builder.count_processes("nix-daemon") == 0, "a nix-daemon runs on the builder"
+    await builder.succeed("grep -qx 'auto-optimise-store = true' /etc/nix/nix.conf")
     print(f"[test] {launched['id']} booted with no Nix, installed pynixd from the tarball and built it")
 
     assert (await builder.succeed("stat -c %a /etc/pynixd/join-ticket.json")).stdout.strip() == "600"

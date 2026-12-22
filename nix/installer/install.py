@@ -93,7 +93,9 @@ def _run(argv: list[str], *, stdin: Path | None = None) -> None:
         subprocess.run(argv, check=True, stdin=handle)
 
 
-def nix_conf(bundle: Bundle, trusted_users: list[str], extra: str, *, darwin: bool, case_sensitive: bool) -> str:
+def nix_conf(
+    bundle: Bundle, trusted_users: list[str], extra: str, *, darwin: bool, case_sensitive: bool, builder: bool = False
+) -> str:
     """The machine's `nix.conf`.
 
     On Linux, builds run as auto-allocated users, so the installer adds no
@@ -114,6 +116,9 @@ def nix_conf(bundle: Bundle, trusted_users: list[str], extra: str, *, darwin: bo
         "experimental-features = nix-command flakes",
         "max-jobs = auto",
         f"ssl-cert-file = {bundle.cacert}/etc/ssl/certs/ca-bundle.crt",
+        # A builder takes large inputs as deltas, and only an optimising store keeps the `.links` they need
+        # (`docs/design/delta-transfer.md`). Without it every input arrives as a whole NAR, silently.
+        *(["auto-optimise-store = true"] if builder else []),
     ]
     users = (
         [f"build-users-group = {BUILD_GROUP}", f"use-case-hack = {'false' if case_sensitive else 'true'}"]
@@ -331,7 +336,17 @@ def install(
         darwin_build_users()
     _run([str(bundle.nix / "bin" / "nix-store"), "--load-db"], stdin=ROOT / "reginfo")
     _run([str(bundle.nix / "bin" / "nix-env"), "--profile", str(PROFILE), "--set", str(bundle.profile)])
-    _write(NIX_CONF, nix_conf(bundle, trusted_users, extra, darwin=DARWIN, case_sensitive=case_sensitive(ROOT)))
+    _write(
+        NIX_CONF,
+        nix_conf(
+            bundle,
+            trusted_users,
+            extra,
+            darwin=DARWIN,
+            case_sensitive=case_sensitive(ROOT),
+            builder=reverse_initiator is not None,
+        ),
+    )
     conf = pynixd_conf(gha_cache is not None, reverse_initiator, derivation_plugins)
     _write(PYNIXD_CONF, json.dumps(conf, indent=2) + "\n")
     DAEMON_SOCKET.parent.mkdir(parents=True, exist_ok=True)
