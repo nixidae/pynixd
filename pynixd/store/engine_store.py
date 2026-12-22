@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from pynixd_store.add import ImportSettings
     from pynixd_store.collect import OnDelete
     from pynixd_store.drv_parser import Derivation
+    from pynixd_store.lease import Lease
     from pynixd_store.local_store_db import SyncReader
     from pynixd_store.source import Source
     from pynixd_store.temp_roots import RootWriter
@@ -110,6 +111,10 @@ class EngineStore(Store):
         #: Paths a stopped collection may have left invalid with their files on disk, in the order to try them.
         self._leftovers: dict[str, None] = {}
         self._postgres = spec.postgres
+        #: The lease the instance took before it opened this store (:meth:`pynixd.instance.Server.start`).
+        self.lease: Lease | None = None
+        #: The store database on a server, or ``None`` for ``db.sqlite``.
+        self.postgres = spec.postgres
         #: The binary cache that holds the NARs of a bucket store (:attr:`LocalSocketStoreSpec.bucket`).
         self.bucket = spec.bucket.to_store(f"{self.store_id}-bucket") if spec.bucket is not None else None
 
@@ -1027,7 +1032,9 @@ class EngineStore(Store):
                         )
                     )
             if self._postgres is not None:
-                self.engine.db = await store_package.open_postgres_db(self._postgres, self.layout)
+                self.engine.db = await store_package.open_postgres_db(self._postgres, self.layout, self.lease)
+                if isinstance(self.engine.content, BucketContent):
+                    self.engine.content.lease = self.lease
             else:
                 self.engine.db = await LocalStoreDB.open(self.layout)
             lower = self.engine.lower

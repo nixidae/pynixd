@@ -37,7 +37,7 @@ from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
-from . import _optional, metrics, wire
+from . import _optional, metrics, store as store_package, wire
 from .bucket_logs import BuildLogSweep
 from .bucket_losses import BucketLossWatch
 from .config import (
@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from aiohttp import web
     from anyio.abc import TaskStatus
 
+    from pynixd_store.lease import Lease
     from pynixd_store.store_path import StorePath
 
     from .build_queue import QueuedBuild
@@ -315,6 +316,8 @@ class Server:
         self.reverse_acceptor: asyncssh.SSHAcceptor | None = None
         self.provisioner: Provisioner | None = None
         self._instance_db: InstanceDB | None = None
+        self.lease: Lease | None = None
+        """The lease this instance holds on its store database, when several instances share it (HA)."""
         self.http_server: web.AppRunner | None = None
         self.stall_watchdog = (
             StallWatchdog(
@@ -1223,6 +1226,36 @@ class Server:
         )
         return HealthReport(ok=ok, checks=checks)
 
+    def readiness(self) -> HealthReport:
+        """``/readyz``: healthy, and the holder of the lease when one is configured. A standby is never ready."""
+        report = self.health()
+        if self.lease is None:
+            return report
+        held = self.lease.epoch is not None
+        checks = {**report.checks, "lease": f"held, epoch {self.lease.epoch}" if held else "not held"}
+        return HealthReport(ok=report.ok and held, checks=checks)
+
+    async def _take_lease(self, local_store: EngineStore) -> None:
+        """Wait for the lease before the store opens, when one is configured: a standby migrates and serves nothing.
+
+        Meanwhile the HTTP port answers ``/healthz`` and, with 503, ``/readyz``, so Kubernetes keeps the pod and
+        sends it no client. docs/design/upgrade-handover.md, "The lease".
+        """
+        postgres = local_store.postgres
+        lease = None if postgres is None else store_package.open_lease(postgres)
+        if lease is None:
+            return
+        s = self.settings
+        probes = None
+        if s.http_port is not None:
+            probes = await _optional.http_server.serve_standby_probes(s.http_host, s.http_port)
+        try:
+            await lease.take()
+        finally:
+            if probes is not None:
+                await probes.cleanup()
+        self.lease = local_store.lease = lease
+
     async def __aenter__(self) -> Server:
         running = self._run()
         server = await running.__aenter__()
@@ -1313,7 +1346,11 @@ class Server:
             sandbox.recursive = RecursiveNix(self.ctx)
         if isinstance(local_store, EngineStore):
             local_store.predecessor_runs = inherited is not None
+            await self._take_lease(local_store)
         await self._background.start(self._host_store, local_store, False, None, True)
+        if self.lease is not None:
+            # A lost lease raises here, and the error ends the daemon: `pynixd daemon` exits 75.
+            self._spawn(self.lease.keep)
 
         self.ctx.trust = await local_store.trust_policy()
         set_experimental_features(self.ctx.trust.experimental_features)
@@ -1511,6 +1548,7 @@ class Server:
                 priority=s.http_priority,
                 upload_dir=s.http_upload_dir,
                 health_check=self.health,
+                ready_check=self.readiness,
                 substitution_queue=scheduler.substitution_queue if scheduler is not None else None,
                 upstream_race=s.http_upstream_race,
                 idle_timeout=s.http_idle_timeout,
@@ -1611,4 +1649,11 @@ class Server:
         self.ctx._stores.clear()
         # After the scheduler: the builds it cancelled end their spans first. `close` bounds its own wait.
         await anyio.to_thread.run_sync(self._tracing.close)
+        if self.lease is not None:
+            # After the last write: the stores are closed. A standby then takes the lease with no grace.
+            with anyio.CancelScope(shield=True), anyio.move_on_after(5):
+                try:
+                    await self.lease.release()
+                except DatabaseError:
+                    log.warning("lease_release_failed", exc_info=True)
         self._done_event.set()

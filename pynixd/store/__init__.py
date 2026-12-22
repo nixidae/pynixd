@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from .local_daemon import LocalStore as LocalStore
     from .local_store_substituter import LocalStoreSubstituter as LocalStoreSubstituter
     from .nixkube_store_request import NixkubeStoreRequest as NixkubeStoreRequest
-    from .postgres import open_postgres_db as open_postgres_db
+    from .postgres import open_lease as open_lease, open_postgres_db as open_postgres_db
     from .reverse import ReverseStore as ReverseStore
     from .s3_binary_cache import (
         S3BinaryCacheStore as S3BinaryCacheStore,
@@ -76,6 +76,7 @@ ORIGIN: dict[str, str] = {
     "Store": "base",
     "get_current_system": "base",
     "local_store_for": "served",
+    "open_lease": "postgres",
     "open_postgres_db": "postgres",
     "resolve_aws_credentials": "s3_binary_cache",
 }
@@ -107,6 +108,7 @@ __all__ = [
     "is_s3_binary_cache",
     "load",
     "local_store_for",
+    "open_lease",
     "open_postgres_db",
     "resolve_aws_credentials",
 ]

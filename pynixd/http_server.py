@@ -95,6 +95,8 @@ async def _nar_pieces(path: Path) -> AsyncGenerator[bytes]:
 
 
 _FILE_FIELDS = ("URL:", "Compression:", "FileHash:", "FileSize:")
+_PROBES = frozenset({"/healthz", "/readyz"})
+"""Kubernetes' probes: no credentials."""
 
 
 _NAR_FILE = re.compile(r"(?P<hash>[0-9a-z]+)\.nar(?P<ext>\.(?:xz|bz2|gz|zst|lz4|br))?")
@@ -156,6 +158,7 @@ class PynixdHttpServer:
         priority: int = 30,
         upload_dir: str | Path | None = None,
         health_check: Callable[[], HealthReport] | None = None,
+        ready_check: Callable[[], HealthReport] | None = None,
         substitution_queue: SubstitutionQueue | None = None,
         upstream_race: bool = True,
         idle_timeout: float = 75.0,
@@ -175,12 +178,14 @@ class PynixdHttpServer:
             health_check: Returns the server's own verdict for ``/healthz``.
                 ``None`` leaves the endpoint answering 200 unconditionally,
                 which is what a cache started without a Server does.
+            ready_check: The verdict for ``/readyz``; ``None`` answers as ``/healthz``.
             substitution_queue: Races the HTTP substituters on a local
                 cache miss. ``None`` keeps every miss a 404. Issue #85.
             upstream_race: Whether a local miss may ask the substituters.
             idle_timeout: Seconds a connection may take to send a request's complete headers.
         """
         self._health_check = health_check
+        self._ready_check = ready_check
         self.idle_timeout = idle_timeout
         self.store = local_store
         self.substitution_queue = substitution_queue
@@ -215,6 +220,7 @@ class PynixdHttpServer:
         self.app.on_response_prepare.append(self._close_when_draining)
 
         self.app.router.add_get("/healthz", self.handle_healthz)
+        self.app.router.add_get("/readyz", self.handle_readyz)
 
         if self.enable_metrics:
             self.app.router.add_get("/metrics", self.handle_metrics)
@@ -265,7 +271,7 @@ class PynixdHttpServer:
     ) -> web.StreamResponse:
         """Enforce HTTP Basic Auth on all endpoints except healthz and optionally metrics."""
         # Health checks and metrics bypass auth
-        if request.path == "/healthz":
+        if request.path in _PROBES:
             return await handler(request)
         if self.enable_metrics and self.metrics_no_auth and request.path == "/metrics":
             return await handler(request)
@@ -323,6 +329,14 @@ class PynixdHttpServer:
             return web.Response(status=HTTPStatus.OK, text="ok\nhealth: not assessed\n")
 
         report = self._health_check()
+        status = HTTPStatus.OK if report.ok else HTTPStatus.SERVICE_UNAVAILABLE
+        return web.Response(status=status, text=report.as_text())
+
+    async def handle_readyz(self, request: web.Request) -> web.Response:
+        """Kubernetes readiness: with a lease, only its holder is ready (docs/design/upgrade-handover.md)."""
+        if self._ready_check is None:
+            return await self.handle_healthz(request)
+        report = self._ready_check()
         status = HTTPStatus.OK if report.ok else HTTPStatus.SERVICE_UNAVAILABLE
         return web.Response(status=status, text=report.as_text())
 
@@ -653,3 +667,25 @@ class PynixdHttpServer:
 
 # Backward compatibility alias
 BinaryCacheServer = PynixdHttpServer
+
+
+async def serve_standby_probes(host: str, port: int) -> web.AppRunner:
+    """The probes of a standby that waits for the lease: ``/healthz`` 200, ``/readyz`` 503, nothing else.
+
+    The caller cleans the runner up before the server's own HTTP listener binds the port.
+    """
+
+    async def healthz(_request: web.Request) -> web.Response:
+        return web.Response(text="ok\nlease: standby\n")
+
+    async def readyz(_request: web.Request) -> web.Response:
+        return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE, text="unready\nlease: standby, waiting\n")
+
+    app = web.Application()
+    app.router.add_get("/healthz", healthz)
+    app.router.add_get("/readyz", readyz)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, host, port).start()
+    log.info("standby_probes_listening", host=host, port=port)
+    return runner

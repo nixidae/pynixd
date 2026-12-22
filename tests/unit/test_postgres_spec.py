@@ -52,7 +52,7 @@ def test_the_conninfo_stays_out_of_every_report() -> None:
     spec = _spec()
     rows = experiments.active(spec, "local")
     assert [row.value for row in rows if row.switch == "postgres"] == [
-        {"conninfo": "**********", "max_conns": 8, "open_seconds": 30.0}
+        {"conninfo": "**********", "max_conns": 8, "open_seconds": 30.0, "lease": None}
     ]
     for text in (repr(spec), str(spec), spec.model_dump_json(), repr(rows)):
         assert PASSWORD not in text

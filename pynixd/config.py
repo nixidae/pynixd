@@ -656,6 +656,35 @@ class OverlaySpec(BaseModel):
     """``remount-hook``: run with the store directory after a delete under the upper layer."""
 
 
+class LeaseSpec(BaseModel):
+    """The lease of the active instance on a store database. Each instance of one store names the same periods."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    holder: str | None = None
+    """The instance's name in the lease row: the pod name. ``None`` reads ``HOSTNAME``."""
+    ttl: float = Field(default=15.0, gt=0)
+    """Seconds a renew holds the lease. The holder stops writing this long after its last renew that succeeded."""
+    renew: float = Field(default=5.0, gt=0)
+    """Seconds between renews: shorter than ``ttl``, so a renew that fails is tried again before the expiry."""
+    grace: float = Field(default=10.0, ge=0)
+    """How long past the holder's expiry a standby waits before it takes the lease: longer than ``bucket_seconds``."""
+    bucket_seconds: float = Field(default=5.0, gt=0)
+    """The timeout of a bucket delete or narinfo put; none starts with less than this left to the local deadline."""
+    fence_database: bool = True
+    """``False`` is a test's control: a write transaction sets the epoch and reads no lease."""
+    local_deadline: bool = True
+    """``False`` is a test's control: the instance writes and renews past its local deadline."""
+
+    @model_validator(mode="after")
+    def _check_the_periods(self) -> LeaseSpec:
+        if self.renew >= self.ttl:
+            raise ValueError("lease.renew must be shorter than lease.ttl: each renew must land before the expiry")
+        if self.grace <= self.bucket_seconds:
+            raise ValueError("lease.grace must be longer than lease.bucket_seconds: a late bucket request lands first")
+        return self
+
+
 class PostgresSpec(BaseModel):
     """The store database on a PostgreSQL server, in place of ``db/db.sqlite``. nixidae/nixidae#1209."""
 
@@ -668,6 +697,8 @@ class PostgresSpec(BaseModel):
     """The connections pynixd holds open to the server."""
     open_seconds: float = Field(default=30.0, gt=0)
     """How long the start waits for the server. The store does not start without it."""
+    lease: LeaseSpec | None = None
+    """Several instances on this database, one active (HA). docs/design/upgrade-handover.md, "The lease"."""
 
 
 class PythonPluginSpec(BaseModel):
