@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import stat
 import tempfile
 from typing import TYPE_CHECKING, final
 
@@ -122,6 +123,10 @@ class LocalBinaryCacheStore(BinaryCacheStore):
             raise CacheFault(f"binary cache '{self.path}': {ex}") from ex
         return True
 
+    async def listing(self) -> AsyncGenerator[tuple[str, int]]:
+        for found in await self._io(_files_of, self.path):
+            yield found
+
     async def _write_cache_info(self) -> None:
         """NIX-DEVIATION (#27): ``BinaryCacheStore::init`` (``binary-cache-store.cc:56``) writes ``nix-cache-info`` when it
         opens a cache that has none, and ``LocalBinaryCacheStore::init`` (``local-binary-cache-store.cc:123``) creates
@@ -163,6 +168,17 @@ class LocalBinaryCacheStore(BinaryCacheStore):
             return await anyio.to_thread.run_sync(fn, *args)
         except OSError as ex:
             raise CacheFault(f"binary cache '{self.path}': {ex}") from ex
+
+
+def _files_of(directory: Path) -> list[tuple[str, int]]:
+    """The name under *directory* and the size of each file; one that goes meanwhile is left out."""
+    found: list[tuple[str, int]] = []
+    for path in directory.rglob("*"):
+        with contextlib.suppress(FileNotFoundError):
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode):
+                found.append((str(path.relative_to(directory)), info.st_size))
+    return found
 
 
 class _Pending:

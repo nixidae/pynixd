@@ -135,11 +135,11 @@ def test_a_list_page_names_its_keys_and_the_next_page() -> None:
     """`ListObjectsV2` pages: a truncated answer names its continuation token, the last one names none."""
     ns = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
     truncated = (
-        f"<ListBucketResult {ns}><IsTruncated>true</IsTruncated><Contents><Key>a.narinfo</Key></Contents>"
-        "<Contents><Key>nar/b.nar.zst</Key></Contents><NextContinuationToken>t+/=</NextContinuationToken>"
+        f"<ListBucketResult {ns}><IsTruncated>true</IsTruncated><Contents><Key>a.narinfo</Key><Size>7</Size></Contents>"
+        "<Contents><Key>nar/b.nar.zst</Key><Size>9000</Size></Contents><NextContinuationToken>t+/=</NextContinuationToken>"
         "</ListBucketResult>"
     ).encode()
-    assert list_page(truncated) == (["a.narinfo", "nar/b.nar.zst"], "t+/=")
+    assert list_page(truncated) == ([("a.narinfo", 7), ("nar/b.nar.zst", 9000)], "t+/=")
     last = f"<ListBucketResult {ns}><IsTruncated>false</IsTruncated></ListBucketResult>".encode()
     assert list_page(last) == ([], None)
     with pytest.raises(ValueError, match="no next page"):

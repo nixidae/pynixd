@@ -636,6 +636,21 @@ GC_LAST_SUCCESS = Gauge(
     "When a garbage collection pass last finished, in unix seconds",
 )
 
+GC_STORE_USED_BYTES = Gauge(
+    "pynixd_gc_store_used_bytes",
+    "What the high watermark reads: bytes used on the store's file system, or in its bucket",
+)
+
+GC_STORE_CAPACITY_BYTES = Gauge(
+    "pynixd_gc_store_capacity_bytes",
+    "The size of the store's file system, or its bucket_capacity",
+)
+
+GC_BUCKET_STRAY_BYTES = Gauge(
+    "pynixd_gc_bucket_stray_bytes",
+    "Bytes in the store's bucket that no path names, such as build logs; the collector cannot free them",
+)
+
 # Consecutive liveness agreements the mirror filed. A divergence resets it
 # to zero, so the cutover gate reads one number: how many hourly checks in
 # a row agreed with Nix.

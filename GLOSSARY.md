@@ -47,6 +47,9 @@ Locks per store path held in the process (`PathLocks`, `pynixd-store/src/pynixd_
 ### Bucket Store
 A local store whose NARs and narinfos are in a binary cache, with no file on this machine (`LocalSocketStoreSpec.bucket`, `BucketContent` in `pynixd-store/src/pynixd_store/bucket_content.py`). The store database is the authority: `PynixdBucketNar` names each path's NAR object, so a read takes no narinfo request. Two paths with one NAR share one object, which goes with its last path. The bucket is a cache any Nix reads, signed by the store's key. One pynixd writes a bucket. pynixd serves it as `BucketStore` (`pynixd/store/bucket_store.py`), an `EngineStore` with no daemon; `local_store_for` builds it from the spec.
 
+### Watermarks
+Two fractions that bound a store under pressure. Over the high one (`gc_high_watermark`) the collector starts, and at the low one (the store's `gc_target_usage`) it stops. They are fractions of what `store_usage` (`pynixd/gc.py`) reads: the file system that holds the store, or the `bucket_capacity` of a bucket store. A bucket reports no size, so its usage is the catalog's sum of object sizes, plus what a listing finds that no path names (`BucketMeter`, `pynixd-store/src/pynixd_store/bucket_gc.py`).
+
 ### Content
 The part of a `StoreEngine` that says where a store's bytes are (`Content`, `pynixd-store/src/pynixd_store/content.py`). The engine runs Nix's algorithms (add, register, collect, verify) and calls its content for the bytes: put, read, remove, hash, keep a build log. `DiskContent` keeps a tree in the store directory; `OverlayContent` (`overlay.py`) keeps the upper layer of an OverlayFS mount; `BucketContent` keeps NAR objects in a binary cache and keeps no file on this machine (`keeps_files` is false).
 

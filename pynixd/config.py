@@ -8,7 +8,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ByteSize, ConfigDict, Field, PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -426,7 +426,9 @@ class StoreSpecBase(BaseModel):
     applies to it (GLOSSARY, Plugin State).
     """
     gc_target_usage: float | None = None
-    """Disk usage fraction at which a collection pass stops early.
+    """Disk usage fraction at which a collection pass stops early: the low watermark.
+
+    On a bucket store the fraction is of :attr:`LocalSocketStoreSpec.bucket_capacity`.
 
     ``None`` deletes the whole plan at once. A number bounds the pass by
     pressure instead: heaviest first, stopping once the freed bytes project
@@ -715,6 +717,14 @@ class LocalSocketStoreSpec(StoreSpecBase):
     store, and it builds nothing itself: a build runs on a remote builder. One pynixd writes a bucket.
     """
 
+    bucket_capacity: ByteSize | None = Field(default=None, gt=0)
+    """The bytes :attr:`bucket` may hold: a number, or a string such as ``150G`` (10^9) or ``150GiB`` (2^30).
+
+    S3 reports no size for a bucket, so the operator gives it: the quota, or what the store may cost. It is what
+    :attr:`PynixdSettings.gc_high_watermark` and :attr:`gc_target_usage` are fractions of. ``None`` bounds the store
+    by :attr:`gc_max_age` alone. Usage is the catalog's sum of object sizes, each rounded up to 4 KiB.
+    """
+
     seed: Annotated[
         str | None,
         Experiment(
@@ -971,8 +981,12 @@ class LocalSocketStoreSpec(StoreSpecBase):
                 raise ValueError("bucket takes no overlay, lower_store or read_only: pynixd writes each path there")
             if not self.bucket.writable:
                 raise ValueError("bucket needs a secret_key: pynixd signs each narinfo it writes")
-            if self.gc_target_usage is not None:
-                raise ValueError("bucket takes no gc_target_usage: it measures this machine's disk, not the bucket")
+            if self.gc_target_usage is not None and self.bucket_capacity is None:
+                raise ValueError(
+                    "gc_target_usage needs bucket_capacity on a bucket store: a bucket has no size of its own"
+                )
+        elif self.bucket_capacity is not None:
+            raise ValueError("bucket_capacity needs a bucket: a store on disk has the size of its file system")
         if self.lower_store is not None and (
             self.overlay is not None or read_only or self.postgres is not None or self.store_dir is not None
         ):
@@ -2368,12 +2382,19 @@ class PynixdSettings(BaseSettings):
     gc_high_watermark: float | None = None
     """Disk usage fraction that triggers a bounded pass between schedules.
 
+    On a bucket store the fraction is of :attr:`LocalSocketStoreSpec.bucket_capacity`, and without one nothing triggers.
+
     ``None`` keeps schedule-only collection. A number runs a pass as soon as
     the watch reads over it, so a fill spike does not wait out :attr:`gc_interval`.
     The pass is bounded by :attr:`gc_target_usage` on the store, which should sit
     below this: the watermark starts relief, the target ends it, and that
     gap is the hysteresis. Without a target the triggered pass is
     unbounded, like the scheduled one.
+    """
+    gc_bucket_list_interval: float = Field(default=6 * 3600.0, gt=0)
+    """Seconds between listings of a bucket store's bucket, for what its catalog does not name, such as build logs.
+
+    One request per 1000 objects. Only with :attr:`LocalSocketStoreSpec.bucket_capacity`.
     """
     gc_drive_max_runs: int = 20
     """Collector runs per watermark drive before the watch reads the disk again.

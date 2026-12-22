@@ -27,7 +27,8 @@ from pynixd_store.background import Background
 from pynixd_store.builder.cgroup import default_cores
 from pynixd_store.db_migrations import TARGET_VERSION
 from pynixd_store.drv_hash import configure_memos, sweep_memos
-from pynixd_store.gc import LivenessWatch, pressure_usage
+from pynixd_store.errors import BucketFault
+from pynixd_store.gc import LivenessWatch
 from pynixd_store.instance_db import InstanceDB
 from pynixd_store.instance_state import InstanceState
 from pynixd_store.local_store_db import DatabaseError
@@ -41,7 +42,7 @@ from .config import (
 from .context import PynixdContext
 from .exceptions import GCNotPermittedError, error_text
 from .execution import output_paths
-from .gc import Collector, cold_tier_of
+from .gc import Collector, cold_tier_of, store_usage
 from .goals import GoalEngine
 from .goals.substitute_paths import valid_substituting
 from .handover import HandoverControl, ListenerName, local_store_key, raw_socket
@@ -57,6 +58,7 @@ from .signer import Signer
 from .state import upstream_in_flight
 from .store import LocalStore, Store, is_build_pod_store, is_s3_binary_cache
 from .store.abilities import SignatureStore
+from .store.bucket_store import BucketStore
 from .store.engine_store import EngineStore
 from .store.http_binary_cache import configure_transfer
 from .store.served import ServedLocalStore
@@ -844,12 +846,12 @@ class Server:
         # the first checkpoint retries each poll until it finds the database.
         checkpoint_due = True
         while True:
-            # Polled: free disk space sends no event, and a `statvfs` costs nothing. Sleeping first keeps a
+            # Polled: free space sends no event, and a `statvfs` or a sum over a bucket's catalog costs little. Sleeping first keeps a
             # hand-over successor's first pass off the old process's last.
             await anyio.sleep(settings.gc_poll_interval)
             if checkpoint_due:
                 checkpoint_due = not await self._checkpoint_wal()
-            if await anyio.to_thread.run_sync(self._over_watermark):
+            if await self._over_watermark():
                 collector = Collector(self.ctx)
                 state = await collector.store_state()
                 if idle_at is None or state != idle_at:
@@ -867,6 +869,32 @@ class Server:
                 last_full = time.monotonic()
                 async with self._singleton_pass():
                     await self._gc_pass("scheduled")
+
+    def _watch_bucket(self, store: BucketStore) -> None:
+        """Start the listing of a bucket with a capacity; say so when a watermark is set and nothing bounds the bucket."""
+        settings = self.ctx.settings
+        if store.bucket_capacity is not None:
+            self._spawn_singleton(self._measure_bucket, store)
+        elif settings.gc_high_watermark is not None:
+            log.warning(
+                "gc_watermark_without_capacity",
+                store_id=store.store_id,
+                watermark=settings.gc_high_watermark,
+                reason="a bucket store needs bucket_capacity: without it only gc_max_age bounds the bucket",
+            )
+
+    async def _measure_bucket(self, store: BucketStore) -> None:
+        """Count what the bucket holds outside the catalog, now and every :attr:`gc_bucket_list_interval`."""
+        while True:
+            try:
+                strays = await store.meter.measure(store.db)
+            except (BucketFault, DatabaseError):
+                log.warning("gc_bucket_listing_failed", store_id=store.store_id, exc_info=True)
+            else:
+                metrics.GC_BUCKET_STRAY_BYTES.set(strays)
+                log.info("gc_bucket_listed", store_id=store.store_id, stray_bytes=strays)
+            # Polled: a bucket tells nobody what another writer, or a crash, left in it.
+            await anyio.sleep(self.ctx.settings.gc_bucket_list_interval)
 
     async def _stores_opened(self) -> None:
         """Wait for the stores that open in the background: the bucket among them."""
@@ -887,11 +915,11 @@ class Server:
         At most :attr:`gc_drive_max_runs` runs. nixidae/nixidae#1600.
         """
         cap = self.ctx.settings.gc_drive_max_runs
-        if not await anyio.to_thread.run_sync(self._over_gc_target):
+        if not await self._over_gc_target():
             return True
         for _ in range(cap):
             await self._gc_pass("watermark")
-            if not await anyio.to_thread.run_sync(self._over_gc_target):
+            if not await self._over_gc_target():
                 return True
             if self.cold_uploader is None or not await self._wait_for_cover(self.cold_uploader):
                 return False
@@ -908,7 +936,7 @@ class Server:
         """
         settings = self.ctx.settings
         local = self.ctx.local_store
-        usage = await anyio.to_thread.run_sync(Collector._disk_usage, local)
+        usage = await store_usage(local)
         if usage is None or usage[1] <= 0:
             return False
         used, total = usage
@@ -931,30 +959,33 @@ class Server:
             await uploader.progress()
         return bool(pending or window.covered) and not uploader.stopped
 
-    def _over_gc_target(self) -> bool:
-        """Continue an active drive until the local store reaches its target. A ``statvfs``: call it in a thread."""
+    async def _over_gc_target(self) -> bool:
+        """Continue an active drive until the local store reaches its target."""
         local = self.ctx.local_store
         target = local.gc_target_usage
         if target is None:
-            return self._over_watermark()
-        usage = Collector._disk_usage(local)
+            return await self._over_watermark()
+        usage = await store_usage(local)
         if usage is None:
             return False
         used, total = usage
         return total > 0 and used / total > target
 
-    def _over_watermark(self) -> bool:
-        """Whether disk pressure currently warrants a bounded pass. A ``statvfs``: call it in a thread."""
+    async def _over_watermark(self) -> bool:
+        """Whether what holds the store's paths, its file system or its bucket, is over the high watermark."""
         watermark = self.ctx.settings.gc_high_watermark
         if watermark is None:
             return False
         try:
-            directory = self.ctx.local_store.layout.real_store_dir
-            used, total = pressure_usage(directory)
+            usage = await store_usage(self.ctx.local_store)
         except Exception:
             log.warning("gc_watch_usage_failed", exc_info=True)
             return False
-        return used / total > watermark
+        if usage is None or usage[1] <= 0:
+            return False
+        metrics.GC_STORE_USED_BYTES.set(usage[0])
+        metrics.GC_STORE_CAPACITY_BYTES.set(usage[1])
+        return usage[0] / usage[1] > watermark
 
     async def _checkpoint_wal(self) -> bool:
         """Shrink the store database's WAL, which Nix never does. Whether a checkpoint ran."""
@@ -1258,6 +1289,8 @@ class Server:
 
         if self.ctx.db and self.ctx.settings.gc_enabled:
             self._spawn_singleton(self._gc_tick)
+            if isinstance(self.ctx.local_store, BucketStore):
+                self._watch_bucket(self.ctx.local_store)
             settings = self.ctx.settings
             if (tier := cold_tier_of(self.ctx)) is not None and settings.gc_cold_workers:
                 uploader = _optional.cold_tier.ColdUploader(

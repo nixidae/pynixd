@@ -26,7 +26,7 @@ from .s3_bucket import S3Bucket, sent_url
 from .s3_upload import CACHE_INFO_TYPE, cache_info_text
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncGenerator, Mapping
 
     from yarl import URL
 
@@ -136,6 +136,9 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
 
     async def _delete_file(self, name: str) -> None:
         await self.bucket.delete(name)
+
+    def listing(self) -> AsyncGenerator[tuple[str, int]]:
+        return self.bucket.listing()
 
     async def _has_file(self, name: str) -> bool:
         """A HEAD of the object, never the narinfo cache."""

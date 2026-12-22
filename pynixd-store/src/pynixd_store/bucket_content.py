@@ -103,6 +103,10 @@ class NarBucket(Protocol):
         """Whether object *name* is there now; :exc:`BucketFault` when the bucket cannot say."""
         ...
 
+    def listing(self) -> AsyncGenerator[tuple[str, int]]:
+        """The name and size of every object in the bucket."""
+        ...
+
     async def put_log(self, drv: str, log: bytes) -> None:
         """Put *log* as ``log/<drv>``, which ``nix log`` reads of a cache (``BinaryCacheStore::addBuildLog``)."""
         ...

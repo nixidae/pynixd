@@ -318,7 +318,7 @@ async def test_target_usage_override_wins_over_the_store(tmp_path: Path, monkeyp
     plan under either bound, so an under-target disk does not read as
     clean (#73).
     """
-    monkeypatch.setattr(Collector, "_disk_usage", staticmethod(lambda local: (80, 100)))
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (80, 100))
     collector, local, _state_dir = _collector(tmp_path, gc_target_usage=0.9, sizes={A: 30, B: 30})
 
     assert {str(path) for path in (await collector.run(PynixdGCAction.DRY_RUN)).store_paths} == {A, B}
@@ -339,7 +339,7 @@ def _readings(monkeypatch: pytest.MonkeyPatch, *usages: tuple[int, int]) -> list
     def reading(_local: Any) -> tuple[int, int]:
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
-    monkeypatch.setattr(Collector, "_disk_usage", staticmethod(reading))
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", reading)
     monkeypatch.setattr(GarbagePlanner, "sync", lambda _self: syncs.append("sync"))
     return syncs
 
@@ -414,7 +414,7 @@ async def test_an_execute_pass_under_target_weighs_nothing(tmp_path: Path, monke
 
     The dry-run beside it still weighs and answers the whole plan (#73).
     """
-    monkeypatch.setattr(Collector, "_disk_usage", staticmethod(lambda local: (80, 100)))
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (80, 100))
     collector, local, _state_dir = _collector(tmp_path, gc_target_usage=0.8)
 
     resp = await collector.run(PynixdGCAction.EXECUTE)

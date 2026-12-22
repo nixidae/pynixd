@@ -44,7 +44,6 @@ from pynixd_store.gc import (
     GarbagePlanner,
     by_weight,
     over_target,
-    physical_batch_total,
     plan_plugin_state,
     take_until_below_target,
 )
@@ -216,7 +215,7 @@ class Collector:
             )
         lines: list[LogNext] = []
         local = self.ctx.local_store
-        usage = await run_sync(self._disk_usage, local)
+        usage = await self._usage(local)
         target = target_usage if target_usage is not None else local.gc_target_usage
         if (
             action == PynixdGCAction.EXECUTE
@@ -246,7 +245,7 @@ class Collector:
             response = await self._reclaim_plugin_state(action, response, target, lines)
         if tier is None or action != PynixdGCAction.EXECUTE or target is None or local.gc_max_age is None:
             return response
-        usage = await run_sync(self._disk_usage, local)
+        usage = await self._usage(local)
         if usage is None or not over_target(usage, target):
             return response
         # Over target with every covered path gone: stop short. Deleting a path the tier does not
@@ -283,13 +282,12 @@ class Collector:
         it ends the run: a snapshot may hold the blocks, and the next run
         tries again.
         """
-        local = self.ctx.local_store
         deleted = {str(path) for path in response.store_paths}
         freed_bytes = response.bytes
         last: PynixdCollectGarbageResponse | None = response
         said = len(lines)
         while last is not None and last.store_paths:
-            settled = await run_sync(self._settled_usage, local)
+            settled = await self.planner().settled_usage()
             if settled is None:
                 break
             log.info(
@@ -360,7 +358,7 @@ class Collector:
                 await self._reclaim(action, plugin, piece, None, now, lines)
                 continue
             # Settled only once something here freed blocks: `syncfs` before the first reading buys nothing.
-            usage = await run_sync(self._settled_usage if freed else self._disk_usage, local)
+            usage = await (self.planner().settled_usage() if freed else self._usage(local))
             if target is None or usage is None or not over_target(usage, target):
                 break
             if last is not None and usage[0] >= last[0]:
@@ -409,12 +407,6 @@ class Collector:
         await self._say(f"deleted {what}: {freed} bytes freed", lines)
         return freed
 
-    @classmethod
-    def _settled_usage(cls, local: Store) -> tuple[int, int] | None:
-        """:meth:`_disk_usage` after the store's file system commits what it owes. Blocks: call it in a thread."""
-        _planner_of(local).sync()
-        return cls._disk_usage(local)
-
     async def _pass(
         self,
         action: PynixdGCAction,
@@ -433,7 +425,7 @@ class Collector:
         """
         volatile = await run_sync(self.planner().volatile_roots)
         vetoed = await self._veto_closure(volatile)
-        if usage is None:
+        if usage is None and target is not None:
             log.warning("gc_no_disk_usage")
         # A dry-run answers the plan, not the pressure: the store's
         # `gc_target_usage` bounds what an execute pass deletes, but a
@@ -460,7 +452,7 @@ class Collector:
                     return self._answered(empty, lines), None
                 if bound is not None:
                     need = bound.used - int(bound.target * bound.total)
-                    taken = await run_sync(self.planner().take_until_freed, [path for path, _, _ in rows], need)
+                    taken = await self.planner().take_to_free([path for path, _, _ in rows], need)
                     if taken is None:
                         counted = None
                         head = take_until_below_target(
@@ -506,7 +498,7 @@ class Collector:
         # run under its read transaction.
         if tier is not None and not await self._cold_still_holds(tier, batch, lines):
             return self._answered(empty, lines), None
-        before = await run_sync(self._disk_usage, self.ctx.local_store)
+        before = await self._usage(self.ctx.local_store)
         return await self._delete(batch, weights, lines), before
 
     async def _cold_still_holds(self, tier: ColdTier, batch: list[str], lines: list[LogNext]) -> bool:
@@ -600,8 +592,8 @@ class Collector:
         live = await self._live_paths(local)
         async with SqlPlan.open(db) as plan:
             counts = await plan.plan(live=live, vetoed=vetoed, cutoff=None if pressed else int(time.time()) - max_age)
-            usage = await run_sync(self._disk_usage, local)
-            if usage is not None:
+            usage = await self._usage(local)
+            if usage is not None and self.planner().on_disk:
                 used, total = usage
                 local.daemon_client.disk_reclaim = ReclaimSample(
                     free_bytes=total - used, reclaimable_bytes=counts.reclaimable_bytes, at=time.monotonic()
@@ -895,18 +887,14 @@ class Collector:
         if not batch:
             return self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
         store = require(local, PolicyGcStore)
-        physical = await run_sync(physical_batch_total, batch, self.planner().real_store_dir)
+        physical = await self.planner().space_of(batch)
         await local.probe()
         await self._say(f"deleting '{batch[0]}'" if len(batch) == 1 else f"deleting {len(batch)} paths", lines)
         result = await store.delete_dead(batch)
         deleted = set(result.deleted)
         freed = result.freed
         if physical is not None:
-            remaining = (
-                0
-                if deleted == set(batch)
-                else await run_sync(physical_batch_total, set(batch) - deleted, self.planner().real_store_dir)
-            )
+            remaining = 0 if deleted == set(batch) else await self.planner().space_of(set(batch) - deleted)
             if remaining is not None:
                 freed = max(0, physical - remaining)
         kept = len(batch) - len(deleted)
@@ -929,9 +917,14 @@ class Collector:
         await _send(line)
 
     @staticmethod
-    def _disk_usage(local: Store) -> tuple[int, int] | None:
-        """``(used, total)`` bytes of pressure on the filesystem holding the store. A ``statvfs``: call it in a thread."""
-        return _planner_of(local).disk_usage()
+    async def _usage(local: Store) -> tuple[int, int] | None:
+        """``(used, total)`` bytes of what holds the store's paths: its file system, or its bucket."""
+        return await store_usage(local)
+
+
+async def store_usage(local: Store) -> tuple[int, int] | None:
+    """``(used, total)`` bytes that :attr:`gc_high_watermark` and :attr:`gc_target_usage` are fractions of."""
+    return await _planner_of(local).usage()
 
 
 def _planner_of(local: Store) -> GarbagePlanner:

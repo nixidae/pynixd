@@ -30,6 +30,7 @@ from pynixd.daemon_extensions import (
 )
 from pynixd.gc import Collector
 from pynixd.store.abilities import IndexedStore, PolicyGcStore
+from pynixd_store.gc import GarbagePlanner
 from tests._conftest.not_a_store import NotAStore
 from tests._conftest.policy_gc import planner_over_layout
 from tests._conftest.wire_answers import all_valid_over_execute, closure_over_execute, valid_over_execute
@@ -126,7 +127,7 @@ def _collector(**kwargs: Any) -> tuple[Collector, FakeLocal]:
 @pytest.mark.anyio
 async def test_dry_run_reports_droppable_under_target(monkeypatch: pytest.MonkeyPatch) -> None:
     """Usage 0.61 under a 0.7 target: the dry-run still names the plan."""
-    monkeypatch.setattr(Collector, "_disk_usage", staticmethod(lambda local: (61, 100)))
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (61, 100))
     collector, local = _collector()
 
     resp = await collector.run(PynixdGCAction.DRY_RUN)
@@ -138,7 +139,7 @@ async def test_dry_run_reports_droppable_under_target(monkeypatch: pytest.Monkey
 @pytest.mark.anyio
 async def test_execute_still_bounds_under_target(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same pressure on an execute pass deletes nothing: the bound stays."""
-    monkeypatch.setattr(Collector, "_disk_usage", staticmethod(lambda local: (61, 100)))
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (61, 100))
     collector, local = _collector(gc_allow_execute=True)
 
     resp = await collector.run(PynixdGCAction.EXECUTE)

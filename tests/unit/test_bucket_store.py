@@ -37,7 +37,8 @@ def _spec(**update: Any) -> LocalSocketStoreSpec:
             "bucket takes no overlay, lower_store or read_only",
         ),
         ({"bucket": LocalBinaryCacheSpec(path=Path("/cache"))}, "bucket needs a secret_key"),
-        ({"gc_target_usage": 0.8}, "bucket takes no gc_target_usage"),
+        ({"gc_target_usage": 0.8}, "gc_target_usage needs bucket_capacity"),
+        ({"bucket": None, "bucket_capacity": 1}, "bucket_capacity needs a bucket"),
     ],
 )
 def test_a_bucket_store_refuses_what_needs_files_or_unsigned_writes(update: dict[str, Any], message: str) -> None:

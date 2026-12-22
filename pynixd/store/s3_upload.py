@@ -185,10 +185,14 @@ def upload_id(body: bytes) -> str:
     return found
 
 
-def list_page(body: bytes) -> tuple[list[str], str | None]:
-    """The keys of one ``ListObjectsV2`` answer, and the token of the next page; ``None`` on the last page."""
+def list_page(body: bytes) -> tuple[list[tuple[str, int]], str | None]:
+    """Each key and its size in one ``ListObjectsV2`` answer, and the token of the next page; ``None`` on the last page."""
     root = ElementTree.fromstring(body)
-    keys = [key for child in root if _local(child.tag) == "Contents" and (key := _child_text(child, "Key"))]
+    keys = [
+        (key, int(_child_text(child, "Size") or 0))
+        for child in root
+        if _local(child.tag) == "Contents" and (key := _child_text(child, "Key"))
+    ]
     if _child_text(root, "IsTruncated") != "true":
         return keys, None
     token = _child_text(root, "NextContinuationToken")
