@@ -368,7 +368,7 @@ between pods: the input for HA on Kubernetes (nixidae/nixidae#1407).
 | A managed store hands over (`owned-handover`) | "pynixd manages the local store; restarting pynixd.service instead" |
 | The successor builds under the unit, not `.control` (`owned-handover`) | the build ran in `pynixd.service/.control/build-603-12` |
 | The marker stays, and the successor checks nothing (`owned-handover`) | both checks failed |
-| An idle client's temporary root holds against a collection through the successor (`owned-idle`) | the same collection after the client left deleted the path |
+| An idle client's temporary root holds against a collection through the successor (`owned-stay`, before 2026-12-22 `owned-idle`) | the same collection after the client left deleted the path |
 | pynixd's own pass in the successor spares a running build's input (`owned-policy`) | the same pass after the build deleted the input |
 | A store setting that moves nothing hands over (`owned-policy`, `gc_max_age`) | "the local store's settings change; restarting pynixd.service instead" |
 
@@ -387,19 +387,26 @@ limit. Now the drain gives each idle Unix session to the successor, once a secon
   `SO_PEERCRED` for the client's role again. The roots file keeps its name with the old pid: Nix's collector and
   pynixd's judge a file by its lock (`findTempRoots`), and the lock belongs to the open file, which both
   descriptors share. So no instant passes with the roots unheld.
-- **The order.** The old process sends `Adopt`; the successor holds the descriptors, reads nothing, and answers
-  `Adopted`. The old process closes its copies with no `shutdown` (anyio's `aclose` sends one, which would end
-  the connection) and lets go of the roots file without unlinking it, then sends `Commit`. Only then does the
-  successor read. A refusal or a closed connection before `Adopted` leaves the session where it was; no
-  timeout decides, so the client never has two readers.
+- **The order.** The old process has stopped its reads (above) and sends `Adopt`; the successor holds the
+  descriptors, reads nothing, and answers `Adopted`. The old process cancels its session, so it reads no more
+  and writes nothing to the client, and sends `Commit`; only then does the successor read. The old session's
+  cleanup then lets go of the roots file without unlinking it and closes its copy of the socket with no
+  `shutdown` (anyio's `aclose` sends one, which would end the connection). A refusal, a closed connection or no
+  `Adopted` in 5 s leaves the session where it was: the successor serves nothing before `Commit`, so the client
+  never has two readers. A refused session is offered again after 1 s, doubling up to 60 s.
 - **What stays.** SSH, reverse and recursive-Nix sessions, a build pod's session, a session whose roots went to
   the daemon, and every session while it runs an op. A successor that predates this reads `Adopt` as a bad
   `Offer` and closes, and the session stays. `drain_moves_sessions = false` turns it off.
+- **Names.** An adopted roots file keeps the name of a pid that is gone, and the pid may come back. A new roots
+  file skips a name whose file a process holds locked, where it unlinked any file of its name as stale.
 
 `tests.upgrade` checks it on both guests (`idle` on the relay, Nix's collector; `owned-idle`, pynixd's): an idle
-client and a busy one move, the old process ends while both stay connected, a collection keeps the idle client's
-path, every op the busy client sent across the switch gets its answer, and once the clients leave the same
-collection deletes the path. Each check failed once with its part taken out, 2026-12-22:
+client and a busy one move, the old process ends while both stay connected on the same socket, the successor
+holds the idle client's roots file, a collection keeps its path, every op the busy client sent across the switch
+gets its answer, the clients move a second time with the roots file named after the first pid, and once the
+clients leave the same collection deletes the path. `stay` and `owned-stay` keep the case where a session stays:
+with `drain_moves_sessions = false`, the old process keeps its client and its roots against the successor's
+collection, and ends once the client leaves. Each check failed once with its part taken out, 2026-12-22:
 
 | Taken out | What failed |
 | --- | --- |
