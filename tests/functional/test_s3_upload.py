@@ -119,7 +119,13 @@ async def _stores(
     shape = shape or S3Shape()
     local = local_store_for(
         make_test_spec(
-            store_id="local", store_path=lab.source, no_probe=True, nix_config=for_test_store(substituters=())
+            store_id="local",
+            store_path=lab.source,
+            no_probe=True,
+            nix_config=for_test_store(substituters=()),
+            # Nix's own CLI made the store, so its paths are in `db.sqlite`: the postgres lane's empty
+            # database would refuse it.
+            postgres=None,
         )
     )
     spec = S3BinaryCacheSpec(

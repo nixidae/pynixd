@@ -116,8 +116,8 @@ def unix_session_uri(server: Server) -> str:
 # ── Store spec factory ────────────────────────────────────────────
 
 
-_SQLITE_ONLY = ("overlay", "read_only", "lower_store", "bucket")
-"""Spec fields whose store keeps SQLite in the postgres lane. A bucket store takes postgres, and no test asks it to."""
+_SQLITE_ONLY = ("overlay", "read_only", "lower_store")
+"""Spec fields whose store keeps SQLite in the postgres lane."""
 
 
 def make_test_spec(

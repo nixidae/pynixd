@@ -58,7 +58,7 @@ from tests._conftest.client_options import set_options
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.ssh_keys import SESSION_SSH_KEYS
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
-from tests.functional.test_gc_max_age import MAX_AGE, STALE_AGE, _backdate, _freeze_tracker
+from tests.functional.test_gc_max_age import MAX_AGE, STALE_AGE, _freeze_tracker, backdate_in
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -355,7 +355,9 @@ async def test_pynixd_s_collector_deletes_garbage_from_the_bucket(tmp_path: Path
     async with _bucket(tmp_path, gc_max_age=MAX_AGE) as bucket:
         _freeze_tracker(bucket.server)
         garbage = await _text(tmp_path, bucket.uri, "garbage")
-        await _backdate(tmp_path / "central", {garbage}, STALE_AGE)
+        db = bucket.server.ctx.db
+        assert db is not None
+        await backdate_in(db, {garbage}, STALE_AGE)
         done = await Collector(bucket.server.ctx).run(PynixdGCAction.EXECUTE)
         left = bucket.narinfo(garbage).exists()
     assert ({str(path) for path in done.store_paths}, left) == ({garbage}, False)

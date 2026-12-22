@@ -32,11 +32,14 @@ from pynixd.store import Store, local_store_for
 from pynixd_store.collect import GCOptions, LinksCleanup
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from pynixd_store.engine import StoreEngine
+from pynixd_store.postgres_db import PostgresBackend
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
+
+    from pynixd_store.local_store_db import LocalStoreDB
 
 STALE_AGE = 7200
 """How old the stale rows claim to be. Older than `gc_max_age` below."""
@@ -106,6 +109,28 @@ async def _backdate(store_path: Path, paths: set[str], age: int) -> None:
             [(path, int(time.time()) - age) for path in sorted(paths)],
         )
         await conn.commit()
+
+
+async def backdate_in(db: LocalStoreDB, paths: set[str], age: int) -> None:
+    """:func:`_backdate` through the store's own database, on either engine.
+
+    The PostgreSQL table keys its rows by ``pathId``, SQLite's by ``path``.
+    """
+    when = int(time.time()) - age
+    if isinstance(db.backend, PostgresBackend):
+        statement = f"""
+INSERT INTO {PATH_ACCESS_TABLE} (pathId, lastReferencedAt)
+SELECT id, %s FROM ValidPaths WHERE path = ANY(%s)
+ON CONFLICT (pathId) DO UPDATE SET lastReferencedAt = excluded.lastReferencedAt
+"""
+        async with db.transaction() as session:
+            await session.execute(statement, (when, sorted(paths)))
+        return
+    async with db.transaction() as session:
+        await session.executemany(
+            f"INSERT OR REPLACE INTO {PATH_ACCESS_TABLE} (path, lastReferencedAt) VALUES (?, ?)",
+            [(path, when) for path in sorted(paths)],
+        )
 
 
 @asynccontextmanager
