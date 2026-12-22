@@ -2,20 +2,31 @@
 
 from __future__ import annotations
 
+import time
+from dataclasses import asdict
+from functools import partial
 from typing import TYPE_CHECKING, ClassVar
 
-from pynixd_store.liveness import walk_labeled_roots
+from anyio.to_thread import run_sync
+
+from nix_daemon_protocol.logs import LogNext
+from pynixd_store.root_labels import label_roots, matches
 
 from ..daemon_extensions.pynixd_roots_report import (
     PynixdRootsReportRequest,
     PynixdRootsReportResponse,
+    RootsReportGroup,
     RootsReportRow,
 )
 from ..serde.auth import Role
+from ..session import current
 from ._base import Handler, read_request
 
 if TYPE_CHECKING:
     from ..serde.context import RequestContext
+
+
+PROGRESS_SECONDS = 5.0
 
 
 class PynixdRootsReportHandler(Handler):
@@ -25,7 +36,7 @@ class PynixdRootsReportHandler(Handler):
 
     async def handle(self, ctx: RequestContext) -> object | None:
         """Decode PynixdRootsReport request, verify admin auth, attribute storage."""
-        await read_request(PynixdRootsReportRequest, ctx.proxy.read_context)
+        req = await read_request(PynixdRootsReportRequest, ctx.proxy.read_context)
 
         if ctx.role < Role.ADMIN:
             await ctx.proxy.send_error(
@@ -38,19 +49,53 @@ class PynixdRootsReportHandler(Handler):
         db = store.db
         if layout is None or db is None:
             return PynixdRootsReportResponse(rows=[])
-        labeled = walk_labeled_roots(layout.state_dir, str(layout.store_dir), host_root=layout.host_root)
-        report = await db.query_roots_report([(label, sorted(seeds)) for label, seeds in labeled])
+        await _say("reading the roots")
+        walk = partial(label_roots, layout.state_dir, str(layout.store_dir), host_root=layout.host_root)
+        roots = await run_sync(walk)
+        now = time.time()
+        older_than = req.older_than if req.has_older_than else None
+        gone = {root for root in roots if matches(root, req.without, older_than, now)}
+        report = await db.query_roots_report(roots, selected=gone, progress=_Progress().step)
         if report is None:
-            return PynixdRootsReportResponse(rows=[])
+            await ctx.proxy.send_error(
+                "The store's database cannot answer the roots report; the journal has the reason."
+            )
+            return None
         return PynixdRootsReportResponse(
             rows=[
                 RootsReportRow(
-                    label=row.label,
-                    full_paths=row.full_paths,
-                    full_bytes=row.full_bytes,
-                    exclusive_paths=row.exclusive_paths,
-                    exclusive_bytes=row.exclusive_bytes,
+                    label=row.root.label,
+                    group=row.root.group,
+                    since=row.root.since or 0,
+                    matched=row.root in gone,
+                    **asdict(row.storage),
                 )
-                for row in report
+                for row in report.roots
             ],
+            groups=[
+                RootsReportGroup(name=group.name, roots=group.roots, since=group.since or 0, **asdict(group.storage))
+                for group in report.groups
+            ],
+            freed_paths=report.selected.exclusive_paths,
+            freed_bytes=report.selected.exclusive_bytes,
         )
+
+
+async def _say(text: str) -> None:
+    """A progress line to the session's client: the report takes minutes on a big store."""
+    client = current().client
+    if client is not None:
+        await client.send(LogNext(text=text))
+
+
+class _Progress:
+    """Says how many closures are done, every :data:`PROGRESS_SECONDS`."""
+
+    def __init__(self) -> None:
+        self._said = time.monotonic()
+
+    async def step(self, done: int, steps: int) -> None:
+        now = time.monotonic()
+        if now - self._said >= PROGRESS_SECONDS:
+            self._said = now
+            await _say(f"measured {done} of {steps} roots and groups")

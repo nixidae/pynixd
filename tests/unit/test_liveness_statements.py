@@ -8,7 +8,9 @@ import pytest
 
 from pynixd_store import liveness, register
 from pynixd_store.collect import GCSettings
+from pynixd_store.local_store_db import RootStorage
 from pynixd_store.postgres_db import PostgresBackend
+from pynixd_store.root_labels import LabeledRoot
 
 if TYPE_CHECKING:
     from pynixd_store.local_store_db import LocalStoreDB
@@ -222,15 +224,27 @@ async def test_a_check_files_its_streak(store_db: LocalStoreDB) -> None:
 
 async def test_the_report_counts_full_and_exclusive_storage(store_db: LocalStoreDB) -> None:
     await _store(store_db)
-    report = await store_db.query_roots_report([("a", [HELLO]), ("b", [HELLO]), ("c", [DEAD]), ("d", [LIBC])])
+    report = await store_db.query_roots_report(
+        [
+            LabeledRoot("a", "links", frozenset({HELLO})),
+            LabeledRoot("b", "links", frozenset({HELLO})),
+            dead := LabeledRoot("c", "links", frozenset({DEAD})),
+            LabeledRoot("d", "processes", frozenset({LIBC})),
+        ],
+        selected=[dead],
+    )
     assert report is not None
-    found = {r.label: (r.full_paths, r.full_bytes, r.exclusive_paths, r.exclusive_bytes) for r in report}
-    assert found == {
-        "a": (4, 4 * SIZE, 0, 0),
-        "b": (4, 4 * SIZE, 0, 0),
-        "c": (1, SIZE, 1, SIZE),
-        "d": (1, SIZE, 0, 0),
+    assert {row.root.label: row.storage for row in report.roots} == {
+        "a": RootStorage(4, 4 * SIZE, 0, 0),
+        "b": RootStorage(4, 4 * SIZE, 0, 0),
+        "c": RootStorage(1, SIZE, 1, SIZE),
+        "d": RootStorage(1, SIZE, 0, 0),
     }
-    again = await store_db.query_roots_report([("c", [DEAD])])
+    assert {group.name: group.storage for group in report.groups} == {
+        "links": RootStorage(5, 5 * SIZE, 4, 4 * SIZE),
+        "processes": RootStorage(1, SIZE, 0, 0),
+    }
+    assert (report.selected.exclusive_paths, report.selected.exclusive_bytes) == (1, SIZE)
+    again = await store_db.query_roots_report([dead])
     assert again is not None
-    assert [(r.label, r.exclusive_paths) for r in again] == [("c", 1)]
+    assert [(row.root.label, row.storage.exclusive_paths) for row in again.roots] == [("c", 1)]

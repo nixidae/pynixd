@@ -112,7 +112,7 @@ class HostRootError(RuntimeError):
     """``roots_host_root`` names no host: every outside root would read as missing, and its closure as dead."""
 
 
-def _on_host(path: Path, host_root: Path | None) -> Path:
+def on_host(path: Path, host_root: Path | None) -> Path:
     """Where the walk reads *path*, an absolute path in the host's namespace."""
     return path if host_root is None else host_root / path.relative_to("/")
 
@@ -127,7 +127,7 @@ def check_host_root(host_root: Path | None, store_dir: str) -> None:
     """
     if host_root is None:
         return
-    target = _readlink(_on_host(Path("/run/current-system"), host_root))
+    target = _readlink(on_host(Path("/run/current-system"), host_root))
     store_path = None if target is None else _store_path_of(str(target), store_dir)
     if store_path is None or not os.path.isdir(store_path):
         raise HostRootError(f"{host_root}/run/current-system names no store path under {store_dir}: {target}")
@@ -169,10 +169,10 @@ def _walk_link(
             found[str(link)] = (store_path, kind)
         return
     resolved = Path(os.path.normpath(target if target.is_absolute() else link.parent / target))
-    on_host = _on_host(resolved, host_root)
-    if not on_host.is_symlink():
+    read_at = on_host(resolved, host_root)
+    if not read_at.is_symlink():
         return
-    second = _readlink(on_host)
+    second = _readlink(read_at)
     if second is not None and second.is_absolute() and (store_path := _store_path_of(str(second), store_dir)):
         found[str(resolved)] = (store_path, kind)
 
@@ -290,7 +290,7 @@ def _walk_runtime_roots(proc_dir: Path, roots: Labeled, store_dir: str) -> None:
             roots.setdefault(content, set()).add(str(kernel_file))
 
 
-def _walk_temp_roots_grouped(
+def walk_temp_roots_grouped(
     state_dir: Path, *, every_name: bool = False, reap: bool = True
 ) -> tuple[dict[str, set[str]], list[str]]:
     """Temporary roots by owning file, plus the files reaped.
@@ -363,7 +363,7 @@ def _walk_temp_roots(state_dir: Path, roots: set[str]) -> int:
     and names no process file carries -- are left alone. Nix itself throws
     on those; the mirror neither seeds nor reaps what it cannot attribute.
     """
-    grouped, reaped = _walk_temp_roots_grouped(state_dir)
+    grouped, reaped = walk_temp_roots_grouped(state_dir)
     for seeds in grouped.values():
         roots.update(seeds)
     return len(reaped)
@@ -453,42 +453,11 @@ def walk_volatile(state_dir: Path, store_dir: str, proc_dir: Path | None = None)
     return {path for target in targets if (path := _store_path_of(target, store_dir)) is not None}
 
 
-def walk_labeled_roots(
-    state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, host_root: Path | None
-) -> list[tuple[str, set[str]]]:
-    """Every root with its name: stable links, temp files, and ``proc`` as one.
-
-    A root here is a label and the store paths it names directly; the
-    storage report closes each one over references. Stable links label by
-    kind and path under the state dir, a temp file labels by its name --
-    its owner's pid -- and every process seed shares the ``proc`` label,
-    because per-pid process roots would flap with every fork. A root is
-    practically a pointer to store paths; the labels only say which
-    pointer each seed set came from.
-    """
-    labeled: list[tuple[str, set[str]]] = []
-    for link, (target, kind) in walk_stable(state_dir, store_dir, host_root=host_root).items():
-        # The intermediate of an indirect root can live anywhere: a
-        # home-directory binary registered `--indirect` resolves through a
-        # link outside the state dir, and `relative_to` raises on those.
-        # The absolute path still names the root exactly.
-        try:
-            name = str(Path(link).relative_to(state_dir))
-        except ValueError:
-            name = link
-        labeled.append((f"{kind}:{name}", {target}))
-    prefix = store_dir + "/"
-    grouped, _reaped = _walk_temp_roots_grouped(state_dir)
-    for name, seeds in grouped.items():
-        kept = {seed for seed in seeds if seed.startswith(prefix)}
-        if kept:
-            labeled.append((f"temproot:{name}", kept))
+def walk_runtime_paths(store_dir: str, proc_dir: Path | None = None) -> set[str]:
+    """The store paths the running processes and the kernel's own files name."""
     targets: Labeled = {}
     _walk_runtime_roots(proc_dir if proc_dir is not None else Path("/proc"), targets, store_dir)
-    proc = {path for target in targets if (path := _store_path_of(target, store_dir)) is not None}
-    if proc:
-        labeled.append(("proc", proc))
-    return labeled
+    return {path for target in targets if (path := _store_path_of(target, store_dir)) is not None}
 
 
 def unlink_stale_auto_roots(
@@ -522,7 +491,7 @@ def unlink_stale_auto_roots(
         if target is None or str(target).startswith(store_dir + "/"):
             continue
         resolved = os.path.normpath(link.parent / target)
-        if os.path.lexists(_on_host(Path(resolved), host_root)):
+        if os.path.lexists(on_host(Path(resolved), host_root)):
             continue
         log.info("removing_stale_gc_root", link=str(link), target=resolved)
         try:
@@ -565,7 +534,7 @@ def walk_root_sources(
         if (runtime_path := _store_path_of(target, store_dir)) is not None:
             runtime.setdefault(runtime_path, set()).update(links)
     temporary: Labeled = {}
-    grouped, reaped = _walk_temp_roots_grouped(state_dir, every_name=True, reap=reap)
+    grouped, reaped = walk_temp_roots_grouped(state_dir, every_name=True, reap=reap)
     for name, seeds in grouped.items():
         for seed in seeds:
             if _store_path_of(seed, store_dir) == seed:

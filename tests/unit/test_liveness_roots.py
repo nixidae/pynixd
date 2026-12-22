@@ -32,11 +32,11 @@ from pynixd_store.liveness import (
     read_snapshot,
     refresh_roots,
     unlink_stale_auto_roots,
-    walk_labeled_roots,
     walk_stable,
     walk_volatile,
     write_snapshot,
 )
+from pynixd_store.root_labels import LabeledRoot, label_roots, link_group, matches
 from pynixd_store.sqlite_db import SqliteDatabase
 from tests.unit.temp_root_owner import live_temp_root
 
@@ -392,7 +392,7 @@ def test_swapped_name_is_neither_seeded_nor_unlinked(tmp_path: Path) -> None:
         os.close(fd)
 
 
-def test_walk_labeled_roots_names_each_shape(tmp_path: Path) -> None:
+def test_label_roots_names_each_shape(tmp_path: Path) -> None:
     """Links by kind and path, temp files by owner, processes as one `proc`.
 
     A root is a label on a seed set: the report closes each one, so the
@@ -403,18 +403,68 @@ def test_walk_labeled_roots_names_each_shape(tmp_path: Path) -> None:
     state, proc, _auto, paths = _layout(tmp_path)
     content = f"{paths['b']}\x00{paths['d']}\x00".encode()
     with live_temp_root(state, "999", content):
-        labeled = walk_labeled_roots(state, str(tmp_path / "store"), proc, host_root=None)
+        roots = label_roots(state, str(tmp_path / "store"), proc, host_root=None)
 
-    by_label = {label: seeds for label, seeds in labeled}
+    by_label = {root.label: root.seeds for root in roots}
     assert by_label["gcroot:gcroots/auto/direct"] == {paths["a"]}
     assert by_label["gcroot:gcroots/auto/sub/nested"] == {paths["b"]}
     assert by_label["gcroot:gcroots/auto/rel-target"] == {paths["c"]}
     assert by_label["profile:profiles/profile"] == {paths["a"]}
     assert by_label["temproot:999"] == {paths["b"], paths["d"]}
     assert {f"{paths['c']}-prog", paths["a"]} <= by_label["proc"]
+    link = os.lstat(state / "gcroots" / "auto" / "direct")  # noqa: ASYNC240 -- test assertion
+    since = {root.label: root.since for root in roots}
+    assert since["gcroot:gcroots/auto/direct"] == int(link.st_mtime)
 
 
-def test_walk_labeled_roots_labels_an_escaped_intermediate(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("name", "group"),
+    [
+        ("profiles/system-12-link", "system generations"),
+        ("/run/current-system", "running system"),
+        ("/run/booted-system", "running system"),
+        ("profiles/per-user/u/profile-3-link", "profile profiles/per-user/u/profile"),
+        (
+            "/home/u/.local/state/nix/profiles/home-manager-9-link",
+            "profile /home/u/.local/state/nix/profiles/home-manager",
+        ),
+        ("/home/u/code/result", "result links"),
+        ("/home/u/code/result-dev", "result links"),
+        ("/home/u/code/.direnv/nix-profile-abc", "direnv"),
+        ("/home/u/results.d/tool", "other links"),
+        ("gcroots/auto/abc", "other links"),
+    ],
+)
+def test_a_link_goes_with_its_kind(name: str, group: str) -> None:
+    assert link_group(name) == group
+
+
+@pytest.mark.parametrize(
+    ("globs", "older_than", "taken"),
+    [
+        ([], None, set()),
+        (["*/result"], None, {"old", "new", "undated"}),
+        (["gcroot:/home/old/*"], None, {"old"}),
+        (["/home/new/result", "/home/old/result"], None, {"old", "new"}),
+        ([], 500, {"old", "profile"}),
+        (["*/result"], 500, {"old"}),
+    ],
+)
+def test_a_what_if_takes_the_roots_it_names(globs: list[str], older_than: int | None, taken: set[str]) -> None:
+    """A root with no known age is never old: the answer must not promise its bytes."""
+    roots = {
+        name: LabeledRoot(label, "", frozenset(), since)
+        for name, label, since in (
+            ("old", "gcroot:/home/old/result", 1000),
+            ("new", "gcroot:/home/new/result", 1900),
+            ("undated", "gcroot:/home/undated/result", None),
+            ("profile", "profile:profiles/system-1-link", 1000),
+        )
+    }
+    assert {name for name, root in roots.items() if matches(root, globs, older_than, 2000)} == taken
+
+
+def test_label_roots_labels_an_escaped_intermediate(tmp_path: Path) -> None:
     """An indirect root through a link outside the state dir keeps its absolute name.
 
     `walk_stable` attributes the intermediate (`gc.cc:275`), and an
@@ -439,7 +489,7 @@ def test_walk_labeled_roots_labels_an_escaped_intermediate(tmp_path: Path) -> No
     (outside / "tool").symlink_to(target)
     (state / "gcroots" / "auto" / "ind").symlink_to(outside / "tool")
 
-    labeled = walk_labeled_roots(state, str(store), tmp_path / "nproc", host_root=None)
+    labeled = [(root.label, root.seeds) for root in label_roots(state, str(store), tmp_path / "nproc", host_root=None)]
 
     assert labeled == [(f"gcroot:{outside / 'tool'}", {str(target)})]
 
