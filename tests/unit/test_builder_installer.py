@@ -151,36 +151,42 @@ def test_the_installer_puts_the_lease_where_the_guard_reads_it() -> None:
     )
 
 
-GUARD_PID = 4242
-
-
 def _clients(*rows: dict[str, object]) -> str:
     return StateReport(clients=[ClientRow.model_validate(row) for row in rows]).model_dump_json(exclude_none=True)
 
 
 BUILDING = {"transport": "ssh", "user": "root", "connected_s": 900.0, "op": "BuildDerivation", "op_s": 808.0}
 IDLE = {"transport": "ssh", "user": "root", "connected_s": 900.0}
-ASKING = {"transport": "unix", "user": "root", "pid": GUARD_PID, "connected_s": 0.1, "op": "PynixdState", "op_s": 0.0}
+ASKING = {"transport": "unix", "user": "root", "connected_s": 0.1, "op": "PynixdState", "op_s": 0.0, "watching": True}
+HEALTH = {
+    "transport": "reverse",
+    "user": "reverse-initiator",
+    "connected_s": 900.0,
+    "op": "PynixdHostHealthStream",
+    "op_s": 900.0,
+    "watching": True,
+}
 
 
 @pytest.mark.parametrize(
     ("state", "serving"),
     [
-        (_clients(BUILDING, ASKING), True),
-        (_clients(IDLE, ASKING), False),
+        (_clients(BUILDING, HEALTH, ASKING), True),
+        (_clients(IDLE, HEALTH, ASKING), False),
         (_clients(), False),
         (None, False),
         ("", False),
         ("[]", False),
     ],
-    ids=["an operation", "an idle session", "no session", "no answer", "empty", "not an object"],
+    ids=["an operation", "only watching", "no session", "no answer", "empty", "not an object"],
 )
 def test_pynixd_serving_an_operation_keeps_the_builder(state: str | None, serving: bool) -> None:
     """nixidae/nixidae#2045: Nix registers a large output as root and writes nothing for minutes.
 
-    The guard's own `pynixd state` is an operation too, and does not count.
+    A controller's health stream and the guard's own `pynixd state` only watch: a hung controller holds its stream
+    open, and the guard must still end the builder.
     """
-    assert guard.serving(state, GUARD_PID) is serving
+    assert guard.serving(state) is serving
 
 
 def test_quiet_is_zero_while_pynixd_serves_an_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -188,12 +194,12 @@ def test_quiet_is_zero_while_pynixd_serves_an_operation(tmp_path: Path, monkeypa
     monkeypatch.setattr(guard, "DB_FILES", ())
     monkeypatch.setattr(guard, "SEEN", tmp_path / "build-seen")
     monkeypatch.setattr(guard, "LEASE", tmp_path / "lease.json")
-    answer: list[tuple[str | None, int]] = [(None, 0)]
+    answer: list[str | None] = [None]
     monkeypatch.setattr(guard, "read_state", lambda _pynixd: answer[0])
     assert guard.quiet(tmp_path / "pynixd") > 1.0
-    answer[0] = (_clients(BUILDING), GUARD_PID)
+    answer[0] = _clients(BUILDING)
     assert guard.quiet(tmp_path / "pynixd") == 0.0
-    answer[0] = (_clients(IDLE), GUARD_PID)
+    answer[0] = _clients(IDLE)
     assert guard.quiet(tmp_path / "pynixd") < 1.0, "quiet counts from the last time the guard saw an operation"
 
 
@@ -202,14 +208,18 @@ def test_the_guard_asks_the_pynixd_the_installer_puts_in_the_profile() -> None:
 
 
 def test_a_pynixd_that_is_not_there_answers_nothing(tmp_path: Path) -> None:
-    assert guard.read_state(tmp_path / "pynixd")[0] is None
+    assert guard.read_state(tmp_path / "pynixd") is None
 
 
-def test_a_pynixd_that_fails_answers_nothing(tmp_path: Path) -> None:
+def test_a_pynixd_that_fails_answers_nothing_and_the_journal_says_why(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A query that fails reads as quiet: the reason must reach the journal, or a guard that never asks goes unseen."""
     failing = tmp_path / "pynixd"
-    failing.write_text("#!/bin/sh\necho '{\"clients\": []}'\nexit 1\n")
+    failing.write_text("#!/bin/sh\necho '{\"clients\": []}'\necho 'pynixd: no pynixd daemon found' >&2\nexit 1\n")
     failing.chmod(0o755)
-    assert guard.read_state(failing)[0] is None
+    assert guard.read_state(failing) is None
+    assert "no pynixd daemon found" in capsys.readouterr().err
 
 
 def test_process_uids_reads_proc(tmp_path: Path) -> None:

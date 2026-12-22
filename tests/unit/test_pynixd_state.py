@@ -18,6 +18,7 @@ from pynixd import metrics, state as state_collector
 from pynixd.build_queue import BuildQueue
 from pynixd.config import PynixdSettings
 from pynixd.context import PynixdContext
+from pynixd.daemon_extensions.pynixd_host_health import PynixdHostHealthStreamRequest
 from pynixd.daemon_extensions.pynixd_state import PynixdStateRequest
 from pynixd.exceptions import OpNotImplementedError
 from pynixd.handlers.pynixd_state import PynixdStateHandler, _federated_sections, _query_one
@@ -309,6 +310,27 @@ async def test_clients_name_the_operation_each_session_runs() -> None:
 
     assert [(row.user, row.op) for row in rows] == [("alice", "BuildPaths"), ("bob", None)]
     assert (rows[0].op_s or 0) >= 30
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("op", "watching"),
+    [
+        (PynixdHostHealthStreamRequest.name, True),
+        (PynixdStateRequest.name, True),
+        ("BuildDerivation", False),
+        ("QueryPathInfo", False),
+    ],
+)
+async def test_an_operation_that_only_watches_the_machine_says_so(op: str, watching: bool) -> None:
+    """A controller holds a health stream open for as long as it is connected, so it is no work. nixidae/nixidae#2045."""
+    ctx = _ctx()
+    now = time.monotonic()
+    ctx.sessions.track(cast("Any", _FakeSession("reverse", "reverse-initiator", now - 60, (op, now - 60))))
+
+    [row] = state_collector.collect(cast("PynixdContext", ctx), ["clients"]).clients or []
+
+    assert row.watching is watching
 
 
 def test_a_provisioned_row_with_no_notice_survives_the_daemons_answer() -> None:

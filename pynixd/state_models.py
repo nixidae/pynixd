@@ -69,6 +69,9 @@ class ClientRow(_Model):
     connected_s: float
     op: str | None = None
     op_s: float | None = None
+    watching: bool = False
+    """Whether :attr:`op` only watches this machine: a peer's health stream, a state query. It holds no work, and a
+    controller holds its health stream open for as long as it is connected (nixidae/nixidae#2045)."""
 
 
 class UpstreamRow(_Model):

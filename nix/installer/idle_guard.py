@@ -9,7 +9,9 @@ machine launched to terminate on shutdown then costs nothing.
 A build process is not all of a build: Nix registers the output as root
 after it ends, and for a large tree writes nothing for longer than the limit
 (nixidae/nixidae#2045). The operation that waits for it stays in flight in
-pynixd, which `pynixd state` reports.
+pynixd, which `pynixd state` reports. An operation it marks `watching`
+does not count: a controller holds its health stream open while connected,
+also when it hangs, and this guard exists for that controller.
 
 A controller that admits the builder sends its idle limit (`pynixd-lease`),
 and the builder's pynixd writes it to `LEASE`. The guard then ends the
@@ -60,8 +62,8 @@ def building(uids: Iterable[int]) -> bool:
     return any(FIRST_BUILD_UID <= uid < FIRST_BUILD_UID + BUILD_UIDS for uid in uids)
 
 
-def serving(state: str | None, own_pid: int) -> bool:
-    """Whether `pynixd state --section clients` names an operation in flight, the guard's own request aside."""
+def serving(state: str | None) -> bool:
+    """Whether `pynixd state --section clients` names an operation in flight that does more than watch."""
     if state is None:
         return False
     try:
@@ -69,29 +71,36 @@ def serving(state: str | None, own_pid: int) -> bool:
     except (ValueError, AttributeError):
         return False
     return any(
-        isinstance(client, dict) and client.get("op") is not None and client.get("pid") != own_pid for client in clients
+        isinstance(client, dict) and client.get("op") is not None and not client.get("watching") for client in clients
     )
 
 
-def read_state(pynixd: Path | None) -> tuple[str | None, int]:
-    """pynixd's clients as JSON, and the pid that asked; ``None`` when there is no pynixd to ask or it does not answer."""
+def read_state(pynixd: Path | None) -> str | None:
+    """pynixd's clients as JSON; ``None``, with the reason on stderr, when there is none to ask or it does not answer.
+
+    A failed query reads as quiet, so its reason goes to the journal each time: otherwise a guard that never
+    gets an answer looks the same as one that sees nothing to wait for.
+    """
     if pynixd is None:
-        return None, 0
+        return None
     try:
-        with subprocess.Popen(
+        answer = subprocess.run(
             [str(pynixd), "state", "--json", "--section", "clients"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
             text=True,
-        ) as asking:
-            try:
-                out, _ = asking.communicate(timeout=STATE_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                asking.kill()
-                return None, asking.pid
-    except OSError:
-        return None, 0
-    return (out if asking.returncode == 0 else None), asking.pid
+            timeout=STATE_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"pynixd-idle-guard: {pynixd} state gave no answer in {STATE_TIMEOUT:g} s", file=sys.stderr)
+        return None
+    except OSError as error:
+        print(f"pynixd-idle-guard: {pynixd} state: {error}", file=sys.stderr)
+        return None
+    if answer.returncode != 0:
+        print(f"pynixd-idle-guard: {pynixd} state exited {answer.returncode}: {answer.stderr.strip()}", file=sys.stderr)
+        return None
+    return answer.stdout
 
 
 def quiet_for(now: float, booted: float, changes: Iterable[float]) -> float:
@@ -140,7 +149,7 @@ def _mtimes(paths: Iterable[Path]) -> list[float]:
 def quiet(pynixd: Path | None = None) -> float:
     """Seconds this machine has been quiet; 0 while a build runs or pynixd serves an operation."""
     now = time.time()
-    if building(process_uids()) or serving(*read_state(pynixd)):
+    if building(process_uids()) or serving(read_state(pynixd)):
         SEEN.parent.mkdir(parents=True, exist_ok=True)
         SEEN.touch()
         return 0.0

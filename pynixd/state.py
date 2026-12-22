@@ -15,9 +15,11 @@ import gc
 import time
 import tracemalloc
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from . import metrics
+from .daemon_extensions.pynixd_host_health import PynixdHostHealthStreamRequest
+from .daemon_extensions.pynixd_state import PynixdStateRequest
 from .state_models import (
     Allocation,
     Benchmark,
@@ -149,6 +151,10 @@ def pending_reasons(scheduler: Scheduler) -> Counter[WaitReason]:
     )
 
 
+WATCHING_OPS: Final = frozenset({PynixdHostHealthStreamRequest.name, PynixdStateRequest.name})
+""":attr:`ClientRow.watching` operations: they read this machine and change nothing."""
+
+
 def _clients_section(ctx: PynixdContext) -> list[ClientRow]:
     """Every live session, and the operation it runs now. Issue #92."""
     now = time.monotonic()
@@ -161,6 +167,7 @@ def _clients_section(ctx: PynixdContext) -> list[ClientRow]:
             connected_s=round(now - proxy.connected_at, 1),
             op=None if proxy.current_op is None else proxy.current_op[0],
             op_s=None if proxy.current_op is None else round(now - proxy.current_op[1], 1),
+            watching=proxy.current_op is not None and proxy.current_op[0] in WATCHING_OPS,
         )
         for proxy in ctx.sessions.proxies()
     ]
