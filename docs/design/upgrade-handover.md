@@ -358,6 +358,17 @@ between pods: the input for HA on Kubernetes (nixidae/nixidae#1407).
 | Unclean-stop marker (`unclean.MARKER`) | the successor found the old process's heartbeat and checked the store as after a crash; the old process's clean stop removed the marker under the running successor | a successor skips the check (`EngineStore.predecessor_runs`); a draining process keeps the marker (`successor_runs`); each process writes its own temporary file | — |
 | SQLite (`db.sqlite`, WAL) | two writers | `BEGIN IMMEDIATE` serialises them, as with Nix's CLI beside a daemon | yes (SQLite's locks) |
 
+`tests.upgrade` runs these as the `owned` guest's phases. Each check failed once with its fix taken out, 2026-12-22:
+
+| Check (phase) | With the fix taken out |
+| --- | --- |
+| A managed store hands over (`owned-handover`) | "pynixd manages the local store; restarting pynixd.service instead" |
+| The successor builds under the unit, not `.control` (`owned-handover`) | the build ran in `pynixd.service/.control/build-603-12` |
+| The marker stays, and the successor checks nothing (`owned-handover`) | both checks failed |
+| An idle client's temporary root holds against a collection through the successor (`owned-idle`) | the same collection after the client left deleted the path |
+| pynixd's own pass in the successor spares a running build's input (`owned-policy`) | the same pass after the build deleted the input |
+| A store setting that moves nothing hands over (`owned-policy`, `gc_max_age`) | "the local store's settings change; restarting pynixd.service instead" |
+
 Owner's answers, 2026-11-18:
 
 - Drain limit: a setting, default 24 h. At the limit the old process closes as today, and what it still holds dies.
