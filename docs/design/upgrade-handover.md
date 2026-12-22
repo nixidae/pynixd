@@ -513,7 +513,7 @@ advisory lock can stay as the fast path while both ends are alive.
   the pod, whose session dies with it and which does not reconnect. Option B stays the way to save the builder's
   time, later.
 
-### The lease (design, 2026-12-23; not implemented)
+### The lease (2026-12-23)
 
 **The row.** `PynixdLease (name, holder, epoch, expires)` in the store's own PostgreSQL database, one row. The lease
 code creates the table, not a migration: a standby must not migrate, and it needs the table before it can wait. The
@@ -596,19 +596,34 @@ readiness period.
 a write transaction that holds `FOR KEY SHARE` makes a take wait, and a renew does not wait; an autocommit write
 fails; a long write transaction does not delay a renew. Each with a control that turns the fence off.
 
-**The test, in vivarium.** PostgreSQL and an S3 server on one guest, two pynixd guests with the same configuration,
-and a client. A knob turns off one fence at a time (the local deadline, the database fence), so each control shows
-the other fence alone. The monotonic clock runs under SIGSTOP, so with both fences on the local deadline wins.
+**The test, in vivarium.** `tests.ha-lease`: PostgreSQL and RustFS on one guest, two pynixd guests with the same
+configuration. The lease runs with `ttl` 6 s, `renew` 2 s, `grace` 4 s, `bucket_seconds` 2 s. Two knobs, for tests
+only, turn a fence off: `local_deadline = false` (the instance writes past its deadline, and a refused renew does not
+stop it) and `fence_database = false` (a transaction reads no lease). `tests.ha-lease-control` turns the fence under
+test off, and its phases assert the outcome the fence prevents. Measured 2026-12-23, UML guests, both runs passed:
 
-| Phase | Failure | Passes when | Control |
+| Phase | Failure | `tests.ha-lease` | `tests.ha-lease-control` |
 | --- | --- | --- | --- |
-| `standby` | none | one instance is ready, the other answers `/readyz` 503 and has no SSH listener | |
-| `kill` | SIGKILL of the holder | the other takes over within 25 s plus its open, and reads each path the first added | |
-| `release` | stop of the holder | the other takes over in less than `ttl` | |
-| `pause` | SIGSTOP of the holder past `ttl` + `grace`, then SIGCONT; the local deadline off | the old holder's next write fails with `PX001` and it exits 75; the new holder's rows stay | the database fence off as well: the stale write lands |
-| `partition` | the holder cut from PostgreSQL | it exits by its local deadline; the other takes over | the local deadline off: it serves past the take |
+| `standby` | none | one instance ready; the other answers `/readyz` 503 and opens no store | same |
+| `kill` | SIGKILL of the holder, which stays down | the other takes over in 8.9 s and serves the first one's path from the bucket | same |
+| `release` | stop of the holder | the other takes over in 3.1 s | same |
+| `pause` | SIGSTOP past `ttl` + `grace`, a client add queued, then SIGCONT; local deadline off | the add fails, its path is not valid, `lease_write_refused`, exit 75 | database fence off too: the stale add lands |
+| `partition` | the holder cut off from PostgreSQL | it stops serving 4.2 s after the cut, exits 75; the other takes over | local deadline off: two instances are ready at once |
 
-Then `tests.builder-takeover` against the pair, with the client's store on the two addresses.
+The unit tests (`test_postgres_lease.py`) hold each ordering on two connections, each with a control.
+
+Found by the runs:
+
+- A standby under systemd says READY=1 only when it takes the lease. With a start timeout it is killed, and as part
+  of the boot it holds the boot back: the test's unit has `TimeoutStartSec = infinity` and no `wantedBy`. Kubernetes
+  waits for no such thing.
+- A standby that starts before PostgreSQL answers waits for it (`take` tries again each `renew`): it exited at first.
+- `pause` passed once for the wrong reason: the woken instance's refused renew stopped it before its write reached
+  the database. The `local_deadline` knob now leaves the renew alone too, and the phase checks `lease_write_refused`.
+- A killed holder that systemd starts again competes for the lease and may win it back: correct, as a restarted pod
+  does the same, but no takeover. `kill` keeps it down until the other one holds the lease.
+
+Open: `tests.builder-takeover` against the pair, with the client's store on the two addresses.
 
 ### A pynixd client across a takeover
 

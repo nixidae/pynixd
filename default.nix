@@ -1261,6 +1261,23 @@ let
       }
     );
 
+    # Two pynixd on one bucket store on PostgreSQL: the lease, its takeovers and its fences.
+    # docs/design/upgrade-handover.md, "The lease"; nixidae/nixidae#1407.
+    ha-lease = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/ha-lease {
+        inherit package;
+        inherit vivariumLib;
+      }
+    );
+    # The same with the fence under test off in `pause` and `partition`: both phases must fail.
+    ha-lease-control = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/ha-lease {
+        inherit package;
+        inherit vivariumLib;
+        control = true;
+      }
+    );
+
     # Copies between two guests as deltas, against the NAR route, with a collection during an open delta.
     # nixidae/nixidae#1976.
     delta-transfer = withDefaultNix (
