@@ -22,7 +22,7 @@ from build_helpers import (
     valid,
 )
 from daemon_helpers import as_tester, store_path
-from session_move import root_configurations, sessions_move
+from session_move import root_configurations, sessions_move, sessions_stay
 from vivarium_runner import Machine, Machines
 
 BUILD_SECONDS = 30
@@ -117,7 +117,12 @@ async def handover(vm: Machine, settings: Mapping[str, str], problems: list[str]
 
 async def idle(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
     """Clients connected before the switch move to the successor; pynixd's collector reads the moved roots."""
-    await sessions_move(vm, problems, lambda: switch(vm, "c", problems))
+    await sessions_move(vm, problems, lambda name: switch(vm, name, problems), ("c", "c2"))
+
+
+async def stay(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+    """With moves off the client stays in the old process, and pynixd's collector reads its roots there."""
+    await sessions_stay(vm, problems, lambda name: switch(vm, name, problems), ("stay", "e"))
 
 
 async def policy_collect(vm: Machine, problems: list[str]) -> str:
@@ -187,6 +192,7 @@ PHASES = {
     "owned-handover": handover,
     "owned-idle": idle,
     "owned-policy": policy,
+    "owned-stay": stay,
 }
 
 

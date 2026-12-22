@@ -97,6 +97,7 @@ let
     "rollout"
     "broken"
     "control"
+    "stay"
   ];
 
   # The store pynixd manages itself (`managed = true`), as on dynhetz: two processes serve it during a drain.
@@ -104,7 +105,11 @@ let
     "owned-handover"
     "owned-idle"
     "owned-policy"
+    "owned-stay"
   ];
+
+  # The process that keeps its idle clients, as one that predates the move does: the `stay` phases.
+  stays.services.pynixd.settings.drain_moves_sessions = false;
 
   chain =
     {
@@ -228,6 +233,8 @@ vivariumLib.mkTest {
       };
       c.upgrade.tag = "C";
       d.upgrade.tag = "D";
+      # `idle` moves its clients a second time.
+      d2.upgrade.tag = "D2";
       e.upgrade.tag = "E";
       f.upgrade.tag = "F";
       # As a pynixd from before the hand-over: no control socket.
@@ -244,6 +251,10 @@ vivariumLib.mkTest {
         upgrade.tag = "control";
         upgrade.reload = false;
       };
+      stay = stays // {
+        upgrade.tag = "stay";
+      };
+      h.upgrade.tag = "H";
     };
   };
 
@@ -286,6 +297,12 @@ vivariumLib.mkTest {
         upgrade.tag = "D";
         services.pynixd.settings.stores.local.gc_max_age = 1;
       };
+      # `owned-idle` moves its clients a second time.
+      c2.upgrade.tag = "C2";
+      stay = stays // {
+        upgrade.tag = "stay";
+      };
+      e.upgrade.tag = "E";
     };
   };
 }

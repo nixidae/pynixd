@@ -18,7 +18,7 @@ from build_helpers import (
     until,
     valid,
 )
-from session_move import sessions_move
+from session_move import Switch, sessions_move, sessions_stay
 from vivarium_runner import Machine, Machines
 
 BUILD_SECONDS = 30
@@ -171,20 +171,30 @@ async def control(vm: Machine, builder: Machine, settings: Mapping[str, str], pr
         problems.append(f"the control build did not fail as a restart fails it: rc {rc}: {tail}")
 
 
-async def idle(vm: Machine, _builder: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
-    """4: clients connected before the switch move to the successor; Nix's collector reads the moved roots."""
-
-    async def switch() -> tuple[str, str]:
+def _switcher(vm: Machine, problems: list[str]) -> Switch:
+    async def switch(name: str) -> tuple[str, str]:
         old = await main_pid(vm, "pynixd.service")
-        done = await vm.switch_to("d", check=False)
+        done = await vm.switch_to(name, check=False)
         if done.returncode != 0:
-            problems.append(f"switch exited {done.returncode}")
+            problems.append(f"switch to {name} exited {done.returncode}")
+        # A switch that falls back to a restart queues it: wait for the job, as `tests.switch` does.
+        await vm.wait_until_succeeds('test -z "$(systemctl list-jobs --no-legend)"', timeout=120)
         new = await main_pid(vm, "pynixd.service")
         if new == old:
-            problems.append("the main pid did not move on the switch to d")
+            problems.append(f"the main pid did not move on the switch to {name}")
         return old, new
 
-    await sessions_move(vm, problems, switch)
+    return switch
+
+
+async def idle(vm: Machine, _builder: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+    """4: clients connected before the switch move to the successor; Nix's collector reads the moved roots."""
+    await sessions_move(vm, problems, _switcher(vm, problems), ("d", "d2"))
+
+
+async def stay(vm: Machine, _builder: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+    """With moves off the client stays in the old process, and Nix's collector reads its roots there."""
+    await sessions_stay(vm, problems, _switcher(vm, problems), ("stay", "h"))
 
 
 async def again(vm: Machine, builder: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
@@ -269,6 +279,7 @@ PHASES = {
     "rollout": rollout,
     "broken": broken,
     "control": control,
+    "stay": stay,
 }
 
 

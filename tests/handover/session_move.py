@@ -77,37 +77,32 @@ async def _feed(vm: Machine) -> None:
     await background(vm, "feeder", loop)
 
 
-async def sessions_move(
-    vm: Machine,
-    problems: list[str],
-    switch: Callable[[], Awaitable[tuple[str, str]]],
-) -> None:
-    """An idle client and a busy one move to the successor: the old process ends while both stay connected.
+type Switch = Callable[[str], Awaitable[tuple[str, str]]]
+"""Switch the guest to a configuration by name: the main pid before and after."""
 
-    The idle client holds a path by a temporary root alone. Across the move and the old process's end, a
-    collection keeps it; once the client is gone, the same collection deletes it (the control).
-    """
-    await _repl(vm, "idle")
+
+async def _hold(vm: Machine, unit: str, problems: list[str]) -> str | None:
+    """Start a repl in *unit* that holds a new path by a temporary root alone: the path, or None."""
+    await _repl(vm, unit)
     # `toFile` adds the path through the session, which roots it in pynixd's file in both cells. Not `storePath`:
     # Nix's `ensurePath` roots nothing for a valid path (`entry-points.cc:27`), so on the relay nothing held it.
-    name = f"moved-held-{time.time_ns()}"
-    await vm.succeed(f'echo \'builtins.toFile "{name}" "{name}"\' >> /tmp/idle.in')
-    if await until(lambda: _says(vm, "idle", f"-{name}"), 60) is None:
-        problems.append(f"the idle repl did not answer before the switch: {await read(vm, '/tmp/idle.out')}")
-        return
-    held = _path_named(await read(vm, "/tmp/idle.out"), name)
-    print(f"[test] the idle client holds {held}")
-    await _repl(vm, "busy")
-    await _feed(vm)
-    if await until(lambda: _says(vm, "busy", "/nix/store/"), 60) is None:
-        problems.append(f"the busy repl did not answer before the switch: {await read(vm, '/tmp/busy.out')}")
-        return
-    connections = {unit: await _connections(vm, unit) for unit in ("idle", "busy")}
-    print(f"[test] client connections: {connections}")
+    name = f"{unit}-held-{time.time_ns()}"
+    await vm.succeed(f'echo \'builtins.toFile "{name}" "{name}"\' >> /tmp/{unit}.in')
+    if await until(lambda: _says(vm, unit, f"-{name}"), 60) is None:
+        problems.append(f"the {unit} repl did not answer before the switch: {await read(vm, f'/tmp/{unit}.out')}")
+        return None
+    held = _path_named(await read(vm, f"/tmp/{unit}.out"), name)
+    print(f"[test] the {unit} client holds {held}")
+    return held
 
-    old, new = await switch()
+
+async def _moved(vm: Machine, switch: Switch, target: str, units: list[str], held: str, problems: list[str]) -> bool:
+    """Switch to *target*: the old process ends, each client keeps its socket, and the successor holds *held*."""
+    connections = {unit: await _connections(vm, unit) for unit in units}
+    print(f"[test] client connections: {connections}")
+    old, new = await switch(target)
     if new == old:
-        return
+        return False
     waited = await until(lambda: _gone(vm, old), MOVE_SECONDS)
     print(f"[test] the old process {old} ended after {waited} s")
     if waited is None:
@@ -123,6 +118,26 @@ async def sessions_move(
             problems.append(f"the journal says {failure}")
     if not await _holds(vm, new, held):
         problems.append(f"the successor {new} holds no roots file that names {held}")
+    return True
+
+
+async def sessions_move(vm: Machine, problems: list[str], switch: Switch, targets: tuple[str, str]) -> None:
+    """An idle client and a busy one move to the successor: the old process ends while both stay connected.
+
+    The idle client holds a path by a temporary root alone. Across the move and the old process's end, a
+    collection keeps it; it moves once more, with the roots file named after the first pid; once the client is
+    gone, the same collection deletes it (the control).
+    """
+    held = await _hold(vm, "idle", problems)
+    if held is None:
+        return
+    await _repl(vm, "busy")
+    await _feed(vm)
+    if await until(lambda: _says(vm, "busy", "/nix/store/"), 60) is None:
+        problems.append(f"the busy repl did not answer before the switch: {await read(vm, '/tmp/busy.out')}")
+        return
+    if not await _moved(vm, switch, targets[0], ["idle", "busy"], held, problems):
+        return
 
     await collect(vm, problems)
     if not await valid(vm, held):
@@ -142,6 +157,15 @@ async def sessions_move(
             f"the busy client got {len(fed) - len(missing)} of {len(fed)} answers; first missing {missing[:3]}"
         )
     print(f"[test] the busy client asked {len(fed)} paths")
+    # A second move: the roots file is named after a pid that is gone now.
+    if await _moved(vm, switch, targets[1], ["idle", "busy"], held, problems):
+        await collect(vm, problems)
+        if not await valid(vm, held):
+            problems.append("after a second move, the collection deleted the path the client holds")
+        sw = (await vm.succeed("readlink -f /run/current-system/sw")).stdout.strip()
+        await _ask(vm, "idle", sw)
+        if await until(lambda: _says(vm, "idle", sw), 60) is None:
+            problems.append(f"after a second move the idle client got no answer: {await read(vm, '/tmp/idle.out')}")
     for unit in ("idle", "busy"):
         if errors := _errors(await read(vm, f"/tmp/{unit}.out")):
             problems.append(f"the {unit} client saw errors: {errors[:3]}")
@@ -153,6 +177,44 @@ async def sessions_move(
     await collect(vm, problems)
     if await valid(vm, held):
         problems.append("the collection kept the path with no client: it proves nothing about the temporary root")
+
+
+async def sessions_stay(vm: Machine, problems: list[str], switch: Switch, targets: tuple[str, str]) -> None:
+    """With moves off, the old process keeps its idle client: its root holds against the successor's collection.
+
+    *targets* are a configuration with ``drain_moves_sessions = false``, then any other. Sessions stay in the old
+    process this way also while they run an op, over SSH, and with a successor that predates the move.
+    """
+    stays, after = targets
+    await switch(stays)
+    held = await _hold(vm, "stay", problems)
+    if held is None:
+        return
+    connections = await _connections(vm, "stay")
+    old, new = await switch(after)
+    if new == old:
+        return
+    await collect(vm, problems)
+    if not await valid(vm, held):
+        problems.append("the successor collected a path the old process's client holds")
+    if not await _holds(vm, old, held):
+        problems.append(f"the old process {old} holds no roots file that names {held}")
+    system = (await vm.succeed("readlink -f /run/current-system")).stdout.strip()
+    await _ask(vm, "stay", system)
+    if await until(lambda: _says(vm, "stay", system), 60) is None:
+        problems.append(f"the idle client got no answer after the switch: {await read(vm, '/tmp/stay.out')}")
+    if await _connections(vm, "stay") != connections:
+        problems.append("the client's connection changed though the session stays")
+    if not await processes_alive(vm, old):
+        problems.append("the old process left while its client was connected")
+    await vm.succeed("systemctl kill stay.service")
+    if await until(lambda: _gone(vm, old), 60) is None:
+        problems.append(f"the old process {old} still runs after its last client left")
+        return
+    # The control: with its client gone, nothing holds the path, and the same collection deletes it.
+    await collect(vm, problems)
+    if await valid(vm, held):
+        problems.append("the collection kept the path with no root at all: it proves nothing about the temporary root")
 
 
 async def _gone(vm: Machine, pid: str) -> bool:
