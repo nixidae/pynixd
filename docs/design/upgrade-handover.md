@@ -329,13 +329,34 @@ What assumes the previous instance is dead, and the rule for each:
 | Site | Rule |
 | --- | --- |
 | `UnixServer.aclose` unlinks a path it bound | a drain closes without unlinking |
-| managed local daemon: `removing_stale_socket`, `killpg` | refuse the handover (step 1) |
+| a store pynixd manages | overlap; see "Two processes on a store pynixd manages" below |
 | provisioner `reconcile` ends machines of a previous run; its shutdown ends every live machine | refuse while a provisioned machine is live; with none, the old process launches none from the offer on, and the successor's provisioner takes over. Adopting live machines comes later |
 | reverse initiator: the builder would register twice with its controller | refuse (step 1) |
 | GC, cold-tier and liveness loops | stop between passes (above) |
 | `http_server.cleanup()` cuts NAR transfers | stop accepting, then wait for the transfers |
 | a schema migration under a running old process | refuse the overlap |
 | per-build cgroups (`build-<pid>-<n>`, shared leaf) | safe as is |
+
+### Two processes on a store pynixd manages
+
+From 2026-12-10 dynhetz runs `managed = true`: pynixd serves the store with no daemon. Until 2026-12-22 the old
+process refused every such hand-over ("pynixd manages the local store"; 9 of the 13 refusals on dynhetz from
+2026-12-14 to 2026-12-21), so each switch restarted pynixd and cancelled its builds. The refusal guarded a managed
+nix-daemon, which the store-architecture change removed. What remains is each piece of the owned store that
+assumes one process, with its rule. The last column says whether the rule rests on `flock`, which no lock crosses
+between pods: the input for HA on Kubernetes (nixidae/nixidae#1407).
+
+| Piece | Two processes | Rule | `flock` |
+| --- | --- | --- | --- |
+| Database big lock (`create_store.open_local_store`) | both hold it shared | as Nix: only a schema change takes it exclusive, and a schema change refuses the overlap | yes |
+| GC lock (`collect.try_gc_lock_exclusive`) | orders two collectors | as Nix | yes |
+| Temporary roots (`temproots/<pid>`, the roots socket) | each process its own file; a collector reads every live file | as Nix; `tests.upgrade` `owned-idle` | yes |
+| Path locks of a disk store (`add.PathLock`) | one writer per path | as Nix | yes |
+| Path locks of a bucket store (`PathLocks`) | in-process only | not reached on NixOS: a bucket store runs in a pod | — (phase 2) |
+| Build users (`builder/users.py`) | one build per user | as Nix | yes |
+| Build cgroups (`build-<pid>-<n>`) | names hold the pid | safe; `owned-handover` checks the successor's builds stay out of `.control` | — |
+| Unclean-stop marker (`unclean.MARKER`) | the successor found the old process's heartbeat and checked the store as after a crash; the old process's clean stop removed the marker under the running successor | a successor skips the check (`EngineStore.predecessor_runs`); a draining process keeps the marker (`successor_runs`); each process writes its own temporary file | — |
+| SQLite (`db.sqlite`, WAL) | two writers | `BEGIN IMMEDIATE` serialises them, as with Nix's CLI beside a daemon | yes (SQLite's locks) |
 
 Owner's answers, 2026-11-18:
 
@@ -402,10 +423,9 @@ Each cell says how it is known: **measured** (a run, with its date), **read** (c
 | Kubernetes (nixkube) | Replaces the pod, as before: nothing names `handover_path`. A successor-and-drain there is a rolling update within `terminationGracePeriodSeconds` (nixidae/nixidae#1519). | read |
 | `Server(...)` in a program or a test | No control socket: `handover_path` defaults to none. | read, `config.py` |
 
-The running process refuses to overlap, and the unit restarts instead, when any of these holds: pynixd manages
-the store (`managed`), a provisioned machine is live, the reverse initiator is on, the
-database schema changes, the daemon socket or the local store's settings change, or the new settings turn
-`handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
+The running process refuses to overlap, and the unit restarts instead, when any of these holds: a provisioned
+machine is live, the reverse initiator is on, the database schema changes, the daemon socket or the local store's
+settings change, or the new settings turn `handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
 
 ### `tests.upgrade`, by how it runs
 

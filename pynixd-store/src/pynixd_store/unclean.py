@@ -39,7 +39,9 @@ def last_heartbeat(state_dir: Path) -> int | None:
 
 def beat(state_dir: Path, now: int) -> None:
     """Make the marker say *now*, durably: a crash leaves the old time or the new, never a torn file."""
-    temporary = state_dir / f".{MARKER}.tmp"
+    # One file per process: during a hand-over two processes beat, and a shared name would let one truncate the
+    # file the other renames.
+    temporary = state_dir / f".{MARKER}.{os.getpid()}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o644)
     try:
         os.write(fd, f"{now}\n".encode())

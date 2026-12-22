@@ -662,9 +662,6 @@ class Server:
             return f"the daemon socket moves from {unix_path or 'none'} to {offer.unix_path or 'none'}"
         if offer.local_store is not None and offer.local_store != local_store_key(self.settings):
             return "the local store's settings change"
-        if self.ctx.local_store.managed:
-            # Two processes would both manage one store. docs/design/upgrade-handover.md refuses that.
-            return "pynixd manages the local store"
         if self.settings.reverse_initiators:
             return "a reverse initiator would register this builder twice"
         if offer.schema_version != TARGET_VERSION:
@@ -732,6 +729,8 @@ class Server:
         self._tcp.clear()
         if not self._passes:
             self._stop_singletons()
+        if isinstance(self.ctx.local_store, EngineStore):
+            self.ctx.local_store.successor_runs = True
         self._spawn(self._drain_watch)
 
     def _holds_work(self) -> bool:
@@ -1221,6 +1220,8 @@ class Server:
         if (sandbox := local_store.sandbox_builder) is not None:
             # Before the start: its probe advertises a recursive feature only with the server.
             sandbox.recursive = RecursiveNix(self.ctx)
+        if isinstance(local_store, EngineStore):
+            local_store.predecessor_runs = inherited is not None
         await self._background.start(self._host_store, local_store, False, None, True)
 
         self.ctx.trust = await local_store.trust_policy()

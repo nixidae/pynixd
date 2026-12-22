@@ -149,6 +149,10 @@ class EngineStore(Store):
         self._big_locks: list[int] = []
         #: Held for each write of :data:`unclean.MARKER`; ``None`` while this store keeps no marker.
         self._marker_lock: anyio.Lock | None = None
+        #: This process is a hand-over's successor: the marker it finds is its predecessor's heartbeat, not a crash.
+        self.predecessor_runs = False
+        #: This process drains for a successor, which keeps the marker: a crash of the machine stays visible.
+        self.successor_runs = False
         #: The store's ``auto-optimise-store``, read at :meth:`start`: the handshake asks it with no wait.
         self._optimises = False
         # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
@@ -1003,7 +1007,7 @@ class EngineStore(Store):
         """After a run with no clean stop, the paths it registered last are hashed again (:mod:`pynixd_store.unclean`)."""
         state_dir = self.layout.state_dir
         last = await anyio.to_thread.run_sync(unclean.last_heartbeat, state_dir)
-        if last is not None:
+        if last is not None and not self.predecessor_runs:
             since = max(0, last - unclean.WRITEBACK_MARGIN)
             started = time.monotonic()
             removed, kept = await self.engine.check_after_unclean_stop(since)
@@ -1034,9 +1038,9 @@ class EngineStore(Store):
                     log.exception("unclean_marker_not_written", store_id=str(self.store_id))
 
     async def close(self) -> None:
-        """Close the SQLite databases, and let go of the big lock. A clean stop: the marker goes."""
+        """Close the SQLite databases, and let go of the big lock. A clean stop: the marker goes, unless a successor runs."""
         lock, self._marker_lock = self._marker_lock, None
-        if lock is not None:
+        if lock is not None and not self.successor_runs:
             with anyio.CancelScope(shield=True):
                 async with lock:
                     await anyio.to_thread.run_sync(unclean.clear, self.layout.state_dir)
