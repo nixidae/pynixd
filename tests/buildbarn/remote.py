@@ -102,6 +102,7 @@ async def test(vms: Machines) -> None:
     await vm.wait_for_unit("pynixd.service")
     await vm.wait_for_unit("buildbarn-worker.service")
     await vm.wait_for_unit("buildbarn-frontend.service")
+    await vm.wait_until_succeeds(f"test -S {FRONTEND_SOCKET}", poll=0.1)
 
     rc, out, err = await build(vm, vms.settings, "first")
     if rc != 0:

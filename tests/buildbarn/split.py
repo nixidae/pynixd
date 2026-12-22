@@ -20,8 +20,10 @@ fails: "fork/exec .../bin/cc: no such file or directory".
 
 from __future__ import annotations
 
-from remote import build, build_cxx, counts
+from remote import FRONTEND_SOCKET, build, build_cxx, counts
 from vivarium_runner import Machine, Machines
+
+NIX_SERVE_PORT = 5000
 
 
 async def valid(vm: Machine, path: str) -> bool:
@@ -36,6 +38,7 @@ async def test(vms: Machines) -> None:
     await hub.wait_for_unit("buildbarn-scheduler.service")
     await builder.wait_for_unit("pynixd.service")
     await builder.wait_for_unit("buildbarn-frontend.service")
+    await builder.wait_until_succeeds(f"test -S {FRONTEND_SOCKET}", poll=0.1)
     await builder.wait_for_unit("nix-serve.service")
     await worker.wait_for_unit("buildbarn-closures.service")
     await worker.wait_for_unit("buildbarn-worker.service")
@@ -52,7 +55,7 @@ async def test(vms: Machines) -> None:
     print(f"[test] with nix-serve stopped, the build fails on the closure:\n{err[-1500:]}")
 
     await builder.succeed("systemctl start nix-serve.service")
-    await builder.wait_for_unit("nix-serve.service")
+    await builder.wait_for_port(NIX_SERVE_PORT)
     rc, out, err = await build(builder, vms.settings, "split")
     if rc != 0:
         raise AssertionError(f"the build failed:\n{err}")
