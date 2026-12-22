@@ -1,6 +1,6 @@
 # Collect garbage by last use
 
-`nix store gc` deletes everything that no garbage collector root holds. On a build
+`nix store gc` deletes everything that no garbage collector root keeps. On a build
 server that is almost the whole store, and the next build downloads it again.
 pynixd has a collector of its own. It records when a client last named each path,
 and deletes the paths that nobody used for a long time.

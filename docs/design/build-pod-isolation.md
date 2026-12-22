@@ -308,7 +308,7 @@ close to Nix's sandbox as possible. The launcher lives outside `/nix`.
 | pynixd: the controller reads `<dir>/log` and `<dir>/exit` | committed (`runner_sandbox.launch`, `runner_wait.wait_launched`); unit tests; paired by hand with the real launcher. A postStart hook runs beside the container's command, not before it (UML) |
 | nixkube template and central: an NRI-store runner pod (own stores, `sees`, launcher, launch dir mount; no API access) | committed (`buildpods-<system>-nri-runner`). UML `_check_runner_build` passes through central (2026-12-03): localhost, 1000:100, no job key, no token, exactly Nix's sandbox store (6 paths), output in order. Two fixes it needed: an output move across the two store mounts (EXDEV, as Nix's `moveFile`), and no fetch of a builder's spec paths, which name its outputs |
 | launcher: the builder's output on a terminal | committed. The launcher makes Nix's pseudo-terminal (raw mode, stdin `/dev/null`, `setsid`) and copies it to the FIFO; contract test; UML runner build through central reports `tty=yes stdin=other` (2026-12-03) |
-| pynixd: the pod as a one-shot reverse builder | implemented (`pod_tokens.py`, `BuildPodStore.attempt`, `Executor._build_remote`, `pynixd build-pod`); unit tests; UML pending |
+| pynixd: the pod as a one-shot reverse builder | committed (`pod_tokens.py`, `BuildPodStore.attempt`, `RemoteBuild` in `builders.py`, `pynixd build-pod`); unit tests; the UML phase `_check_runner_build` builds through it |
 
 **The build container on NRI as Nix's sandbox.**
 - Today the sandbox branch of `CreateContainer` returns before any injection (`nri/server.py:329-360`). It

@@ -1,6 +1,7 @@
 # `Store::queryMissing`
 
-Source: `src/libstore/misc.cc:102-315`
+Source: `src/libstore/misc.cc:102-315` of Nix 2.34. Nix 2.35 walks the same
+graph on one thread, with coroutines in place of the thread pool.
 
 ## Purpose
 
@@ -55,9 +56,9 @@ doPath(Built{drvPath, outputs}):
     → if any output has no realisation → knownOutputPaths = false
 
   if knownOutputPaths AND useSubstitutes AND substitutesAllowed:
-    → for each invalid output, query ALL substituters via querySubstitutablePathInfos
-    → if substituter has it: account downloadSize/narSize, mark willSubstitute
-    → if no substituter has it: mark willBuild, recursively enqueue all inputDrvs
+    → for each invalid output, ask the substituters in turn via querySubstitutablePathInfos
+    → if each one is substitutable: enqueue each as an Opaque path, which accounts its sizes
+    → if one is not: mark willBuild, recursively enqueue all inputDrvs
   else:
     → mark willBuild, recursively enqueue all inputDrvs
 ```
@@ -100,7 +101,7 @@ void Store::querySubstitutablePathInfos(const StorePathCAMap & paths, Substituta
 }
 ```
 
-Iterates **every configured substituter** per path, calling `queryPathInfo` on each.
+Asks the configured substituters in order of priority, and stops at the first one that has the path. A path that none has costs a query to each.
 
 ## Daemon protocol path
 
@@ -128,13 +129,12 @@ Client calls `RemoteStore::queryMissing` (`src/libstore/remote-store.cc:751-772`
 | Factor | Detail |
 |---|---|
 | **Walks the full dependency closure** | For a derivation like `hello` from nixpkgs, it walks every transitive dependency — hundreds to thousands of derivations, each visited exactly once |
-| **N+1 substituter queries per output** | Every invalid output path triggers `querySubstitutablePathInfos`, which iterates all configured substituters (`getDefaultSubstituters()`) calling `queryPathInfo` on each. With 500 invalid outputs and 2 substituters, that's 1000 HTTP requests |
+| **N+1 substituter queries per output** | Every invalid output path triggers `querySubstitutablePathInfos`, which calls `queryPathInfo` on the configured substituters (`getDefaultSubstituters()`) until one has the path. 500 invalid outputs and 2 substituters cost 500 to 1000 HTTP requests |
 | **`queryPartialDerivationOutputMap` per drv** | Reads the `.drv` file (from daemon or disk) for each derivation to resolve output paths |
 | **`derivationFromPath` per drv marked willBuild** | Full deserialization of the derivation to check structured attrs and `allowSubstitutes` |
-| **Daemon is synchronous** | The daemon handler holds the connection for the entire duration — one `QueryMissing` blocks all other clients on that daemon connection |
-| **No caching across invocations** | Every `nix build` call re-walks the entire graph from scratch. The result is thrown away after use |
-| **No substituter-level batching** | `queryPathInfo` is called one path at a time per substituter. Many substituters (like cache.nixos.org) support narinfo batch lookups, but `queryMissing` doesn't use them here |
-| **ThreadPool parallelism is limited** | The thread pool only parallelizes checking multiple invalid outputs of the *same* derivation against substituters (`misc.cc:274-275`). Different derivations are processed sequentially by the `doPath` queue |
+| **Daemon is synchronous** | The daemon handler holds the connection for the entire duration, so the client can send nothing else on it. Another client has a connection and a worker of its own |
+| **No caching of the walk** | Every `nix build` call re-walks the entire graph from scratch. Nix keeps only each narinfo answer, in its disk cache |
+| **No substituter-level batching** | `queryPathInfo` is called one path at a time per substituter: the binary cache protocol has one narinfo for each request |
 
 ## A realised output, and a sibling that is not
 

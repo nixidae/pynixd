@@ -1,5 +1,9 @@
 # Build re-entrancy: delegating the goal system to a real Nix
 
+A study of August 2026. pynixd did not take this road: its own goals schedule
+every build, and a store that it manages has no Nix daemon at all
+([Without a Nix daemon](../design/daemonless.md)). The facts about Nix are of
+the versions below.
 Sources read, all citations below name the function beside the line number:
 
 | Tree | Version | Role |
@@ -301,11 +305,10 @@ reason: a builder cannot change the settings of the daemon that serves it.
 
 The five feature names are at `worker-protocol.hh:132-152`.
 
-`nix-daemon-protocol` holds `PROTOCOL_VERSION = proto(1, 38)` as one integer
-(`constants.py:20`), and `SUPPORTED_PROTOCOL_VERSIONS` is a range of minors
-(`:22`). **A bare 1.38 is no longer the whole handshake.** Two peers can both
-say 1.38 and still disagree on `submit-output`. The AGENTS.md line "pynixd will
-advertise 1.38 support" is now under-specified.
+**A bare 1.38 is not the whole handshake.** Two peers can both say 1.38 and
+still disagree on `submit-output`. pynixd held the version as one integer when
+this was written. It now exchanges the feature set beside it
+(`pynixd/handshake.py`), and a codec reads both.
 
 ## Fact 11 — upstream started the split this note asks for
 
@@ -357,8 +360,8 @@ Fact 4 records the consequence that already landed: 2.36 takes the builder from
 Under **A**, pynixd's nested endpoint degenerates to a virtual builder that
 proxies one build to a chosen fleet machine — `BuildDerivation`,
 `QueryValidPaths`, `QueryPathInfo`, `NarFromPath` — and `copyPaths`
-(`build-remote.cc:420`) populates the cache for us. The `OutputPuller` in
-`architecture.md` disappears.
+(`build-remote.cc:420`) populates the cache for us. pynixd then pulls no
+outputs itself.
 
 Under **B**, no lock is ever held, so pynixd may register outputs itself and the
 existing puller stays. This is the topology huggorm unlocks and it is the only
@@ -396,17 +399,11 @@ one that works unprivileged.
    `--force-untrusted` is the *only* case that forwards. Not verified against
    upstream master; pass `--process-ops` explicitly regardless.
 
-5. **Model the feature set in `nix-daemon-protocol`.** Fact 10 shows one
-   integer is no longer the version. This is independent of the delegation
-   decision: a pynixd that proxies any recent Nix needs it either way, and it
-   is a prerequisite for proxying a `builder-rpc-v0` build. Size it first —
-   `Version` becomes a pair, and `SUPPORTED_PROTOCOL_VERSIONS` becomes a
-   negotiation rather than a membership test.
+5. **Model the feature set in `nix-daemon-protocol`.** Done: see Fact 10.
 
 ## Reproducing the measurement
 
-The probe hook lives in this session's scratchpad; it is ~20 lines of bash that
-writes `# accept\n<name>\n` to stderr, sleeps, then `flock -n` tests
+The probe hook is `probe-build-hook.sh`, beside this page. It writes `# accept\n<name>\n` to stderr, sleeps, then `flock -n` tests
 `<out>.lock`. Run it against a **private chroot store**, never the machine's
 shared daemon — a `--builders` loop back to the same store wedges the daemon
 instead of erroring.

@@ -1,8 +1,10 @@
 # The builder: what pynixd takes from Nix's local builder
 
-Status: accepted 2026-11-04, with pynixd's own helper as the child.
+Status: built. Accepted 2026-11-04, with pynixd's own helper as the child.
 It is row 6 of `daemonless.md` (op 36, nixidae/nixidae#1155). Nix 2.35.3 is
-the reference; paths are under `src/libstore/`.
+the reference; paths are under `src/libstore/`. "What pynixd has" and "The
+proposal" are of 2026-11-04, before the builder; the sections after them say
+what pynixd does now.
 
 ## What Nix does
 
@@ -101,7 +103,7 @@ Nix's allowlist (`daemon.cc:332`). The builder adds each output with
 the build may see, and names it with `SubmitOutput` (op 1000). When the
 builder exits, `local.build` checks the submitted paths as
 `checkSubmittedOutputs` does, and the store registers their realisations.
-Nothing moves out of the sandbox. A check or a repair goes to the daemon.
+Nothing moves out of the sandbox.
 Only Nix's master branch has the feature, so its parity test runs the
 `nix` of `NIX_GIT_BIN`.
 
@@ -144,8 +146,8 @@ Nix's chroot builder does (`linux-derivation-builder.cc:444`):
 
 Without the sandbox, without `auto-allocate-uids` as root, or without the
 experimental feature `cgroups`, Nix refuses the build, and pynixd refuses it
-too. A build VM maps no build user yet, so as root with build users a
-build uses the namespaces.
+too. A build VM maps one build user, and a `uid-range` build uses the
+namespaces of the host.
 
 ## Without the sandbox
 
@@ -170,9 +172,9 @@ derivation, build without the chroot, as `makeDerivationBuilder` decides
   Nix gives it the top directory itself. The top directory holds the helper's
   job, which the build user can reach but not list or replace.
 
-pynixd refuses what `unsupported` names (`pynixd cannot build ... in store
-...`), where Nix's daemon would build it, on op 36's `pynixd` route. On the
-`daemon` route the daemon builds every build.
+In a store that pynixd manages, it refuses what `unsupported` names (`pynixd
+cannot build ... in store ...`). On a relay, the daemon builds every local
+build.
 
 ## A build this store cannot run
 

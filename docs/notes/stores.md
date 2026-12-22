@@ -1,6 +1,7 @@
 # `NIX_REMOTE`, `--store`, `--eval-store` Interaction
 
-Source: Nix repo, current HEAD.
+Source: Nix, August 2026. The line numbers move between versions; the function
+names stay.
 
 ## Configuration Sources
 
@@ -17,9 +18,9 @@ Source: Nix repo, current HEAD.
 `StoreCommand::getStore()` → `StoreCommand::createStore()` → `StoreConfigCommand::createStoreConfig()` returns `resolveStoreConfig(settings.storeUri.get())` (`src/libcmd/command.cc:78`).
 
 `resolveStoreConfig` in `src/libstore/store-registration.cc:26-76` handles the `"auto"` case:
-1. If `$NIX_STATE_DIR` is writable → `LocalStore`
-2. Else if `nixDaemonSocketFile` exists → `UDSRemoteStore` (connects to daemon)
-3. Else on Linux, non-root, without overrides → chroot store in `~/.local/share/nix/root`
+1. If the state directory is readable and writable → `LocalStore`
+2. Else if the daemon's socket exists → `UDSRemoteStore` (connects to daemon)
+3. Else on Linux, non-root, with no state directory and no overrides → chroot store in `~/.local/share/nix/root`
 4. Else fallback → `LocalStore`
 
 ### Eval store (`--eval-store`)
@@ -102,7 +103,7 @@ nix build \
 
 When `--eval-store` and `--store` differ:
 - Evaluation reads `.drv` files and source from the eval store
-- Only the `.drv` closure (derivations + their direct inputs) is copied to the builder store via `copyClosure`
+- Only the closure of the `.drv` files (derivations and their sources, transitively) is copied to the builder store via `copyClosure`
 - Build execution and output storage happen on the builder store
 - The eval store is consulted for derivation metadata during the build (output hashes, input derivation resolution)
 - Source inputs not already in the builder store are copied there on demand (`derivation-building-goal.cc:81-91`)

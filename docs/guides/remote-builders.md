@@ -44,7 +44,9 @@ pynixd first drops each store that cannot take the build:
 
 - it does not have the system or a required feature;
 - its disk is nearly full (`ranking.min_free_bytes`);
-- it failed three times in a row, and waits before it gets a new build;
+- pynixd lost its connection three times in a row, and waits before it tries the
+  store again;
+- it failed this build three times;
 - it is a `last_resort` store, and another store can do the build.
 
 Then it gives each remaining store points. An idle CPU adds points. Pressure on
@@ -60,10 +62,11 @@ of a builder over the same SSH connection.
 
 ## When a build does not start
 
-`pynixd state` shows each build that waits, and `waits_for` says why:
+`pynixd state` shows each build that waits, and `waits_for` says why. On a
+terminal it is a sentence. In JSON it is one of these words:
 
 ```console
-$ sudo pynixd state --section builds
+$ sudo pynixd state --section builds --json
 ```
 
 | `waits_for` | the build waits for |
@@ -71,7 +74,7 @@ $ sudo pynixd state --section builds
 | `scheduling` | the next round of the scheduler |
 | `pressure` | room under the build limit of a store |
 | `local_slot` | another build of the same client: it reached its `max-jobs` |
-| `no_store` | a store with enough points |
+| `no_store` | a store that can take it: each one has too few points, too little disk, or no connection |
 | `unwanted` | nothing: no client wants it now, and pynixd drops it |
 
 A store with less than `ranking.min_schedule_score` points gets no build. The

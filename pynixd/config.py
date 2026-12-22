@@ -2470,7 +2470,7 @@ class PynixdSettings(BaseSettings):
     A session whose key is in :attr:`ssh_user_keys` and whose username is here is
     trusted. Every key that logs in under one name shares the grant, which
     is the problem :attr:`ssh_admin_keys` solves (nixidae/nixidae#532). Kept so a config
-    that sets it keeps starting: an unknown key fails the whole settings.
+    that sets it keeps its trusted users: pynixd ignores an unknown key.
     """
 
     session_builder_linger: float = 60.0

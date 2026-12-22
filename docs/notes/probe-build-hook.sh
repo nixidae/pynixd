@@ -2,7 +2,7 @@
 # A fake Nix build hook that answers the hook protocol just far enough to be
 # accepted, then reports whether the parent process holds the output path lock.
 #
-# See research/reentrancy.md, "Fact 1" and "Fact 6". Protocol layout comes from
+# See reentrancy.md, "Fact 1" and "Fact 6". Protocol layout comes from
 # HookInstance::HookInstance (src/libstore/unix/build/hook-instance.cc).
 #
 # Usage:

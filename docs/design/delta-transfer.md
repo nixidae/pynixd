@@ -12,7 +12,7 @@ builder, and the builder writes most of the 12 GB again.
 
 A store with `auto-optimise-store` already holds each distinct file once,
 under `.links/<nix32 of the file's NAR SHA-256>`. The name covers the type,
-the executable bit and the content (`nar_fs.nar_sha256`, `_symlink_name`).
+the executable bit and the content (`nar_fs.nar_sha256`, `nar_fs.symlink_name`).
 So the receiver can say which files of a new path it already holds, and the
 sender can skip them.
 
@@ -330,10 +330,10 @@ compression acts on the manifest (2.1 times, see above) and the few
 missing files. It matters when many files are missing: the first push to
 a new store, and output pulls.
 
-Proposed: the delta ops carry the codec in the request (`none` or
-`zstd`), so each transfer chooses. Default zstd level 1, threads from the
-sender's free cores, for the manifest and the file stream; a store setting
-turns it off for a fast local link.
+Each delta op carries a codec in its request (`DeltaCodec`), and the one
+codec is `NONE`. Proposed: add zstd, so each transfer chooses. Default zstd
+level 1, threads from the sender's free cores, for the manifest and the file
+stream; a store setting turns it off for a fast local link.
 
 ## Out of scope
 

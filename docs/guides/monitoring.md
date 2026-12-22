@@ -21,6 +21,8 @@ part with `--section`, which you can repeat:
 | `transfers`, `totals` | bytes and counts since the start |
 | `experiments` | the experiments that are on |
 | `provisioning` | the machines that pynixd started |
+| `gc` | the collector: how full the store is, its limits, and its last pass |
+| `benchmark` | the memory of the pynixd process |
 
 `--federated` also asks the other pynixd instances. Only a user that Nix trusts
 gets an answer.

@@ -71,13 +71,13 @@ A derivation where the output path is determined by the hash of the *actual prod
 The concrete mapping between a derivation output and its final `StorePath`. For CA derivations, this mapping is only known after the build is complete.
 
 ### Deferred Output
-An output path that cannot be calculated before the build (common in CA derivations). These are resolved "on the fly" by the `DynamicDerivationResolver`.
+An output whose path is not known before its inputs are built, because an input is content-addressed. `resolve_derivation` (`pynixd/goals/resolution.py`) computes the path once the inputs are realised.
 
 ### External Builder
 A program in Nix's `external-builders` setting that runs the builds of the systems it lists. Nix, or pynixd's own builder, prepares the build as for an unsandboxed one, writes `build.json` in the build's top directory, and runs the program with that file as its last argument. The program prints a line that starts with `\2` when its set-up is done. `external_builder` in `pynixd_store/builder/local.py` selects it, before the platform check.
 
 ### Build Site
-Where the sandbox helper of a local build runs: `HostSite` on the host's kernel, or `VmSite` in a libkrun microVM. The local builder prepares each build the same way and asks its site for what differs: the recursive builder's socket, the helper's command, how the helper reports its end, and how the build's use of the machine is measured. `choose_site` in `pynixd_store/builder/site.py` picks the site, and says why a build stays on the host.
+Where the sandbox helper of a local build runs: `HostSite` on the host's kernel, `VmSite` in a libkrun microVM, `DarwinVmSite` in a macOS guest, or `SiblingSite` and `RunnerSite` in a Kubernetes pod. The local builder prepares each build the same way and asks its site for what differs: the recursive builder's socket, the helper's command, how the helper reports its end, and how the build's use of the machine is measured. `choose_site` in `pynixd_store/builder/site.py` picks the site, and says why a build stays on the host.
 
 ### Derivation Plugin
 Deployment code that owns one system feature and changes how pynixd's sandbox builds a derivation that requires it (`pynixd_store/builder/plugin.py`, nixidae/nixidae#1918). It can refuse the build, give the sandbox the network or drop the syscall filter (`SandboxShape`), and add binds and variables for the length of the build (`prepare`). The derivation does not change, so a store without the plugin refuses it as a missing system feature. The store's `derivation_plugins` setting loads them; one plugin owns a feature.
@@ -150,28 +150,19 @@ A manifest (`pynixd_store/manifest.py`) holds everything a path's NAR holds exce
 ### Hit, miss, position
 A hit is a file of a manifest whose digest the receiver's `.links` holds: the stage hard-links it, and the link pins the content against the collector. A miss is a file the receiver must be sent. A position is an index into a manifest's items; a peer names a missing file by the position of the first file with its digest, and the source maps it with a scan alone.
 
-### Trampolining
-A Nix-native concept for "unknown output" building (common in CA derivations). It is the process where a build is intercepted because it has "deferred" dependencies that must be resolved first. Once resolved (possibly by triggering sub-builds), the original derivation is updated and re-injected into the build process. In `pynixd`:
-- **`DerivationResolver`** handles pre-build resolution (deferred output, dynamic DrvWithVersion)
-- **`Trampoline`** handles post-build inner-build enqueuing and DAG rewiring
+### Resolution
+The step between the inputs of a derivation and its build, Nix's `Derivation::tryResolve`. It puts the real path of each input in place of its placeholder. In `pynixd`:
+- `resolve_derivation` and `resolve_dynamic_derivation` (`pynixd/goals/resolution.py`) make the resolved derivation once the input goals have ended.
+- `EnsureDerivedPathGoal` builds a derivation that another build makes. It realises the outer path first, then the derivation in it, as Nix's `DerivationTrampolineGoal`.
 
 ## pynixd Architecture
 
 ### Python GC Liveness
-`RootsTracker` reads stable roots, temporary roots, and process roots, then resolves their reference closure through SQLite.
-The collector refreshes this state before planning deletions.
-It asks the daemon for `RETURN_LIVE` only when Python resolution is unavailable.
-The background watch refreshes Python state without daemon comparisons.
-The daemon performs deletions and checks liveness again to protect roots created after planning.
-
-### GC Delete Group
-The collector sends at most 100 paths per daemon deletion request over one held connection.
-Python orders the whole delete set with referrers first before dividing it into groups.
-This prevents later groups from blocking earlier groups during normal deletion.
-A failed request can delete some paths without returning their names.
-The collector rechecks validity directly with the daemon, then splits the remaining group to isolate refusals.
-Refused paths get one final retry after later groups release their references.
-Timed-out groups receive no further deletion requests during that run.
+`RootsTracker` reads stable roots, temporary roots, and process roots, then resolves their reference closure through the store database.
+The collector (`pynixd/gc.py`) refreshes this state before it plans.
+The plan orders the paths with referrers first.
+The engine then deletes them in one collection (`PolicyGcStore.delete_dead`).
+That collection reads the roots again under the big lock, so a root made after the plan keeps its path.
 
 ### GC Roots Socket
 The socket at `<state>/gc-socket/socket` that a collector serves while it holds the big lock.
@@ -217,11 +208,10 @@ The component that manages the connection from a Nix client, handles the protoco
 ### Restricted Proxy (`RestrictedProxy`)
 The session a recursive-nix builder opens on `/build/.nix-socket` (`pynixd/recursive.py`). It is a `DaemonProxy` for an untrusted client that applies Nix's `RestrictedStore` to each op: a query sees only the input closure and the paths the builder added or built since. Each new path joins the **Restriction Context** (`pynixd_store/builder/restriction.py`), and the sandbox helper binds it into the running sandbox. For a `builder-rpc-v0` builder the same proxy is Nix's `RecursiveSubmitted` surface: an allowlist of add operations, and `SubmitOutput`, which names a store path as one of the build's outputs.
 
-### Tracker (`PathTracker`)
-An internal database (SQLite) that tracks which `StorePath`s are available on which `Store`, enabling locality-aware scheduling.
-
+### Output Locations
+The store that holds each output pynixd has not pulled to the local store (`PynixdContext.output_locations`). A read of such a path goes to that store.
 ### Ranker / Allocator
-*   **Ranker**: Scores available stores based on telemetry (CPU pressure, latency, etc.).
+*   **Ranker**: Scores the available stores: idle CPU, CPU and I/O pressure, running builds, and the seconds that the inputs take to send.
 *   **Allocator**: Matches a pending build task to the most appropriate store based on ranks and requirements.
 
 ### Store Priority (Float Multiplier)
@@ -235,7 +225,7 @@ A per-store multiplier (`priority`, default `1.0`) applied to the telemetry scor
 ```
 
 ### Placement Trace
-The record of each scheduler decision, in `PynixdPlacementDecision` and `PynixdPlacementCandidate` of the store database (`pynixd/placement_trace.py` builds the rows, `pynixd_store/placement_tables.py` writes them). A decision row holds the build, the outcome (`assigned`, `waiting`, `failed`, `cancelled`), the reason and the chosen store. One candidate row per store holds each score term, the reason a store was left out, and the expected bytes and seconds of each phase there (ship, dispatch, build, pull, slot wait). `observationId` joins the decision to what the build cost in `PynixdBuildObservation`. Settings: `placement_trace` (off by default, rows kept for `max_age`, old rows deleted in chunks every `sweep_interval`).
+The record of each scheduler decision, in `PynixdPlacementDecision` and `PynixdPlacementCandidate` of the instance state (`pynixd/placement_trace.py` builds the rows, `pynixd_store/placement_tables.py` writes them). A decision row holds the build, the outcome (`assigned`, `waiting`, `failed`, `cancelled`), the reason and the chosen store. One candidate row per store holds each score term, the reason a store was left out, and the expected bytes and seconds of each phase there (ship, dispatch, build, pull, slot wait). `observationId` joins the decision to what the build cost in `PynixdBuildObservation`. Settings: `placement_trace` (off by default, rows kept for `max_age`, old rows deleted in chunks every `sweep_interval`).
 
 ### Goal System
 A request-scoped dependency walker for daemon operations that need to traverse derivations and store paths. `BuildPaths` and `BuildPathsWithResults` use mutating goals that may substitute or build; `QueryMissing` uses a read-only planning goal that may inspect local validity and substitution availability but must not import or build paths.
@@ -253,7 +243,7 @@ The current implementation creates a fresh `GoalEngine` per daemon request, whic
 A typed side-effect lane owned by the singleton scheduler. Build work lives in the build lane (`BuildQueue`, builder assignment, subscribers, and `.drv` deduplication). Substitution work lives in the substitution lane (`SubstitutionQueue`, availability caches, health logs, background probes, and import deduplication).
 
 ### SubstitutionQueue
-The scheduler-owned substitution lane. It exposes `can_substitute(path)` for fast availability checks, `get_substituter(path)` for selecting the highest-priority healthy source, and `substitute(path)` for deduplicated path imports into the local store.
+The scheduler-owned substitution lane. It exposes `can_substitute(path)` for fast availability checks, `get_substituters(path)` for the healthy sources by priority, and `substitute(path)` for deduplicated path imports into the local store.
 
 ### Build Hold
 A goal request's claim on a queued build. `BuildQueue.enqueue` takes the hold under the same lock as the `.drv` deduplication, and records it both on the build (`QueuedBuild.holders`) and per request. When the request answers, `BuildQueue.release_request` drops every hold of that request in one step. A build that loses its last holder before it finishes is cancelled. A build with no holders at all (`build_derived_paths`, pynixd's own builds) is never ended this way.

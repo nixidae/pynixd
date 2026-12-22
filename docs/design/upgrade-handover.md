@@ -4,7 +4,10 @@ Status: implemented. `pynixd handover` is the NixOS unit's `ExecReload=`
 (`nix/nixos/default.nix`). The measurements below, from 2026-10-22, come from `tests.handover` (`tests/derivations/handover`), a
 vivarium UML guest with pynixd in `replace` mode and small toy units
 (`tests/handover/toy.py`). Each toy proves one thing that systemd or
-nix-daemon does. None of them is pynixd.
+nix-daemon does. None of them is pynixd. The sections up to "Open questions at
+the time" are the proposal of that date: "today" in them is pynixd before the
+hand-over, and a *managed* pynixd then ran a private nix-daemon. A pynixd that
+manages its store runs none now, and still refuses the hand-over.
 
 Run it:
 
@@ -312,8 +315,8 @@ GC and the cold tier across a hand-over:
   half recorded. A pass in flight runs to its end.
 - A drain cancels the cold tier's uploader at once, inside an upload too. A cut upload leaves a NAR without its
   narinfo, which no client sees, and no `PynixdHeldBy` row, so the successor queues the path again.
-- The successor's GC loop sleeps first (`gc_poll_interval`), so its first pass seldom meets the old one's last.
-  If they meet, nix-daemon's GC lock orders two collectors. Its uploader starts at once and may upload a path
+- A collector runs only in a pynixd that manages its store, and such a pynixd refuses the hand-over. So no two
+  collectors meet. A successor's uploader starts at once and may upload a path
   the old process is uploading: the bucket keys a NAR by its NAR hash, so a second upload writes the same
   objects.
 - The old process's sessions keep their temporary roots: flock'd files under `temproots`. The successor's veto
@@ -399,8 +402,8 @@ Each cell says how it is known: **measured** (a run, with its date), **read** (c
 | Kubernetes (nixkube) | Replaces the pod, as before: nothing names `handover_path`. A successor-and-drain there is a rolling update within `terminationGracePeriodSeconds` (nixidae/nixidae#1519). | read |
 | `Server(...)` in a program or a test | No control socket: `handover_path` defaults to none. | read, `config.py` |
 
-The running process refuses to overlap, and the unit restarts instead, when any of these holds: pynixd runs
-its own daemon (`managed`, so daemonless too), a provisioned machine is live, the reverse initiator is on, the
+The running process refuses to overlap, and the unit restarts instead, when any of these holds: pynixd manages
+the store (`managed`), a provisioned machine is live, the reverse initiator is on, the
 database schema changes, the daemon socket or the local store's settings change, or the new settings turn
 `handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
 
@@ -417,11 +420,12 @@ database schema changes, the daemon socket or the local store's settings change,
 
 ## Found on the way
 
-- pynixd adds `https://cache.nixos.org/` as a store whatever `nix.conf`
-  says (`instance.py`, `_default_http_substituter_urls`). In a guest with no
-  network its query delays every build.
+- pynixd added `https://cache.nixos.org/` as a store whatever `nix.conf`
+  said. In a guest with no network its query delayed every build. pynixd now
+  takes the substituters of `nix.conf` (`instance.py`,
+  `_configured_substituters`).
 - A build whose stores the ranking drops (score under `min_schedule_score`,
-  or free disk under `min_free_bytes`, 2 GiB) stays pending with
-  `waiting_slot`, and nothing triggers a new pass. On the one-CPU guest with
+  or free disk under `min_free_bytes`, 2 GiB) stayed pending with
+  `waiting_slot`, and nothing triggered a new pass. On the one-CPU guest with
   a 512 MiB root, every local build waited past 90 s. The session raises the
   disk and lowers the threshold so its builds run.

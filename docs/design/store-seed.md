@@ -96,6 +96,7 @@ through the `Store` interface alone (P2), so every kind of store works:
 | a path's closure | `query_path_info`, over the references (Nix's `computeFSClosure`) |
 | a path's NAR | `read_nar` |
 | the path of a hash part | `query_path_from_hash_part` |
+| the realisation of an output | `find_realisation` |
 
 ### Where the store asks it
 
@@ -106,6 +107,7 @@ store's own catalog:
 - `is_valid_path`, `query_path_info`, `query_valid_paths`,
   `query_path_infos` (ops 1, 26, 31, 50);
 - `query_path_from_hash_part` (op 29, and the HTTP front's narinfo GET);
+- `query_realisation` (op 43): the realisation comes in with its output path;
 - the closure queries (ops 104, 105) take their roots in first.
 
 Nothing else asks it:
@@ -114,9 +116,7 @@ Nothing else asks it:
   ordinary add, from the client's bytes;
 - the collector, verify, delete, `query_referrers`,
   `query_all_valid_paths`. A seed path the store has not taken in is not
-  the store's yet, so it is no referrer and no entry;
-- realisations. A CA build's realisation stays where the build put it. Add
-  it when a CA client needs it (not sg1 today).
+  the store's yet, so it is no referrer and no entry.
 
 ### The take-in
 

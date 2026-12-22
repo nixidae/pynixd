@@ -1,7 +1,7 @@
 # The store model: what pynixd takes from Nix's store classes
 
-Status: accepted 2026-11-04, at nixidae ca0d513c. Commits 1–4 are
-implemented. It prepares `ssh-ng://` substituters for nixidae/nixidae#1155
+Status: built. Accepted 2026-11-04, at nixidae ca0d513c, whose line numbers
+the tables give. It prepares `ssh-ng://` substituters for nixidae/nixidae#1155
 (`daemonless.md`). Nix 2.35.2 is the reference.
 
 ## What Nix does
@@ -74,7 +74,8 @@ Nine sites go and four stay. The narinfo race is a cache ability, as Nix's
 ## What pynixd does not take
 
 - `ssh://` (`LegacySSHStore`), `mounted-ssh-ng://`, the overlay store.
-  The maintainer's decision, 2026-11-04. Each stays on the daemon.
+  The maintainer's decision, 2026-11-04. A relay leaves each one to its
+  daemon. A store that pynixd manages leaves it out with a warning.
 - The `Config`/`Store` class pair: the spec already is the config.
 - Virtual multiple inheritance.
 
@@ -110,9 +111,11 @@ no agent upload. The parameters it reads: `ssh-key`,
 `trusted`, `priority`. Any other gives `None`.
 
 - Host keys: `base64-ssh-public-host-key` is the only key accepted. Without
-  it, `known_hosts` lists OpenSSH's four default files and pynixd reads the
-  ones that exist. No file accepts no key. `None` ("accept any key") is never
-  used. asyncssh alone reads only `~/.ssh/known_hosts` (nixidae/nixidae#1172).
+  it, pynixd reads the known hosts files that OpenSSH's configuration names,
+  or OpenSSH's defaults, because asyncssh alone reads only
+  `~/.ssh/known_hosts` (nixidae/nixidae#1172). A host that no file names is
+  trusted on first use, and pynixd records its key (`ssh_known_hosts_file`).
+  A changed key is refused (nixidae/nixidae#1811).
 - The command is Nix's: `remote-program --stdio`, then `--store remote-store`
   when given (`ssh-store.cc:227`).
 - A connect gives up after 10 s. A client's substituter whose start fails

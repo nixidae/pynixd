@@ -3,7 +3,9 @@
 Status: built, steps 1 to 11 (nixidae/nixidae#1855); each step's "As
 built" says where the code differs from the design. Draft 6 of the design,
 after review rounds 1 to 8 (log at the end). Nix 2.35.6 is the reference
-(`nixpkgs` `nix.src`).
+(`nixpkgs` `nix.src`). The sections before "The steps" are the design:
+"today", the line numbers and the counts in them are of 2026-12-05, and step
+11 removed `RoutedStore`, `DaemonSubstitution` and `ManagedDaemon` again.
 
 The question is not how to fit a custom store into the present code. It is
 the best final shape of pynixd's stores, and then the steps to reach it.
@@ -894,7 +896,7 @@ suite prove that.
      `test_temp_root_waits_for_collector::test_a_root_waits_while_a_dying_collector_holds_the_lock`,
      each green three times out of three alone. The fake goal of
      `test_keep_going_and_max_jobs::test_the_answer_keeps_the_order_of_the_request`
-     lacks the field a slow goal reads (nixidae/nixidae#1812, open); the
+     lacks the field a slow goal reads (nixidae/nixidae#1812); the
      test and the goal code are the same as on main, and no run alone was
      made. nixidae/nixidae#1865 as in step 7.
    - The Kubernetes provisioning suite fails the same five phases as step
