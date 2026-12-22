@@ -11,14 +11,31 @@ import datetime
 import json
 import subprocess
 import sys
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
 from aiohttp import web
 
-from pynixd.config import Ec2Settings, Ec2TemplateSettings, ProvisioningSettings
-from pynixd.provisioning.ec2 import Ec2Provider, bootstrap, client_token, machine, notice_of
-from pynixd.provisioning.provider import MachineState, NoCapacity, ProviderError
+from pynixd.config import (
+    Ec2Settings,
+    Ec2StoreVolumeSettings,
+    Ec2TemplateSettings,
+    ProvisioningPoolSettings,
+    ProvisioningSettings,
+)
+from pynixd.provisioning.ec2 import (
+    ATTACH_POLL_SECONDS,
+    STORE_VOLUME_ID_TAG,
+    STORE_VOLUME_TAG,
+    Ec2Provider,
+    bootstrap,
+    client_token,
+    machine,
+    notice_of,
+    store_device,
+)
+from pynixd.provisioning.provider import Machine, MachineState, NoCapacity, ProviderError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -41,11 +58,79 @@ def _instance(instance_id: str, state: str, spot: str | None = None) -> str:
     )
 
 
+@dataclass
+class _Volume:
+    volume_id: str
+    zone: str
+    tags: dict[str, str]
+    state: str = "available"
+    attached_to: str | None = None
+
+    def xml(self) -> str:
+        attachments = (
+            ""
+            if self.attached_to is None
+            else f"<item><volumeId>{self.volume_id}</volumeId><instanceId>{self.attached_to}</instanceId>"
+            "<device>/dev/sdf</device><status>attached</status></item>"
+        )
+        tags = "".join(f"<item><key>{k}</key><value>{v}</value></item>" for k, v in self.tags.items())
+        return (
+            f"<item><volumeId>{self.volume_id}</volumeId><availabilityZone>{self.zone}</availabilityZone>"
+            f"<status>{self.state}</status><attachmentSet>{attachments}</attachmentSet><tagSet>{tags}</tagSet></item>"
+        )
+
+
 class FakeEc2:
     def __init__(self) -> None:
         self.calls: list[dict[str, str]] = []
         self.run_errors: list[str] = []
         self.signed: list[bool] = []
+        self.volumes: list[_Volume] = []
+
+    def actions(self) -> list[str]:
+        return [call["Action"] for call in self.calls]
+
+    def _volumes(self, params: dict[str, str]) -> web.Response:
+        found = self.volumes
+        if "VolumeId.1" in params:
+            ids = {value for key, value in params.items() if key.startswith("VolumeId.")}
+            found = [one for one in found if one.volume_id in ids]
+            if not found:
+                return _error("InvalidVolume.NotFound")
+        if params.get("Filter.1.Name", "").startswith("tag:"):
+            key = params["Filter.1.Name"].removeprefix("tag:")
+            found = [one for one in found if one.tags.get(key) == params["Filter.1.Value.1"]]
+        items = "".join(one.xml() for one in found)
+        return web.Response(
+            text=f"<DescribeVolumesResponse {NS}><volumeSet>{items}</volumeSet></DescribeVolumesResponse>",
+            content_type="text/xml",
+        )
+
+    def _create_volume(self, params: dict[str, str]) -> web.Response:
+        tags = {
+            params[key]: params[key.removesuffix("Key") + "Value"]
+            for key in params
+            if key.startswith("TagSpecification.1.Tag.") and key.endswith(".Key")
+        }
+        volume = _Volume(f"vol-{len(self.volumes) + 1}", params["AvailabilityZone"], tags, state="creating")
+        self.volumes.append(volume)
+        body = (
+            f"<CreateVolumeResponse {NS}><volumeId>{volume.volume_id}</volumeId>"
+            f"<availabilityZone>{volume.zone}</availabilityZone><status>creating</status></CreateVolumeResponse>"
+        )
+        return web.Response(text=body, content_type="text/xml")
+
+    def _attach(self, params: dict[str, str]) -> web.Response:
+        [volume] = [one for one in self.volumes if one.volume_id == params["VolumeId"]]
+        if volume.state != "available":
+            return _error("VolumeInUse")
+        volume.state, volume.attached_to = "in-use", params["InstanceId"]
+        body = (
+            f"<AttachVolumeResponse {NS}><volumeId>{volume.volume_id}</volumeId>"
+            f"<instanceId>{volume.attached_to}</instanceId><device>/dev/sdf</device><status>attaching</status>"
+            "</AttachVolumeResponse>"
+        )
+        return web.Response(text=body, content_type="text/xml")
 
     async def handle(self, request: web.Request) -> web.Response:
         form = dict(await request.post())
@@ -53,6 +138,22 @@ class FakeEc2:
         self.calls.append(params)
         self.signed.append(request.headers.get("Authorization", "").startswith("AWS4-HMAC-SHA256"))
         action = params["Action"]
+        if action == "DescribeVolumes":
+            return self._volumes(params)
+        if action == "CreateVolume":
+            return self._create_volume(params)
+        if action == "AttachVolume":
+            return self._attach(params)
+        if action == "DescribeAvailabilityZones":
+            zones = "".join(
+                f"<item><zoneName>{z}</zoneName><zoneState>available</zoneState></item>"
+                for z in ("eu-north-1c", "eu-north-1a", "eu-north-1b")
+            )
+            return web.Response(
+                text=f"<DescribeAvailabilityZonesResponse {NS}><availabilityZoneInfo>{zones}</availabilityZoneInfo>"
+                "</DescribeAvailabilityZonesResponse>",
+                content_type="text/xml",
+            )
         if action == "RunInstances":
             if self.run_errors:
                 return _error(self.run_errors.pop(0))
@@ -91,7 +192,14 @@ async def ec2(monkeypatch: pytest.MonkeyPatch, tmp_path: object) -> AsyncIterato
     settings = Ec2Settings(
         region="eu-north-1",
         endpoint=f"http://127.0.0.1:{port}/",
-        templates={"small": Ec2TemplateSettings(instance_types=["c7i.xlarge", "m7a.xlarge"])},
+        templates={
+            "small": Ec2TemplateSettings(instance_types=["c7i.xlarge", "m7a.xlarge"]),
+            "big": Ec2TemplateSettings(
+                instance_types=["c8g.metal-48xl"],
+                arch="aarch64",
+                store_volume=Ec2StoreVolumeSettings(size_gib=300, iops=6000, throughput=500),
+            ),
+        },
     )
     provider = Ec2Provider(settings)
     try:
@@ -160,6 +268,141 @@ async def test_machines_filter_by_tag_and_carry_the_spot_notice(ec2: tuple[FakeE
     assert machines["i-1"].notice == ends
     assert machines["i-2"].state is MachineState.ENDED
     assert machines["i-2"].notice is None
+
+
+BIG_TAGS = {"pynixd-owner": "me", "pynixd-instance": "big-1"}
+
+
+async def test_a_first_launch_makes_the_store_volume_and_starts_in_its_zone(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+
+    await provider.launch("big", BIG_TAGS, TICKET)
+
+    [volume] = fake.volumes
+    assert volume.zone == "eu-north-1a", "the region's first zone, sorted"
+    assert volume.tags == {"pynixd-cloud-builder": "true", STORE_VOLUME_TAG: "me/big"}
+    create = next(call for call in fake.calls if call["Action"] == "CreateVolume")
+    assert (create["VolumeType"], create["Size"], create["Iops"], create["Throughput"]) == ("gp3", "300", "6000", "500")
+    run = next(call for call in fake.calls if call["Action"] == "RunInstances")
+    assert run["Placement.AvailabilityZone"] == "eu-north-1a"
+    instance_tags = {
+        run[key]: run[key.removesuffix("Key") + "Value"]
+        for key in run
+        if key.startswith("TagSpecification.1.Tag.") and key.endswith(".Key")
+    }
+    assert instance_tags[STORE_VOLUME_ID_TAG] == volume.volume_id
+    assert store_device(volume.volume_id) in base64.b64decode(run["UserData"]).decode()
+
+
+async def test_a_later_launch_reuses_the_volume_and_its_zone(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.volumes.append(_Volume("vol-old", "eu-north-1c", {STORE_VOLUME_TAG: "me/big"}))
+
+    await provider.launch("big", BIG_TAGS, TICKET)
+
+    assert "CreateVolume" not in fake.actions()
+    run = next(call for call in fake.calls if call["Action"] == "RunInstances")
+    assert run["Placement.AvailabilityZone"] == "eu-north-1c"
+    assert store_device("vol-old") in base64.b64decode(run["UserData"]).decode()
+
+
+async def test_another_owners_volume_is_not_taken(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.volumes.append(_Volume("vol-theirs", "eu-north-1c", {STORE_VOLUME_TAG: "them/big"}))
+
+    await provider.launch("big", BIG_TAGS, TICKET)
+
+    assert len(fake.volumes) == 2, "a volume of its own"
+
+
+async def test_no_capacity_in_the_volumes_zone_launches_a_fresh_store(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.volumes.append(_Volume("vol-old", "eu-north-1c", {STORE_VOLUME_TAG: "me/big"}))
+    fake.run_errors = ["InsufficientInstanceCapacity"]
+
+    await provider.launch("big", BIG_TAGS, TICKET)
+
+    first, second = [call for call in fake.calls if call["Action"] == "RunInstances"]
+    assert first["Placement.AvailabilityZone"] == "eu-north-1c"
+    assert "Placement.AvailabilityZone" not in second
+    assert STORE_VOLUME_ID_TAG not in second.values()
+    assert "nvme-Amazon_Elastic_Block_Store" not in base64.b64decode(second["UserData"]).decode()
+    assert first["ClientToken"] != second["ClientToken"]
+
+
+def _wanting(state: MachineState, volume_id: str = "vol-old") -> Machine:
+    return Machine("i-1", state, {**BIG_TAGS, STORE_VOLUME_ID_TAG: volume_id})
+
+
+async def test_a_running_instance_gets_its_free_volume(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    fake.volumes.append(_Volume("vol-old", "eu-north-1c", {STORE_VOLUME_TAG: "me/big"}))
+
+    assert await provider.converge([_wanting(MachineState.RUNNING)]) is None
+
+    assert fake.volumes[0].attached_to == "i-1"
+    attach = next(call for call in fake.calls if call["Action"] == "AttachVolume")
+    assert (attach["VolumeId"], attach["InstanceId"], attach["Device"]) == ("vol-old", "i-1", "/dev/sdf")
+    assert await provider.converge([_wanting(MachineState.RUNNING)]) is None
+    assert fake.actions().count("AttachVolume") == 1, "attached once"
+
+
+@pytest.mark.parametrize(
+    ("state", "volume_state"),
+    [
+        pytest.param(MachineState.PENDING, "available", id="instance-pending"),
+        pytest.param(MachineState.RUNNING, "in-use", id="last-instance-still-holds-it"),
+    ],
+)
+async def test_an_attach_that_cannot_happen_yet_asks_again_soon(
+    ec2: tuple[FakeEc2, Ec2Provider], state: MachineState, volume_state: str
+) -> None:
+    fake, provider = ec2
+    held = None if volume_state == "available" else "i-old"
+    fake.volumes.append(_Volume("vol-old", "eu-north-1c", {}, state=volume_state, attached_to=held))
+
+    assert await provider.converge([_wanting(state)]) == ATTACH_POLL_SECONDS
+
+    assert "AttachVolume" not in fake.actions()
+
+
+async def test_converge_ignores_machines_without_a_volume(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    fake, provider = ec2
+    assert await provider.converge([Machine("i-1", MachineState.RUNNING, dict(BIG_TAGS))]) is None
+    assert fake.calls == []
+
+
+async def test_a_deleted_volume_is_logged_not_raised(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
+    _, provider = ec2
+    assert await provider.converge([_wanting(MachineState.RUNNING, "vol-gone")]) is None
+
+
+def _settings(*pools: ProvisioningPoolSettings) -> ProvisioningSettings:
+    return ProvisioningSettings(
+        provider="ec2",
+        ec2=Ec2Settings(
+            region="eu-north-1",
+            templates={
+                "big": Ec2TemplateSettings(
+                    instance_types=["c8g.metal-48xl"], store_volume=Ec2StoreVolumeSettings(size_gib=300)
+                )
+            },
+        ),
+        pools=list(pools),
+    )
+
+
+def _pool(name: str, max_instances: int = 1) -> ProvisioningPoolSettings:
+    return ProvisioningPoolSettings(name=name, template="big", systems=["aarch64-linux"], max_instances=max_instances)
+
+
+def test_a_store_volume_serves_one_builder() -> None:
+    _settings(_pool("one"))
+    _settings(_pool("off", max_instances=0))
+    with pytest.raises(ValueError, match="max_instances above 1"):
+        _settings(_pool("two", max_instances=2))
+    with pytest.raises(ValueError, match="pools"):
+        _settings(_pool("a"), _pool("b"))
 
 
 async def test_terminating_an_unknown_instance_is_no_error(ec2: tuple[FakeEc2, Ec2Provider]) -> None:
@@ -237,6 +480,14 @@ def test_the_bootstrap_arms_a_lifetime_first_and_powers_off_when_arming_fails(tm
         "systemd-run --unit=pynixd-bootstrap-deadline --on-active=180s systemctl poweroff",
         "systemctl poweroff",
     ]
+
+
+def test_the_bootstrap_mounts_the_store_volume_before_the_installer_unpacks() -> None:
+    script = bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7g.xlarge"]), "vol-0abc")
+    ast.parse(script)
+    assert "STORE_DEVICE = '/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0abc'" in script
+    assert script.index("mount_store(STORE_DEVICE)") < script.index('["tar", "-x", "-C", "/"]')
+    assert "STORE_DEVICE = None" in bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7g.xlarge"]))
 
 
 def test_the_bootstrap_never_stops_the_lifetime() -> None:

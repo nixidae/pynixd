@@ -7,7 +7,9 @@ tarball and registers it as a builder through the join ticket.
 
 Every resource a launch makes (instance, volume, network interface, spot
 request) carries the launch's tags plus :attr:`resource_tags`, so one tag finds
-everything to remove. A launch makes nothing that outlives its instance.
+everything to remove. A launch makes nothing that outlives its instance, except
+a template's store volume, which carries :data:`STORE_VOLUME_TAG` instead and
+lives until someone deletes it (``docs/design/remembered-store.md``).
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from botocore.parsers import create_parser
 from botocore.serialize import create_serializer
 from botocore.session import Session
 
-from .provider import Machine, MachineState, NoCapacity, NotFound, ProviderError
+from .provider import OWNER_TAG, Machine, MachineState, NoCapacity, NotFound, ProviderError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -74,6 +76,15 @@ SPOT_NOTICE_SECONDS: Final = 120.0
 
 TICKET_PATH: Final = "/etc/pynixd/join-ticket.json"
 
+STORE_VOLUME_TAG: Final = "pynixd-store-volume"
+"""On a store volume: ``<owner>/<template>``, how the provider finds it. Not a launch tag, which root disks carry."""
+STORE_VOLUME_ID_TAG: Final = "pynixd-store-volume-id"
+"""On an instance launched with a store volume: the volume's id, which :meth:`Ec2Provider.converge` attaches."""
+STORE_VOLUME_DEVICE: Final = "/dev/sdf"
+"""The name AttachVolume takes; a Nitro instance shows the volume as NVMe, found by its serial (:func:`store_device`)."""
+ATTACH_POLL_SECONDS: Final = 5.0
+"""How soon to look again while an instance waits for its store volume: it boots in seconds, and waits for it."""
+
 _TIMEOUT: Final = aiohttp.ClientTimeout(total=60)
 
 
@@ -106,25 +117,46 @@ def notice_of(request: Mapping[str, Any]) -> float | None:  # noqa: ANN401 -- bo
     return float(status["UpdateTime"].timestamp()) + SPOT_NOTICE_SECONDS
 
 
-def bootstrap(ticket: str, template: Ec2TemplateSettings) -> str:
+def store_device(volume_id: str) -> str:
+    """The device of an attached EBS volume on a Nitro instance: its NVMe serial is the id without the dash."""
+    return f"/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_{volume_id.replace('-', '')}"
+
+
+def bootstrap(ticket: str, template: Ec2TemplateSettings, volume_id: str | None = None) -> str:
     """The user data: a Python script cloud-init runs as root on the stock image.
 
     It never prints the ticket: cloud-init's output reaches the console, which the API serves.
     A failure, or a set-up that outlasts :attr:`bootstrap_deadline`, powers the machine off, so a
     machine that never registers costs no more than that.
+
+    With *volume_id*, it waits for the controller to attach the store volume, makes a file system on it if it has
+    none, and mounts it at ``/nix`` before the installer runs (``docs/design/remembered-store.md``).
     """
+    device = None if volume_id is None else store_device(volume_id)
     return f"""#!/usr/bin/env python3
-import json, os, shutil, subprocess, sys, urllib.request
+import json, os, shutil, subprocess, sys, time, urllib.request
 
 TICKET = {ticket!r}
 URL = {template.installer!r}
 IDLE = {template.idle_poweroff!r}
 DEADLINE = {template.bootstrap_deadline!r}
 LIFETIME = {template.max_lifetime!r}
+STORE_DEVICE = {device!r}
 
 
 def poweroff():
     subprocess.run(["systemctl", "poweroff"], check=False)
+
+
+def mount_store(device):
+    # The controller attaches the volume once this machine runs; the bootstrap deadline bounds the wait.
+    while not os.path.exists(device):
+        time.sleep(1)
+    # blkid exits 2 when the device holds no file system it knows: a new volume.
+    if subprocess.run(["blkid", device], stdout=subprocess.DEVNULL).returncode == 2:
+        subprocess.run(["mkfs.xfs", "-L", "nix", device], check=True)
+    os.makedirs("/nix", exist_ok=True)
+    subprocess.run(["mount", "-o", "noatime", device, "/nix"], check=True)
 
 
 try:
@@ -156,6 +188,8 @@ try:
         with open("/etc/pynixd/derivation-plugins.json", "w") as out:
             json.dump(ticket["derivation_plugins"], out)
         plugins = ["--derivation-plugins", "/etc/pynixd/derivation-plugins.json"]
+    if STORE_DEVICE is not None:
+        mount_store(STORE_DEVICE)
     unzstd = subprocess.Popen(["zstd", "-dc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     untar = subprocess.Popen(["tar", "-x", "-C", "/"], stdin=unzstd.stdout)
     unzstd.stdout.close()
@@ -183,9 +217,14 @@ except BaseException as error:
 
 
 def run_params(
-    template: Ec2TemplateSettings, instance_type: str, tags: Mapping[str, str], user_data: str, token: str
+    template: Ec2TemplateSettings,
+    instance_type: str,
+    tags: Mapping[str, str],
+    user_data: str,
+    token: str,
+    zone: str | None = None,
 ) -> Wire:
-    """RunInstances' parameters for one spot instance of *instance_type*."""
+    """RunInstances' parameters for one spot instance of *instance_type*, in *zone* when it names one."""
     tag_list = [{"Key": key, "Value": value} for key, value in sorted(tags.items())]
     params: Wire = {
         "ImageId": template.image_id,
@@ -213,6 +252,8 @@ def run_params(
     }
     if template.subnet_id is not None:
         params["SubnetId"] = template.subnet_id
+    if zone is not None:
+        params["Placement"] = {"AvailabilityZone": zone}
     if template.security_group_ids:
         params["SecurityGroupIds"] = list(template.security_group_ids)
     return params
@@ -280,21 +321,148 @@ class Ec2Provider:
 
     async def launch(self, template: str, tags: Mapping[str, str], user_data: str) -> Machine:
         spec = self._template(template)
-        all_tags = {**self._settings.resource_tags, **tags}
-        script = bootstrap(user_data, spec)
+        if spec.store_volume is None:
+            return await self._run(spec, tags, user_data)
+        volume_id, zone = await self._store_volume(template, spec, tags)
+        try:
+            return await self._run(spec, tags, user_data, volume_id, zone)
+        except NoCapacity as error:
+            # Version 1: no wait for the volume's zone. A fresh store builds; it only lacks what the volume keeps.
+            log.info("store_volume_skipped", template=template, volume=volume_id, zone=zone, error=str(error))
+            return await self._run(spec, tags, user_data)
+
+    async def _run(
+        self,
+        spec: Ec2TemplateSettings,
+        tags: Mapping[str, str],
+        user_data: str,
+        volume_id: str | None = None,
+        zone: str | None = None,
+    ) -> Machine:
+        """One instance of the first of *spec*'s types with capacity, in *zone*, set up to mount *volume_id*."""
+        launch_tags = dict(tags) if volume_id is None else {**tags, STORE_VOLUME_ID_TAG: volume_id}
+        all_tags = {**self._settings.resource_tags, **launch_tags}
+        script = bootstrap(user_data, spec, volume_id)
         refused: list[str] = []
         for instance_type in spec.instance_types:
-            token = client_token(tags, instance_type)
+            token = client_token(launch_tags, instance_type)
             try:
-                answer = await self.call("RunInstances", run_params(spec, instance_type, all_tags, script, token))
+                answer = await self.call("RunInstances", run_params(spec, instance_type, all_tags, script, token, zone))
             except ApiError as error:
                 if error.code not in NO_CAPACITY:
                     raise
-                log.info("ec2_no_capacity", instance_type=instance_type, code=error.code)
+                log.info("ec2_no_capacity", instance_type=instance_type, code=error.code, zone=zone)
                 refused.append(f"{instance_type}: {error}")
                 continue
             return machine(answer["Instances"][0])
         raise NoCapacity("; ".join(refused))
+
+    async def _store_volume(self, template: str, spec: Ec2TemplateSettings, tags: Mapping[str, str]) -> tuple[str, str]:
+        """The id and zone of *template*'s store volume, made in the subnet's zone the first time."""
+        if spec.store_volume is None:
+            raise ProviderError(f"ec2: template {template!r} has no store volume")
+        key = f"{tags.get(OWNER_TAG, '')}/{template}"
+        found = await self._paged(
+            "DescribeVolumes",
+            {"Filters": [{"Name": f"tag:{STORE_VOLUME_TAG}", "Values": [key]}]},
+            lambda page: list(page["Volumes"]),
+        )
+        live = sorted(
+            (one for one in found if one["State"] not in {"deleting", "deleted", "error"}),
+            key=lambda one: str(one["VolumeId"]),
+        )
+        if len(live) > 1:
+            log.warning("store_volume_several", key=key, volumes=[str(one["VolumeId"]) for one in live])
+        if live:
+            return str(live[0]["VolumeId"]), str(live[0]["AvailabilityZone"])
+        zone = await self._zone(spec)
+        volume = spec.store_volume
+        created = await self.call(
+            "CreateVolume",
+            {
+                "AvailabilityZone": zone,
+                "VolumeType": "gp3",
+                "Size": volume.size_gib,
+                "Iops": volume.iops,
+                "Throughput": volume.throughput,
+                # One per launch: a retry of this launch makes no second volume.
+                "ClientToken": client_token(tags, "store-volume"),
+                "TagSpecifications": [
+                    {
+                        "ResourceType": "volume",
+                        "Tags": [
+                            {"Key": k, "Value": v}
+                            for k, v in sorted({**self._settings.resource_tags, STORE_VOLUME_TAG: key}.items())
+                        ],
+                    }
+                ],
+            },
+        )
+        log.info("store_volume_created", key=key, volume=created["VolumeId"], zone=zone, size_gib=volume.size_gib)
+        return str(created["VolumeId"]), zone
+
+    async def _zone(self, spec: Ec2TemplateSettings) -> str:
+        """The zone a template's instances start in: its subnet's, or the region's first that needs no opt-in."""
+        if spec.subnet_id is not None:
+            answer = await self.call("DescribeSubnets", {"SubnetIds": [spec.subnet_id]})
+            return str(answer["Subnets"][0]["AvailabilityZone"])
+        answer = await self.call(
+            "DescribeAvailabilityZones",
+            {
+                "Filters": [
+                    {"Name": "state", "Values": ["available"]},
+                    {"Name": "opt-in-status", "Values": ["opt-in-not-required"]},
+                    {"Name": "zone-type", "Values": ["availability-zone"]},
+                ]
+            },
+        )
+        zones = sorted(str(one["ZoneName"]) for one in answer["AvailabilityZones"])
+        if not zones:
+            raise ProviderError("ec2: the region offers no availability zone")
+        return zones[0]
+
+    async def converge(self, machines: Sequence[Machine]) -> float | None:
+        """Attach each store volume to its instance once the instance runs and the volume is free."""
+        wanted = {
+            m.tags[STORE_VOLUME_ID_TAG]: m
+            for m in machines
+            if STORE_VOLUME_ID_TAG in m.tags and m.state is not MachineState.ENDED
+        }
+        if not wanted:
+            return None
+        try:
+            volumes = await self._paged(
+                "DescribeVolumes", {"VolumeIds": sorted(wanted)}, lambda page: list(page["Volumes"])
+            )
+        except ApiError as error:
+            if error.code != "InvalidVolume.NotFound":
+                raise
+            # Someone deleted it: the instance waits out its bootstrap deadline and the provisioner relaunches.
+            log.warning("store_volume_missing", volumes=sorted(wanted), error=str(error))
+            return None
+        waiting = False
+        for volume in volumes:
+            volume_id = str(volume["VolumeId"])
+            instance = wanted[volume_id]
+            if any(str(a["InstanceId"]) == instance.provider_id for a in volume.get("Attachments") or []):
+                continue
+            if instance.state is not MachineState.RUNNING or volume["State"] != "available":
+                # Pending, or the last instance still lets go of the volume.
+                waiting = True
+                continue
+            try:
+                await self.call(
+                    "AttachVolume",
+                    {"VolumeId": volume_id, "InstanceId": instance.provider_id, "Device": STORE_VOLUME_DEVICE},
+                )
+            except ApiError as error:
+                if error.code not in {"IncorrectState", "VolumeInUse", "IncorrectInstanceState"}:
+                    raise
+                log.info("store_volume_attach_later", volume=volume_id, instance=instance.provider_id, code=error.code)
+                waiting = True
+                continue
+            log.info("store_volume_attached", volume=volume_id, instance=instance.provider_id)
+        return ATTACH_POLL_SECONDS if waiting else None
 
     async def terminate(self, provider_id: str) -> None:
         try:

@@ -1448,6 +1448,20 @@ class ProvisioningPoolSettings(BaseModel):
         return set(self.features) | {spec.feature for spec in self.derivation_plugins}
 
 
+class Ec2StoreVolumeSettings(BaseModel):
+    """A gp3 volume that holds a template's whole ``/nix`` and outlives its instances.
+
+    ``docs/design/remembered-store.md``. Defaults are gp3's baseline.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    size_gib: int = Field(ge=16)
+    iops: int = Field(default=3000, ge=3000, le=80000)
+    throughput: int = Field(default=125, ge=125, le=2000)
+    """MiB/s."""
+
+
 class Ec2TemplateSettings(BaseModel):
     """One kind of EC2 spot builder: a stock image that installs pynixd at boot. nixidae/nixidae#1198."""
 
@@ -1476,6 +1490,10 @@ class Ec2TemplateSettings(BaseModel):
     max_lifetime: float = Field(default=86400.0, gt=0)
     """The builder powers off this long after boot, whatever runs: the backstop when no controller ends it and its
     idle guard cannot. A build still running then fails on it, and goes to another store."""
+    store_volume: Ec2StoreVolumeSettings | None = None
+    """A volume that holds the builder's ``/nix`` from one launch to the next. ``None``: each builder starts with
+    an empty store on its root disk. One builder at a time: the pool that uses the template has ``max_instances``
+    1, and no other pool uses it."""
 
     @property
     def image_id(self) -> str:
@@ -1680,6 +1698,27 @@ class ProvisioningSettings(BaseModel):
                 raise ValueError('provider "nomac" needs the nomac settings')
             if name == "kubernetes" and self.kubernetes is None:
                 raise ValueError('provider "kubernetes" needs the kubernetes settings')
+        return self
+
+    @model_validator(mode="after")
+    def _one_builder_per_store_volume(self) -> ProvisioningSettings:
+        # An EBS attach is exclusive: a second machine of the template would never get the volume.
+        if self.ec2 is None:
+            return self
+        users: dict[str, list[ProvisioningPoolSettings]] = {}
+        for pool in self.pools:
+            if (pool.provider or self.provider) == "ec2":
+                users.setdefault(pool.template, []).append(pool)
+        for name, template in self.ec2.templates.items():
+            if template.store_volume is None:
+                continue
+            pools = users.get(name, [])
+            if len(pools) > 1:
+                raise ValueError(
+                    f"ec2 template {name!r} has a store volume, and pools {[p.name for p in pools]} use it"
+                )
+            if pools and pools[0].max_instances > 1:
+                raise ValueError(f"pool {pools[0].name!r} uses a template with a store volume: max_instances above 1")
         return self
 
 
