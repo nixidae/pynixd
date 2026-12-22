@@ -1,8 +1,7 @@
-# pynixd Glossary
+# Glossary
 
-This document defines technical terms and concepts used within the `pynixd` codebase.
-
-> **Note**: This glossary is a living document. It is not exhaustive and SHOULD be expanded as new concepts are discovered, clarified, or added to the system.
+The words that the code and the design pages of pynixd use. A change that brings
+a new one adds it here.
 
 ## Foundational Nix Concepts
 

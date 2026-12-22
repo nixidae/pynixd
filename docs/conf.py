@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 _DOCS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_DOCS_DIR.parent))
 sys.path.insert(0, str(_DOCS_DIR.parent / "nix" / "shared"))
+sys.path.insert(0, str(_DOCS_DIR))
 
 from sphinx_shared import (  # noqa: E402 -- sys.path must be extended first
     author as author,
@@ -46,4 +47,5 @@ def _working_note_banner(_app: Sphinx, docname: str, source: list[str]) -> None:
 
 
 def setup(app: Sphinx) -> None:
+    app.setup_extension("settings_reference")
     app.connect("source-read", _working_note_banner)

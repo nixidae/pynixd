@@ -6,7 +6,7 @@ operation to its Nix daemon. It also places builds on other stores: SSH builders
 client names in `builders`.
 
 `tests/unit/test_architecture_doc.py` holds this file to the code: each file path and each class or constant
-name in back quotes must exist. `GLOSSARY.md` defines the terms. The designs behind each part are in
+name in back quotes must exist. The [glossary](glossary.md) defines the terms. The designs behind each part are in
 `docs/design/`. nixidae/nixidae#1318 is the plan to restructure what this map shows.
 
 ## Packages

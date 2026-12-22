@@ -417,7 +417,6 @@ let
         ]
       ))
       # `docs/architecture.md` names it, and `tests/unit/test_architecture_doc.py` checks each name.
-      ./GLOSSARY.md
     ];
   };
 

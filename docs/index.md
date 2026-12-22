@@ -14,6 +14,9 @@ getting-started
 architecture
 umbrella
 options
+settings
+command
+glossary
 daemon-protocol/index
 api
 ```
