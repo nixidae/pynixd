@@ -540,6 +540,49 @@ volume; an edit (505) then ran on a second launch over the same volume.
   The time from a request to a running build on a fresh launch is now set
   on dynhetz, before the launch, not on the builder.
 
+## Deferred inputs and zstd deltas, live (2026-12-22)
+
+The same kind of edit (patch 0304 at 506, Domicile `komwyvsw`) on a fresh
+launch over the same volume. dynhetz runs deferred inputs
+(`design/deferred-inputs.md`, nixidae/nixidae#2022), and both ends
+run the zstd delta codec (nixidae/nixidae#1976). Trace
+`18534889802db566e2bcc299f6b5c915`; logs in solid-kubernetes
+`scratch/impure-cache/cached-10-deferred-edit.*`.
+
+| | edit, 2026-12-22 11:13 | this edit, 16:46 |
+| --- | --- | --- |
+| submit to output | 18 min 10 s | 20 min 1 s |
+| client evaluation and adds, to `BuildPathsWithResults` | 2.8 min | 8.1 min |
+| request to the engine build's queue entry | 347 s | 147 s |
+| inputs the local store took before the launch | 34 paths | none: 719 paths, 20.0 GB deferred |
+| launch wait | 35 s | 34 s |
+| engine build attempt on the builder | 346 s | 349 s |
+| ninja steps; cache sync | 10; 2 changed | 10; 2 changed |
+| delta, dynhetz to builder (NAR / files / wire) | 257 MB / 0 / not counted | 257 MB / 0 / 372 KB |
+| delta, builder to dynhetz (NAR / files / wire) | 1.71 GB / 977 MB / 977 MB | 1.71 GB / 977 MB / 508 MB |
+
+- Deferral works as designed. `build_inputs_deferred` named 719 paths
+  and 20.0 GB at 16:56:49, the builder launched 3 s later, and no
+  `staging_imported` line followed: the builder held every deferred input.
+  The wait from the request to the queue fell by 200 s.
+- 147 s still pass before the engine build queues. No span covers an input
+  goal (nixidae/nixidae#1713), so the split is unknown.
+- The run was slower in total. dynhetz ran about 1,300 queued npm builds
+  for another client at the time. A GC pass at 16:47:24, one minute into
+  the evaluation, freed 30 GB (usage 75.5 %, target 70 %). The evaluation
+  then fetched about 70 x86_64 toolchain paths again. No path was fetched
+  twice and none vanished while in use, so this is load and GC policy,
+  not a missing root.
+- zstd level 1 halved the pull: 977 MB of files took 508 MB on the link,
+  ratio 1.92. The same codec gave 3.2 on the 806 MB of changed files in
+  `domicile-engine-native` alone (measured locally), so the other two
+  outputs compress less. A patch against the previous output (zstd
+  `--patch-from`) took `.chrome-unwrapped` from 659 MB to 260 KB
+  (nixidae/nixidae#1976).
+- On the builder, the engine build repeats unpack (66 s), patch (85 s)
+  and configure (89 s) on every edit. The build phase with its 10 ninja
+  steps took 48 s.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
