@@ -27,6 +27,7 @@ def _proxy(*, pid: int | None, request_id: RequestId | None) -> SimpleNamespace:
         request_id=request_id,
         connected_at=time.monotonic(),
         current_op=("BuildPathsRequest", time.monotonic()),
+        holds_roots=False,
     )
 
 

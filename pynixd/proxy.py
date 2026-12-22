@@ -850,6 +850,11 @@ class DaemonProxy:
 
     # ── Temporary roots ──────────────────────────────────────────────
 
+    @property
+    def holds_roots(self) -> bool:
+        """Whether this session added a temporary root: a controller holding built outputs here does."""
+        return self._temp_roots is not None
+
     def _session_roots(self) -> TempRoots:
         if self._temp_roots is None:
             # The state directory of the store that pynixd serves, which is

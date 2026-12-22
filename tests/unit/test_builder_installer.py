@@ -157,6 +157,7 @@ def _clients(*rows: dict[str, object]) -> str:
 
 BUILDING = {"transport": "ssh", "user": "root", "connected_s": 900.0, "op": "BuildDerivation", "op_s": 808.0}
 IDLE = {"transport": "ssh", "user": "root", "connected_s": 900.0}
+HOLDING = {"transport": "ssh", "user": "root", "connected_s": 900.0, "holds_roots": True}
 ASKING = {"transport": "unix", "user": "root", "connected_s": 0.1, "op": "PynixdState", "op_s": 0.0, "watching": True}
 HEALTH = {
     "transport": "reverse",
@@ -173,12 +174,13 @@ HEALTH = {
     [
         (_clients(BUILDING, HEALTH, ASKING), True),
         (_clients(IDLE, HEALTH, ASKING), False),
+        (_clients(HOLDING, HEALTH), True),
         (_clients(), False),
         (None, False),
         ("", False),
         ("[]", False),
     ],
-    ids=["an operation", "only watching", "no session", "no answer", "empty", "not an object"],
+    ids=["an operation", "only watching", "holding outputs", "no session", "no answer", "empty", "not an object"],
 )
 def test_pynixd_serving_an_operation_keeps_the_builder(state: str | None, serving: bool) -> None:
     """nixidae/nixidae#2045: Nix registers a large output as root and writes nothing for minutes.

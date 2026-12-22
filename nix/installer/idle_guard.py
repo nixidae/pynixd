@@ -63,7 +63,8 @@ def building(uids: Iterable[int]) -> bool:
 
 
 def serving(state: str | None) -> bool:
-    """Whether `pynixd state --section clients` names an operation in flight that does more than watch."""
+    """Whether `pynixd state --section clients` names an operation in flight that does more than watch, or a session
+    that holds temporary roots: a controller keeping built outputs here for its next build."""
     if state is None:
         return False
     try:
@@ -71,7 +72,9 @@ def serving(state: str | None) -> bool:
     except (ValueError, AttributeError):
         return False
     return any(
-        isinstance(client, dict) and client.get("op") is not None and not client.get("watching") for client in clients
+        isinstance(client, dict)
+        and ((client.get("op") is not None and not client.get("watching")) or bool(client.get("holds_roots")))
+        for client in clients
     )
 
 

@@ -294,6 +294,7 @@ class _FakeSession:
     current_op: tuple[str, float] | None
     pid: int | None = None
     request_id: int | None = None
+    holds_roots: bool = False
 
 
 @pytest.mark.anyio
@@ -331,6 +332,19 @@ async def test_an_operation_that_only_watches_the_machine_says_so(op: str, watch
     [row] = state_collector.collect(cast("PynixdContext", ctx), ["clients"]).clients or []
 
     assert row.watching is watching
+
+
+@pytest.mark.anyio
+async def test_a_session_that_holds_roots_says_so() -> None:
+    """A controller holding a build's outputs on this builder runs no operation. ``docs/design/deferred-outputs.md``."""
+    ctx = _ctx()
+    now = time.monotonic()
+    ctx.sessions.track(cast("Any", _FakeSession("ssh", "root", now - 60, None, holds_roots=True)))
+    ctx.sessions.track(cast("Any", _FakeSession("ssh", "root", now - 60, None)))
+
+    rows = state_collector.collect(cast("PynixdContext", ctx), ["clients"]).clients or []
+
+    assert sorted(row.holds_roots for row in rows) == [False, True]
 
 
 def test_a_provisioned_row_with_no_notice_survives_the_daemons_answer() -> None:

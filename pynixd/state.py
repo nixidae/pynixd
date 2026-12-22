@@ -168,6 +168,7 @@ def _clients_section(ctx: PynixdContext) -> list[ClientRow]:
             op=None if proxy.current_op is None else proxy.current_op[0],
             op_s=None if proxy.current_op is None else round(now - proxy.current_op[1], 1),
             watching=proxy.current_op is not None and proxy.current_op[0] in WATCHING_OPS,
+            holds_roots=proxy.holds_roots,
         )
         for proxy in ctx.sessions.proxies()
     ]

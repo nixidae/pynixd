@@ -72,6 +72,9 @@ class ClientRow(_Model):
     watching: bool = False
     """Whether :attr:`op` only watches this machine: a peer's health stream, a state query. It holds no work, and a
     controller holds its health stream open for as long as it is connected (nixidae/nixidae#2045)."""
+    holds_roots: bool = False
+    """Whether the session holds temporary roots: a controller keeps the outputs of a build here for the next
+    build (``docs/design/deferred-outputs.md``), with no operation in flight."""
 
 
 class UpstreamRow(_Model):
