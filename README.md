@@ -60,4 +60,4 @@ ownership boundary and the compatibility contract.
 
 ## License
 
-MIT
+Apache-2.0, in [LICENSE](LICENSE).
