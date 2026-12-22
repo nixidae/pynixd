@@ -12,6 +12,7 @@ fields it does not know.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import socket
@@ -29,6 +30,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from pynixd_store.db_migrations import TARGET_VERSION
+
+from .config import LocalSocketStoreSpec
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, MutableMapping, Sequence
@@ -82,8 +85,27 @@ class Offer(_Message):
         )
 
 
+#: The fields that say where the local store is and which units serve it. A change of one comes up with units the
+#: switch starts after the reload, so the successor finds no store (tests.switch, beside to replace). Every other field
+#: applies in the successor. Not the whole spec: a field a release adds, or a default it moves, refused the hand-over
+#: of an unchanged configuration (3 of 13 refusals on dynhetz, 2026-12-14 to 2026-12-21; a fourth added a plugin).
+LOCATION_FIELDS: Final = (
+    "type",
+    "socket_path",
+    "store_path",
+    "store_dir",
+    "state_dir",
+    "log_dir",
+    "overlay",
+    "lower_store",
+    "bucket",
+    "read_only",
+    "immutable",
+)
+
+
 def local_store_key(settings: PynixdSettings) -> str:
-    """The local store's settings, as text two processes compare. A field one version adds reads as a change.
+    """Where the local store is, as text two processes compare: :data:`LOCATION_FIELDS`, ownership and the database.
 
     Canonical: a set dumps in hash order, and each process seeds its own, so :attr:`system_features` differed between the
     old process and ``pynixd handover``, and dynhetz refused its first hand-over (2026-11-18).
@@ -91,7 +113,16 @@ def local_store_key(settings: PynixdSettings) -> str:
     spec = settings.stores.get(str(LOCAL_STORE_ID))
     if spec is None:
         return ""
-    return json.dumps(_canonical(spec.model_dump(mode="python", exclude={"settings"})), sort_keys=True, default=str)
+    fields: set[str] = set(LOCATION_FIELDS)
+    location: dict[str, object] = spec.model_dump(mode="python", include=fields)
+    if isinstance(spec, LocalSocketStoreSpec):
+        location["owned"] = spec.owned
+        # The dump masks a secret, so a moved database would read as the same one.
+        postgres = spec.postgres
+        location["postgres"] = (
+            None if postgres is None else hashlib.sha256(postgres.conninfo.get_secret_value().encode()).hexdigest()
+        )
+    return json.dumps(_canonical(location), sort_keys=True, default=str)
 
 
 def _canonical(value: object) -> object:
