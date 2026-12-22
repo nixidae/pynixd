@@ -1293,12 +1293,14 @@ class Server:
             if isinstance(self.ctx.local_store, BucketStore):
                 self._watch_bucket(self.ctx.local_store)
             settings = self.ctx.settings
-            if (tier := cold_tier_of(self.ctx)) is not None and settings.gc_cold_workers:
-                uploader = _optional.cold_tier.ColdUploader(
-                    tier, workers=settings.gc_cold_workers, poll=settings.gc_poll_interval
-                )
-                self.cold_uploader = uploader
-                self._spawn_singleton(self._cold_upload, uploader)
+            if (tier := cold_tier_of(self.ctx)) is not None:
+                if settings.gc_cold_workers:
+                    uploader = _optional.cold_tier.ColdUploader(
+                        tier, workers=settings.gc_cold_workers, poll=settings.gc_poll_interval
+                    )
+                    self.cold_uploader = uploader
+                    self._spawn_singleton(self._cold_upload, uploader)
+                self._spawn_singleton(_optional.cold_tier.LossWatch(tier, self.cold_uploader).run)
             liveness_interval = self.ctx.settings.gc_liveness_interval
             if liveness_interval is not None:
                 watch = LivenessWatch.of(self.ctx.local_store.layout, self.ctx.db)

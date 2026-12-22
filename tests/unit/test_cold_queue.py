@@ -167,3 +167,16 @@ def test_pending_leaves_out_covered_and_parked() -> None:
     queue.covered("a")
     queue.park("b")
     assert queue.pending(["a", "b", "c", "d"]) == {"c"}
+
+
+def test_a_path_the_bucket_lost_can_be_queued_again() -> None:
+    queue = UploadQueue()
+    queue.add(["a"])
+    queue.take()
+    queue.staged("a", set())
+    queue.take()
+    queue.covered("a")
+    assert queue.add(["a"]) == 0
+    queue.uncover(["a"])
+    assert queue.add(["a"]) == 1
+    assert _drain_nars(queue) == ["a"]

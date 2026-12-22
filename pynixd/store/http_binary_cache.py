@@ -230,7 +230,9 @@ class HTTPBinaryCacheStore(BinaryCacheStore):
                 return response
             try:
                 if response.status in (403, 404):
-                    raise NarGone(f"file '{url}' does not exist in binary cache '{display_url(self.url)}'")
+                    raise NarGone(
+                        f"file '{url}' does not exist in binary cache '{display_url(self.url)}'", response.status
+                    )
                 raise await _refusal(nar_url, response)
             finally:
                 response.release()

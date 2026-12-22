@@ -9,6 +9,7 @@ nixidae/nixidae#1417.
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, final
 from urllib.parse import urljoin
 
@@ -19,7 +20,7 @@ from botocore.session import Session
 from pynixd_store.s3_url import DEFAULT_REGION
 from pynixd_store.url import display_url
 
-from ..exceptions import CacheFault, CacheUnopened
+from ..exceptions import CacheFault, CacheUnopened, NarGone
 from .binary_cache import CacheWrites, parse_cache_info
 from .http_binary_cache import HTTPBinaryCacheStore
 from .s3_bucket import S3Bucket, sent_url
@@ -33,7 +34,9 @@ if TYPE_CHECKING:
     from pynixd_store.builder.spec import AwsCredentials
     from pynixd_store.source import Source
 
+    from ..cold_losses import LossLog
     from ..config import NarCompression, S3BinaryCacheSpec
+    from .binary_cache import NarInfo
     from .s3_upload import FileDigest
 
 log = structlog.get_logger(__name__)
@@ -82,6 +85,8 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
         self.compression = spec.compression
         self.gc_cold = spec.gc_cold
         self.gc_cold_verify = spec.gc_cold_verify
+        self.losses: LossLog | None = None
+        """Where a cold tier's 404s go, once something corrects its record from them."""
         if "." in spec.bucket and spec.addressing_style == "auto" and not spec.has_endpoint:
             log.warning("s3_dotted_bucket_takes_path_style", store_id=self.store_id, bucket=spec.bucket)
 
@@ -127,6 +132,22 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
         if status != 200:
             raise CacheUnopened(f"{urljoin(self.url, 'nix-cache-info')}: HTTP {status}")
         return parse_cache_info(body.decode(), self.priority, self.store_dir)
+
+    async def _get_file(self, name: str) -> str | None:
+        text = await super()._get_file(name)
+        if text is None and self.losses is not None and "/" not in name and name.endswith(".narinfo"):
+            self.losses.missing(name.removesuffix(".narinfo"))
+        return text
+
+    async def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
+        try:
+            async with contextlib.aclosing(super().stream_nar(narinfo)) as chunks:
+                async for chunk in chunks:
+                    yield chunk
+        except NarGone as e:
+            if self.losses is not None and e.status == 404:
+                self.losses.missing(narinfo.path.hash_part())
+            raise
 
     async def _put_nar(self, name: str, source: Source, *, size: int, compression: NarCompression) -> FileDigest:
         return await self.bucket.upload(name, source, size=size, compression=compression)

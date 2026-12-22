@@ -621,6 +621,11 @@ COLD_UPLOAD_FAULTS = Counter(
     ["kind"],  # transient, permanent
 )
 
+COLD_LOST = Counter(
+    "pynixd_cold_lost_total",
+    "Paths the record said the cold tier held and its bucket did not have",
+)
+
 # One while the tier has stopped uploading: refusals across many paths, so the bucket or its credentials
 # are wrong. The collector then deletes only what is already covered.
 COLD_STOPPED = Gauge(

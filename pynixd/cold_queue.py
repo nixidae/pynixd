@@ -155,6 +155,10 @@ class UploadQueue:
                 del self._gated[waiter]
                 self._publishable[self._lane[waiter]][waiter] = None
 
+    def uncover(self, paths: Iterable[str]) -> None:
+        """The bucket lost *paths*: :meth:`add` takes them again."""
+        self._covered.difference_update(paths)
+
     def retry(self, work: Work) -> None:
         """Put *work* back at the head of its lane, after a fault that asking again can mend."""
         self._busy.discard(work.path)

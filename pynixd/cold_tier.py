@@ -24,6 +24,7 @@ from pynixd_store.gc_sql import referrer_first
 from pynixd_store.local_store_db import DatabaseError
 
 from . import metrics
+from .cold_losses import LossLog
 from .cold_queue import Lane, Stage, UploadQueue
 from .exceptions import BackendError, CacheFault, PathGone
 from .store.abilities import PolicyGcStore, require
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.query_path_infos import QueryPathInfosResponse
     from pynixd_store.local_store_db import LocalStoreDB
 
+    from .cold_losses import Losses
     from .cold_queue import Work
     from .context import PynixdContext
     from .store.base import Store
@@ -119,8 +121,28 @@ class ColdTier:
             for path in ask:
                 tg.start_soon(one, path)
         await db.held_by.forget(self.cold.held_key, gone)
+        metrics.COLD_LOST.inc(len(gone))
+        if self.cold.losses is not None:
+            self.cold.losses.forgot(gone)
         log.info("cold_verified", store_id=self.cold.store_id, asked=len(ask), gone=len(gone))
         return gone
+
+    async def forget_lost(self, losses: Losses) -> set[str]:
+        """Drop the rows of what the bucket answered it does not have; the paths whose rows are gone.
+
+        A row as new as the answer stays: a client asks for a path, the build makes it, and its upload may land
+        before this runs.
+        """
+        gone: set[str] = set()
+        if losses.hash_parts:
+            held_by = self._db().held_by
+            bases = [f"{self.cold.store_dir}/{hash_part}" for hash_part in losses.hash_parts]
+            gone = await held_by.recorded_of_hashes(self.cold.held_key, bases, min(losses.hash_parts.values()))
+            await held_by.forget(self.cold.held_key, gone)
+        if gone:
+            metrics.COLD_LOST.inc(len(gone))
+            log.warning("cold_lost_paths", store_id=self.cold.store_id, paths=len(gone), first=sorted(gone)[:3])
+        return gone | losses.forgotten
 
     async def upload_closure(self, paths: Collection[StorePath]) -> ClosureUpload:
         """Put the closure of *paths* in the bucket, minus what a stable store holds, references first.
@@ -226,6 +248,12 @@ class ColdUploader:
             log.info("cold_queue_filled", added=added, **self.queue.depth())
         self._changed()
         return added
+
+    async def requeue(self, paths: Collection[str]) -> None:
+        """Queue the valid paths of *paths* again: the bucket lost them, and the fill reads new rows only."""
+        self.queue.uncover(paths)
+        self.queue.add(await self.tier._db().held_by.uncovered_of(self.tier.keys, paths))
+        self._changed()
 
     async def urge(self, paths: Collection[str]) -> set[str]:
         """Queue the uncovered closure of *paths* first, references before referrers.
@@ -368,6 +396,36 @@ class ColdUploader:
             log.error("cold_tier_stopped", store_id=self.tier.cold.store_id, refused=len(self._refused))
             if self._scope is not None:
                 self._scope.cancel()
+
+
+class LossWatch:
+    """Corrects the record when the bucket answers that it lacks a path the record says it holds.
+
+    A stale row deletes the last copy: a pass takes the path as covered, and the uploader never sends it. A 404
+    reaches here from any read of the bucket, so a path nobody asks for is found only by :attr:`gc_cold_verify`.
+    """
+
+    def __init__(self, tier: ColdTier, uploader: ColdUploader | None) -> None:
+        self.tier = tier
+        self.uploader = uploader
+        self.log = LossLog()
+        tier.cold.losses = self.log
+
+    async def run(self) -> None:
+        backoff = 0.0
+        while True:
+            losses = await self.log.take()
+            try:
+                gone = await self.tier.forget_lost(losses)
+                if gone and self.uploader is not None:
+                    await self.uploader.requeue(gone)
+            except DatabaseError as e:
+                self.log.restore(losses)
+                backoff = _next_backoff(backoff)
+                log.warning("cold_losses_unhandled", backoff=backoff, error=str(e))
+                await anyio.sleep(backoff)
+            else:
+                backoff = 0.0
 
 
 async def _held_by(store: Store, paths: set[str]) -> set[StorePath]:

@@ -1972,6 +1972,9 @@ class S3BinaryCacheSpec(BinaryCacheSpecBase):
     Off, the record alone admits a delete. That holds while nothing removes objects from the bucket: no
     lifecycle rule, no hand. Give the bucket no lifecycle rule that expires objects. A rule that aborts
     incomplete multipart uploads removes no object and is safe. nixidae/nixidae#1600.
+
+    Either way, a read of the bucket that finds a recorded path missing drops the record, and the path goes up again
+    if the local store still has it. Off, a lost path that nobody read is not found before its delete.
     """
 
     def to_substituter(self, store: Store) -> CacheSubstituter:
