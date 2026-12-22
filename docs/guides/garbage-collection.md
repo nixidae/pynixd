@@ -44,10 +44,13 @@ delete:
 $ sudo pynixd gc --show-paths
 /nix/store/76w21n1f03fs5kw8fnffphx7qrqffw6r-hello.drv
 /nix/store/mjs27ix6ig2bkbi3s3sm470vrv4lf7ic-hello
-dry-run: 2 paths, up to 496 bytes
+dry-run: 2 paths, up to 496 bytes (0.5 KiB)
+--execute now: refused, the store does not set gc_allow_execute
 ```
 
-A dry run lists the whole plan, even when the disk is under the target.
+A dry run lists the whole plan, even when the disk is under the target. The
+`--execute now` line says what a pass takes of that plan now. With a target, it
+also says how full the disk is before and after the pass.
 
 Set `gc_allow_execute`, and delete a few paths by hand:
 
@@ -64,8 +67,14 @@ keeps the command.
 $ sudo pynixd roots
 ```
 
-This lists the roots, with the size that only one root holds. A large number there
-is a root to delete, not a job for the collector.
+This lists the roots in groups, such as the generations of one profile or the
+running processes. `EXCLUSIVE` is the size that only that group holds. A large
+number there is a group of roots to delete, not a job for the collector.
+
+- `--group NAME` lists each root of one group, and `--expand` lists every root.
+- `--older-than 14d` says what goes dead without the roots older than 14 days.
+  `--without GLOB` says the same for the roots that a pattern matches. Neither
+  deletes a root.
 
 ## Keep a copy in a bucket
 
