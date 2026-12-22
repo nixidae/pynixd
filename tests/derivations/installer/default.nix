@@ -16,6 +16,9 @@ vivariumLib.mkTest {
   name = "pynixd-installer";
   backend = "qemu";
 
+  # The reinstall phase shares the install phase's helpers.
+  pythonPath = [ ../../installer ];
+
   defaults = vivariumLib.settingsClosure;
   settings = {
     tarball = "${tarball}/${tarball.fileName}";
@@ -27,6 +30,12 @@ vivariumLib.mkTest {
     script = ../../installer/install.py;
     after = [ "boot" ];
     description = "unpack, install, and a user's build, copy, delete and substitution through pynixd";
+  };
+
+  phases.reinstall = {
+    script = ../../installer/reinstall.py;
+    after = [ "install" ];
+    description = "a killed pynixd, a new root, and the installer again over the same /nix (remembered store)";
   };
 
   nodes.runner = {

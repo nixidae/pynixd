@@ -12,6 +12,7 @@ import shlex
 from vivarium_runner import Machine, Machines
 
 NIX = "/nix/var/nix/profiles/default/bin/nix"
+FIRST_OUT = "/var/tmp/installer-first-out"
 
 
 async def as_tester(vm: Machine, command: str) -> str:
@@ -103,3 +104,5 @@ async def work(vms: Machines, vm: Machine) -> None:
     )
     await vm.succeed(f"test -e {out}")
     print("[test] substituted it back with no build")
+    # The reinstall phase checks the same path on the remembered store.
+    await vm.succeed(f"echo {out} > {FIRST_OUT}")
