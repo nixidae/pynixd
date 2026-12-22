@@ -196,6 +196,10 @@ def _path_named(out: str, name: str) -> str:
 
 
 def _errors(out: str) -> list[str]:
-    """Nix's error lines, without its colours. A store path may hold the word (``libgpg-error``)."""
-    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)
-    return [line for line in plain.splitlines() if line.startswith("error:") and "interrupted by the user" not in line]
+    """Nix's errors, without its colours, each with the line after it: Nix often puts the reason there.
+
+    A store path may hold the word (``libgpg-error``), so only a line that starts with ``error:`` counts.
+    """
+    lines = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out).splitlines()
+    errors = [" ".join(lines[i : i + 2]) for i, line in enumerate(lines) if line.startswith("error:")]
+    return [error for error in errors if "interrupted by the user" not in error]
