@@ -214,6 +214,9 @@ class QueuedBuild:
         self.store_failures: dict[StoreId, int] = {}
         self.store_errors: dict[StoreId, str] = {}
         """The last failure of each store, which the final error names."""
+        self.unreachable_since: dict[StoreId, float] = {}
+        """When each store that no attempt of this build could connect to became unreachable, as
+        :func:`time.monotonic`. A store this build reached again since is absent."""
         self._building = building
         self._worker: anyio.CancelScope | None = None
         """The scope of the worker that runs this build, from assignment until it ends.
@@ -340,6 +343,25 @@ class QueuedBuild:
         failures = self.store_failures.get(failed_store_id, 0) + 1
         self.store_failures[failed_store_id] = max(failures, MAX_STORE_RETRIES) if elsewhere else failures
         self.store_errors[failed_store_id] = reason
+        self.unreachable_since.pop(failed_store_id, None)
+
+    def wait_for_unreachable(self, store_id: StoreId, reason: str, limit: float) -> float | None:
+        """Queue the build again after no connection to *store_id* succeeded, without counting an attempt there.
+
+        Answers the seconds the build has waited for the store, or ``None`` when it has waited *limit* seconds
+        already: then it counts the store as failed for good, as :meth:`reset_for_retry` with *elsewhere* does.
+        """
+        now = time.monotonic()
+        waited = now - self.unreachable_since.setdefault(store_id, now)
+        if waited >= limit:
+            self.reset_for_retry(store_id, reason, elsewhere=True)
+            return None
+        self.retries += 1
+        self.started_at = None
+        self.worker = None
+        self.trace.attempt_ended(Ending.RETRIED, reason)
+        self.store_errors[store_id] = reason
+        return waited
 
     def reset_for_fewer_cores(self, cores: int) -> None:
         """Queue the build again, at most on *cores* cores. The store did nothing wrong, so it counts no failure."""

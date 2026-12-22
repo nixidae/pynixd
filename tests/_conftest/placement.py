@@ -129,6 +129,7 @@ class FakeStore:
         self.last_resort_systems = last_resort_systems
         self.session_only = session_only
         self.disk_full_until = 0.0
+        self.unreachable_wait = 600.0
         self.build_limit = BuildLimit(str(store_id), 1_000, PressureSettings())
         self.feature_matrix: dict[str, set[str]] = {}
         self.daemon_client = self

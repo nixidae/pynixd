@@ -121,6 +121,10 @@ class Builder:
         return self.store.mandatory_features
 
     @property
+    def unreachable_wait(self) -> float:
+        return self.store.unreachable_wait
+
+    @property
     def runs_daemon(self) -> bool:
         return self.store.runs_daemon
 

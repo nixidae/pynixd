@@ -35,7 +35,15 @@ from ._lazy import ssh_errors
 from .allocator import outside_the_session
 from .build_job import CENTRAL_SECONDS, seconds_line
 from .build_result import failure, result_succeeded
-from .exceptions import BackendError, BuilderGone, InfrastructureError, StoreRefuses, error_text, leaves
+from .exceptions import (
+    BackendError,
+    BuilderGone,
+    InfrastructureError,
+    StoreRefuses,
+    StoreUnreachable,
+    error_text,
+    leaves,
+)
 from .placement import client_forbids_local, ms_since
 from .serde import (
     AddTempRootRequest,
@@ -200,6 +208,9 @@ class Builder(Named, Protocol):
     def runs_daemon(self) -> bool: ...
     @property
     def cores(self) -> int | None: ...
+
+    @property
+    def unreachable_wait(self) -> float: ...
 
     disk_full_until: float
 
@@ -735,7 +746,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                 return
             reason = error_text(e)
             retryable = (BackendError, InfrastructureError, EOFError, OSError, *ssh_errors())
-            if all(isinstance(leaf, retryable) for leaf in leaves(e)):
+            if all(isinstance(leaf, StoreUnreachable) for leaf in leaves(e)):
+                await self._wait_for_store(build, store, reason)
+            elif all(isinstance(leaf, retryable) for leaf in leaves(e)):
                 log.warning("build_failed_retryable", build_id=build.build_id, error=reason)
                 self.note_disk_full(store, reason)
                 await build.post_log_and_fanout(
@@ -764,6 +777,21 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         await build.post_log_and_fanout(LogNext(text=f"pynixd: {unavailable[0]}\n"))
         await self.queue.fail(build.build_id, str(unavailable[0]), BuildResultStatus.TRANSIENT_FAILURE)
         self.trigger()
+
+    async def _wait_for_store(self, build: QueuedBuild, store: S, reason: str) -> None:
+        """*build* found no way to connect to *store*: queue it again, and fail the store for it after
+        :attr:`~pynixd.config.StoreSpecBase.unreachable_wait` seconds of that. nixidae/nixidae#1901."""
+        waited = build.wait_for_unreachable(store.store_id, reason, store.unreachable_wait)
+        if waited is None:
+            log.warning("build_gave_up_on_store", build_id=build.build_id, store_id=store.store_id, error=reason)
+            text = f"pynixd: {store.store_id} was unreachable for {store.unreachable_wait:.0f} s: {reason}\n"
+        else:
+            log.warning("build_waits_for_store", build_id=build.build_id, store_id=store.store_id, error=reason)
+            text = (
+                f"pynixd: cannot reach {store.store_id}, waiting for it"
+                f" ({waited:.0f} of {store.unreachable_wait:.0f} s): {reason}\n"
+            )
+        await build.post_log_and_fanout(LogNext(text=text))
 
     async def _build_remote(
         self,

@@ -101,6 +101,15 @@ class InfrastructureError(PynixdError):
     """Transport/connection failure (SSH down, EOF, timeout)."""
 
 
+class StoreUnreachable(InfrastructureError, ConnectionError):
+    """A new connection to the store failed, so no request reached it.
+
+    A :exc:`ConnectionError` too, so each ``except OSError`` around a pool still catches it. A build does not count
+    it as an attempt on the store: it waits for the store, up to :attr:`StoreSpecBase.unreachable_wait`.
+    nixidae/nixidae#1901.
+    """
+
+
 class BuilderGone(InfrastructureError):
     """A build on a store was silent, and the store's daemon did not answer a fresh handshake."""
 

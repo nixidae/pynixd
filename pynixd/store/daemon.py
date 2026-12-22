@@ -28,7 +28,7 @@ from pynixd_store.hintfmt import magenta
 from .. import metrics, wire
 from .._lazy import ssh_errors
 from ..daemon_extensions import DELTA_ZSTD_FEATURE
-from ..exceptions import BackendError, PynixdError
+from ..exceptions import BackendError, PynixdError, StoreUnreachable
 from ..nar import NarRegular, parse_nar
 from ..serde import (
     AddDeltaFilesRequest,
@@ -332,7 +332,12 @@ class DaemonStore(
 
     async def _create_conn_with_counter(self) -> Connection:
         self.conn_counter += 1
-        return await self.create_conn()
+        try:
+            return await self.create_conn()
+        except _TRANSPORT_ERRORS + ssh_errors() as e:
+            if isinstance(e, StoreUnreachable):
+                raise
+            raise StoreUnreachable(f"{type(e).__name__}: {e}") from e
 
     # ── Reconnect loop ──────────────────────────────────────────────
 
