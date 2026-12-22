@@ -225,11 +225,15 @@ facts does.
   lives, the nixidae/nixidae#1901 shape. The outputs are fetched over a new connection,
   and the attempt counts as a success.
 
-## Open questions for the maintainer
+## Decided (the maintainer, 2026-12-22)
 
-1. The core ratio, inverted and clamped at 1 as above, or as written?
-2. N = 3, floor 10 min, `liveness.interval` 120 s, probe timeout 60 s:
-   acceptable defaults?
-3. The "what do you know about this derivation" operation for pynixd
-   remotes: worth a new protocol operation now, or later, relying on the
-   output check until then?
+1. The core ratio is inverted and clamped at 1, as above.
+2. The defaults stand: N = 3, floor 10 min, `liveness.interval` 120 s,
+   probe timeout 60 s.
+3. The "what do you know about this derivation" operation comes later. The
+   first version relies on the output check over a new connection.
+
+Not implemented yet. A store that refuses connections is a separate case,
+done: a build waits for it up to the store's `unreachable_wait`, and does
+not count the refusals as attempts (nixidae/nixidae#1901,
+`tests.builder-takeover`).
