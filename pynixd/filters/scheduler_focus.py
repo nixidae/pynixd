@@ -83,6 +83,9 @@ KEEP_LOGGERS = frozenset(
         # `build_limit_changed`: at most one line per settle (10 s). Without it a
         # stall at a build limit of 1 left no trace of when or why (nixidae/nixidae#1808).
         "pynixd.pressure",
+        # `staging_imported`: at most one line per build with deferred inputs, the only record of which ones the
+        # local store downloaded after all (nixidae/nixidae#2022).
+        "pynixd.staging",
     },
 )
 

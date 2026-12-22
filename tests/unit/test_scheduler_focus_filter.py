@@ -31,3 +31,10 @@ def test_a_cloud_builder_launch_is_kept(name: str, event: str) -> None:
     """dynhetz dropped every provisioning line, so a launch left no record (nixidae/nixidae#1198)."""
     record = {"event": event, "level": "info"}
     assert scheduler_focus.filter(SimpleNamespace(name=name), "info", record) == record
+
+
+@pytest.mark.parametrize("event", ["staging_imported", "staging_left_to_the_pull"])
+def test_what_staging_imported_is_kept(event: str) -> None:
+    """The only record of which deferred inputs a build imported after all (nixidae/nixidae#2022)."""
+    record = {"event": event, "level": "info"}
+    assert scheduler_focus.filter(SimpleNamespace(name="pynixd.staging"), "info", record) == record
