@@ -33,6 +33,7 @@ design/delta-transfer
 design/fixed-input-fetch
 design/impure-cache
 design/liveness
+design/remembered-store
 design/store-architecture
 design/store-engine
 design/store-interface
