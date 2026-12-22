@@ -208,6 +208,8 @@ vivariumLib.mkTest {
       pkgs.iproute2
       pkgs.procps
       pkgs.curl
+      # Rooted by the system: `idle` collects garbage, and every build here runs busybox.
+      pkgs.busybox
     ];
     nix.settings = {
       experimental-features = [ "nix-command" ];

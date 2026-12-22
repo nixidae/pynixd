@@ -18,6 +18,7 @@ from build_helpers import (
     until,
     valid,
 )
+from session_move import sessions_move
 from vivarium_runner import Machine, Machines
 
 BUILD_SECONDS = 30
@@ -170,37 +171,20 @@ async def control(vm: Machine, builder: Machine, settings: Mapping[str, str], pr
         problems.append(f"the control build did not fail as a restart fails it: rc {rc}: {tail}")
 
 
-async def idle(vm: Machine, _builder: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
-    """4: a client connected before the switch, idle across it, still gets answers. A stock client never reconnects."""
-    await vm.succeed("rm -f /tmp/repl.in; touch /tmp/repl.in; chmod 666 /tmp/repl.in")
-    await background(
-        vm,
-        "repl",
-        "/run/current-system/sw/bin/tail -f /tmp/repl.in | /run/current-system/sw/bin/nix repl --store daemon",
-        user="tester",
-    )
-    await vm.succeed(f"echo 'builtins.storePath \"{settings['busybox']}\"' >> /tmp/repl.in")
-    if await until(lambda: _says(vm, settings["busybox"]), 60) is None:
-        problems.append(f"the repl did not answer before the switch: {await read(vm, '/tmp/repl.out')}")
-        return
-    old = await main_pid(vm, "pynixd.service")
-    done = await vm.switch_to("d", check=False)
-    if done.returncode != 0:
-        problems.append(f"switch exited {done.returncode}")
-    system = (await vm.succeed("readlink -f /run/current-system")).stdout.strip()
-    await vm.succeed(f"echo 'builtins.storePath \"{system}\"' >> /tmp/repl.in")
-    if await until(lambda: _says(vm, system), 60) is None:
-        problems.append(f"the idle client got no answer after the switch: {await read(vm, '/tmp/repl.out')}")
-    if not await alive(vm, old):
-        problems.append("the old process left while its client was connected")
-    # `kill`, not `stop`: the unit has KillMode=process, and its pipeline outlives a stop.
-    await vm.succeed("systemctl kill repl.service")
-    if await until(lambda: _gone(vm, old), 60) is None:
-        problems.append(f"the old process {old} still runs after its last client left")
+async def idle(vm: Machine, _builder: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+    """4: clients connected before the switch move to the successor; Nix's collector reads the moved roots."""
 
+    async def switch() -> tuple[str, str]:
+        old = await main_pid(vm, "pynixd.service")
+        done = await vm.switch_to("d", check=False)
+        if done.returncode != 0:
+            problems.append(f"switch exited {done.returncode}")
+        new = await main_pid(vm, "pynixd.service")
+        if new == old:
+            problems.append("the main pid did not move on the switch to d")
+        return old, new
 
-async def _says(vm: Machine, text: str) -> bool:
-    return text in await read(vm, "/tmp/repl.out")
+    await sessions_move(vm, problems, switch)
 
 
 async def again(vm: Machine, builder: Machine, settings: Mapping[str, str], problems: list[str]) -> None:

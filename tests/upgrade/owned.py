@@ -10,7 +10,6 @@ import shlex
 from collections.abc import Mapping
 
 from build_helpers import (
-    background,
     builder_alive,
     builder_pids,
     client_build,
@@ -23,6 +22,7 @@ from build_helpers import (
     valid,
 )
 from daemon_helpers import as_tester, store_path
+from session_move import root_configurations, sessions_move
 from vivarium_runner import Machine, Machines
 
 BUILD_SECONDS = 30
@@ -115,66 +115,9 @@ async def handover(vm: Machine, settings: Mapping[str, str], problems: list[str]
         problems.append(f"after the drain the unit is {state} with main {await main_pid(vm, 'pynixd.service')}")
 
 
-async def idle(vm: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
-    """An idle client of the old process keeps its temporary root while the successor collects garbage."""
-    drv, out = await long_drv(vm, settings, "owned-held", 1)
-    await client_build(vm, "client-owned-held", drv)
-    rc, tail = await client_outcome(vm, "client-owned-held", 120)
-    if rc != "0":
-        problems.append(f"the path to hold did not build: rc {rc}: {tail}")
-        return
-    await vm.succeed("rm -f /tmp/repl.in; touch /tmp/repl.in; chmod 666 /tmp/repl.in")
-    await background(
-        vm,
-        "repl",
-        "/run/current-system/sw/bin/tail -f /tmp/repl.in | /run/current-system/sw/bin/nix repl --store daemon",
-        user="tester",
-    )
-    # `storePath` adds a temporary root: the path has no other root.
-    await vm.succeed(f"echo 'builtins.storePath \"{out}\"' >> /tmp/repl.in")
-    if await until(lambda: _says(vm, out), 60) is None:
-        problems.append(f"the repl did not answer before the switch: {await read(vm, '/tmp/repl.out')}")
-        return
-    old, new = await switch(vm, "c", problems)
-    if new == old:
-        return
-    await collect(vm, problems)
-    if not await valid(vm, out):
-        problems.append("the successor collected a path the old process's client holds")
-    system = (await vm.succeed("readlink -f /run/current-system")).stdout.strip()
-    await vm.succeed(f"echo 'builtins.storePath \"{system}\"' >> /tmp/repl.in")
-    if await until(lambda: _says(vm, system), 60) is None:
-        problems.append(f"the idle client got no answer after the switch: {await read(vm, '/tmp/repl.out')}")
-    if not await alive(vm, old):
-        problems.append("the old process left while its client was connected")
-    # `kill`, not `stop`: the unit has KillMode=process, and its pipeline outlives a stop.
-    await vm.succeed("systemctl kill repl.service")
-    if await until(lambda: gone(vm, old), 60) is None:
-        problems.append(f"the old process {old} still runs after its last client left")
-        return
-    # The control: with its client gone, nothing holds the path, and the same collection deletes it.
-    await collect(vm, problems)
-    if await valid(vm, out):
-        problems.append("the collection kept the path with no root at all: it proves nothing about the temporary root")
-
-
-async def root_configurations(vm: Machine) -> None:
-    """Root the systems the later phases switch to, as a machine's generations are: vivarium registers them, no more."""
-    links = " && ".join(
-        f"ln -sfn {shlex.quote(path)} /nix/var/nix/gcroots/vivarium-{name}"
-        for name, path in vm.systems.configurations.items()
-    )
-    if links:
-        await vm.succeed(links)
-
-
-async def collect(vm: Machine, problems: list[str]) -> None:
-    """Nix's collector, in pynixd: through the daemon socket. Root would open the store itself, past pynixd."""
-    await root_configurations(vm)
-    done = await vm.execute("nix-store --store daemon --gc 2>&1")
-    print(f"[test] nix-store --gc through pynixd: exit {done.returncode}\n{done.stdout[-1500:]}")
-    if done.returncode != 0:
-        problems.append(f"the collection failed: {done.stdout[-500:]}")
+async def idle(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+    """Clients connected before the switch move to the successor; pynixd's collector reads the moved roots."""
+    await sessions_move(vm, problems, lambda: switch(vm, "c", problems))
 
 
 async def policy_collect(vm: Machine, problems: list[str]) -> str:
@@ -238,10 +181,6 @@ async def input_drv(vm: Machine, settings: Mapping[str, str], held: str) -> tupl
     drv = store_path(await as_tester(vm, f"nix-instantiate --expr {shlex.quote(expression)}"))
     out = (await vm.succeed(f"nix-store -q --outputs {drv}")).stdout.strip()
     return drv, out
-
-
-async def _says(vm: Machine, text: str) -> bool:
-    return text in await read(vm, "/tmp/repl.out")
 
 
 PHASES = {
