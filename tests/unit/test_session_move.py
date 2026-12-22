@@ -357,6 +357,27 @@ async def test_the_old_close_releases_what_detach_keeps(tmp_path: Path) -> None:
         os.close(passed)
 
 
+async def test_a_new_roots_file_skips_a_name_an_adopted_file_holds(tmp_path: Path) -> None:
+    """An adopted file keeps the name of a pid that is gone. A new process with that pid must not unlink it."""
+    state = tmp_path / "state"
+    async with RootWriter(state) as writer:
+        roots = writer.session()
+        roots.dir.mkdir(parents=True)
+        taken = roots.path
+        fd = os.open(taken, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.write(fd, b"/nix/store/00000000000000000000000000000001-adopted\0")
+
+            assert await roots.add("/nix/store/00000000000000000000000000000002-new")
+
+            assert roots.path != taken
+            assert taken.read_bytes() == b"/nix/store/00000000000000000000000000000001-adopted\0"
+            await roots.close()
+        finally:
+            os.close(fd)
+
+
 def _locked(path: Path) -> bool:
     fd = os.open(path, os.O_RDWR)
     try:

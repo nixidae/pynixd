@@ -348,6 +348,21 @@ class RootWriter:
             job.error = exc
 
 
+def _held_by_another(path: Path) -> bool:
+    """Whether a live process holds the write lock of the roots file at *path*. On the writer's thread."""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
 def _wake(run: _Run, jobs: list[_Job]) -> bool:
     """Wake every caller of one pass with one call into the loop; False when the loop is gone."""
     try:
@@ -625,8 +640,11 @@ class TempRoots:
         """Make the roots file, and take the write lock that owns it."""
         self.dir.mkdir(parents=True, exist_ok=True)
         while True:
-            # A file of this name is stale. The name holds the pid of this
-            # process and a counter that never gives the same number twice.
+            # A file of this name is stale unless a process holds its lock: a successor that adopted a moved
+            # session's file keeps the name of a pid that is gone, and the pid may come back.
+            if _held_by_another(self.path):
+                self.path = self.dir / f"{os.getpid()}{PYNIXD_TEMP_ROOTS_INFIX}{next(_names)}"
+                continue
             self.path.unlink(missing_ok=True)
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX)
