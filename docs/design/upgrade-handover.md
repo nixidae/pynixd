@@ -453,6 +453,19 @@ Each write transaction checks the epoch in the same transaction (`SELECT ... FOR
 instance whose lease another one took fails its next write. A standby takes over when the lease expires. The
 advisory lock can stay as the fast path while both ends are alive.
 
+### Decided (User, 2026-12-22)
+
+- Question 1: A. A standby serves nothing. Taken as recommended: one writer keeps the bucket store's locks valid with
+  no read/write split.
+- Question 2: A, a readiness probe that passes only with the lease.
+- Fencing: a lease row with an epoch.
+- Question 3: a build that the old instance dispatched may run again, as long as the client survives the
+  switchover. That holds where the client is a pynixd that uses this one as a remote store (dynhetz, a nixkube
+  node): it reconnects to the Service and asks again. It does not hold for a stock Nix client connected straight to
+  the pod, whose session dies with it and which does not reconnect. A pynixd client needs nixidae/nixidae#1901 fixed
+  first: today a build whose SSH store drops is marked retryable and never retried. Option B stays the way to save
+  the builder's time, later.
+
 ### Question 1: what a standby serves
 
 | Option | Cost | Gain |
