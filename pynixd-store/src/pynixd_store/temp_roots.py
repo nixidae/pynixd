@@ -118,6 +118,7 @@ class Kind(enum.Enum):
     WRITE = "write"
     COLLECT = "collect"
     CLOSE = "close"
+    DETACH = "detach"
 
 
 class WriterClosedError(RuntimeError):
@@ -176,6 +177,19 @@ class RootWriter:
 
     def session(self, *, read_only: bool = False) -> TempRoots:
         return TempRoots(self.state, self, read_only=read_only)
+
+    def adopt(self, path: Path, fd: int) -> TempRoots:
+        """The roots file a predecessor's session wrote, on *fd*: its write lock comes with the descriptor.
+
+        The name keeps the predecessor's pid. Nix's collector and pynixd's judge a file by its lock, not by
+        that pid (``gc.cc``, ``findTempRoots``).
+        """
+        if path.parent != self.state / TEMP_ROOTS_DIR:
+            raise ValueError(f"{path} is not a temporary roots file of {self.state}")
+        roots = TempRoots(self.state, self)
+        roots.path = path
+        roots._fd = fd
+        return roots
 
     async def __aenter__(self) -> Self:
         # A store opens again after it closed (a server restarted in one process), and a thread
@@ -324,6 +338,9 @@ class RootWriter:
         try:
             if job.kind is Kind.COLLECT:
                 job.outcome = job.owner.collect_now(job.roots[0])
+            elif job.kind is Kind.DETACH:
+                job.owner.detach_now()
+                job.outcome = Outcome.HELD
             else:
                 job.owner.close_now()
                 job.outcome = Outcome.HELD
@@ -450,6 +467,23 @@ class TempRoots:
                 await anyio.to_thread.run_sync(self._writer.join)
                 await anyio.to_thread.run_sync(self.close_now)
 
+    def handing(self) -> int | None:
+        """The descriptor a successor adopts with :meth:`RootWriter.adopt`; ``None`` holds no root yet.
+
+        Raises :exc:`RuntimeError` when the roots went to the daemon instead (``add`` answered False): those
+        live on a connection of this process, and no descriptor carries them.
+        """
+        if self._disabled:
+            raise RuntimeError("the roots of this session live on the daemon's connection")
+        if self._released:
+            raise RuntimeError(f"temporary roots {self.path} are closed")
+        return self._fd
+
+    async def detach(self) -> None:
+        """Let go of the file after every write it queued, and keep it: a successor holds its lock now."""
+        if not self._released:
+            await self._writer.submit(self, Kind.DETACH, [])
+
     # ── On the writer's thread ────────────────────────────────────────
 
     def write_now(self, roots: list[str]) -> Outcome:
@@ -471,6 +505,13 @@ class TempRoots:
     def close_now(self) -> None:
         self._released = True
         self._close()
+
+    def detach_now(self) -> None:
+        self._released = True
+        fd, self._fd = self._fd, None
+        self._close()
+        if fd is not None:
+            os.close(fd)  # Another descriptor of the same open file holds the lock: no unlink.
 
     def _refuse_after_close(self) -> None:
         """A write queued behind the close would make a new file that nothing ever releases."""
