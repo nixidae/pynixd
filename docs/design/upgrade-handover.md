@@ -408,7 +408,7 @@ database schema changes, the daemon socket or the local store's settings change,
 
 | Run | Linux (x86_64) | macOS |
 | --- | --- | --- |
-| By hand: `nix run --file . internal.tests.upgrade.driver -- --out <dir>` | measured 2026-11-18: 9 of 9 phases pass on UML guests (dynhetz) | not run. vivarium runs krun guests on a Mac behind a router guest, with a Linux builder in `/etc/nix/machines` (`vivarium/docs/howto.md`); this test's `.krun` variant is untried |
+| By hand: `nix run --file . internal.tests.upgrade.driver -- --out <dir>` | measured 2026-11-18: 9 of 9 phases pass on UML guests (dynhetz) | not run. vivarium runs krun guests on a Mac behind a router guest, with a Linux builder in `/etc/nix/machines` (`vivarium/docs/guides/run-a-test.md`); this test's `.krun` variant is untried |
 | In a build: `nix build --file . internal.tests.upgrade` | measured 2026-11-18: 9 of 9 pass, 174 s, sandbox `relaxed` with `uid-range`, no `/dev/net` in the sandbox paths | not run; vivarium documents no sandboxed run on darwin |
 | Other backends on Linux (`.qemu`, `.krun`, `.container`) | not run | — |
 
