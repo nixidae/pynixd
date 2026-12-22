@@ -6,6 +6,7 @@ cache: the NAR object, the narinfo and its signature.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import lzma
 import os
@@ -23,7 +24,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.nar import NarRegular, write_nar
 from pynixd_store.add import AddError
-from pynixd_store.bucket_content import BucketContent, Listed, NoFiles, StoredFile
+from pynixd_store.bucket_content import BucketContent, Listed, NoFiles, StoredFile, epoch_key
 from pynixd_store.build_log import BuildLogError, log_path
 from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.content import PutOptions
@@ -726,3 +727,54 @@ async def test_a_delete_that_waited_on_an_add_leaves_the_path_it_made_valid(tmp_
         assert freed == [0]
         assert await _read(engine, HELLO) == nar
         assert await cache.get_narinfo(StorePath(path=HELLO)) is not None
+
+
+@dataclasses.dataclass
+class _Lease:
+    """A :class:`~pynixd_store.bucket_content.BucketLease` with a fixed epoch and time left."""
+
+    taken: int | None
+    left: float = 60.0
+    bucket_seconds: float = 5.0
+
+    def remaining(self) -> float:
+        return self.left
+
+
+async def test_paths_of_two_epochs_hold_two_objects(tmp_path: Path) -> None:
+    """A stale holder's delete names its own epoch's key, which a later holder's row never names.
+
+    The control is ``test_two_paths_with_one_nar_share_one_object``: within one epoch the object is shared.
+    """
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        content = _content(engine)
+        content.lease = _Lease(taken=1)
+        await _add(engine, await _info(HELLO, nar), nar)
+        content.lease = _Lease(taken=2)
+        await _add(engine, await _info(TWIN, nar), nar)
+        hello, twin = await engine.db.bucket_nar.find(HELLO), await engine.db.bucket_nar.find(TWIN)
+        assert hello is not None
+        assert twin is not None
+        assert (hello.url.split("/")[-1][:2], twin.url.split("/")[-1][:2]) == ("1-", "2-")
+        assert epoch_key(cache.nar_object(await _info(TWIN, nar)), 2) == twin.url
+        assert await engine.db.bucket_nar.sharers(twin.url, TWIN) == 0
+        assert len(list((cache.path / "nar").iterdir())) == 2
+        assert await _read(engine, TWIN) == nar
+
+
+async def test_a_delete_with_too_little_lease_left_touches_nothing(tmp_path: Path) -> None:
+    nar = _nar(b"its own bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        content = _content(engine)
+        content.lease = _Lease(taken=1)
+        await _add(engine, await _info(HELLO, nar), nar)
+        before = _objects(cache)
+        await engine.db.nix.invalidate_path(HELLO)
+        content.lease = _Lease(taken=1, left=4.0)
+        with pytest.raises(BucketFault, match=r"4\.0s left"):
+            await engine.delete_store_path(StorePath(path=HELLO).name)
+        assert _objects(cache) == before
+        content.lease = _Lease(taken=1, left=6.0)
+        assert await engine.delete_store_path(StorePath(path=HELLO).name) > 0
+        assert _objects(cache) == []

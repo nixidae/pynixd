@@ -565,8 +565,16 @@ Two time rules narrow it and do not close it:
 - a take waits `grace` past `expires`, and `grace` is more than `bucket_seconds`.
 
 A pause between the check and the send, or a request that a timeout does not recall (a send buffer, a proxy), still
-lands after the take. Open: the epoch in each new NAR key, so a stale delete cannot name a key the new holder wrote;
-or the gap stated as a residual, with a repair that finds rows whose object is gone. A User decision.
+lands after the take. So each NAR object that a holder puts carries its epoch in its key (decided, User,
+2026-12-23; the other route was the gap stated as a residual, with a repair that finds rows whose object is gone). A
+stale delete then names only a key of its own epoch, which no row of a later epoch names. An add shares an object
+only within its epoch: it looks the object up by its key, as today, and the key holds the epoch. Sharing an older
+epoch's object would open the race again, as the old holder's sharer check comes before its delete. Paths added in
+different epochs may hold two objects with the same bytes.
+
+The narinfo stays keyed by the path's hash part, as a binary cache needs. A stale narinfo delete or put can still
+reach a client that reads the bucket as a plain cache: a miss, or a narinfo whose object is gone, which that
+client's fetch reports. pynixd reads its rows, not the narinfos, so its own reads stay right.
 
 A NAR put that lands late writes bytes its key already names, or leaves an object no row names: a leak, not a
 wrong read.

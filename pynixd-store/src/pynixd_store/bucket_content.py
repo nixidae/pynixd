@@ -14,6 +14,11 @@ An add goes in this order, each step before the commit that a refusal must not f
 
 Two paths with one NAR hash share one object. A path lock comes first, then the object's lock, so an add and a
 delete of the same object take turns. Both locks are in the process: one writer per bucket.
+
+Several instances on one store hold a lease (:attr:`BucketContent.lease`, docs/design/upgrade-handover.md, "The
+lease"). The epoch is then in each new NAR key, so a stale delete names no key a later holder wrote, and two paths
+share an object only within one epoch. A delete or a narinfo put starts only with :attr:`BucketLease.bucket_seconds`
+left to the local deadline, and has that long.
 """
 
 from __future__ import annotations
@@ -143,6 +148,26 @@ class NarBucket(Protocol):
         ...
 
 
+class BucketLease(Protocol):
+    """What :class:`BucketContent` reads of the instance's lease (:class:`~pynixd_store.lease.Lease`)."""
+
+    @property
+    def taken(self) -> int | None:
+        """The epoch this instance took, also past its local deadline."""
+        ...
+
+    @property
+    def bucket_seconds(self) -> float: ...
+
+    def remaining(self) -> float: ...
+
+
+def epoch_key(url: str, epoch: int) -> str:
+    """*url* with *epoch* in front of its base name: ``nar/<epoch>-<NAR hash>.nar``."""
+    head, _, name = url.rpartition("/")
+    return f"{head}/{epoch}-{name}" if head else f"{epoch}-{name}"
+
+
 class BucketContent(Attached):
     """The NARs of a store, in a bucket: the catalog's ``PynixdBucketNar`` names each path's object.
 
@@ -159,6 +184,31 @@ class BucketContent(Attached):
         #: Path locks and object locks; their keys never collide, as a store path starts with ``/``.
         self.locks = PathLocks()
         self.lost_nars = LostNars()
+        #: The instance's lease when several share the store; ``None`` for one instance alone.
+        self.lease: BucketLease | None = None
+
+    @asynccontextmanager
+    async def _fenced(self, what: str) -> AsyncIterator[None]:
+        """A delete or a narinfo put: only with time left on the lease, and no longer than that."""
+        lease = self.lease
+        if lease is None:
+            yield
+            return
+        left = lease.remaining()
+        if left <= lease.bucket_seconds:
+            raise BucketFault(
+                f"store {self._name}: {what} needs {lease.bucket_seconds}s of the lease, {left:.1f}s left"
+            )
+        try:
+            with anyio.fail_after(lease.bucket_seconds):
+                yield
+        except TimeoutError as exc:
+            raise BucketFault(f"store {self._name}: {what} took longer than {lease.bucket_seconds}s") from exc
+
+    def _key(self, info: ValidPathInfo) -> str:
+        url = self.bucket.nar_object(info)
+        epoch = None if self.lease is None else self.lease.taken
+        return url if epoch is None else epoch_key(url, epoch)
 
     async def stored(self, path: str) -> BucketNar | None:
         """The row of *path* when it names a stored object; ``None`` for no row, or for an add not yet stored."""
@@ -267,11 +317,13 @@ class BucketContent(Attached):
         nar = await db.bucket_nar.find(path)
         if nar is None:
             return 0
-        await self.bucket.delete_file(f"{path.rsplit('/', 1)[-1][:32]}.narinfo")
+        async with self._fenced("a narinfo delete"):
+            await self.bucket.delete_file(f"{path.rsplit('/', 1)[-1][:32]}.narinfo")
         async with self.locks.hold(nar.url):
             freed = 0
             if not await db.bucket_nar.sharers(nar.url, path):
-                await self.bucket.delete_file(nar.url)
+                async with self._fenced("an object delete"):
+                    await self.bucket.delete_file(nar.url)
                 freed = nar.file_size or 0
             await db.bucket_nar.forget(path)
         return freed
@@ -303,7 +355,7 @@ class BucketContent(Attached):
             # An add or a delete of this path stopped part way: it is finished first.
             await self.remove_locked(path)
         info = self.bucket.sign(info)
-        url = self.bucket.nar_object(info)
+        url = self._key(info)
         positions = engine.hashes_self_reference_positions
         old = await db.bucket_nar.find(path) if valid else None
         async with self.locks.hold(url):
@@ -340,7 +392,8 @@ class BucketContent(Attached):
         if old is not None and old.url != url:
             async with self.locks.hold(old.url):
                 if not await db.bucket_nar.sharers(old.url, path):
-                    await self.bucket.delete_file(old.url)
+                    async with self._fenced("an object delete"):
+                        await self.bucket.delete_file(old.url)
 
     async def _check_references(self, info: ValidPathInfo) -> None:
         """Each reference but the path itself is valid. Registration refuses it in the same words, but later."""
@@ -356,7 +409,8 @@ class BucketContent(Attached):
         nar = await self.stored(str(info.path))
         if nar is None:
             raise BucketFault(f"store {self._name} names no NAR object for '{magenta(info.path)}'")
-        await self.bucket.publish_narinfo(info, nar)
+        async with self._fenced("a narinfo put"):
+            await self.bucket.publish_narinfo(info, nar)
 
     async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
         """The narinfo with the merged signatures, then the merge, under the path's lock.
