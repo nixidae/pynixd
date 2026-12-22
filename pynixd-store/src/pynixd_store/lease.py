@@ -79,7 +79,7 @@ class Lease:
     (:class:`~pynixd_store.postgres_db.Fence`).
 
     *local_deadline* ``False`` is a test's control, never a deployment's: the instance then writes and renews
-    past its local deadline, so only the database fence stands. *checks* ``False`` is the other control: a write
+    past its local deadline, and a refused renew does not stop it, so only the database fence stands. *checks* ``False`` is the other control: a write
     transaction reads no lease, so only the local deadline stands.
     """
 
@@ -139,8 +139,17 @@ class Lease:
 
         A standby waits for a release (``NOTIFY``) or for the holder's ``expires`` plus ``grace``, whichever
         comes first. Neither has a wake-up of its own in the other case, so the wait for an expiry is a sleep
-        until the time the server names, and it starts over after.
+        until the time the server names, and it starts over after. A database that does not answer is waited
+        for too, every ``renew`` seconds: a standby that started before its server stays a standby.
         """
+        while True:
+            try:
+                return await self._take_on_one_connection()
+            except DatabaseError:
+                log.warning("lease_take_failed", holder=self.holder, exc_info=True)
+            await anyio.sleep(self.timing.renew)
+
+    async def _take_on_one_connection(self) -> int:
         conn = await self._connect()
         try:
             await self.ensure_table(conn)
@@ -203,6 +212,11 @@ class Lease:
                             await anyio.sleep(min(1.0, self.timing.renew))
                             continue
                         if row is None:
+                            if not self.local_deadline:
+                                # The control: nothing here stops the instance, so only the database fence does.
+                                log.warning("lease_renew_refused_ignored", epoch=epoch)
+                                renewed = True
+                                continue
                             self._lose()
                             raise LeaseLost(f"another instance took the lease of epoch {epoch}")
                         self._deadline = sent + self.timing.ttl
