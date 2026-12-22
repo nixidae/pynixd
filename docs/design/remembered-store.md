@@ -130,10 +130,12 @@ the volume too.
 1. Done: the installer sets `auto-optimise-store` on a builder. Prove the
    delta on a warm builder: after a cold build, an edit makes a new engine
    output (278 MiB), which dynhetz pulls by delta.
-2. `store_volume` on the EC2 template: find or create by tag, launch into
-   its AZ, attach as a converging state. Tested against the EC2 test
-   double.
-3. The bootstrap mounts the volume. A guest test launches twice on one
-   volume.
+2. Done: `store_volume` on the EC2 template: find or create by tag, launch
+   into its AZ, attach as a converging state (`Provider.converge`). Tested
+   against the EC2 test double.
+3. Done: the bootstrap mounts the volume. vivarium's cloud has no
+   attachable disks, so the installer test stands in for a second launch:
+   it kills pynixd, removes everything outside `/nix` and installs again.
+   The attach itself is proved live.
 4. Garbage collection on the builder; a clean stop on the spot notice.
 5. Measure on `aws-arm-big`: an edit, a pin bump, an interruption.
