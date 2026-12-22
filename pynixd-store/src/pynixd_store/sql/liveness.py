@@ -1,4 +1,4 @@
-"""The statements of the liveness mirror (`liveness.py`) and of the roots report: `PynixdGCRoot`, `PynixdLive`, `PynixdLivenessStreak`."""
+"""The statements of the liveness mirror (``liveness.py``) and of the roots report: ``PynixdGCRoot``, ``PynixdLive``, ``PynixdLivenessStreak``."""
 
 from __future__ import annotations
 
@@ -7,34 +7,34 @@ from dataclasses import dataclass
 from ..db_migrations import LIVENESS_ROOT_TABLE, LIVENESS_STREAK_TABLE, LIVENESS_TABLE
 
 type Fragment = str
-"""A piece of a statement, not one: `test_postgres_statements` parses each `str` field alone."""
+"""A piece of a statement, not one: :func:`test_postgres_statements` parses each :class:`str` field alone."""
 
 
 @dataclass(frozen=True, slots=True)
 class LivenessSql:
     live_set: str
-    """The closure of the roots table plus a parameter of living roots, over `Refs` and the `{edges}` the
-    settings add: Nix's `markAlive` closure (`gc.cc:598`, `computeFSClosure` in `misc.cc:48`)."""
+    """The closure of the roots table plus a parameter of living roots, over ``Refs`` and the ``{edges}`` the
+    settings add: Nix's ``markAlive`` closure (``gc.cc:598``, ``computeFSClosure`` in ``misc.cc:48``)."""
     closure: str
-    """`live_set` of the parameter's paths alone: a collection's own roots, with no roots table."""
+    """:attr:`live_set` of the parameter's paths alone: a collection's own roots, with no roots table."""
     deriver_edge: Fragment
-    """`keep-derivations`: a path keeps its valid deriver."""
+    """``keep-derivations``: a path keeps its valid deriver."""
     output_edge: Fragment
-    """`keep-outputs`: a derivation keeps its valid outputs, as `DerivationOutputs` records them."""
+    """``keep-outputs``: a derivation keeps its valid outputs, as ``DerivationOutputs`` records them."""
     build_trace_edge: Fragment
-    """`keep-outputs`: a derivation keeps the valid outputs its build trace records (`BuildTraceV3`)."""
+    """``keep-outputs``: a derivation keeps the valid outputs its build trace records (``BuildTraceV3``)."""
     produced_edge: Fragment
-    """pynixd's GC, at every setting: a derivation keeps each valid `.drv` its build trace records.
+    """pynixd's GC, at every setting: a derivation keeps each valid ``.drv`` its build trace records.
 
-    NIX-DEFECT (#23): `markAlive` (`gc.cc:598`) keeps a planner's output only
-    under `keep-outputs`, and a Nix client resolving a dynamic input reads
-    that `.drv` from disk with no root (`resolveDerivation`,
-    `outputs-query.cc:91`): Lillecarl/nix#422. The `deriver` column cannot
+    NIX-DEFECT (#23): ``markAlive`` (``gc.cc:598``) keeps a planner's output only
+    under ``keep-outputs``, and a Nix client resolving a dynamic input reads
+    that ``.drv`` from disk with no root (``resolveDerivation``,
+    ``outputs-query.cc:91``): Lillecarl/nix#422. The ``deriver`` column cannot
     find it, as it names whichever planner wrote it first, often a resolved
     one the store never held. nixidae/nixidae#1837.
     """
     has_build_trace: str
-    """Whether the database has `BuildTraceV3`: a store that never enabled `ca-derivations` may not."""
+    """Whether the database has ``BuildTraceV3``: a store that never enabled ``ca-derivations`` may not."""
     fingerprint: str
     roots: str
     delete_root: str
@@ -50,16 +50,16 @@ class LivenessSql:
     create_root_hits: str
     fill_root_hits: str
     root_full_counts: str
-    """One root's closure over references and derivers: `live_set` at Nix's default settings.
+    """One root's closure over references and derivers: :attr:`live_set` at Nix's default settings.
     The report runs it once per distinct seed set."""
     mark_root_hits: str
     root_exclusive_counts: str
     drop_root_hits: str
 
     def edges(self, *, keep_derivations: bool, keep_outputs: bool, keep_produced: bool, build_trace: bool) -> str:
-        """The `{edges}` of `live_set` and `closure` for these settings; *build_trace* when `BuildTraceV3` exists.
+        """The ``{edges}`` of :attr:`live_set` and :attr:`closure` for these settings; *build_trace* when ``BuildTraceV3`` exists.
 
-        *keep_produced* is pynixd's `produced_edge`; Nix's own collector passes `False`.
+        *keep_produced* is pynixd's :attr:`produced_edge`; Nix's own collector passes ``False``.
         """
         edges = self.deriver_edge if keep_derivations else ""
         if keep_outputs:

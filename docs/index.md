@@ -1,8 +1,10 @@
 # pynixd
 
-A Nix daemon in Python. pynixd speaks the daemon protocol between Nix clients
-and remote builders. It deduplicates builds, caches path queries and schedules
-work across backends.
+A Nix daemon in Python. pynixd speaks the daemon protocol to every Nix client.
+Beside the machine's nix-daemon, it relays store writes and builds to it and
+schedules builds across machines. On a store of its own, it is the whole
+daemon: store database, sandbox, builds and garbage collection, with no
+nix-daemon. [Architecture](architecture.md) lists the experiments.
 
 ```{toctree}
 :maxdepth: 2
@@ -27,6 +29,7 @@ design/build-pods
 design/build-pod-isolation
 design/containerfile
 design/daemonless
+design/delta-transfer
 design/fixed-input-fetch
 design/impure-cache
 design/liveness

@@ -1,6 +1,6 @@
-"""A content address, parsed: `ContentAddress` of `content-address.hh`, with its hash as bytes.
+"""A content address, parsed: :class:`ContentAddress` of ``content-address.hh``, with its hash as bytes.
 
-`content_address.ContentAddress` is the wire scalar that carries the text.
+:class:`content_address.ContentAddress` is the wire scalar that carries the text.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ class ContentAddress:
 
     @classmethod
     def parse(cls, raw: str) -> ContentAddress:
-        """`ContentAddress::parse` at `content-address.cc:191`."""
+        """``ContentAddress::parse`` at ``content-address.cc:191``."""
         prefix, sep, rest = raw.partition(":")
         if not sep:
             raise ValueError(f"not a content address because it is not in the form '<prefix>:<rest>': {raw}")
@@ -41,18 +41,18 @@ class ContentAddress:
         return cls(method, algo, parse_digest(text, algo))
 
     def render(self) -> str:
-        """`ContentAddress::render`: the form `ValidPaths.ca` holds, with the hash in Nix32."""
+        """``ContentAddress::render``: the form ``ValidPaths.ca`` holds, with the hash in Nix32."""
         head = "text:" if self.method is Method.TEXT else f"fixed:{self.method}"
         return f"{head}{self.algo}:{nix32_encode(self.digest)}"
 
 
 def output_method(method: str) -> tuple[Method, str]:
-    """The method and algorithm a content-addressed output of a derivation names: `r:sha256`, say."""
+    """The method and algorithm a content-addressed output of a derivation names: ``r:sha256``, say."""
     found = next((m for m in (Method.TEXT, Method.NAR, Method.GIT) if method.startswith(m)), Method.FLAT)
     return found, method.removeprefix(found)
 
 
 def fixed_output_address(method: str, hash_text: str) -> ContentAddress:
-    """The address a fixed output of a derivation names: `r:sha256` and its hash, say."""
+    """The address a fixed output of a derivation names: ``r:sha256`` and its hash, say."""
     found, algo = output_method(method)
     return ContentAddress(found, algo, parse_digest(hash_text, algo))

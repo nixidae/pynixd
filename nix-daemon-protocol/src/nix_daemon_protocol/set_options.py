@@ -16,9 +16,9 @@ class SetOptionsResponse(WireResponse):
 
 
 class SetOptionsRequest(WireRequest):
-    """SetOptions request: twelve numbers, each `readInt`, then the overrides (`daemon.cc:836`).
+    """SetOptions request: twelve numbers, each ``readInt``, then the overrides (``daemon.cc:836``).
 
-    `build_verbosity` is no level: the daemon builds verbosely when it is 0 (`daemon.cc:847`).
+    :attr:`build_verbosity` is no level: the daemon builds verbosely when it is 0 (``daemon.cc:847``).
     """
 
     op: ClassVar[int] = 19

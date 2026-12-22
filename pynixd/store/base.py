@@ -95,10 +95,10 @@ def marking() -> bool:
 
 
 def _answered[R: WireResponse](response: R) -> R:
-    """*response*, or the daemon's error as `BackendError`.
+    """*response*, or the daemon's error as :exc:`BackendError`.
 
-    `call` reads with `raise_on_error=False`, so an error arrives as a
-    `LogError` in the logs and the body keeps its defaults: an empty set
+    :meth:`call` reads with ``raise_on_error=False``, so an error arrives as a
+    :class:`LogError` in the logs and the body keeps its defaults: an empty set
     reads as "nothing valid". A plain method raises instead.
     """
     for message in response.logs.messages:
@@ -108,7 +108,7 @@ def _answered[R: WireResponse](response: R) -> R:
 
 
 class _TaggedExecutor(Protocol):
-    """A method that `Store.executor` has tagged with its operation."""
+    """A method that :meth:`Store.executor` has tagged with its operation."""
 
     _pynixd_op: int
 
@@ -129,7 +129,7 @@ class Store(ABC):
     post_build_hook: PostBuildHook | None = None
     """Nix's post-build hook of this store, which a build on another store runs too; every local store has one."""
     auto_gc: AutoGcService | None = None
-    """`min-free` collection (`auto_gc.py`), for a store whose paths are on this machine's disk."""
+    """``min-free`` collection (``auto_gc.py``), for a store whose paths are on this machine's disk."""
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -143,25 +143,25 @@ class Store(ABC):
             raise RuntimeError("store_id must be set on the spec before Store construction")
         self.store_id: StoreId = spec.store_id
         self.spec = spec
-        """The spec this store came from; `spec.to_substituter` makes its substituter."""
+        """The spec this store came from; :meth:`spec.to_substituter` makes its substituter."""
         self.priority = spec.priority
         self.want_mass_query = bool(spec.want_mass_query)
-        """Nix's `want-mass-query`: the URL's, else false, and a binary cache's `nix-cache-info` sets the default."""
+        """Nix's ``want-mass-query``: the URL's, else false, and a binary cache's ``nix-cache-info`` sets the default."""
         self.no_schedule = spec.no_schedule
         self.nix_bin = spec.nix_bin
         self.session_only = False
-        """A store of a client's `builders`: only that client's builds go here (`pynixd/session_builders.py`)."""
+        """A store of a client's ``builders``: only that client's builds go here (``pynixd/session_builders.py``)."""
         self.pool: str | None = spec.pool
-        """The provisioning pool that launched this builder; `None` for a configured store."""
+        """The provisioning pool that launched this builder; ``None`` for a configured store."""
         self.reference_key: object | None = spec.reference_key()
-        """The key of the substituter URL this store stands for: `StoreSpecBase.reference_key`."""
+        """The key of the substituter URL this store stands for: :meth:`StoreSpecBase.reference_key`."""
         self.experiments: list[ExperimentRow] = active(spec, str(spec.store_id))
         self.gc_defer = spec.gc_defer
-        """Here and not in `DaemonStore`: an HTTP binary cache is the store
+        """Here and not in :class:`DaemonStore`: an HTTP binary cache is the store
         this flag exists for, and it speaks no worker protocol."""
         self.gc_stable = spec.stable_by_default() if spec.gc_stable is None else spec.gc_stable
         self.held_key = f"store:{self.store_id}"
-        """This store's name in `PynixdHeldBy`; a binary cache names its URL, which outlives a renamed id."""
+        """This store's name in ``PynixdHeldBy``; a binary cache names its URL, which outlives a renamed id."""
         self._feature_matrix: dict[str, set[str]] | None = spec._effective_feature_matrix()
         self._signing_keys: dict[str, SecretKey] = {}
         self.path_info_cache = cast(
@@ -176,7 +176,7 @@ class Store(ABC):
         self._running: contextlib.AbstractAsyncContextManager[None] | None = None
 
     def human_readable_uri(self) -> str:
-        """The name a log line gives this store, as `StoreConfig::getHumanReadableURI`; a store with a URL gives that."""
+        """The name a log line gives this store, as ``StoreConfig::getHumanReadableURI``; a store with a URL gives that."""
         return str(self.store_id)
 
     @property
@@ -187,21 +187,21 @@ class Store(ABC):
 
     @property
     def proven_feature_matrix(self) -> dict[str, set[str]] | None:
-        """What builds proved this store builds, or `None` when nothing proved it."""
+        """What builds proved this store builds, or ``None`` when nothing proved it."""
         return None
 
     @property
     def features(self) -> AbstractSet[str]:
         """The worker-protocol features this store advertises.
 
-        Empty here, and `DaemonStore` overrides it with what the handshake
+        Empty here, and :class:`DaemonStore` overrides it with what the handshake
         returned. A store that speaks no worker protocol -- an HTTP binary
         cache -- advertises nothing, and that is the honest answer rather
         than a missing attribute.
 
-        `DaemonProxy.honourable_features` unions these: one store with a
+        :attr:`DaemonProxy.honourable_features` unions these: one store with a
         feature is enough for pynixd to name it. That store is kept out by
-        `no_schedule`, not by the absence of this property.
+        :attr:`no_schedule`, not by the absence of this property.
         """
         return frozenset()
 
@@ -211,8 +211,20 @@ class Store(ABC):
         return False
 
     @property
+    def takes_deltas(self) -> bool:
+        """Whether pynixd may add a path to this store as a manifest and the files it lacks
+        (``docs/design/delta-transfer.md``)."""
+        return False
+
+    @property
+    def gives_deltas(self) -> bool:
+        """Whether pynixd may read a path of this store as a manifest and the files it lacks
+        (``docs/design/delta-transfer.md``)."""
+        return False
+
+    @property
     def store_dir(self) -> str:
-        """The store directory whose paths this store names (`StoreDirConfig::storeDir`): pynixd's own here."""
+        """The store directory whose paths this store names (``StoreDirConfig::storeDir``): pynixd's own here."""
         return store_dir()
 
     @property
@@ -234,7 +246,7 @@ class Store(ABC):
 
     @property
     def daemon_client(self) -> ScheduledStore | None:
-        """The worker-protocol client that builds and transfers for this store, or `None`.
+        """The worker-protocol client that builds and transfers for this store, or ``None``.
 
         The scheduler builds on it and the substitution queue streams a NAR
         from it. An HTTP binary cache speaks no worker protocol and has none.
@@ -243,16 +255,16 @@ class Store(ABC):
 
     @property
     def local_builder(self) -> ScheduledStore | None:
-        """The builder that builds into this store, or `None`: the scheduler then builds on other stores only."""
+        """The builder that builds into this store, or ``None``: the scheduler then builds on other stores only."""
         return self.daemon_client
 
     async def trust_policy(self) -> TrustPolicy:
         """Who may use this store and who is trusted. Nix's defaults here;
-        `LocalStore` reads what its Nix reads."""
+        :class:`LocalStore` reads what its Nix reads."""
         return TrustPolicy()
 
     async def daemon_header(self) -> DaemonHeader:
-        """The header settings this store's Nix has with no `SetOptions`. Nix's defaults here."""
+        """The header settings this store's Nix has with no ``SetOptions``. Nix's defaults here."""
         return DaemonHeader()
 
     # ── Lifecycle ───────────────────────────────────────────────────
@@ -290,7 +302,7 @@ class Store(ABC):
     async def _run(self) -> AsyncIterator[None]:
         """The store's lifetime: its background loops live in this block.
 
-        A loop that raises leaves `async with store` as an `ExceptionGroup`,
+        A loop that raises leaves ``async with store`` as an :exc:`ExceptionGroup`,
         and the store closes.
         """
         async with self._background.running():
@@ -339,32 +351,32 @@ class Store(ABC):
     # overrides them.
 
     async def is_valid_path(self, path: StorePath) -> bool:
-        """Nix's `isValidPath`."""
+        """Nix's ``isValidPath``."""
         response: IsValidPathResponse = await self.execute(IsValidPathRequest(path=path))
         return _answered(response).valid
 
     async def query_path_info(self, path: StorePath) -> ValidPathInfo | None:
-        """Nix's `queryPathInfo`: the info of *path*, or `None` when the store does not hold it."""
+        """Nix's ``queryPathInfo``: the info of *path*, or ``None`` when the store does not hold it."""
         response: QueryPathInfoResponse = _answered(await self.execute(QueryPathInfoRequest(path=path)))
         if not response.valid or response.info is None:
             return None
         return ValidPathInfo(path=path, info=response.info)
 
     async def query_path_from_hash_part(self, hash_part: str) -> StorePath | None:
-        """Nix's `queryPathFromHashPart`."""
+        """Nix's ``queryPathFromHashPart``."""
         response: QueryPathFromHashPartResponse | None = await self.execute(
             QueryPathFromHashPartRequest(path=hash_part)
         )
         return None if response is None else _answered(response).value
 
     async def query_valid_paths(self, paths: Iterable[StorePath], *, substitute: bool = False) -> set[StorePath]:
-        """Nix's `queryValidPaths`. A substitution streams its log lines to the session's client as they come."""
+        """Nix's ``queryValidPaths``. A substitution streams its log lines to the session's client as they come."""
         request = QueryValidPathsRequest(paths=set(paths), substitute=int(substitute))
         response: QueryValidPathsResponse = await self.execute(request)
         return _answered(response).paths
 
     async def query_closure(self, paths: Iterable[StorePath]) -> set[StorePath]:
-        """Nix's `computeFSClosure` over the references of *paths*."""
+        """Nix's ``computeFSClosure`` over the references of *paths*."""
         response: QueryClosureResponse = await self.execute(QueryClosureRequest(paths=set(paths)))
         return _answered(response).paths
 
@@ -378,15 +390,15 @@ class Store(ABC):
         return {info.path: info.info.nar_size for info in await self.query_closure_with_info(paths)}
 
     async def add_temp_root(self, path: StorePath) -> None:
-        """Nix's `addTempRoot`."""
+        """Nix's ``addTempRoot``."""
         _answered(await self.execute(AddTempRootRequest(path=path)))
 
     async def download_size(self, path: StorePath) -> int:
-        """The bytes a substitute of *path* downloads, 0 when unknown (`misc.cc:139`)."""
+        """The bytes a substitute of *path* downloads, 0 when unknown (``misc.cc:139``)."""
         return 0
 
     async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
-        """The NAR of *path*, piece by piece: Nix's `narFromPath`. A worker-protocol store reads it over a transfer connection."""
+        """The NAR of *path*, piece by piece: Nix's ``narFromPath``. A worker-protocol store reads it over a transfer connection."""
         client = self.daemon_client
         if client is None:
             raise TypeError(f"store {self.store_id} cannot stream NARs")
@@ -400,7 +412,7 @@ class Store(ABC):
                 yield chunk
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
-        """The realisation of *key* this store holds: Nix's `queryRealisation`. *by_path* names a binary cache's file layout."""
+        """The realisation of *key* this store holds: Nix's ``queryRealisation``. *by_path* names a binary cache's file layout."""
         del by_path
         return await query_realisation_over_wire(self, key, drv_path)
 
@@ -457,7 +469,7 @@ class Store(ABC):
 
     def remember_copied(self, infos: Iterable[ValidPathInfo]) -> None:
         """Cache the path info of each path a copy just added, as the store registered it: a copy is never
-        `ultimate` (`daemon.cc:516`). nixidae/nixidae#1008."""
+        ``ultimate`` (``daemon.cc:516``). nixidae/nixidae#1008."""
         self.add_path_infos(as_copied(info) for info in infos)
 
     def get_path_info(self, path: object) -> ValidPathInfo | None:
@@ -468,13 +480,13 @@ class Store(ABC):
         """Drop the cached entry for *path*, because something changed it.
 
         **A cache that nothing invalidates answers with the past.** This one
-        has a 300 s TTL, and an operation that changes what `QueryPathInfo`
+        has a 300 s TTL, and an operation that changes what ``QueryPathInfo``
         returns has to call this or the store keeps answering with the value
-        from before its own write. `nix-daemon` holds no such cache and cannot
+        from before its own write. ``nix-daemon`` holds no such cache and cannot
         have the fault, so every case of it is a divergence.
 
-        `AddSignatures` and `SignPathInfo` are the operations that do it
-        today: `nix store sign` used to succeed and `nix path-info` then
+        ``AddSignatures`` and ``SignPathInfo`` are the operations that do it
+        today: ``nix store sign`` used to succeed and ``nix path-info`` then
         reported no signature for the next five minutes.
         """
         self.path_info_cache.pop(str(path), None)

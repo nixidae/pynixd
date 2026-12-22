@@ -1,6 +1,7 @@
 """Nix-compatible Ed25519 path signing.
 
 Uses the same key format and fingerprint construction as Nix:
+
 - Keys: ``<name>:<base64>`` (secret key = 32-byte seed, public key = 32 bytes)
 - Signatures: ``<name>:<base64>`` (64-byte Ed25519 detached signature)
 - Fingerprint: ``1;<store-path>;sha256:<nix32-hash>;<nar-size>;<refs>``
@@ -48,7 +49,7 @@ def get_default_signing_key() -> SecretKey | None:
 
 @dataclass(frozen=True)
 class SecretKey:
-    """`SecretKey` (`local-keys.cc:104`): `<name>:<base64>` of libsodium's 64 bytes, the seed and the public key.
+    """:class:`SecretKey` (``local-keys.cc:104``): ``<name>:<base64>`` of libsodium's 64 bytes, the seed and the public key.
 
     Signing and the public key read those 64 bytes as libsodium does: the public half comes from the key, and is
     not derived again from the seed.
@@ -59,7 +60,7 @@ class SecretKey:
 
     @classmethod
     def generate(cls, name: str) -> SecretKey:
-        """`SecretKey::generate`."""
+        """``SecretKey::generate``."""
         _, key = nacl.bindings.crypto_sign_keypair()
         return cls(key, name)
 
@@ -81,16 +82,16 @@ class SecretKey:
         return cls(raw, name)
 
     def to_string(self) -> str:
-        """`Key::to_string`."""
+        """``Key::to_string``."""
         return f"{self.name}:{b64encode(self.key).decode()}"
 
     @property
     def public_key_bytes(self) -> bytes:
-        """`crypto_sign_ed25519_sk_to_pk`: the second half of the key."""
+        """``crypto_sign_ed25519_sk_to_pk``: the second half of the key."""
         return self.key[nacl.bindings.crypto_sign_SEEDBYTES :]
 
     def sign(self, data: bytes) -> bytes:
-        """`crypto_sign_detached` (`local-keys.cc:131`): a 64-byte Ed25519 signature."""
+        """``crypto_sign_detached`` (``local-keys.cc:131``): a 64-byte Ed25519 signature."""
         return nacl.bindings.crypto_sign(data, self.key)[: nacl.bindings.crypto_sign_BYTES]
 
     def sign_fingerprint(self, fingerprint: str) -> str:
@@ -106,19 +107,19 @@ class SecretKey:
 def nar_hash_for_a_fingerprint(nar_hash: NARHash) -> str:
     """The NAR hash as a fingerprint of Nix writes it.
 
-    `ValidPathInfo::fingerprint` at `path-info.cc:48` writes
-    `narHash.to_string(HashFormat::Nix32, true)`: the name of the algorithm, a
+    ``ValidPathInfo::fingerprint`` at ``path-info.cc:48`` writes
+    ``narHash.to_string(HashFormat::Nix32, true)``: the name of the algorithm, a
     colon, and the digest in the base-32 alphabet of Nix.
 
-    **The wire carries base 16 and no name**, at `worker-protocol.cc:356`, so
+    **The wire carries base 16 and no name**, at ``worker-protocol.cc:356``, so
     the value that reaches pynixd is in the other form and this converts it. A
     fingerprint over the base-16 digest is a different string, so a verifier
     of Nix reads the signature as false.
 
-    **The name is always `sha256`, so this writes it rather than reading
-    one.** The read side of the protocol fixes the algorithm:
-    `Hash::parseAny(readString(conn.from), HashAlgorithm::SHA256)`,
-    `src/libstore/worker-protocol.cc:424` of Nix. `NARHash` holds the digest
+    The name is always ``sha256``, so this writes it rather than reading
+    one. The read side of the protocol fixes the algorithm:
+    ``Hash::parseAny(readString(conn.from), HashAlgorithm::SHA256)``,
+    ``src/libstore/worker-protocol.cc:424`` of Nix. :class:`NARHash` holds the digest
     alone and takes off a name that a source put in front, so no value that
     reaches here carries one. This used to parse for a name anyway, and the
     only callers that could reach that branch were its own tests.
@@ -148,12 +149,12 @@ def fingerprint(
 
     Format: ``1;<store-path>;sha256:<nix32-hash>;<nar-size>;<comma-separated-refs>``
 
-    `ValidPathInfo::fingerprint` at `path-info.cc:48` of Nix. The references
+    ``ValidPathInfo::fingerprint`` at ``path-info.cc:48`` of Nix. The references
     are the store paths, sorted, and separated by a comma.
 
-    **A path reaches here in either form.** `sign_path_info` passes the
-    `StorePath` of a `ValidPathInfo`, `DaemonStore._sign` passes the printed
-    string, and `tests/parity` passes what `nix store add-file` wrote. Both
+    **A path reaches here in either form.** :func:`sign_path_info` passes the
+    :class:`StorePath` of a :class:`ValidPathInfo`, :meth:`DaemonStore._sign` passes the printed
+    string, and ``tests/parity`` passes what ``nix store add-file`` wrote. Both
     forms print the whole path, which is what the fingerprint carries.
     """
     refs = ",".join(sorted(str(r) for r in references))
@@ -161,18 +162,18 @@ def fingerprint(
 
 
 def realisation_fingerprint(drv_name: str, output_name: str, out_name: str) -> str:
-    """`UnkeyedRealisation::fingerprint` (`realisation.cc:36`): the realisation's JSON without its signatures.
+    """``UnkeyedRealisation::fingerprint`` (``realisation.cc:36``): the realisation's JSON without its signatures.
 
-    Each path is a base name, as `StorePath`'s JSON is. nlohmann orders the keys.
+    Each path is a base name, as :class:`StorePath`'s JSON is. nlohmann orders the keys.
     """
     key = f'{{"drvPath":{json.dumps(drv_name)},"outputName":{json.dumps(output_name)}}}'
     return f'{{"key":{key},"value":{{"outPath":{json.dumps(out_name)}}}}}'
 
 
 def hash_keyed_realisation_fingerprint(drv_hash: str, output_name: str, out_name: str) -> str:
-    """Nix 2.34's `UnkeyedRealisation::fingerprint` (`realisation.cc:28` of 2.34): `Realisation`'s JSON, no signatures.
+    """Nix 2.34's ``UnkeyedRealisation::fingerprint`` (``realisation.cc:28`` of 2.34): ``Realisation``'s JSON, no signatures.
 
-    *drv_hash* is `sha256:<hex>`. `dependentRealisations` is always empty (`realisation.cc:105` of 2.34).
+    *drv_hash* is ``sha256:<hex>``. ``dependentRealisations`` is always empty (``realisation.cc:105`` of 2.34).
     """
     drv_output = json.dumps(f"{drv_hash}!{output_name}")
     return f'{{"dependentRealisations":{{}},"id":{drv_output},"outPath":{json.dumps(out_name)}}}'
@@ -200,18 +201,18 @@ def sign_path_info(
     return key.sign_fingerprint(fp)
 
 
-#: `ValidPathInfo::maxSigs`: what a content-addressed path counts as, since it needs no key.
+#: ``ValidPathInfo::maxSigs``: what a content-addressed path counts as, since it needs no key.
 MAX_SIGS = sys.maxsize
 
 
 def read_secret_keys(files: Iterable[str]) -> list[SecretKey]:
-    """Each key file of `secret-key-files`, read again. Blocking: an async caller runs it in a thread."""
+    """Each key file of ``secret-key-files``, read again. Blocking: an async caller runs it in a thread."""
     return [SecretKey.from_file(Path(file)) for file in files]
 
 
 @dataclass(frozen=True)
 class PublicKey:
-    """An Ed25519 public key in Nix's `<name>:<base64>` form (`local-keys.cc:139`)."""
+    """An Ed25519 public key in Nix's ``<name>:<base64>`` form (``local-keys.cc:139``)."""
 
     name: str
     key: bytes
@@ -224,7 +225,7 @@ class PublicKey:
         return cls(name, raw)
 
     def verify(self, data: bytes, signature: bytes) -> bool:
-        """`PublicKey::verifyDetachedAnon` at `local-keys.cc:154`; the key name is not compared."""
+        """``PublicKey::verifyDetachedAnon`` at ``local-keys.cc:154``; the key name is not compared."""
         if len(signature) != nacl.bindings.crypto_sign_BYTES:
             raise ValueError("signature is not valid")
         try:
@@ -235,7 +236,7 @@ class PublicKey:
 
 
 def public_keys(trusted_public_keys: Iterable[str], secret_key_files: Iterable[str]) -> dict[str, PublicKey]:
-    """`getDefaultPublicKeys` at `keys.cc:7`. The first key of a name wins, as `std::map::emplace` keeps it.
+    """``getDefaultPublicKeys`` at ``keys.cc:7``. The first key of a name wins, as ``std::map::emplace`` keeps it.
 
     A secret key file pynixd cannot read is skipped, as Nix skips one: normal in a multi-user install.
     """
@@ -264,22 +265,22 @@ _KEY_SETTINGS = {
 
 
 KeyOverrides = tuple[tuple[str, str], ...]
-"""A client's overrides of the settings `key_settings` reads, in name order."""
+"""A client's overrides of the settings :func:`key_settings` reads, in name order."""
 
 
 def key_overrides(overrides: Mapping[str, str]) -> KeyOverrides:
-    """The overrides of *overrides* that `key_settings` reads: two clients that differ here trust different keys."""
+    """The overrides of *overrides* that :func:`key_settings` reads: two clients that differ here trust different keys."""
     return tuple(sorted((k, v) for k, v in overrides.items() if k.removeprefix("extra-") in _KEY_SETTINGS))
 
 
 def key_settings(
     trusted_public_keys: Sequence[str], secret_key_files: Sequence[str], overrides: Mapping[str, str]
 ) -> tuple[list[str], list[str]]:
-    """The two settings `getDefaultPublicKeys` reads, after a client's `SetOptions`.
+    """The two settings ``getDefaultPublicKeys`` reads, after a client's ``SetOptions``.
 
-    `ClientSettings::apply` (`daemon.cc:233`) walks the overrides in name order
-    and calls `settings.set`, so `extra-` appends and a plain name replaces. An
-    untrusted client's overrides reach here filtered already (`restrict_overrides`).
+    ``ClientSettings::apply`` (``daemon.cc:233``) walks the overrides in name order
+    and calls ``settings.set``, so ``extra-`` appends and a plain name replaces. An
+    untrusted client's overrides reach here filtered already (:func:`restrict_overrides`).
     """
     values = {"trusted-public-keys": list(trusted_public_keys), "secret-key-files": list(secret_key_files)}
     for name, value in sorted(overrides.items()):
@@ -292,7 +293,7 @@ def key_settings(
 
 
 def _verify_detached(data: bytes, signature: Signature, keys: Mapping[str, PublicKey]) -> bool:
-    """`verifyDetached` at `local-keys.cc:167`."""
+    """``verifyDetached`` at ``local-keys.cc:167``."""
     _, raw = parse_colon_base64(str(signature), "signature")
     key = keys.get(signature.name)
     return key is not None and key.verify(data, raw)
@@ -304,10 +305,10 @@ def check_signatures(
     store_dir: str,
     warn: Callable[[str], None] | None = None,
 ) -> int:
-    """`ValidPathInfo::checkSignatures` at `path-info.cc:125`: how many signatures *keys* vouch for.
+    """``ValidPathInfo::checkSignatures`` at ``path-info.cc:125``: how many signatures *keys* vouch for.
 
-    A content-addressed path counts as `MAX_SIGS` with no signature at all.
-    *warn* takes the message `isContentAddressed` prints for a false address.
+    A content-addressed path counts as :data:`MAX_SIGS` with no signature at all.
+    *warn* takes the message ``isContentAddressed`` prints for a false address.
     """
     path = str(info.path)
     unkeyed = info.info

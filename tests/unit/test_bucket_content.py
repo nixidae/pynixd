@@ -34,6 +34,7 @@ from pynixd_store.errors import BucketFault, BucketObjectGone
 from pynixd_store.hintfmt import magenta
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
+from pynixd_store.payload import Nar
 from pynixd_store.register import RegistrationError
 from pynixd_store.signing import SecretKey, sign_path_info
 from pynixd_store.source import Pieces
@@ -120,7 +121,7 @@ async def _pieces(data: bytes) -> AsyncIterator[bytes]:
 
 
 async def _add(engine: StoreEngine, info: ValidPathInfo, nar: bytes) -> None:
-    await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False)
+    await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=False)
 
 
 async def _read(engine: StoreEngine, path: str) -> bytes:
@@ -210,7 +211,7 @@ async def test_a_valid_path_reads_nothing_of_the_source(tmp_path: Path) -> None:
     async with _lab(tmp_path) as (engine, _cache):
         info = await _info(HELLO, nar)
         await _add(engine, info, nar)
-        await engine.add_to_store(info, Pieces(_pieces(b"not read")), repair=False)
+        await engine.add_to_store(info, Nar(Pieces(_pieces(b"not read"))), repair=False)
         assert await _read(engine, HELLO) == nar
 
 
@@ -577,7 +578,7 @@ async def test_a_dump_adds_the_path_and_nar_the_disk_store_adds(
 ) -> None:
     hello = _nar(b"hello\n")
     async with _disk(tmp_path / "disk") as disk:
-        await disk.add_to_store(await _info(HELLO, hello), Pieces(_pieces(hello)), repair=False)
+        await disk.add_to_store(await _info(HELLO, hello), Nar(Pieces(_pieces(hello))), repair=False)
         want = await _dump(disk, method, algo, dump, scan=scan)
         want_nar = await anyio.to_thread.run_sync(lambda: b"".join(dump_path(disk.files_of(want))))
         want_info = await disk.query_path_info(want)
@@ -623,10 +624,10 @@ async def test_a_repair_puts_the_object_again_and_a_refused_one_keeps_the_path(t
         assert not await engine.contents_good(HELLO)
         # A refused repair: the path stays valid, its row and its reads as they were.
         with pytest.raises(AddError):
-            await engine.add_to_store(info, Pieces(_pieces(_nar(b"wrong!!!\n"))), repair=True)
+            await engine.add_to_store(info, Nar(Pieces(_pieces(_nar(b"wrong!!!\n")))), repair=True)
         assert await engine.is_valid_path(HELLO)
         assert await engine.db.bucket_nar.find(HELLO) == stored
-        await engine.add_to_store(info, Pieces(_pieces(nar)), repair=True)
+        await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=True)
         assert await engine.contents_good(HELLO)
         assert await _read(engine, HELLO) == nar
 
@@ -647,7 +648,7 @@ async def test_a_delete_that_waited_on_an_add_leaves_the_path_it_made_valid(tmp_
             await engine.db.bucket_nar.forget(HELLO)
             await engine._put_held(  # noqa: SLF001 -- the add under the lock this test holds
                 await _info(HELLO, nar),
-                Pieces(_pieces(nar)),
+                Nar(Pieces(_pieces(nar))),
                 repair=False,
                 valid=False,
                 options=PutOptions(),

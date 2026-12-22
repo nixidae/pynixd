@@ -58,12 +58,12 @@ if TYPE_CHECKING:
     from .results import GoalResult
 
     Hold = Callable[[Collection[StorePath]], Awaitable[None]]
-    """Roots paths for the client's session, at once: `DaemonProxy.add_temp_roots`."""
+    """Roots paths for the client's session, at once: :meth:`DaemonProxy.add_temp_roots`."""
 
 log = structlog.get_logger(__name__)
 
 _REQUEST_IDS = itertools.count(1)
-"""Names the live goal systems apart, for `BuildQueue`. Issue nixidae/nixidae#325."""
+"""Names the live goal systems apart, for :class:`BuildQueue`. Issue nixidae/nixidae#325."""
 
 
 def _realised_paths(response: BuildPathsWithResultsResponse) -> list[StorePath]:
@@ -83,10 +83,10 @@ def _realised_paths(response: BuildPathsWithResultsResponse) -> list[StorePath]:
 
 
 def _build_failure_message(failed: list[Any]) -> str:
-    """What `BuildPaths` tells the client when a build did not succeed.
+    """What ``BuildPaths`` tells the client when a build did not succeed.
 
-    `Store::buildPaths` of Nix collects the message of each failed goal, so
-    this collects the `error_msg` of each failed result.
+    ``Store::buildPaths`` of Nix collects the message of each failed goal, so
+    this collects the :attr:`error_msg` of each failed result.
     """
     if len(failed) == 1 and str(failed[0].result.error_msg):
         return str(failed[0].result.error_msg)
@@ -121,7 +121,7 @@ class GoalEngine:
         self._background: session.SharedGroup | None = None
         self.substitution_import_limiter = anyio.Semaphore(4)
         self._contents: dict[str, bool] = {}
-        """`Worker::pathContentsGoodCache` (`worker.cc:556`): a path's contents are checked once per request."""
+        """``Worker::pathContentsGoodCache`` (``worker.cc:556``): a path's contents are checked once per request."""
         self.hold: Hold | None = None
         """Roots what each goal makes, for the client of a build request."""
 
@@ -132,11 +132,11 @@ class GoalEngine:
         return store
 
     async def closure(self, paths: Iterable[str]) -> set[StorePath]:
-        """`computeFSClosure` of *paths* in the local store."""
+        """``computeFSClosure`` of *paths* in the local store."""
         return {StorePath(str(p)) for p in await self._engine_store().engine.query_closure(sorted(paths))}
 
     async def contents_good(self, path: StorePath, say: Callable[[int, str], Awaitable[None]]) -> bool:
-        """`Worker::pathContentsGood` (`worker.cc:553`): once per path and request, with its two lines."""
+        """``Worker::pathContentsGood`` (``worker.cc:553``): once per path and request, with its two lines."""
         known = self._contents.get(str(path))
         if known is not None:
             return known
@@ -147,18 +147,18 @@ class GoalEngine:
         return good
 
     def mark_contents_good(self, path: StorePath) -> None:
-        """`Worker::markContentsGood` (`worker.cc:572`): this request substituted or built *path*."""
+        """``Worker::markContentsGood`` (``worker.cc:572``): this request substituted or built *path*."""
         self._contents[str(path)] = True
 
     @property
     def substitution_queue(self) -> SubstitutionQueue | None:
-        """The scheduler's race over pynixd's substituter backends, or `None` without a scheduler."""
+        """The scheduler's race over pynixd's substituter backends, or ``None`` without a scheduler."""
         scheduler = self.ctx.scheduler
         return scheduler.substitution_queue if scheduler is not None else None
 
     @property
     def goal_group(self) -> session.SharedGroup:
-        """The task group the goals of this request run in, open inside `running`."""
+        """The task group the goals of this request run in, open inside :meth:`running`."""
         if self._background is None:
             raise RuntimeError("GoalEngine runs its goals only inside `running`")
         return self._background
@@ -180,14 +180,14 @@ class GoalEngine:
         """Give back every build reference that this request took.
 
         **The request is the unit that wants a build, and not the goal.** A
-        request stops at its first failure with `keep-going` off, and the
-        goals it leaves behind keep running: `_the_result_unless_it_stops` in
-        `goals/requests.py` states why, and a build of pynixd serves every
+        request stops at its first failure with ``keep-going`` off, and the
+        goals it leaves behind keep running: :func:`_the_result_unless_it_stops` in
+        ``goals/requests.py`` states why, and a build of pynixd serves every
         client that asked for the same derivation. So the moment the request
         answers is the moment this request wants nothing more, whatever state
         its goals are in.
 
-        `BuildQueue.release_request` ends each build that no other request
+        :meth:`BuildQueue.release_request` ends each build that no other request
         holds. A second call finds nothing held.
         """
         scheduler = self.ctx.scheduler
@@ -198,7 +198,7 @@ class GoalEngine:
     async def expect(
         self, drv_path: str, derivation: BasicDerivation, build_mode: BuildMode, clients: Sequence[ClientConn]
     ) -> bool:
-        """`Scheduler.expect`: hold a build that waits for its inputs in the scheduler's backlog; whether it did."""
+        """:meth:`Scheduler.expect`: hold a build that waits for its inputs in the scheduler's backlog; whether it did."""
         scheduler = self.ctx.scheduler
         if self.refusal(drv_path, derivation) is not None:
             return False
@@ -211,7 +211,7 @@ class GoalEngine:
         return plugin_refusal(drv_path, derivation.required_system_features, features, self.role)
 
     def release_expected(self, drv_path: str) -> None:
-        """Release what `expect` held: the build reached the queue, or its goal ended."""
+        """Release what :meth:`expect` held: the build reached the queue, or its goal ended."""
         scheduler = self.ctx.scheduler
         if scheduler is not None:
             scheduler.ahead.release(drv_path)
@@ -242,8 +242,8 @@ class GoalEngine:
         One engine serves one request, so when the request ends nobody
         watches its goals: answered, failed, or disconnected. A goal whose
         task already finished answers False and keeps its result. Sync, so
-        it runs in a `finally` under cancellation too. Queue builds live and
-        die by their own references (`let_go_of_every_build` gives this
+        it runs in a ``finally`` under cancellation too. Queue builds live and
+        die by their own references (:meth:`let_go_of_every_build` gives this
         request's back first); this only stops the waiting. Issue #79.
         """
         reaped = sum(1 for goal in self._goals.values() if goal.cancel())
@@ -256,8 +256,8 @@ class GoalEngine:
     async def hold_what_it_made(self, result: GoalResult) -> None:
         """Root the paths a goal made valid for the client, as the goal ends.
 
-        Nix's worker roots each path as its goal makes it (`derivation-goal.cc:67`, `substitution-goal.cc`).
-        A path rooted only with the answer is dead until then: a collection under pressure takes a `.drv` the
+        Nix's worker roots each path as its goal makes it (``derivation-goal.cc:67``, ``substitution-goal.cc``).
+        A path rooted only with the answer is dead until then: a collection under pressure takes a ``.drv`` the
         request fetched or built again, and the client's resolution through it fails (nixidae/nixidae#1636).
         """
         if self.hold is None or not result_succeeded(result.result):
@@ -302,9 +302,9 @@ class GoalEngine:
 
         *hold* roots each path the request realised for the client's session
         before the answer goes out. Nix's worker holds them as temp roots of
-        that client (`derivation-goal.cc:67`, `substitution-goal.cc`); pynixd
+        that client (``derivation-goal.cc:67``, ``substitution-goal.cc``); pynixd
         brought them in over a pooled connection, whose roots end when
-        `CollectGarbage` retires it. nixidae/nixidae#1007.
+        ``CollectGarbage`` retires it. nixidae/nixidae#1007.
         """
         if request.build_mode != BuildMode.NORMAL and await self._the_store_answers(request, client):
             straight: BuildPathsWithResultsResponse = await self._straight_to_the_store(request)
@@ -342,15 +342,15 @@ class GoalEngine:
 
         A check or a repair goes through the goals when the store holds the
         derivation of each derived path; a nested path checks or repairs only
-        the derivation it ends in. `derivation-goal.cc:143` needs its outputs valid, a
+        the derivation it ends in. ``derivation-goal.cc:143`` needs its outputs valid, a
         floating output's path is its realisation's, and an impure one builds
-        again with no check of validity (`derivation-goal.cc:71`). A
+        again with no check of validity (``derivation-goal.cc:71``). A
         repair also needs pynixd's own local store, which checks contents and
         builds, and pynixd's substituters: the daemon's
-        `EnsurePath` cannot repair. A daemon that builds under repair checks
+        ``EnsurePath`` cannot repair. A daemon that builds under repair checks
         each output's contents again, and its client would read the lines
         twice. An opaque path is a substitution, with repair under repair
-        and without it under check (`worker.cc:138`). A mode no version of
+        and without it under check (``worker.cc:138``). A mode no version of
         Nix defines, and anything else, go to the daemon: pynixd invents no
         behaviour for them.
         """
@@ -371,10 +371,10 @@ class GoalEngine:
         return isinstance(self.ctx.local_store, EngineStore)
 
     async def repair_path(self, path: StorePath, client: ClientConn | None) -> None:
-        """`Store::repairPath` (`build/entry-points.cc:118`): substitute *path* with repair, else build its deriver.
+        """``Store::repairPath`` (``build/entry-points.cc:118``): substitute *path* with repair, else build its deriver.
 
-        The deriver builds every output in repair mode. Raises `RepairError` with Nix's text when *path* has no
-        valid deriver. Nix makes a fresh `Worker` for each path, so each call takes a fresh engine.
+        The deriver builds every output in repair mode. Raises :exc:`RepairError` with Nix's text when *path* has no
+        valid deriver. Nix makes a fresh ``Worker`` for each path, so each call takes a fresh engine.
         """
         async with self.running():
             try:
@@ -408,7 +408,7 @@ class GoalEngine:
     async def _straight_to_the_store(self, request: Any) -> Any:
         """The local store's daemon does the work for the session's client, and pynixd carries the bytes.
 
-        A repair `_the_store_answers` names, and a check of what pynixd's
+        A repair :meth:`_the_store_answers` names, and a check of what pynixd's
         goals do not build, go to the daemon whole.
         """
         return await self.ctx.local_store.call(request)
@@ -467,7 +467,7 @@ class GoalEngine:
     ) -> SubstitutePathGoal:
         """Return a deduplicated SubstitutePathGoal for the given store path, under the client's *keys*.
 
-        The first caller's *ca* holds, as in `Worker::makePathSubstitutionGoal` (`worker.cc:110`).
+        The first caller's *ca* holds, as in ``Worker::makePathSubstitutionGoal`` (``worker.cc:110``).
         """
         key = SubstitutePathKey(str(path), substituter_fingerprint(substituter_ids), repair, keys)
         async with self._lock:
@@ -488,16 +488,16 @@ class GoalEngine:
         ids: tuple[str, ...] | None = None,
         client: ClientConn | None = None,
     ) -> dict[StorePath, SubstituteAttempt]:
-        """Substitute each path with its closure, all at once: one goal for each, as `Store::buildPaths` makes.
+        """Substitute each path with its closure, all at once: one goal for each, as ``Store::buildPaths`` makes.
 
         Each goal writes its copy and its failure to *client*.
 
         *hold* roots each path a goal visits for the client's session, before
         the goal asks whether it is valid, as the substitution goal of Nix does
-        (`substitution-goal.cc:33`): references included. nixidae/nixidae#1007.
+        (``substitution-goal.cc:33``): references included. nixidae/nixidae#1007.
         Without *substitutes* a valid path still succeeds: the goal asks the
-        store before any substituter (`substitution-goal.cc:36`), and
-        `use-substitutes` off leaves it none (`worker.cc:32`).
+        store before any substituter (``substitution-goal.cc:36``), and
+        ``use-substitutes`` off leaves it none (``worker.cc:32``).
         """
         if not substitutes:
             return await self._valid_or_missed(paths, hold)
@@ -546,7 +546,7 @@ class GoalEngine:
         return attempts
 
     async def _valid(self, paths: list[StorePath], hold: Hold | None) -> dict[StorePath, SubstituteAttempt]:
-        """The success of each of *paths* the store holds (`substitution-goal.cc:36`)."""
+        """The success of each of *paths* the store holds (``substitution-goal.cc:36``)."""
         if not paths:
             return {}
         # Rooted before the check, as one write: a root on a path that turns out invalid holds nothing.

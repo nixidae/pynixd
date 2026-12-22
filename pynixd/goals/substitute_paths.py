@@ -1,13 +1,13 @@
-"""EnsurePath (op 10) and QueryValidPaths with `substitute` (op 31), on pynixd's substitution goals.
+"""EnsurePath (op 10) and QueryValidPaths with ``substitute`` (op 31), on pynixd's substitution goals.
 
-`Store::ensurePath` (`build/entry-points.cc:99`) runs one path substitution
-goal. `Store::substitutePaths` (`store-api.cc:724`), which the daemon runs
-for a QueryValidPaths with `substitute` (`daemon.cc:334`), runs one for each
+``Store::ensurePath`` (``build/entry-points.cc:99``) runs one path substitution
+goal. ``Store::substitutePaths`` (``store-api.cc:724``), which the daemon runs
+for a QueryValidPaths with ``substitute`` (``daemon.cc:334``), runs one for each
 missing path that is not a derivation. Both are the same work, so the route
-of EnsurePath decides both: on `pynixd`, the engine's `SubstitutePathGoal`
+of EnsurePath decides both: on ``pynixd``, the engine's :class:`SubstitutePathGoal`
 fetches, and the NAR goes in through the route of AddToStoreNar
-(`SubstitutionQueue.substitute`). Outside the test stores the route is
-`daemon`, and the daemon substitutes as before.
+(:meth:`SubstitutionQueue.substitute`). Outside the test stores the route is
+``daemon``, and the daemon substitutes as before.
 """
 
 from __future__ import annotations
@@ -48,17 +48,17 @@ async def pynixd_substitutes(store: Store, client: ClientConn | None, queue: Sub
 
 
 def no_substituter(path: object) -> str:
-    """The failure of a substitution goal that got no path (`substitution-goal.cc:160`)."""
+    """The failure of a substitution goal that got no path (``substitution-goal.cc:160``)."""
     return f"path '{magenta(path)}' is required, but there is no substituter that can build it"
 
 
 async def ensure_path(
     engine: GoalEngine, request: EnsurePathRequest, client: ClientConn | None, hold: Hold | None
 ) -> EnsurePathResponse:
-    """`Store::ensurePath`: substitute the path, or fail with the words of `tryThrowBuildError`.
+    """``Store::ensurePath``: substitute the path, or fail with the words of ``tryThrowBuildError``.
 
     A miss and a failed fetch end in the same error, as in Nix. A failed
-    fetch logs its cause first (`substitution-goal.cc:275`).
+    fetch logs its cause first (``substitution-goal.cc:275``).
     """
     path = StorePath(str(request.path))
     attempt = (await substitute(engine, [path], client, hold))[path]
@@ -70,10 +70,10 @@ async def ensure_path(
 async def substitute_paths(
     engine: GoalEngine, request: QueryValidPathsRequest, client: ClientConn | None, hold: Hold | None
 ) -> QueryValidPathsRequest:
-    """`Store::substitutePaths`, and the query that follows it, which a local store answers without the flag.
+    """``Store::substitutePaths``, and the query that follows it, which a local store answers without the flag.
 
-    `LocalStore::queryValidPaths` ignores `substitute` (`local-store.cc:844`).
-    A failure is a warning and not an error (`store-api.cc:738`): the answer
+    ``LocalStore::queryValidPaths`` ignores ``substitute`` (``local-store.cc:844``).
+    A failure is a warning and not an error (``store-api.cc:738``): the answer
     then leaves that path out.
     """
     wanted = [StorePath(str(path)) for path in request.paths if not str(path).endswith(".drv")]
@@ -107,10 +107,10 @@ async def valid_substituting(
 async def substitute(
     engine: GoalEngine, paths: Iterable[StorePath], client: ClientConn | None, hold: Hold | None
 ) -> dict[StorePath, SubstituteAttempt]:
-    """Run the goals, which write each copy and the cause of each failed fetch to *client* (`substitution-goal.cc:275`).
+    """Run the goals, which write each copy and the cause of each failed fetch to *client* (``substitution-goal.cc:275``).
 
     A path that no substituter has logs nothing: Nix's goal ends quietly
-    with `ecNoSubstituters`.
+    with ``ecNoSubstituters``.
     """
     options = client.options if client is not None else None
     substitutes = options is None or bool(options.use_substitutes)
@@ -123,5 +123,5 @@ async def substitute(
 
 
 def _missed_or_done(attempt: SubstituteAttempt) -> bool:
-    """A path no substituter has is no failure: `Store::queryMissing` calls it unknown (`misc.cc:311`)."""
+    """A path no substituter has is no failure: ``Store::queryMissing`` calls it unknown (``misc.cc:311``)."""
     return not attempt.found or result_succeeded(attempt.result.result)

@@ -4,6 +4,19 @@ These operations intentionally do not belong to the reusable Nix daemon
 protocol package: upstream Nix daemons do not define their opcodes.
 """
 
+from .delta import (
+    AddDeltaFilesRequest as AddDeltaFilesRequest,
+    AddDeltaFilesResponse as AddDeltaFilesResponse,
+    DeltaCodec as DeltaCodec,
+    DeltaSinkRequest as DeltaSinkRequest,
+    DeltaSourceRequest as DeltaSourceRequest,
+    QueryDeltaManifestRequest as QueryDeltaManifestRequest,
+    QueryDeltaManifestResponse as QueryDeltaManifestResponse,
+    QueryDeltaMissingRequest as QueryDeltaMissingRequest,
+    QueryDeltaMissingResponse as QueryDeltaMissingResponse,
+    ReadDeltaFilesRequest as ReadDeltaFilesRequest,
+    ReadDeltaFilesResponse as ReadDeltaFilesResponse,
+)
 from .probe_features import ProbeFeaturesRequest as ProbeFeaturesRequest, ProbeFeaturesResponse as ProbeFeaturesResponse
 from .probe_systems import ProbeSystemsRequest as ProbeSystemsRequest, ProbeSystemsResponse as ProbeSystemsResponse
 from .protocol import PynixdGCAction as PynixdGCAction

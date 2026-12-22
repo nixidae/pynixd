@@ -19,9 +19,9 @@ class BuildPathsResponse(WireResponse):
 class BuildPathsRequest(WireRequest):
     """BuildPaths request — the derived paths in order, and the build mode.
 
-    **A list, and not a set.** `DerivedPaths` of Nix is a
-    `std::vector<DerivedPath>`, and `Store::buildPaths` keeps the order of it.
-    `BuildPathsWithResults` then answers one result for each request, in the
+    **A list, and not a set.** ``DerivedPaths`` of Nix is a
+    ``std::vector<DerivedPath>``, and ``Store::buildPaths`` keeps the order of it.
+    :class:`BuildPathsWithResults` then answers one result for each request, in the
     same order, and a client reads the answers by position. A set also drops a
     repeated path, and Nix answers one result for each one. Issue nixidae/nixidae#219.
     """

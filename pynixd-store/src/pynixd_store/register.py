@@ -1,10 +1,10 @@
-"""Registration of valid paths in Nix's own tables: `LocalStore::registerValidPaths`.
+"""Registration of valid paths in Nix's own tables: ``LocalStore::registerValidPaths``.
 
-`prepare` checks one path the way `addValidPath` (`local-store.cc:671` of Nix
-2.34) does before it writes, and reads no table. `register_valid_paths` then
-writes every prepared path in one transaction (`local-store.cc:896`).
+:func:`prepare` checks one path the way ``addValidPath`` (``local-store.cc:671`` of Nix
+2.34) does before it writes, and reads no table. :func:`register_valid_paths` then
+writes every prepared path in one transaction (``local-store.cc:896``).
 
-Each write takes the session of one `LocalStoreDB.transaction`, which commits
+Each write takes the session of one :meth:`LocalStoreDB.transaction`, which commits
 or rolls back the whole function.
 """
 
@@ -49,7 +49,7 @@ class RegistrationError(PynixdError):
 
 @dataclass(frozen=True)
 class Registration:
-    """One row of `ValidPaths` as Nix binds it, with its references and derivation outputs."""
+    """One row of ``ValidPaths`` as Nix binds it, with its references and derivation outputs."""
 
     path: str
     #: The SHA-256 digest of the NAR.
@@ -63,22 +63,22 @@ class Registration:
     references: frozenset[str]
     derivation_outputs: Mapping[str, str]
     provenance: str | None = None
-    #: What Nix's `warn` prints while it checks the path, in order, prefix and colours included.
+    #: What Nix's ``warn`` prints while it checks the path, in order, prefix and colours included.
     warnings: tuple[str, ...] = ()
 
 
 def _signatures(sigs: Iterable[Signature]) -> tuple[str, ...]:
-    """`Signature::toStrings` of a `std::set<Signature>`: ordered by key name, then by the decoded bytes."""
+    """``Signature::toStrings`` of a ``std::set<Signature>``: ordered by key name, then by the decoded bytes."""
     ordered = sorted(sigs, key=lambda sig: (sig.name, base64.b64decode(sig.signature)))
     return tuple(sig.to_str() for sig in ordered)
 
 
 type DrvReader = Callable[[str], Awaitable[Derivation | None]]
-"""The derivation at a store path, or `None` when the store has no such path."""
+"""The derivation at a store path, or ``None`` when the store has no such path."""
 
 
 def on_disk(layout: StoreLayout) -> DrvReader:
-    """Each `.drv` from its file in *layout*."""
+    """Each ``.drv`` from its file in *layout*."""
 
     async def read(path: str) -> Derivation | None:
         return await read_drv_file(path, layout)
@@ -87,9 +87,9 @@ def on_disk(layout: StoreLayout) -> DrvReader:
 
 
 def with_added(added: Mapping[str, bytes], store_dir: str, read: DrvReader) -> DrvReader:
-    """The `.drv` files of *added*, by path, from their bytes; every other path from *read*.
+    """The ``.drv`` files of *added*, by path, from their bytes; every other path from *read*.
 
-    A store with no files on disk registers a path from the bytes its NAR held (`nar_check.NarChecked.drv`).
+    A store with no files on disk registers a path from the bytes its NAR held (:attr:`nar_check.NarChecked.drv`).
     """
 
     async def read_added(path: str) -> Derivation | None:
@@ -102,9 +102,9 @@ def with_added(added: Mapping[str, bytes], store_dir: str, read: DrvReader) -> D
 
 
 async def prepare(info: ValidPathInfo, store_dir: str, features: Collection[str], read: DrvReader) -> Registration:
-    """What `addValidPath` would write for *info*, or `RegistrationError` where Nix refuses.
+    """What ``addValidPath`` would write for *info*, or :exc:`RegistrationError` where Nix refuses.
 
-    *read* gives a `.drv` path's derivation and those of its inputs.
+    *read* gives a ``.drv`` path's derivation and those of its inputs.
     """
     path = str(info.path)
     unkeyed = info.info
@@ -151,7 +151,7 @@ async def prepare(info: ValidPathInfo, store_dir: str, features: Collection[str]
 async def derivation_outputs(
     drv_path: str, store_dir: str, features: Collection[str], warnings: list[str], read: DrvReader
 ) -> dict[str, str]:
-    """`readInvalidDerivation`, `checkInvariants` and `outputsAndOptPaths` (`local-store.cc:731`).
+    """``readInvalidDerivation``, ``checkInvariants`` and ``outputsAndOptPaths`` (``local-store.cc:731``).
 
     Only an output with a path gets a row: a floating, deferred or impure one has none. The parse requires
     the store's own *features*.
@@ -174,7 +174,7 @@ async def derivation_outputs(
 async def _check_invariants(
     parsed: Derivation, drv_path: str, drv_name: str, store_dir: str, warnings: list[str], read: DrvReader
 ) -> dict[str, str]:
-    """`Derivation::checkInvariants(store)`: the output types and paths, and the variable that names each."""
+    """``Derivation::checkInvariants(store)``: the output types and paths, and the variable that names each."""
     _check_output_types(parsed)
     # `checkInvariants` of Nix master (`derivations.cc:381`, `:397`): a builder-rpc-v0 builder sees no output path,
     # so no variable names one, and only a content-addressed derivation may use it.
@@ -252,7 +252,7 @@ async def _check_invariants(
 
 
 def _missing_feature(parsed: Derivation, drv_name: str, features: Collection[str]) -> str | None:
-    """The first feature `parseDerivation` requires and *features* lacks (`derivations.cc:459`, `:322`)."""
+    """The first feature ``parseDerivation`` requires and *features* lacks (``derivations.cc:459``, ``:322``)."""
     if parsed.is_dynamic and "dynamic-derivations" not in features:
         return missing_feature("dynamic-derivations", f"derivation '{drv_name}', ATerm format version 'xp-dyn-drv'")
     for output in parsed.outputs:
@@ -272,7 +272,7 @@ def _missing_feature(parsed: Derivation, drv_name: str, features: Collection[str
 
 
 def _check_output_types(parsed: Derivation) -> None:
-    """`BasicDerivation::type` (`derivations.cc:800`): the combinations of output kinds Nix accepts."""
+    """``BasicDerivation::type`` (``derivations.cc:800``): the combinations of output kinds Nix accepts."""
     if not parsed.outputs:
         raise RegistrationError("must have at least one output")
     kinds = parsed.output_kinds()
@@ -294,7 +294,7 @@ async def _path_ids(session: Session, paths: Iterable[str]) -> dict[str, int]:
 
 
 def _cycle(rows: Mapping[str, Registration]) -> tuple[str, str] | None:
-    """`topoSort` (`topo-sort.hh`): the first `(path, parent)` that closes a cycle, in Nix's order."""
+    """``topoSort`` (``topo-sort.hh``): the first ``(path, parent)`` that closes a cycle, in Nix's order."""
     visited: set[str] = set()
     parents: set[str] = set()
 
@@ -321,12 +321,12 @@ def _cycle(rows: Mapping[str, Registration]) -> tuple[str, str] | None:
 
 
 def _base_name(path: str) -> str:
-    """`StorePath` orders by its base name."""
+    """``StorePath`` orders by its base name."""
     return path.rsplit("/", 1)[-1]
 
 
 async def register_valid_paths(session: Session, registrations: Iterable[Registration]) -> None:
-    """Write *registrations* in the transaction of *session*, as `registerValidPaths` does.
+    """Write *registrations* in the transaction of *session*, as ``registerValidPaths`` does.
 
     A refusal raises, and the caller's transaction rolls every row back.
     """
@@ -384,11 +384,11 @@ async def register_valid_paths(session: Session, registrations: Iterable[Registr
 
 
 async def add_signatures(session: Session, path: str, sigs: Iterable[Signature]) -> bool:
-    """Merge *sigs* into the signature set of *path*, as `LocalStore::addSignatures` (`local-store.cc:1583`) does.
+    """Merge *sigs* into the signature set of *path*, as ``LocalStore::addSignatures`` (``local-store.cc:1583``) does.
 
-    Return `False` for a path that is not valid, where Nix dereferences a null
-    pointer. The caller decides what to answer. `_signatures` reorders the
-    union the way `Signature::toStrings` of Nix's `std::set` does, so the
+    Return ``False`` for a path that is not valid, where Nix dereferences a null
+    pointer. The caller decides what to answer. :func:`_signatures` reorders the
+    union the way ``Signature::toStrings`` of Nix's ``std::set`` does, so the
     stored string is the byte Nix would write.
     """
     row = await session.fetchone(session.sql.nix.path_info_for_update, (path,))
@@ -405,24 +405,24 @@ async def add_signatures(session: Session, path: str, sigs: Iterable[Signature])
 
 
 async def invalidate_path(session: Session, path: str) -> None:
-    """`LocalStore::invalidatePath` (`local-store.cc:1016`): remove *path* from the valid-paths table.
+    """``LocalStore::invalidatePath`` (``local-store.cc:1016``): remove *path* from the valid-paths table.
 
-    `verifyStore` calls it for a path the store directory no longer holds and
-    whose referrers it can invalidate too. The `Refs` foreign keys cascade the
+    ``verifyStore`` calls it for a path the store directory no longer holds and
+    whose referrers it can invalidate too. The ``Refs`` foreign keys cascade the
     path's referrer entries away.
     """
     await session.execute(session.sql.nix.invalidate_path, (path,))
 
 
 async def forget_dead_drv_traces(session: Session) -> int:
-    """Delete each build-trace row whose output is a `.drv` the store no longer holds; the count deleted.
+    """Delete each build-trace row whose output is a ``.drv`` the store no longer holds; the count deleted.
 
-    pynixd deviates from Nix here. `BuildTraceV3.outputPath` is text with no foreign key, so a collection keeps the
-    row of a path it deletes. For a dynamic derivation's produced `.drv` that row is harmful: Nix's resolution
-    (`derivation-resolution-goal.cc`, `outputs-query.cc`) trusts it, reads the `.drv` without substituting it, and
+    pynixd deviates from Nix here. ``BuildTraceV3.outputPath`` is text with no foreign key, so a collection keeps the
+    row of a path it deletes. For a dynamic derivation's produced ``.drv`` that row is harmful: Nix's resolution
+    (``derivation-resolution-goal.cc``, ``outputs-query.cc``) trusts it, reads the ``.drv`` without substituting it, and
     fails with "store path ... does not exist". Without the row, the producer is realised again, from a substituter
     or by a build. A row for any other output stays: a goal checks that path and substitutes it.
-    nixidae/nixidae#1837. One statement over the table, not one per path: `outputPath` has no index.
+    nixidae/nixidae#1837. One statement over the table, not one per path: ``outputPath`` has no index.
     """
     if not ((row := await session.fetchone(session.sql.liveness.has_build_trace)) and row[0]):
         return 0
@@ -430,11 +430,11 @@ async def forget_dead_drv_traces(session: Session) -> int:
 
 
 async def update_path_hashes(session: Session, path: str, *, nar_hash: bytes, nar_size: int) -> None:
-    """`verifyStore`'s fix-up of a missing hash or size (`local-store.cc:1444`): write them, keep the rest.
+    """``verifyStore``'s fix-up of a missing hash or size (``local-store.cc:1444``): write them, keep the rest.
 
-    Nix calls `updatePathInfo` with the whole record after it fills a null
-    `narHash` or a zero `narSize`. This reads the stored row for update, as
-    `addSignatures` does, so the signatures, the content address and the
+    Nix calls ``updatePathInfo`` with the whole record after it fills a null
+    ``narHash`` or a zero ``narSize``. This reads the stored row for update, as
+    ``addSignatures`` does, so the signatures, the content address and the
     ultimate flag stay the bytes Nix wrote.
     """
     row = await session.fetchone(session.sql.nix.path_info_for_update, (path,))
@@ -462,17 +462,17 @@ async def register_drv_output(
     *,
     by_path: bool,
 ) -> None:
-    """Record one build-trace entry, as `LocalStore::registerDrvOutput` (`local-store.cc:664`) does.
+    """Record one build-trace entry, as ``LocalStore::registerDrvOutput`` (``local-store.cc:664``) does.
 
     *drv_key* keys the table this store's Nix reads: with *by_path* the
-    derivation's base name in `BuildTraceV3`, else the derivation's hash
-    (`sha256:<hex>`) in `Realisations`. An id already present with the same
+    derivation's base name in ``BuildTraceV3``, else the derivation's hash
+    (``sha256:<hex>``) in ``Realisations``. An id already present with the same
     output path merges the signatures in Nix's set order; one with another
-    output path raises Nix's own message. `_signatures` orders the set the way
-    `Signature::toStrings` does.
+    output path raises Nix's own message. :func:`_signatures` orders the set the way
+    ``Signature::toStrings`` does.
 
-    NIX-DEFECT (#23): `LocalStore::registerDrvOutput` (`local-store.cc:653`, Nix 2.34) inserts the output
-    path through `(select id from ValidPaths where path = ?)` without checking it, so an output path that
+    NIX-DEFECT (#23): ``LocalStore::registerDrvOutput`` (``local-store.cc:653``, Nix 2.34) inserts the output
+    path through ``(select id from ValidPaths where path = ?)`` without checking it, so an output path that
     is not valid fails the NOT NULL constraint and the client reads the raw SQLite statement and the
     database's file name. pynixd refuses that realisation first and names the path. Reported as
     Lillecarl/nix#423.

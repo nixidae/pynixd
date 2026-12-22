@@ -55,9 +55,9 @@ class CompiledCodec:
 class NotCompilableError(TypeError):
     """A model the compiler refuses on purpose: it has a custom codec.
 
-    A subclass of `TypeError`, so existing callers that catch the refusal
-    broadly keep working. `_compiled_or_none` catches only this: any other
-    `TypeError` is a compiler bug, and a silent fallback would hide it.
+    A subclass of :exc:`TypeError`, so existing callers that catch the refusal
+    broadly keep working. :func:`_compiled_or_none` catches only this: any other
+    :exc:`TypeError` is a compiler bug, and a silent fallback would hide it.
     """
 
 
@@ -65,12 +65,12 @@ class NotCompilableError(TypeError):
 class _Primitive:
     method: str
     errors: str = "strict"
-    """The error handler for the bytes of a `string` node.
+    """The error handler for the bytes of a ``string`` node.
 
-    `"strict"` is every field Nix validates as text. `"surrogateescape"`
+    ``"strict"`` is every field Nix validates as text. ``"surrogateescape"``
     round-trips the bytes Nix never validates -- log and error text -- so a
     compiled codec answers byte-identical to the interpreted one. Any other
-    node carrying a handler is a declaration bug, and `_wire_node` refuses
+    node carrying a handler is a declaration bug, and :func:`_wire_node` refuses
     it. Issue nixidae/nixidae#662.
     """
 
@@ -78,12 +78,12 @@ class _Primitive:
 @dataclass(frozen=True)
 class _Integer:
     reader: Callable[[int], Any] | None = None
-    """What the read number goes through: a width check and a constructor. `None` is a plain `uint64`."""
+    """What the read number goes through: a width check and a constructor. ``None`` is a plain ``uint64``."""
 
 
 @dataclass(frozen=True)
 class _StrictBool:
-    """A flag Nix reads as `readNum<bool>`, which refuses a number above 1. Written as any bool."""
+    """A flag Nix reads as ``readNum<bool>``, which refuses a number above 1. Written as any bool."""
 
 
 @dataclass(frozen=True)
@@ -100,10 +100,10 @@ class _Scalar:
 class _OptionalScalar:
     """An optional scalar: absent travels as the empty string, both ways.
 
-    This is the compile-time form of the rule in `_find_reader` /
-    `_find_writer` (issue nixidae/nixidae#233): Nix spells an absent
-    scalar as `""`, so writing `None` emits `""` and reading `""` answers
-    `None`. It holds for every scalar rather than for `StorePath` alone.
+    This is the compile-time form of the rule in :func:`_find_reader` /
+    :func:`_find_writer` (issue nixidae/nixidae#233): Nix spells an absent
+    scalar as ``""``, so writing ``None`` emits ``""`` and reading ``""`` answers
+    ``None``. It holds for every scalar rather than for :class:`StorePath` alone.
     """
 
     value: _Scalar
@@ -120,9 +120,9 @@ class _Mapping:
     key: WireNode
     value: WireNode
     count: Callable[[int], int] | None = None
-    """What the read count goes through. `None` is a plain `uint64`."""
+    """What the read count goes through. ``None`` is a plain ``uint64``."""
     first_wins: bool = False
-    """A repeated key keeps its first value, as `emplace` does. Otherwise its last, as `insert_or_assign` does."""
+    """A repeated key keeps its first value, as ``emplace`` does. Otherwise its last, as ``insert_or_assign`` does."""
 
 
 @dataclass(frozen=True)
@@ -171,7 +171,7 @@ class WireSchema:
 def _wire_node(annotation: type, errors: str = "strict") -> WireNode:
     """Translate a resolved annotation to a small, backend-independent IR.
 
-    `errors` rides the recursion to the `string` leaf it belongs to; a
+    *errors* rides the recursion to the ``string`` leaf it belongs to; a
     handler on any other leaf refuses, mirroring the interpreted codec.
     """
     from .wire_string import WireString
@@ -308,7 +308,7 @@ class _AstLowerer:
         return _subscript(f"{self.direction}_adapters", index)
 
     def _limit(self, node: _Scalar) -> ast.Call:
-        """The scalar's `wire_limit`, asked at each read: the store directory it depends on is a global."""
+        """The scalar's :func:`wire_limit`, asked at each read: the store directory it depends on is a global."""
         scalar = node.scalar
 
         def limit() -> int | None:

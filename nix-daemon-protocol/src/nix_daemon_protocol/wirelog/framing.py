@@ -2,11 +2,11 @@
 
 A recording is a list of chunks. Each chunk is the bytes of one read, the
 direction those bytes went, and the time they arrived. The recorder writes it,
-and `decode` reads it.
+and :func:`decode` reads it.
 
 The format keeps the two directions apart and keeps the order between them,
 because a decoder needs both. It states the length of each chunk, so a reader
-finds the end of a recording that a killed run cut short.
+finds the end of a recording that a killed run cut short::
 
     magic     b"NIXWIRE2"
     storedir  length    (2 bytes) little-endian
@@ -18,15 +18,15 @@ finds the end of a recording that a killed run cut short.
 
 **The store directory belongs to the recording, not to the reader.** Nix's
 functional suite gives every test its own store, so a path on the wire there
-begins with that test's directory and not with `/nix/store`. A reader that
+begins with that test's directory and not with ``/nix/store``. A reader that
 asks its own process instead refuses every path in the file and reports each
 test as a difference. Issue #37.
 
-`NIXWIRE1` is the same file without the store directory. It still reads, and
-`Recording.store_dir` is then `None`, which means "whatever the reader has".
+``NIXWIRE1`` is the same file without the store directory. It still reads, and
+:attr:`Recording.store_dir` is then ``None``, which means "whatever the reader has".
 
 A chunk holds the bytes of one read, and a read of a socket says nothing about
-where a protocol message starts or ends. `decode` finds the messages, and this
+where a protocol message starts or ends. :func:`decode` finds the messages, and this
 module does not. That division is the point: the recorder writes this file and
 knows no protocol, so a defect in the codecs of this package cannot change
 what a recording holds.

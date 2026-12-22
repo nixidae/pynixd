@@ -1,7 +1,7 @@
 """The content-addressable storage and the action cache, in the Nix store.
 
 A blob is a flat path that its SHA-256 alone names. A result is a path that its action's digest names, and that
-references its blobs. Nothing here says which exist: `ValidPaths` does, and the collector treats each as any other
+references its blobs. Nothing here says which exist: ``ValidPaths`` does, and the collector treats each as any other
 path.
 """
 
@@ -120,7 +120,7 @@ class Upload:
 
 @dataclass(eq=False, slots=True)
 class _Adding:
-    """The files of one `Blobs.add`."""
+    """The files of one :meth:`Blobs.add`."""
 
     files: list[PlacedFile]
     done: bool = False

@@ -1,7 +1,7 @@
 """ScheduledStore: a store the scheduler places builds on, with a daemon or without one.
 
 The scheduler reads what a store builds, its host's pressure, its build limit
-and its health, through `daemon_client`. `DaemonStore` adds the wire to a Nix
+and its health, through :attr:`daemon_client`. :class:`DaemonStore` adds the wire to a Nix
 daemon; a daemonless local store has the facts and no wire. nixidae/nixidae#1325.
 """
 
@@ -63,7 +63,7 @@ class ScheduledStore(Store):
     """What the scheduler reads of a store, with or without a daemon under it."""
 
     runs_daemon: bool = False
-    """Whether a Nix daemon answers this store; `DaemonStore` sets it."""
+    """Whether a Nix daemon answers this store; :class:`DaemonStore` sets it."""
 
     MAX_CONNECTIONS: int = 64
     """How many connections the pool may hold at once.
@@ -71,18 +71,18 @@ class ScheduledStore(Store):
     A connection to a Unix-socket daemon costs a process on this machine and
     nothing on a far one, so 64 is a bound on memory rather than a limit
     somebody else imposes. A subclass whose transport has its own ceiling
-    lowers this; `SSHSubprocessStore` does. Issue #43."""
+    lowers this; :class:`SSHSubprocessStore` does. Issue #43."""
 
     TRANSFER_CONNECTIONS: int | None = None
-    """How many of `MAX_CONNECTIONS` the transfer pool takes; the build pool
-    takes the rest. `None` is a quarter, at least 2.
+    """How many of :attr:`MAX_CONNECTIONS` the transfer pool takes; the build pool
+    takes the rest. ``None`` is a quarter, at least 2.
 
     Two pools, because a build holds its connection for the whole build: on
     an SSH builder with 8 slots, 8 running builds held every read to it until
-    `read_timeout`. Issue #97."""
+    :attr:`read_timeout`. Issue #97."""
 
     def _pool_sizes(self, spec: StoreSpecBase) -> tuple[int, int]:
-        """`(build, transfer)` slots: the spec's numbers, or this class's."""
+        """``(build, transfer)`` slots: the spec's numbers, or this class's."""
         total = max(2, spec.max_connections or self.MAX_CONNECTIONS)
         transfer = spec.transfer_connections or self.TRANSFER_CONNECTIONS or max(2, total // 4)
         transfer = max(1, min(transfer, total - 1))
@@ -129,20 +129,20 @@ class ScheduledStore(Store):
         self.on_capacity: Callable[[], None] | None = None
         """Called when the build limit rises; the scheduler sets it to its trigger."""
         self.builds_running: Callable[[], int] | None = None
-        """The builds that hold a slot here, as the scheduler counts them for its gate. `None`: no
+        """The builds that hold a slot here, as the scheduler counts them for its gate. ``None``: no
         scheduler places builds here, so none run."""
         metrics.STORE_PRESSURE.register(self)
         self.monitor: ResourceMonitor | None = None
         self.consecutive_failures: int = 0
         self.cooldown_until: float = 0.0
         self.disk_floor_bytes: int = 0
-        """The `min-free` of this store's Nix, when pynixd knows it; each disk sample of its host carries it."""
+        """The ``min-free`` of this store's Nix, when pynixd knows it; each disk sample of its host carries it."""
         self.build_cores: int | None = None
-        """The `cores` of this store's Nix, when it declares one: no build gets more."""
+        """The ``cores`` of this store's Nix, when it declares one: no build gets more."""
         self.disk_reclaim: ReclaimSample | None = None
         """The last GC plan's free and reclaimable bytes; each disk sample of its host turns it into room."""
         self.sample_listeners: set[Callable[[SystemHealth], None]] = set()
-        """Each hears every sample of this store's host: a `PynixdHostHealthStream` session. nixidae/nixidae#1016."""
+        """Each hears every sample of this store's host: a ``PynixdHostHealthStream`` session. nixidae/nixidae#1016."""
         self._features: set[str] = set()
         self.probe_state: ProbeState = ProbeState.NOT_PROBED
         self._probe_event: anyio.Event = anyio.Event()
@@ -150,7 +150,7 @@ class ScheduledStore(Store):
         """Called after a reconnect; the instance sets it. A store with no connection never calls it."""
 
     def disk_sampler(self) -> Callable[[], Awaitable[DiskSpace | None]]:
-        """A sampler of this store's filesystem on this machine, carrying `disk_floor_bytes` and the room."""
+        """A sampler of this store's filesystem on this machine, carrying :attr:`disk_floor_bytes` and the room."""
         statvfs = local_disk(self.layout.real_store_dir, lambda: self.disk_floor_bytes)
 
         async def sample() -> DiskSpace | None:
@@ -163,7 +163,7 @@ class ScheduledStore(Store):
         return sample
 
     def build_memory_sampler(self) -> Callable[[], Awaitable[CgroupMemory | None]] | None:
-        """A sampler of the cgroup this store's builds run in; `None` unless the store is on this machine."""
+        """A sampler of the cgroup this store's builds run in; ``None`` unless the store is on this machine."""
         return None
 
     # ── What the store builds ─────────────────────────────────────────────
@@ -259,7 +259,7 @@ class ScheduledStore(Store):
 
     @property
     def cores(self) -> int | None:
-        """The cores one build may use: the host's or its cgroup quota's, at most the store's `build_cores`."""
+        """The cores one build may use: the host's or its cgroup quota's, at most the store's :attr:`build_cores`."""
         cores = self.monitor.health.cores if self.monitor else None
         return min((c for c in (math.ceil(cores) if cores else None, self.build_cores) if c), default=None)
 
@@ -328,7 +328,7 @@ class ScheduledStore(Store):
         """Whether a QueryRealisation (op 43) holds only the old shape, and this store reads the new.
 
         NIX-DEVIATION (#27): a Nix 2.35 daemon refuses that request, because
-        `Serialise<DrvOutput>::read` throws (`worker-protocol.cc:493`, 2.35.3).
+        ``Serialise<DrvOutput>::read`` throws (``worker-protocol.cc:493``, 2.35.3).
         Nix 2.34 then aborts its daemon worker on the error reply, so a 2.34
         daemon that substitutes from pynixd dies (nixidae/nixidae#1354).
         pynixd answers "no realisation" instead. A query that misses is a
@@ -352,12 +352,12 @@ class ScheduledStore(Store):
         realisation reference share no byte: the old one carries the hash of
         the derivation and the new one the path. A request that holds only
         the shape the store did not agree to would reach the wire as an
-        empty string -- a `None` scalar writes `""` -- or as a model the
+        empty string -- a ``None`` scalar writes ``""`` -- or as a model the
         writer cannot fill. Never as the value the client sent. Issue #84.
 
         pynixd's own queries carry both shapes and pass through untouched:
-        `realisations_of` of `goals/realisations.py` and
-        `_register_realisations` of `goals/ensure.py` fill each field, and
+        :func:`realisations_of` of ``goals/realisations.py`` and
+        :meth:`_register_realisations` of ``goals/ensure.py`` fill each field, and
         the codec drops the one the store did not agree to. Only a request
         from a client can hold one shape alone.
 
@@ -365,7 +365,7 @@ class ScheduledStore(Store):
         holds. Old to new has no answer anywhere: the old shape carries the
         hash and not the path, and no index maps one to the other. That
         direction refuses loudly instead of writing an empty path. A query
-        in that direction does not get here: `query_this_store_cannot_key`
+        in that direction does not get here: :meth:`query_this_store_cannot_key`
         answers it first.
         """
         store_reads_new = FEATURE_REALISATION_WITH_PATH in self.features
@@ -392,7 +392,7 @@ class ScheduledStore(Store):
         """The old-shape id of a new-shape derivation output.
 
         The hash comes from the derivation this store holds, read the way
-        `realisations_of` of `goals/realisations.py` reads it. A derivation
+        :func:`realisations_of` of ``goals/realisations.py`` reads it. A derivation
         the store does not hold, or whose closure gives no hash, refuses:
         the all-zero id that Nix writes when it has no hash would query a
         realisation that was never registered.
@@ -412,9 +412,9 @@ class ScheduledStore(Store):
     async def _old_realisation(self, keyed: Any, unkeyed: Any) -> Realisation:
         """The old-shape whole of a new-shape key and body.
 
-        The JSON of `Realisation` carries the bare `<hash>-<name>`, while
-        `UnkeyedRealisation` carries the whole path; `_bare_path` of
-        `nix_daemon_protocol.build_result` is that translation.
+        The JSON of :class:`Realisation` carries the bare ``<hash>-<name>``, while
+        :class:`UnkeyedRealisation` carries the whole path; :func:`_bare_path` of
+        :mod:`nix_daemon_protocol.build_result` is that translation.
         """
         bare = str(unkeyed.out_path).removeprefix(store_prefix())
         return Realisation(

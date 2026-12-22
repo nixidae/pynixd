@@ -1,6 +1,6 @@
 """The gRPC services of the Remote Execution API, on a Unix socket.
 
-What an action needs and this server does not give, it refuses (`UnsupportedActionError`).
+What an action needs and this server does not give, it refuses (:exc:`UnsupportedActionError`).
 """
 
 from __future__ import annotations
@@ -61,14 +61,14 @@ MAX_BATCH_BYTES: Final = 4 * 1024 * 1024 - 64 * 1024
 CHUNK: Final = 1024 * 1024
 HEARTBEAT_SECONDS: Final = 20.0
 SLOW_READ_SECONDS: Final = 5.0
-"""A `ByteStream.Read` that takes longer is logged with the time of each step. Siso gives up on one after 30 s."""
+"""A ``ByteStream.Read`` that takes longer is logged with the time of each step. Siso gives up on one after 30 s."""
 STREAMS: Final = 100_000
-"""The calls one connection may have open at once. Siso sends every call on one connection, and an `Execute` holds
+"""The calls one connection may have open at once. Siso sends every call on one connection, and an ``Execute`` holds
 its stream until its action is built. At h2's default of 100, 100 queued actions took every stream, and Siso's reads
 of finished outputs failed after 30 s with no stream: "no ops in 30s".
 """
 DONE_KEPT_SECONDS: Final = 300.0
-"""How long a finished operation answers `WaitExecution`: Siso asks by name after a stream it gave up on."""
+"""How long a finished operation answers ``WaitExecution``: Siso asks by name after a stream it gave up on."""
 _READ_NAME: Final = re.compile(r"(?:.*/)?blobs/([0-9a-f]{64})/(\d+)")
 _WRITE_NAME: Final = re.compile(r"(?:.*/)?uploads/[^/]+/blobs/([0-9a-f]{64})/(\d+)(?:/.*)?")
 
@@ -441,9 +441,9 @@ def _unfinished(name: str, action: Digest, stage: re_pb2.ExecutionStage.Value) -
 class _Bridged:
     """A servicer whose handlers run in a task of *tasks*. grpclib's own task only waits for that one.
 
-    grpclib ends a handler with `task.cancel()` on a stream reset or a deadline (grpclib `server.py:536`,
-    `utils.py:75`), and a native cancel passes every anyio shield. Here it becomes an anyio cancel of the handler's
-    task, which the shields hold: `Blobs.add` deleted the staged files of an upload still in a registration.
+    grpclib ends a handler with :meth:`task.cancel` on a stream reset or a deadline (grpclib ``server.py:536``,
+    ``utils.py:75``), and a native cancel passes every anyio shield. Here it becomes an anyio cancel of the handler's
+    task, which the shields hold: :meth:`Blobs.add` deleted the staged files of an upload still in a registration.
     """
 
     servicer: IServable
@@ -610,7 +610,7 @@ async def serve(settings: ReapiSettings, path: Path, store: EngineStore, schedul
 
 
 def action_server(settings: ReapiSettings, store: EngineStore, scheduler: Scheduler) -> ActionServer:
-    """Serves each build that requires `reapi` on a socket of its own, bounded by its inputs."""
+    """Serves each build that requires ``reapi`` on a socket of its own, bounded by its inputs."""
 
     @contextlib.asynccontextmanager
     async def serve_build(

@@ -1,23 +1,23 @@
-"""`hashDerivationModulo` over the closure of a derivation.
+"""``hashDerivationModulo`` over the closure of a derivation.
 
-`Derivation.hash_derivation_modulo` hashes one derivation. It needs the hash
+:meth:`Derivation.hash_derivation_modulo` hashes one derivation. It needs the hash
 of each output that the derivation reads from another derivation, so this
 walks the input derivations and collects those hashes.
 
-`hashDerivationModulo` at `derivations.cc:891` of Nix gives two rules, and
+``hashDerivationModulo`` at ``derivations.cc:891`` of Nix gives two rules, and
 each one is easy to get wrong:
 
 - **The walk does not mask the output paths, and the top of the walk does.**
-  `pathDerivationModulo` calls `hashDerivationModulo(..., false)`, and the
-  caller of the outermost derivation passes `true`.
+  ``pathDerivationModulo`` calls ``hashDerivationModulo(..., false)``, and the
+  caller of the outermost derivation passes ``true``.
 - **The key of an input is the plain hexadecimal hash of that output.** Nix
   does not hash it a second time.
 
 Measured against the 235 input-addressed derivations of one machine: the path
-that `makeOutputPath` builds from each hash is the path that the derivation
+that ``makeOutputPath`` builds from each hash is the path that the derivation
 itself states.
 
-The hash names a derivation output on the wire, as `sha256:<hex>!<name>`.
+The hash names a derivation output on the wire, as ``sha256:<hex>!<name>``.
 Issue nixidae/nixidae#218 gives the answer that needs it.
 """
 
@@ -58,7 +58,7 @@ def _hashes_size(hashes: OutputHashes) -> int:
 def hashes_memo(
     max_bytes: int = DEFAULT_MEMO_BYTES, idle_seconds: float = DEFAULT_MEMO_IDLE_SECONDS
 ) -> Memo[OutputHashes]:
-    """A memo of output hashes of its own, as a test passes to `output_hashes` to start with none."""
+    """A memo of output hashes of its own, as a test passes to :func:`output_hashes` to start with none."""
     return Memo(max_bytes=max_bytes, idle_seconds=idle_seconds, sizeof=_hashes_size)
 
 
@@ -90,12 +90,12 @@ def sweep_memos() -> int:
 
 
 async def has_deferred_input(parsed: Derivation, read: DerivationReader, cache: Memo[bool] | None = None) -> bool:
-    """True when Nix master gives *parsed* no masked hash: `maskInputDrvs` (`derivation/masked.cc:93`) answers none.
+    """True when Nix master gives *parsed* no masked hash: ``maskInputDrvs`` (``derivation/masked.cc:93``) answers none.
 
     An input with a dynamic output does that, and so does an input that is neither fixed nor input-addressed, at
     any depth: its outputs are not known until it is built. Its dependents' outputs are then deferred too.
-    `output_hashes` still answers for such a derivation, because a daemon of Nix 2.x keys its realisations by
-    that hash. A missing input answers no here; `output_hashes` reports it.
+    :func:`output_hashes` still answers for such a derivation, because a daemon of Nix 2.x keys its realisations by
+    that hash. A missing input answers no here; :func:`output_hashes` reports it.
     """
     if any(node.children for node in parsed.dynamic_input_drvs.values()):
         return True
@@ -123,7 +123,7 @@ async def output_hashes(
 ) -> OutputHashes | None:
     """Return the hash of each output of *parsed*, as hexadecimal.
 
-    Answers `None` when the closure gives no answer. A dynamic input
+    Answers ``None`` when the closure gives no answer. A dynamic input
     derivation and a missing input derivation both do that, and neither one
     is a fault of the caller.
 
@@ -160,23 +160,23 @@ async def input_hashes(
     read: DerivationReader,
     cache: Memo[OutputHashes],
 ) -> dict[str, list[str]] | None:
-    """Collect `{hexadecimal hash: [output name, ...]}` for the input derivations.
+    """Collect ``{hexadecimal hash: [output name, ...]}`` for the input derivations.
 
     **A dynamic input takes part, and its tree does not.**
-    `hashDerivationModulo` at `derivations.cc:931` walks `drv.inputDrvs.map`
-    and reads `node.value`, which holds the direct outputs alone. It puts each
-    one in a fresh map that carries no child, and `Derivation::unparse` writes
+    ``hashDerivationModulo`` at ``derivations.cc:931`` walks ``drv.inputDrvs.map``
+    and reads ``node.value``, which holds the direct outputs alone. It puts each
+    one in a fresh map that carries no child, and ``Derivation::unparse`` writes
     that map. So an input that names a dynamic output only adds nothing to the
     text.
 
-    This walk answered `None` for a dynamic derivation, so
-    `EnsureDerivedPathGoal` could not re-key the realisation of one. The client
-    asked `queryPartialDerivationOutputMap` for the derivation it instantiated,
-    got no path, and `nix-build.cc:730` stopped the program on an assertion.
-    `dyn-drv:dep-built-drv` is the test.
+    This walk answered ``None`` for a dynamic derivation, so
+    ``EnsureDerivedPathGoal`` could not re-key the realisation of one. The client
+    asked ``queryPartialDerivationOutputMap`` for the derivation it instantiated,
+    got no path, and ``nix-build.cc:730`` stopped the program on an assertion.
+    ``dyn-drv:dep-built-drv`` is the test.
 
     The walk still reads each dynamic input, because Nix reads it as well:
-    `pathDerivationModulo` runs for every entry of the map, and the derivation
+    ``pathDerivationModulo`` runs for every entry of the map, and the derivation
     that it names has to be there.
     """
     # A set, sorted: Nix's `StringSet` (`derivations.cc:951`). Two fixed-output
@@ -198,16 +198,16 @@ async def input_hashes(
 
 
 def output_path_name(drv_name: str, output_name: str) -> str:
-    """`outputPathName` at `derivations.cc`: the name of an output's store path."""
+    """``outputPathName`` at ``derivations.cc``: the name of an output's store path."""
     if output_name == "out":
         return drv_name
     return f"{drv_name}-{output_name}"
 
 
 def make_output_path(output_id: str, hash_modulo: bytes, drv_name: str, store_dir: str = "") -> str:
-    """`makeOutputPath`: the path of an input-addressed output.
+    """``makeOutputPath``: the path of an input-addressed output.
 
-    The store directory is a part of the hashed text. `current_store_dir()`
+    The store directory is a part of the hashed text. :func:`current_store_dir`
     reads the value of this process, and a default argument cannot: Python
     evaluates a default once, at import, and the daemon sets the directory
     after that.

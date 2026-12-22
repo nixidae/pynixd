@@ -1,12 +1,12 @@
-"""pynixd's own settings on the SSH command line of an `ssh-ng://` client.
+"""pynixd's own settings on the SSH command line of an ``ssh-ng://`` client.
 
-Nix's `SSHStore::setOptions` sends no `SetOptions` at all (`ssh-store.cc:92-99`), so an `ssh-ng://` client cannot
-set an option on its daemon. It does choose the command: `remote-program` is split on whitespace and `--stdio`
-follows it (`ssh-store.cc:227-233`). A client writes
-`ssh-ng://host?remote-program=nix-daemon%20--option%20pynixd-pool%20big`, and pynixd's SSH server reads the
-`--option` pairs here.
+Nix's ``SSHStore::setOptions`` sends no ``SetOptions`` at all (``ssh-store.cc:92-99``), so an ``ssh-ng://`` client cannot
+set an option on its daemon. It does choose the command: ``remote-program`` is split on whitespace and ``--stdio``
+follows it (``ssh-store.cc:227-233``). A client writes
+``ssh-ng://host?remote-program=nix-daemon%20--option%20pynixd-pool%20big``, and pynixd's SSH server reads the
+``--option`` pairs here.
 
-Only `pynixd-` names count. A Nix setting here would never reach an upstream daemon, and pynixd would read it in
+Only ``pynixd-`` names count. A Nix setting here would never reach an upstream daemon, and pynixd would read it in
 some places only. Each one dropped gets a warning on the SSH channel's stderr, which the client prints.
 """
 
@@ -19,16 +19,16 @@ from enum import StrEnum
 from .serde.auth import Role
 
 PREFIX = "pynixd-"
-"""huggorm's Nix sends an unregistered setting with this prefix in `SetOptions` (`nix-set-options-by-name.patch`)."""
+"""huggorm's Nix sends an unregistered setting with this prefix in ``SetOptions`` (``nix-set-options-by-name.patch``)."""
 
 
 class PynixdOption(StrEnum):
     POOL = "pynixd-pool"
-    """Comma-separated provisioning pools the session's builds run on, as `pynixd-pool://NAME` in `builders`."""
+    """Comma-separated provisioning pools the session's builds run on, as ``pynixd-pool://NAME`` in ``builders``."""
 
 
 TRUSTED_ONLY: frozenset[PynixdOption] = frozenset({PynixdOption.POOL})
-"""Settings an untrusted client may not set: steering to a pool spends money, as `builders` does in Nix."""
+"""Settings an untrusted client may not set: steering to a pool spends money, as ``builders`` does in Nix."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +38,7 @@ class CommandOptions:
 
 
 def parse_command(command: str, role: Role) -> CommandOptions:
-    """The `--option NAME VALUE` pairs of *command* that a client of *role* may set, and a warning for each other."""
+    """The ``--option NAME VALUE`` pairs of *command* that a client of *role* may set, and a warning for each other."""
     try:
         words = shlex.split(command)
     except ValueError as exc:

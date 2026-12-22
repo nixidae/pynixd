@@ -1,6 +1,6 @@
 """Who may connect to the store, and who is trusted.
 
-A port of `authPeer` and `matchUser` in `src/nix/unix/daemon.cc:178-257` of
+A port of ``authPeer`` and ``matchUser`` in ``src/nix/unix/daemon.cc:178-257`` of
 Nix 2.34.8. pynixd applies Nix's rules itself, rather than connecting to
 nix-daemon as the client, so that it can grow its own per-user policy later.
 Issue #56 holds the decision and the churn of these rules across releases.
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 
 class PeerRefusedError(PynixdError):
-    """The peer is not in `allowed-users`, or is a build user."""
+    """The peer is not in ``allowed-users``, or is a build user."""
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,7 @@ class Peer:
 
 @dataclass(frozen=True)
 class TrustPolicy:
-    """The three settings `authPeer` reads. The defaults are Nix's."""
+    """The three settings ``authPeer`` reads. The defaults are Nix's."""
 
     trusted_users: tuple[str, ...] = ("root",)
     allowed_users: tuple[str, ...] = ("*",)
@@ -49,15 +49,15 @@ class TrustPolicy:
     substituters: tuple[str, ...] = ("https://cache.nixos.org/",)
     trusted_substituters: tuple[str, ...] = ()
     experimental_features: tuple[str, ...] = ()
-    """The daemon's own: it ignores a client's (`_PASSED_TO_EVERYONE`)."""
+    """The daemon's own: it ignores a client's (:data:`_PASSED_TO_EVERYONE`)."""
     max_substitution_jobs: int = 16
-    """How many NARs pynixd imports at once, as `substitution-goal.cc:200` caps Nix's."""
+    """How many NARs pynixd imports at once, as ``substitution-goal.cc:200`` caps Nix's."""
     transfer: TransferSettings = field(default_factory=TransferSettings)
-    """`FileTransferSettings`: how often and how long the binary caches ask again (`filetransfer.cc:942`)."""
+    """``FileTransferSettings``: how often and how long the binary caches ask again (``filetransfer.cc:942``)."""
 
     @classmethod
     def from_nix_config(cls, config: Mapping[str, Any]) -> TrustPolicy:
-        """Read the policy from the output of `nix config show --json`."""
+        """Read the policy from the output of ``nix config show --json``."""
 
         def value(name: str) -> Any:
             return config[name]["value"]
@@ -77,9 +77,9 @@ class TrustPolicy:
 _UNRESTRICTED_SETTINGS = frozenset(
     {"timeout", "max-silent-time", "build-poll-interval", "connect-timeout", "session-id"}
 )
-"""What an untrusted client may set, `daemon.cc:297`. Nix compares the
-primary name alone, so an alias such as `build-timeout` is refused.
-`session-id` is Determinate Nix's (`daemon.cc:321` of v3.24.0): it labels the client's JSON log records."""
+"""What an untrusted client may set, ``daemon.cc:297``. Nix compares the
+primary name alone, so an alias such as ``build-timeout`` is refused.
+``session-id`` is Determinate Nix's (``daemon.cc:321`` of v3.24.0): it labels the client's JSON log records."""
 
 _SUBSTITUTER_NAMES = frozenset({"substituters", "binary-caches"})
 
@@ -89,7 +89,7 @@ ignores them on pynixd's connection too, with its own message."""
 
 
 def warning_text(message: str) -> str:
-    """What `warn()` puts on the wire: `Logger::warn` in `src/libutil/logging.cc:39`.
+    """What ``warn()`` puts on the wire: ``Logger::warn`` in ``src/libutil/logging.cc:39``.
 
     The colour codes travel to the client, which strips them when it prints
     to something other than a terminal.
@@ -100,16 +100,16 @@ def warning_text(message: str) -> str:
 def restrict_overrides(overrides: Mapping[str, str], policy: TrustPolicy) -> tuple[dict[str, str], list[str]]:
     """The overrides an untrusted client keeps, and Nix's warning for each one dropped.
 
-    `ClientSettings::apply` in `src/libstore/daemon.cc:234-310`. The fixed
+    ``ClientSettings::apply`` in ``src/libstore/daemon.cc:234-310``. The fixed
     fields of SetOptions (keep-going, cores and the rest) apply to every
     client, so only the overrides pass through here.
 
-    NIX-DEVIATION (#27): `daemon.cc:253-270` matches a substituter as a
-    parsed `StoreReference` since Nix 2.34. pynixd compares the strings, with
+    NIX-DEVIATION (#27): ``daemon.cc:253-270`` matches a substituter as a
+    parsed ``StoreReference`` since Nix 2.34. pynixd compares the strings, with
     the same retry that adds a trailing slash, which is the rule before 2.34.
     Two spellings of one store, such as query parameters in another order, are
     trusted by Nix and refused here. The cost is one warning and one unused
-    substituter for such a client; a port of `StoreReference::parse` costs
+    substituter for such a client; a port of ``StoreReference::parse`` costs
     far more. Measure a client that sends such a spelling to reverse this.
     """
     trusted_subs = set(policy.trusted_substituters) | set(policy.substituters)
@@ -162,10 +162,10 @@ def _member(user: str, group_name: str) -> bool:
 
 
 def match_user(user: str | None, group: str | None, users: Sequence[str]) -> bool:
-    """`matchUser` of Nix: `*`, the user's name, or `@group`.
+    """``matchUser`` of Nix: ``*``, the user's name, or ``@group``.
 
-    `@group` matches the primary group by name, or any group that lists the
-    user as a member. Nix reads group membership from `gr_mem` alone, so a
+    ``@group`` matches the primary group by name, or any group that lists the
+    user as a member. Nix reads group membership from ``gr_mem`` alone, so a
     user whose only tie to a group is its primary gid matches through the
     first test and not the second.
     """
@@ -202,9 +202,9 @@ def _group_name(gid: int | None) -> str | None:
 
 
 def authorise(peer: Peer, policy: TrustPolicy) -> tuple[Role, str | None]:
-    """`authPeer` of Nix: the role of the peer, and its user name.
+    """``authPeer`` of Nix: the role of the peer, and its user name.
 
-    Raises `PeerRefusedError` with Nix's message for a peer that may not
+    Raises :exc:`PeerRefusedError` with Nix's message for a peer that may not
     connect. A uid with no passwd entry is named by its number, as Nix does.
     Blocking: it reads the passwd and group databases.
     """
@@ -220,7 +220,7 @@ def authorise(peer: Peer, policy: TrustPolicy) -> tuple[Role, str | None]:
 
 
 def plugin_refusal(drv_path: str, required: Iterable[str], plugin_features: AbstractSet[str], role: Role) -> str | None:
-    """Why a client of *role* may not build a derivation that requires *required*, in Nix's words, or `None`.
+    """Why a client of *role* may not build a derivation that requires *required*, in Nix's words, or ``None``.
 
     A derivation plugin opens the sandbox: the host's network, no syscall filter, state that outlives the build.
     Only a trusted client builds a derivation that requires a plugin's feature (nixidae/nixidae#1945).

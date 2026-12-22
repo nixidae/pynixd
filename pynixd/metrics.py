@@ -1,14 +1,14 @@
-"""Prometheus metrics for pynixd, served from the `/metrics` route.
+"""Prometheus metrics for pynixd, served from the ``/metrics`` route.
 
 **Every label here is bounded.** A store path, a client address or a
 derivation name would give one series per value, and a cache that serves a
-cluster sees millions of them. `op` comes from `WIRE_REGISTRY`, `store_id`
-from the configuration, and `result`, `route` and `transport` are written out
+cluster sees millions of them. ``op`` comes from :data:`WIRE_REGISTRY`, ``store_id``
+from the configuration, and ``result``, ``route`` and ``transport`` are written out
 in this file.
 
-`prometheus_client` registers `ProcessCollector`, `PlatformCollector` and
-`GCCollector` on the default registry by itself, so `process_cpu_seconds_total`,
-`process_resident_memory_bytes`, `process_open_fds` and `python_gc_*` are
+:mod:`prometheus_client` registers :class:`ProcessCollector`, :class:`PlatformCollector` and
+:class:`GCCollector` on the default registry by itself, so ``process_cpu_seconds_total``,
+``process_resident_memory_bytes``, ``process_open_fds`` and ``python_gc_*`` are
 already served. Do not add a gauge for any of them.
 """
 
@@ -103,7 +103,7 @@ CLIENT_OP_SECONDS_MAX = Gauge(
 
 
 def watch_waiting(reasons: Callable[[], Mapping[WaitReason, int]]) -> None:
-    """Answer `pynixd_builds_waiting` from *reasons* at each scrape."""
+    """Answer ``pynixd_builds_waiting`` from *reasons* at each scrape."""
     for reason in get_args(WaitReason):
         BUILDS_WAITING.labels(reason=reason).set_function(lambda reason=reason: reasons().get(reason, 0))
 
@@ -226,7 +226,7 @@ DAEMON_OP_DURATION = Histogram(
 class OpSeries(NamedTuple):
     """The Prometheus children for one (operation, result) series.
 
-    `.labels()` takes a lock and a lookup per call, and an operation pays
+    :meth:`.labels` takes a lock and a lookup per call, and an operation pays
     two of them. The series are bounded (one op name each, two results), so
     a session resolves each series once and holds the children.
     """
@@ -247,8 +247,8 @@ def op_series(op: str, result: str) -> OpSeries:
 class TransferMeter:
     """Count the bytes, paths and duration of one NAR transfer.
 
-    Off when the session disabled metrics: `on_bytes` is then None, so the
-    transfer loop pays no call per chunk, and `finish` records nothing.
+    Off when the session disabled metrics: :attr:`on_bytes` is then None, so the
+    transfer loop pays no call per chunk, and :meth:`finish` records nothing.
     """
 
     def __init__(self, *, enabled: bool, byte_counter: Counter, path_counter: Counter, duration: Histogram) -> None:
@@ -413,9 +413,9 @@ FIXED_INPUT_FETCHED_BYTES = Counter(
 
 
 _STORE_TRANSFER_SERIES: dict[tuple[str, str], tuple[Counter, Counter]] = {}
-"""Resolved children per (store id, direction), after `OpSeries`.
+"""Resolved children per (store id, direction), after :class:`OpSeries`.
 
-`.labels()` takes a lock and a lookup per call, so a transfer resolves
+:meth:`.labels` takes a lock and a lookup per call, so a transfer resolves
 each pair once and holds the children. Stores come from the
 configuration plus registered builders, and directions are two, so the
 dict stays small.
@@ -445,11 +445,45 @@ def record_store_transfer(
 
     Callers pass the NAR sizes of the infos they already hold; nothing
     here touches a byte loop, so recording stays off the hot path. The
-    existing global meters keep their `metrics_enabled` switch.
+    existing global meters keep their :attr:`metrics_enabled` switch.
     """
     byte_child, path_child = _store_transfer_series(store_id, direction)
     byte_child.inc(nar_bytes)
     path_child.inc(paths)
+
+
+# The paths of a store-to-store copy that went as a delta (`docs/design/delta-transfer.md`). Their NAR bytes count in
+# `pynixd_store_transfer_nar_bytes_total` as well; the files that crossed are what the link carried. One `.inc()` per
+# path, like the series above.
+
+STORE_DELTA_NAR_BYTES = Counter(
+    "pynixd_store_delta_nar_bytes_total",
+    "NAR bytes of the paths a copy sent as a delta",
+    ["store_id", "direction"],
+)
+
+STORE_DELTA_CROSSED_BYTES = Counter(
+    "pynixd_store_delta_crossed_bytes_total",
+    "File bytes that crossed for the paths a copy sent as a delta",
+    ["store_id", "direction"],
+)
+
+STORE_DELTA_FALLBACKS = Counter(
+    "pynixd_store_delta_fallbacks_total",
+    "Paths whose delta failed, so the copy sent the NAR",
+    ["store_id", "direction"],
+)
+
+
+def record_delta(store_id: str, direction: Literal["in", "out"], nar_bytes: int, crossed: int) -> None:
+    """Count one path that a copy sent as a delta: its NAR size, and the bytes of the files that crossed."""
+    STORE_DELTA_NAR_BYTES.labels(store_id=store_id, direction=direction).inc(nar_bytes)
+    STORE_DELTA_CROSSED_BYTES.labels(store_id=store_id, direction=direction).inc(crossed)
+
+
+def record_delta_fallback(store_id: str, direction: Literal["in", "out"]) -> None:
+    """Count one path whose delta failed, so the copy sent its NAR."""
+    STORE_DELTA_FALLBACKS.labels(store_id=store_id, direction=direction).inc()
 
 
 # --- Connection pools ---
@@ -627,7 +661,7 @@ GC_LIVENESS_STREAK = Gauge(
 # its own traces (`gc.cc:193`); the mirror does the same on every wake, so
 # a dead owner's file stops seeding within minutes instead of lingering.
 class TempRootsReapedCollector:
-    """The store counts the reaps in `liveness.TEMP_ROOTS_REAPED`; this exports the count."""
+    """The store counts the reaps in :data:`liveness.TEMP_ROOTS_REAPED`; this exports the count."""
 
     def collect(self) -> Iterable[Metric]:
         """Yield the one counter."""
@@ -642,7 +676,7 @@ REGISTRY.register(TempRootsReapedCollector())
 
 
 class DrvHashMemoCollector:
-    """The memos of `pynixd_store.drv_hash` count in plain integers; this exports them. nixidae/nixidae#1761."""
+    """The memos of :mod:`pynixd_store.drv_hash` count in plain integers; this exports them. nixidae/nixidae#1761."""
 
     def collect(self) -> Iterable[Metric]:
         """Yield each count, labelled by memo."""
@@ -848,7 +882,7 @@ BUILD_LIMIT_CHANGES = Counter(
 class StorePressureCollector:
     """Each store's build limit and the host sample behind it. Issue #98.
 
-    Reads `store.build_limit` and `store.monitor.health` at scrape, by
+    Reads :attr:`store.build_limit` and :attr:`store.monitor.health` at scrape, by
     attribute, because importing the store classes here is a cycle.
     """
 
@@ -915,11 +949,11 @@ class StoreTrafficCollector:
     """Wire bytes per store, read when a scrape asks for it.
 
     A collector and not a counter, for the same reason as
-    `StorePoolCollector`: nothing here updates a series per operation.
+    :class:`StorePoolCollector`: nothing here updates a series per operation.
     The readers and writers count their own transport bytes with one
     int-add per transport read and flush, each pool folds its retired
     connections into two accumulators, and this sums live plus retired
-    per `store_id` when asked. Directions match the NAR volume series:
+    per ``store_id`` when asked. Directions match the NAR volume series:
     "in" is read from the peer, "out" is written to it.
 
     The third layer is the sticky below: the highest total reported per
@@ -969,24 +1003,24 @@ REGISTRY.register(STORE_TRAFFIC)
 class StoreSpaceCollector:
     """How much room the store has, read when a scrape asks for it.
 
-    A collector, and not a `Gauge` that something keeps up to date. The answer
-    costs one `statvfs` and nothing else in pynixd needs it, so reading it on
+    A collector, and not a :class:`Gauge` that something keeps up to date. The answer
+    costs one :func:`statvfs` and nothing else in pynixd needs it, so reading it on
     the scrape is both cheaper and fresher than a periodic write.
 
     **This is the file system that holds the store, and not the size of the
     store.** The two are not the same number and the difference is large:
-    measured on this machine, `sum(narSize)` over `ValidPaths` answers 952 GB
+    measured on this machine, ``sum(narSize)`` over ``ValidPaths`` answers 952 GB
     for a file system of 268 GB. NAR sizes add up without the deduplication
     and the hard links that the store on disk has, so that sum answers a
     question nobody asked.
 
-    It is also too slow to serve. `select count(*), sum(narSize)` took 584 ms
-    over 141,749 paths, against 0.010 ms for the `statvfs` here. A scrape
+    It is also too slow to serve. ``select count(*), sum(narSize)`` took 584 ms
+    over 141,749 paths, against 0.010 ms for the :func:`statvfs` here. A scrape
     every 15 s cannot pay half a second.
 
-    `read` makes the `statvfs` and `collect` serves its answer: a hung mount
-    blocks a `statvfs` for good, so `read` runs in a thread (`read_file_facts`)
-    and `collect` runs on the event loop.
+    :meth:`read` makes the :func:`statvfs` and :meth:`collect` serves its answer: a hung mount
+    blocks a :func:`statvfs` for good, so :meth:`read` runs in a thread (:func:`read_file_facts`)
+    and :meth:`collect` runs on the event loop.
     """
 
     def __init__(self) -> None:
@@ -1005,7 +1039,7 @@ class StoreSpaceCollector:
             self._stat = None
 
     def collect(self) -> Iterable[Metric]:
-        """Yield the two numbers of the last `read`, or nothing when it found the store unreachable."""
+        """Yield the two numbers of the last :meth:`read`, or nothing when it found the store unreachable."""
         stat = self._stat
         if stat is None:
             return
@@ -1031,47 +1065,47 @@ REGISTRY.register(STORE_SPACE)
 # --- appstarter ---
 
 APPSTARTER_STATE = Path("var/appstarter/state.json")
-"""Where `appstarter init` records what it put in the store, relative to the
-store root. See `AppstarterCollector`."""
+"""Where ``appstarter init`` records what it put in the store, relative to the
+store root. See :class:`AppstarterCollector`."""
 
 
 class AppstarterCollector:
     """Whether this pod runs what its deployment asks for, or the image's copy.
 
-    `appstarter init` fetches the environment the deployment names, and when
+    ``appstarter init`` fetches the environment the deployment names, and when
     that fetch fails it seeds the store from the copy baked into the image
     instead. That is deliberate -- a pod that starts behind beats a pod that
     does not start -- and it is invisible from outside: the pod is Running and
-    every probe passes either way. The two store paths in `state.json` are the
+    every probe passes either way. The two store paths in ``state.json`` are the
     only thing that says which happened.
 
     **Read from the file and on the scrape, not from the environment at
-    import.** `appstarter run` puts both paths in the environment of the
+    import.** ``appstarter run`` puts both paths in the environment of the
     container it execs, and only some of these containers are started that way
     -- the builder runs its program directly. The store they share answers for
     all of them.
 
     **Absent rather than zero when the file cannot be read.** A process that
     cannot tell must not report "not degraded", which is the one answer that
-    would hide exactly what this exists to show. Alert on `== 1`, and on
-    `absent()` separately if the silence itself matters.
+    would hide exactly what this exists to show. Alert on ``== 1``, and on
+    ``absent()`` separately if the silence itself matters.
 
     **1 is a state, not an event: it cannot clear while the pod lives.**
-    `appstarter init` is an `initContainer`, and a container restart does not
+    ``appstarter init`` is an ``initContainer``, and a container restart does not
     re-run one -- a pod killed by its liveness probe comes back onto the same
     store and reports the same bit. Only a new pod, or a sandbox the kubelet
-    recreates after a node restart, decides it again. So an alert on `== 1`
-    needs no `for:` beyond a scrape or two, will not flap, and stays firing
+    recreates after a node restart, decides it again. So an alert on ``== 1``
+    needs no ``for:`` beyond a scrape or two, will not flap, and stays firing
     until somebody replaces the pod.
 
     The paths are deliberately not labels: this module's rule against store
     paths holds, the bit is what an alert needs, and the paths are in the
-    pod's log and in `APPSTARTER_RUNNING_STORE_PATH`.
+    pod's log and in ``APPSTARTER_RUNNING_STORE_PATH``.
 
     The store root is the parent of the *real* store directory, so a chroot
     store finds its own state file rather than the host's.
 
-    `read` reads the file in a thread (`read_file_facts`); `collect` serves its answer on the event loop.
+    :meth:`read` reads the file in a thread (:func:`read_file_facts`); :meth:`collect` serves its answer on the event loop.
     """
 
     def __init__(self) -> None:
@@ -1094,7 +1128,7 @@ class AppstarterCollector:
         self._degraded = wanted != running
 
     def collect(self) -> Iterable[Metric]:
-        """Yield the one bit of the last `read`, or nothing when it found no state."""
+        """Yield the one bit of the last :meth:`read`, or nothing when it found no state."""
         if self._degraded is None:
             return
         yield GaugeMetricFamily(
@@ -1151,12 +1185,12 @@ def nar_paths_received_total() -> int:
 
 
 def nar_bytes_served_total() -> int:
-    """NAR bytes served to clients from `NarFromPath`."""
+    """NAR bytes served to clients from ``NarFromPath``."""
     return int(_sample("pynixd_nar_serve_bytes_total"))
 
 
 def nar_paths_served_total() -> int:
-    """Store paths served to clients from `NarFromPath`."""
+    """Store paths served to clients from ``NarFromPath``."""
     return int(_sample("pynixd_nar_serve_paths_total"))
 
 

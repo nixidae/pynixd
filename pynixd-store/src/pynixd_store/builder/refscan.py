@@ -1,4 +1,4 @@
-"""`scanForReferences` (`path-references.cc:48`): which candidate store paths a path's NAR names."""
+"""``scanForReferences`` (``path-references.cc:48``): which candidate store paths a path's NAR names."""
 
 from __future__ import annotations
 
@@ -15,13 +15,13 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.store_path import StorePath
 
 HASH_LEN = 32
-"""`StorePath::HashLen`."""
+"""``StorePath::HashLen``."""
 
 _RUN = re.compile(rb"[" + re.escape(NIX32_CHARS.encode()) + rb"]{%d,}" % HASH_LEN)
 
 
 class RefScanner:
-    """`RefScanSink` (`references.cc:41`): every window of `HASH_LEN` nix32 characters is a candidate.
+    """``RefScanSink`` (``references.cc:41``): every window of :data:`HASH_LEN` nix32 characters is a candidate.
 
     Nix tests each offset; only a run of nix32 characters can hold a hash, so this
     finds the runs first. A hash split across two pieces is found through the tail

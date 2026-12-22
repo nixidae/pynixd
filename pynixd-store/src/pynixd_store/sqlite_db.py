@@ -1,7 +1,7 @@
-"""The SQLite engine of the store database: Nix's own `db.sqlite`, with pynixd's tables beside Nix's.
+"""The SQLite engine of the store database: Nix's own ``db.sqlite``, with pynixd's tables beside Nix's.
 
-`SqliteBackend` is what `LocalStoreDB` holds for this file: the pool, the open probe, the migrations, the WAL
-checkpoint and the session reader. `SqliteDatabase` gives the other sessions: the collector's long read, and a worker
+:class:`SqliteBackend` is what :class:`LocalStoreDB` holds for this file: the pool, the open probe, the migrations, the WAL
+checkpoint and the session reader. :class:`SqliteDatabase` gives the other sessions: the collector's long read, and a worker
 thread's own connection.
 """
 
@@ -55,9 +55,9 @@ def translated() -> Iterator[None]:
 
 
 def database_uri(db_path: Path, *, read_only: bool, immutable: bool = False) -> str:
-    """The SQLite URI of *db_path*. *immutable* is storage that cannot change (`StoreLayout.immutable`).
+    """The SQLite URI of *db_path*. *immutable* is storage that cannot change (:attr:`StoreLayout.immutable`).
 
-    `immutable=1` takes no lock and reads no `-wal` or `-shm`, so it needs no write permission, and a live
+    ``immutable=1`` takes no lock and reads no ``-wal`` or ``-shm``, so it needs no write permission, and a live
     writer's frames are invisible to it.
     """
     if immutable:
@@ -66,7 +66,7 @@ def database_uri(db_path: Path, *, read_only: bool, immutable: bool = False) -> 
 
 
 def holds_valid_paths(db_path: Path) -> bool:
-    """Whether the `db.sqlite` at *db_path* exists and registers a path."""
+    """Whether the ``db.sqlite`` at *db_path* exists and registers a path."""
     if not db_path.exists():
         return False
     with closing(sqlite3.connect(database_uri(db_path, read_only=True), uri=True)) as file:
@@ -76,7 +76,7 @@ def holds_valid_paths(db_path: Path) -> bool:
 
 
 class SqliteSession:
-    """A `Session` over one `aiosqlite` connection."""
+    """A :class:`Session` over one :mod:`aiosqlite` connection."""
 
     def __init__(self, conn: aiosqlite.Connection, sql: Statements) -> None:
         self._conn = conn
@@ -117,8 +117,8 @@ class SqliteSession:
 
         A deferred transaction that upgrades in WAL mode can fail with
         SQLITE_BUSY_SNAPSHOT without waiting. Nix's connection enforces the
-        foreign keys of `Refs` (`openDB`), and a pooled one does not by
-        default: `invalidate_path` relies on their cascade.
+        foreign keys of ``Refs`` (``openDB``), and a pooled one does not by
+        default: :obj:`invalidate_path` relies on their cascade.
         """
         await self.execute("PRAGMA foreign_keys = 1")
         await self.execute("BEGIN IMMEDIATE")
@@ -139,7 +139,7 @@ class SqliteSession:
 
 
 class SqliteSyncSession:
-    """A `SyncSession` over one `sqlite3` connection in autocommit mode."""
+    """A :class:`SyncSession` over one :mod:`sqlite3` connection in autocommit mode."""
 
     def __init__(self, conn: sqlite3.Connection, sql: Statements) -> None:
         self._conn = conn
@@ -177,7 +177,7 @@ class SqliteSyncSession:
 
 
 class SqliteDatabase:
-    """The `Database` of one `db.sqlite`."""
+    """The :class:`Database` of one ``db.sqlite``."""
 
     def __init__(self, db_path: Path, sql: Statements = SQLITE, *, immutable: bool = False) -> None:
         self.db_path = db_path
@@ -186,7 +186,7 @@ class SqliteDatabase:
 
     @asynccontextmanager
     async def snapshot(self) -> AsyncIterator[Session]:
-        """`mode=ro`: TEMP tables take no lock Nix waits on, and a long read holds back only WAL checkpoints."""
+        """``mode=ro``: TEMP tables take no lock Nix waits on, and a long read holds back only WAL checkpoints."""
         with translated():
             conn = await aiosqlite.connect(
                 database_uri(self.db_path, read_only=True, immutable=self.immutable), uri=True, isolation_level=None
@@ -218,14 +218,14 @@ class SqliteDatabase:
 
 
 class SyncReader:
-    """One synchronous read-only `sqlite3` connection for one client session.
+    """One synchronous read-only :mod:`sqlite3` connection for one client session.
 
-    **The point is to keep a `SELECT` off a thread hop.** A read through the
-    pool goes to `aiosqlite`, which runs every statement on a worker thread
+    The point is to keep a ``SELECT`` off a thread hop. A read through the
+    pool goes to :mod:`aiosqlite`, which runs every statement on a worker thread
     and wakes the event loop when it answers. Measured on this machine, that
-    hop is 59 us for one `SELECT 1 FROM ValidPaths WHERE path = ?`, while the
+    hop is 59 us for one ``SELECT 1 FROM ValidPaths WHERE path = ?``, while the
     same query on a synchronous connection is 3.2 us (18x). A build sends one
-    `IsValidPath` for every derivation of its closure, so the hop is the cost
+    ``IsValidPath`` for every derivation of its closure, so the hop is the cost
     that the fast path was meant to remove.
 
     **It belongs to a session, not to the store.** A build is a burst of
@@ -237,9 +237,9 @@ class SyncReader:
 
     The connection is read-only, and it reads a store database that holds a
     rollback journal or a WAL. In WAL a reader never blocks the writer; in a
-    rollback journal a running `SELECT` takes a shared lock that a writer
-    waits behind. A single statement over an indexed `path` is short, and the
-    write path of `pynixd` is on the same event loop, so the lock is held for
+    rollback journal a running ``SELECT`` takes a shared lock that a writer
+    waits behind. A single statement over an indexed ``path`` is short, and the
+    write path of :mod:`pynixd` is on the same event loop, so the lock is held for
     as long as a Python call and not for a thread hop.
     """
 
@@ -273,9 +273,9 @@ class SyncReader:
         return self._conn
 
     def is_valid_path(self, path: str) -> bool | None:
-        """Whether `ValidPaths` holds `path`, or `None` when no read happened.
+        """Whether ``ValidPaths`` holds *path*, or ``None`` when no read happened.
 
-        `None` says that this connection could not answer, and the caller
+        ``None`` says that this connection could not answer, and the caller
         must use the pooled connection instead. It is the same answer over
         every failure, because the fast path is an optimization and a store
         that a client may still build from must never be reported invalid.
@@ -294,15 +294,15 @@ class SyncReader:
             cursor.close()
 
     def query_path_info(self, path: str) -> tuple[tuple[Any, ...] | None, list[str]] | None:
-        """The `ValidPaths` row and reference paths for `path`.
+        """The ``ValidPaths`` row and reference paths for *path*.
 
         One statement carries both: the info columns repeat on every row
         and the last column holds one reference, so a path with no
-        references reads back as a single row with a null reference. `None`
+        references reads back as a single row with a null reference. ``None``
         when no read happened, and the caller must use the pooled connection
-        instead -- the same contract as `is_valid_path`. A `(None, [])` pair
+        instead -- the same contract as :meth:`is_valid_path`. A ``(None, [])`` pair
         means the read happened and the path is not valid, so the caller
-        answers `valid=False`.
+        answers ``valid=False``.
         """
         conn = self._connection()
         if conn is None:
@@ -327,9 +327,9 @@ class SyncReader:
 
 
 async def create_wal_database(db_path: Path) -> None:
-    """Make the SQLite file *db_path* if it is missing, in WAL mode; a refusal raises `DatabaseError`.
+    """Make the SQLite file *db_path* if it is missing, in WAL mode; a refusal raises :exc:`DatabaseError`.
 
-    `mode=rw`, which the pool opens with, does not make a missing file.
+    ``mode=rw``, which the pool opens with, does not make a missing file.
     """
     with translated():
         async with aiosqlite.connect(db_path) as conn:
@@ -337,20 +337,20 @@ async def create_wal_database(db_path: Path) -> None:
 
 
 class SqliteBackend:
-    """The engine half of `LocalStoreDB` for one `db.sqlite`: its connection pool and everything that knows the file."""
+    """The engine half of :class:`LocalStoreDB` for one ``db.sqlite``: its connection pool and everything that knows the file."""
 
     def __init__(self, db_path: Path, *, read_only: bool, immutable: bool = False, max_conns: int = 8) -> None:
         self.db_path = db_path
         self.read_only = read_only or immutable
-        #: The database of storage that cannot change (`StoreLayout.immutable`), read with no lock.
+        #: The database of storage that cannot change (:attr:`StoreLayout.immutable`), read with no lock.
         self.immutable = immutable
 
         self.sql = SQLITE
-        """The statements of this database. `probe` checks `ValidPaths` for `provenance` once, and picks Nix's set."""
+        """The statements of this database. :meth:`probe` checks ``ValidPaths`` for ``provenance`` once, and picks Nix's set."""
 
         self.synchronous: str | None = None
-        """`pragma synchronous` for a writing connection: `NORMAL`, or `OFF` without `fsync-metadata`
-        (`local-store.cc:536`). `None` until the engine reads its settings; SQLite's default stands until then."""
+        """``pragma synchronous`` for a writing connection: ``NORMAL``, or ``OFF`` without ``fsync-metadata``
+        (``local-store.cc:536``). ``None`` until the engine reads its settings; SQLite's default stands until then."""
         self._synchronous_of: dict[aiosqlite.Connection, str] = {}
 
         self._all_conns: list[aiosqlite.Connection] = []
@@ -408,7 +408,7 @@ class SqliteBackend:
 
         A checkout that raised or was cancelled may still have a statement
         running on the connection's thread, so it never returns to the
-        pool, whatever `in_transaction` says. A clean checkout that left a
+        pool, whatever ``in_transaction`` says. A clean checkout that left a
         transaction open is a caller bug: it is logged, and the connection
         closes too, which rolls the transaction back.
 
@@ -451,7 +451,7 @@ class SqliteBackend:
         return SyncReader(self.db_path, self.sql.nix, immutable=self.immutable)
 
     async def probe(self) -> None:
-        """Read the file once, and pick Nix's statements for its `ValidPaths`. A database that refuses raises `DatabaseError`."""
+        """Read the file once, and pick Nix's statements for its ``ValidPaths``. A database that refuses raises :exc:`DatabaseError`."""
         try:
             with translated():
                 await self._probe()
@@ -501,10 +501,10 @@ class SqliteBackend:
     async def checkpoint_wal(self) -> bool:
         """Checkpoint the whole WAL into the database and truncate it to zero.
 
-        `True` when a checkpoint ran, busy or not; `False` when the database is read-only.
+        ``True`` when a checkpoint ran, busy or not; ``False`` when the database is read-only.
 
         SQLite reuses a WAL file from its start after a checkpoint but never
-        shrinks it, and Nix sets no `journal_size_limit`: on dynhetz the WAL
+        shrinks it, and Nix sets no ``journal_size_limit``: on dynhetz the WAL
         stood at 1.8 GB beside a 1.6 GB database. A TRUNCATE checkpoint
         needs every reader on the newest snapshot and blocks new writers
         while it waits, so the wait is one second: a busy store skips this

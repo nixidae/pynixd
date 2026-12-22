@@ -1,23 +1,24 @@
 """Derivation resolution for deferred and dynamic derivations.
 
-When a deferred derivation depends on a CA derivation, the BuildDerivation
-wire protocol sends a BasicDerivation (no inputDrvs) which the daemon cannot
-resolve. This module implements the Nix `tryResolve` + `rewriteDerivation`
+When a deferred derivation depends on a CA derivation, the ``BuildDerivation``
+wire protocol sends a :class:`BasicDerivation` (no ``inputDrvs``) which the daemon cannot
+resolve. This module implements the Nix ``tryResolve`` + ``rewriteDerivation``
 algorithm to resolve deferred derivations before sending them to the daemon.
 
-For dynamic derivations (DrvWithVersion), wrapper derivations contain
-DownstreamPlaceholder references for nested dynamic outputs (drv^out^out).
+For dynamic derivations (``DrvWithVersion``), wrapper derivations contain
+``DownstreamPlaceholder`` references for nested dynamic outputs (``drv^out^out``).
 These must be resolved to actual store paths after the trampoline build
-completes, using the unknownDerivation placeholder variant.
+completes, using the ``unknownDerivation`` placeholder variant.
 
 The resolution flow:
-1. Compute DownstreamPlaceholder for each input derivation output
-2. Build a placeholder -> actual_path rewrite map
+
+1. Compute ``DownstreamPlaceholder`` for each input derivation output
+2. Build a placeholder -> ``actual_path`` rewrite map
 3. Apply rewrites to builder, args, and env
-4. Move inputDrv/dynamicInputDrv outputs into inputSrcs
-5. Compute hashDerivationModulo on the resolved derivation (masked)
-6. Derive output paths via makeOutputPath
-7. Convert Deferred outputs to InputAddressed
+4. Move ``inputDrv``/``dynamicInputDrv`` outputs into inputSrcs
+5. Compute ``hashDerivationModulo`` on the resolved derivation (masked)
+6. Derive output paths via ``makeOutputPath``
+7. Convert Deferred outputs to ``InputAddressed``
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ def _nix_drv_name(drv_path: StorePath) -> str:
 
 
 def downstream_placeholder(drv_path: StorePath, output_name: str) -> str:
-    """Compute the DownstreamPlaceholder hash for a given derivation output."""
+    """Compute the ``DownstreamPlaceholder`` hash for a given derivation output."""
     hash_part = str(drv_path).rsplit("/", 1)[-1].split("-", 1)[0]
     drv_name = _nix_drv_name(drv_path)
     clear_text = f"nix-upstream-output:{hash_part}:{output_path_name(drv_name, output_name)}"
@@ -72,13 +73,13 @@ def downstream_placeholder_unknown_derivation(
     parent_placeholder_hash: bytes,
     output_name: str,
 ) -> str:
-    """DownstreamPlaceholder::unknownDerivation — for nested dynamic outputs.
+    """``DownstreamPlaceholder::unknownDerivation`` — for nested dynamic outputs.
 
-    When a derivation output is itself a .drv (dynamic derivation), and
-    we reference an output of that inner .drv, we compute the placeholder
+    When a derivation output is itself a ``.drv`` (dynamic derivation), and
+    we reference an output of that inner ``.drv``, we compute the placeholder
     by hashing the parent placeholder (compressed) with the output name.
 
-    Corresponds to Nix's DownstreamPlaceholder::unknownDerivation().
+    Corresponds to Nix's ``DownstreamPlaceholder::unknownDerivation()``.
     """
     return "/" + nix32_encode(
         downstream_placeholder_unknown_derivation_raw(
@@ -92,7 +93,7 @@ def downstream_placeholder_unknown_derivation_raw(
     parent_placeholder_hash: bytes,
     output_name: str,
 ) -> bytes:
-    """Raw hash for DownstreamPlaceholder::unknownDerivation."""
+    """Raw hash for ``DownstreamPlaceholder::unknownDerivation``."""
     compressed = _compress_hash(parent_placeholder_hash, 20)
     clear_text = f"nix-computed-output:{nix32_encode(compressed)}:{output_name}"
     return hashlib.sha256(clear_text.encode()).digest()
@@ -107,12 +108,12 @@ def _compress_hash(data: bytes, new_size: int) -> bytes:
 
 
 def canonical_derivation(drv: BasicDerivation, drv_name: str) -> BasicDerivation:
-    """*drv* as Nix writes it for an untrusted client, or `ValueError` with Nix's reason.
+    """*drv* as Nix writes it for an untrusted client, or :exc:`ValueError` with Nix's reason.
 
-    `daemon.cc:596-653` never takes the client's output path: it checks the
-    output types (`BasicDerivation::type`, `derivations.cc:800-858`) and
-    `Derivation::unparse` prints a fixed output's path recomputed from its
-    hash, and the hash as lowercase Base16 (`derivations.cc:680-687`).
+    ``daemon.cc:596-653`` never takes the client's output path: it checks the
+    output types (``BasicDerivation::type``, ``derivations.cc:800-858``) and
+    ``Derivation::unparse`` prints a fixed output's path recomputed from its
+    hash, and the hash as lowercase Base16 (``derivations.cc:680-687``).
     nixidae/nixidae#1010.
     """
     if not drv.outputs:
@@ -138,11 +139,11 @@ def canonical_derivation(drv: BasicDerivation, drv_name: str) -> BasicDerivation
 
 
 def unparse_basic_derivation(drv: BasicDerivation) -> str:
-    """Serialize a BasicDerivation to ATerm format, the way a `.drv` file holds it.
+    """Serialize a :class:`BasicDerivation` to ATerm format, the way a ``.drv`` file holds it.
 
-    `Derivation::unparse` of Nix with `maskOutputs` false. A resolved
-    derivation has no input derivation, so the form is `Derive(` and never
-    `DrvWithVersion(`.
+    ``Derivation::unparse`` of Nix with ``maskOutputs`` false. A resolved
+    derivation has no input derivation, so the form is ``Derive(`` and never
+    ``DrvWithVersion(``.
     """
     return from_basic_derivation(drv).serialize()
 
@@ -151,7 +152,7 @@ def _hash_derivation_modulo(
     drv: BasicDerivation,
     mask_outputs: bool = True,
 ) -> dict[str, bytes]:
-    """`hashDerivation` of `fullyMaskDerivation` (`derivation/masked.cc:247`): a resolved derivation has no input
+    """``hashDerivation`` of ``fullyMaskDerivation`` (``derivation/masked.cc:247``): a resolved derivation has no input
     derivation, so the hash needs no lookup. One hash, for every output.
     """
     aterm = from_basic_derivation(drv).unparse(maskOutputs=mask_outputs)
@@ -160,7 +161,7 @@ def _hash_derivation_modulo(
 
 
 def _is_deferred(output: DerivationOutput) -> bool:
-    """True for `DerivationOutput::Deferred`, which the ATerm writes as three empty strings."""
+    """True for ``DerivationOutput::Deferred``, which the ATerm writes as three empty strings."""
     return output.path == "" and output.method == "" and output.hash_digest == ""
 
 
@@ -170,9 +171,9 @@ def _resolve_deferred_outputs(
 ) -> BasicDerivation:
     """Convert Deferred outputs to InputAddressed and compute output paths.
 
-    Given a resolved BasicDerivation, computes hashDerivationModulo and
+    Given a resolved :class:`BasicDerivation`, computes ``hashDerivationModulo`` and
     replaces any Deferred outputs (``("", "", "")``) with concrete
-    InputAddressed paths derived from the hash.
+    ``InputAddressed`` paths derived from the hash.
 
     A derivation with no deferred output returns as it is. Every derivation
     with an input derivation comes through here now, and the hash reads the
@@ -218,15 +219,15 @@ def resolve_derivation(
     """Resolve a deferred derivation by substituting placeholders with actual paths.
 
     Args:
-        drv: The parsed derivation (with inputDrv info)
-        drv_path: The .drv store path (for computing placeholders and output names)
-        resolved_output_paths: {(input_drv_path, output_name): actual_store_path}
+        drv: The parsed derivation (with ``inputDrv`` info)
+        drv_path: The ``.drv`` store path (for computing placeholders and output names)
+        resolved_output_paths: ``{(input_drv_path, output_name): actual_store_path}``
             for each input derivation output.
 
     Returns:
-        A resolved BasicDerivation with filled-in output paths.
-        The wire BasicDerivation has no inputDrvs, placeholders rewritten,
-        and Deferred outputs converted to InputAddressed.
+        A resolved :class:`BasicDerivation` with filled-in output paths.
+        The wire :class:`BasicDerivation` has no ``inputDrvs``, placeholders rewritten,
+        and Deferred outputs converted to ``InputAddressed``.
     """
     drv_name = _nix_drv_name(drv_path)
 
@@ -335,22 +336,22 @@ def resolve_dynamic_derivation(
     drv_path: StorePath,
     dynamic_output_paths: DynamicPathMap,
 ) -> BasicDerivation:
-    """Resolve a dynamic (DrvWithVersion) wrapper derivation.
+    """Resolve a dynamic (``DrvWithVersion``) wrapper derivation.
 
-    Like resolve_derivation but handles dynamic_input_drvs which encode
-    nested output references (drv^outer^inner). Each nested reference
-    produces a DownstreamPlaceholder computed via unknownCaOutput then
-    unknownDerivation chain.
+    Like :func:`resolve_derivation` but handles :attr:`dynamic_input_drvs` which encode
+    nested output references (``drv^outer^inner``). Each nested reference
+    produces a ``DownstreamPlaceholder`` computed via ``unknownCaOutput`` then
+    ``unknownDerivation`` chain.
 
     Args:
-        drv: The parsed derivation (with dynamic_input_drvs as ChildMapNode)
-        drv_path: The .drv store path (for computing output names)
-        dynamic_output_paths: `{(drv_path, *chain, output_name): actual_path}`
+        drv: The parsed derivation (with :attr:`dynamic_input_drvs` as :class:`ChildMapNode`)
+        drv_path: The ``.drv`` store path (for computing output names)
+        dynamic_output_paths: ``{(drv_path, *chain, output_name): actual_path}``
             Maps each complete output reference to its resolved store path.
 
     Returns:
-        A resolved BasicDerivation with placeholders rewritten and
-        Deferred outputs converted to InputAddressed.
+        A resolved :class:`BasicDerivation` with placeholders rewritten and
+        Deferred outputs converted to ``InputAddressed``.
     """
     drv_name = _nix_drv_name(drv_path)
 

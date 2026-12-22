@@ -1,7 +1,7 @@
 """TCP listening sockets that pynixd binds itself, so a hand-over can pass them on.
 
 asyncssh and aiohttp each bind from a host and a port and hide the sockets. Both also take a socket that is
-already listening (`sock=`, `SockSite`), so pynixd binds as asyncio's `create_server` does and gives them that.
+already listening (``sock=``, :class:`SockSite`), so pynixd binds as asyncio's :func:`create_server` does and gives them that.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import structlog
 log = structlog.get_logger(__name__)
 
 BACKLOG: Final = 100
-"""asyncio's default for `create_server`."""
+"""asyncio's default for :func:`create_server`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +41,7 @@ def _addresses(host: str, port: int) -> list[_Address]:
 
 
 def bind_tcp(host: str, port: int) -> list[socket.socket]:
-    """Listen on *host* and *port*: each address of *host*, `SO_REUSEADDR`, and IPv6 sockets v6 only."""
+    """Listen on *host* and *port*: each address of *host*, :data:`SO_REUSEADDR`, and IPv6 sockets v6 only."""
     sockets: list[socket.socket] = []
     try:
         for address in _addresses(host, port):

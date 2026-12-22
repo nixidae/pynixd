@@ -1,4 +1,4 @@
-"""The statements over Nix's own tables: `ValidPaths`, `Refs`, `DerivationOutputs` and the realisations."""
+"""The statements over Nix's own tables: ``ValidPaths``, ``Refs``, ``DerivationOutputs`` and the realisations."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class NixSql:
-    """The statements of Nix's `LocalStore`, for a `ValidPaths` with or without `provenance`.
+    """The statements of Nix's ``LocalStore``, for a ``ValidPaths`` with or without ``provenance``.
 
-    Determinate Nix adds the column with its `provenance` experimental feature, in the migration
-    `20241024-provenance` (`local-store.cc:679` of v3.24.0). Without it each read answers `NULL` in its place, so
-    a row has one shape: the eight columns of Nix, then provenance. `update_path_info` leaves provenance alone, as
-    Nix's does (`local-store.cc:388`).
+    Determinate Nix adds the column with its ``provenance`` experimental feature, in the migration
+    ``20241024-provenance`` (``local-store.cc:679`` of v3.24.0). Without it each read answers ``NULL`` in its place, so
+    a row has one shape: the eight columns of Nix, then provenance. :attr:`update_path_info` leaves provenance alone, as
+    Nix's does (``local-store.cc:388``).
     """
 
     provenance: bool
@@ -31,14 +31,14 @@ class NixSql:
     register_realisation_by_hash: str
     update_realisation_by_hash: str
     valid_paths: str
-    """One row, as `closure`."""
+    """One row, as :attr:`closure`."""
     path_from_hash_part: str
     path_from_nar_hash: str
     closure: str
-    """One row: Python's `sqlite3` takes the GIL again for each row it steps to, and in a busy process a closure of
+    """One row: Python's :mod:`sqlite3` takes the GIL again for each row it steps to, and in a busy process a closure of
     2000 paths then takes 255 ms, where the query alone takes 4 ms (nixidae/nixidae#1594)."""
     closure_sizes: str
-    """One row, as `closure`: each path, a colon and its NAR size."""
+    """One row, as :attr:`closure`: each path, a colon and its NAR size."""
     closure_with_info: str
     path_infos_batch: str
     references_batch: str
@@ -52,7 +52,7 @@ class NixSql:
     add_derivation_output: str
     valid_path_id: str
     valid_path_ids: str
-    """The path and the id of each valid path of a `path_set`."""
+    """The path and the id of each valid path of a ``path_set``."""
 
 
 _SQLITE_PATH_INFO_WITH_REFS = """

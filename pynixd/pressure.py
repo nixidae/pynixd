@@ -3,8 +3,8 @@
 The pool size of a store is a ceiling, and it can be high. What the host can
 take now is lower, and it changes: a link step takes 20 GiB, a test suite
 none. The limit follows it the way TCP follows a link: slow start doubles it
-until the first sign of pressure, a fall cuts it by `decrease_factor`, and
-each quiet interval after that adds `increase_step`.
+until the first sign of pressure, a fall cuts it by :attr:`decrease_factor`, and
+each quiet interval after that adds :attr:`increase_step`.
 
 The limit gates the start of a build only. A running build is never stopped,
 and transfers and reads never wait for it: they add no build to the host.
@@ -101,7 +101,7 @@ class BuildLimit:
         return max(1, min(self.ceiling, start))
 
     def _verdict(self, health: SystemHealth) -> tuple[LimitReason, bool]:
-        """The reason, and whether it lowers the limit. `steady` lets it rise."""
+        """The reason, and whether it lowers the limit. ``steady`` lets it rise."""
         s = self.settings
         psi = health.psi
         mem = health.room

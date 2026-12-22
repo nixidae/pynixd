@@ -1,13 +1,13 @@
-"""A path into the store as `LocalStore::addToStore` (`local-store.cc:1046` of Nix 2.35) and
-`addToStoreFromDump` (`local-store.cc:1151`) put one there.
+"""A path into the store as ``LocalStore::addToStore`` (``local-store.cc:1046`` of Nix 2.35) and
+``addToStoreFromDump`` (``local-store.cc:1151``) put one there.
 
 The file system half is here and synchronous: the path lock, the temporary
-directory, the hash of the restored tree, and `canonicalisePathMetaData`. An
-async caller runs it on a worker thread. `register.py` writes the rows.
+directory, the hash of the restored tree, and ``canonicalisePathMetaData``. An
+async caller runs it on a worker thread. ``register.py`` writes the rows.
 
 **Every lock is one Nix honours**, because a daemon still writes the same
-store: `<path>.lock` with `flock`, and a `tmp-*` directory locked while it
-holds a path, which the GC skips (`gc.cc:551`).
+store: ``<path>.lock`` with ``flock``, and a ``tmp-*`` directory locked while it
+holds a path, which the GC skips (``gc.cc:551``).
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from . import optimise
 from .builder.refscan import scan_for_references
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
 from .hintfmt import magenta
+from .manifest import ManifestError, move_pending, write_misses
 from .nar_check import (
     AddError as AddError,
     GitMode as GitMode,
@@ -50,6 +51,7 @@ from .nar_check import (
     refuse_nar,
 )
 from .nar_fs import ArchiveError, InlineLinks, copy_path, dump_path, restore_path
+from .payload import Delta, Nar, Tree
 from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
 from .source import BlockingReader, Prefixed, read_up_to
@@ -62,6 +64,8 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.protocol import Verbosity
 
     from .engine import StoreEngine
+    from .open_delta import OpenDelta
+    from .payload import Payload
     from .source import Source
 
     Report = Callable[[Verbosity, str], Awaitable[None]]
@@ -71,20 +75,20 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 IGNORED_ACLS = frozenset({"security.selinux", "system.nfs4_acl", "security.csm"})
-"""The default of `ignored-acls` (`local-settings.hh`)."""
+"""The default of ``ignored-acls`` (``local-settings.hh``)."""
 SUPPORTS_ACL = hasattr(os, "listxattr")
-"""Python has `listxattr` on Linux alone, where Nix sets `NIX_SUPPORT_ACL`."""
+"""Python has ``listxattr`` on Linux alone, where Nix sets ``NIX_SUPPORT_ACL``."""
 
 _COUNTER = itertools.count(random.getrandbits(32))
 
 
 @dataclass(frozen=True)
 class ImportSettings:
-    """What `addToStore` reads of the daemon's settings, from `nix config show --json`.
+    """What ``addToStore`` reads of the daemon's settings, from ``nix config show --json``.
 
-    `require-sigs` is the daemon's alone: `runDaemon` builds the store config
-    before a client connects (`daemon.cc:489`). The keys are read at the first
-    import, after `SetOptions`, so a trusted client's overrides apply to them.
+    ``require-sigs`` is the daemon's alone: ``runDaemon`` builds the store config
+    before a client connects (``daemon.cc:489``). The keys are read at the first
+    import, after ``SetOptions``, so a trusted client's overrides apply to them.
     """
 
     require_sigs: bool = True
@@ -93,11 +97,11 @@ class ImportSettings:
     auto_optimise_store: bool = False
     fsync_store_paths: bool = False
     fsync_metadata: bool = True
-    """A store that keeps its rows durable keeps the files under them durable too (`placement_for`)."""
+    """A store that keeps its rows durable keeps the files under them durable too (:func:`placement_for`)."""
     sync_before_registering: bool = False
     nar_buffer_size: int = 32 * 1024 * 1024
     ignored_acls: frozenset[str] = IGNORED_ACLS
-    #: The daemon's own `experimental-features`; a client's are ignored (`daemon.cc:278`).
+    #: The daemon's own ``experimental-features``; a client's are ignored (``daemon.cc:278``).
     experimental_features: frozenset[str] = frozenset()
 
     @classmethod
@@ -138,7 +142,7 @@ _GATES: dict[str, _Gate] = {}
 
 @dataclass
 class PathLock:
-    """`PathLocks` of one path (`pathlocks.cc:71`): `flock` on `<path>.lock`, retried while stale."""
+    """``PathLocks`` of one path (``pathlocks.cc:71``): ``flock`` on ``<path>.lock``, retried while stale."""
 
     path: Path
     _fd: int = field(default=-1, init=False)
@@ -153,12 +157,12 @@ class PathLock:
         self._lock(wait=True)
 
     async def acquire_async(self) -> None:
-        """`acquire` in a worker thread, after this process's other holders and waiters for the path.
+        """:meth:`acquire` in a worker thread, after this process's other holders and waiters for the path.
 
-        Two `flock`s of one file from one process conflict like two processes'. A waiter blocks a worker
+        Two ``flock``\\ s of one file from one process conflict like two processes'. A waiter blocks a worker
         thread, and the holder needs worker threads to finish: 40 imports of one path filled anyio's 40
-        threads and deadlocked sg1's central. So only one task per path waits in `flock`, and the others
-        wait on the event loop. Release with `release_locks`, from the same task.
+        threads and deadlocked sg1's central. So only one task per path waits in ``flock``, and the others
+        wait on the event loop. Release with :func:`release_locks`, from the same task.
         """
         key = self.lock_path
         gate = _GATES.setdefault(key, _Gate())
@@ -177,14 +181,14 @@ class PathLock:
         self._gate = gate
 
     def open_gate(self) -> None:
-        """Let this process's next waiter for the path try `flock`; nothing for a lock taken without a gate."""
+        """Let this process's next waiter for the path try ``flock``; nothing for a lock taken without a gate."""
         gate, self._gate = self._gate, None
         if gate is not None:
             gate.lock.release()
             _leave(self.lock_path, gate)
 
     def try_acquire(self) -> bool:
-        """`lockPaths(..., wait = false)`: `False` when another process holds the lock."""
+        """``lockPaths(..., wait = false)``: ``False`` when another process holds the lock."""
         return self._lock(wait=False)
 
     def _lock(self, *, wait: bool) -> bool:
@@ -202,7 +206,7 @@ class PathLock:
             os.close(fd)
 
     def release(self, *, delete: bool) -> None:
-        """`PathLocks::unlock`; *delete* is `setDeletion(true)`, which writes the stale token first."""
+        """``PathLocks::unlock``; *delete* is ``setDeletion(true)``, which writes the stale token first."""
         if self._fd < 0:
             return
         if delete:
@@ -214,8 +218,8 @@ class PathLock:
 
 
 async def acquire_all(locks: Iterable[PathLock]) -> None:
-    """`acquire_async` each of *locks* in order. A failure or a cancel releases those already held, so the
-    caller's own `release_locks` need only cover a call that returned."""
+    """:meth:`acquire_async` each of *locks* in order. A failure or a cancel releases those already held, so the
+    caller's own :func:`release_locks` need only cover a call that returned."""
     held = list(locks)
     try:
         for lock in held:
@@ -236,10 +240,10 @@ RELEASE_SECONDS = 30.0
 
 
 async def release_locks(locks: Iterable[PathLock], *, delete: bool) -> None:
-    """`PathLock.release` of each of *locks*, in a worker thread, shielded from the caller's cancellation.
+    """:meth:`PathLock.release` of each of *locks*, in a worker thread, shielded from the caller's cancellation.
 
     An unlink, a write and a close stall on a slow disk, and on the event loop they stall every
-    client: the functional suite hung 8 tests in `PathLock.release` under host I/O load (nixidae/nixidae#1545).
+    client: the functional suite hung 8 tests in :meth:`PathLock.release` under host I/O load (nixidae/nixidae#1545).
     """
     held = list(locks)
     if not held:
@@ -259,7 +263,7 @@ async def release_locks(locks: Iterable[PathLock], *, delete: bool) -> None:
 
 @dataclass
 class TempDir:
-    """`LocalStore::createTempDirInStore` (`local-store.cc:1335`): `tmp-<pid>-<n>`, 0700, locked."""
+    """``LocalStore::createTempDirInStore`` (``local-store.cc:1335``): ``tmp-<pid>-<n>``, 0700, locked."""
 
     path: Path
     fd: int
@@ -283,12 +287,15 @@ class TempDir:
             os.close(fd)
 
     def remove(self) -> None:
-        delete_path(self.path)
-        os.close(self.fd)
+        """Delete the tree, and let go of the lock even when the delete fails: an unlocked tree is the collector's."""
+        try:
+            delete_path(self.path)
+        finally:
+            os.close(self.fd)
 
 
 def delete_path(path: Path) -> None:
-    """`deletePath`: the whole tree, made writable first, and no error when it is absent."""
+    """``deletePath``: the whole tree, made writable first, and no error when it is absent."""
     if not os.path.lexists(path):
         return
     if os.path.islink(path) or not os.path.isdir(path):
@@ -312,7 +319,7 @@ def _open_to_delete(name: str | Path, dir_fd: int | None) -> int:
 def _delete_tree(path: Path) -> None:
     """Delete the directory *path* in one pass, through descriptors, so a link swapped in is never followed.
 
-    `shutil.rmtree` after an `os.walk` that makes each directory writable reads every directory twice and stats each
+    :func:`shutil.rmtree` after an :func:`os.walk` that makes each directory writable reads every directory twice and stats each
     entry: for a chroot of 2000 inputs, 1.4 s of CPU over 50 builds (nixidae/nixidae#1594).
     """
     # (descriptor, the parent's descriptor, name, names of subdirectories left)
@@ -345,7 +352,7 @@ def _delete_tree(path: Path) -> None:
 
 
 class HashingReader:
-    """The `TeeSource` into a `HashSink` of `addToStore`: what the restore reads, hashed and counted."""
+    """The ``TeeSource`` into a ``HashSink`` of ``addToStore``: what the restore reads, hashed and counted."""
 
     def __init__(self, read: Callable[[int], bytes], algo: str = "sha256") -> None:
         self._read = read
@@ -362,10 +369,10 @@ class HashingReader:
 def content_hash(
     ca: ContentAddress, path: Path, hash_part: str, dump: Callable[[Path], Iterable[bytes]], *, positions: bool = True
 ) -> bytes:
-    """The hash `addToStore` takes of the restored tree to check its address (`local-store.cc:1099`).
+    """The hash ``addToStore`` takes of the restored tree to check its address (``local-store.cc:1099``).
 
-    *dump* is `nar_fs.dump_path`; a flat or text address hashes the file's bytes, and a Git
-    address takes `git::dumpHash`, with no modulo.
+    *dump* is :func:`nar_fs.dump_path`; a flat or text address hashes the file's bytes, and a Git
+    address takes ``git::dumpHash``, with no modulo.
     """
     if ca.method is Method.GIT:
         return git_hash(path, ca.algo)[1]
@@ -385,7 +392,7 @@ def content_hash(
 
 
 def git_hash(path: Path, algo: str) -> tuple[GitMode, bytes]:
-    """`git::dumpHash` (`libutil/git.cc:314`): the Git mode and object hash of *path*."""
+    """``git::dumpHash`` (``libutil/git.cc:314``): the Git mode and object hash of *path*."""
     st = os.lstat(path)
     h = new_hash(algo)
     if stat.S_ISREG(st.st_mode):
@@ -416,7 +423,7 @@ def _walk(path: str) -> Iterator[str]:
 
 
 class InvalidOwnership(Exception):
-    """A file of a build's output that its build user does not own: `ln /etc/shadow $out/foo`."""
+    """A file of a build's output that its build user does not own: ``ln /etc/shadow $out/foo``."""
 
     def __init__(self, path: str) -> None:
         super().__init__(path)
@@ -430,10 +437,10 @@ def canonicalise(
     uid_range: tuple[int, int] | None = None,
     seen: set[tuple[int, int]] | None = None,
 ) -> None:
-    """`canonicalisePathMetaData` (`posix-fs-canonicalise.cc:42`).
+    """``canonicalisePathMetaData`` (``posix-fs-canonicalise.cc:42``).
 
-    With *uid_range*, a build's: a file owned outside it raises `InvalidOwnership`, unless it is a hard link to
-    an inode in *seen*, which this call or an earlier one over the same build chowned already (`:91`).
+    With *uid_range*, a build's: a file owned outside it raises :exc:`InvalidOwnership`, unless it is a hard link to
+    an inode in *seen*, which this call or an earlier one over the same build chowned already (``:91``).
     """
     euid, egid = os.geteuid(), os.getegid()
     if seen is None:
@@ -476,9 +483,9 @@ def check_import_signatures(
     overrides: Mapping[str, str],
     warnings: list[str],
 ) -> None:
-    """`pathInfoIsUntrusted` and its refusal (`local-store.cc:1048`); *warnings* gets what Nix prints on the way.
+    """``pathInfoIsUntrusted`` and its refusal (``local-store.cc:1048``); *warnings* gets what Nix prints on the way.
 
-    *overrides* are a client's `SetOptions`, which reach the keys (not `require-sigs`).
+    *overrides* are a client's ``SetOptions``, which reach the keys (not ``require-sigs``).
     """
     trusted, secret_files = key_settings(settings.trusted_public_keys, settings.secret_key_files, overrides)
     try:
@@ -491,18 +498,18 @@ def check_import_signatures(
 
 @dataclass(frozen=True, slots=True)
 class Staged:
-    """A stage's files: the SHA-256 and size of their NAR, and what the restore did about `.links`."""
+    """A stage's files: the SHA-256 and size of their NAR, and what the restore did about ``.links``."""
 
     nar_hash: bytes
     nar_size: int
     links: InlineLinks | None = None
-    """Set when the stage named every file it created; `_move_into_place` then links them without reading."""
+    """Set when the stage named every file it created; :func:`_move_into_place` then links them without reading."""
 
 
 def stage_nar(staged: Path, read: Callable[[int], bytes], links_dir: Path | None) -> Staged:
-    """The NAR *read* gives, restored and hashed as it is read: `addToStore`'s `TeeSource` (`local-store.cc:1080`).
+    """The NAR *read* gives, restored and hashed as it is read: ``addToStore``'s ``TeeSource`` (``local-store.cc:1080``).
 
-    With *links_dir* the restore takes its hits from `.links` (`nar_fs.InlineLinks`).
+    With *links_dir* the restore takes its hits from ``.links`` (:class:`nar_fs.InlineLinks`).
     """
     reader = HashingReader(read)
     links = InlineLinks(os.fsencode(links_dir)) if links_dir is not None else None
@@ -511,7 +518,7 @@ def stage_nar(staged: Path, read: Callable[[int], bytes], links_dir: Path | None
 
 
 def nar_stage(source: Source) -> Stage:
-    """The NAR from *source* (`stage_nar`)."""
+    """The NAR from *source* (:func:`stage_nar`)."""
 
     def stage(staged: Path, links_dir: Path | None) -> Staged:
         return stage_nar(staged, BlockingReader(source), links_dir)
@@ -520,10 +527,10 @@ def nar_stage(source: Source) -> Stage:
 
 
 def tree_stage(tree: Path) -> Stage:
-    """*tree*'s files copied by the kernel (`nar_fs.copy_path`), then the copy hashed.
+    """*tree*'s files copied by the kernel (:func:`nar_fs.copy_path`), then the copy hashed.
 
     The copy is hashed, not *tree*: a source that changed between a hash and the copy would
-    register the copy under a hash that is not its own. A copy reads no `.links`.
+    register the copy under a hash that is not its own. A copy reads no ``.links``.
     """
 
     def stage(staged: Path, links_dir: Path | None) -> Staged:
@@ -532,6 +539,38 @@ def tree_stage(tree: Path) -> Stage:
         return Staged(*_nar_hash(staged))
 
     return stage
+
+
+def delta_stage(opened: OpenDelta, source: Source) -> Stage:
+    """The tree *opened* holds, moved into the stage, with the files *source* sends written in (:func:`manifest.write_misses
+    <pynixd_store.manifest.write_misses>`), then the tree hashed.
+
+    The hits are the ones linked when the delta opened, from the store's ``.links``. A byte past the last file is
+    refused before the path registers. The hash reads every file, hits too: file digests do not give the NAR hash, and
+    a hit trusts its entry's name (``docs/design/delta-transfer.md``).
+    """
+
+    def stage(staged: Path, links_dir: Path | None) -> Staged:
+        del links_dir
+        move_pending(opened.tree, staged, opened.pending)
+        read = BlockingReader(source)
+        links = write_misses(staged, opened.pending, read)
+        if read(1):
+            raise ManifestError("the peer sent more than the files asked for")
+        return Staged(*_nar_hash(staged), links)
+
+    return stage
+
+
+def stage_of(payload: Payload) -> Stage:
+    """The stage that makes a path's files from *payload*."""
+    match payload:
+        case Nar(source):
+            return nar_stage(source)
+        case Tree(files):
+            return tree_stage(files)
+        case Delta(opened, source):
+            return delta_stage(opened, source)
 
 
 async def stage_into_place(
@@ -547,7 +586,7 @@ async def stage_into_place(
         staged = temp.path / "x"
         try:
             done = await anyio.to_thread.run_sync(stage, staged, placement.inline_links_dir)
-        except ArchiveError as error:
+        except (ArchiveError, ManifestError) as error:
             raise AddError(str(error)) from error
         refuse_nar(path, parse_any_sha256(str(info.info.nar_hash)), done.nar_hash, done.nar_size, info.info.nar_size)
         if info.info.ca:
@@ -566,7 +605,7 @@ async def stage_into_place(
 
 
 def _restore_flat(dest: Path, read: Callable[[int], bytes]) -> None:
-    """`restorePath` with `FileSerialisationMethod::Flat`: the bytes to one file, mode 0666, to the end."""
+    """``restorePath`` with ``FileSerialisationMethod::Flat``: the bytes to one file, mode 0666, to the end."""
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o666)
     with os.fdopen(fd, "wb") as file:
         while piece := read(64 * 1024):
@@ -599,15 +638,15 @@ async def add_dump(
     fsync: bool | None = None,
     report: Report | None = None,
 ) -> str:
-    """`LocalStore::addToStoreFromDump` (`local-store.cc:1151`) for a flat, text, NAR or Git dump.
+    """``LocalStore::addToStoreFromDump`` (``local-store.cc:1151``) for a flat, text, NAR or Git dump.
 
-    With *repair* it restores over a valid path (`local-store.cc:1249`). With *scan* the references are
-    those of *references* the dump names (`filterReferences`), for `AddToStoreScanning`.
+    With *repair* it restores over a valid path (``local-store.cc:1249``). With *scan* the references are
+    those of *references* the dump names (``filterReferences``), for ``AddToStoreScanning``.
 
     The path is known only once the dump is read. A dump of at most
-    `nar-buffer-size` whose hash needs no files is hashed in memory, and a path
+    ``nar-buffer-size`` whose hash needs no files is hashed in memory, and a path
     already valid then writes nothing, as in Nix: a read-only store answers it
-    (`read-only-store.sh:21`). Any other dump goes to a temporary directory
+    (``read-only-store.sh:21``). Any other dump goes to a temporary directory
     first. *root* temp-roots the path before the validity check.
     """
     prefix, whole = b"", False
@@ -685,7 +724,7 @@ async def add_dump(
 
 @dataclass(frozen=True, slots=True)
 class FlatFile:
-    """A file staged in a `TempDir` of the store, with the hashes of its bytes."""
+    """A file staged in a :class:`TempDir` of the store, with the hashes of its bytes."""
 
     digest: bytes
     """SHA-256 of the bytes: the content address."""
@@ -833,9 +872,9 @@ def _remove_orphans(orphans: list[Path]) -> None:
 async def placement_for(
     engine: StoreEngine, ignored_acls: frozenset[str], repair: bool, auto_optimise: bool | None, fsync: bool | None
 ) -> Placement:
-    """`auto-optimise-store` and `fsync-store-paths`: each the session's override, else the store's setting.
+    """``auto-optimise-store`` and ``fsync-store-paths``: each the session's override, else the store's setting.
 
-    A store with `fsync-metadata` on syncs every path, whatever a session asks: a durable row over files a crash
+    A store with ``fsync-metadata`` on syncs every path, whatever a session asks: a durable row over files a crash
     can lose is a valid path with wrong contents (nixidae/nixidae#1699).
     """
     settings = await engine.settings()
@@ -849,7 +888,7 @@ async def placement_for(
 
 
 def recursive_sync(path: Path) -> None:
-    """`recursiveSync` (`file-system.cc:336`): each regular file under *path*, then each directory, the last visited
+    """``recursiveSync`` (``file-system.cc:336``): each regular file under *path*, then each directory, the last visited
     first. A symlink is not synced."""
     mode = os.lstat(path).st_mode
     if stat.S_ISREG(mode):
@@ -873,10 +912,10 @@ def recursive_sync(path: Path) -> None:
 
 
 def sync_store_path(path: Path) -> None:
-    """`recursiveSync` and `syncParent` (`file-system.cc:326`), as `fsync-store-paths` asks before registration.
+    """``recursiveSync`` and ``syncParent`` (``file-system.cc:326``), as ``fsync-store-paths`` asks before registration.
 
-    Nix also starts the writeback of each file as it restores (`startFsync`, `fs-sink.cc:233`). That is a hint
-    with no effect on what reaches the disk, and Python has no `sync_file_range`.
+    Nix also starts the writeback of each file as it restores (``startFsync``, ``fs-sink.cc:233``). That is a hint
+    with no effect on what reaches the disk, and Python has no ``sync_file_range``.
     """
     recursive_sync(path)
     _fsync(path.parent, os.O_RDONLY | os.O_DIRECTORY, follow=True)
@@ -893,10 +932,10 @@ def _fsync(path: Path, flags: int, *, follow: bool = False) -> None:
 def _move_into_place(
     staged: Path, real: Path, settings: Placement, named: InlineLinks | None = None
 ) -> list[tuple[int, str]]:
-    """Into place, then `canonicalisePathMetaData`, `optimisePath`, and with `fsync-store-paths` the sync
-    (`local-store.cc:1131`, `:1293`). The `.links` entries it created, for `LinkTables.record`.
+    """Into place, then ``canonicalisePathMetaData``, ``optimisePath``, and with ``fsync-store-paths`` the sync
+    (``local-store.cc:1131``, ``:1293``). The ``.links`` entries it created, for :meth:`LinkTables.record`.
 
-    *named* is what a restore with `Placement.inline_links_dir` did: its misses are linked by name, unread.
+    *named* is what a restore with :attr:`Placement.inline_links_dir` did: its misses are linked by name, unread.
     """
     # A path left by an import that crashed before it registered: Nix deletes it even without repair.
     delete_path(real)
@@ -925,8 +964,8 @@ def _move_into_place(
 
 @dataclass(frozen=True)
 class Placement:
-    """What `_move_into_place` does after the rename. *links_dir* is set with `auto-optimise-store`, and *fsync*
-    with `fsync-store-paths`."""
+    """What :func:`_move_into_place` does after the rename. *links_dir* is set with ``auto-optimise-store``, and *fsync*
+    with ``fsync-store-paths``."""
 
     ignored_acls: frozenset[str]
     links_dir: Path | None = None

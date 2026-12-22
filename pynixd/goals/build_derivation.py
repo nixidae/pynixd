@@ -40,7 +40,7 @@ _RECHECK_S = 60.0
 
 
 def _timeout_of(options: SetOptionsRequest) -> int:
-    """`timeout` reaches the daemon as an override; Nix also reads `build-timeout`."""
+    """``timeout`` reaches the daemon as an override; Nix also reads ``build-timeout``."""
     raw = options.overrides.get("timeout", options.overrides.get("build-timeout", "0"))
     try:
         return max(0, int(raw))
@@ -54,7 +54,7 @@ def _tighter(mine: int, owner: int) -> int:
 
 
 def limits_the_owner_leaves(mine: SetOptionsRequest | None, owner: SetOptionsRequest | None) -> tuple[int, int]:
-    """`(max-silent-time, timeout)` in seconds that this holder enforces itself; 0 for none.
+    """``(max-silent-time, timeout)`` in seconds that this holder enforces itself; 0 for none.
 
     The upstream daemon enforces the owner's limits, so a holder enforces only
     a limit that is tighter than the owner's.
@@ -70,9 +70,9 @@ def limits_the_owner_leaves(mine: SetOptionsRequest | None, owner: SetOptionsReq
 
 
 def limit_reached(build: QueuedBuild, silent: int, timeout: int, now: float) -> tuple[int | None, float]:
-    """The limit in seconds that has passed, or `None`, and how long to wait before the next look.
+    """The limit in seconds that has passed, or ``None``, and how long to wait before the next look.
 
-    The clock starts when the build starts, as in `Worker::waitForInput`: time
+    The clock starts when the build starts, as in ``Worker::waitForInput``: time
     in the queue counts against neither limit.
     """
     started = build.started_at
@@ -90,7 +90,7 @@ def limit_reached(build: QueuedBuild, silent: int, timeout: int, now: float) -> 
 
 
 def _timed_out(seconds: int) -> BuildDerivationResponse:
-    """What Nix answers for a goal it timed out, `goal.cc:23`."""
+    """What Nix answers for a goal it timed out, ``goal.cc:23``."""
     return BuildDerivationResponse(
         result=BuildResult(
             status=BuildResultStatus.TIMED_OUT,
@@ -106,8 +106,8 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
     may_reach_a_root_goal: ClassVar[bool] = False
     """A build goal reaches no root goal, so a caller may wait and keep its place.
 
-    `_run_and_let_the_next_goal_enqueue` calls the scheduler and nothing else
-    before the build is on the queue. `Goal.may_reach_a_root_goal` gives the
+    :meth:`_run_and_let_the_next_goal_enqueue` calls the scheduler and nothing else
+    before the build is on the queue. :attr:`Goal.may_reach_a_root_goal` gives the
     rule. Issue nixidae/nixidae#246.
     """
 
@@ -290,9 +290,9 @@ class BuildDerivationGoal(ExecutionGoal[GoalResult]):
         """The build's answer, or Nix's timeout once this client's own limit passes.
 
         NIX-DEVIATION (#27): two clients of Nix that want one derivation meet
-        at its output lock (`derivation-building-goal.cc:421`), so the second
-        waits while the first builds with its own options. `Worker::waitForInput`
-        at `worker.cc:485` applies `max-silent-time` and `timeout` to the
+        at its output lock (``derivation-building-goal.cc:421``), so the second
+        waits while the first builds with its own options. ``Worker::waitForInput``
+        at ``worker.cc:485`` applies ``max-silent-time`` and ``timeout`` to the
         building goal only. pynixd shares one build, so a client that set a
         limit could wait without end on a build its owner runs without one --
         the shape of the hang in #89. Each holder that is not the owner

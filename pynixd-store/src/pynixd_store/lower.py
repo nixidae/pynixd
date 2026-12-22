@@ -1,6 +1,6 @@
 """A read-only store under an engine store: an overlay's lower store, or a build pod's nixkube farm.
 
-Nix's `LocalOverlayStore` holds its `lowerStore` the same way. The engine consults the lower store at four
+Nix's ``LocalOverlayStore`` holds its ``lowerStore`` the same way. The engine consults the lower store at four
 points: validity (a miss copies the lower closure up), files, delete, and realisations.
 
 The two kinds differ:
@@ -9,7 +9,7 @@ The two kinds differ:
   so the files of every path are under the store directory;
 - a farm is immutable and holds its own database (nixidae/nixidae#1560). No OverlayFS merges it with the pod's
   store, as OverlayFS follows no submount and a farm is one bind mount per path
-  (`nixkube/pkgs/nixkube/src/nri/farm.py`). The farm cannot change, so `open` reads its path names once, and
+  (``nixkube/pkgs/nixkube/src/nri/farm.py``). The farm cannot change, so :meth:`~Lower.open` reads its path names once, and
   the names say where each path's files are.
 """
 
@@ -62,9 +62,9 @@ class Lower:
         #: The lower store's own engine. It never writes.
         self.engine = engine
         self.kind = kind
-        #: The farm's path names (`LowerKind.FARM`); an overlay's lower store has none to read.
+        #: The farm's path names (:attr:`LowerKind.FARM`); an overlay's lower store has none to read.
         self.names: frozenset[str] = frozenset()
-        #: The keyings (`by_path`) whose realisation table the lower store holds. An overlay's holds both.
+        #: The keyings (``by_path``) whose realisation table the lower store holds. An overlay's holds both.
         self.realisations: frozenset[bool] = frozenset({True, False}) if kind is LowerKind.OVERLAY else frozenset()
 
     @property
@@ -85,7 +85,7 @@ class Lower:
 
     @property
     def makes_store(self) -> bool:
-        """Whether the upper store makes the lower store when it opens with no daemon (`local-overlay-store.cc:50`)."""
+        """Whether the upper store makes the lower store when it opens with no daemon (``local-overlay-store.cc:50``)."""
         return self.kind is LowerKind.OVERLAY
 
     async def open(self) -> bool:
@@ -101,8 +101,8 @@ class Lower:
     async def load(self) -> None:
         """Read the farm's path names, and which realisation tables it holds. Its database is open.
 
-        Nix makes a table only with `ca-derivations` on, and 2.34 keys it by hash (`Realisations`) where
-        2.35 keys it by path (`BuildTraceV3`). Measured: a farm the node's 2.35 filled held only the
+        Nix makes a table only with ``ca-derivations`` on, and 2.34 keys it by hash (``Realisations``) where
+        2.35 keys it by path (``BuildTraceV3``). Measured: a farm the node's 2.35 filled held only the
         second, and a pod's 2.34 asked the first.
         """
         self.names = frozenset(path.name for path in await self.engine.query_all_valid_paths())
@@ -123,7 +123,7 @@ class Lower:
         return self.holds_name(_name(path))
 
     def holds_name(self, base_name: str) -> bool:
-        """`holds_files_of` of a base name of the store directory."""
+        """:meth:`holds_files_of` of a base name of the store directory."""
         return self.kind is LowerKind.FARM and base_name in self.names
 
     def files_of(self, path: StorePath | str) -> Path:

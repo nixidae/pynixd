@@ -1,9 +1,9 @@
-"""`SandboxBuilder`: pynixd's own sandbox, which builds into one local store (`docs/design/builder.md`).
+""":class:`SandboxBuilder`: pynixd's own sandbox, which builds into one local store (``docs/design/builder.md``).
 
-A store whose files are on this machine (`LocalBuildStore`) holds one and hands it `BuildDerivation` (op 36)
-when no scheduler runs. The scheduler calls `local_build_settings` and `build_here` itself, for its own log
+A store whose files are on this machine (``LocalBuildStore``) holds one and hands it ``BuildDerivation`` (op 36)
+when no scheduler runs. The scheduler calls :meth:`local_build_settings` and :meth:`build_here` itself, for its own log
 fan-out. The builder holds the VMs, the recursive and action servers and the registration of realisations
-(`docs/design/store-architecture.md`, step 7). `PostBuildHook` runs Nix's post-build hook: every local store
+(``docs/design/store-architecture.md``, step 7). :class:`PostBuildHook` runs Nix's post-build hook: every local store
 has one, as a build on another store runs it too.
 """
 
@@ -65,7 +65,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 _PROBE_SECONDS = 60.0
-"""A bound on one probe build, an `echo` with no inputs: past it the sandbox does not build, and start goes on."""
+"""A bound on one probe build, an ``echo`` with no inputs: past it the sandbox does not build, and start goes on."""
 
 # `daemon.cc:271-283`: the daemon keeps its own value of these, even for a trusted client. pynixd's builder
 # keeps the client's `store` and `builders` too, as the daemons do (`KEPT_FROM_THE_DAEMON`).
@@ -84,7 +84,7 @@ class SandboxBuilder:
         #: Serves a recursive-nix build's builder over its job's service; the instance sets it at start, and without
         #: it the sandbox refuses those. It holds the instance's context, which each server's session needs.
         self.recursive: RecursiveNix | None = None
-        #: What a `reapi` build's builder talks to, when the instance serves the Remote Execution API.
+        #: What a ``reapi`` build's builder talks to, when the instance serves the Remote Execution API.
         self.action_server: ActionServer | None = None
         #: Settings that win over the session's: a build pod builds with what central planned its runner with.
         self.settings_override: Callable[[BuildSettings], BuildSettings] | None = None
@@ -114,9 +114,9 @@ class SandboxBuilder:
         self.plugins = derivation_plugins(spec.derivation_plugins, PluginContext(target.engine.layout.state_dir))
 
     async def build_derivation(self, request: BuildDerivationRequest) -> BuildDerivationResponse | None:
-        """pynixd's sandbox builds it (`docs/design/builder.md`), or refuses it.
+        """pynixd's sandbox builds it (``docs/design/builder.md``), or refuses it.
 
-        `None` when the sandbox builds nothing into this store: the route of op 36 is the daemon's.
+        ``None`` when the sandbox builds nothing into this store: the route of op 36 is the daemon's.
         """
         client = current().client
         service = current().service
@@ -163,7 +163,7 @@ class SandboxBuilder:
     ) -> BuildSettings | NotBuiltHere:
         """The settings pynixd's sandbox builds *request* with, or why it does not build it.
 
-        A repair of an output with no known path builds it, as `checkPathValidity` finds it absent.
+        A repair of an output with no known path builds it, as ``checkPathValidity`` finds it absent.
         """
         settings = await self.session_build_settings(request, options)
         if settings is None:
@@ -190,7 +190,7 @@ class SandboxBuilder:
     async def session_build_settings(
         self, request: BuildDerivationRequest, options: SetOptionsRequest | None
     ) -> BuildSettings | None:
-        """The store's settings under the session's, or `None` when pynixd builds nothing here."""
+        """The store's settings under the session's, or ``None`` when pynixd builds nothing here."""
         if not self.builds_here:
             return None
         # `builtin:fetchurl` sends `nixVersion` in its User-Agent.
@@ -246,17 +246,17 @@ class SandboxBuilder:
         )
 
     def _recursive_unsupported(self, request: BuildDerivationRequest) -> str | None:
-        """Why the sandbox's shape refuses *request*, or `None`."""
+        """Why the sandbox's shape refuses *request*, or ``None``."""
         for feature in sorted(request.derivation.required_system_features):
             if (refused := capabilities.shape_refusal(feature, self.sandbox)) is not None:
                 return refused
         return None
 
     async def _check_unsupported(self, request: BuildDerivationRequest, settings: BuildSettings) -> str | None:
-        """Why the sandbox does not check *request*, or `None`; also `None` for a request that does not check.
+        """Why the sandbox does not check *request*, or ``None``; also ``None`` for a request that does not check.
 
-        `DerivationGoal` substitutes a missing output before it checks
-        (`derivation-goal.cc:113`). pynixd's goals do that before they send a
+        ``DerivationGoal`` substitutes a missing output before it checks
+        (``derivation-goal.cc:113``). pynixd's goals do that before they send a
         check; an output that is still not valid here has nothing to compare.
         """
         if request.build_mode != BuildMode.CHECK:
@@ -269,9 +269,9 @@ class SandboxBuilder:
         return None
 
     async def _known_paths(self, request: BuildDerivationRequest) -> list[str] | None:
-        """Each output's path: the derivation's, else a floating output's realised one. `None` when one has none.
+        """Each output's path: the derivation's, else a floating output's realised one. ``None`` when one has none.
 
-        An impure derivation has none to check or replace: it builds again (`derivation-goal.cc:71`).
+        An impure derivation has none to check or replace: it builds again (``derivation-goal.cc:71``).
         """
         if request.derivation.has_impure:
             return []
@@ -291,11 +291,11 @@ class SandboxBuilder:
         return "ca-derivations" in (await self.target.trust_policy()).experimental_features
 
     async def _realisations_unsupported(self, request: BuildDerivationRequest) -> str | None:
-        """Why the sandbox does not build *request* for its realisations, or `None`.
+        """Why the sandbox does not build *request* for its realisations, or ``None``.
 
-        Without `ca-derivations` Nix refuses a floating output when it
-        reads the derivation, and without `impure-derivations` an impure one
-        (`derivations.cc:325`).
+        Without ``ca-derivations`` Nix refuses a floating output when it
+        reads the derivation, and without ``impure-derivations`` an impure one
+        (``derivations.cc:325``).
         """
         kinds = {o.kind for o in request.derivation.outputs.values()}
         features = (await self.target.trust_policy()).experimental_features
@@ -308,7 +308,7 @@ class SandboxBuilder:
     def _realisation_keys(self, request: BuildDerivationRequest) -> tuple[bool, dict[str, str]]:
         """Whether this store keys a realisation by the derivation's path, and each output's key.
 
-        Nix 2.34 keys it by `staticOutputHashes` of the derivation the daemon read (`derivation-building-goal.cc:307`
+        Nix 2.34 keys it by ``staticOutputHashes`` of the derivation the daemon read (``derivation-building-goal.cc:307``
         of 2.34), which has no input derivation.
         """
         if FEATURE_REALISATION_WITH_PATH in self.target.features:
@@ -317,7 +317,7 @@ class SandboxBuilder:
         return False, {name: f"sha256:{digest}" for name, digest in hashes.items()}
 
     async def _realised(self, request: BuildDerivationRequest) -> dict[str, StorePath]:
-        """`checkPathValidity` (`derivation-building-goal.cc:1329`): the realised path of each output.
+        """``checkPathValidity`` (``derivation-building-goal.cc:1329``): the realised path of each output.
 
         A valid static output with no realisation gets one, as Nix registers it there. An impure
         derivation has none.
@@ -338,9 +338,9 @@ class SandboxBuilder:
     async def _register_realisations(
         self, request: BuildDerivationRequest, built: Iterable[tuple[str, StorePath]], settings: BuildSettings
     ) -> dict[str, set[Signature]]:
-        """The end of `registerOutputs` (`derivation-builder.cc:1656`): sign and register each built output.
+        """The end of ``registerOutputs`` (``derivation-builder.cc:1656``): sign and register each built output.
 
-        Answers each output's signatures, which `builtOutputs` carries too.
+        Answers each output's signatures, which ``builtOutputs`` carries too.
         """
         by_path, drv_keys = self._realisation_keys(request)
         fingerprint = realisation_fingerprint if by_path else hash_keyed_realisation_fingerprint
@@ -362,9 +362,9 @@ class SandboxBuilder:
     ) -> BuildDerivationResponse:
         """Build *request* in pynixd's sandbox and register its outputs in the target store.
 
-        *on_log* gets Nix's `actBuild` activity (`BuildActivity`). *verbosity*
-        is the client's, which a builder's `@nix` message must pass. A recursive-nix build's nested builds go
-        through *service*, the service of the build's job; a build no front asked for (`None`) serves the
+        *on_log* gets Nix's ``actBuild`` activity (:class:`BuildActivity`). *verbosity*
+        is the client's, which a builder's ``@nix`` message must pass. A recursive-nix build's nested builds go
+        through *service*, the service of the build's job; a build no front asked for (``None``) serves the
         instance's.
         """
         drv_path = str(request.drv_path)
@@ -471,13 +471,13 @@ class SandboxBuilder:
     async def probe(self) -> dict[str, set[str]]:
         """What this sandbox builds into its target: nix.conf's systems and features, proven by builds.
 
-        Each system nix.conf names builds a probe, and so does each of `BUILT_FEATURES` it names on each
+        Each system nix.conf names builds a probe, and so does each of :data:`BUILT_FEATURES` it names on each
         system that built. Its other features go with each system that built.
 
         Before the server serves: a store that has not proved a system builds
         nothing, and placement fails a build for which no store is left
-        (`Placer._fail_no_compatible_store`). sg1's pynixd-0 took every build
-        and failed each in 0.33 s, as its sandbox could not mount `/proc`.
+        (:meth:`Placer._fail_no_compatible_store`). sg1's pynixd-0 took every build
+        and failed each in 0.33 s, as its sandbox could not mount ``/proc``.
         """
         settings = self._with_plugins(
             BuildSettings.from_nix_config(await self.target.engine.nix_config(), build_overrides(None))
@@ -559,7 +559,7 @@ class PostBuildHook:
         out_paths: Iterable[StorePath],
         on_log: Callable[[LogMessage], Awaitable[None]],
     ) -> str | None:
-        """`runPostBuildHook` here after a build on another store (`derivation-building-goal.cc:765`): its failure.
+        """``runPostBuildHook`` here after a build on another store (``derivation-building-goal.cc:765``): its failure.
 
         The daemon of the target store never sees that build, so pynixd runs the hook whatever the route.
         """
@@ -575,9 +575,9 @@ class PostBuildHook:
         out_paths: Iterable[StorePath],
         on_log: Callable[[LogMessage], Awaitable[None]],
     ) -> str | None:
-        """`runPostBuildHook` (`derivation-building-goal.cc:1105`) after a build or a check (`:1066`): its failure.
+        """``runPostBuildHook`` (``derivation-building-goal.cc:1105``) after a build or a check (``:1066``): its failure.
 
-        The hook gets the daemon's environment, and `NIX_CONFIG` holds every setting as the session set them.
+        The hook gets the daemon's environment, and ``NIX_CONFIG`` holds every setting as the session set them.
         """
         nix_bin, extra_env = self._nix_command
         env = nix_environment(self.target.engine.layout, extra_env)
@@ -604,11 +604,11 @@ class PostBuildHook:
 
 
 def fewer_cores_here(status: BuildResultStatus, used: list[BuildUsage], cores: int) -> int | None:
-    """Half of *cores*, after the build's cgroup counted an OOM kill and its builder failed; else `None`.
+    """Half of *cores*, after the build's cgroup counted an OOM kill and its builder failed; else ``None``.
 
     Not after a timeout or a refusal: a build that also met the OOM killer would time out again, once per halving.
 
-    `NIX_BUILD_CORES` is not part of the derivation's hash, so the next attempt builds the same outputs, and here,
+    ``NIX_BUILD_CORES`` is not part of the derivation's hash, so the next attempt builds the same outputs, and here,
     with its inputs in place already. A build on one core fails as it stands (nixidae/nixidae#1558).
     """
     if status not in (BuildResultStatus.PERMANENT_FAILURE, BuildResultStatus.TRANSIENT_FAILURE) or cores <= 1:
@@ -645,15 +645,15 @@ def _stall(us: int | None) -> OptMicroseconds:
 
 
 def _aws_credentials(profile: str | None) -> AwsCredentials | None:
-    """botocore takes ~90 ms to import, so `s3_binary_cache` loads with the first `s3://` fetch, not at start."""
+    """botocore takes ~90 ms to import, so :mod:`s3_binary_cache` loads with the first ``s3://`` fetch, not at start."""
     return store_package.resolve_aws_credentials(profile)
 
 
 def build_overrides(options: SetOptionsRequest | None) -> dict[str, str]:
-    """The session's settings for a build: `ClientSettings::apply` (`daemon.cc:234`).
+    """The session's settings for a build: ``ClientSettings::apply`` (``daemon.cc:234``).
 
     The fixed fields of SetOptions apply first and the overrides over them.
-    `build-timeout` is the old name of `timeout`.
+    ``build-timeout`` is the old name of ``timeout``.
     """
     if options is None:
         return {}

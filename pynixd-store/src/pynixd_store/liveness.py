@@ -7,7 +7,7 @@ a later commit, after the differential test holds zero divergence
 sustained -- and no delete runs anywhere until then.
 
 Why this shape: both of Nix's query actions run the same mark phase
-(`gc.cc` answers `gcReturnDead` and `gcReturnLive` from one `alive` set),
+(``gc.cc`` answers ``gcReturnDead`` and ``gcReturnLive`` from one ``alive`` set),
 so asking differently saves nothing, and per-root closures recompute the
 shared subgraphs thousands of times. One multi-source closure over the
 whole graph visits each node once: measured 1.1 s on 187k paths against
@@ -15,17 +15,17 @@ whole graph visits each node once: measured 1.1 s on 187k paths against
 pynixd's two, so the only Python logic is enumerating root links -- the
 closure itself stays in SQL, where there is nothing to diverge.
 
-Two tables, two refresh policies. Stable roots (`gcroots`, `profiles`)
+Two tables, two refresh policies. Stable roots (``gcroots``, ``profiles``)
 change with deployments: diffed against the table, recompute only on
-change. Volatile roots (`/proc`, `temproots`) change constantly and never
+change. Volatile roots (``/proc``, ``temproots``) change constantly and never
 land in the table at all; they join each closure query as a parameter.
 Typical pass cost is the walks plus three cheap queries (roots diff,
 fingerprint, skip check); the closure runs only when something moved.
 
-What the mirror deliberately does not do: unlink stale `gcroots/auto`
-links (it only skips them; `unlink_stale_auto_roots` does that for a
+What the mirror deliberately does not do: unlink stale ``gcroots/auto``
+links (it only skips them; :func:`unlink_stale_auto_roots` does that for a
 FindRoots request, as Nix does), and censor (a tracker has no untrusted
-reader). `walk_roots` is the same walk with Nix's link for each root.
+reader). :func:`walk_roots` is the same walk with Nix's link for each root.
 """
 
 from __future__ import annotations
@@ -68,21 +68,21 @@ _MAPS_PATH = re.compile(r"^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(/\S+)\s*$")
 STABLE_TREES = {"gcroots": "gcroot", "profiles": "profile"}
 """The stable root trees under the state dir, and the kind each names.
 
-Both, because Nix scans both itself: `findRootsNoTemp` reads `gcroots`
-and `profiles` (`gc.cc:309`), and no profile path reaches the collector
-through `gcroots/auto` -- `addIndirectRoot` serves `--add-root
---indirect`, not profiles. A watcher that misses either tree goes blind
+Both, because Nix scans both itself: ``findRootsNoTemp`` reads ``gcroots``
+and ``profiles`` (``gc.cc:309``), and no profile path reaches the collector
+through ``gcroots/auto`` -- ``addIndirectRoot`` serves ``--add-root
+--indirect``, not profiles. A watcher that misses either tree goes blind
 on exactly the deployments that move liveness, so the walk and the watch
 below read this one constant and cannot disagree about it."""
 
 
 def _suppressed(error: OSError) -> bool:
-    """The failures Nix walks past while finding roots (`gc.cc`)."""
+    """The failures Nix walks past while finding roots (``gc.cc``)."""
     return error.errno in (errno.ENOENT, errno.EACCES, errno.ENOTDIR, errno.ESRCH)
 
 
 def _readlink(path: Path) -> Path | None:
-    """The link target, or `None` when it went away underneath the walk."""
+    """The link target, or ``None`` when it went away underneath the walk."""
     try:
         return Path(os.readlink(path))
     except OSError as exc:
@@ -92,10 +92,10 @@ def _readlink(path: Path) -> Path | None:
 
 
 def _store_path_of(target: str, store_dir: str) -> str | None:
-    """The store path a root target lies in, as `toStorePath(target).first`.
+    """The store path a root target lies in, as ``toStorePath(target).first``.
 
-    Nix roots `/nix/store/h-bash` for a link or a running program at
-    `/nix/store/h-bash/bin/bash` (`gc.cc:220`, `local-gc.cc:155`). The
+    Nix roots ``/nix/store/h-bash`` for a link or a running program at
+    ``/nix/store/h-bash/bin/bash`` (``gc.cc:220``, ``local-gc.cc:155``). The
     closure query matches whole store paths, so a target with its subpath
     rooted nothing. nixidae/nixidae#1003.
     """
@@ -109,7 +109,7 @@ def _store_path_of(target: str, store_dir: str) -> str | None:
 
 
 class HostRootError(RuntimeError):
-    """`roots_host_root` names no host: every outside root would read as missing, and its closure as dead."""
+    """``roots_host_root`` names no host: every outside root would read as missing, and its closure as dead."""
 
 
 def _on_host(path: Path, host_root: Path | None) -> Path:
@@ -118,9 +118,9 @@ def _on_host(path: Path, host_root: Path | None) -> Path:
 
 
 def check_host_root(host_root: Path | None, store_dir: str) -> None:
-    """Refuse a host root under which `/run/current-system` names no store path that exists.
+    """Refuse a host root under which ``/run/current-system`` names no store path that exists.
 
-    A wrong root does not fail any read: `_suppressed` takes the misses for
+    A wrong root does not fail any read: :func:`_suppressed` takes the misses for
     dangling links, so the host's whole system closure reads as dead and a
     stale-link pass unlinks the host's automatic roots. Every walk that reads
     under a host root asks this first.
@@ -138,30 +138,30 @@ def _walk_link(
 ) -> None:
     """One symlink: a root when it names the store, else one indirection.
 
-    Nix resolves every target outside the store the same way (`gc.cc:262`),
+    Nix resolves every target outside the store the same way (``gc.cc:262``),
     absolute or relative: made absolute against the link, and when that names
     a link into the store the store path is the root, attributed to the
     intermediate. The booted and current system links live through this arm --
-    `/run/booted-system` is absolute and outside the store, and the store path
+    ``/run/booted-system`` is absolute and outside the store, and the store path
     behind it roots tens of thousands of paths. The chain is followed
     lexically and nothing in it is statted: the intermediate itself may
     dangle -- a chroot store keeps its files under its root, so the absolute
     store path behind an outside link never exists on the host, and Nix roots
-    it anyway (measured: `--print-live` names it). Stale links simply name
-    nothing: Nix unlinks a stale link under `gcroots/auto` here, and the
+    it anyway (measured: ``--print-live`` names it). Stale links simply name
+    nothing: Nix unlinks a stale link under ``gcroots/auto`` here, and the
     mirror never mutates the roots it reads.
-    `found` maps the link -- or the intermediate, for an indirect root --
-    to `(target, kind)`.
+    *found* maps the link -- or the intermediate, for an indirect root --
+    to ``(target, kind)``.
 
     NIX-DEVIATION (#27): with *host_root*, the intermediate is read under it,
     and its label stays the host path. Nix reads it in its own mount
     namespace, which is the host's only when Nix runs there; a pod that
-    collects the host's store sees its own `/run` and `/home`
+    collects the host's store sees its own ``/run`` and ``/home``
     (nixidae/nixidae#1684). An absolute link in a directory above the
-    intermediate (`/home -> /data/home`) still resolves in the pod. A
+    intermediate (``/home -> /data/home``) still resolves in the pod. A
     relative target is made absolute against the link's own path, which
     is the host's only while the state directory is bound where the host
-    has it (`LocalSocketStoreSpec` refuses any other store). To reverse:
+    has it (:class:`LocalSocketStoreSpec` refuses any other store). To reverse:
     collect a host store only from the host.
     """
     if target.is_absolute() and str(target).startswith(store_dir + "/"):
@@ -185,10 +185,10 @@ def _walk_tree(
     host_root: Path | None,
     unreadable: list[str] | None = None,
 ) -> None:
-    """`findRoots` over one directory: links, indirect links, plain files.
+    """``findRoots`` over one directory: links, indirect links, plain files.
 
     *unreadable* gets each entry a permanent failure skipped, for Nix's
-    `cannot read potential root` line (`gc.cc:291`).
+    ``cannot read potential root`` line (``gc.cc:291``).
     """
     try:
         entries = list(os.scandir(tree))
@@ -217,7 +217,7 @@ def _walk_tree(
 
 
 type Labeled = dict[str, set[str]]
-"""Each target a runtime root names, with the files that name it (`local-gc.cc:21`)."""
+"""Each target a runtime root names, with the files that name it (``local-gc.cc:21``)."""
 
 
 def _walk_proc_link(path: Path, roots: Labeled) -> None:
@@ -227,7 +227,7 @@ def _walk_proc_link(path: Path, roots: Labeled) -> None:
 
 
 def _walk_proc(pid: Path, roots: Labeled, store_dir: str) -> None:
-    """One `/proc/<pid>`: exe, cwd, fds, mapped files, environment matches."""
+    """One ``/proc/<pid>``: exe, cwd, fds, mapped files, environment matches."""
     _walk_proc_link(pid / "exe", roots)
     _walk_proc_link(pid / "cwd", roots)
     try:
@@ -264,7 +264,7 @@ def _walk_proc(pid: Path, roots: Labeled, store_dir: str) -> None:
 
 
 def _walk_runtime_roots(proc_dir: Path, roots: Labeled, store_dir: str) -> None:
-    """`findRuntimeRootsUnchecked`, without the censoring."""
+    """``findRuntimeRootsUnchecked``, without the censoring."""
     try:
         entries = list(os.scandir(proc_dir))
     except OSError as exc:
@@ -295,13 +295,13 @@ def _walk_temp_roots_grouped(
 ) -> tuple[dict[str, set[str]], list[str]]:
     """Temporary roots by owning file, plus the files reaped.
 
-    The same walk as `_walk_temp_roots`, kept per file: one file is one
+    The same walk as :func:`_walk_temp_roots`, kept per file: one file is one
     process's roots, which is the unit the storage report attributes.
     Files that seed nothing hold no live paths and are left out.
 
-    `every_name` reads every name but a dotfile, as `findTempRoots` does.
+    *every_name* reads every name but a dotfile, as ``findTempRoots`` does.
     A foreign name still is not reaped: its unlocked file seeds nothing.
-    Without `reap`, no dead owner's file is reaped, and none seeds.
+    Without *reap*, no dead owner's file is reaped, and none seeds.
     """
     try:
         entries = list(os.scandir(state_dir / "temproots"))
@@ -344,12 +344,12 @@ def _walk_temp_roots_grouped(
 def _walk_temp_roots(state_dir: Path, roots: set[str]) -> int:
     """Every path named by the temporary roots files, reaping the stale ones.
 
-    One file per process, its held paths NUL-separated (`gc.cc:163`), the
-    owner holding a write lock from creation (`gc.cc:62-65`). A file whose
-    lock acquires is a dead owner's: Nix unlinks it and writes `"d"` into
-    the unlinked file (`gc.cc:193`) -- the byte is the retry signal, a
+    One file per process, its held paths NUL-separated (``gc.cc:163``), the
+    owner holding a write lock from creation (``gc.cc:62-65``). A file whose
+    lock acquires is a dead owner's: Nix unlinks it and writes ``"d"`` into
+    the unlinked file (``gc.cc:193``) -- the byte is the retry signal, a
     racing owner that opened before the unlink sees a nonzero size and
-    recreates its file (`gc.cc:69-74`). The mirror does exactly that, so a
+    recreates its file (``gc.cc:69-74``). The mirror does exactly that, so a
     stale file stops seeding within one wake instead of lingering until
     Nix's next trace. Returns the files unlinked.
 
@@ -359,7 +359,7 @@ def _walk_temp_roots(state_dir: Path, roots: set[str]) -> int:
     would unlink its live file. A mismatch skips both seeding and unlinking
     -- the next pass reads the new file fresh.
 
-    Files outside the protocol -- dotfiles, which Nix skips (`gc.cc:166`),
+    Files outside the protocol -- dotfiles, which Nix skips (``gc.cc:166``),
     and names no process file carries -- are left alone. Nix itself throws
     on those; the mirror neither seeds nor reaps what it cannot attribute.
     """
@@ -373,9 +373,9 @@ def _seed_or_reap_temp_file(fd: int, path: str, roots: set[str], *, reap: bool =
     """Seed live temp roots, or unlink a dead owner's file. Returns unlinked.
 
     A separate function so the race guard has a deterministic test: the
-    caller opens `path`, and between that open and this call the name may
-    have been recreated. Only `True` unlinks, and only the locked file's
-    own name. Without `reap`, a dead owner's file seeds nothing and stays.
+    caller opens *path*, and between that open and this call the name may
+    have been recreated. Only ``True`` unlinks, and only the locked file's
+    own name. Without *reap*, a dead owner's file seeds nothing and stays.
     """
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
@@ -426,12 +426,12 @@ def _seed_or_reap_temp_file(fd: int, path: str, roots: set[str], *, reap: bool =
 def walk_stable(
     state_dir: Path, store_dir: str, unreadable: list[str] | None = None, *, host_root: Path | None
 ) -> dict[str, tuple[str, str]]:
-    """The deployment roots: `{link: (target, kind)}` under `gcroots` and `profiles`.
+    """The deployment roots: ``{link: (target, kind)}`` under ``gcroots`` and ``profiles``.
 
     Compared against the roots table on every pass; only a difference
     recomputes anything. A regular file names its store basename, the way
-    `findRoots` parses it against the store directory rather than the link.
-    *host_root* is where outside targets are read (`_walk_link`).
+    ``findRoots`` parses it against the store directory rather than the link.
+    *host_root* is where outside targets are read (:func:`_walk_link`).
     """
     check_host_root(host_root, store_dir)
     found: dict[str, tuple[str, str]] = {}
@@ -456,12 +456,12 @@ def walk_volatile(state_dir: Path, store_dir: str, proc_dir: Path | None = None)
 def walk_labeled_roots(
     state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, host_root: Path | None
 ) -> list[tuple[str, set[str]]]:
-    """Every root with its name: stable links, temp files, and `proc` as one.
+    """Every root with its name: stable links, temp files, and ``proc`` as one.
 
     A root here is a label and the store paths it names directly; the
     storage report closes each one over references. Stable links label by
     kind and path under the state dir, a temp file labels by its name --
-    its owner's pid -- and every process seed shares the `proc` label,
+    its owner's pid -- and every process seed shares the ``proc`` label,
     because per-pid process roots would flap with every fork. A root is
     practically a pointer to store paths; the labels only say which
     pointer each seed set came from.
@@ -494,13 +494,13 @@ def walk_labeled_roots(
 def unlink_stale_auto_roots(
     state_dir: Path, store_dir: str, tree: Path | None = None, *, host_root: Path | None
 ) -> list[tuple[str, str]]:
-    """Unlink each link under `gcroots/auto` whose target is gone, as `findRoots` does (`gc.cc:268`).
+    """Unlink each link under ``gcroots/auto`` whose target is gone, as ``findRoots`` does (``gc.cc:268``).
 
     A link into the store stays whatever it names. Any other target is made
     absolute against the link, and the link goes when nothing is there:
-    `pathExists` is an `lstat`, so a dangling intermediate still counts.
-    Returns each `(link, target)` it removed, for Nix's `removing stale link` line.
-    With *host_root*, the target is looked for under it, as `_walk_link` reads it.
+    ``pathExists`` is an ``lstat``, so a dangling intermediate still counts.
+    Returns each ``(link, target)`` it removed, for Nix's ``removing stale link`` line.
+    With *host_root*, the target is looked for under it, as :func:`_walk_link` reads it.
     """
     check_host_root(host_root, store_dir)
     tree = tree if tree is not None else state_dir / "gcroots" / "auto"
@@ -536,24 +536,24 @@ def unlink_stale_auto_roots(
 
 @dataclass
 class RootWalk:
-    """What `findRoots` reads (`gc.cc:310`), kept apart for the collector's lines."""
+    """What ``findRoots`` reads (``gc.cc:310``), kept apart for the collector's lines."""
 
-    #: Each link under `gcroots` and `profiles`, or the intermediate of an indirect root, and its store path.
+    #: Each link under ``gcroots`` and ``profiles``, or the intermediate of an indirect root, and its store path.
     stable: dict[str, str]
     #: Each store path a running process names, with the files that name it.
     runtime: Labeled
-    #: Each temporary root, labelled `{temp:<file name>}`.
+    #: Each temporary root, labelled ``{temp:<file name>}``.
     temporary: Labeled
     #: The temporary-roots files of dead processes, unlinked.
     reaped: list[str]
-    #: What the walk of `gcroots` and `profiles` could not read.
+    #: What the walk of ``gcroots`` and ``profiles`` could not read.
     unreadable: list[str]
 
 
 def walk_root_sources(
     state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, reap: bool = True, host_root: Path | None
 ) -> RootWalk:
-    """`findRootsNoTemp` and `findTempRoots` (`gc.cc:310`, `:162`), with no validity check: the caller has the database."""
+    """``findRootsNoTemp`` and ``findTempRoots`` (``gc.cc:310``, ``:162``), with no validity check: the caller has the database."""
     unreadable: list[str] = []
     stable = {
         link: path for link, (path, _kind) in walk_stable(state_dir, store_dir, unreadable, host_root=host_root).items()
@@ -576,12 +576,12 @@ def walk_root_sources(
 def walk_roots(
     state_dir: Path, store_dir: str, proc_dir: Path | None = None, *, reap: bool = True, host_root: Path | None
 ) -> tuple[Labeled, Labeled]:
-    """`(checked, temporary)`: each store path a root names, with its links, as `findRoots(false)` does.
+    """``(checked, temporary)``: each store path a root names, with its links, as ``findRoots(false)`` does.
 
-    Nix keeps a root in `gcroots`, in `profiles` and in `/proc` only when its
-    store path is valid (`gc.cc:235`, `:362`); that check is the caller's,
-    against the store database. A temporary root needs none (`gc.cc:225`)
-    and is labelled `{temp:<file name>}`. `reap` unlinks a dead process's
+    Nix keeps a root in ``gcroots``, in ``profiles`` and in ``/proc`` only when its
+    store path is valid (``gc.cc:235``, ``:362``); that check is the caller's,
+    against the store database. A temporary root needs none (``gc.cc:225``)
+    and is labelled ``{temp:<file name>}``. *reap* unlinks a dead process's
     file, as Nix does; the answer is the same without it.
     """
     walk = walk_root_sources(state_dir, store_dir, proc_dir, reap=reap, host_root=host_root)
@@ -594,16 +594,16 @@ def walk_roots(
 
 
 def query_live_set(db: Database, volatile: set[str], settings: GCSettings | None = None) -> set[str]:
-    """The live set: one closure over the table roots plus `volatile`, over the edges *settings* keep.
+    """The live set: one closure over the table roots plus *volatile*, over the edges *settings* keep.
 
     Read-only, and the only graph query in the design: stable roots come
     from the table, living roots join as a parameter. Seconds on hundreds
     of thousands of paths, where per-root closures take minutes. Without
     *settings*, Nix's defaults: derivers kept, outputs not.
 
-    The set is pynixd's GC's, so it also keeps each `.drv` a live
-    derivation produced (`LivenessSql.produced_edge`). It differs from
-    Nix's `gcReturnLive` by exactly those paths.
+    The set is pynixd's GC's, so it also keeps each ``.drv`` a live
+    derivation produced (:attr:`LivenessSql.produced_edge`). It differs from
+    Nix's ``gcReturnLive`` by exactly those paths.
     """
     settings = settings or GCSettings()
     with db.sync_session() as session:
@@ -620,7 +620,7 @@ def query_live_set(db: Database, volatile: set[str], settings: GCSettings | None
 
 
 def db_fingerprint(db: Database) -> tuple[int, int]:
-    """`(row count, max id)`: any add moves the max, any delete the count.
+    """``(row count, max id)``: any add moves the max, any delete the count.
 
     Ids never reuse, so the pair answers whether the adjacency changed
     without reading it. Cheap enough to ask on every poll.
@@ -637,7 +637,7 @@ def refresh_roots(db: Database, stable: dict[str, tuple[str, str]]) -> bool:
 
     Links the walk no longer sees leave; new and retargeted links land.
     Unchanged links are untouched, so an unchanged deployment writes
-    nothing. `True` means the roots moved and the live set must recompute.
+    nothing. ``True`` means the roots moved and the live set must recompute.
     """
     with db.sync_session() as session:
         current = {row[0]: (row[1], row[2]) for row in session.fetchall(session.sql.liveness.roots)}
@@ -660,17 +660,17 @@ def refresh_roots(db: Database, stable: dict[str, tuple[str, str]]) -> bool:
 
 
 def write_snapshot(db: Database, live: set[str], epoch: int) -> None:
-    """Make the table hold exactly `live`, writing only what changed.
+    """Make the table hold exactly *live*, writing only what changed.
 
     The new set goes into a TEMP table first, which takes no lock on Nix's
     database. One write transaction then deletes the paths that left and
-    inserts the ones that joined, stamped with `epoch`; an unchanged set
+    inserts the ones that joined, stamped with *epoch*; an unchanged set
     writes nothing. Deleting and reinserting all of it held Nix's write
     lock for every row on every pass: 94k rows on dynhetz.
 
     The transaction is the leak argument: it commits at once, so a pass
     that dies leaves the previous complete set, never a partial one. Dead
-    needs no rows: it is the complement against `ValidPaths`.
+    needs no rows: it is the complement against ``ValidPaths``.
     """
     with db.sync_session(write=True) as session:
         sql = session.sql.liveness
@@ -682,7 +682,7 @@ def write_snapshot(db: Database, live: set[str], epoch: int) -> None:
 
 
 def read_snapshot(db: Database) -> tuple[set[str], int] | None:
-    """The live set and the newest `epoch` a path joined it at, or `None` when empty."""
+    """The live set and the newest ``epoch`` a path joined it at, or ``None`` when empty."""
     with db.sync_session() as session:
         row = session.fetchone(session.sql.liveness.newest_epoch)
         if row is None:
@@ -697,11 +697,11 @@ def read_snapshot(db: Database) -> tuple[set[str], int] | None:
 class RootsTracker:
     """The mirror: roots table current, closure in one query, answer snapshotted.
 
-    `refresh` walks the stable links and diffs the table, walks the living
+    :meth:`refresh` walks the stable links and diffs the table, walks the living
     roots fresh, and recomputes only when something moved: changed links, a
     changed volatile set, or a changed store. Otherwise the previous live
     set stands, and the pass costs two walks plus three cheap queries. No
-    daemon round trip anywhere in it. `differential` compares against what
+    daemon round trip anywhere in it. :meth:`differential` compares against what
     Nix answers for the same store, which is the gate the spike must pass
     before anything plans from this.
     """
@@ -742,7 +742,7 @@ class RootsTracker:
         return self.live
 
     def differential(self, nix_live: set[str]) -> tuple[set[str], set[str]]:
-        """`(only_tracker, only_nix)`: empty on both sides is agreement.
+        """``(only_tracker, only_nix)``: empty on both sides is agreement.
 
         Compared as strings in both directions, because a divergence either
         way is a fact about the mirror, not about who is right.
@@ -764,7 +764,7 @@ class Streak:
 
 
 def read_streak(db: Database) -> Streak | None:
-    """The filed streak, or `None` when no check ever filed one."""
+    """The filed streak, or ``None`` when no check ever filed one."""
     with db.sync_session() as session:
         row = session.fetchone(session.sql.liveness.read_streak)
     if row is None:
@@ -783,7 +783,7 @@ def record_check(db: Database, agreed: bool, live: set[str]) -> Streak | None:
 
     Best-effort, and only ever touches the streak table: a streak the
     database refuses must not fail a check whose differential already
-    answered. Returns `None` when nothing was filed.
+    answered. Returns ``None`` when nothing was filed.
     """
     agreed_int = 1 if agreed else 0
     try:

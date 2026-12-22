@@ -35,6 +35,7 @@ from .connection import ClientConn
 from .exceptions import (
     ClosingError,
     OpNotImplementedError,
+    ResponseBroken,
     error_text,
     error_traces,
 )
@@ -46,7 +47,7 @@ from .handlers.add_to_store import AddToStoreHandler
 from .handlers.add_to_store_nar import AddToStoreNarHandler
 from .handlers.build_derivation import BuildDerivationHandler
 from .handlers.nar_from_path import NarFromPathHandler
-from .protocol import DELEGATION_FEATURE, get_extension_features
+from .protocol import DELEGATION_FEATURE, delta_sink_features, delta_source_features, get_extension_features
 from .serde import (
     BuildMode,
     BuildPathsRequest,
@@ -65,12 +66,14 @@ from .serde.protocol import OptTrusted, Verbosity
 from .service import StoreService, served
 from .session import Session, entered
 from .store.abilities import Ability, IndexedStore, Unsupported, WritableStore, require
+from .store.engine_store import delta_sink, delta_source
 from .tracing import NO_OP_TRACE, OpTrace, SessionIdentity
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 
     from nix_daemon_protocol.wire_ops import WireRequest
+    from pynixd_store.open_delta import OpenDelta
 
     from .build_grant import BuildGrant
     from .build_queue import BuildQueue
@@ -92,7 +95,7 @@ ABILITY_OF: Mapping[type[WireRequest], type[Ability]] = {
 log = structlog.get_logger(__name__)
 
 BUILDER_ONLY_OPS = frozenset({SubmitOutputRequest.op, AddToStoreScanningRequest.op})
-"""The operations of `builder-rpc-v0`, which only a builder's own daemon serves."""
+"""The operations of ``builder-rpc-v0``, which only a builder's own daemon serves."""
 _THIS_MACHINE = frozenset({"unix", "recursive"})
 """The transports whose client runs on this machine."""
 _TRACED_OPS = frozenset(
@@ -112,15 +115,15 @@ _TRACED_OPS = frozenset(
 NIX_VERSION: str = "pynixd-0.1.0"
 """What pynixd answers when it has no upstream daemon to name.
 
-**The field is a version a client compares, and not a name.** `store-info.sh`
-of the Nix functional suite reads it with `nix store info` and greps for the
-version of the daemon, and `isDaemonNewer` in `common/functions.sh:138-142`
-feeds it to `builtins.compareVersions`. `pynixd-0.1.0` compared against
-`2.7.0pre20220126` answers nothing useful, and no client can tell that it
-failed to. So `_version_for_the_client` below answers the upstream version
+**The field is a version a client compares, and not a name.** ``store-info.sh``
+of the Nix functional suite reads it with ``nix store info`` and greps for the
+version of the daemon, and ``isDaemonNewer`` in ``common/functions.sh:138-142``
+feeds it to ``builtins.compareVersions``. ``pynixd-0.1.0`` compared against
+``2.7.0pre20220126`` answers nothing useful, and no client can tell that it
+failed to. So :meth:`_version_for_the_client` below answers the upstream version
 where there is one, and this only where there is not.
 
-pynixd says what it is in `client_handshake_complete` and in the log it
+pynixd says what it is in ``client_handshake_complete`` and in the log it
 writes for every build. It does not need this field to do it.
 """
 
@@ -145,7 +148,7 @@ class DaemonProxy:
 
     @cached_property
     def write_context(self) -> WriteContext:
-        """What a response to this client encodes with, built once after the handshake as `read_context` is."""
+        """What a response to this client encodes with, built once after the handshake as :attr:`read_context` is."""
         return WriteContext.from_proxy(self)
 
     @cached_property
@@ -185,24 +188,24 @@ class DaemonProxy:
         self.r = client_r
         self.pid = pid
         self.grant = grant
-        """A build pod's: the session reads, and adds only the derivation's outputs (`build_grant.py`)."""
+        """A build pod's: the session reads, and adds only the derivation's outputs (``build_grant.py``)."""
         """The client's process, where the transport knows it (Unix only)."""
         self.request_id: RequestId | None = None
-        """The goal request this session runs now: the key of `BuildRow.requests`
-        in `pynixd state`. nixidae/nixidae#767."""
+        """The goal request this session runs now: the key of :attr:`BuildRow.requests`
+        in ``pynixd state``. nixidae/nixidae#767."""
         self._hangup = hangup
-        """Returns when the client hangs up. `None` watches nothing."""
+        """Returns when the client hangs up. ``None`` watches nothing."""
         self.connected_at = time.monotonic()
         self.current_op: tuple[str, float] | None = None
         self.op_trace: OpTrace = NO_OP_TRACE
-        """The operation this session runs now, and when it began. `pynixd
-        state` reads it to say what each client waits on. Issue #92."""
+        """The operation this session runs now, and when it began. ``pynixd
+        state`` reads it to say what each client waits on. Issue #92."""
         self.w = client_w
         self.client = ClientConn(w=self.w)
         self.session = Session(client=self.client, serves=lambda: self.service)
-        """What each operation of this client runs under: `op_loop` enters it around the dispatch."""
+        """What each operation of this client runs under: :meth:`op_loop` enters it around the dispatch."""
         self._client_traceparent = ""
-        """What the client sent under `open-telemetry`. `client.traceparent` is the operation span's, when it has one."""
+        """What the client sent under ``open-telemetry``. :meth:`client.traceparent` is the operation span's, when it has one."""
         if grant is not None:
             self.client.serves_build = grant.drv_path
         self.ctx = ctx
@@ -218,6 +221,8 @@ class DaemonProxy:
         self._op_timing: dict[int, tuple[int, float]] = {}
         self._encode_timing: dict[int, tuple[int, float]] = {}
         self._temp_roots: TempRoots | None = None
+        self.open_delta: OpenDelta | None = None
+        """The stage QueryDeltaMissing opened for the session's AddDeltaFiles; :meth:`_session_cleanup` closes it."""
         self._sync_reader_ready = False
         self._metrics_enabled = ctx.settings.metrics_enabled
         # The Prometheus children for (op, result), looked up once per series.
@@ -240,15 +245,15 @@ class DaemonProxy:
     def _version_for_the_client(self) -> str:
         """The version of the daemon that answers behind pynixd.
 
-        `store-info.sh:69` of the Nix functional suite asserts that `nix store
-        info` reports the version of the daemon it is talking to. pynixd
-        answered `pynixd-0.1.0` and failed that assertion -- the one test the
-        suite failed against pynixd and not against `nix-daemon`.
+        ``store-info.sh:69`` of the Nix functional suite asserts that ``nix store
+        info`` reports the version of the daemon it is talking to. pynixd
+        answered ``pynixd-0.1.0`` and failed that assertion -- the one test the
+        suite failed against pynixd and not against ``nix-daemon``.
 
         The field decides what a client believes the daemon can do, so the
         upstream version is the true answer: pynixd forwards to that daemon
         and cannot do more than it can. A name in this field is not merely
-        cosmetic, because `compareVersions` takes it and answers rubbish
+        cosmetic, because ``compareVersions`` takes it and answers rubbish
         quietly.
         """
         return self.local_store.daemon_client.nix_version or NIX_VERSION
@@ -265,7 +270,7 @@ class DaemonProxy:
 
     @property
     def service(self) -> StoreService:
-        """What this front serves: the instance's service (`service.served`)."""
+        """What this front serves: the instance's service (:attr:`service.served`)."""
         return served(self.ctx)
 
     @property
@@ -328,6 +333,9 @@ class DaemonProxy:
                 self.ctx.sessions.untrack(session)
 
     async def _session_cleanup(self) -> None:
+        if self.open_delta is not None:
+            await self.open_delta.close()
+            self.open_delta = None
         if self._temp_roots is not None:
             await self._temp_roots.close()
         self._close_sync_reader()
@@ -356,9 +364,9 @@ class DaemonProxy:
         )
 
     async def _cancel_on_hangup(self, scope: anyio.CancelScope) -> None:
-        """End the session when the client hangs up, as `MonitorFdHup` does.
+        """End the session when the client hangs up, as ``MonitorFdHup`` does.
 
-        `daemon.cc:1016` interrupts whatever operation runs. A request that
+        ``daemon.cc:1016`` interrupts whatever operation runs. A request that
         waits for a build then gives its reference back, and the queue ends a
         build that nobody else wants. Issue #91.
         """
@@ -373,9 +381,9 @@ class DaemonProxy:
         scope.cancel()
 
     def _note_encode_time(self, op_num: int, started: float) -> None:
-        """Record the time to encode and write the response above `dispatch`.
+        """Record the time to encode and write the response above :meth:`dispatch`.
 
-        `_op_timing` measures `dispatch` alone, and a response is encoded and
+        :attr:`_op_timing` measures :meth:`dispatch` alone, and a response is encoded and
         written after it returns. For a response stream of 16 000 small ops,
         that half is worth measuring separately: it is the cost of the shape
         pynixd writes, and the client pays it again to decode.
@@ -390,7 +398,7 @@ class DaemonProxy:
         """The standard features that pynixd may name to a client.
 
         **A proxy honours a feature by speaking its shape on both sides.**
-        `SUPPORTED_STANDARD_FEATURES` says which shapes this code can write
+        :data:`SUPPORTED_STANDARD_FEATURES` says which shapes this code can write
         at all, and that is only half of the question. The other half is
         whether the backend reads them. This answers what **any** store that
         a build can go to offers: one backend with the feature is enough for
@@ -399,16 +407,16 @@ class DaemonProxy:
         The union is sound because every hop negotiates apart. The client and
         pynixd agree one set, and pynixd and each backend agree their own on
         every pooled connection. A build request carries no realisation
-        shape at all -- a `BasicDerivation` only -- so any store can run any
+        shape at all -- a :class:`BasicDerivation` only -- so any store can run any
         build; the result crosses each hop in the shape that hop agreed to,
-        via `for_the_wire` on the way out and the per-connection codec on
+        via :meth:`for_the_wire` on the way out and the per-connection codec on
         the way in. The two requests that do carry one shape alone, op 42
-        and op 43, never reach the scheduler: `register_drv_output` and
-        `query_realisation` of `store/daemon.py` fill the missing shape, or
+        and op 43, never reach the scheduler: :meth:`register_drv_output` and
+        :meth:`query_realisation` of ``store/daemon.py`` fill the missing shape, or
         refuse loudly, before the verbatim forward. Nothing is ever sent a
         shape it never agreed to.
 
-        **A substituter is left out.** `no_schedule` marks a store that the
+        **A substituter is left out.** :attr:`no_schedule` marks a store that the
         scheduler never sends a build to, and a binary cache is not a peer of
         the worker protocol at all, so its empty feature set would answer
         "nothing" for every configuration that holds one. The loop below that
@@ -435,7 +443,7 @@ class DaemonProxy:
     """pynixd's own features: this proxy writes their shapes itself, whatever its backends read."""
 
     def server_features(self, honourable: frozenset[str]) -> set[str]:
-        """The features this session names in the handshake; *honourable* is `honourable_features()`."""
+        """The features this session names in the handshake; *honourable* is :meth:`honourable_features`."""
         our_features = get_extension_features() | set(honourable) | set(self.pynixd_features)
         # Features the proxy honours itself join here rather than in
         # `honourable_features`: that answers what any buildable store
@@ -456,6 +464,12 @@ class DaemonProxy:
         # Op 48 has no fallback: a store whose builds pynixd cannot see would answer an empty list while they run.
         if self.scheduler is not None and self.scheduler.answers_active_builds:
             our_features.add(wire.FEATURE_QUERY_ACTIVE_BUILDS)
+        # A peer moves a delta only with a pynixd that names the ops; any other store gets the NAR, as from Nix.
+        # The ops are for administrators, and a peer that sees them named tries them: a refusal ends its session.
+        if self.role >= Role.ADMIN and delta_sink(self.local_store) is not None:
+            our_features |= delta_sink_features()
+        if self.role >= Role.ADMIN and delta_source(self.local_store) is not None:
+            our_features |= delta_source_features()
 
         # Only build-capable stores contribute scheduling capabilities.
         # Substituters are deliberately `no_schedule`; advertising
@@ -529,14 +543,14 @@ class DaemonProxy:
         """Read ops, dispatch, write responses.
 
         **An operation that no registry knows ends the connection.** Nothing
-        read the arguments of that operation, so the next `read_uint64` would
+        read the arguments of that operation, so the next :meth:`read_uint64` would
         read the first argument as the next operation number. Every operation
         after it is then nonsense, and the client learns nothing about it.
 
-        `performOp` of Nix throws `invalid operation` at `daemon.cc:1107`,
-        before `logger->startWork()`. `canSendStderr` is therefore false, so
-        `errorAllowed` at `daemon.cc:1218` is false and the handler re-throws.
-        The outer catch at `daemon.cc:1232` writes the error, flushes and
+        ``performOp`` of Nix throws ``invalid operation`` at ``daemon.cc:1107``,
+        before ``logger->startWork()``. ``canSendStderr`` is therefore false, so
+        ``errorAllowed`` at ``daemon.cc:1218`` is false and the handler re-throws.
+        The outer catch at ``daemon.cc:1232`` writes the error, flushes and
         returns, which closes the connection. Issue nixidae/nixidae#232.
         """
         while True:
@@ -589,6 +603,11 @@ class DaemonProxy:
                 await self.client.flush()
                 await self.send_error(str(ex))
                 await self._linger_before_close()
+                break
+            except ResponseBroken as ex:
+                result = "error"
+                error = error_text(ex)
+                log.warning("handle_op_response_broken", name=op_name, reason=error)
                 break
             except Unsupported as ex:
                 # After `startWork`, as Nix's `require<T>` throws: the op fails and the session stays.
@@ -745,7 +764,7 @@ class DaemonProxy:
         return None
 
     async def _pynixd_substitutes(self) -> bool:
-        """Whether pynixd's goals, and not the daemon, substitute for this client (`goals/substitute_paths.py`)."""
+        """Whether pynixd's goals, and not the daemon, substitute for this client (``goals/substitute_paths.py``)."""
         scheduler = self.ctx.scheduler
         queue = scheduler.substitution_queue if scheduler is not None else None
         return await pynixd_substitutes(self.local_store, self.client, queue)
@@ -760,9 +779,9 @@ class DaemonProxy:
         The request is the decoded per-connection object, so rewriting it
         reaches every store the operation then touches, in the serialized
         form each one reads. Internal callers never pass through here: the
-        scheduler and the transfer helper call `store.execute` directly, and
+        scheduler and the transfer helper call :meth:`store.execute` directly, and
         set the flag themselves. A builder always substitutes the inputs of
-        a build (nixidae/nixidae#1074). `None` is an old client whose
+        a build (nixidae/nixidae#1074). ``None`` is an old client whose
         protocol predates the flag, and forcing covers it too: the upstream
         reads the field exactly when its version carries it.
         """
@@ -808,8 +827,8 @@ class DaemonProxy:
 
         One connection for each client, so a slow query of one session cannot
         wait behind the query of another, and the read then runs on the event
-        loop without a thread hop. `SyncReader` has the measurement. A store
-        with no readable database gives `None`, and every read uses the pooled
+        loop without a thread hop. :class:`SyncReader` has the measurement. A store
+        with no readable database gives ``None``, and every read uses the pooled
         connection.
         """
         if self._sync_reader_ready:
@@ -837,19 +856,19 @@ class DaemonProxy:
         return self._temp_roots
 
     async def add_temp_roots(self, paths: Collection[StorePath]) -> None:
-        """`add_temp_root` for many paths, in one job of the store's root writer (`TempRoots.add_many`)."""
+        """:meth:`add_temp_root` for many paths, in one job of the store's root writer (:meth:`TempRoots.add_many`)."""
         if await self._session_roots().add_many(paths):
             return
         for path in paths:
             await self.add_temp_root(path)
 
     async def add_temp_root(self, path: str | StorePath) -> None:
-        """Hold `path` against the collector until this client goes away.
+        """Hold *path* against the collector until this client goes away.
 
-        pynixd writes the root itself, in the `temproots` directory of the
+        pynixd writes the root itself, in the ``temproots`` directory of the
         store. It used to forward the operation to the upstream daemon, and
         the root then belonged to a pooled connection rather than to the
-        client that asked for it. Issue #20, and `temp_roots.py` for how the
+        client that asked for it. Issue #20, and ``temp_roots.py`` for how the
         file works.
         """
         if await self._session_roots().add(path):
@@ -868,12 +887,12 @@ class DaemonProxy:
     async def _linger_before_close(self) -> None:
         """Read what the client still sends, so it reads the error before the session closes.
 
-        NIX-DEVIATION (#27): a request Nix refuses before `startWork` (`daemon.cc:1113`) ends the worker with the
+        NIX-DEVIATION (#27): a request Nix refuses before ``startWork`` (``daemon.cc:1113``) ends the worker with the
         rest of the request unread, such as AddToStoreNar's NAR. A client that is still writing the NAR blocks once
         the socket buffer is full, and when the worker exits its write fails and it never reads the error; it reads
-        it only if the error arrives before its next frame (`FramedSink`, `remote-store.cc:849`). pynixd drops what
-        the client sends until it closes, at most `CLOSING_LINGER_SECONDS`, so the client reads why whatever the
-        timing. `test_add_to_store_import.py::test_a_refused_upload_larger_than_a_socket_buffer_says_why` measures
+        it only if the error arrives before its next frame (``FramedSink``, ``remote-store.cc:849``). pynixd drops what
+        the client sends until it closes, at most :data:`CLOSING_LINGER_SECONDS`, so the client reads why whatever the
+        timing. ``test_add_to_store_import.py::test_a_refused_upload_larger_than_a_socket_buffer_says_why`` measures
         it. Reverse it if a client must see the close at once.
         """
         with anyio.move_on_after(CLOSING_LINGER_SECONDS), contextlib.suppress(ConnectionError, EOFError):

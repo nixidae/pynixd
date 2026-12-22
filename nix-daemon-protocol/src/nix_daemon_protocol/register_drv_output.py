@@ -1,9 +1,9 @@
 """RegisterDrvOutput operation — WireRequest/WireResponse types.
 
-**A keyed realisation is a `DrvOutput` and then an `UnkeyedRealisation`.**
-`WorkerProto::Serialise<Realisation>` at `worker-protocol.cc:571` of the
+A keyed realisation is a :class:`DrvOutput` and then an :class:`UnkeyedRealisation`.
+``WorkerProto::Serialise<Realisation>`` at ``worker-protocol.cc:571`` of the
 master branch writes the two in that order, and both halves raise when
-`realisation-with-path-not-hash` is off. Nix 2.34 writes the whole thing as
+``realisation-with-path-not-hash`` is off. Nix 2.34 writes the whole thing as
 one JSON string.
 
 This is the operation that the report on issue #14 saw raise: the backend
@@ -51,7 +51,7 @@ class RegisterDrvOutputRequest(WireRequest):
     )
     """The body: an output path and a set of signatures.
 
-    It follows the id, because `Serialise<Realisation>::write` writes the id
+    It follows the id, because ``Serialise<Realisation>::write`` writes the id
     first. The two are one value in Nix and two fields here, so the order of
     the declaration is the order of the wire.
     """

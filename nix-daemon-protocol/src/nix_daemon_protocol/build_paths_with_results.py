@@ -20,7 +20,7 @@ class BuildPathsWithResultsResponse(WireResponse):
 class BuildPathsWithResultsRequest(WireRequest):
     """BuildPathsWithResults request — same wire format as BuildPaths.
 
-    Wire fields: list[DerivedPath] then a `BuildMode`. `BuildPathsRequest`
+    Wire fields: list[DerivedPath] then a :class:`BuildMode`. :class:`BuildPathsRequest`
     gives the reason the order matters.
     """
 

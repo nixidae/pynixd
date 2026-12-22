@@ -32,8 +32,8 @@ class ReadContext(ProtocolReadContext):
 
     **Each constructor takes the negotiated feature set of its own peer.**
     A proxy has two of them, and they are not the same set: the client
-    handshake gives `proxy.standard_features` and each backend handshake
-    gives `conn.standard_features`. A field with `needs_features` reads the
+    handshake gives :attr:`proxy.standard_features` and each backend handshake
+    gives :attr:`conn.standard_features`. A field with :obj:`needs_features` reads the
     set of the side it is going to or coming from, so a context built from
     the wrong one puts the shape of one peer on the wire of the other.
     Issue #14.
@@ -72,7 +72,7 @@ class ReadContext(ProtocolReadContext):
 class WriteContext(ProtocolWriteContext):
     """Protocol write context with pynixd connection convenience constructors.
 
-    See `ReadContext` for why each constructor takes its own peer's set.
+    See :class:`ReadContext` for why each constructor takes its own peer's set.
     """
 
     @classmethod

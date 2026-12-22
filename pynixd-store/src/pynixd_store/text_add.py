@@ -1,4 +1,4 @@
-"""A text file as a path: its content address, its NAR and its path info, as `Store::addTextToStore` computes them."""
+"""A text file as a path: its content address, its NAR and its path info, as ``Store::addTextToStore`` computes them."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def regular_framing(size: int) -> tuple[bytes, bytes]:
 
 
 def text_path(name: str, text: bytes, references: AbstractSet[str], store_dir: str) -> tuple[ValidPathInfo, bytes]:
-    """The info and the NAR of *text* added as `text:sha256` under *name*, referring to *references*."""
+    """The info and the NAR of *text* added as ``text:sha256`` under *name*, referring to *references*."""
     ca = ContentAddress(Method.TEXT, "sha256", hashlib.sha256(text).digest())
     path = content_addressed_path(ca, name, frozenset(references), store_dir)
     head, tail = regular_framing(len(text))

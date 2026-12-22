@@ -40,47 +40,47 @@ SLOW_ROOT_GOAL_SECONDS: Final = 0.25
 
 
 async def _the_result_unless_it_stops(goal: EnsureDerivedPathGoal, stop: anyio.Event) -> GoalResult | None:
-    """The result of *goal*, or `None` when *stop* comes first.
+    """The result of *goal*, or ``None`` when *stop* comes first.
 
     **A goal that the request left behind reports nothing, and it keeps
-    running.** Nix takes both halves of that. `Worker::run` leaves its loop
-    when `topGoals` is empty, so a goal that is still building never reaches
-    `amDone`, its `exitCode` stays `ecBusy`, and
-    `Worker::buildPathsWithResults` at `entry-points.cc:93` skips it. Nix then
+    running.** Nix takes both halves of that. ``Worker::run`` leaves its loop
+    when ``topGoals`` is empty, so a goal that is still building never reaches
+    ``amDone``, its ``exitCode`` stays ``ecBusy``, and
+    ``Worker::buildPathsWithResults`` at ``entry-points.cc:93`` skips it. Nix then
     destroys the goal, which kills the builder as well.
 
     pynixd keeps the build. A build of pynixd serves every client that asked
     for the same derivation, and one client that gave up must not take the
     work of the others. So this stops waiting and leaves the build alone.
 
-    NIX-DEVIATION (#27): `Worker::run` at `worker.cc:352` leaves its loop
-    when `topGoals` is empty, and the destructor of the goals that are left
+    NIX-DEVIATION (#27): ``Worker::run`` at ``worker.cc:352`` leaves its loop
+    when ``topGoals`` is empty, and the destructor of the goals that are left
     kills each builder. pynixd keeps every such build and ends it in
-    `BuildQueue.release_request`, when the **last** request stops waiting for it.
+    :meth:`BuildQueue.release_request`, when the **last** request stops waiting for it.
     The difference is worth its cost because a build here is shared: a second
     client that asked for the same derivation still wants it, and killing it
     for the first client takes the work of the second. The cost is the builds
     that nobody wants and that pynixd runs anyway, and today that cost is
     zero. Measure it to reverse the decision.
-    `nix build -f fod-failing.nix -j1 -L` writes one `building '...'` line
-    through pynixd and one through `nix-daemon`, measured on Nix 2.34.8.
+    ``nix build -f fod-failing.nix -j1 -L`` writes one ``building '...'`` line
+    through pynixd and one through ``nix-daemon``, measured on Nix 2.34.8.
 
     It wrote three until issue nixidae/nixidae#326 and issue nixidae/nixidae#325, and the two answered
     different halves. nixidae/nixidae#326: the request took 2.05 s to act on the failure of
     x1, because a failed build waited a 2 s deadline for an output it could
-    not have. nixidae/nixidae#325: even at 2.3 ms the freed slot of `-j1` still went out
-    first, in the same pass as the completion, so `Scheduler._assign_to_stores`
-    now asks `BuildQueue.nobody_wants` before it assigns. That reads a fact
+    not have. nixidae/nixidae#325: even at 2.3 ms the freed slot of ``-j1`` still went out
+    first, in the same pass as the completion, so :meth:`Placer.assign <pynixd.placement.Placer.assign>`
+    now asks :meth:`BuildQueue.nobody_wants` before it assigns. That reads a fact
     rather than winning a race, so the count above does not rest on timing.
 
-    `main:build` measured what the waiting costs. `nix flake check
-    ./cancelled-builds -j2` builds `fast-fail` and `slow` together, and
-    `slow` blocks on a fifo. Nix answers as soon as `fast-fail` fails and
-    says nothing about `slow`; `build.sh:245` asserts that no `error:` line
-    names it. pynixd waited for `slow` and then reported it, and with a fifo
+    ``main:build`` measured what the waiting costs. ``nix flake check
+    ./cancelled-builds -j2`` builds ``fast-fail`` and ``slow`` together, and
+    ``slow`` blocks on a fifo. Nix answers as soon as ``fast-fail`` fails and
+    says nothing about ``slow``; ``build.sh:245`` asserts that no ``error:`` line
+    names it. pynixd waited for ``slow`` and then reported it, and with a fifo
     that nothing opens the wait has no end.
 
-    `Goal.result` waits on the `Answer` of the goal, and a cancelled wait
+    :meth:`Goal.result` waits on the :class:`Answer` of the goal, and a cancelled wait
     cancels nothing else, so the stop cancels this wait and the goal runs
     on in the task group of the request. Issue nixidae/nixidae#235.
     """
@@ -173,7 +173,7 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
         )
 
     def _trace_a_slow_goal(self, goal: EnsureDerivedPathGoal, started_ns: int, ended_ns: int) -> None:
-        """A root goal slower than `SLOW_ROOT_GOAL_SECONDS` becomes a span of the request, with its branch and steps.
+        """A root goal slower than :data:`SLOW_ROOT_GOAL_SECONDS` becomes a span of the request, with its branch and steps.
 
         Every goal as a span would cost a request of thousands of paths thousands of spans. nixidae/nixidae#1713.
         """
@@ -187,26 +187,26 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
         self.client.op_trace.child("root goal", started_ns, ended_ns, attributes)
 
     async def _run_the_root_goals(self, goals: Sequence[EnsureDerivedPathGoal]) -> list[GoalResult | None]:
-        """Run the goals of this request the way `Worker::run` of Nix runs them.
+        """Run the goals of this request the way ``Worker::run`` of Nix runs them.
 
-        **The first failure stops the request, unless the client set
-        `keep-going`.** `Worker::removeGoal` at `worker.cc:173` clears
-        `topGoals` when a top goal fails and `keepGoing` is off, and
-        `Worker::run` then leaves its loop. A goal that had not started never
+        The first failure stops the request, unless the client set
+        ``keep-going``. ``Worker::removeGoal`` at ``worker.cc:173`` clears
+        ``topGoals`` when a top goal fails and ``keepGoing`` is off, and
+        ``Worker::run`` then leaves its loop. A goal that had not started never
         starts, and it reports nothing.
 
         This starts no goal after the failure, and it cancels none. A build of
         pynixd survives the client that asked for it, which is the property
-        that nixidae's `CLAUDE.md` states, so a cancellation here would kill work that
+        that nixidae's ``CLAUDE.md`` states, so a cancellation here would kill work that
         another client still waits for.
 
-        The answer holds `None` for each goal that never ran.
+        The answer holds ``None`` for each goal that never ran.
 
-        **`max-jobs` limits the local builds alone, and `_build_slots` states
-        when that reaches this loop.**
+        ``max-jobs`` limits the local builds alone, and :meth:`_build_slots` states
+        when that reaches this loop.
 
         **The order of the request is not the order of the work.**
-        `_goal_order` states which goal runs first, and the answer stays in
+        :meth:`_goal_order` states which goal runs first, and the answer stays in
         the order the client asked.
         """
         options = self.client.options if self.client is not None else None
@@ -301,20 +301,20 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
         return results
 
     def _the_error_that_ends_the_request(self, results: Sequence[GoalResult | None]) -> str | None:
-        """The message of the first raised `Error`, in the order Nix takes its goals, or `None`.
+        """The message of the first raised ``Error``, in the order Nix takes its goals, or ``None``.
 
-        `Store::buildPathsWithResults` (`entry-points.cc:62`) has no catch, so
-        an `Error` that escapes `Worker::run` ends the operation, and the
-        client prints it. pynixd's builder answers the same `Error` as a
-        `MiscFailure` result (`BuildResultStatus.RAISED`); this turns it back.
-        Determinate's client prints a `MiscFailure` result as `(cancelled)`
-        and drops its text (`build-result.hh:218`), so
-        `provenance.sh:371` saw no message.
+        ``Store::buildPathsWithResults`` (``entry-points.cc:62``) has no catch, so
+        an ``Error`` that escapes ``Worker::run`` ends the operation, and the
+        client prints it. pynixd's builder answers the same ``Error`` as a
+        ``MiscFailure`` result (:attr:`BuildResultStatus.RAISED`); this turns it back.
+        Determinate's client prints a ``MiscFailure`` result as ``(cancelled)``
+        and drops its text (``build-result.hh:218``), so
+        ``provenance.sh:371`` saw no message.
 
-        NIX-DEVIATION (#27): the `Error` aborts `Worker::run` at once, and the
+        NIX-DEVIATION (#27): the ``Error`` aborts ``Worker::run`` at once, and the
         destructor of every other goal kills its builder. pynixd raises only
         after the root goals answered, and the other builds run on, as
-        `_the_result_unless_it_stops` keeps them. A build is shared, so a
+        :func:`_the_result_unless_it_stops` keeps them. A build is shared, so a
         raise must not kill the work of another client. Measure a request
         whose answer the wait delayed to reverse it. nixidae/nixidae#1277.
         """
@@ -333,26 +333,26 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
         """Is this failure the failure of another root of the same request?
 
         **A request answers for the build that failed, and not for what waited
-        for it.** `nix build fast-fail^out depends-on-fail^out` names both, and
+        for it.** ``nix build fast-fail^out depends-on-fail^out`` names both, and
         the second one has the first as an input. Nix answers with the failure
-        of `fast-fail` alone. `Worker::removeGoal` at `worker.cc:173` clears
-        `topGoals` as soon as one top goal fails and `keep-going` is off, so
-        the goal of `depends-on-fail` never reaches `amDone`, its `exitCode`
-        stays `ecBusy`, and `entry-points.cc:93` skips it.
+        of ``fast-fail`` alone. ``Worker::removeGoal`` at ``worker.cc:173`` clears
+        ``topGoals`` as soon as one top goal fails and ``keep-going`` is off, so
+        the goal of ``depends-on-fail`` never reaches ``amDone``, its ``exitCode``
+        stays ``ecBusy``, and ``entry-points.cc:93`` skips it.
 
-        pynixd answered for both, and `build.sh:279` reads the difference: the
-        client wrote one `error:` block more than the control run, because the
-        answer held a `DEPENDENCY_FAILED` result that Nix does not send.
+        pynixd answered for both, and ``build.sh:279`` reads the difference: the
+        client wrote one ``error:`` block more than the control run, because the
+        answer held a ``DEPENDENCY_FAILED`` result that Nix does not send.
 
-        pynixd cannot read `topGoals` for this, because it runs its root goals
-        together and each one answers on its own. `failing_derivation` is the
+        pynixd cannot read ``topGoals`` for this, because it runs its root goals
+        together and each one answers on its own. :attr:`failing_derivation` is the
         equivalent question, and it is a better one: it names the build that
         really failed, so a chain of any depth points at the same derivation.
         A root that names another root of this request learned nothing that
         the other root does not already say.
 
         The flake-check half of the same test needs no rule, and shows why the
-        name is what decides. It asks for `^*` and not `^out`, so the root and
+        name is what decides. It asks for ``^*`` and not ``^out``, so the root and
         the input are two goal objects for one derivation, and the failure of
         each one names itself. Issue nixidae/nixidae#235.
         """
@@ -370,20 +370,20 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
         """The positions of *goals*, in the order that Nix takes its goals.
 
         **Nix takes a derivation by its name, and not by its place in the
-        request.** `Worker::awake` is a `std::set` over `CompareGoalPtrs`,
-        which reads `Goal::key()`, and `DerivationBuildingGoal::key()` at
-        `derivation-building-goal.cc:54` builds `"dd$" + name + "$" + path`.
-        The name comes before the path, so `aardvark` runs before `baboon`
-        whatever order the client wrote. `goal.hh:604` states the rule.
+        request.** ``Worker::awake`` is a ``std::set`` over ``CompareGoalPtrs``,
+        which reads ``Goal::key()``, and ``DerivationBuildingGoal::key()`` at
+        ``derivation-building-goal.cc:54`` builds ``"dd$" + name + "$" + path``.
+        The name comes before the path, so ``aardvark`` runs before ``baboon``
+        whatever order the client wrote. ``goal.hh:604`` states the rule.
 
-        `main:build` measured the difference. It builds x1, x2, x3 and x4 with
-        `-j1`, all four give a hash mismatch, and it asserts that the one
-        `error:` line names **x1**. The client sends the four in store-path
-        order, and `f71q...-x3.drv` sorts first, so pynixd built x3 and the
+        ``main:build`` measured the difference. It builds x1, x2, x3 and x4 with
+        ``-j1``, all four give a hash mismatch, and it asserts that the one
+        ``error:`` line names **x1**. The client sends the four in store-path
+        order, and ``f71q...-x3.drv`` sorts first, so pynixd built x3 and the
         test read a mismatch of the wrong derivation.
 
         The answer of the request keeps the order the client asked. This
-        decides which goal runs first, and `results[index]` still writes to
+        decides which goal runs first, and ``results[index]`` still writes to
         the place of the request. Issue nixidae/nixidae#235.
         """
         return sorted(
@@ -397,29 +397,29 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
     def _build_slots(self) -> int:
         """How many root goals of this request run at one time. Every one.
 
-        **`max-jobs` limits the builds of the machine, and not the goals.**
-        `Worker::waitForBuildSlot` at `worker.cc:261` counts
-        `getNrLocalBuilds()` against `settings.maxBuildJobs`, and a remote
+        ``max-jobs`` limits the builds of the machine, and not the goals.
+        ``Worker::waitForBuildSlot`` at ``worker.cc:261`` counts
+        ``getNrLocalBuilds()`` against ``settings.maxBuildJobs``, and a remote
         build costs no slot. Nix makes every goal of the request first and
-        then holds the builders, so `-j1` runs one builder and not one goal.
+        then holds the builders, so ``-j1`` runs one builder and not one goal.
 
-        pynixd holds the builders in `Scheduler._local_slot_is_full`, which
+        pynixd holds the builders in :func:`~pynixd.placement.local_slot_is_full`, which
         reads the same option of the same client. So this layer needs no
         limit, and the limit it had was a second one on the wrong thing.
 
         **What the limit here cost.** A request answers when its goals answer,
         so a goal that waits for a build slot held every goal behind it.
-        `main:build` measured three failures of that shape: the answer named
-        the wrong derivation at `build.sh:247`, the `nix build` half hung for
-        the whole 300 s cap at `build.sh:269`, and a root that only waited for
-        a failed root got an answer at `build.sh:279`. All three are gone.
+        ``main:build`` measured three failures of that shape: the answer named
+        the wrong derivation at ``build.sh:247``, the ``nix build`` half hung for
+        the whole 300 s cap at ``build.sh:269``, and a root that only waited for
+        a failed root got an answer at ``build.sh:279``. All three are gone.
 
         **The order of the request survives this.** Every root goal runs at
         once, and each one still enqueues its build in the order of
-        `Goal::key()`, because `dispatch_order.py` orders the moment of the
-        enqueue and not the preparation. This was `NIX-DEVIATION (#27)` until
-        then: the goal that reached the queue first took the one slot of `-j1`,
-        and that was x2 or x3 as often as x1. `build.sh:167` reads the name in
+        ``Goal::key()``, because ``dispatch_order.py`` orders the moment of the
+        enqueue and not the preparation. This was ``NIX-DEVIATION (#27)`` until
+        then: the goal that reached the queue first took the one slot of ``-j1``,
+        and that was x2 or x3 as often as x1. ``build.sh:167`` reads the name in
         the message, so the deviation was a failure of the suite and not a
         difference with no effect. Issue nixidae/nixidae#246.
         """

@@ -1,19 +1,19 @@
 """The life of each build as trace spans. nixidae/nixidae#1570.
 
-`QueuedBuild.trace` is a `BuildTrace`, and the scheduler, the placer and the
+:attr:`QueuedBuild.trace` is a :class:`BuildTrace`, and the scheduler, the placer and the
 executor tell it what happens to the build. This module holds the interface and
-the default, which records nothing. `tracing_otel` sends the spans over OTLP when
-`tracing.endpoint` is set; `Server.start` loads it through `_optional`.
+the default, which records nothing. :mod:`tracing_otel` sends the spans over OTLP when
+``tracing.endpoint`` is set; :meth:`Server.start` loads it through :mod:`_optional`.
 
-One build is one trace: a root span from enqueue to its answer, a `wait` span for
-each reason it waits, an `attempt` span for each store it runs on, and the phases
+One build is one trace: a root span from enqueue to its answer, a ``wait`` span for
+each reason it waits, an ``attempt`` span for each store it runs on, and the phases
 of an attempt under it. OpenTelemetry sends a span only when it ends, so a build
 that hangs shows its last finished wait or phase, not the root.
 
-A client operation is a span too, with the session's `SessionIdentity`. A build or
+A client operation is a span too, with the session's :class:`SessionIdentity`. A build or
 transfer operation always gets one, started with the operation, and the builds it
 enqueues are its children. Any other operation gets one only when it ends slower
-than `tracing.slow_op_seconds` or with an error: a session sends thousands of
+than ``tracing.slow_op_seconds`` or with an error: a session sends thousands of
 queries, and each span costs the loop about 35 us.
 """
 
@@ -82,7 +82,7 @@ class OpTrace:
     __slots__ = ()
 
     def traceparent(self) -> str:
-        """The W3C `traceparent` of the operation's span, for what it starts; empty when it has none yet."""
+        """The W3C ``traceparent`` of the operation's span, for what it starts; empty when it has none yet."""
         return ""
 
     def annotate(self, key: str, value: int | float | str) -> None:
@@ -134,11 +134,11 @@ class BuildTrace:
         """Attributes of the running attempt, or of the build when none runs."""
 
     def traceparent(self) -> str:
-        """The W3C `traceparent` of the innermost open span, for the store that builds; empty when none."""
+        """The W3C ``traceparent`` of the innermost open span, for the store that builds; empty when none."""
         return ""
 
     def joined(self, parent: str) -> None:
-        """Another request joined the build; *parent* is the `traceparent` of the client that sent it."""
+        """Another request joined the build; *parent* is the ``traceparent`` of the client that sent it."""
 
     def attempt_ended(self, ending: Ending, reason: str | None = None) -> None:
         """The running attempt ended; the build itself goes on or ends next."""
@@ -159,10 +159,10 @@ NO_TRACE = BuildTrace()
 
 
 class Tracing:
-    """Makes the trace of each build. This one makes `NO_TRACE`."""
+    """Makes the trace of each build. This one makes :data:`NO_TRACE`."""
 
     def build(self, build: QueuedBuild, parent: str = "") -> BuildTrace:
-        """The trace of *build*, under *parent*, the `traceparent` of the client that asked for it."""
+        """The trace of *build*, under *parent*, the ``traceparent`` of the client that asked for it."""
         del build, parent
         return NO_TRACE
 

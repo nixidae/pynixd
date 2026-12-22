@@ -1,8 +1,8 @@
 """What the store database offers its callers, whichever engine holds it.
 
-`LocalStoreDB` answers with these types, so no caller names a driver: a second
-engine (PostgreSQL, nixidae/nixidae#1209) implements `Session` and raises
-`DatabaseError`, and nothing above it changes.
+:class:`LocalStoreDB` answers with these types, so no caller names a driver: a second
+engine (PostgreSQL, nixidae/nixidae#1209) implements :class:`Session` and raises
+:exc:`DatabaseError`, and nothing above it changes.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ __all__ = ["Backend", "Database", "DatabaseError", "Params", "Row", "Session", "
 
 
 class DatabaseError(Exception):
-    """The database refused a statement or a connection. The driver's own error is the `__cause__`."""
+    """The database refused a statement or a connection. The driver's own error is the :attr:`__cause__`."""
 
 
 type Row = tuple[Any, ...]  # Any: a column's type is the schema's, and each caller unpacks its own statement.
@@ -31,7 +31,7 @@ type Params = Sequence[object] | Mapping[str, object]
 class Session(Protocol):
     """One connection, held for one block.
 
-    A write belongs in `transaction`. A write outside one is not kept: the
+    A write belongs in :meth:`transaction`. A write outside one is not kept: the
     session is for reads, and for TEMP tables that die with it.
     """
 
@@ -55,12 +55,12 @@ class Session(Protocol):
     async def executemany(self, sql: str, rows: Iterable[Params]) -> None: ...
 
     async def insert(self, sql: str, params: Params = ()) -> int:
-        """Run one `INSERT`; the id of the row it added."""
+        """Run one ``INSERT``; the id of the row it added."""
         ...
 
 
 class SyncSession(Protocol):
-    """A `Session` for a worker thread: one connection of its own, no pool, no event loop."""
+    """A :class:`Session` for a worker thread: one connection of its own, no pool, no event loop."""
 
     @property
     def sql(self) -> Statements: ...
@@ -96,14 +96,14 @@ class Database(Protocol):
 
 
 class Backend(Protocol):
-    """The engine half of `LocalStoreDB`: the connections of one database, and what only the engine knows."""
+    """The engine half of :class:`LocalStoreDB`: the connections of one database, and what only the engine knows."""
 
     synchronous: str | None
-    """`pragma synchronous` for a writing SQLite connection. An engine without the pragma ignores it."""
+    """``pragma synchronous`` for a writing SQLite connection. An engine without the pragma ignores it."""
 
     @property
     def sql(self) -> Statements:
-        """The statements of this database. `probe` may replace them."""
+        """The statements of this database. :meth:`probe` may replace them."""
         ...
 
     def connection(self) -> AbstractAsyncContextManager[Session]: ...
@@ -111,11 +111,11 @@ class Backend(Protocol):
     def database(self) -> Database: ...
 
     def sync_reader(self) -> SyncReader | None:
-        """A synchronous reader for one client session, or `None` when the engine gives none."""
+        """A synchronous reader for one client session, or ``None`` when the engine gives none."""
         ...
 
     async def probe(self) -> None:
-        """Reach the database once. A database that refuses raises `DatabaseError`."""
+        """Reach the database once. A database that refuses raises :exc:`DatabaseError`."""
         ...
 
     async def migrate(self) -> SchemaState:
@@ -123,7 +123,7 @@ class Backend(Protocol):
         ...
 
     async def checkpoint_wal(self) -> bool:
-        """`True` when a checkpoint ran; `False` when the engine or the database has none to run."""
+        """``True`` when a checkpoint ran; ``False`` when the engine or the database has none to run."""
         ...
 
     async def close(self) -> None: ...

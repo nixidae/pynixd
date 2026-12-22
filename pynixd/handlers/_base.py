@@ -43,10 +43,10 @@ class Handler(ABC):
 
 
 async def read_request[T: WireModel](request: type[T], ctx: ReadContext) -> T:
-    """A client's request, read as Nix reads it: before `startWork`.
+    """A client's request, read as Nix reads it: before ``startWork``.
 
     Nix parses each value while it reads the request, so a value it refuses closes the session
-    (`daemon.cc:1218`), and the rest of the request, a NAR for AddToStoreNar, stays unread. pynixd closes it too,
+    (``daemon.cc:1218``), and the rest of the request, a NAR for AddToStoreNar, stays unread. pynixd closes it too,
     or it would read the rest as the next operation. nixidae/nixidae#1005.
     """
     try:

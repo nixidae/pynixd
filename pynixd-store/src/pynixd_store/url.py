@@ -1,4 +1,4 @@
-"""URLs as Nix reads them: which it refuses, and how it decodes a query (`url.cc`)."""
+"""URLs as Nix reads them: which it refuses, and how it decodes a query (``url.cc``)."""
 
 from __future__ import annotations
 
@@ -12,19 +12,19 @@ import structlog
 log = structlog.get_logger(__name__)
 
 _PATH_CHARS = frozenset(string.ascii_letters + string.digits + "-._~" + "!$&'()*+,;=" + ":@/%")
-"""What RFC 3986 allows in a scheme and a path: unreserved, sub-delims, the delimiters, `%`."""
+"""What RFC 3986 allows in a scheme and a path: unreserved, sub-delims, the delimiters, ``%``."""
 
 _AUTHORITY_CHARS = _PATH_CHARS | frozenset("[]")
 """The same plus the brackets of an IPv6 host."""
 
 _STRICT_QUERY_CHARS = _AUTHORITY_CHARS | frozenset("?")
-"""What boost accepts in a query. Probed on Nix 2.35: `[` and `?` pass, `^` and `<` fail."""
+"""What boost accepts in a query. Probed on Nix 2.35: ``[`` and ``?`` pass, ``^`` and ``<`` fail."""
 
 _QUERY_CHARS = _STRICT_QUERY_CHARS | frozenset(' "')
-"""The same with the space and the quote that the lenient parse encodes (`url.cc:103`)."""
+"""The same with the space and the quote that the lenient parse encodes (``url.cc:103``)."""
 
 _FRAGMENT_CHARS = _PATH_CHARS | frozenset("?#")
-"""What boost accepts in a fragment. Probed on Nix 2.35: `#` and `?` pass, `[` and `<` fail."""
+"""What boost accepts in a fragment. Probed on Nix 2.35: ``#`` and ``?`` pass, ``[`` and ``<`` fail."""
 
 _LENIENT_IN_QUERY = ' "'
 _LENIENT_IN_FRAGMENT = ' "^'
@@ -32,7 +32,7 @@ _LENIENT_IN_FRAGMENT = ' "^'
 _BAD_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*")
 _REG_NAME_CHARS = frozenset(string.ascii_letters + string.digits + "-._~" + "!$&'()*+,;=" + "%")
-"""RFC 3986's `reg-name`: unreserved, sub-delims, and a percent escape (`invalid_character` checks each escape)."""
+"""RFC 3986's ``reg-name``: unreserved, sub-delims, and a percent escape (:func:`invalid_character` checks each escape)."""
 _USERINFO_CHARS = _REG_NAME_CHARS | {":"}
 _PORT = re.compile(r"[0-9]*")
 _ZONE_ID = re.compile(r"(?:[A-Za-z0-9\-._~]|%[0-9A-Fa-f]{2})+")
@@ -47,10 +47,10 @@ _SPLIT = re.compile(r"(?:([^:/?#]+):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#
 
 
 def split_url(url: str) -> SplitResult:
-    """*url* in parts, as `urlsplit` splits it, with no check of a bracketed host.
+    """*url* in parts, as :func:`urlsplit` splits it, with no check of a bracketed host.
 
-    `urlsplit` hands the host to `ipaddress`, which refuses a zone id holding an escape (`[fe80::1%25%41x]`). RFC 6874
-    allows one and so does Nix; `url_error` checks the URL as Nix does.
+    :func:`urlsplit` hands the host to :mod:`ipaddress`, which refuses a zone id holding an escape (``[fe80::1%25%41x]``). RFC 6874
+    allows one and so does Nix; :func:`url_error` checks the URL as Nix does.
     """
     match = _SPLIT.fullmatch(url)
     if match is None:
@@ -60,7 +60,7 @@ def split_url(url: str) -> SplitResult:
 
 
 def display_url(url: str) -> str:
-    """`FileTransferRequest::displayUri` (`filetransfer.cc`): *url* without its user and password, for a log line."""
+    """``FileTransferRequest::displayUri`` (``filetransfer.cc``): *url* without its user and password, for a log line."""
     split = split_url(url)
     if "@" not in split.netloc:
         return url
@@ -74,11 +74,11 @@ def without_password(authority: str) -> str:
 
 
 def _lenient(url: str) -> str:
-    """*url* with the back-compat fix-up of `parseURL(url, lenient=true)` (`url.cc:132`): a space or a quote in the
+    """*url* with the back-compat fix-up of ``parseURL(url, lenient=true)`` (``url.cc:132``): a space or a quote in the
     query, and a space, a quote or a caret in the fragment, percent-encoded.
 
-    Nix finds the query at the first `?` anywhere, even after a `#`, and the fragment at the first `#` after the
-    query. So a `?` after the `#` leaves the fragment as written, and a caret there stays a caret.
+    Nix finds the query at the first ``?`` anywhere, even after a ``#``, and the fragment at the first ``#`` after the
+    query. So a ``?`` after the ``#`` leaves the fragment as written, and a caret there stays a caret.
     """
     fixed, view = "", url
     before, question, after = view.partition("?")
@@ -93,8 +93,8 @@ def _lenient(url: str) -> str:
 
 
 def invalid_character(url: str) -> str | None:
-    """The first character that makes *url* no URL, as `parseURL(url, lenient=true)` (`url.cc:119`) refuses it, or
-    `None`. A `%` that two hex digits do not follow is one: boost refuses it in every part of a URL."""
+    """The first character that makes *url* no URL, as ``parseURL(url, lenient=true)`` (``url.cc:119``) refuses it, or
+    ``None``. A ``%`` that two hex digits do not follow is one: boost refuses it in every part of a URL."""
     fixed = _lenient(url)
     rest, _, fragment = fixed.partition("#")
     head, _, query = rest.partition("?")
@@ -120,9 +120,9 @@ def invalid_character(url: str) -> str | None:
 
 
 def url_error(url: str) -> str | None:
-    """Why `parseURL(url, lenient=true)` (`url.cc:119`) refuses *url*, or `None` when it reads it.
+    """Why ``parseURL(url, lenient=true)`` (``url.cc:119``) refuses *url*, or ``None`` when it reads it.
 
-    Beyond `invalid_character`: the scheme, and the authority as `ParsedURL::Authority::parse` (`url.cc:20`) reads it.
+    Beyond :func:`invalid_character`: the scheme, and the authority as ``ParsedURL::Authority::parse`` (``url.cc:20``) reads it.
     """
     if (char := invalid_character(url)) is not None:
         return f"invalid character '{char}'"
@@ -136,8 +136,8 @@ def url_error(url: str) -> str | None:
 
 
 def is_file_transport(scheme: str) -> bool:
-    """Whether *scheme* reads files, as `parseUrlScheme(scheme).transport == "file"` (`url.cc:398`): `file`, and
-    `tarball+file` and its kind, where the transport follows the first `+`."""
+    """Whether *scheme* reads files, as ``parseUrlScheme(scheme).transport == "file"`` (``url.cc:398``): ``file``, and
+    ``tarball+file`` and its kind, where the transport follows the first ``+``."""
     application, plus, transport = scheme.partition("+")
     return (transport if plus else application) == "file"
 
@@ -189,18 +189,18 @@ def _authority_error(authority: str, *, is_file: bool) -> str | None:
 
 
 def query_error(query: str) -> str | None:
-    """Why `decodeQuery(query, lenient=true)` (`url.cc:277`) refuses *query*, or `None`."""
+    """Why ``decodeQuery(query, lenient=true)`` (``url.cc:277``) refuses *query*, or ``None``."""
     if (char := next((char for char in query if char not in _QUERY_CHARS), None)) is not None:
         return f"invalid character '{char}'"
     return "invalid percent escape" if _BAD_PERCENT.search(query) else None
 
 
 def decode_query(query: str) -> dict[str, str]:
-    """`decodeQuery` (`url.cc:277`): the first value of each parameter, percent-decoded.
+    """``decodeQuery`` (``url.cc:277``): the first value of each parameter, percent-decoded.
 
-    Not `urllib.parse.parse_qs`: that reads `+` as a space, and Nix keeps it, so a base64 parameter such as
-    `base64-ssh-public-host-key` survives. A parameter with no `=` is dropped, with Nix's warning. An escape of a
-    byte that is no UTF-8 (`%ba`) keeps the byte, as a lone surrogate: Nix holds the byte.
+    Not :func:`urllib.parse.parse_qs`: that reads ``+`` as a space, and Nix keeps it, so a base64 parameter such as
+    ``base64-ssh-public-host-key`` survives. A parameter with no ``=`` is dropped, with Nix's warning. An escape of a
+    byte that is no UTF-8 (``%ba``) keeps the byte, as a lone surrogate: Nix holds the byte.
     """
     result: dict[str, str] = {}
     for param in query.split("&") if query else ():

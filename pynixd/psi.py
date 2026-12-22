@@ -5,6 +5,7 @@ load and available resources on Linux backends. All paths are under
 /sys/fs/cgroup/ — cgroupv2 is required, no fallback to procfs.
 
 Future directions:
+
 - Event-driven PSI: instead of polling, run a persistent SSH process that
   opens /sys/fs/cgroup/{cpu,memory,io}.pressure with O_RDWR, writes trigger
   thresholds (e.g. "some 150000 1000000"), and poll()s on the fds. On trigger
@@ -128,13 +129,13 @@ class DiskSpace:
     free_bytes: int
     total_bytes: int
     floor_bytes: int = 0
-    """Free space under which the host's own Nix collects garbage as it builds: its `min-free`. 0: it never does.
+    """Free space under which the host's own Nix collects garbage as it builds: its ``min-free``. 0: it never does.
 
     That collection holds the GC lock while it traces roots, and every build on the host waits for it.
     A host with little room over its floor ran one before nearly every build (sg1-n1, 2026-11-19).
     """
     room_bytes: int | None = None
-    """Free space plus what a full collection could free, less the floor, at the last GC plan; `None` before one.
+    """Free space plus what a full collection could free, less the floor, at the last GC plan; ``None`` before one.
 
     An upper bound: the reclaimable part counts NAR bytes, and a compressing filesystem frees fewer.
     So only its low end is a fact: a store with little room has little lasting capacity, however
@@ -142,7 +143,7 @@ class DiskSpace:
     nixidae/nixidae#1527.
     """
     room_age_s: float | None = None
-    """Seconds since the plan `room_bytes` comes from."""
+    """Seconds since the plan :attr:`room_bytes` comes from."""
 
     @classmethod
     def from_statvfs(cls, stat: os.statvfs_result, floor_bytes: int = 0) -> DiskSpace:
@@ -162,10 +163,10 @@ class ReclaimSample:
     free_bytes: int
     reclaimable_bytes: int
     at: float
-    """`time.monotonic()` of the plan."""
+    """:func:`time.monotonic` of the plan."""
 
     def room(self, floor_bytes: int, now: float) -> tuple[int, float]:
-        """`(room_bytes, room_age_s)` over *floor_bytes*, as of *now*."""
+        """``(room_bytes, room_age_s)`` over *floor_bytes*, as of *now*."""
         return self.free_bytes + self.reclaimable_bytes - floor_bytes, now - self.at
 
 
@@ -173,20 +174,20 @@ class ReclaimSample:
 class CgroupMemory:
     """The memory the store's builds may use: the cgroup they run in, under its own and its ancestors' limits.
 
-    sg1 caps `nix-daemon.service` at `MemoryHigh=20G` with 57 of 125 GB free on the host. Builds thrashed in the cap,
+    sg1 caps ``nix-daemon.service`` at ``MemoryHigh=20G`` with 57 of 125 GB free on the host. Builds thrashed in the cap,
     and the host's figures read as plenty of room (nixidae/nixidae#1568).
     """
 
     limit_bytes: int | None
-    """The `memory.high` or `memory.max` that leaves the least room, over the cgroup and its ancestors; `None`: no
+    """The ``memory.high`` or ``memory.max`` that leaves the least room, over the cgroup and its ancestors; ``None``: no
     level has one, and the host's memory bounds the builds."""
     available_bytes: int | None
     """That limit less what its cgroup holds and cannot reclaim. Page cache counts as free, so a cgroup full of
-    cache is not full; `shmem` counts as held, because with no swap it stays."""
+    cache is not full; ``shmem`` counts as held, because with no swap it stays."""
     pressure: PsiMetric | None = None
-    """The build cgroup's own `memory.pressure`."""
+    """The build cgroup's own ``memory.pressure``."""
     io_pressure: PsiMetric | None = None
-    """The build cgroup's own `io.pressure`."""
+    """The build cgroup's own ``io.pressure``."""
 
 
 @dataclass
@@ -234,11 +235,11 @@ class SystemHealth:
 
     @property
     def memory_full(self) -> float | None:
-        """PSI `memory` `full` `avg10` of the builds' cgroup, else of the host.
+        """PSI ``memory`` ``full`` ``avg10`` of the builds' cgroup, else of the host.
 
         A cgroup's PSI counts its own tasks' stalls whatever the cause: a cap, or other cgroups that starve the host.
         The host's figure adds only tasks that are not builds. On dynhetz, idle sessions swapping pages back in held
-        host `full avg10` at 1-5 % while the build cgroup stalled 0.29 s in 27 min (nixidae/nixidae#1808).
+        host ``full avg10`` at 1-5 % while the build cgroup stalled 0.29 s in 27 min (nixidae/nixidae#1808).
         """
         if self.build_memory is not None and self.build_memory.pressure is not None:
             return self.build_memory.pressure.full_avg10
@@ -246,7 +247,7 @@ class SystemHealth:
 
     @property
     def io_full(self) -> float | None:
-        """PSI `io` `full` `avg10` of the builds' cgroup, else of the host.
+        """PSI ``io`` ``full`` ``avg10`` of the builds' cgroup, else of the host.
 
         The host's figure counts every task's IO stalls, builds or not. On dynhetz it dropped the limit from 32 to 1
         under a load test that averaged two builds (nixidae/nixidae#1808).
@@ -257,7 +258,7 @@ class SystemHealth:
 
 
 def parse_loadavg(text: str) -> float:
-    """The 1-minute load average from `/proc/loadavg`."""
+    """The 1-minute load average from ``/proc/loadavg``."""
     return float(text.split()[0])
 
 
@@ -375,7 +376,7 @@ def parse_psi_line(line: str) -> tuple[str, dict[str, float]]:
 
 
 def parse_psi_resource(text: str) -> PsiMetric:
-    """One resource's pressure file: a `some` line and a `full` line."""
+    """One resource's pressure file: a ``some`` line and a ``full`` line."""
     metric = PsiMetric()
     for line in text.splitlines():
         if not line.strip():
@@ -389,13 +390,13 @@ def parse_psi_resource(text: str) -> PsiMetric:
 
 
 def parse_memory_limit(text: str) -> int | None:
-    """A cgroup's `memory.high` or `memory.max`: bytes, or `None` for `max`."""
+    """A cgroup's ``memory.high`` or ``memory.max``: bytes, or ``None`` for ``max``."""
     value = text.strip()
     return None if value == "max" else int(value)
 
 
 def parse_memory_stat(text: str) -> dict[str, int]:
-    """A cgroup's `memory.stat`, by name, in bytes."""
+    """A cgroup's ``memory.stat``, by name, in bytes."""
     fields: dict[str, int] = {}
     for line in text.splitlines():
         parts = line.split()
@@ -406,14 +407,15 @@ def parse_memory_stat(text: str) -> dict[str, int]:
 
 
 def reclaimable_bytes(stat: dict[str, int]) -> int:
-    """What a cgroup's memory reclaim can free without swap: page cache other than `shmem`, and reclaimable slab."""
+    """What a cgroup's memory reclaim can free without swap: page cache other than ``shmem``, and reclaimable slab."""
     return stat.get("file", 0) - stat.get("shmem", 0) + stat.get("slab_reclaimable", 0)
 
 
 def parse_psi_output(text: str) -> PsiSnapshot:
     """Parse concatenated output of cat /proc/pressure/{cpu,memory,io}.
 
-    Expected format (6 or 7 lines — cpu has no 'full' line on older kernels):
+    Expected format (6 or 7 lines — cpu has no 'full' line on older kernels)::
+
         some avg10=X avg60=Y avg300=Z total=N   <- cpu some
         [full avg10=X avg60=Y avg300=Z total=N]  <- cpu full (kernel 5.13+)
         some avg10=X avg60=Y avg300=Z total=N   <- memory some

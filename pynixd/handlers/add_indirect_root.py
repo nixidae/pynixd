@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 class AddIndirectRootHandler(Handler):
-    """Server handler for AddIndirectRoot. Nix allows it to every client, `daemon.cc:694`."""
+    """Server handler for AddIndirectRoot. Nix allows it to every client, ``daemon.cc:694``."""
 
     op: ClassVar[int] = 12
 

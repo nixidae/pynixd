@@ -21,7 +21,7 @@ class AddPermRootHandler(Handler):
     op: ClassVar[int] = 47
 
     async def handle(self, ctx: RequestContext) -> object | None:
-        """Add the root for a trusted client; refuse and close for any other, as `daemon.cc:680` does."""
+        """Add the root for a trusted client; refuse and close for any other, as ``daemon.cc:680`` does."""
         if ctx.role < Role.ADMIN:
             raise ClosingError(
                 "you are not privileged to create perm roots\n\n"

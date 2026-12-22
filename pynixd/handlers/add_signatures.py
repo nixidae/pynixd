@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 class AddSignaturesHandler(Handler):
-    """Server handler for AddSignatures. Nix allows it to every client, `daemon.cc:904`."""
+    """Server handler for AddSignatures. Nix allows it to every client, ``daemon.cc:904``."""
 
     op: ClassVar[int] = 37
 

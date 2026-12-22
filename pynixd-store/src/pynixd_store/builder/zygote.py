@@ -1,15 +1,15 @@
-"""The zygote: `python -m pynixd_store.builder.zygote REQUESTS_FD PARENT_PID`, which forks a sandbox helper per build.
+"""The zygote: ``python -m pynixd_store.builder.zygote REQUESTS_FD PARENT_PID``, which forks a sandbox helper per build.
 
 The helper's imports took 564 ms of CPU in a test guest, against 5 ms for a fork of a process that holds them
 (nixidae/nixidae#1590). pynixd runs threads and never forks itself; this process is single-threaded and runs no event
-loop, so its fork is safe. It runs on `selectors`: a forked child starts its own anyio loop.
+loop, so its fork is safe. It runs on :mod:`selectors`: a forked child starts its own anyio loop.
 
-`helpers.py` holds pynixd's end. A request is a JSON line on *REQUESTS_FD* that carries the build's descriptors. The
+``helpers.py`` holds pynixd's end. A request is a JSON line on *REQUESTS_FD* that carries the build's descriptors. The
 answer goes on the build's own socket: the helper's pid with a pidfd, then its wait status. pynixd signals the helper
 through the pidfd, which no later process can take over.
 
 The helper's parent is this process, and this process' parent is pynixd. Each dies with its parent
-(`PR_SET_PDEATHSIG`), so a killed pynixd leaves no build behind.
+(``PR_SET_PDEATHSIG``), so a killed pynixd leaves no build behind.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def _close_all_but(keep: set[int]) -> None:
 
 
 def _become_helper(spec_file: str, zygote: int, terminal: int, status_fd: int, control_fd: int | None) -> NoReturn:
-    """Run the helper in this forked process, as `python -m pynixd_store.builder.child` does, and never return."""
+    """Run the helper in this forked process, as ``python -m pynixd_store.builder.child`` does, and never return."""
     try:
         # An ignored signal stays ignored across the builder's exec.
         signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -83,7 +83,7 @@ def _remove(paths: list[str], zygote: int) -> NoReturn:
 
 
 def _start(request: ForkRequest, fds: list[int]) -> _Running | None:
-    """Fork a helper for *request*; `None` when the kernel refuses, which the build's socket is told."""
+    """Fork a helper for *request*; ``None`` when the kernel refuses, which the build's socket is told."""
     answers_fd, *others = fds
     answers = socket.socket(fileno=answers_fd)
     zygote = os.getpid()

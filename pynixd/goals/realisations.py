@@ -1,19 +1,19 @@
 """The output path that a realisation names, and not the derivation.
 
-`Store::queryPartialDerivationOutputMap` answers the path of each output of a
+``Store::queryPartialDerivationOutputMap`` answers the path of each output of a
 derivation. For an input-addressed output the derivation names that path. For
 a deferred, floating or impure output the derivation names nothing, and the
 store answers instead: a realisation maps
-`DrvOutput{staticOutputHashes(drv)[name], name}` to the path that the build
+``DrvOutput{staticOutputHashes(drv)[name], name}`` to the path that the build
 made.
 
 **A derivation that names no output path is not therefore unbuilt.** Two goals
 of pynixd read the derivation alone and drew that conclusion, and each one was
 wrong in its own way:
 
-- `EnsureDerivedPathGoal` built the derivation again. Issue nixidae/nixidae#224.
-- `QueryMissingPlanGoal` answered `willBuild`, and `nix-daemon` answers an
-  empty set, because `misc.cc:217` reads the same map and finds every output
+- :class:`EnsureDerivedPathGoal` built the derivation again. Issue nixidae/nixidae#224.
+- :class:`QueryMissingPlanGoal` answered ``willBuild``, and ``nix-daemon`` answers an
+  empty set, because ``misc.cc:217`` reads the same map and finds every output
   valid.
 
 Issue nixidae/nixidae#214.
@@ -51,12 +51,12 @@ async def realisations_of(
     store: Store,
     drv_path: StorePath,
 ) -> dict[str, Realisation] | None:
-    """The realisation of each wanted output, keyed by its `DrvOutput` id.
+    """The realisation of each wanted output, keyed by its :class:`DrvOutput` id.
 
-    The id is `sha256:<digest>!<output name>`, which is the string form that
-    `DrvOutput::to_string` writes and the wire carries.
+    The id is ``sha256:<digest>!<output name>``, which is the string form that
+    ``DrvOutput::to_string`` writes and the wire carries.
 
-    Answers `None` when any wanted output has no realisation, and also when
+    Answers ``None`` when any wanted output has no realisation, and also when
     the closure gives no hash. A dynamic input derivation does that, and so
     does an input derivation that the store does not hold. The caller then
     knows nothing about the outputs, and it must not read the empty answer as
@@ -91,11 +91,11 @@ async def realisations_of(
 class RealisationSearch:
     """What the substituters answered for the wanted outputs.
 
-    *found* is `None` when an output has no realisation. *substituter_failed*
+    *found* is ``None`` when an output has no realisation. *substituter_failed*
     says that a substituter failed while no other one held that output: Nix's
-    `DrvOutputSubstitutionGoal` then ends `ecFailed`, not `ecNoSubstituters`
-    (`drv-output-substitution-goal.cc:84`, `:106`), and the derivation goal fails
-    without `--fallback` (`derivation-goal.cc:124`).
+    ``DrvOutputSubstitutionGoal`` then ends ``ecFailed``, not ``ecNoSubstituters``
+    (``drv-output-substitution-goal.cc:84``, ``:106``), and the derivation goal fails
+    without ``--fallback`` (``derivation-goal.cc:124``).
     """
 
     found: dict[str, Realisation] | None
@@ -113,12 +113,12 @@ async def substitutable_realisations(
 ) -> RealisationSearch:
     """The realisation of each wanted output, from the first of *substituters* that holds it.
 
-    `DrvOutputSubstitutionGoal::init` (`drv-output-substitution-goal.cc:30`)
-    and `queryMissing` (`misc.cc:250`) ask the substituters in priority order
+    ``DrvOutputSubstitutionGoal::init`` (``drv-output-substitution-goal.cc:30``)
+    and ``queryMissing`` (``misc.cc:250``) ask the substituters in priority order
     and take the first answer; a tie keeps the listed order. A substituter
     that fails is skipped, as Nix prints the error and goes on. The ids are
-    those `realisations_of` gives.
-    *by_path* is the layout of the local store's Nix (`BinaryCacheStore.query_realisation`).
+    those :func:`realisations_of` gives.
+    *by_path* is the layout of the local store's Nix (:meth:`BinaryCacheStore.query_realisation`).
     """
     names = sorted(wanted)
     if not names:

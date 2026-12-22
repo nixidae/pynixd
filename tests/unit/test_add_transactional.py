@@ -15,6 +15,7 @@ import pytest
 
 from pynixd_store.add import add_dump
 from pynixd_store.content_address import Method
+from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
 from tests.unit.test_import_off_loop import CONFIG, PATH, _engine, _info, _pieces, _tree
 
@@ -64,7 +65,7 @@ async def test_a_durable_store_syncs_every_file_and_the_store_dir_before_the_row
 
         _wrap_commit(engine, mark)
         _record_fsyncs(monkeypatch, events)
-        await engine.add_to_store(_info(nar), Pieces(_pieces(nar)), repair=False)
+        await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
         real = engine.layout.real_path(PATH)
 
     assert "commit" in events
@@ -80,7 +81,7 @@ async def test_a_store_without_fsync_metadata_syncs_no_file(tmp_path: Path, monk
     async with _engine(tmp_path / "root") as engine:
         engine._read_config = lambda: _async(_with(**{"fsync-store-paths": False, "fsync-metadata": False}))
         _record_fsyncs(monkeypatch, events)
-        await engine.add_to_store(_info(nar), Pieces(_pieces(nar)), repair=False)
+        await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
     assert events == []
 
 
@@ -93,7 +94,7 @@ async def test_a_failed_registration_leaves_no_files(tmp_path: Path) -> None:
     async with _engine(tmp_path / "root") as engine:
         _wrap_commit(engine, _failing)
         with pytest.raises(RuntimeError, match="refused the row"):
-            await engine.add_to_store(_info(nar), Pieces(_pieces(nar)), repair=False)
+            await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
         assert not await engine.is_valid_path_uncached(str(PATH))
         assert not os.path.lexists(engine.layout.real_path(PATH))
 
@@ -103,7 +104,7 @@ async def test_a_nar_that_breaks_off_leaves_no_files_and_no_row(tmp_path: Path) 
     nar = _tree(tmp_path / "src")
     async with _engine(tmp_path / "root") as engine:
         with pytest.raises(Exception):  # noqa: B017, PT011 -- the reader's own error, whichever it is
-            await engine.add_to_store(_info(nar), Pieces(_pieces(nar[: len(nar) // 2])), repair=False)
+            await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar[: len(nar) // 2]))), repair=False)
         assert not await engine.is_valid_path_uncached(str(PATH))
         assert not os.path.lexists(engine.layout.real_path(PATH))
         left = [entry.name for entry in engine.layout.real_store_dir.iterdir() if not entry.name.endswith(".lock")]
@@ -140,7 +141,7 @@ async def test_a_cancel_during_registration_keeps_the_row_and_the_files(tmp_path
         async with anyio.create_task_group() as tg:
 
             async def add() -> None:
-                await engine.add_to_store(_info(nar), Pieces(_pieces(nar)), repair=False)
+                await engine.add_to_store(_info(nar), Nar(Pieces(_pieces(nar))), repair=False)
 
             tg.start_soon(add)
             await committing.wait()

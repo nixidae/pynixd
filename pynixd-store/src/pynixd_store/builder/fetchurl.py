@@ -1,10 +1,10 @@
-"""`builtin:fetchurl` (`builtins/fetchurl.cc`) in the sandbox helper, over the libcurl that Nix uses.
+"""``builtin:fetchurl`` (``builtins/fetchurl.cc``) in the sandbox helper, over the libcurl that Nix uses.
 
-The helper runs this inside the chroot as the sandbox user, as `runChild` runs a
-builtin (`unix/build/derivation-builder.cc:994`). The transfer is a port of
-`curlFileTransfer::TransferItem` (`filetransfer.cc`): its curl options, its
+The helper runs this inside the chroot as the sandbox user, as ``runChild`` runs a
+builtin (``unix/build/derivation-builder.cc:994``). The transfer is a port of
+``curlFileTransfer::TransferItem`` (``filetransfer.cc``): its curl options, its
 error classes, its retries and its messages. Its log is Nix's JSON logger
-(`logging.cc:226`), which the parent reads as `@nix` lines.
+(``logging.cc:226``), which the parent reads as ``@nix`` lines.
 
 Every module this one needs loads at import: inside the chroot no library or
 Python file is left to load.
@@ -40,12 +40,12 @@ RES_PROGRESS = 105
 LVL_WARN = 1
 LVL_TALKATIVE = 4
 ANSI_WARNING = "\x1b[35;1m"
-"""`ANSI_WARNING` (`terminal.hh`): Nix's warnings are magenta."""
+"""``ANSI_WARNING`` (``terminal.hh``): Nix's warnings are magenta."""
 
-#: `successfulStatuses` (`filetransfer.cc:218`); 0 is a protocol with no HTTP status.
+#: ``successfulStatuses`` (``filetransfer.cc:218``); 0 is a protocol with no HTTP status.
 SUCCESS = frozenset({200, 201, 204, 206, 304, 0})
 
-#: The curl codes `finish` (`filetransfer.cc:852`) gives up on at once.
+#: The curl codes ``finish`` (``filetransfer.cc:852``) gives up on at once.
 HOPELESS = frozenset(
     {
         pycurl.E_FAILED_INIT,
@@ -70,7 +70,7 @@ STATUS_LINE = re.compile(r"HTTP/[^ ]+ +([0-9]+)(.*)", re.IGNORECASE | re.DOTALL)
 
 
 #: The libcurl that pycurl loaded. On Linux dlopen by soname answers the loaded copy. On darwin a symbol looked up
-#: through pycurl's own image comes from what pycurl links: the process also holds `/usr/lib/libcurl.4.dylib`, an
+#: through pycurl's own image comes from what pycurl links: the process also holds ``/usr/lib/libcurl.4.dylib``, an
 #: older curl whose messages differ ("Couldn't connect to server").
 _libcurl = ctypes.CDLL(pycurl.__file__ if sys.platform == "darwin" else "libcurl.so.4")
 _libcurl.curl_easy_strerror.restype = ctypes.c_char_p
@@ -79,7 +79,7 @@ _libc = ctypes.CDLL(None, use_errno=True)
 
 
 class TransferError(Exception):
-    """`FileTransferError`: *kind* is `FileTransfer::Error`, and the text is the message."""
+    """``FileTransferError``: *kind* is ``FileTransfer::Error``, and the text is the message."""
 
     def __init__(self, kind: str, message: str) -> None:
         super().__init__(message)
@@ -88,15 +88,15 @@ class TransferError(Exception):
         self.traces: tuple[str, ...] = ()
 
 
-#: A `nix::Error`: `builtinFetchurl` tries the next mirror after one, and `writeFile` adds its trace to one.
+#: A ``nix::Error``: ``builtinFetchurl`` tries the next mirror after one, and ``writeFile`` adds its trace to one.
 NixError = (TransferError, s3_url.S3URLError)
 
-#: `warnOnce` (`s3-url.cc:146`) warns once in a process, and the helper is one process for one build.
+#: ``warnOnce`` (``s3-url.cc:146``) warns once in a process, and the helper is one process for one build.
 _warned_dotted_bucket = False
 
 
 def preload_nss() -> None:
-    """`preloadNSS` (`globals.cc:537`): resolve hosts through files and DNS, fixed before the chroot.
+    """``preloadNSS`` (``globals.cc:537``): resolve hosts through files and DNS, fixed before the chroot.
 
     In the chroot glibc can load no NSS module, and nscd is out of reach.
     """
@@ -108,12 +108,12 @@ def preload_nss() -> None:
 
 
 def warning(text: str) -> str:
-    """`Logger::warn` (`logging.cc:43`)."""
+    """``Logger::warn`` (``logging.cc:43``)."""
     return f"{ANSI_WARNING}warning:{ANSI_NORMAL} {text}"
 
 
 def _write(event: dict[str, object]) -> None:
-    """`JSONLogger::write`: nlohmann's object is a sorted map, dumped compact and not ASCII-escaped."""
+    """``JSONLogger::write``: nlohmann's object is a sorted map, dumped compact and not ASCII-escaped."""
     line = "@nix " + json.dumps(event, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
     os.write(2, line.encode(errors="replace"))
 
@@ -128,7 +128,7 @@ def strerror(code: int) -> str:
 
 
 def error_kind(status: int, code: int, body: str | None) -> str:
-    """The `FileTransfer::Error` of a failed transfer (`filetransfer.cc:787`)."""
+    """The ``FileTransfer::Error`` of a failed transfer (``filetransfer.cc:787``)."""
     if s3_retryable(status, body):
         return ErrorKind.TRANSIENT
     if code == pycurl.E_FILE_COULDNT_READ_FILE:
@@ -141,7 +141,7 @@ def error_kind(status: int, code: int, body: str | None) -> str:
 
 
 def display_uri(url: str) -> str:
-    """`FileTransferRequest::displayUri` (`filetransfer.cc:1280`): *url* with no user or password in its authority."""
+    """``FileTransferRequest::displayUri`` (``filetransfer.cc:1280``): *url* with no user or password in its authority."""
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
@@ -153,7 +153,7 @@ def display_uri(url: str) -> str:
 
 
 def error_message(url: str, status: int, code: int, errbuf: str, body: str | None) -> str:
-    """The text of the `FileTransferError` that `finish` throws, and its response body (`filetransfer.cc:1471`)."""
+    """The text of the ``FileTransferError`` that ``finish`` throws, and its response body (``filetransfer.cc:1471``)."""
     if status:
         suffix = "" if code == pycurl.E_OK else f" (curl error: {strerror(code)})"
         hint = f"unable to download '{magenta(url)}': HTTP error {magenta(status)}{magenta(suffix)}"
@@ -165,7 +165,7 @@ def error_message(url: str, status: int, code: int, errbuf: str, body: str | Non
 
 
 class _S3Signing:
-    """How curl signs a request to S3 (`filetransfer.cc:1302`)."""
+    """How curl signs a request to S3 (``filetransfer.cc:1302``)."""
 
     def __init__(self, region: str, credentials: AwsCredentials | None) -> None:
         self.provider = f"aws:amz:{region}:s3"
@@ -173,7 +173,7 @@ class _S3Signing:
 
 
 def _for_s3(spec: FetchSpec, url: str) -> tuple[str, _S3Signing]:
-    """`setupForS3` (`filetransfer.cc:1294`): the HTTP URL of *url*, and its signature."""
+    """``setupForS3`` (``filetransfer.cc:1294``): the HTTP URL of *url*, and its signature."""
     global _warned_dotted_bucket  # noqa: PLW0603 -- `warnOnce`'s static flag
     parsed = s3_url.parse(url)
     https = s3_url.object_url(parsed)
@@ -192,7 +192,7 @@ def _for_s3(spec: FetchSpec, url: str) -> tuple[str, _S3Signing]:
 
 
 class _Transfer:
-    """One `TransferItem`: a GET of *url* into *sink*, retried as `maybeRetry` allows."""
+    """One ``TransferItem``: a GET of *url* into *sink*, retried as ``maybeRetry`` allows."""
 
     def __init__(
         self, spec: FetchSpec, url: str, sink: Callable[[bytes], object], s3: _S3Signing | None = None
@@ -216,7 +216,7 @@ class _Transfer:
         self.response_code = 0
 
     def _status(self) -> int:
-        """`getHTTPStatus`: the response code of HTTP and HTTPS, and 0 for other protocols."""
+        """``getHTTPStatus``: the response code of HTTP and HTTPS, and 0 for other protocols."""
         effective: str = self.curl.getinfo(pycurl.EFFECTIVE_URL)
         if effective.split(":", 1)[0].lower() not in ("http", "https"):
             return 0
@@ -224,7 +224,7 @@ class _Transfer:
         return code
 
     def _act(self) -> None:
-        """`act()`: the activity starts with the transfer, not when it is queued."""
+        """``act()``: the activity starts with the transfer, not when it is queued."""
         if self.activity is None:
             self.activity = (1 << 32) + 1
             _write(
@@ -301,7 +301,7 @@ class _Transfer:
         return 0
 
     def _setup(self) -> None:
-        """`TransferItem::init` (`filetransfer.cc:587`), the options that a GET with no body sets."""
+        """``TransferItem::init`` (``filetransfer.cc:587``), the options that a GET with no body sets."""
         c, spec = self.curl, self.spec
         c.reset()
         c.setopt(pycurl.URL, self.url)
@@ -408,7 +408,7 @@ def _download(spec: FetchSpec, url: str, sink: Callable[[bytes], object], rng: r
 
 
 def _fetch(spec: FetchSpec, out: Path, url: str, rng: random.Random) -> None:
-    """The `fetch` lambda of `builtinFetchurl`: the download, then the output in place."""
+    """The ``fetch`` lambda of ``builtinFetchurl``: the download, then the output in place."""
     if spec["unpack"]:
         # The NAR goes to a file first: `restorePath` pulls and curl pushes. A partial file is no output.
         nar = Path(spec["tmp_dir"]) / "fetchurl.nar"
@@ -438,7 +438,7 @@ def _fetch(spec: FetchSpec, out: Path, url: str, rng: random.Random) -> None:
 
 
 def run(spec: FetchSpec) -> None:
-    """`builtinFetchurl` (`builtins/fetchurl.cc:10`), after `enterChroot`. Exits the process."""
+    """``builtinFetchurl`` (``builtins/fetchurl.cc:10``), after ``enterChroot``. Exits the process."""
     try:
         tmp = Path(spec["tmp_dir"])
         if spec["netrc_data"]:
@@ -472,7 +472,7 @@ def run(spec: FetchSpec) -> None:
 
 
 def _write_private(path: Path, data: str) -> None:
-    """`writeFile(path, data, 0600)`."""
+    """``writeFile(path, data, 0600)``."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
     with open(fd, "w", encoding="utf-8", errors="surrogateescape", closefd=True) as file:
         file.write(data)

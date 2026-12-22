@@ -1,6 +1,6 @@
-"""The paths a cold tier or a stable substituter holds, in the store database: `PynixdHeldBy`. nixidae/nixidae#1417.
+"""The paths a cold tier or a stable substituter holds, in the store database: ``PynixdHeldBy``. nixidae/nixidae#1417.
 
-A store is named by its key (`Store.held_key`), not its id: the id is local configuration, and the
+A store is named by its key (:attr:`Store.held_key`), not its id: the id is local configuration, and the
 key names the bucket or cache the answer came from.
 """
 
@@ -47,7 +47,7 @@ class HeldByTables:
         return {str(row[0]) for row in rows}
 
     async def uncovered(self, stores: Collection[str], after: int = 0) -> list[tuple[int, str]]:
-        """`(id, path)` of each valid path above row *after* that none of *stores* holds, oldest first."""
+        """``(id, path)`` of each valid path above row *after* that none of *stores* holds, oldest first."""
         async with self._db.transaction() as session:
             rows = await session.fetchall(
                 session.sql.held_by.uncovered,

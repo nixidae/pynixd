@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 AGENT_DIR = ".cache/pynixd"
-"""Where `pynixd-agent` goes on a builder, relative to the login's home."""
+"""Where ``pynixd-agent`` goes on a builder, relative to the login's home."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,20 +62,20 @@ class OpenSSHConfig:
     """What OpenSSH's config files set for one host, as files that exist."""
 
     files: tuple[str, ...]
-    """The config files to hand `asyncssh`, which applies `HostName`, `User` and `Port`."""
+    """The config files to hand :mod:`asyncssh`, which applies ``HostName``, ``User`` and ``Port``."""
     known_hosts: tuple[str, ...]
     identity_files: tuple[str, ...] | None
-    """`None` when no file sets `IdentityFile`: `asyncssh` then tries `~/.ssh/id_*`, as OpenSSH does."""
+    """``None`` when no file sets ``IdentityFile``: :mod:`asyncssh` then tries ``~/.ssh/id_*``, as OpenSSH does."""
 
 
 def _present(paths: Sequence[str]) -> tuple[str, ...]:
-    """*paths* that exist, `~` expanded: OpenSSH skips a missing file, and `asyncssh` raises on one."""
+    """*paths* that exist, ``~`` expanded: OpenSSH skips a missing file, and :mod:`asyncssh` raises on one."""
     expanded = (Path(path).expanduser() for path in paths)
     return tuple(str(path) for path in expanded if path.is_file())
 
 
 def read_openssh_config(files: Sequence[str], host: str, port: int | None, username: str | None) -> OpenSSHConfig:
-    """The settings *files* give *host*, as `ssh` reads them; a missing file is skipped. Blocking: run it in a thread."""
+    """The settings *files* give *host*, as ``ssh`` reads them; a missing file is skipped. Blocking: run it in a thread."""
     present = _present(files)
     config = SSHClientConfig.load(
         None,
@@ -178,10 +178,10 @@ class SSHStore(DaemonStore):
         the circuit breaker all read it, and the resource monitor polls over
         it, so a builder that is up looks up because the socket is there.
 
-        `persistent_connection = false` gives that up on purpose, for a
-        builder that starts on demand. `create_conn` already calls
-        `ensure_ssh()`, so the connection is then made by the first thing that
-        needs it, and `_on_pool_empty` drops it once the last channel closes.
+        ``persistent_connection = false`` gives that up on purpose, for a
+        builder that starts on demand. :meth:`create_conn` already calls
+        :meth:`ensure_ssh`, so the connection is then made by the first thing that
+        needs it, and :meth:`_on_pool_empty` drops it once the last channel closes.
         Issue nixidae/nixidae#203.
         """
         if self.persistent_connection:
@@ -199,7 +199,7 @@ class SSHStore(DaemonStore):
         """Drop the SSH connection once no channel is left on it.
 
         Only when this store does not hold one on purpose. The pool reaps the
-        daemon channels, and the `asyncssh` connection underneath them belongs
+        daemon channels, and the :mod:`asyncssh` connection underneath them belongs
         to this store, so nothing else can close it -- which is why removing
         the eager connect alone was not enough. The first build would pin an
         on-demand builder awake for the lifetime of pynixd, the same defect
@@ -211,7 +211,7 @@ class SSHStore(DaemonStore):
         await self.close_ssh()
 
     def start_psi_polling(self, conn: asyncssh.SSHClientConnection) -> None:
-        """Sample the builder's host: with `pynixd-agent`, or over SFTP. Issue #98."""
+        """Sample the builder's host: with ``pynixd-agent``, or over SFTP. Issue #98."""
         if not self.monitor_enabled:
             if self.monitor is None:
                 self.monitor = DummyResourceMonitor(self.pressure_settings, self.on_pressure_sample)
@@ -246,7 +246,7 @@ class SSHStore(DaemonStore):
             fall_back()
 
     def _sftp_disk(self, conn: asyncssh.SSHClientConnection) -> Callable[[], Awaitable[DiskSpace | None]]:
-        """The builder's store filesystem over SFTP `statvfs`. nixidae/nixidae#1013."""
+        """The builder's store filesystem over SFTP :meth:`statvfs`. nixidae/nixidae#1013."""
         sftp: asyncssh.SFTPClient | None = None
 
         async def sample() -> DiskSpace | None:
@@ -421,18 +421,18 @@ class SSHStore(DaemonStore):
                 return self.conn
 
     async def _openssh_config(self) -> OpenSSHConfig | None:
-        """What `ssh_config` sets for this host; `None` without one."""
+        """What :attr:`ssh_config` sets for this host; ``None`` without one."""
         if not self.ssh_config:
             return None
         files, host, port, username = self.ssh_config, self.host, self.port, self.username
         return await anyio.to_thread.run_sync(lambda: read_openssh_config(files, host, port, username))
 
     async def _known_hosts(self, openssh: OpenSSHConfig | None = None) -> KnownHostsArg:
-        """What `asyncssh` checks the host key against: the pin, `None` for any key, else the entries for first use.
+        """What :mod:`asyncssh` checks the host key against: the pin, ``None`` for any key, else the entries for first use.
 
-        The entries are every file that exists of `known_hosts`, then *openssh*'s, then the first-use
-        record. A host they do not name is trusted on first use (`FirstUseClient`). An empty list here
-        never reaches `asyncssh`, which reads it as `~/.ssh/known_hosts` alone (nixidae/nixidae#1172).
+        The entries are every file that exists of :attr:`known_hosts`, then *openssh*'s, then the first-use
+        record. A host they do not name is trusted on first use (:class:`FirstUseClient`). An empty list here
+        never reaches :mod:`asyncssh`, which reads it as ``~/.ssh/known_hosts`` alone (nixidae/nixidae#1172).
         """
         if self.host_public_key is not None:
             return ([asyncssh.import_public_key(self.host_public_key)], [], [], [], [], [], [])
@@ -492,18 +492,18 @@ class SSHSubprocessStore(SSHStore):
     """
 
     MAX_CONNECTIONS: int = SSHD_DEFAULT_MAX_SESSIONS - 2
-    """Every connection here is `create_process`, which is an SSH **session**
-    channel, and `sshd` permits ten of those per network connection.
+    """Every connection here is :meth:`create_process`, which is an SSH **session**
+    channel, and ``sshd`` permits ten of those per network connection.
 
-    The inherited 64 let six times that through, and `sshd` does not queue the
-    extra ones -- it refuses them with `OPEN_REQUEST_SESSION_FAILED`, which
-    `_send_probe` does not catch, so the store goes into a 300 second
+    The inherited 64 let six times that through, and ``sshd`` does not queue the
+    extra ones -- it refuses them with :data:`OPEN_REQUEST_SESSION_FAILED`, which
+    :meth:`_send_probe` does not catch, so the store goes into a 300 second
     cooldown. Issue #43, found while bounding the probe in #15.
 
-    Two below the ceiling: the monitor holds one session (`pynixd-agent`,
+    Two below the ceiling: the monitor holds one session (``pynixd-agent``,
     or the SFTP poller), and one stays free for a session somebody else
     opens on the same connection. The agent's one-time upload borrows that
-    free one. It stays above `PROBE_CONCURRENCY`: the probe's
+    free one. It stays above :data:`PROBE_CONCURRENCY`: the probe's
     builds are pool connections too, and a pool no wider than the probe would
     let a probe block every other caller."""
 
@@ -561,7 +561,7 @@ class SSHSubprocessStore(SSHStore):
         return conn
 
     def track_process(self, proc: asyncssh.SSHClientProcess[bytes]) -> None:
-        """Keep *proc* for `close`, and drop each process whose channel has closed.
+        """Keep *proc* for :meth:`close`, and drop each process whose channel has closed.
 
         A pool connection has a process, and a pool closes connections all the time: a store kept all 16,586 of a
         Chromium build's, each with its channel, streams and logger, and the garbage collector walked every one.
@@ -586,10 +586,10 @@ _DAEMON_SOCKET_PATH = Path("/nix/var/nix/daemon-socket/socket")
 class SSHSocketStore(SSHStore):
     """Persistent SSH connection, tunnels to remote Unix socket.
 
-    Keeps the inherited `MAX_CONNECTIONS`. `open_unix_connection` is a
-    forwarded channel, not a session, and `sshd_config(5)` says `MaxSessions`
+    Keeps the inherited :attr:`MAX_CONNECTIONS`. :meth:`open_unix_connection` is a
+    forwarded channel, not a session, and ``sshd_config(5)`` says ``MaxSessions``
     at 0 still permits forwarding. So the ceiling that bounds
-    `SSHSubprocessStore` does not apply here. Issue #43.
+    :class:`SSHSubprocessStore` does not apply here. Issue #43.
     """
 
     def __init__(self, spec: SSHSocketStoreSpec) -> None:

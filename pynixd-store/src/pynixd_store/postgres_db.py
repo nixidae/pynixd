@@ -4,9 +4,9 @@ A daemonless pynixd serves a store whose database is a PostgreSQL database, so t
 instances can serve one store.
 
 Every connection is in autocommit mode. A plain read then holds no transaction, and no connection
-waits idle in one; a write opens its own with `BEGIN`. A statement's text always goes through
-psycopg's placeholder parser, because the parameters default to `()` and not to `None`: a literal
-`%` in a statement is `%%`.
+waits idle in one; a write opens its own with ``BEGIN``. A statement's text always goes through
+psycopg's placeholder parser, because the parameters default to ``()`` and not to ``None``: a literal
+``%`` in a statement is ``%%``.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ _POOL_CLOSE_SECONDS = 5.0
 
 @contextmanager
 def translated() -> Iterator[None]:
-    """psycopg's errors as `DatabaseError`; the pool's own (`PoolTimeout`, `PoolClosed`) are psycopg's too."""
+    """psycopg's errors as :exc:`DatabaseError`; the pool's own (:exc:`PoolTimeout`, :exc:`PoolClosed`) are psycopg's too."""
     try:
         yield
     except psycopg.Error as exc:
@@ -46,7 +46,7 @@ def translated() -> Iterator[None]:
 
 
 class PostgresSession:
-    """A `Session` over one psycopg connection in autocommit mode."""
+    """A :class:`Session` over one psycopg connection in autocommit mode."""
 
     def __init__(self, conn: psycopg.AsyncConnection, sql: Statements) -> None:
         self._conn = conn
@@ -74,7 +74,7 @@ class PostgresSession:
                 await cursor.executemany(sql, rows)
 
     async def insert(self, sql: str, params: Params = ()) -> int:
-        """*sql* ends in `RETURNING id`: PostgreSQL has no last row id."""
+        """*sql* ends in ``RETURNING id``: PostgreSQL has no last row id."""
         row = await self.fetchone(sql, params)
         if row is None:
             raise DatabaseError(f"the statement added no row: {sql.strip()}")
@@ -97,7 +97,7 @@ class PostgresSession:
 
 
 class PostgresSyncSession:
-    """A `SyncSession` over one synchronous psycopg connection in autocommit mode."""
+    """A :class:`SyncSession` over one synchronous psycopg connection in autocommit mode."""
 
     def __init__(self, conn: psycopg.Connection, sql: Statements) -> None:
         self._conn = conn
@@ -135,7 +135,7 @@ class PostgresSyncSession:
 
 
 class PostgresDatabase:
-    """The `Database` of one PostgreSQL database: connections of their own, outside the pool."""
+    """The :class:`Database` of one PostgreSQL database: connections of their own, outside the pool."""
 
     def __init__(self, conninfo: str, sql: Statements) -> None:
         self.conninfo = conninfo
@@ -143,7 +143,7 @@ class PostgresDatabase:
 
     @asynccontextmanager
     async def snapshot(self) -> AsyncIterator[Session]:
-        """`REPEATABLE READ`, and not `READ ONLY`: a read-only transaction refuses `CREATE TEMP TABLE`."""
+        """``REPEATABLE READ``, and not ``READ ONLY``: a read-only transaction refuses ``CREATE TEMP TABLE``."""
         with translated():
             conn = await psycopg.AsyncConnection.connect(self.conninfo, autocommit=True)
         try:
@@ -173,9 +173,9 @@ async def _discard_temporary_tables(conn: psycopg.AsyncConnection[Any]) -> None:
 
 
 class PostgresBackend:
-    """The engine half of `LocalStoreDB` for a PostgreSQL database: a pool of autocommit connections.
+    """The engine half of :class:`LocalStoreDB` for a PostgreSQL database: a pool of autocommit connections.
 
-    `open` fills the pool and fails when the server does not answer. A store whose database is
+    :meth:`open` fills the pool and fails when the server does not answer. A store whose database is
     PostgreSQL has no other database to fall back to, so it does not start.
     """
 
@@ -184,7 +184,7 @@ class PostgresBackend:
         self.sql = sql
         self.open_seconds = open_seconds
         self.synchronous: str | None = None
-        """Not read: PostgreSQL has no `pragma synchronous`, and the server's own `synchronous_commit` stands."""
+        """Not read: PostgreSQL has no ``pragma synchronous``, and the server's own ``synchronous_commit`` stands."""
         # The pool runs its workers as asyncio tasks of its own (`psycopg_pool/pool_async.py`):
         # no task group of pynixd owns them, and `close` ends them.
         self._pool = AsyncConnectionPool(
@@ -207,9 +207,9 @@ class PostgresBackend:
 
     @asynccontextmanager
     async def connection(self) -> AsyncIterator[Session]:
-        """One pooled connection. `putconn` rolls back what a block leaves open, and drops a broken connection.
+        """One pooled connection. :meth:`putconn` rolls back what a block leaves open, and drops a broken connection.
 
-        Not `pool.connection()`: it returns the connection in an unshielded `finally`, and a cancellation there loses
+        Not :meth:`pool.connection`: it returns the connection in an unshielded ``finally``, and a cancellation there loses
         the connection.
         """
         with translated():
@@ -224,7 +224,7 @@ class PostgresBackend:
         return PostgresDatabase(self.conninfo, self.sql)
 
     def sync_reader(self) -> None:
-        """None: a session's reads go through the pool. `SyncReader` exists to skip SQLite's thread hop."""
+        """None: a session's reads go through the pool. :class:`SyncReader` exists to skip SQLite's thread hop."""
         return
 
     async def probe(self) -> None:

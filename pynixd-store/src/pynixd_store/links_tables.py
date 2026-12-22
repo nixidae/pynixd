@@ -1,7 +1,7 @@
-"""The `.links` entry of each inode, in the store database: `PynixdLink`. nixidae/nixidae#1937.
+"""The ``.links`` entry of each inode, in the store database: ``PynixdLink``. nixidae/nixidae#1937.
 
-An index the collector reads in place of a listing of `.links`. Every failure here is a missing row, never an
-error of the operation that wrote or read it: the collector lists `.links` for each inode it finds no row for.
+An index the collector reads in place of a listing of ``.links``. Every failure here is a missing row, never an
+error of the operation that wrote or read it: the collector lists ``.links`` for each inode it finds no row for.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ _BACKFILL_ROWS = 50_000
 
 
 _NAME_LEN = 52
-"""A SHA-256 in Nix32: the name of every entry `optimise` makes."""
+"""A SHA-256 in Nix32: the name of every entry :mod:`optimise` makes."""
 _NIX32 = frozenset(NIX32_CHARS)
 
 
@@ -54,7 +54,7 @@ class LinkTables:
         return db.active and not db.read_only and db.schema.usable
 
     async def record(self, links: Collection[tuple[int, str]]) -> None:
-        """Each `(inode, name)` of an entry a placement created."""
+        """Each ``(inode, name)`` of an entry a placement created."""
         if not links or not self.usable:
             return
         try:
@@ -99,7 +99,7 @@ class LinkTables:
         return None if row is None else int(row[0])
 
     def record_all(self, links: Iterable[tuple[int, str]]) -> None:
-        """`record` from a worker thread, for a whole listing: one transaction per `_BACKFILL_ROWS`."""
+        """:meth:`record` from a worker thread, for a whole listing: one transaction per :data:`_BACKFILL_ROWS`."""
         if not self.usable:
             return
         try:

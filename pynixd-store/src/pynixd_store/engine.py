@@ -1,8 +1,8 @@
-"""pynixd's local store, apart from the daemon: Nix's `LocalStore` (`docs/design/store-engine.md`).
+"""pynixd's local store, apart from the daemon: Nix's ``LocalStore`` (``docs/design/store-engine.md``).
 
 The engine owns the store's layout, its database, the settings it reads and
 its temporary roots. Its methods take plain types: a store path, a
-`ValidPathInfo`, a `Source`. It reads no wire request and holds no daemon
+:class:`ValidPathInfo`, a :class:`Source`. It reads no wire request and holds no daemon
 connection; what it needs of the daemon (its settings) and of the cache
 above it (a path that changed) come in as callables.
 """
@@ -22,7 +22,7 @@ from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
-from . import add, collect, nar_fs, optimise, register, roots, verify
+from . import add, collect, manifest, nar_fs, optimise, register, roots, verify
 from .active_builds import ActiveBuilds
 from .collector import Collection
 from .content import DiskContent, PutOptions, dump_tree
@@ -35,6 +35,8 @@ from .local_store_db import LocalStoreDB
 from .lower import Lower, LowerKind, LowerPathNeedsSync
 from .nix_config import nix_at_least
 from .nix_tables import path_info
+from .open_delta import OpenDelta, open_delta
+from .payload import Nar
 from .temp_roots import GC_SOCKET_PATH, RootWriter, TempRoots
 from .utils import nix32_encode
 
@@ -47,6 +49,7 @@ if TYPE_CHECKING:
     from .content_address import Method
     from .drv_parser import Derivation
     from .local_store_db import SyncReader
+    from .payload import Payload
     from .source import Source
     from .store_layout import StoreLayout
 
@@ -58,7 +61,7 @@ log = structlog.get_logger(__name__)
 
 
 def hashes_self_reference_positions(nix_version: str) -> bool:
-    """Whether a Nix of *nix_version* hashes the offset of each self-reference: from 2.35 (`add.HashModulo`).
+    """Whether a Nix of *nix_version* hashes the offset of each self-reference: from 2.35 (:class:`add.HashModulo`).
 
     A version that does not parse counts as a new one.
     """
@@ -94,9 +97,9 @@ class StoreEngine:
         #: Where the store's bytes are; a store directory on this machine unless the owner passes another.
         self.content: Content = content if content is not None else DiskContent(layout)
         self.content.attach(self)
-        #: A read-only store under this one, consulted after this store's own catalog (`Lower`).
+        #: A read-only store under this one, consulted after this store's own catalog (:class:`Lower`).
         self.lower = lower
-        #: The thread that writes the store's temporary roots; its owner runs it (`LocalHost`).
+        #: The thread that writes the store's temporary roots; its owner runs it (:class:`LocalHost`).
         self.roots = roots if roots is not None else RootWriter(layout.state_dir)
         #: Whether this engine may change the store. A substituter's engine and a sync reader's do not.
         self.writes = writes
@@ -107,9 +110,9 @@ class StoreEngine:
         self._on_change = on_change
         self._name = name
         self._settings: add.ImportSettings | None = None
-        #: Whether the store's Nix hashes the offset of each self-reference (`add.HashModulo`); not Nix 2.34.
+        #: Whether the store's Nix hashes the offset of each self-reference (:class:`add.HashModulo`); not Nix 2.34.
         self.hashes_self_reference_positions = True
-        #: The builds of pynixd's own builder that run now (`QueryActiveBuilds`, op 48).
+        #: The builds of pynixd's own builder that run now (``QueryActiveBuilds``, op 48).
         self.active_builds = ActiveBuilds()
 
     @property
@@ -134,7 +137,7 @@ class StoreEngine:
             self._apply_db_settings(self._config)
 
     async def nix_config(self) -> Mapping[str, Any]:
-        """The store's Nix settings, `nix config show --json`. Read once, as the daemon reads them."""
+        """The store's Nix settings, ``nix config show --json``. Read once, as the daemon reads them."""
         if self._config is None:
             self._config = await self._read_config()
             self._apply_db_settings(self._config)
@@ -147,13 +150,13 @@ class StoreEngine:
             self.db.synchronous = "NORMAL" if config["fsync-metadata"]["value"] else "OFF"
 
     async def settings(self) -> add.ImportSettings:
-        """What `addToStore` reads of the store's Nix settings."""
+        """What ``addToStore`` reads of the store's Nix settings."""
         if self._settings is None:
             self._settings = add.ImportSettings.from_nix_config(await self.nix_config())
         return self._settings
 
     async def gc_settings(self, overrides: Mapping[str, str]) -> collect.GCSettings:
-        """What `collectGarbage` reads of the settings, the session's overrides applied. Read per call: a collection is rare."""
+        """What ``collectGarbage`` reads of the settings, the session's overrides applied. Read per call: a collection is rare."""
         config = await self._read_config()
         self._apply_db_settings(config)
         return collect.GCSettings.from_nix_config(config, overrides)
@@ -164,13 +167,13 @@ class StoreEngine:
 
     @property
     def read_only(self) -> bool:
-        """A read-only store (`StoreLayout.read_only`): each write goes on until SQLite refuses its first change."""
+        """A read-only store (:attr:`StoreLayout.read_only`): each write goes on until SQLite refuses its first change."""
         return self.layout.read_only
 
     def files_of(self, path: StorePath | str) -> Path:
         """Where the files of valid *path* are, to read: a store over a lower store reads some there.
 
-        A write goes to `layout.real_path`, always this store's own directory.
+        A write goes to :meth:`layout.real_path <StoreLayout.real_path>`, always this store's own directory.
         """
         if not self.keeps_files:
             raise NoFiles(f"store {self._name} keeps no files on this machine, so '{magenta(path)}' has none here")
@@ -178,8 +181,46 @@ class StoreEngine:
             return self.lower.files_of(path)
         return self.layout.real_path(path)
 
+    async def outgoing(self, path: StorePath | str) -> manifest.Outgoing:
+        """The manifest of valid *path* with its files, for a peer that takes deltas (``docs/design/delta-transfer.md``).
+
+        Each file is named by the ``.links`` index when the index and the entry agree, and hashed otherwise. The
+        caller holds the path, as for :meth:`nar_pieces`.
+        """
+        root = self.files_of(path)
+
+        def scanned_and_inodes() -> tuple[tuple[manifest.Scanned, ...], set[int]]:
+            scanned = manifest.scan(root)
+            return tuple(scanned), manifest.file_inodes(scanned)
+
+        # A path can hold millions of files: every step that visits each one runs off the loop.
+        scanned, inodes = await anyio.to_thread.run_sync(scanned_and_inodes)
+        named = await self.db.links.named(inodes)
+        found = await anyio.to_thread.run_sync(
+            partial(manifest.manifest, scanned, links_dir=self.layout.links_dir, named=named)
+        )
+        return manifest.Outgoing(found, scanned)
+
+    async def scanned(self, path: StorePath | str) -> tuple[manifest.Scanned, ...]:
+        """The nodes of valid *path* in the order of its manifest, with no file read: what a peer's positions name."""
+        root = self.files_of(path)
+        return await anyio.to_thread.run_sync(lambda: tuple(manifest.scan(root)))
+
+    async def open_delta(self, info: ValidPathInfo, found: manifest.Manifest) -> OpenDelta:
+        """*info*'s tree from *found*, with each file this store's ``.links`` holds linked, held open for the files a
+        peer then sends (:mod:`~pynixd_store.open_delta`). The caller closes it.
+
+        The hits come from the store's own ``.links`` whatever a session asks of ``auto-optimise-store``: that option
+        decides how the add places the files it writes, and a store takes deltas only when it optimises.
+        """
+        if not self.keeps_files:
+            raise NoFiles(f"store {self._name} keeps no files on this machine, so '{magenta(info.path)}' has none here")
+        settings = await self.settings()
+        links_dir = self.layout.links_dir if settings.auto_optimise_store else None
+        return await open_delta(self.layout.real_store_dir, links_dir, info, found)
+
     async def nar_pieces(self, path: StorePath | str) -> AsyncGenerator[bytes]:
-        """The NAR of valid *path* (`Store::narFromPath`, `store-api.cc:385`): the lower store's files, or the content's."""
+        """The NAR of valid *path* (``Store::narFromPath``, ``store-api.cc:385``): the lower store's files, or the content's."""
         if self.lower is not None and self.lower.holds_files_of(path):
             pieces = dump_tree(self.lower.files_of(path))
         else:
@@ -189,13 +230,13 @@ class StoreEngine:
                 yield piece
 
     async def is_valid_path_uncached(self, path: str) -> bool:
-        """`isValidPathUncached` (`local-overlay-store.cc:143` over a lower store): the table, never the cache."""
+        """``isValidPathUncached`` (``local-overlay-store.cc:143`` over a lower store): the table, never the cache."""
         if await self.db.nix.is_valid_path(path):
             return True
         return self.lower is not None and await self._sync_from_lower([path]) == {path}
 
     async def query_path_info(self, path: str, *, reader: SyncReader | None = None) -> ValidPathInfo | None:
-        """`queryPathInfoUncached`: the info of a valid path, or `None`.
+        """``queryPathInfoUncached``: the info of a valid path, or ``None``.
 
         A session's *reader* answers first when it can. It skips a thread hop
         per query, and a closure query sends thousands of these.
@@ -212,13 +253,13 @@ class StoreEngine:
         return own
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
-        """`Store::readDerivation`: the parsed `.drv` file, or `None` when the content holds none."""
+        """``Store::readDerivation``: the parsed ``.drv`` file, or ``None`` when the content holds none."""
         if self.lower is not None and self.lower.holds_files_of(drv_path):
             return await self.lower.engine.read_derivation(drv_path)
         return await self.content.read_derivation(drv_path)
 
     async def is_valid_path(self, path: str, *, reader: SyncReader | None = None) -> bool:
-        """`isValidPathUncached`, through a session's *reader* when it can answer."""
+        """``isValidPathUncached``, through a session's *reader* when it can answer."""
         valid = reader.is_valid_path(path) if reader is not None else None
         if valid is None:
             valid = await self.db.nix.is_valid_path(path)
@@ -227,13 +268,13 @@ class StoreEngine:
         return self.lower is not None and await self._sync_from_lower([path]) == {path}
 
     async def query_all_valid_paths(self) -> set[StorePath]:
-        """`LocalStore::queryAllValidPaths` (`local-store.cc:822`)."""
+        """``LocalStore::queryAllValidPaths`` (``local-store.cc:822``)."""
         return await self.db.nix.all_valid_paths()
 
     async def query_valid_paths(self, paths: Iterable[str]) -> set[StorePath]:
-        """The valid ones of *paths*, without substitution (`Store::queryValidPaths`).
+        """The valid ones of *paths*, without substitution (``Store::queryValidPaths``).
 
-        Over a lower store it is `isValidPath` of each (`local-store.cc:844`), so it syncs too.
+        Over a lower store it is ``isValidPath`` of each (``local-store.cc:844``), so it syncs too.
         """
         if self.lower is None:
             return await self.db.nix.valid_paths(paths)
@@ -250,7 +291,7 @@ class StoreEngine:
         transaction, which leaves the same rows.
 
         Nix skips the sync when its path-info cache already holds the path
-        (`Store::isValidPath`, `store-api.cc:520`). pynixd syncs whenever the
+        (``Store::isValidPath``, ``store-api.cc:520``). pynixd syncs whenever the
         upper database lacks the path.
         """
         if self.lower is None or not paths:
@@ -273,26 +314,26 @@ class StoreEngine:
         return [path for path in paths if path in upper], [path for path in paths if path not in upper]
 
     async def query_referrers(self, path: str) -> set[StorePath]:
-        """`LocalStore::queryReferrers`: the paths whose references name *path*; both stores over a lower store.
+        """``LocalStore::queryReferrers``: the paths whose references name *path*; both stores over a lower store.
 
-        `LocalOverlayStore::queryReferrers` (`local-overlay-store.cc:161`).
+        ``LocalOverlayStore::queryReferrers`` (``local-overlay-store.cc:161``).
         """
         own = await self.db.nix.referrers(path)
         return own if self.lower is None else own | await self.lower.engine.query_referrers(path)
 
     async def query_gc_referrers(self, path: str) -> set[StorePath]:
-        """`queryGCReferrers`, and the referrers `invalidatePathChecked` reads: this store's own database alone.
+        """``queryGCReferrers``, and the referrers ``invalidatePathChecked`` reads: this store's own database alone.
 
-        An overlay store's `query_referrers` adds the lower store's; this never does (`local-overlay-store.cc:167`).
+        An overlay store's :meth:`query_referrers` adds the lower store's; this never does (``local-overlay-store.cc:167``).
         """
         return await self.db.nix.referrers(path)
 
     async def store_dir_entries(self) -> list[str]:
-        """The names in the store directory, as the collector's walk reads them (`gc.cc:829`)."""
+        """The names in the store directory, as the collector's walk reads them (``gc.cc:829``)."""
         return await self.content.entries()
 
     async def delete_store_path(self, base_name: str, shared: dict[int, int] | None = None) -> int:
-        """`LocalStore::deleteStorePath` (`local-store.cc:408`): delete one name of the store directory; the bytes freed.
+        """``LocalStore::deleteStorePath`` (``local-store.cc:408``): delete one name of the store directory; the bytes freed.
 
         A farm path's files are the farm's: this store frees nothing of them.
         *shared* gets the inode of each deleted file with more than one link.
@@ -302,12 +343,12 @@ class StoreEngine:
         return await self.content.remove(base_name, shared)
 
     async def query_valid_derivers(self, path: str) -> set[StorePath]:
-        """`LocalStore::queryValidDerivers`: the valid derivations that name *path* as an output; both stores."""
+        """``LocalStore::queryValidDerivers``: the valid derivations that name *path* as an output; both stores."""
         own = await self.db.nix.valid_derivers(path)
         return own if self.lower is None else own | await self.lower.engine.query_valid_derivers(path)
 
     async def query_path_from_hash_part(self, hash_part: str) -> StorePath | None:
-        """`LocalStore::queryPathFromHashPart` (`local-store.cc:958`): the valid path with this hash part."""
+        """``LocalStore::queryPathFromHashPart`` (``local-store.cc:958``): the valid path with this hash part."""
         prefix = f"{self.layout.store_dir}/{hash_part}"
         found = await self.db.nix.path_in_range(prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1))
         if found is None and self.lower is not None:
@@ -315,7 +356,7 @@ class StoreEngine:
         return found
 
     async def query_path_from_nar_hash(self, nar_hash: str) -> StorePath | None:
-        """A valid path whose NAR has this base-16 SHA-256 hash, or `None` when *nar_hash* is not base-16."""
+        """A valid path whose NAR has this base-16 SHA-256 hash, or ``None`` when *nar_hash* is not base-16."""
         try:
             digest = bytes.fromhex(nar_hash)
         except ValueError:
@@ -326,7 +367,7 @@ class StoreEngine:
         return found
 
     async def query_closure(self, paths: Iterable[str]) -> set[StorePath]:
-        """`computeFSClosure` of *paths* over the references."""
+        """``computeFSClosure`` of *paths* over the references."""
         if self.lower is None:
             return await self.db.nix.closure(paths)
         upper, rest = await self._split(paths)
@@ -374,8 +415,8 @@ class StoreEngine:
         """One realisation: its output path, and its signatures in Nix's order.
 
         *drv* keys the table this store's Nix reads: with *by_path*
-        (`realisation-with-path-not-hash`) the derivation's base name, else
-        the derivation's hash (`sha256:<hex>`).
+        (``realisation-with-path-not-hash``) the derivation's base name, else
+        the derivation's hash (``sha256:<hex>``).
         """
         found = await self.db.nix.realisation(drv, output_name, by_path=by_path)
         if found is None:
@@ -389,7 +430,7 @@ class StoreEngine:
         return output, sorted((Signature(text) for text in texts), key=lambda s: (s.name, s.signature))
 
     async def query_static_derivation_outputs(self, drv_path: str) -> dict[str, StorePath] | None:
-        """The outputs of a derivation whose path is known statically, or `None` when the derivation is not valid."""
+        """The outputs of a derivation whose path is known statically, or ``None`` when the derivation is not valid."""
         return await self.db.nix.derivation_outputs(drv_path)
 
     async def query_derivation_output_maps(self, drv_paths: Iterable[str]) -> dict[StorePath, dict[str, StorePath]]:
@@ -397,7 +438,7 @@ class StoreEngine:
         return await self.db.nix.derivation_output_maps(drv_paths)
 
     async def find_roots(self, *, tidy: bool) -> list[tuple[str, str]]:
-        """`LocalStore::findRoots` (`gc.cc:319`): each `(link, target)`, ordered by target, then link.
+        """``LocalStore::findRoots`` (``gc.cc:319``): each ``(link, target)``, ordered by target, then link.
 
         With *tidy*, the walk removes stale automatic roots and dead temporary
         roots files, as Nix does. The answer is the same either way.
@@ -416,17 +457,17 @@ class StoreEngine:
         return sorted(entries, key=lambda entry: (entry[1], entry[0]))
 
     def invalidate_path_info_cache_for(self, path: StorePath | str) -> None:
-        """`Store::invalidatePathInfoCacheFor`: the cache above the engine forgets *path*."""
+        """``Store::invalidatePathInfoCacheFor``: the cache above the engine forgets *path*."""
         self._on_change(StorePath(path=str(path)))
 
     async def add_indirect_root(self, path: str) -> None:
-        """`LocalStore::addIndirectRoot` of the client's path, as `daemon.cc` passes it through `absPath`."""
+        """``LocalStore::addIndirectRoot`` of the client's path, as ``daemon.cc`` passes it through ``absPath``."""
         await anyio.to_thread.run_sync(roots.add_indirect_root, self.layout.state_dir, roots.abs_path(path))
 
     async def add_perm_root(self, store_path: str, gc_root: str, *, hold: Callable[[str], Awaitable[None]]) -> str:
-        """`IndirectRootStore::addPermRoot`: link *gc_root* to *store_path*, and answer the root it made.
+        """``IndirectRootStore::addPermRoot``: link *gc_root* to *store_path*, and answer the root it made.
 
-        *hold* is the session's `addTempRoot`, which Nix takes before it links.
+        *hold* is the session's ``addTempRoot``, which Nix takes before it links.
         """
         root = roots.abs_path(gc_root)
         roots.check_perm_root(root, self.layout.store_dir)
@@ -443,28 +484,26 @@ class StoreEngine:
     def check_signatures(
         self, info: ValidPathInfo, settings: add.ImportSettings, overrides: Mapping[str, str], warnings: list[str]
     ) -> None:
-        """`pathInfoIsUntrusted` and its refusal (`local-store.cc:1048`)."""
+        """``pathInfoIsUntrusted`` and its refusal (``local-store.cc:1048``)."""
         add.check_import_signatures(self, info, settings, overrides, warnings)
 
     async def add_to_store(
         self,
         info: ValidPathInfo,
-        source: Source,
+        payload: Payload,
         *,
         repair: bool,
         ignored_acls: frozenset[str] = add.IGNORED_ACLS,
         auto_optimise: bool | None = None,
         fsync: bool | None = None,
         report: Report | None = None,
-        tree: Path | None = None,
     ) -> None:
-        """`LocalStore::addToStore` (`local-store.cc:1046`) after the signature check, for a path the caller roots.
+        """``LocalStore::addToStore`` (``local-store.cc:1046``) after the signature check, for a path the caller roots.
 
-        It reads the NAR from *source*, or nothing when the path is valid, or nothing when *tree* gives the
-        files. What is left is the caller's: the rest of the frames (`FramedSource`, `daemon.cc:946`), or the
-        rest of a `Bounded` path (`EnsureRead::finish`, `daemon.cc:564`). *auto_optimise* and *fsync* are the
-        session's overrides; `None` reads the store's setting. *report* gets each warning Nix prints while it
-        registers the path.
+        It reads the path's bytes from *payload*, or nothing when the path is valid. What is left is the caller's:
+        the rest of the frames (``FramedSource``, ``daemon.cc:946``), or the rest of a ``Bounded`` path
+        (``EnsureRead::finish``, ``daemon.cc:564``). *auto_optimise* and *fsync* are the session's overrides;
+        ``None`` reads the store's setting. *report* gets each warning Nix prints while it registers the path.
         """
         path = str(info.path)
         try:
@@ -478,24 +517,23 @@ class StoreEngine:
             if valid and not repair:
                 return
             options = PutOptions(ignored_acls, auto_optimise, fsync)
-            await self._put_held(info, source, repair=repair, valid=valid, options=options, report=report, tree=tree)
+            await self._put_held(info, payload, repair=repair, valid=valid, options=options, report=report)
 
     async def _put_held(
         self,
         info: ValidPathInfo,
-        source: Source,
+        payload: Payload,
         *,
         repair: bool,
         valid: bool,
         options: PutOptions,
         report: Report | None,
-        tree: Path | None = None,
     ) -> None:
         """The add under the path's lock: the bytes, the checks of registration, the publish, then the rows.
 
         Only the rows' commit is shielded: a publish to a bucket stays cancellable.
         """
-        async with self.content.put(info, source, repair=repair, valid=valid, options=options, tree=tree) as placed:
+        async with self.content.put(info, payload, repair=repair, valid=valid, options=options) as placed:
             await self._register_lower_first([placed.info])
             registrations = await self.prepare_registrations([placed.info], report, placed.read)
             await self.content.publish(placed.info)
@@ -505,21 +543,19 @@ class StoreEngine:
     async def import_nar(
         self,
         info: ValidPathInfo,
-        source: Source,
+        payload: Payload,
         *,
         dont_check_sigs: bool,
         repair: bool = False,
-        tree: Path | None = None,
     ) -> None:
         """AddToStoreNar for pynixd's own callers: the substitution queue and the HTTP cache's upload.
 
-        *tree* is the path's files in a store on this machine: they are copied by the kernel
-        (`add.tree_stage`), and *source* is not read. A store with no files refuses it.
+        A store with no files takes a :class:`~pynixd_store.payload.Nar` alone.
 
         No client session holds the path, so the import holds its own temporary
         root, as the daemon worker of a transfer connection did.
         """
-        if tree is not None and not self.keeps_files:
+        if not isinstance(payload, Nar) and not self.keeps_files:
             raise NoFiles(f"store {self._name} takes no tree of files for '{magenta(info.path)}': only a NAR")
         settings = await self.settings()
         if not dont_check_sigs and settings.require_sigs:
@@ -533,7 +569,7 @@ class StoreEngine:
         try:
             if not await roots.add(info.path):
                 raise add.AddError(f"pynixd cannot write a temporary root for '{magenta(info.path)}'")
-            await self.add_to_store(info, source, repair=repair, ignored_acls=settings.ignored_acls, tree=tree)
+            await self.add_to_store(info, payload, repair=repair, ignored_acls=settings.ignored_acls)
         finally:
             with anyio.CancelScope(shield=True):
                 await roots.close()
@@ -555,9 +591,9 @@ class StoreEngine:
         fsync: bool | None = None,
         report: Report | None = None,
     ) -> str:
-        """`LocalStore::addToStoreFromDump` (`local-store.cc:1151`); *scan* is `filterReferences`.
+        """``LocalStore::addToStoreFromDump`` (``local-store.cc:1151``); *scan* is ``filterReferences``.
 
-        A content with no files takes the dump as a NAR (`framed_dump`).
+        A content with no files takes the dump as a NAR (:mod:`framed_dump`).
         """
         if not self.keeps_files:
             return await add_framed_dump(
@@ -593,13 +629,13 @@ class StoreEngine:
     async def register_valid_paths(
         self, infos: Iterable[ValidPathInfo], report: Report | None = None, read: register.DrvReader | None = None
     ) -> None:
-        """Make *infos* valid in Nix's own tables, as `LocalStore::registerValidPaths` does.
+        """Make *infos* valid in Nix's own tables, as ``LocalStore::registerValidPaths`` does.
 
-        The files must already be in the store, unless *read* gives each `.drv` and its inputs. `RegistrationError` carries
+        The files must already be in the store, unless *read* gives each ``.drv`` and its inputs. :exc:`RegistrationError` carries
         Nix's reason for a path Nix would refuse. *report* gets each warning of
-        `checkInvariants`, before the write, where Nix prints it.
+        ``checkInvariants``, before the write, where Nix prints it.
 
-        Over a lower store (`local-overlay-store.cc:189`), a path the lower store holds and this one does not
+        Over a lower store (``local-overlay-store.cc:189``), a path the lower store holds and this one does not
         takes the lower info first, so the request updates that row.
         """
         infos = list(infos)
@@ -619,7 +655,7 @@ class StoreEngine:
     async def prepare_registrations(
         self, infos: Iterable[ValidPathInfo], report: Report | None = None, read: register.DrvReader | None = None
     ) -> list[register.Registration]:
-        """The checks of `register_valid_paths`, with nothing written: each refusal comes before the write.
+        """The checks of :meth:`register_valid_paths`, with nothing written: each refusal comes before the write.
 
         A store that commits other objects first (a bucket's narinfo) runs these before that commit.
         """
@@ -653,13 +689,13 @@ class StoreEngine:
             self._on_change(StorePath(path=registration.path))
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> None:
-        """`LocalStore::addSignatures` (`local-store.cc:1583`): merge *sigs* into the path's signature set.
+        """``LocalStore::addSignatures`` (``local-store.cc:1583``): merge *sigs* into the path's signature set.
 
-        NIX-DEFECT (#23): Nix reads the path with `queryPathInfoInternal`, which
-        returns a null pointer for an invalid path (`local-store.cc:772`), and
-        `addSignatures` dereferences it at `local-store.cc:1592`. The daemon
+        NIX-DEFECT (#23): Nix reads the path with ``queryPathInfoInternal``, which
+        returns a null pointer for an invalid path (``local-store.cc:772``), and
+        ``addSignatures`` dereferences it at ``local-store.cc:1592``. The daemon
         worker segfaults and the connection dies with no error. pynixd raises
-        `RegistrationError` instead; Lillecarl/nix holds the report.
+        :exc:`RegistrationError` instead; Lillecarl/nix holds the report.
         """
         if not self.writes:
             raise RuntimeError(f"store {self._name}: this engine only reads the store, so pynixd signs no path")
@@ -681,11 +717,11 @@ class StoreEngine:
     async def register_drv_output(
         self, drv: str, output_name: str, out_path: str, sigs: Iterable[Signature], *, by_path: bool
     ) -> None:
-        """`LocalStore::registerDrvOutput` (`local-store.cc:664`): record one build-trace entry.
+        """``LocalStore::registerDrvOutput`` (``local-store.cc:664``): record one build-trace entry.
 
         *drv* keys the table this store's Nix reads: with *by_path* the
-        derivation's base name in `BuildTraceV3`, else the derivation's hash in
-        `Realisations`. An id already present with another output path raises,
+        derivation's base name in ``BuildTraceV3``, else the derivation's hash in
+        ``Realisations``. An id already present with another output path raises,
         as Nix does. A realisation carries no path info, so nothing is forgotten.
         """
         if not self.writes:
@@ -703,10 +739,10 @@ class StoreEngine:
         await self.db.nix.register_drv_output(drv, output_name, out_path, sigs, by_path=by_path)
 
     async def add_build_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
-        """`LocalStore::addBuildLog` (`local-store.cc:1645`): record *drv*'s build log under `logDir`.
+        """``LocalStore::addBuildLog`` (``local-store.cc:1645``): record *drv*'s build log under ``logDir``.
 
         *drv* is the derivation's base name, as the wire carries it. The write
-        touches no database, so it reads no `writable`: like a root, it needs
+        touches no database, so it reads no :attr:`writable`: like a root, it needs
         the file system, and the router gates the route. *log* may come in pieces, which the worker thread reads
         and compresses one at a time.
         """
@@ -715,13 +751,13 @@ class StoreEngine:
     async def optimise_store(
         self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None
     ) -> optimise.OptimiseStats:
-        """`LocalStore::optimiseStore` (`optimise-store.cc`): hard-link identical store files into `.links`.
+        """``LocalStore::optimiseStore`` (``optimise-store.cc``): hard-link identical store files into ``.links``.
 
-        *hold* is the session's `addTempRoot`. Nix takes a temporary root on
+        *hold* is the session's ``addTempRoot``. Nix takes a temporary root on
         each path before it reads it, so a concurrent collector does not remove
         a path mid-walk. The daemon's collector (op 20) reads the same temproots
         files, so the hold protects against it too. *report* gets the summary
-        line Nix prints (`optimise-store.cc:328`).
+        line Nix prints (``optimise-store.cc:328``).
         """
         if not self.writes:
             raise RuntimeError(f"store {self._name}: this engine only reads the store, so pynixd optimises no store")
@@ -730,9 +766,9 @@ class StoreEngine:
         return await self.content.optimise(hold=hold, report=report)
 
     async def contents_good(self, path: str) -> bool:
-        """`Worker::pathContentsGood` (`worker.cc:553`) without its cache and its lines.
+        """``Worker::pathContentsGood`` (``worker.cc:553``) without its cache and its lines.
 
-        A path whose files are gone answers `False`, as the null accessor does there. A null `narHash` is good.
+        A path whose files are gone answers ``False``, as the null accessor does there. A null ``narHash`` is good.
         """
         info = await self.query_path_info(path)
         if info is None:
@@ -740,22 +776,22 @@ class StoreEngine:
         return await self.content.contents_good(path, parse_any_sha256(str(info.info.nar_hash)))
 
     async def check_after_unclean_stop(self, since: int) -> tuple[list[str], list[str]]:
-        """Repair what a stop part way through a write left (`Content.recover`): the removed and the kept paths."""
+        """Repair what a stop part way through a write left (:meth:`Content.recover`): the removed and the kept paths."""
         return await self.content.recover(since)
 
     async def verify_store(self, *, check_contents: bool, report: Report, repair: Repair | None = None) -> bool:
-        """`LocalStore::verifyStore` (`local-store.cc:1380`): cross-check the database and the store directory.
+        """``LocalStore::verifyStore`` (``local-store.cc:1380``): cross-check the database and the store directory.
 
         It holds the big garbage-collector lock for reading, so the collector
         cannot remove a path mid-walk. A valid path the directory lost is
         removed from the database when its referrers can go too. With
-        *check_contents* each `.links` entry and each valid path is re-hashed.
+        *check_contents* each ``.links`` entry and each valid path is re-hashed.
         It returns whether it found an error. *report* gets each line Nix
         prints, at Nix's level, in Nix's order.
 
         It writes without *check_contents* (it invalidates a lost path), so it
-        needs a writable store. *repair* is `Store::repairPath`, which raises
-        `RepairError`; with it, a modified link goes, and a lost or modified
+        needs a writable store. *repair* is ``Store::repairPath``, which raises
+        :exc:`RepairError`; with it, a modified link goes, and a lost or modified
         path is repaired.
         """
         if not self.writes:
@@ -785,7 +821,7 @@ class StoreEngine:
     async def collect_garbage(
         self, options: collect.GCOptions, *, settings: collect.GCSettings, report: Report
     ) -> collect.GCResults:
-        """`LocalStore::collectGarbage` (`gc.cc:356`): the lock, the roots socket, then the walk.
+        """``LocalStore::collectGarbage`` (``gc.cc:356``): the lock, the roots socket, then the walk.
 
         A process that adds a temporary root while the lock is held gives it
         to the socket, pynixd's own sessions included, so the socket serves
@@ -838,7 +874,7 @@ class StoreEngine:
         report: Report,
         repair: Repair | None = None,
     ) -> bool:
-        """`LocalStore::verifyPath` (`local-store.cc:1518`): one path, its referrers first, then itself."""
+        """``LocalStore::verifyPath`` (``local-store.cc:1518``): one path, its referrers first, then itself."""
         key = path.path
         if key in done:
             return False
@@ -876,7 +912,7 @@ class StoreEngine:
         self._on_change(StorePath(path=path))
 
     async def _check_store_hashes(self, valid: set[str], report: Report, repair: Repair | None = None) -> bool:
-        """The store-hash pass of `verifyStore` (`local-store.cc:1415`): a modified path is an error.
+        """The store-hash pass of ``verifyStore`` (``local-store.cc:1415``): a modified path is an error.
 
         A path whose hash matches gets a missing hash or a zero size filled in,
         as Nix does. A read that fails on a still-valid path is an error.

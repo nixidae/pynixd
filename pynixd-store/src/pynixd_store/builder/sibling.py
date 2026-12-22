@@ -1,15 +1,15 @@
 """A build whose sandbox helper runs in a sibling container of a Kubernetes pod (nixidae/nixidae#1560, spike).
 
-The pod is one build. Its daemon container runs `build()`; its sandbox container runs `sibling run DIR` and the
+The pod is one build. Its daemon container runs :func:`build`; its sandbox container runs ``sibling run DIR`` and the
 helper. Both mount the build's volume at the same path, so the spec, the build directory, the chroot and the
 store mean the same in each. The sandbox container has no capability and its own pid namespace. The helper makes
-the user, mount, network, IPC and UTS namespaces itself, and a pid namespace with a fresh `/proc` when the
-container lets it: a pod whose sandbox container sets `procMount: Unmasked`, which needs `hostUsers: false`. The
-runner asks the kernel once, at start (`fresh_proc_allowed`). Otherwise the helper keeps the container's pid
-namespace and binds its masked `/proc`: the kernel refuses a fresh one in a user namespace while a locked mount
-covers a file of the old one, and a container's masks, such as `/proc/keys`, are those.
+the user, mount, network, IPC and UTS namespaces itself, and a pid namespace with a fresh ``/proc`` when the
+container lets it: a pod whose sandbox container sets ``procMount: Unmasked``, which needs ``hostUsers: false``. The
+runner asks the kernel once, at start (:func:`fresh_proc_allowed`). Otherwise the helper keeps the container's pid
+namespace and binds its masked ``/proc``: the kernel refuses a fresh one in a user namespace while a locked mount
+covers a file of the old one, and a container's masks, such as ``/proc/keys``, are those.
 
-`build()` starts `sibling wait DIR ...` as the helper's process, on the build's terminal. The waiter connects to
+:func:`build` starts ``sibling wait DIR ...`` as the helper's process, on the build's terminal. The waiter connects to
 the runner's socket in DIR, sends the job, and copies the runner's records to the terminal: the log, then the
 helper's exit status. The runner gives the helper a terminal of its own, so the builder writes to a terminal as
 on the host. A waiter that goes away, as a cancelled build's does, makes the runner kill the helper.
@@ -54,10 +54,10 @@ _libc = ctypes.CDLL(None, use_errno=True)
 
 
 def fresh_proc_allowed(scratch: Path) -> bool:
-    """Whether a new user and pid namespace here may mount a `/proc` of its own, as the helper would.
+    """Whether a new user and pid namespace here may mount a ``/proc`` of its own, as the helper would.
 
-    Tried, not read from the mount table: which locked mounts make the kernel refuse is `mnt_already_visible`'s
-    rule, and a mount over an empty directory, as `binfmt_misc` is, does not. The mount point goes under
+    Tried, not read from the mount table: which locked mounts make the kernel refuse is ``mnt_already_visible``'s
+    rule, and a mount over an empty directory, as ``binfmt_misc`` is, does not. The mount point goes under
     *scratch*: a sandbox container may have no writable /tmp (measured).
     """
     with tempfile.TemporaryDirectory(prefix="proc-probe-", dir=scratch) as target:
@@ -101,7 +101,7 @@ def _parents() -> dict[int, int]:
 
 
 def kill_leftovers() -> None:
-    """`killUser` for a build without a chroot: the container runs one build, so every other process is its.
+    """``killUser`` for a build without a chroot: the container runs one build, so every other process is its.
 
     A process the builder left holds the terminal open, and the runner then never sees the log end. Nix's own
     sandbox gets this from its pid namespace; a build without one has a build user to kill, or hangs.
@@ -117,7 +117,7 @@ def kill_leftovers() -> None:
 
 
 def own_pid_namespace(spec_file: Path) -> None:
-    """Ask the helper for a pid namespace of its own in *spec_file*, the job's `ChildSpec`."""
+    """Ask the helper for a pid namespace of its own in *spec_file*, the job's :class:`ChildSpec`."""
     spec = json.loads(spec_file.read_text())
     spec["pid_namespace"] = True
     spec_file.write_text(json.dumps(spec))
@@ -180,7 +180,7 @@ def wait(rendezvous: Path, spec_file: Path, top: Path, *, recursive: bool) -> in
 
 
 def _exit_like(code: int) -> None:
-    """Exit as the helper did: a signal kills the waiter with it, so `Popen.returncode` reads the same."""
+    """Exit as the helper did: a signal kills the waiter with it, so :attr:`Popen.returncode` reads the same."""
     if code < 0:
         signal.signal(-code, signal.SIG_DFL)
         os.kill(os.getpid(), -code)
@@ -192,7 +192,7 @@ def _send(conn: socket.socket, kind: bytes, payload: bytes) -> None:
 
 
 def container_cgroup() -> Path | None:
-    """The sandbox container's own cgroup, or `None` when it names none."""
+    """The sandbox container's own cgroup, or ``None`` when it names none."""
     try:
         path = build_cgroup.own_cgroup(Path("/proc/self/cgroup").read_text())
     except OSError:
@@ -201,7 +201,7 @@ def container_cgroup() -> Path | None:
 
 
 def read_cgroup(path: Path) -> BuildUsage | None:
-    """*path*'s usage, or `None` for a cgroup that cannot be read: no `memory.peak` before Linux 5.19."""
+    """*path*'s usage, or ``None`` for a cgroup that cannot be read: no ``memory.peak`` before Linux 5.19."""
     try:
         return build_cgroup.read(path)
     except (OSError, KeyError, ValueError):
@@ -209,9 +209,9 @@ def read_cgroup(path: Path) -> BuildUsage | None:
 
 
 def measured_by_the_container(usage_file: Path, before: BuildUsage | None, cgroup: Path) -> None:
-    """Replace the helper's `wait4` record in *usage_file* with what the container's cgroup counted since *before*.
+    """Replace the helper's ``wait4`` record in *usage_file* with what the container's cgroup counted since *before*.
 
-    `wait4` gives the memory of the largest process alone, which does not grow with `NIX_BUILD_CORES`, and central
+    ``wait4`` gives the memory of the largest process alone, which does not grow with ``NIX_BUILD_CORES``, and central
     sizes a pod's memory by that growth. A build pod runs one build, so its sandbox container's cgroup holds the
     build and the runner alone. The peak is the container's since it started. No record: the builder did not run.
     """
@@ -302,7 +302,7 @@ def run(rendezvous: Path) -> None:
     """The sandbox container's end: serve builds one at a time until the pod ends. A pod that registers as a
     builder runs the probe build before its own.
 
-    The runner is the container's pid 1, with no tini: it reaps what it kills itself (`kill_leftovers`). The
+    The runner is the container's pid 1, with no tini: it reaps what it kills itself (:func:`kill_leftovers`). The
     kernel gives a pid 1 no default action for SIGTERM, so the runner sets one. When it exits, the kernel kills
     every other process of the container's pid namespace, the helper too. Without it each pod stop waits for the
     kubelet's kill, and the pod holds its CPU request until then (nixidae/nixidae#1830).

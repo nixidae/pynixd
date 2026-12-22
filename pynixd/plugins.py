@@ -40,7 +40,7 @@ log = structlog.get_logger(__name__)
 
 
 def derivation_plugins(specs: Iterable[DerivationPluginSpec], context: PluginContext) -> DerivationPlugins:
-    """The derivation plugins a store's `derivation_plugins` names, loaded. Raises `PluginError`."""
+    """The derivation plugins a store's :attr:`derivation_plugins` names, loaded. Raises :exc:`PluginError`."""
     return DerivationPlugins.of(_derivation_plugin(spec, context) for spec in specs)
 
 
@@ -57,9 +57,9 @@ def _derivation_plugin(spec: DerivationPluginSpec, context: PluginContext) -> De
 
 
 def load_derivation_plugin(factory: str, options: Mapping[str, Any], context: PluginContext) -> DerivationPlugin:
-    """The derivation plugin that *factory*, `module:callable`, makes from *options* (JSON, the plugin's own shape).
+    """The derivation plugin that *factory*, ``module:callable``, makes from *options* (JSON, the plugin's own shape).
 
-    Raises `PluginError` for a factory that is not there or that makes something else, so that a store with a
+    Raises :exc:`PluginError` for a factory that is not there or that makes something else, so that a store with a
     broken plugin does not start: a store that starts without it would refuse the plugin's builds instead.
     """
     module_name, sep, attribute = factory.partition(":")

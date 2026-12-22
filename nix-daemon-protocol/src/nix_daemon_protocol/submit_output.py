@@ -1,4 +1,4 @@
-"""SubmitOutput (op 1000): a `builder-rpc-v0` builder names a store object as one of its outputs (`daemon.cc:1113`)."""
+"""SubmitOutput (op 1000): a ``builder-rpc-v0`` builder names a store object as one of its outputs (``daemon.cc:1113``)."""
 
 from __future__ import annotations
 

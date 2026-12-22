@@ -4,7 +4,7 @@ Each module holds one group of tables: a frozen dataclass of statements and
 one instance per engine. Each instance holds the whole text of each statement:
 nothing translates one engine's SQL into another's, and the tests run each set
 against its own engine (nixidae/nixidae#1209). Engine control (pragmas,
-`BEGIN IMMEDIATE`, checkpoints) is not here: it belongs to the engine's code.
+``BEGIN IMMEDIATE``, checkpoints) is not here: it belongs to the engine's code.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from .provisioning import ProvisioningSql as ProvisioningSql
 
 @dataclass(frozen=True, slots=True)
 class Statements:
-    """One engine's statements. `nix` follows the store's `ValidPaths`, so a database replaces it at open."""
+    """One engine's statements. :attr:`nix` follows the store's ``ValidPaths``, so a database replaces it at open."""
 
     nix: NixSql
     path_access: PathAccessSql

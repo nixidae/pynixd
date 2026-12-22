@@ -1,7 +1,7 @@
-"""The building blocks of `LocalStore::collectGarbage` (`gc.cc:356`): the lock, the roots socket, deletion, the links sweep.
+"""The building blocks of ``LocalStore::collectGarbage`` (``gc.cc:356``): the lock, the roots socket, deletion, the links sweep.
 
-Every function here but `RootsServer` blocks on the file system. The engine
-calls them on a worker thread. Not `gc.py`: that module plans the passes of
+Every function here but :class:`RootsServer` blocks on the file system. The engine
+calls them on a worker thread. Not ``gc.py``: that module plans the passes of
 op 101, a collector of pynixd's own.
 """
 
@@ -35,62 +35,62 @@ if TYPE_CHECKING:
     Report = Callable[[Verbosity, str], Awaitable[None]]
 
 HASH_LEN = 32
-"""`StorePath::HashLen`."""
+"""``StorePath::HashLen``."""
 
 _MAX_NAME_LEN = 211
 _NAME_CHARS = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-._?=")
 
 
 class CycleError(PynixdError):
-    """`topoSortPaths` found a cycle in the references, and the message is Nix's (`misc.cc:350`)."""
+    """``topoSortPaths`` found a cycle in the references, and the message is Nix's (``misc.cc:350``)."""
 
 
 class LinksCleanup(Enum):
-    """How a collection frees the `.links` entries its deletes leave unshared."""
+    """How a collection frees the ``.links`` entries its deletes leave unshared."""
 
-    #: Nix's: list every `.links` entry after the collection (`gc.cc:846`).
+    #: Nix's: list every ``.links`` entry after the collection (``gc.cc:846``).
     SWEEP = "sweep"
-    #: The deletes note each inode they leave with one link; the index names its entry (`unlink_named`), and one
-    #: listing finds the entries it does not name (`unlink_unshared_links`).
+    #: The deletes note each inode they leave with one link; the index names its entry (:func:`unlink_named`), and one
+    #: listing finds the entries it does not name (:func:`unlink_unshared_links`).
     DYING = "dying"
 
 
 @dataclass(frozen=True)
 class GCOptions:
-    """`GCOptions` (`gc-store.hh`): what to collect. `paths` is `None` for the whole store."""
+    """:class:`GCOptions` (``gc-store.hh``): what to collect. :attr:`paths` is ``None`` for the whole store."""
 
     action: GCAction
     paths: frozenset[str] | None = None
     delete_referrers: bool = False
     max_freed: int = 2**64 - 1
-    #: No permanent root keeps a path (`gc.cc:521`). The handler refuses it outside a test.
+    #: No permanent root keeps a path (``gc.cc:521``). The handler refuses it outside a test.
     ignore_liveness: bool = False
-    #: An untrusted client: a refusal names no runtime or temporary root (`daemon.cc:807` of Determinate v3.24.0).
+    #: An untrusted client: a refusal names no runtime or temporary root (``daemon.cc:807`` of Determinate v3.24.0).
     censor: bool = False
     links: LinksCleanup = LinksCleanup.SWEEP
 
 
 CENSORED = "{censored}"
-"""What `findRuntimeRoots` and `findTempRoots` name a root with for an untrusted client (`gc.cc:220`)."""
+"""What ``findRuntimeRoots`` and ``findTempRoots`` name a root with for an untrusted client (``gc.cc:220``)."""
 
 
 def in_nix_test() -> bool:
-    """`_NIX_IN_TEST` is set: Determinate Nix lets a client ignore liveness, temporary roots included.
+    """``_NIX_IN_TEST`` is set: Determinate Nix lets a client ignore liveness, temporary roots included.
 
-    Determinate v3.24.0 reads it in the daemon (`daemon.cc:823`) and the collector (`gc.cc:770`). Upstream 2.35
-    refuses it from every client (`daemon.cc:773`), and its suite sends it to no daemon (`multiple-outputs.sh:78`).
+    Determinate v3.24.0 reads it in the daemon (``daemon.cc:823``) and the collector (``gc.cc:770``). Upstream 2.35
+    refuses it from every client (``daemon.cc:773``), and its suite sends it to no daemon (``multiple-outputs.sh:78``).
     """
     return "_NIX_IN_TEST" in os.environ
 
 
 SYNC_AFTER_LOCK = "_NIX_TEST_GC_SYNC_1"
-"""Read with the big lock held, before the roots socket starts (`gc.cc:399`)."""
+"""Read with the big lock held, before the roots socket starts (``gc.cc:399``)."""
 SYNC_AFTER_ROOTS = "_NIX_TEST_GC_SYNC_2"
-"""Read after the roots are found, before any deletion (`gc.cc:537`)."""
+"""Read after the roots are found, before any deletion (``gc.cc:537``)."""
 
 
 def sync_point(name: str) -> None:
-    """Read the file the variable *name* names, as Nix's collector does for `gc-non-blocking.sh`.
+    """Read the file the variable *name* names, as Nix's collector does for ``gc-non-blocking.sh``.
 
     The suite names a FIFO, so the read waits until the script writes it.
     """
@@ -104,7 +104,7 @@ _FALSE = frozenset({"false", "no", "0"})
 
 
 def _parse_bool(name: str, value: str) -> bool:
-    """`BaseSetting<bool>::parse` (`config.cc`)."""
+    """``BaseSetting<bool>::parse`` (``config.cc``)."""
     if value in _TRUE:
         return True
     if value in _FALSE:
@@ -114,7 +114,7 @@ def _parse_bool(name: str, value: str) -> bool:
 
 @dataclass(frozen=True)
 class GCSettings:
-    """What `collectGarbage` reads of the settings (`local-settings.hh:53`), a trusted client's overrides applied."""
+    """What ``collectGarbage`` reads of the settings (``local-settings.hh:53``), a trusted client's overrides applied."""
 
     keep_outputs: bool = False
     keep_derivations: bool = True
@@ -136,16 +136,16 @@ class GCSettings:
 
 @dataclass
 class GCResults:
-    """`GCResults`: the paths deleted (or found live or dead), and the bytes freed."""
+    """:class:`GCResults`: the paths deleted (or found live or dead), and the bytes freed."""
 
     paths: set[str] = field(default_factory=set)
     bytes_freed: int = 0
 
 
 def try_gc_lock_exclusive(fd: int) -> bool:
-    """Try the big garbage-collector lock for writing without waiting (`FdLock`, `pathlocks.cc:146`).
+    """Try the big garbage-collector lock for writing without waiting (``FdLock``, ``pathlocks.cc:146``).
 
-    False means the caller reports the wait, then calls `wait_gc_lock_exclusive`.
+    False means the caller reports the wait, then calls :func:`wait_gc_lock_exclusive`.
     """
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -159,7 +159,7 @@ def wait_gc_lock_exclusive(fd: int) -> None:
 
 
 def store_base_name(path: str, store_dir: str) -> str | None:
-    """`maybeParseStorePath` (`path.cc:49`): the base name of a store path, or `None` for anything else."""
+    """``maybeParseStorePath`` (``path.cc:49``): the base name of a store path, or ``None`` for anything else."""
     if not path.startswith(f"{store_dir}/"):
         return None
     base = path[len(store_dir) + 1 :]
@@ -176,13 +176,13 @@ def store_base_name(path: str, store_dir: str) -> str | None:
 
 
 def store_dir_entries(real_store_dir: Path, links_name: str) -> list[str]:
-    """The names in the store directory, in `readdir` order, without `.`, `..` and the links directory (`gc.cc:829`)."""
+    """The names in the store directory, in ``readdir`` order, without ``.``, ``..`` and the links directory (``gc.cc:829``)."""
     with os.scandir(real_store_dir) as entries:
         return [entry.name for entry in entries if entry.name != links_name]
 
 
 def lock_tmp_dir(path: Path) -> int | None:
-    """The write lock of a `tmp-` directory, or `None` when another process holds it (`gc.cc:549`).
+    """The write lock of a ``tmp-`` directory, or ``None`` when another process holds it (``gc.cc:549``).
 
     The caller keeps the descriptor open while it deletes, and closes it after.
     A directory that cannot be opened is skipped too.
@@ -200,14 +200,14 @@ def lock_tmp_dir(path: Path) -> int | None:
 
 
 CAP_DAC_OVERRIDE = 1
-"""The capability that lets a process read, search and write a directory whatever its mode (`capability.h`)."""
+"""The capability that lets a process read, search and write a directory whatever its mode (``capability.h``)."""
 
 
 def overrides_directory_modes() -> bool:
-    """Whether the calling thread may empty a directory whatever its mode: `forceDontChmod` (`unix/file-system.cc:116`).
+    """Whether the calling thread may empty a directory whatever its mode: ``forceDontChmod`` (``unix/file-system.cc:116``).
 
-    On Linux, `CAP_DAC_OVERRIDE` in the thread's effective set; uid 0 alone does not grant it. On Darwin, uid 0. A
-    thread whose capabilities cannot be read changes the modes, as Nix does when `capget` fails.
+    On Linux, :data:`CAP_DAC_OVERRIDE` in the thread's effective set; uid 0 alone does not grant it. On Darwin, uid 0. A
+    thread whose capabilities cannot be read changes the modes, as Nix does when ``capget`` fails.
     """
     if sys.platform == "darwin":
         return os.geteuid() == 0
@@ -222,18 +222,18 @@ def overrides_directory_modes() -> bool:
 
 
 def delete_path(path: Path, shared: dict[int, int] | None = None) -> int:
-    """`deletePath` with its count of bytes freed (`unix/file-system.cc:155`).
+    """``deletePath`` with its count of bytes freed (``unix/file-system.cc:155``).
 
     A file counts its size when it has one or two links: two is an optimised
-    file whose `.links` entry the sweep removes next. A directory gets
-    `u+rwx` before the descent, unless the process may empty it as it is (`overrides_directory_modes`): without
-    `CAP_FOWNER` the `chmod` of another user's directory fails where the delete succeeds. A name that is already gone
+    file whose ``.links`` entry the sweep removes next. A directory gets
+    ``u+rwx`` before the descent, unless the process may empty it as it is (:func:`overrides_directory_modes`): without
+    ``CAP_FOWNER`` the ``chmod`` of another user's directory fails where the delete succeeds. A name that is already gone
     counts nothing.
     The first failure to unlink is raised after the walk finishes; any other
-    failure at once. Each raises Nix's `SysError` text.
+    failure at once. Each raises Nix's ``SysError`` text.
 
     *shared* maps the inode of each file with more than one link to the links its unlink leaves, the last
-    unlink's count winning: an inode left with one link is a `.links` entry that may be dying.
+    unlink's count winning: an inode left with one link is a ``.links`` entry that may be dying.
     """
     try:
         parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -293,21 +293,21 @@ def _delete_at(
 
 
 class DeleteError(PynixdError):
-    """A `SysError` of `deletePath` (`unix/file-system.cc:155`), with Nix's text."""
+    """A ``SysError`` of ``deletePath`` (``unix/file-system.cc:155``), with Nix's text."""
 
 
 def path_fmt(path: Path | str) -> str:
-    """`PathFmt` inside `HintFmt`: the path in double quotes, in magenta."""
+    """``PathFmt`` inside ``HintFmt``: the path in double quotes, in magenta."""
     return magenta(f'"{path}"')
 
 
 def sys_error(what: str, path: Path, exc: OSError) -> DeleteError:
-    """`SysError("<what> %1%", PathFmt(path))` (`error.hh:321`): the hint, then the system's reason as an argument."""
+    """``SysError("<what> %1%", PathFmt(path))`` (``error.hh:321``): the hint, then the system's reason as an argument."""
     return DeleteError(f"{what} {path_fmt(path)}: {magenta(exc.strerror)}")
 
 
 def topo_sort_paths(paths: set[str], references: Mapping[str, set[str]]) -> list[str]:
-    """`Store::topoSortPaths` (`misc.cc:337`, `topo-sort.hh:23`): a referrer before each path it references.
+    """``Store::topoSortPaths`` (``misc.cc:337``, ``topo-sort.hh:23``): a referrer before each path it references.
 
     Nix's depth-first walk in its order: the set and each path's references
     sorted by base name. A path with no references here is an invalid one.
@@ -341,7 +341,7 @@ def _base_name(path: str) -> str:
 
 @dataclass
 class NamedLinks:
-    """What `unlink_named` did with each entry the index named."""
+    """What :func:`unlink_named` did with each entry the index named."""
 
     unlinked: list[tuple[int, str]] = field(default_factory=list)
     #: Rows whose entry is gone, or holds another inode: the inode's entry, if any, has a name the index lacks.
@@ -349,12 +349,12 @@ class NamedLinks:
 
 
 def unlink_named(links_dir: Path, names: Mapping[int, str]) -> NamedLinks:
-    """Unlink each `.links` entry of *names* (inode to name, from `LinkTables.named`) that has one link left.
+    """Unlink each ``.links`` entry of *names* (inode to name, from :meth:`LinkTables.named`) that has one link left.
 
-    A deduplicated file has two links: its store name and its `.links` entry.
+    A deduplicated file has two links: its store name and its ``.links`` entry.
     Deleting the store name leaves the entry with one link, and the data stays
     on disk. Nix finds those entries with a stat of every entry after every
-    collection (`gc.cc:846`): 4.6 s for 439k entries on dynhetz, 21-25 s for
+    collection (``gc.cc:846``): 4.6 s for 439k entries on dynhetz, 21-25 s for
     4.4M. The index names them, so only those entries get a stat. Each is
     checked on disk: the index is not the truth.
     """
@@ -392,18 +392,18 @@ def unlink_named(links_dir: Path, names: Mapping[int, str]) -> NamedLinks:
 
 @dataclass
 class ListedLinks:
-    """What `unlink_unshared_links` did, and what the listing saw."""
+    """What :func:`unlink_unshared_links` did, and what the listing saw."""
 
     unlinked: list[Path] = field(default_factory=list)
-    #: `(inode, name)` of each entry of the inodes asked for that stays: rows the index lacks.
+    #: ``(inode, name)`` of each entry of the inodes asked for that stays: rows the index lacks.
     kept: list[tuple[int, str]] = field(default_factory=list)
     entries: int = 0
 
 
 def unlink_unshared_links(links_dir: Path, inodes: Collection[int]) -> ListedLinks:
-    """`unlink_named` for *inodes*, whose names the index lacks: one listing of `.links`.
+    """:func:`unlink_named` for *inodes*, whose names the index lacks: one listing of ``.links``.
 
-    The listing gives each entry's inode (`d_ino`) with no stat: 0.2 s for 439k
+    The listing gives each entry's inode (``d_ino``) with no stat: 0.2 s for 439k
     entries on dynhetz, and for 3.5M 6.0 s cold and 0.86 s warm.
     """
     listed = ListedLinks()
@@ -428,7 +428,7 @@ def unlink_unshared_links(links_dir: Path, inodes: Collection[int]) -> ListedLin
 
 
 def link_entries(links_dir: Path) -> Iterator[tuple[int, str]]:
-    """`(inode, name)` of every `.links` entry, from one listing."""
+    """``(inode, name)`` of every ``.links`` entry, from one listing."""
     with os.scandir(links_dir) as entries:
         for entry in entries:
             yield entry.inode(), entry.name
@@ -436,10 +436,10 @@ def link_entries(links_dir: Path) -> Iterator[tuple[int, str]]:
 
 @dataclass
 class LinksSweep:
-    """What the `.links` sweep of `collectGarbage` (`gc.cc:896`) removed and measured."""
+    """What the ``.links`` sweep of ``collectGarbage`` (``gc.cc:896``) removed and measured."""
 
     unlinked: list[Path] = field(default_factory=list)
-    #: `(inode, name)` of each unlinked entry, for `LinkTables.forget`.
+    #: ``(inode, name)`` of each unlinked entry, for :meth:`LinkTables.forget`.
     gone: list[tuple[int, str]] = field(default_factory=list)
     actual_size: int = 0
     unshared_size: int = 0
@@ -447,12 +447,12 @@ class LinksSweep:
 
     @property
     def saving(self) -> int:
-        """What hard linking saves, as `note: hard linking is currently saving` prints it."""
+        """What hard linking saves, as ``note: hard linking is currently saving`` prints it."""
         return self.unshared_size - self.actual_size - self.overhead
 
 
 def sweep_unused_links(links_dir: Path) -> LinksSweep:
-    """Unlink each `.links` entry no store file shares any more: a link count of 1 (`gc.cc:896`).
+    """Unlink each ``.links`` entry no store file shares any more: a link count of 1 (``gc.cc:896``).
 
     Nix throws when the directory is missing; so does this.
     """
@@ -473,26 +473,26 @@ def sweep_unused_links(links_dir: Path) -> LinksSweep:
 
 @dataclass
 class RootsServer:
-    """The collector's end of `<state>/gc-socket/socket` (`gc.cc:400`).
+    """The collector's end of ``<state>/gc-socket/socket`` (``gc.cc:400``).
 
     A process that adds a temporary root while the collector holds the big
     lock cannot write it where the collector already read, so it sends the
     path here, one line each, and waits for one byte. The answer waits while
-    the collector deletes that very path (`pending`), so the client never
+    the collector deletes that very path (``pending``), so the client never
     re-creates a path mid-deletion. The collector and every connection run
-    on one event loop, so `temp_roots` and `pending` need no lock between a
+    on one event loop, so :attr:`temp_roots` and ``pending`` need no lock between a
     check and a change; the condition only wakes a waiting connection.
     """
 
     store_dir: str
     report: Report
-    #: The hash parts of the temporary roots, as Nix keeps them to ignore suffixes such as `.lock`.
+    #: The hash parts of the temporary roots, as Nix keeps them to ignore suffixes such as ``.lock``.
     temp_roots: set[str] = field(default_factory=set)
     _pending: str | None = None
     _changed: anyio.Condition = field(default_factory=anyio.Condition)
 
     async def serve(self, socket_path: Path, *, task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED) -> None:
-        """Accept clients until cancelled. The socket exists when `start` returns."""
+        """Accept clients until cancelled. The socket exists when :meth:`start` returns."""
         await anyio.Path(socket_path.parent).mkdir(parents=True, exist_ok=True)
         listener = await anyio.create_unix_listener(socket_path, mode=0o666)
         async with listener:

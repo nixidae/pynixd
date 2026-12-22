@@ -6,7 +6,7 @@ boots a stock image, and its user data installs pynixd from the installer
 tarball and registers it as a builder through the join ticket.
 
 Every resource a launch makes (instance, volume, network interface, spot
-request) carries the launch's tags plus `resource_tags`, so one tag finds
+request) carries the launch's tags plus :attr:`resource_tags`, so one tag finds
 everything to remove. A launch makes nothing that outlives its instance.
 """
 
@@ -51,7 +51,7 @@ _STATES: Final = {
     "stopped": MachineState.ENDED,
 }
 _BILLED: Final = frozenset({"stopping", "stopped"})
-"""States that build nothing and still keep the instance's volume: the launch says `terminate` on shutdown and on
+"""States that build nothing and still keep the instance's volume: the launch says ``terminate`` on shutdown and on
 interruption, so only someone's hand stops one."""
 
 NO_CAPACITY: Final = frozenset(
@@ -70,7 +70,7 @@ NO_CAPACITY: Final = frozenset(
 """Error codes that say "not this type now": the launch tries the template's next instance type."""
 
 SPOT_NOTICE_SECONDS: Final = 120.0
-"""EC2 gives a spot instance two minutes from `marked-for-termination` to its end."""
+"""EC2 gives a spot instance two minutes from ``marked-for-termination`` to its end."""
 
 TICKET_PATH: Final = "/etc/pynixd/join-ticket.json"
 
@@ -86,7 +86,7 @@ class ApiError(ProviderError):
 
 
 def machine(instance: Mapping[str, Any], notice: float | None = None) -> Machine:  # noqa: ANN401 -- botocore's parsed Instance
-    """A machine from DescribeInstances' or RunInstances' `Instance`."""
+    """A machine from DescribeInstances' or RunInstances' ``Instance``."""
     reason: Mapping[str, Any] = instance.get("StateReason") or {}
     return Machine(
         provider_id=str(instance["InstanceId"]),
@@ -99,7 +99,7 @@ def machine(instance: Mapping[str, Any], notice: float | None = None) -> Machine
 
 
 def notice_of(request: Mapping[str, Any]) -> float | None:  # noqa: ANN401 -- botocore's parsed SpotInstanceRequest
-    """When a spot request's instance ends, from its status, or `None` when nothing ends it."""
+    """When a spot request's instance ends, from its status, or ``None`` when nothing ends it."""
     status: Mapping[str, Any] = request.get("Status") or {}
     if status.get("Code") != "marked-for-termination":
         return None
@@ -110,7 +110,7 @@ def bootstrap(ticket: str, template: Ec2TemplateSettings) -> str:
     """The user data: a Python script cloud-init runs as root on the stock image.
 
     It never prints the ticket: cloud-init's output reaches the console, which the API serves.
-    A failure, or a set-up that outlasts `bootstrap_deadline`, powers the machine off, so a
+    A failure, or a set-up that outlasts :attr:`bootstrap_deadline`, powers the machine off, so a
     machine that never registers costs no more than that.
     """
     return f"""#!/usr/bin/env python3

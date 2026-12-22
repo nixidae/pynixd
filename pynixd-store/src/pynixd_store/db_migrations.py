@@ -1,25 +1,25 @@
 """The schema of the tables that pynixd adds to a Nix store database.
 
-pynixd keeps its own tables in Nix's `db.sqlite`. Nix reads its own tables by
+pynixd keeps its own tables in Nix's ``db.sqlite``. Nix reads its own tables by
 name and never enumerates the file, so an extra table is invisible to it. The
-gain is that a query can join pynixd's rows against `ValidPaths` in one
+gain is that a query can join pynixd's rows against ``ValidPaths`` in one
 statement, with no second file and no attach.
 
 **pynixd counts its schema separately from Nix.** Nix keeps its version in the
-text file `nix/var/nix/db/schema`, beside the database. pynixd keeps its own
-in the `PynixdSchema` table, and the two never meet. pynixd does not use
-`PRAGMA user_version` either: that is one integer for the whole file, Nix does
+text file ``nix/var/nix/db/schema``, beside the database. pynixd keeps its own
+in the ``PynixdSchema`` table, and the two never meet. pynixd does not use
+``PRAGMA user_version`` either: that is one integer for the whole file, Nix does
 not use it today, and two writers of one slot cannot both be right.
 
-Every table that pynixd owns starts with `Pynixd`. The prefix is what makes
+Every table that pynixd owns starts with ``Pynixd``. The prefix is what makes
 the tables of the two programs tellable apart inside one file, and it removes
 the chance that Nix later adds a table of the same plain name.
 
-Before this module, `LocalStoreDB.open` ran `DROP TABLE IF EXISTS
-DerivationStats` and created the table again, on every start. That is a
+Before this module, :meth:`LocalStoreDB.open` ran ``DROP TABLE IF EXISTS
+DerivationStats`` and created the table again, on every start. That is a
 migration that answers every version question with "delete the data". It also
 made the build statistics useless for the thing that reads them: the
-scheduler asks `expected_build_ms` how long a derivation took before, and
+scheduler asks :meth:`expected_build_ms` how long a derivation took before, and
 the answer was always "no record" after a restart.
 """
 
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS {SCHEMA_TABLE} (
 _BUSY_TIMEOUT_MS = 15_000
 """How long to wait for the write lock of the store database.
 
-Nix waits an hour (`sqlite.cc`, `sqlite3_busy_timeout`), because a Nix command
+Nix waits an hour (``sqlite.cc``, ``sqlite3_busy_timeout``), because a Nix command
 that cannot write has failed. pynixd waits far less, because it has an answer
 that is not failure: run without the tables of this module, and keep every
 other operation. A daemon that is slow to start is worse than a daemon that
@@ -63,12 +63,12 @@ starts without a statistics table.
 
 @dataclass(frozen=True)
 class Migration:
-    """One step from schema version `version - 1` to `version`.
+    """One step from schema version ``version - 1`` to *version*.
 
-    `creates` and `drops` name the tables that the step adds and removes.
-    They are not documentation: `expected_tables` folds them to get the set of
-    tables that a given version must have, and `apply_migrations` compares
-    that set against the file. See `_repair_reason`.
+    *creates* and *drops* name the tables that the step adds and removes.
+    They are not documentation: :func:`expected_tables` folds them to get the set of
+    tables that a given version must have, and :func:`apply_migrations` compares
+    that set against the file. See :func:`_repair_reason`.
     """
 
     version: int
@@ -89,7 +89,7 @@ Raw rows, not a running average: an estimator can change, and an outlier can
 go, without losing the history. nixidae/nixidae#1001.
 
 Rule: no pruning drops the last row of an identity and store, however old.
-It keeps the newest `BUILT` row, or the newest row if none built. A rebuild
+It keeps the newest ``BUILT`` row, or the newest row if none built. A rebuild
 months later still needs it, and store GC never deletes these rows.
 nixidae/nixidae#1211.
 """
@@ -111,22 +111,22 @@ HELD_BY_TABLE = f"{TABLE_PREFIX}HeldBy"
 The collector reads it in place of a network question per planned path. A row is never wrong for a
 store that removes nothing, and the key names the bucket, so a move to another bucket starts empty."""
 BUCKET_NAR_TABLE = f"{TABLE_PREFIX}BucketNar"
-"""Where the NAR of each path of a bucket store is (`bucket_content`), and the file the narinfo names. nixidae/nixidae#1845.
+"""Where the NAR of each path of a bucket store is (:mod:`bucket_content`), and the file the narinfo names. nixidae/nixidae#1845.
 
 A row is written before the NAR's first byte goes to the bucket, with no file hash. A row whose path is not valid
 is an add that did not finish, or a delete that did not finish: the sweep removes its narinfo, and its NAR when
-no other row names the same object. Two paths with one NAR hash share one object, so a delete counts by `url`."""
+no other row names the same object. Two paths with one NAR hash share one object, so a delete counts by ``url``."""
 LINK_TABLE = f"{TABLE_PREFIX}Link"
-"""The `.links` entry of each inode: its name as the 32-byte digest. nixidae/nixidae#1937.
+"""The ``.links`` entry of each inode: its name as the 32-byte digest. nixidae/nixidae#1937.
 
-An automatic collection looks up the entries of the files it deleted here, in place of a listing of `.links`
+An automatic collection looks up the entries of the files it deleted here, in place of a listing of ``.links``
 (6.0 s cold for 3.5M entries). The key is the inode alone: btrfs gives each subvolume its own device number. A
-row is an index, never the truth: Nix's own collector and optimiser change `.links` without it, so each reader
+row is an index, never the truth: Nix's own collector and optimiser change ``.links`` without it, so each reader
 checks the entry on disk, and a stale or missing row costs one listing."""
 BUILD_ACCESS_TABLE = f"{TABLE_PREFIX}BuildAccess"
 """When each store path was last named as a build input.
 
-Build-kind observations land here instead of `PynixdPathAccess`: a build
+Build-kind observations land here instead of ``PynixdPathAccess``: a build
 that touches a compiler must not freshen it the way serving it to a
 client does, or build garbage never ages out. Nothing reads this table
 yet -- it reserves the signal for liveness -- and the planner ignores it
@@ -137,8 +137,8 @@ LIVENESS_TABLE = f"{TABLE_PREFIX}Live"
 LIVENESS_STREAK_TABLE = f"{TABLE_PREFIX}LivenessStreak"
 """When each store path was last named over the daemon protocol.
 
-The key is the path text, and not the `id` of `ValidPaths`. Nix gives a row
-of `ValidPaths` an `INTEGER PRIMARY KEY`, so SQLite may hand the same number
+The key is the path text, and not the ``id`` of ``ValidPaths``. Nix gives a row
+of ``ValidPaths`` an ``INTEGER PRIMARY KEY``, so SQLite may hand the same number
 to a later path once the garbage collector deletes the first one. A reused
 id would move an access time from a path that is gone to a path that is new,
 and nothing would report it. The text of a store path names one thing for
@@ -490,7 +490,7 @@ TARGET_VERSION = MIGRATIONS[-1].version if MIGRATIONS else 0
 
 
 def expected_tables(version: int) -> frozenset[str]:
-    """The tables that a database at `version` must hold."""
+    """The tables that a database at *version* must hold."""
     tables: set[str] = {SCHEMA_TABLE}
     for migration in MIGRATIONS:
         if migration.version > version:
@@ -502,7 +502,7 @@ def expected_tables(version: int) -> frozenset[str]:
 
 @dataclass(frozen=True)
 class SchemaState:
-    """What `apply_migrations` found, and what the caller may do with it."""
+    """What :func:`apply_migrations` found, and what the caller may do with it."""
 
     version: int
     usable: bool
@@ -532,7 +532,7 @@ async def _current_version(conn: aiosqlite.Connection, tables: frozenset[str]) -
 
 
 def _repair_reason(version: int, tables: frozenset[str]) -> str | None:
-    """Why the recorded version does not describe the file, or `None`.
+    """Why the recorded version does not describe the file, or ``None``.
 
     A version of pynixd that predates this module drops and recreates its
     table on every start. Run that version against a database a newer pynixd
@@ -550,14 +550,14 @@ def _repair_reason(version: int, tables: frozenset[str]) -> str | None:
 
 
 async def apply_migrations(db_path: Path, *, read_only: bool, immutable: bool = False) -> SchemaState:
-    """Bring the pynixd tables of `db_path` up to `TARGET_VERSION`.
+    """Bring the pynixd tables of *db_path* up to :data:`TARGET_VERSION`.
 
-    This never raises. Every failure gives a `SchemaState` with `usable`
+    This never raises. Every failure gives a :class:`SchemaState` with :attr:`SchemaState.usable`
     false, and the caller answers each query that needs a pynixd table with
     "no record". The tables of Nix are not touched and stay readable, so the
-    fast paths that read `ValidPaths` keep working either way.
+    fast paths that read ``ValidPaths`` keep working either way.
 
-    The whole migration runs in one `BEGIN IMMEDIATE` transaction, and reads
+    The whole migration runs in one ``BEGIN IMMEDIATE`` transaction, and reads
     the recorded version inside it. Two pynixd daemons that start together on
     one store therefore cannot both migrate: the second one takes the write
     lock after the first commits, and reads the version the first one wrote.
@@ -655,5 +655,5 @@ async def _run_steps(conn: aiosqlite.Connection, from_version: int) -> tuple[str
 
 
 def migration_versions() -> Sequence[int]:
-    """The version of each migration, in order. `tests/unit` checks the shape."""
+    """The version of each migration, in order. ``tests/unit`` checks the shape."""
     return [migration.version for migration in MIGRATIONS]

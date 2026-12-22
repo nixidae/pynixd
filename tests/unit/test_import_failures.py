@@ -33,6 +33,7 @@ from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
+from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
 
@@ -123,7 +124,7 @@ async def _left_clean(engine: StoreEngine, before: set[str], nar: bytes, *, auto
     with anyio.fail_after(30):
         await engine.add_to_store(
             _info(hashlib.sha256(nar).digest(), len(nar)),
-            Pieces(_pieces(nar)),
+            Nar(Pieces(_pieces(nar))),
             repair=False,
             auto_optimise=auto_optimise,
             fsync=False,
@@ -141,7 +142,7 @@ async def test_a_truncated_stream_leaves_nothing(tmp_path: Path, auto_optimise: 
         with pytest.raises(AddError, match="unexpected end of the archive"):
             await engine.add_to_store(
                 _info(hashlib.sha256(nar).digest(), len(nar)),
-                Pieces(_pieces(nar[: int(len(nar) * cut)])),
+                Nar(Pieces(_pieces(nar[: int(len(nar) * cut)]))),
                 repair=False,
                 auto_optimise=auto_optimise,
                 fsync=False,
@@ -166,7 +167,7 @@ async def test_a_cancel_reaches_the_unpacking_thread(tmp_path: Path, auto_optimi
             with anyio.move_on_after(0.5) as scope:
                 await engine.add_to_store(
                     _info(hashlib.sha256(nar).digest(), len(nar)),
-                    Pieces(_pieces(nar[: len(nar) // 2], then_stall=True)),
+                    Nar(Pieces(_pieces(nar[: len(nar) // 2], then_stall=True))),
                     repair=False,
                     auto_optimise=auto_optimise,
                     fsync=False,
@@ -213,24 +214,24 @@ async def test_a_full_disk_mid_file_leaves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_optimise: bool
 ) -> None:
     nar = _tree(tmp_path / "src")
-    create = nar_fs._create
+    create = nar_fs.create_file
 
     def full(at: bytes, *, executable: bool) -> Any:
         return _FullDisk(create(at, executable=executable), LARGE // 2)
 
     async with _engine(tmp_path / "root") as engine:
         before = _store_entries(engine)
-        monkeypatch.setattr(nar_fs, "_create", full)
+        monkeypatch.setattr(nar_fs, "create_file", full)
         with pytest.raises(OSError, match="No space left on device") as raised:
             await engine.add_to_store(
                 _info(hashlib.sha256(nar).digest(), len(nar)),
-                Pieces(_pieces(nar)),
+                Nar(Pieces(_pieces(nar))),
                 repair=False,
                 auto_optimise=auto_optimise,
                 fsync=False,
             )
         assert raised.value.errno == errno.ENOSPC
-        monkeypatch.setattr(nar_fs, "_create", create)
+        monkeypatch.setattr(nar_fs, "create_file", create)
         await _left_clean(engine, before, nar, auto_optimise=auto_optimise)
 
 
@@ -268,7 +269,7 @@ async def test_a_size_that_lies_fails_without_space(tmp_path: Path, auto_optimis
         with anyio.fail_after(10), pytest.raises(AddError, match="unexpected end of the archive"):
             await engine.add_to_store(
                 _info(bytes(32), claimed),
-                Pieces(_lazy(iter([*head, body]))),
+                Nar(Pieces(_lazy(iter([*head, body])))),
                 repair=False,
                 auto_optimise=auto_optimise,
                 fsync=False,
@@ -290,7 +291,7 @@ async def test_a_large_file_streams_through_a_bounded_buffer(tmp_path: Path) -> 
         try:
             await engine.add_to_store(
                 _info(digest.digest(), nar_size),
-                Pieces(_lazy(_one_file_nar(size))),
+                Nar(Pieces(_lazy(_one_file_nar(size)))),
                 repair=False,
                 auto_optimise=True,
                 fsync=False,

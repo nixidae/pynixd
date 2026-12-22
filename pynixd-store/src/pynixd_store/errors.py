@@ -8,14 +8,14 @@ from typing import Self
 class PynixdError(Exception):
     """Base for all pynixd errors.
 
-    `traces` are Nix's `addTrace` lines, outermost first. The daemon sends
+    :attr:`traces` are Nix's ``addTrace`` lines, outermost first. The daemon sends
     them with the error, and the client prints each above the message.
     """
 
     traces: tuple[str, ...] = ()
 
     def with_trace(self, hint: str) -> Self:
-        """`addTrace`: *hint* goes in front of the traces already there."""
+        """``addTrace``: *hint* goes in front of the traces already there."""
         self.traces = (hint, *self.traces)
         return self
 
@@ -25,7 +25,7 @@ class NoFiles(PynixdError):
 
 
 class BucketFault(PynixdError):
-    """A bucket refused a request, did not answer, or lost an object (`bucket_content.NarBucket`)."""
+    """A bucket refused a request, did not answer, or lost an object (:class:`bucket_content.NarBucket`)."""
 
 
 class BucketObjectGone(BucketFault):

@@ -1,8 +1,8 @@
 """The colours of a Nix message, which the daemon sends as bytes whatever the client's terminal.
 
-`HintFmt` (`fmt.hh`) wraps each argument of `Error(format, args...)` and
-`warn(format, args...)` in magenta; a message with no argument has none.
-`ansicolor.hh` defines the codes.
+``HintFmt`` (``fmt.hh``) wraps each argument of ``Error(format, args...)`` and
+``warn(format, args...)`` in magenta; a message with no argument has none.
+``ansicolor.hh`` defines the codes.
 """
 
 from __future__ import annotations
@@ -14,18 +14,18 @@ ANSI_MAGENTA = "\x1b[35;1m"
 
 
 ERROR_PREFIX = f"{ANSI_RED}error:{ANSI_NORMAL} "
-"""The word `showErrorInfo` writes in front of an error. The daemon colours it whatever the client wants."""
+"""The word ``showErrorInfo`` writes in front of an error. The daemon colours it whatever the client wants."""
 WARNING_PREFIX = f"{ANSI_MAGENTA}warning:{ANSI_NORMAL} "
-"""`showErrorInfo`'s word at `lvlWarn` (`error.cc:245`); `ANSI_WARNING` is magenta."""
+"""``showErrorInfo``'s word at ``lvlWarn`` (``error.cc:245``); ``ANSI_WARNING`` is magenta."""
 
 
 def magenta(value: object) -> str:
-    """One argument of a Nix message, as `HintFmt` renders it."""
+    """One argument of a Nix message, as ``HintFmt`` renders it."""
     return f"{ANSI_MAGENTA}{value}{ANSI_NORMAL}"
 
 
 def missing_feature(name: str, reason: str = "") -> str:
-    """`MissingExperimentalFeature` (`experimental-features.cc:340`): what `require` throws. *reason* is uncoloured."""
+    """``MissingExperimentalFeature`` (``experimental-features.cc:340``): what :func:`require` throws. *reason* is uncoloured."""
     feature = magenta(name)
     why = f" ({reason})" if reason else ""
     return (
@@ -39,10 +39,10 @@ def _chomp(line: str) -> str:
 
 
 def show_error(message: str, traces: tuple[str, ...] = ()) -> str:
-    """*message* as `showErrorInfo` renders it (`error.cc:229`), which `Error::msg` answers.
+    """*message* as ``showErrorInfo`` renders it (``error.cc:229``), which ``Error::msg`` answers.
 
-    Each *trace* is an `addTrace` hint, innermost last: a `… ` line above a
-    second "error: ". `indent` (`error.cc:120`) gives each line after the first
+    Each *trace* is an ``addTrace`` hint, innermost last: a ``…`` line above a
+    second "error: ". ``indent`` (``error.cc:120``) gives each line after the first
     seven spaces, the width of "error: ", and chomps every line, so an empty
     line carries none. No line feed ends the text.
     """

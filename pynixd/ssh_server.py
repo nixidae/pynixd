@@ -2,7 +2,7 @@
 asyncssh SSH server that speaks the nix-daemon protocol.
 
 Accepts SSH connections, authenticates, and spawns a DaemonProxy
-for each `nix-daemon --stdio` exec request. Also provides an SFTP
+for each ``nix-daemon --stdio`` exec request. Also provides an SFTP
 subsystem restricted to PSI/cgroup monitoring files.
 """
 
@@ -39,17 +39,17 @@ log = structlog.get_logger(__name__)
 _ROLE_INFO = "pynixd_role"
 """The connection's extra-info key that carries the role its key earned."""
 _GRANT_INFO = "pynixd_grant"
-"""The connection's extra-info key that carries a build pod's `BuildGrant`, or `None`."""
+"""The connection's extra-info key that carries a build pod's :class:`BuildGrant`, or ``None``."""
 
 
 class SSHKeyring:
     """The keys the SSH listener admits, and the role each one earns.
 
-    A key in an `admin_keys` file is `Role.ADMIN`, the way a user in Nix's
-    `trusted-users` is; a key in a `user_keys` file is `Role.USER`; any
+    A key in an *admin_keys* file is :attr:`Role.ADMIN`, the way a user in Nix's
+    ``trusted-users`` is; a key in a *user_keys* file is :attr:`Role.USER`; any
     other key is refused. The username decides nothing, because a client
     names any user it likes (#94) -- except through the deprecated
-    `admin_users`, which can only raise a key that is already listed.
+    *admin_users*, which can only raise a key that is already listed.
 
     The files are read at each authentication, so an edit applies to the
     next connection with no watcher and no restart. They are a few lines
@@ -100,7 +100,7 @@ class SSHKeyring:
 class _NixSSHServer(asyncssh.SSHServer):
     """Admit the keys of the keyring, and nobody else.
 
-    asyncssh's own `authorized_client_keys` stays unset: a key it lists
+    asyncssh's own :obj:`authorized_client_keys` stays unset: a key it lists
     gets in without asking this class, and so without a role.
     """
 
@@ -183,10 +183,10 @@ async def start_ssh_server(
         port: Listen port (0 for random available port)
         host_key_path: Path to SSH host key
         schedule_mode: Scheduling mode for this listener
-        user_keys: `authorized_keys` files whose keys get `Role.USER`
-        admin_keys: `authorized_keys` files whose keys get `Role.ADMIN`
-        admin_users: Deprecated. Usernames that raise a `user_keys` key to
-            `Role.ADMIN`.
+        user_keys: ``authorized_keys`` files whose keys get :attr:`Role.USER`
+        admin_keys: ``authorized_keys`` files whose keys get :attr:`Role.ADMIN`
+        admin_users: Deprecated. Usernames that raise a *user_keys* key to
+            :attr:`Role.ADMIN`.
         max_startups: Connections that may wait unauthenticated at once; one more is closed.
         login_timeout: Seconds a connection has to authenticate.
 

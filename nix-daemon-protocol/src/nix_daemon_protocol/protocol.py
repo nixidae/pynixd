@@ -15,7 +15,7 @@ class FileIngestionMethod(IntEnum):
 
 
 class GCAction(WireEnum, nix_num=UNSIGNED, invalid="Invalid GC action"):
-    """What a `CollectGarbage` request asks for: `WorkerProto::Serialise<GCAction>::read` (`worker-protocol.cc:106`)."""
+    """What a ``CollectGarbage`` request asks for: ``WorkerProto::Serialise<GCAction>::read`` (``worker-protocol.cc:106``)."""
 
     RETURN_LIVE = 0
     RETURN_DEAD = 1
@@ -32,8 +32,8 @@ class OptTrusted(IntEnum):
 
 
 class Verbosity(ClampedWireEnum, nix_num=UNSIGNED):
-    """Log verbosity levels. A `SetOptions` request's verbosity reads as `Serialise<Verbosity>::read`
-    (`common-protocol.cc:142`), which clamps to `VOMIT`."""
+    """Log verbosity levels. A ``SetOptions`` request's verbosity reads as ``Serialise<Verbosity>::read``
+    (``common-protocol.cc:142``), which clamps to ``VOMIT``."""
 
     ERROR = 0
     WARN = 1
@@ -65,7 +65,7 @@ class ActivityType(IntEnum):
     STRINGLY = 10113
     """A named activity told to a peer that reads no name.
 
-    Determinate v3.24.0's `actStringly`, at `logging.hh:39`.
+    Determinate v3.24.0's ``actStringly``, at ``logging.hh:39``.
     """
 
 

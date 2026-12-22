@@ -1,13 +1,13 @@
-"""The content of a `local-overlay://` store: Nix's `LocalOverlayStore` (`local-overlay-store.cc`).
+"""The content of a ``local-overlay://`` store: Nix's ``LocalOverlayStore`` (``local-overlay-store.cc``).
 
 The store is a plain local store whose database is the upper one, over a lower
-store that it never writes (`Lower`). Each read Nix overrides asks the upper database,
-then the lower one. `isValidPathUncached` alone writes: it copies a lower
+store that it never writes (``Lower``). Each read Nix overrides asks the upper database,
+then the lower one. ``isValidPathUncached`` alone writes: it copies a lower
 path's info, with its closure, into the upper database, because
-`LocalStore::registerValidPaths` (`local-store.cc:985`) refuses a reference the
+``LocalStore::registerValidPaths`` (``local-store.cc:985``) refuses a reference the
 upper database does not hold.
 
-`Refs.reference` is a foreign key into the upper `ValidPaths`, so the upper
+``Refs.reference`` is a foreign key into the upper ``ValidPaths``, so the upper
 database holds the closure of each path it holds. A closure query therefore
 takes the upper closure of the paths the upper database holds and the lower
 closure of the rest, and walks no path across the two.
@@ -41,18 +41,18 @@ if TYPE_CHECKING:
 
 
 def _unescape_mount_field(field: str) -> str:
-    """A field of `/proc/self/mounts`: the kernel writes a space, a tab, a newline and `\\` as octal escapes."""
+    """A field of ``/proc/self/mounts``: the kernel writes a space, a tab, a newline and ``\\`` as octal escapes."""
     return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), field)
 
 
 def mounted_correctly(mounts: str, overlay: Overlay, real_store_dir: Path) -> bool:
-    """`check-mount` (`local-overlay-store.cc:49`): the last mount at *real_store_dir* is OverlayFS over these layers.
+    """``check-mount`` (``local-overlay-store.cc:49``): the last mount at *real_store_dir* is OverlayFS over these layers.
 
     Mounts stack, so the last entry at the directory is the mount in effect. It must be OverlayFS, its
-    `lowerdir` the lower store's real store directory, alone, and its `upperdir` the upper layer.
+    ``lowerdir`` the lower store's real store directory, alone, and its ``upperdir`` the upper layer.
 
-    NIX-DEFECT (#23): Nix matches `/proc/self/mounts` with the regex `(^|\\n)overlay <dir> `
-    (`local-overlay-store.cc:54`). That reads the mount's source, which `mount` takes from its caller, and
+    NIX-DEFECT (#23): Nix matches ``/proc/self/mounts`` with the regex ``(^|\\n)overlay <dir>``
+    (``local-overlay-store.cc:54``). That reads the mount's source, which ``mount`` takes from its caller, and
     not the file system type, and it skips a later mount of another type over the overlay. pynixd splits the
     fields and compares the type of the last mount; Lillecarl/nix#431.
     """
@@ -70,7 +70,7 @@ def mounted_correctly(mounts: str, overlay: Overlay, real_store_dir: Path) -> bo
 
 
 def check_mount(layout: StoreLayout) -> None:
-    """Refuse an overlay store whose mount `mounted_correctly` rejects, with Nix's text (`local-overlay-store.cc:71`).
+    """Refuse an overlay store whose mount :func:`mounted_correctly` rejects, with Nix's text (``local-overlay-store.cc:71``).
 
     It blocks: run it in a thread.
     """
@@ -86,25 +86,25 @@ async def _say_nothing(_level: Verbosity, _text: str) -> None:
 
 
 class OverlayContent(DiskContent):
-    """The files of a `local-overlay://` store: the OverlayFS mount over the lower store's directory."""
+    """The files of a ``local-overlay://`` store: the OverlayFS mount over the lower store's directory."""
 
     def __init__(self, layout: StoreLayout) -> None:
         if layout.overlay is None:
             raise ValueError("an overlay content needs an overlay layout")
         super().__init__(layout)
         self.overlay: Overlay = layout.overlay
-        #: `_remountRequired`: a delete went through the upper layer, and the mount does not see it yet.
+        #: ``_remountRequired``: a delete went through the upper layer, and the mount does not see it yet.
         self.remount_required = False
 
     async def remove(self, base_name: str, shared: dict[int, int] | None = None) -> int:
-        """`LocalOverlayStore::deleteStorePath` (`local-overlay-store.cc:214`).
+        """``LocalOverlayStore::deleteStorePath`` (``local-overlay-store.cc:214``).
 
         A path the upper layer lacks keeps its files. A path both layers hold
         goes from the upper layer, so OverlayFS writes no whiteout, and the
         store then needs a remount. Any other path goes through the mount.
 
-        NIX-DEFECT (#23): with no upper copy, Nix sets no `bytesFreed`, and
-        `deleteFromStore` (`gc.cc:564`) declares it without a value, so the
+        NIX-DEFECT (#23): with no upper copy, Nix sets no ``bytesFreed``, and
+        ``deleteFromStore`` (``gc.cc:564``) declares it without a value, so the
         collector adds an undefined number to the bytes freed. Setting it to
         0 there would fix it. pynixd counts 0; Lillecarl/nix#407.
         """
@@ -123,7 +123,7 @@ class OverlayContent(DiskContent):
         return await lower.engine.is_valid_path_uncached(path)
 
     async def remount_if_necessary(self, report: Report) -> None:
-        """`LocalOverlayStore::remountIfNecessary` (`local-overlay-store.cc:284`): run `remount-hook` with the store directory.
+        """``LocalOverlayStore::remountIfNecessary`` (``local-overlay-store.cc:284``): run ``remount-hook`` with the store directory.
 
         A hook that fails keeps the flag, as Nix's exception does.
         """
@@ -147,7 +147,7 @@ class OverlayContent(DiskContent):
     async def optimise(
         self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None
     ) -> hard_links.OptimiseStats:
-        """`LocalOverlayStore::optimiseStore` (`local-overlay-store.cc:240`): drop each upper copy of a lower path.
+        """``LocalOverlayStore::optimiseStore`` (``local-overlay-store.cc:240``): drop each upper copy of a lower path.
 
         It hard-links nothing, takes no temporary root and prints no summary.
         """
@@ -160,5 +160,5 @@ class OverlayContent(DiskContent):
         return hard_links.OptimiseStats()
 
     async def collected(self, report: Report) -> None:
-        """`LocalOverlayStore::collectGarbage` (`local-overlay-store.cc:207`): collect, then remount."""
+        """``LocalOverlayStore::collectGarbage`` (``local-overlay-store.cc:207``): collect, then remount."""
         await self.remount_if_necessary(report)

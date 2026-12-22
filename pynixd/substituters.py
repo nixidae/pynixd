@@ -1,9 +1,9 @@
 """Substituter URLs, and the backends that stand for the ones a client names.
 
-A client's `substituters` setting replaces the daemon's list: the Nix client
-folds `extra-substituters` into it before it sends `SetOptions`
-(`Config::set`, `configuration.cc:27`). For an untrusted client the handler
-has already kept only the trusted ones (`trust.restrict_overrides`).
+A client's ``substituters`` setting replaces the daemon's list: the Nix client
+folds ``extra-substituters`` into it before it sends ``SetOptions``
+(``Config::set``, ``configuration.cc:27``). For an untrusted client the handler
+has already kept only the trusted ones (:func:`trust.restrict_overrides`).
 """
 
 from __future__ import annotations
@@ -41,9 +41,9 @@ log = structlog.get_logger(__name__)
 
 
 class Substituter:
-    """A store and its policy as a substituter (`docs/design/store-architecture.md`, "Substituters").
+    """A store and its policy as a substituter (``docs/design/store-architecture.md``, "Substituters").
 
-    The spec makes it (`StoreSpecBase.to_substituter`), one for each backend, where the backend is made: the
+    The spec makes it (:meth:`StoreSpecBase.to_substituter`), one for each backend, where the backend is made: the
     queue's lists compare substituters by identity.
     """
 
@@ -76,7 +76,7 @@ class Substituter:
 
     @property
     def priority(self) -> float:
-        """Nix's `priority`: a lower number is asked first, and the listed order breaks a tie."""
+        """Nix's ``priority``: a lower number is asked first, and the listed order breaks a tie."""
         return self._priority
 
     @property
@@ -91,7 +91,7 @@ class Substituter:
 
 
 class CacheSubstituter(Substituter):
-    """A binary cache as a substituter: its `nix-cache-info` and its own key decide what the spec leaves open."""
+    """A binary cache as a substituter: its ``nix-cache-info`` and its own key decide what the spec leaves open."""
 
     __slots__ = ("_cache", "_priority_given", "_vouches")
 
@@ -106,7 +106,7 @@ class CacheSubstituter(Substituter):
         joins_every_client: bool = False,
         vouches: bool = False,
     ) -> None:
-        """*vouches* lets the cache's own key admit a path (`vouches_for`)."""
+        """*vouches* lets the cache's own key admit a path (:meth:`vouches_for`)."""
         super().__init__(
             cache, priority=priority, trusted=trusted, asked_last=asked_last, joins_every_client=joins_every_client
         )
@@ -116,14 +116,14 @@ class CacheSubstituter(Substituter):
 
     @property
     def priority(self) -> float:
-        """`nix-cache-info` only sets the default: `?priority=` wins (`binary-cache-store.cc:66`)."""
+        """``nix-cache-info`` only sets the default: ``?priority=`` wins (``binary-cache-store.cc:66``)."""
         if self._priority_given or "Priority" not in self._cache.cache_info:
             return self._priority
         return float(self._cache.cache_info["Priority"])
 
     @property
     def opened(self) -> bool:
-        """A binary cache whose `nix-cache-info` failed is in no substituter list."""
+        """A binary cache whose ``nix-cache-info`` failed is in no substituter list."""
         return self._cache.opened
 
     def vouches_for(self, info: ValidPathInfo) -> bool:
@@ -254,9 +254,9 @@ class ClientSubstituters:
             return substituter
 
     async def _hold(self, key: object, store: Store, url: str, *, task_status: TaskStatus[None]) -> None:
-        """Keep *store* open, its loops in its own `async with`, as `Server._host_store` does.
+        """Keep *store* open, its loops in its own ``async with``, as :meth:`Server._host_store` does.
 
-        A failure before the start raises to `_backend`. One after it drops
+        A failure before the start raises to :meth:`_backend`. One after it drops
         this backend alone: a group would cancel every other one.
         """
         started = False

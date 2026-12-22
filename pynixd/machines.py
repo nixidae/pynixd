@@ -1,7 +1,7 @@
-"""Nix's `builders` setting: the machines a client names for its builds.
+"""Nix's ``builders`` setting: the machines a client names for its builds.
 
-A port of `Machine::parseConfig` and `Machine::completeStoreReference`
-(`src/libstore/machines.cc`), with Nix's error texts.
+A port of ``Machine::parseConfig`` and ``Machine::completeStoreReference``
+(``src/libstore/machines.cc``), with Nix's error texts.
 """
 
 from __future__ import annotations
@@ -26,19 +26,19 @@ _FLOAT: Final = re.compile(r"[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+
 _UINT_MAX: Final = 2**32 - 1
 _COLUMN_SEPARATORS: Final = re.compile(r"[ \t\n\r]+")
 _READ_SIZE: Final = 65536
-"""The buffer `readFile` names when a read fails (`drainFD`)."""
+"""The buffer ``readFile`` names when a read fails (``drainFD``)."""
 
 
 class MachinesError(ValueError):
-    """A `builders` value Nix refuses: `FormatError` or `UsageError` in `machines.cc`."""
+    """A ``builders`` value Nix refuses: ``FormatError`` or ``UsageError`` in ``machines.cc``."""
 
 
 @dataclass(frozen=True, slots=True)
 class Machine:
-    """One line of `builders`: `struct Machine` in `machines.hh`."""
+    """One line of ``builders``: ``struct Machine`` in ``machines.hh``."""
 
     store_uri: str
-    """The store URL, with `ssh://` put in front of a bare host name."""
+    """The store URL, with ``ssh://`` put in front of a bare host name."""
     systems: frozenset[str]
     ssh_key: str | None = None
     max_jobs: int = 1
@@ -48,34 +48,34 @@ class Machine:
     ssh_public_host_key: str = ""
     """Base64 of the host key, column 8, as Nix keeps it."""
     params: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
-    """The parameters of `completeStoreReference`: the URL's own, then what the line adds."""
+    """The parameters of ``completeStoreReference``: the URL's own, then what the line adds."""
 
     def system_supported(self, system: str) -> bool:
-        """`Machine::systemSupported`."""
+        """``Machine::systemSupported``."""
         return system == "builtin" or system in self.systems
 
     def all_supported(self, features: Iterable[str]) -> bool:
-        """`Machine::allSupported`."""
+        """``Machine::allSupported``."""
         return all(f in self.supported_features or f in self.mandatory_features for f in features)
 
     def mandatory_met(self, features: Iterable[str]) -> bool:
-        """`Machine::mandatoryMet`."""
+        """``Machine::mandatoryMet``."""
         wanted = set(features)
         return self.mandatory_features <= wanted
 
     @property
     def reference(self) -> StoreReference:
-        """The store URL in parts, with the parameters of `completeStoreReference`.
+        """The store URL in parts, with the parameters of ``completeStoreReference``.
 
-        A path is a `local` store at its absolute path, as `StoreReference::parse`
-        reads one (`store-reference.cc`, `isNonUriPath`).
+        A path is a ``local`` store at its absolute path, as ``StoreReference::parse``
+        reads one (``store-reference.cc``, ``isNonUriPath``).
         """
         ref = StoreReference.parse(self.store_uri)
         return StoreReference(ref.scheme, ref.authority, ref.path, MappingProxyType(dict(self.params)))
 
 
 def _with_scheme(uri: str) -> str:
-    """`Machine::Machine`: a schemeless word that is no path and no special store gets `ssh://`."""
+    """``Machine::Machine``: a schemeless word that is no path and no special store gets ``ssh://``."""
     if "://" in uri or "/" in uri or uri.startswith("?"):
         return uri
     if uri in _SPECIAL_WORDS or any(uri.startswith(f"{word}?") for word in _SPECIAL_WORDS):
@@ -84,7 +84,7 @@ def _with_scheme(uri: str) -> str:
 
 
 def _complete_params(ref: StoreReference, machine: Machine) -> dict[str, str]:
-    """`Machine::completeStoreReference`."""
+    """``Machine::completeStoreReference``."""
     params = dict(ref.params)
     scheme = ref.scheme
     if scheme == "ssh":
@@ -103,8 +103,8 @@ def _complete_params(ref: StoreReference, machine: Machine) -> dict[str, str]:
 
 
 def _read_file(path: str) -> str:
-    """`readFile` (`file-system.cc`), with its words. A string, not a `Path`: `Path("")` is the current directory,
-    and Nix opens the empty path and finds no file. `open` takes a C string, so the path ends at a NUL byte."""
+    """``readFile`` (``file-system.cc``), with its words. A string, not a :class:`Path`: ``Path("")`` is the current directory,
+    and Nix opens the empty path and finds no file. ``open`` takes a C string, so the path ends at a NUL byte."""
     path = path.partition("\0")[0]
     try:
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
@@ -125,7 +125,7 @@ def _read_file(path: str) -> str:
 
 
 def expand_lines(builders: str) -> list[str]:
-    """`expandBuilderLines`: one entry per machine, `@file` read in place.
+    """``expandBuilderLines``: one entry per machine, ``@file`` read in place.
 
     A file that does not exist names no machine, as Nix ignores it. Any other error reading it refuses the value.
     """
@@ -150,7 +150,7 @@ def expand_lines(builders: str) -> list[str]:
 
 
 def parse_line(default_systems: frozenset[str], line: str) -> Machine:
-    """`parseBuilderLine`: the columns in order, then the store URL and the speed's sign in `Machine::Machine`."""
+    """``parseBuilderLine``: the columns in order, then the store URL and the speed's sign in ``Machine::Machine``."""
     # `tokenizeString` splits at these four alone; `str.split()` also splits at a vertical tab or a Unicode space.
     tokens = [token for token in _COLUMN_SEPARATORS.split(line) if token]
 
@@ -217,6 +217,6 @@ def parse_line(default_systems: frozenset[str], line: str) -> Machine:
 
 
 def parse_config(default_systems: Iterable[str], builders: str) -> list[Machine]:
-    """`Machine::parseConfig`."""
+    """``Machine::parseConfig``."""
     systems = frozenset(default_systems)
     return [parse_line(systems, line) for line in expand_lines(builders)]

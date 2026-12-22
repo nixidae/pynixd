@@ -86,6 +86,7 @@ class QueuedBuild:
     """State for a single derivation build task.
 
     Lifecycle:
+
     - is_pending: queued but not assigned
     - is_building: task spawned and running
     - is_done: answer resolved
@@ -112,10 +113,10 @@ class QueuedBuild:
             expected_duration: Hint from the scheduler for store assignment.
             scheduler_request_ids: Request IDs this build belongs to (dedup).
             options: The option set of the client that asked for the build.
-            building: The queue's set of builds that a worker runs; `worker` keeps this build's membership.
-            start_sender: Starts each subscription's sender, as `TaskGroup.start_soon` does; False when it waits
+            building: The queue's set of builds that a worker runs; :attr:`worker` keeps this build's membership.
+            start_sender: Starts each subscription's sender, as :meth:`TaskGroup.start_soon` does; False when it waits
                 for the queue's task group.
-            spill_dir: Where a large log goes to a file (`LiveLog`); `None` is the system's temporary directory.
+            spill_dir: Where a large log goes to a file (:class:`LiveLog`); ``None`` is the system's temporary directory.
         """
         self.build_id = build_id
         self.request = request
@@ -129,13 +130,13 @@ class QueuedBuild:
         has its own options.** The first client to ask decides, as the first
         of two Nix clients holds the output lock and builds with its own set.
         A later holder enforces its own timeouts on its wait:
-        `BuildDerivationGoal._wait_within_my_limits`. Issue nixidae/nixidae#231.
+        :meth:`BuildDerivationGoal._wait_within_my_limits`. Issue nixidae/nixidae#231.
         """
         self.answer = answer
         self.expected_duration = expected_duration
         self.service: StoreService | None = None
         """What the build builds for: a recursive-nix build's nested builds go through it. The first client to ask
-        decides, as for `options`; `None` serves no recursive build."""
+        decides, as for :attr:`options`; ``None`` serves no recursive build."""
         self.memory_model: MemoryModel | None = None
         """The derivation's peak memory as a function of its cores, from its history and its kills."""
         self.cores_used: float | None = None
@@ -149,16 +150,16 @@ class QueuedBuild:
         self.enqueued_at = time.monotonic()
         self.started_at: float | None = None
         self.observation: BuildObservation | None = None
-        """What this build cost, by phase, filled while `Executor.run` runs."""
+        """What this build cost, by phase, filled while :meth:`Executor.run` runs."""
         self.transfer_seconds: dict[StoreId, float | None] = {}
-        """Each remote store's expected delegation seconds, `None` where unmeasured."""
+        """Each remote store's expected delegation seconds, ``None`` where unmeasured."""
         self.input_closure: dict[StorePath, int] | None = None
         """The closure of the inputs in the local store, with NAR sizes, once an estimate read it.
 
         Kept for the build: a read for each use took 40 % of the GIL in a storm of small builds.
         """
         self.substitutes_pending: dict[StoreId, int] = {}
-        """The stores whose price counted inputs of unknown substitutability as sent, with `Substitutes.generation` then."""
+        """The stores whose price counted inputs of unknown substitutability as sent, with :meth:`Substitutes.generation` then."""
         self.inputs_measured: set[StoreId] = set()
         """The remote stores this build's identity has sent inputs to before."""
         self.estimates: dict[StoreId, StoreEstimate] = {}
@@ -166,32 +167,32 @@ class QueuedBuild:
         self.placement: PlacementDecision | None = None
         """The decision that started the running attempt, for the trace."""
         self.builders: frozenset[StoreId] | None = None
-        """The stores of the client's `builders`, the only remote stores this build may use; `None` is pynixd's own.
+        """The stores of the client's ``builders``, the only remote stores this build may use; ``None`` is pynixd's own.
 
-        The first client to ask decides, as for `options`.
+        The first client to ask decides, as for :attr:`options`.
         """
         self.pools: frozenset[str] = frozenset()
-        """The provisioning pools the client's `builders` names: their builders take this build, and lack of one
-        launches one, whatever the pool's `mandatory_features`. The first client to ask decides."""
+        """The provisioning pools the client's ``builders`` names: their builders take this build, and lack of one
+        launches one, whatever the pool's :attr:`mandatory_features`. The first client to ask decides."""
         self.nested_in: set[BuildId] = set()
         """The running builds whose recursive Nix asked for this one (nixidae/nixidae#1576)."""
         self.depth = 0
         """How deep in recursive Nix: 0 for a client's build, one more than the deepest build it is nested in."""
         self.told_wait: str | None = None
-        """What the clients last read of why this build waits; `tell_wait` repeats nothing."""
+        """What the clients last read of why this build waits; :meth:`tell_wait` repeats nothing."""
         self.last_traced: tuple[tuple[object, ...], float] | None = None
         """The key of the last decision traced for this build, and when."""
         self.last_output_at: float | None = None
         """When the upstream daemon last sent this build anything. A holder
-        that is not the owner reads it for its own `max-silent-time`."""
+        that is not the owner reads it for its own ``max-silent-time``."""
         self.finished_at: float | None = None
         self.slot_of: StorePath | None = None
         """The derivation of a running build that waits for this one, and whose slot it may use."""
         self.retries = 0
         self.trace: BuildTrace = NO_TRACE
-        """What happens to the build, as trace spans; `BuildQueue.tracing` makes it."""
+        """What happens to the build, as trace spans; :attr:`BuildQueue.tracing` makes it."""
         self.cores_cap: int | None = None
-        """The most cores this attempt may use, as placement chose them (nixidae/nixidae#1558). `None` leaves the
+        """The most cores this attempt may use, as placement chose them (nixidae/nixidae#1558). ``None`` leaves the
         cores to the client's options and the store."""
         self.cores_ceiling: int | None = None
         """Fewer cores than the last attempt that the OOM killer ended. No later placement gives more."""
@@ -202,7 +203,7 @@ class QueuedBuild:
         self._worker: anyio.CancelScope | None = None
         """The scope of the worker that runs this build, from assignment until it ends.
 
-        `Scheduler._assign_to_stores` makes it before the worker starts, so a
+        :meth:`Scheduler._spawn_worker` makes it before the worker starts, so a
         pass that runs first counts the build as building. A cancel before the
         worker enters the scope cancels it on entry."""
 
@@ -236,11 +237,11 @@ class QueuedBuild:
         self.askers: set[ClientConn] = set()
         """The clients whose request made this build. Each reads no BUILD_WAITING.
 
-        `BuildQueue.enqueue` fills it under its lock, before the scheduler can
-        start the build. An asker subscribes after `enqueue` returns, and a
-        local build can start in that gap, so `started_at` alone would name the
-        asker a stranger. Nix writes no `waiting for lock` there:
-        `cli-characterisation`, `gc-concurrent.sh:19`. nixidae/nixidae#1233."""
+        :meth:`BuildQueue.enqueue` fills it under its lock, before the scheduler can
+        start the build. An asker subscribes after :meth:`enqueue` returns, and a
+        local build can start in that gap, so :attr:`started_at` alone would name the
+        asker a stranger. Nix writes no ``waiting for lock`` there:
+        ``cli-characterisation``, ``gc-concurrent.sh:19``. nixidae/nixidae#1233."""
 
         # The goal requests that hold this build. `BuildQueue.release_request`
         # ends the build when the last one lets go. A request holds once,
@@ -251,7 +252,7 @@ class QueuedBuild:
 
         No goal request lets go for them, so a build one of them wants is
         never cancelled for want of holders. In Nix two daemons never kill
-        each other's build (`derivation-building-goal.cc:421`).
+        each other's build (``derivation-building-goal.cc:421``).
         nixidae/nixidae#1012."""
 
         self._sub_lock = anyio.Lock()
@@ -362,9 +363,9 @@ class QueuedBuild:
 
     @property
     def description(self) -> str:
-        """The derivation's name, the one field every derivation has; `pname` and `version` are a nixpkgs convention.
+        """The derivation's name, the one field every derivation has; ``pname`` and ``version`` are a nixpkgs convention.
 
-        nixidae/nixidae#759 saw most builds logged as `unknown-unknown`.
+        nixidae/nixidae#759 saw most builds logged as ``unknown-unknown``.
         """
         return self.request.derivation.env.get("name") or str(self.request.drv_path).rsplit("/", 1)[-1]
 
@@ -420,9 +421,9 @@ class QueuedBuild:
     async def log_sent(self, client: ClientConn) -> None:
         """Wait until *client* has received the log as far as it is now.
 
-        Call it before the client's answer goes out: `TunnelLogger::stopWork` (`daemon.cc:129`) writes
-        `STDERR_LAST` and the answer follows, and a message after that is read as part of the client's next
-        operation (`worker-protocol-connection.cc:100`). Returns at once for a client whose send failed, and for
+        Call it before the client's answer goes out: ``TunnelLogger::stopWork`` (``daemon.cc:129``) writes
+        ``STDERR_LAST`` and the answer follows, and a message after that is read as part of the client's next
+        operation (``worker-protocol-connection.cc:100``). Returns at once for a client whose send failed, and for
         one whose sender waits for the queue's task group, which a build cancelled while the stores open meets.
         """
         end = self._log.size
@@ -433,18 +434,18 @@ class QueuedBuild:
     async def _send_raw_safe(self, sub: ClientConn, raw: bytes) -> ClientConn | None:
         """Send raw bytes to a subscriber, removing it on failure.
 
-        **A write to a transport that is already closed raises
-        `RuntimeError`, and not `OSError`.** uvloop says "unable to perform
+        A write to a transport that is already closed raises
+        :exc:`RuntimeError`, and not :exc:`OSError`. uvloop says "unable to perform
         operation on <UnixTransport closed=True reading=False ...>; the
-        handler is closed". `BrokenPipeError` and `ConnectionResetError` come
+        handler is closed". :exc:`BrokenPipeError` and :exc:`ConnectionResetError` come
         from a peer that goes away during the write, and this is the other
         case: the write starts after the loop dropped the transport.
 
         A build of pynixd outlives the request that asked for it, so this is
-        the ordinary end of a build whose client left. `ca:new-build-cmd`
-        measured it: `slow` of the `cancelled-builds` fixture sleeps 10 s, the
+        the ordinary end of a build whose client left. ``ca:new-build-cmd``
+        measured it: ``slow`` of the ``cancelled-builds`` fixture sleeps 10 s, the
         test kills the daemon while it runs, and the exception left
-        `Executor.run` through its own error path. Nothing
+        :meth:`Executor.run` through its own error path. Nothing
         retrieves the exception of that task, so asyncio reported it as one
         that was never retrieved and no client learned anything. Issue nixidae/nixidae#235.
         """
@@ -456,7 +457,7 @@ class QueuedBuild:
             return None
 
     async def post_log_and_fanout(self, msg: LogMessage) -> None:
-        """`post_log`: the senders fan the message out."""
+        """:meth:`post_log`: the senders fan the message out."""
         await self.post_log(msg)
 
     async def tell_wait(self, reason: str) -> None:
@@ -470,33 +471,33 @@ class QueuedBuild:
 
         Its sender starts at offset 0, so it replays the log so far, then sends each new message. A send that
         fails ends the subscription. A build that has answered replays nothing once its log is closed, as Nix
-        shows nothing for outputs that are valid; `nix log` reads the store's log file.
+        shows nothing for outputs that are valid; ``nix log`` reads the store's log file.
 
         **One client subscribes many times to one build, and the replay runs
         once.** A build is shared: a client asks for it as a root goal, and it
         asks for it again as the input derivation of another goal. The count
-        in `_subscriber_refs` stopped the fan-out of a new line to that client
+        in :attr:`_subscriber_refs` stopped the fan-out of a new line to that client
         twice, and it did not stop the replay. Each further subscription sent
         the whole log again, so the client printed the error of one build two
-        or three times. `build.sh:167` of the functional suite counts the
-        `error:` lines. Issue nixidae/nixidae#235.
+        or three times. ``build.sh:167`` of the functional suite counts the
+        ``error:`` lines. Issue nixidae/nixidae#235.
 
-        NIX-DEVIATION (#27): `DerivationBuildingGoal` at
-        `derivation-building-goal.cc:421-426` opens an `actBuildWaiting` and
-        polls `outputLocks.lockPaths` until the other builder is done. It
+        NIX-DEVIATION (#27): ``DerivationBuildingGoal`` at
+        ``derivation-building-goal.cc:421-426`` opens an ``actBuildWaiting`` and
+        polls ``outputLocks.lockPaths`` until the other builder is done. It
         gives the message and nothing else, because that builder is another
         process and Nix has no channel to it. pynixd dedupes rather than
         locks, so both builds are in one process and one log, and the second
         client reads the first builder's whole output. The difference is worth
         its cost because a user who waits on a build wants to see it, and the
         cost is nothing on the wire that a client does not already handle: it
-        is the same `STDERR_NEXT` stream, and the activity below is the same
+        is the same ``STDERR_NEXT`` stream, and the activity below is the same
         type and level Nix sends. To reverse the decision, measure a run where
         the replay confuses the reader about which build wrote a line -- the
-        one measured risk, `build.sh:167` counting `error:` twice, is what
-        `_subscriber_refs` above already answers.
+        one measured risk, ``build.sh:167`` counting ``error:`` twice, is what
+        :attr:`_subscriber_refs` above already answers.
 
-        **This is not a `NIX-DEFECT (#23)`.** Nix is not wrong here. Its
+        This is not a ``NIX-DEFECT (#23)``. Nix is not wrong here. Its
         process model denies it the other builder's log; it did not decide
         against carrying it.
         """
@@ -523,7 +524,7 @@ class QueuedBuild:
     def _waits_for_somebody_elses_build(self) -> bool:
         """Whether a client subscribing now joins a build it did not ask for.
 
-        Another subscriber is the common case. `started_at` covers the one
+        Another subscriber is the common case. :attr:`started_at` covers the one
         where the client that asked for the build has gone: the build is still
         running and this client still did not start it.
         """
@@ -532,13 +533,13 @@ class QueuedBuild:
     def _what_it_is_waiting_on(self) -> str:
         """The paths Nix would name, in the order Nix names them.
 
-        `derivation-building-goal.cc:409-418` locks an output path where it
-        knows one, and `<drv>.<outputName>` where it does not -- a floating
+        ``derivation-building-goal.cc:409-418`` locks an output path where it
+        knows one, and ``<drv>.<outputName>`` where it does not -- a floating
         content-addressed output has no path until it is built. Then
-        `:421-426` writes `waiting for lock on` and that list.
+        ``:421-426`` writes ``waiting for lock on`` and that list.
 
-        Same rule here, and the paths cost nothing: `request.derivation` is
-        already in hand, so this is not the `drv_path`-only message that issue
+        Same rule here, and the paths cost nothing: :attr:`request.derivation` is
+        already in hand, so this is not the :attr:`drv_path`-only message that issue
         #25 expected to be necessary.
         """
         outputs = self.request.derivation.output_paths()
@@ -553,7 +554,7 @@ class QueuedBuild:
     async def _say_it_is_waiting(self, client: ClientConn) -> None:
         """Open a BUILD_WAITING activity for one client.
 
-        Not through `post_log`: that writes to the shared log, which every
+        Not through :meth:`post_log`: that writes to the shared log, which every
         later subscriber replays. This activity belongs to one client, and the
         client that asked for the build must not read it.
         """
@@ -635,7 +636,7 @@ class _Sender:
 
 
 def _the_order_nix_takes(build: QueuedBuild) -> tuple[int, str, str, int]:
-    """The sort key of `get_pending`: the deepest nested build first, then the name of the derivation, then the
+    """The sort key of :meth:`get_pending`: the deepest nested build first, then the name of the derivation, then the
     path. A build an outer one waits on goes first, or the outer one waits on a slot it holds itself."""
     path = str(build.request.drv_path)
     name = path.rpartition("/")[2].partition("-")[2]
@@ -646,8 +647,8 @@ def _dedup_key(request: BuildDerivationRequest) -> tuple[str, int]:
     """The derivation and the build mode: a CHECK or REPAIR never joins a NORMAL build.
 
     A NORMAL build's answer says nothing about determinism, and it repairs
-    nothing. Nix shares a goal only inside one worker (`worker.cc:116` keys
-    `derivationBuildingGoals` by path), and each client connection has its
+    nothing. Nix shares a goal only inside one worker (``worker.cc:116`` keys
+    ``derivationBuildingGoals`` by path), and each client connection has its
     own worker, so one client's check never rides another's build.
     nixidae/nixidae#1012.
     """
@@ -662,10 +663,10 @@ class BuildQueue:
         self._spill_dir = spill_dir
         self._senders: SharedGroup | None = None
         self._waiting_senders: list[tuple[Callable[..., Coroutine[object, object, None]], tuple[object, ...]]] = []
-        """Senders of subscriptions made before `sending`: a client can ask for a build while the stores open."""
+        """Senders of subscriptions made before :meth:`sending`: a client can ask for a build while the stores open."""
         self._queue: list[QueuedBuild] = []
         self._by_path: dict[tuple[str, int], QueuedBuild] = {}
-        """Dedup: `_dedup_key` -> the build of that derivation and mode."""
+        """Dedup: :func:`_dedup_key` -> the build of that derivation and mode."""
         self._by_id: dict[BuildId, QueuedBuild] = {}  # For DAG lookups
         self._building: set[QueuedBuild] = set()
         """The builds a worker runs. Placement reads it once per candidate of each build: a scan of the whole queue
@@ -677,16 +678,16 @@ class BuildQueue:
         """Called with each build that ran here or on a builder and succeeded, after its outputs arrived."""
         # Each goal system that met a failed build and did not set
         # `keep-going`. `complete` and `fail` write it, under this lock and
-        # before `Scheduler.trigger`, which is what lets `_assign_to_stores`
+        # before `Scheduler.trigger`, which is what lets `Placer.assign`
         # read a fact rather than win a race. Issue nixidae/nixidae#325.
         self._given_up: set[RequestId] = set()
         # `max-jobs` of each live goal request, `None` for no limit. A build's
         # own `options` are its first client's, and a deduplicated request
-        # brings a limit of its own. `Scheduler._local_slot_is_full` reads
+        # brings a limit of its own. `placement.local_slot_is_full` reads
         # this. Issue #89.
         self._max_jobs: dict[RequestId, int | None] = {}
         self._keeps_going: dict[RequestId, bool] = {}
-        """`keep-going` of each live goal request; a request with no options keeps going."""
+        """``keep-going`` of each live goal request; a request with no options keeps going."""
         # The builds each goal request holds, so one release finds them all.
         self._held: dict[RequestId, set[BuildId]] = {}
         self.lock: anyio.Lock = anyio.Lock()
@@ -707,7 +708,7 @@ class BuildQueue:
                 self._senders = None
 
     def _start_sender(self, sender: Callable[..., Coroutine[object, object, None]], *args: object) -> bool:
-        """Start *sender* now, or once `sending` begins; True when now."""
+        """Start *sender* now, or once :meth:`sending` begins; True when now."""
         if self._senders is None:
             self._waiting_senders.append((sender, args))
             return False
@@ -718,7 +719,7 @@ class BuildQueue:
     def counts(self) -> QueueCounts:
         """Builds by state, from a walk of the queue.
 
-        The queue gauge and `pynixd state` both read this. Counting by
+        The queue gauge and ``pynixd state`` both read this. Counting by
         increments drifted: a build that failed after its task ended counted
         as pending, and a retry took a second pending decrement, so dynhetz
         read pending -2 and more builds running than connections (#89).
@@ -734,7 +735,7 @@ class BuildQueue:
         return QueueCounts(pending=pending, building=building, done=done)
 
     def max_jobs_of(self, request_id: RequestId) -> int | None:
-        """`max-jobs` of a live goal request, or `None` when it named none."""
+        """``max-jobs`` of a live goal request, or ``None`` when it named none."""
         return self._max_jobs.get(request_id)
 
     def live_wanters(self, build: QueuedBuild) -> set[RequestId]:
@@ -803,7 +804,7 @@ class BuildQueue:
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
         """Add a build to the queue (deduplicates if already present).
 
-        *askers* are the clients of the request. They become `QueuedBuild.askers` of a new build; a
+        *askers* are the clients of the request. They become :attr:`QueuedBuild.askers` of a new build; a
         deduplicated build keeps its own, since those clients join it.
 
         Returns (build_id, answer) - caller awaits the answer for the response.
@@ -918,7 +919,7 @@ class BuildQueue:
             return True
 
     async def log_sent(self, build_id: BuildId, client: ClientConn) -> None:
-        """`QueuedBuild.log_sent`: before *client*'s answer for the build goes out. Not under `self.lock`, so a
+        """:meth:`QueuedBuild.log_sent`: before *client*'s answer for the build goes out. Not under :attr:`self.lock`, so a
         slow client holds up only itself."""
         build = self._by_id.get(build_id)
         if build is not None:
@@ -947,8 +948,8 @@ class BuildQueue:
         **The outer build holds its nested builds, not only its pod's session.**
         Kubernetes can take the outer pod, and a nested pod that preempts it does.
         The session's requests then let go, and a cancel here would make the outer
-        build's next pod ask again and be preempted again (run `provk-evict2`).
-        `_release_nested_locked` ends the nested build when its last parent ends.
+        build's next pod ask again and be preempted again (run ``provk-evict2``).
+        :meth:`_release_nested_locked` ends the nested build when its last parent ends.
         """
         return any((outer := self._by_id.get(i)) is not None and not outer.is_done for i in build.nested_in)
 
@@ -973,29 +974,29 @@ class BuildQueue:
         """A goal request lets go of every build it holds, and is forgotten.
 
         **A build ends when no goal of any request waits for it.** Nix takes
-        the same decision one step earlier: `Worker::removeGoal` at
-        `worker.cc:173` clears `topGoals` when a top goal fails and
-        `keep-going` is off, `Worker::run` leaves its loop, and the goals that
-        are left are destroyed. A destroyed `DerivationBuildingGoal` kills its
+        the same decision one step earlier: ``Worker::removeGoal`` at
+        ``worker.cc:173`` clears ``topGoals`` when a top goal fails and
+        ``keep-going`` is off, ``Worker::run`` leaves its loop, and the goals that
+        are left are destroyed. A destroyed ``DerivationBuildingGoal`` kills its
         builder.
 
         pynixd cannot copy that step for step, because a build here serves
         every client that asked for the same derivation, and one client that
         gave up must not take the work of the others.
-        `_the_result_unless_it_stops` in `goals/requests.py` states that rule.
+        :func:`_the_result_unless_it_stops` in ``goals/requests.py`` states that rule.
         The build ends when the **last** request lets go, and not when the
         first one does.
 
-        `main:build` measures both halves. `build.sh:269` builds the
-        `cancelled-builds` fixture with `-j2`. Its `slow` derivation writes to
+        ``main:build`` measures both halves. ``build.sh:269`` builds the
+        ``cancelled-builds`` fixture with ``-j2``. Its ``slow`` derivation writes to
         a fifo, which blocks until a reader opens the fifo, and the only
-        reader is `fast-fail`, which fails. The test then removes the
+        reader is ``fast-fail``, which fails. The test then removes the
         directory of the fifo, so no reader can ever appear. Nix answers in
         about two seconds and kills that builder. pynixd left it running, a
         second request deduplicated onto it, and the run reached the 300 s
         timeout of the test. Issue nixidae/nixidae#235.
 
-        The give-up mark and `max-jobs` go in the same step, so no scheduling
+        The give-up mark and ``max-jobs`` go in the same step, so no scheduling
         pass sees the request forgotten while it still holds a build
         (nixidae/nixidae#325). A second call finds nothing. Issue #91.
         """
@@ -1022,15 +1023,15 @@ class BuildQueue:
         """Every build that is not done, in the order Nix would take them.
 
         **Nix takes a derivation by its name, and not by the order it
-        arrived.** `Worker::awake` is a `std::set` over `CompareGoalPtrs`,
-        which reads `Goal::key()`, and `DerivationBuildingGoal::key()` at
-        `derivation-building-goal.cc:54` builds `"dd$" + name + "$" + path`.
-        `goal.hh:604` states the rule: `aardvark` runs before `baboon`.
+        arrived.** ``Worker::awake`` is a ``std::set`` over ``CompareGoalPtrs``,
+        which reads ``Goal::key()``, and ``DerivationBuildingGoal::key()`` at
+        ``derivation-building-goal.cc:54`` builds ``"dd$" + name + "$" + path``.
+        ``goal.hh:604`` states the rule: ``aardvark`` runs before ``baboon``.
 
-        `build_id` is a counter, so sorting by it gave the order the requests
-        arrived. That decides which build runs first whenever `max-jobs` makes
+        :attr:`build_id` is a counter, so sorting by it gave the order the requests
+        arrived. That decides which build runs first whenever ``max-jobs`` makes
         the slots scarce, and the answer of a request then depends on the
-        order a client happened to ask. `_goal_order` in `goals/requests.py`
+        order a client happened to ask. :meth:`_goal_order` in ``goals/requests.py``
         takes the same decision one level up. Issue nixidae/nixidae#235.
 
         The id stays as the last part of the key, so two derivations of one
@@ -1089,8 +1090,8 @@ class BuildQueue:
     async def _stop_waiting(self, build_id: BuildId) -> None:
         """Close the BUILD_WAITING activities of a build that is ending.
 
-        Before `self.lock` and not under it: it sends to clients, and a client
-        that has gone away takes the removal path, which takes `_sub_lock`.
+        Before :attr:`self.lock` and not under it: it sends to clients, and a client
+        that has gone away takes the removal path, which takes :attr:`_sub_lock`.
         Holding the queue lock across a write to a socket also holds every
         other build up for as long as that write takes.
         """
@@ -1136,19 +1137,19 @@ class BuildQueue:
         """Record each goal system that this failure ends. Call it under the lock.
 
         **A request stops at its first failed build, unless it set
-        `keep-going`.** `Worker::removeGoal` at `worker.cc:173` clears
-        `topGoals` then, and `Worker::run` leaves its loop, so Nix starts
+        ``keep-going``.** ``Worker::removeGoal`` at ``worker.cc:173`` clears
+        ``topGoals`` then, and ``Worker::run`` leaves its loop, so Nix starts
         nothing further for that request.
 
         pynixd cannot copy the mechanism, because its goals are coroutines and
         the request learns of the failure several awaits later. It copies the
         *decision* instead, and it takes it here, where the failure first
-        becomes a fact. `Executor.run` calls `complete` and then
-        `trigger`, so this runs before the scheduling pass that would give the
+        becomes a fact. :meth:`Executor.run` calls :meth:`complete` and then
+        :meth:`trigger`, so this runs before the scheduling pass that would give the
         freed slot to the next build. Issue nixidae/nixidae#325.
 
         The option set is the one of the client that made the build, which is
-        the same set `_local_slot_is_full` reads. A build with no options is
+        the same set :func:`~pynixd.placement.local_slot_is_full` reads. A build with no options is
         one that pynixd made itself, and it ends no request.
         """
         if BuildResultStatus(status).is_success:
@@ -1161,19 +1162,19 @@ class BuildQueue:
     def nobody_wants(self, build: QueuedBuild) -> bool:
         """Has every goal system that wanted *build* already given up?
 
-        This is the question `Scheduler._assign_to_stores` asks before it hands
+        This is the question :meth:`Placer.assign <pynixd.placement.Placer.assign>` asks before it hands
         out a build slot. It is a fact and not a race: the failure that ends a
-        request is recorded by `complete` under this lock, and the scheduling
-        pass runs after `trigger`.
+        request is recorded by :meth:`complete` under this lock, and the scheduling
+        pass runs after :meth:`trigger`.
 
         **A build that a second, live request also wants is still wanted.**
-        That is the property nixidae's `CLAUDE.md` states -- a build of pynixd serves
+        That is the property nixidae's ``CLAUDE.md`` states -- a build of pynixd serves
         every client that asked for it -- and the subset test is what keeps
         it.
 
         A build that no goal system holds answers False, because the set is
         empty and every set contains the empty set. Such a build belongs to
-        `build_derived_paths` or to pynixd itself, and no request ends it.
+        ``build_derived_paths`` or to pynixd itself, and no request ends it.
         """
         return bool(build.holders) and build.holders <= self._given_up and not build.standalone
 
@@ -1182,17 +1183,17 @@ class BuildQueue:
 
         **Skipping such a build is not enough, and leaving it pending
         deadlocks.** A build of a request that gave up can still have a goal
-        of that request awaiting its answer: `_realise_input_derivations`
+        of that request awaiting its answer: :meth:`_realise_input_derivations`
         waits for the input goals of a root, and the root has not answered
-        yet, so `release_request` has not run. `main:build` measured it
-        -- build 12 of `nix build -f fod-failing.nix -L x4` was skipped, never
+        yet, so :meth:`release_request` has not run. ``main:build`` measured it
+        -- build 12 of ``nix build -f fod-failing.nix -L x4`` was skipped, never
         cancelled and never completed, and the whole test hit its 300 s cap.
 
         Resolving the answer is what breaks that: the goal reads a failure,
-        the root fails with it, the request answers, and `release_request` then finds
+        the root fails with it, the request answers, and :meth:`release_request` then finds
         nothing left to do. Nix reaches the same end differently --
-        `Goal::amDone` at `goal.cc:242` drops every waitee that is left when
-        one fails and `keep-going` is off, so those derivations are not built
+        ``Goal::amDone`` at ``goal.cc:242`` drops every waitee that is left when
+        one fails and ``keep-going`` is off, so those derivations are not built
         either. Issue nixidae/nixidae#325.
         """
         async with self.lock:
@@ -1211,7 +1212,7 @@ class BuildQueue:
         """Cancel a queued build while ``self.lock`` is held.
 
         *error_msg* reaches the client, through
-        `EnsureDerivedPathGoal._tell_the_client_it_failed`, which writes a
+        :meth:`EnsureDerivedPathGoal._tell_the_client_it_failed`, which writes a
         block for a goal that another goal waits for. **An empty one writes
         nothing**, because that method guards on the text being there, and
         *log_reason* then keeps the reason in the log line where a person
@@ -1244,8 +1245,8 @@ class BuildQueue:
     async def prune(self) -> None:
         """Drop finished builds nobody waits for and nobody streams.
 
-        `prune_request` below drops one request's builds and has no caller
-        left; standalone `BuildDerivation` carries no request id at all. So
+        :meth:`prune_request` below drops one request's builds and has no caller
+        left; standalone ``BuildDerivation`` carries no request id at all. So
         every completed build stayed queued with its whole log, and the
         growth benchmark watched memory climb ~50 MiB per chatty build.
         This sweeps them instead: done, no requesting ids of either kind,
@@ -1276,7 +1277,7 @@ class BuildQueue:
 
         Called after a SchedulerBuildRequest resolves. Builds that are still
         referenced by other requests are kept; only the request id is removed
-        from their set. Delegates the sweep to `prune`, then drops the
+        from their set. Delegates the sweep to :meth:`prune`, then drops the
         request record itself.
         """
         async with self.lock:

@@ -704,7 +704,7 @@ made that happen, and all three came from one line: `_build_slots` of
 `Worker::waitForBuildSlot` at `worker.cc:261` counts `getNrLocalBuilds()`
 against `settings.maxBuildJobs`. Nix makes every goal of the request first and
 holds the builders after that, so `-j1` runs one builder and not one goal.
-pynixd holds the builders in `Scheduler._local_slot_is_full`, which reads the
+pynixd holds the builders in `placement.local_slot_is_full`, which reads the
 same option of the same client, so the limit in the goal loop was a second one
 on the wrong thing.
 

@@ -26,6 +26,7 @@ from pynixd_store.create_store import open_local_store
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
+from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
 
@@ -91,7 +92,7 @@ async def _import(tmp_path: Path, path: str) -> Path:
         (store / "kept").write_text("")
         (store.parent / "kept").write_text("")
         try:
-            await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
+            await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=False, auto_optimise=False, fsync=False)
         finally:
             assert (store / "kept").exists()
             assert (store.parent / "kept").exists()

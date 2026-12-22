@@ -1,10 +1,10 @@
 """QuerySubstitutablePathInfos operation — WireRequest/WireResponse types.
 
-`QuerySubstitutablePaths` answers a set, and `Store::querySubstitutablePaths`
-at `store-api.cc:507` skips each substituter whose `want-mass-query` is off. A
-`file://` cache has it off, so that operation answers nothing for one. This
+``QuerySubstitutablePaths`` answers a set, and ``Store::querySubstitutablePaths``
+at ``store-api.cc:507`` skips each substituter whose ``want-mass-query`` is off. A
+``file://`` cache has it off, so that operation answers nothing for one. This
 operation asks about a named set of paths, and it reads every substituter.
-`Store::queryMissing` uses this one, and that is the reason the plan of Nix
+``Store::queryMissing`` uses this one, and that is the reason the plan of Nix
 holds a path that op 32 does not report.
 """
 
@@ -21,7 +21,7 @@ from .wire_ops import WireRequest, WireResponse
 class SubstitutablePathInfo(WireModel):
     """What one substituter knows about one path.
 
-    Wire order follows `daemon.cc:882`: the path, the deriver, the
+    Wire order follows ``daemon.cc:882``: the path, the deriver, the
     references, the download size and the NAR size.
     """
 
@@ -42,8 +42,8 @@ class QuerySubstitutablePathInfosRequest(WireRequest):
     """QuerySubstitutablePathInfos request — path to content address.
 
     A path with no content address carries the empty string, which is what
-    `CommonProto::Serialise<std::optional<ContentAddress>>::write` writes at
-    `common-protocol.cc:71`.
+    ``CommonProto::Serialise<std::optional<ContentAddress>>::write`` writes at
+    ``common-protocol.cc:71``.
     """
 
     op: ClassVar[int] = 30

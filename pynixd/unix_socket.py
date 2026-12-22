@@ -1,19 +1,19 @@
 """Connect to a Unix socket Python would otherwise be unable to reach.
 
-`sockaddr_un.sun_path` holds 108 bytes on Linux and 104 on darwin, and an
-absolute path over that fails `connect` with `OSError: AF_UNIX path too
-long`. Nix binds such a path anyway: `bindConnectProcHelper`
-(`src/libutil/unix/unix-domain-socket.cc`) forks a helper that `chdir`s
+``sockaddr_un.sun_path`` holds 108 bytes on Linux and 104 on darwin, and an
+absolute path over that fails ``connect`` with :exc:`OSError`: ``AF_UNIX path too
+long``. Nix binds such a path anyway: ``bindConnectProcHelper``
+(``src/libutil/unix/unix-domain-socket.cc``) forks a helper that ``chdir``\\ s
 into the directory and binds the base name, so the length of the directory
 stops mattering. The socket file then exists at the long path, and only the
 client side cannot reach it.
 
 On Linux the connect is rerouted through the directory itself: the
-directory is opened once with `O_PATH`, and the base name is addressed as
-`/proc/self/fd/<n>/<basename>`, which is short whatever the directory is.
-The descriptor is only needed while `connect` resolves the path, so it
+directory is opened once with ``O_PATH``, and the base name is addressed as
+``/proc/self/fd/<n>/<basename>``, which is short whatever the directory is.
+The descriptor is only needed while ``connect`` resolves the path, so it
 closes as soon as the connection is made. Any other platform keeps the
-refusal, because there is no `/proc/self/fd` to reroute through. A base
+refusal, because there is no ``/proc/self/fd`` to reroute through. A base
 name over the limit is refused everywhere: even the helper that Nix binds
 with cannot bind that. Issue #44.
 """
@@ -37,8 +37,8 @@ if TYPE_CHECKING:
 _SUN_PATH_MAX = 103 if sys.platform == "darwin" else 107
 """Bytes of a Unix socket path, without the terminating NUL.
 
-`sockaddr_un.sun_path` is 108 bytes on Linux and 104 on darwin.
-`TestTheLimitIsReal` measures both. Issue #44.
+``sockaddr_un.sun_path`` is 108 bytes on Linux and 104 on darwin.
+:class:`TestTheLimitIsReal` measures both. Issue #44.
 """
 
 
@@ -59,8 +59,8 @@ class PeerGoneError(ConnectionError):
 class UnixLink:
     """One Unix connection: the stream that reads it, and the socket the writer and the pool's checks use.
 
-    The stream's own `raw_socket` cannot send or peek: asyncio and uvloop answer
-    a transport's socket with a stand-in. `sock` is the same descriptor, and
+    The stream's own :attr:`raw_socket` cannot send or peek: asyncio and uvloop answer
+    a transport's socket with a stand-in. :attr:`sock` is the same descriptor, and
     closing the stream closes it too.
     """
 
@@ -99,12 +99,12 @@ async def link_socket(sock: socket.socket) -> UnixLink:
 
 
 async def open_unix_connection(socket_path: Path) -> UnixLink:
-    """Connect to `socket_path`, rerouting an over-long one on Linux.
+    """Connect to *socket_path*, rerouting an over-long one on Linux.
 
     A path within the limit connects directly. A longer one connects
-    through `/proc/self/fd`, as the module docstring says. A base name over
-    the limit, or a long path off Linux, raises `RuntimeError` with the
-    numbers rather than failing later with `OSError: AF_UNIX path too long`.
+    through ``/proc/self/fd``, as the module docstring says. A base name over
+    the limit, or a long path off Linux, raises :exc:`RuntimeError` with the
+    numbers rather than failing later with :exc:`OSError`: ``AF_UNIX path too long``.
     """
     if len(os.fsencode(str(socket_path))) <= _SUN_PATH_MAX:
         return await as_link(await anyio.connect_unix(str(socket_path)))

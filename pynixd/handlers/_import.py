@@ -37,14 +37,14 @@ def write_client(ctx: RequestContext) -> WriteClient:
 async def pull_backend_references(ctx: RequestContext, references: Iterable[StorePath], sent: Container[str]) -> None:
     """Bring into the local store each reference that only a backend holds, before the add that needs it.
 
-    pynixd answers "valid" for a path its backend holds (`PynixdContext.backend_holds`)
+    pynixd answers "valid" for a path its backend holds (:meth:`PynixdContext.backend_holds`)
     even after the local store lost it, so a client skips that path and sends only its
     referrers. The local store refuses a referrer while the reference is
     missing there. nixidae/nixidae#1351. *sent*: paths that need no pull, as
     the client sends them itself.
 
     Any client may cause a pull, as any client may already read these paths
-    through `NarFromPath`.
+    through ``NarFromPath``.
     """
     by_store: dict[str, tuple[Store, set[StorePath]]] = {}
     for ref in references:
@@ -73,9 +73,9 @@ async def pull_backend_references(ctx: RequestContext, references: Iterable[Stor
 
 
 async def sign_admins_paths(ctx: RequestContext, sent: Mapping[str, UnkeyedValidPathInfo | None]) -> bool:
-    """Sign what an admin added to pynixd's own store (`Signer.sign_added`); whether the instance signs.
+    """Sign what an admin added to pynixd's own store (:meth:`Signer.sign_added`); whether the instance signs.
 
-    *sent*: each path and the info the admin sent, `None` for a content-addressed add.
+    *sent*: each path and the info the admin sent, ``None`` for a content-addressed add.
     """
     signer = ctx.proxy.ctx.signer
     if ctx.role < Role.ADMIN or signer is None:

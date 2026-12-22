@@ -5,8 +5,8 @@ posts one job through NoMac's jobs API that makes the /nix volume, unpacks
 the darwin installer tarball and installs pynixd with the join ticket. The
 builder then dials the controller like any other. No SSH key is needed.
 
-A session carries no tags, so the provider keeps them in `state_file`,
-written before each start. The start sends an `Idempotency-Key`: NoMac
+A session carries no tags, so the provider keeps them in :attr:`~pynixd.config.NomacSettings.state_file`,
+written before each start. The start sends an ``Idempotency-Key``: NoMac
 answers a repeat of it with the same session, so a start whose answer was
 lost is asked again rather than started twice. A session with no entry in
 the file is not this provider's (the account's owner may run Macs of their
@@ -15,11 +15,11 @@ own) and is never listed or ended.
 The controller ends an idle builder itself. NoMac ends a session at its time
 limit, its spend cap or its own idle timeout, so a dead controller costs no
 more than those. A build keeps the Mac awake while it uses the CPU.
-Measured 2026-11-19: ready 27-28 s after the start; `BOOTSTRAP` 30-33 s, run
+Measured 2026-11-19: ready 27-28 s after the start; :data:`BOOTSTRAP` 30-33 s, run
 verbatim with a throwaway ticket; the jobs POST answers in 0.4 s. A repeated
 start key answers 200 with the same session, a stop of a stopped session
 200, and the list is newest first. The VM has no Hypervisor.framework
-(`kern.hv_support` 0), so it builds no Linux guest.
+(``kern.hv_support`` 0), so it builds no Linux guest.
 """
 
 from __future__ import annotations
@@ -72,8 +72,8 @@ sudo /nix/.pynixd/install --reverse-initiator /etc/pynixd/reverse-initiator.json
 """
 """The job that makes a fresh Mac a builder. The ticket travels in the job's environment, never its command
 line or output. Its file is made under umask 077, so no other user can read it at any moment.
-`/etc/pynixd/join-ticket.json` is the installer's `JOIN_TICKET`. The volume is made as ghanix's darwin
-install step makes it (`ghanix/steps.nix`)."""
+``/etc/pynixd/join-ticket.json`` is the installer's ``JOIN_TICKET``. The volume is made as ghanix's darwin
+install step makes it (``ghanix/steps.nix``)."""
 
 type Session = dict[str, Any]
 """A session as NoMac's REST API answers it: its schema types it, not Python."""
@@ -93,7 +93,7 @@ class Entry(BaseModel):
     tags: dict[str, str]
     launched_at: float
     session_id: str | None = None
-    """`None` until NoMac answers the start."""
+    """``None`` until NoMac answers the start."""
     ticket: str | None = None
     """The join ticket until the bootstrap job is posted; then dropped."""
     abandoned: bool = False
@@ -108,10 +108,10 @@ class State(BaseModel):
 
 
 def builder_files(ticket: str) -> tuple[str, str, str]:
-    """The reverse initiator settings, the `nix.conf` lines and the derivation plugins (empty for none) of a builder
+    """The reverse initiator settings, the ``nix.conf`` lines and the derivation plugins (empty for none) of a builder
     set up from *ticket*.
 
-    The same as the installer's `builder_settings`, which the installer tarball holds and pynixd does not.
+    The same as the installer's ``builder_settings``, which the installer tarball holds and pynixd does not.
     """
     parsed = JoinTicket.model_validate_json(ticket)
     initiator: dict[str, object] = {  # object: JSON, which `ReverseInitiatorSettings` parses
@@ -186,7 +186,7 @@ class NomacProvider:
         self._settings = settings
         self._http = aiohttp.ClientSession(timeout=_TIMEOUT)
         self._lock = anyio.Lock()
-        """One reader and writer of `state_file` at a time."""
+        """One reader and writer of :attr:`~pynixd.config.NomacSettings.state_file` at a time."""
 
     def _template(self, name: str) -> NomacTemplateSettings:
         try:

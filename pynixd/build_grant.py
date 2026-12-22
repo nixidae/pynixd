@@ -48,16 +48,16 @@ GRANTED_OPS: Final = ADDS | {
     )
 }
 """What a pod's copy in and copy out send, and a recursive build's nested builds, which central runs as for any
-untrusted client (`recursive.py`). Nothing that deletes or roots for good."""
+untrusted client (``recursive.py``). Nothing that deletes or roots for good."""
 
 
 def admitted(outputs: frozenset[str], info: ValidPathInfo) -> bool:
     """Whether central takes *info* from a build pod: an output, or a path its content address names.
 
     What a recursive build added, and an output refers to, is content-addressed. Such a path vouches for itself,
-    as for any untrusted client (`pathInfoIsUntrusted`, `local-store.cc:1048`): the store checks the files
-    against the address, and this checks the address against the name. The push (`BuildGrant.check_add`) and the
-    pull (`RemoteBuild`) both ask this, so the two cannot drift apart.
+    as for any untrusted client (``pathInfoIsUntrusted``, ``local-store.cc:1048``): the store checks the files
+    against the address, and this checks the address against the name. The push (:meth:`BuildGrant.check_add`) and the
+    pull (:class:`RemoteBuild`) both ask this, so the two cannot drift apart.
     """
     path = str(info.path)
     if path in outputs:
@@ -80,7 +80,7 @@ class BuildGrant:
             raise ClosingError(f"a build pod for {self.drv_path} may not run operation {op_num}")
 
     def check_add(self, info: ValidPathInfo) -> None:
-        """`admitted`, here because the session skips signatures for the whole add."""
+        """:func:`admitted`, here because the session skips signatures for the whole add."""
         if not admitted(self.outputs, info):
             raise ClosingError(
                 f"a build pod for {self.drv_path} may not add {info.path}: it is not an output, and not content-addressed"

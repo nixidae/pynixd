@@ -7,7 +7,7 @@ fails and `keepGoing` is off, and `Worker::run` then leaves its loop.
 request. Issue nixidae/nixidae#229.
 
 **`max-jobs` reaches no test here.** It limits the builders of the machine at
-`worker.cc:261`, and pynixd holds them in `Scheduler._local_slot_is_full`.
+`worker.cc:261`, and pynixd holds them in `placement.local_slot_is_full`.
 The docstring of `_build_slots` states what a second limit on the goals cost.
 Issue nixidae/nixidae#235.
 """
@@ -213,7 +213,7 @@ async def test_max_jobs_does_not_hold_a_root_goal() -> None:
 
     Nix makes every goal of the request and then counts the builders that run,
     at `worker.cc:261`. A goal that waits for a slot is a goal that has
-    started. pynixd counts the builders in `Scheduler._local_slot_is_full`,
+    started. pynixd counts the builders in `placement.local_slot_is_full`,
     which reads `max_build_jobs` of the same client, so a second count here
     would hold each goal behind the one before it.
 
@@ -270,7 +270,7 @@ async def test_a_backend_keeps_the_fan_out_that_the_client_asked_to_limit() -> N
 
     `_build_slots` counted the stores of the context, so a pynixd with a
     backend fanned out and a pynixd without one did not. `worker.cc:261`
-    counts the local builders, and `Scheduler._local_slot_is_full` is where
+    counts the local builders, and `placement.local_slot_is_full` is where
     pynixd asks the same question. Issue nixidae/nixidae#235.
     """
     started, answered = await _run(

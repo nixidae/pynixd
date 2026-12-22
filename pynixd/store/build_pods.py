@@ -1,11 +1,11 @@
 """A store whose every build is a Kubernetes pod of its own, which dials central and ends. nixidae/nixidae#1560, spike.
 
 The scheduler places a build here like on any builder, up to the spec's
-slots. The executor creates the pod (`Executor.build_in_pod`), whose Secret
-holds a join ticket for this attempt alone (`pod_tokens.py`). The pod
-registers at central's reverse acceptor (`pod_build.py`), and central builds
-on it as on any reverse builder: the inputs, `BuildDerivation` with its log,
-and the outputs, signed (pynixd/docs/design/build-pod-isolation.md).
+slots. The executor creates the pod (:meth:`Executor.build_in_pod`), whose Secret
+holds a join ticket for this attempt alone (``pod_tokens.py``). The pod
+registers at central's reverse acceptor (``pod_build.py``), and central builds
+on it as on any reverse builder: the inputs, ``BuildDerivation`` with its log,
+and the outputs, signed (``pynixd/docs/design/build-pod-isolation.md``).
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ _POD_END_SECONDS: Final = 10.0
 
 @dataclass(slots=True)
 class PodTimes:
-    """When central saw each step of one build pod, on `time.monotonic`'s clock."""
+    """When central saw each step of one build pod, on :func:`time.monotonic`'s clock."""
 
     asked: float
     created: float | None = None
@@ -113,7 +113,7 @@ class PodTimes:
     def fixed(self) -> float | None:
         """What the pod cost before it could build: from central's ask to its registration.
 
-        The rest is the generic path's: the ranking prices the copies from their bytes (`transfer_seconds`), and
+        The rest is the generic path's: the ranking prices the copies from their bytes (:attr:`transfer_seconds`), and
         the build from its history.
         """
         if self.registered is None:
@@ -138,7 +138,7 @@ def runner_refusal(request: BuildDerivationRequest) -> str | None:
 
 def plain_pod_refusal(request: BuildDerivationRequest) -> str | None:
     """Why a build pod without a runner cannot build *request*. Only a runner pod keeps the pod's network for a
-    fixed-output build (`NETWORK_ANNOTATION`); nixkube's NetworkPolicy gives every other build pod no egress, so
+    fixed-output build (:data:`NETWORK_ANNOTATION`); nixkube's NetworkPolicy gives every other build pod no egress, so
     a fetch there can only fail, and a failed build is not retried elsewhere. nixidae/nixidae#1694."""
     if any(output.kind is OutputKind.CA_FIXED for output in request.derivation.outputs.values()):
         return "a build pod without a runner has no network for a fixed-output build"
@@ -151,19 +151,19 @@ class BuildPodStore(ScheduledStore):
     def __init__(self, spec: BuildPodStoreSpec) -> None:
         super().__init__(spec)
         self.grants: Grants | None = None
-        """The context's; `Server` sets it, as the stores exist before the context does."""
+        """The context's; :class:`Server` sets it, as the stores exist before the context does."""
         self.central_host_key: str | None = None
-        """Central's SSH host key, which a recursive-nix pod pins; `Server` sets it when the SSH listener starts."""
+        """Central's SSH host key, which a recursive-nix pod pins; :class:`Server` sets it when the SSH listener starts."""
         self.tokens: PodTokens | None = None
-        """The reverse acceptor's joiner, which hands each pod's registration to its attempt; `Server` sets it."""
+        """The reverse acceptor's joiner, which hands each pod's registration to its attempt; :class:`Server` sets it."""
         self.acceptor_key: str | None = None
         """The reverse acceptor's public key, which each pod serves alone: its join ticket names it."""
         self.kubernetes: KubernetesProvider | None = None
         self.owner = BuildPodOwner(store=str(self.store_id), run=secrets.token_hex(4))
         self.template_paths: dict[str, frozenset[str]] = {}
-        """By template, the store paths it names, which the farm of its pod holds; `arm` reads them."""
+        """By template, the store paths it names, which the farm of its pod holds; :meth:`arm` reads them."""
         self.runners: dict[str, RunnerPod | None] = {}
-        """By template, its runner container; `arm` reads them."""
+        """By template, its runner container; :meth:`arm` reads them."""
 
     async def sweep(self) -> None:
         """Delete the store's pods an earlier process left, once the API server answers.
@@ -226,9 +226,9 @@ class BuildPodStore(ScheduledStore):
         self.template_paths = paths
 
     async def pick_template(self) -> str:
-        """The template of the next pod: the first a Ready node can take, by its `nodeSelector` and taints.
+        """The template of the next pod: the first a Ready node can take, by its ``nodeSelector`` and taints.
 
-        `InfrastructureError` when no node can take any, so the build goes to another store. A pod made anyway
+        :exc:`InfrastructureError` when no node can take any, so the build goes to another store. A pod made anyway
         waits for a node for ever (nixidae/nixidae#1560: sg1's only arm64 nodes are tainted), so one template is
         checked too.
         """
@@ -332,15 +332,15 @@ class BuildPodStore(ScheduledStore):
         size: PodSize | None = None,
         traceparent: str = "",
     ) -> AsyncIterator[PodAttempt]:
-        """A pod for *request*, once it registered at central's reverse acceptor: its `ReverseStore`, which takes
+        """A pod for *request*, once it registered at central's reverse acceptor: its :class:`ReverseStore`, which takes
         this build alone and which the scheduler never sees. The pod ends when the attempt does.
 
-        The pod's Secret holds a `JoinTicket` whose token admits one registration, for this attempt alone; a
-        `recursive-nix` build also gets a grant on central's SSH listener for its nested builds. *farm_root*,
-        with the spec's `farm`, is the path the pod's `/nix` is a farm of: central holds it valid. *depth* is the
-        build's in recursive Nix, which picks the pod's PriorityClass. *template* is what `pick_template` gave;
-        `None`: the first. *runner_root*, for a runner template, makes the runner's own store
-        (`runner_references`). *size* gives the build's cores and the pod's requests. *traceparent* is the build
+        The pod's Secret holds a :class:`JoinTicket` whose token admits one registration, for this attempt alone; a
+        ``recursive-nix`` build also gets a grant on central's SSH listener for its nested builds. *farm_root*,
+        with the spec's :attr:`farm`, is the path the pod's ``/nix`` is a farm of: central holds it valid. *depth* is the
+        build's in recursive Nix, which picks the pod's PriorityClass. *template* is what :meth:`pick_template` gave;
+        ``None``: the first. *runner_root*, for a runner template, makes the runner's own store
+        (:func:`runner_references`). *size* gives the build's cores and the pod's requests. *traceparent* is the build
         attempt's, which nixkube's spans of the pod's volume join.
         """
         if size is None:
@@ -473,8 +473,8 @@ class BuildPodStore(ScheduledStore):
                 await self.kubernetes.terminate(name)
 
     async def _registered(self, name: str, watch: BuildPodWatch, claim: PodClaim, times: PodTimes) -> ReverseStore:
-        """The pod's store once it registered; `PodUnplaced`, `PodDisrupted` or `InfrastructureError` for a pod that
-        no node took, that ended, or that did not register in `register_seconds` from its placement."""
+        """The pod's store once it registered; :exc:`PodUnplaced`, :exc:`PodDisrupted` or :exc:`InfrastructureError` for a pod that
+        no node took, that ended, or that did not register in :attr:`register_seconds` from its placement."""
         with anyio.move_on_after(self.spec.schedule_seconds):
             await watch.placed.wait()
             times.placed = time.monotonic()

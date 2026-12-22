@@ -1,24 +1,24 @@
 """Compare two recordings, and name the first operation that differs.
 
-Run A puts a client against `nix-daemon`. Run B puts the same client against
-pynixd, which puts it against the same `nix-daemon`. If pynixd keeps its
+Run A puts a client against ``nix-daemon``. Run B puts the same client against
+pynixd, which puts it against the same ``nix-daemon``. If pynixd keeps its
 contract, the two recordings agree.
 
-## What may differ, and why
+**What may differ, and why**
 
-pynixd is not a copy of `nix-daemon`, and each difference that is on purpose
-is an entry of `EXEMPTIONS`. Each entry states its reason, and the report says
+pynixd is not a copy of ``nix-daemon``, and each difference that is on purpose
+is an entry of :data:`EXEMPTIONS`. Each entry states its reason, and the report says
 which entry it applied. A difference that no entry covers is a finding.
 
 **The comparison reads the log messages as well as the answers.** A person
 reads those lines, so a line that only one of the two wrote is a change even
 when every byte of the answer agrees. Two kinds of line are exempt, and
-`EXEMPTIONS` gives the reason for each: a line that pynixd writes about
+:data:`EXEMPTIONS` gives the reason for each: a line that pynixd writes about
 itself, and the "removing stale temporary roots file" line, whose pid differs
 between any two runs.
 
-The comparison reads `STDERR_NEXT` alone. The activities -- `STDERR_START_ACTIVITY`,
-`STDERR_RESULT` and the rest -- carry the progress bar of `nix build`, and the
+The comparison reads :data:`STDERR_NEXT` alone. The activities -- :data:`STDERR_START_ACTIVITY`,
+:data:`STDERR_RESULT` and the rest -- carry the progress bar of ``nix build``, and the
 decoder drops them. That is the gap that remains.
 
 Issue nixidae/nixidae#214.
@@ -171,7 +171,7 @@ EXEMPT_RESPONSE_LEAVES: frozenset[str] = frozenset(
 
 
 def _is_exempt_leaf(name: str) -> bool:
-    """True for a field of a response that `EXEMPTIONS` covers by its name, or that lies inside one: `cpu_user.tag`."""
+    """True for a field of a response that :data:`EXEMPTIONS` covers by its name, or that lies inside one: ``cpu_user.tag``."""
     return any(part in EXEMPT_RESPONSE_LEAVES for part in name.split("."))
 
 
@@ -180,7 +180,7 @@ class Difference:
     """One thing that run B did and run A did not."""
 
     where: str
-    """`handshake.trusted`, or `operation 12 QueryPathInfo response`."""
+    """``handshake.trusted``, or ``operation 12 QueryPathInfo response``."""
 
     control: str
     candidate: str
@@ -208,7 +208,7 @@ def _first_difference(control: bytes, candidate: bytes) -> int:
 
 
 def _window(value: bytes, at: int) -> str:
-    """`value` around byte `at`, with an ellipsis for what is left out."""
+    """*value* around byte *at*, with an ellipsis for what is left out."""
     start = max(0, at - BEFORE)
     end = min(len(value), at + AFTER)
     head = "..." if start else ""
@@ -259,7 +259,7 @@ def _compare_request(where: str, control: Operation, candidate: Operation) -> li
     **The exemption names the operation as well as the field.** A value that
     belongs to the run rather than to the answer belongs to one operation, and
     the same field name in another one is a finding. So a difference in any
-    field that `EXEMPTIONS` does not name for *this* operation is reported,
+    field that :data:`EXEMPTIONS` does not name for *this* operation is reported,
     and a request whose only difference is the exempt field is not.
 
     A request that no model covers falls back to the raw bytes, which is what
@@ -308,7 +308,7 @@ STALE_TEMP_ROOT = "removing stale temporary roots file"
 def _readable_logs(logs: tuple[str, ...]) -> tuple[str, ...]:
     """The log lines that a comparison reads, with the exempt ones taken out.
 
-    Two rules, and `EXEMPTIONS` holds the reason for each. Both rules apply to
+    Two rules, and :data:`EXEMPTIONS` holds the reason for each. Both rules apply to
     both sides: a daemon writes neither kind of line, so dropping the line
     from the control side as well changes nothing and keeps the rule one rule.
     """
@@ -316,7 +316,7 @@ def _readable_logs(logs: tuple[str, ...]) -> tuple[str, ...]:
 
 
 DELETING = "deleting '"
-"""The start of a line that `collectGarbage` writes for each path it deletes (`gc.cc:558`)."""
+"""The start of a line that ``collectGarbage`` writes for each path it deletes (``gc.cc:558``)."""
 
 
 def _deleted(line: str) -> str | None:
@@ -347,7 +347,7 @@ def _compare_logs(
 ) -> list[Difference]:
     """The log messages of one operation, line by line.
 
-    `nix-daemon` writes these as `STDERR_NEXT`, and a person reads them. A
+    ``nix-daemon`` writes these as :data:`STDERR_NEXT`, and a person reads them. A
     line that only one of the two wrote is a change to that person even when
     every byte of the answer agrees, so the comparison reads them.
     """
@@ -413,13 +413,13 @@ def _pairs(control: list[Operation], candidate: list[Operation]) -> Iterator[tup
     **A comparison by index reads one divergence as many.** One operation more
     on either side puts every operation after it against the wrong
     counterpart. Issue #26 holds a divergence that pynixd keeps, and the
-    client of pynixd then sends no `QueryPathInfo` for one derivation. Every
-    later `QueryPathInfo` of that connection then differed in four fields,
+    client of pynixd then sends no ``QueryPathInfo`` for one derivation. Every
+    later ``QueryPathInfo`` of that connection then differed in four fields,
     because the two sides were reading two paths. The number also moved with
-    the store directory, which decides the order of a `StorePath` set and so
+    the store directory, which decides the order of a :class:`StorePath` set and so
     decides where the shift starts.
 
-    `SequenceMatcher` puts the two lists together again. A block that both
+    :class:`~difflib.SequenceMatcher` puts the two lists together again. A block that both
     sides sent pairs one for one. A block that they do not share pairs what is
     there, position by position, and leaves the rest to one side: two requests
     that differ are one difference, and an operation that only one side sent
@@ -454,8 +454,8 @@ def _one_sided(run: list[tuple[Operation, str]]) -> Difference:
 def compare(control: Session, candidate: Session, references: Mapping[str, Set[str]] | None = None) -> list[Difference]:
     """Every difference between two recordings of one workload.
 
-    *references* maps a store path to the paths it references. With it, a `CollectGarbage` that deletes
-    in another valid order agrees (`EXEMPTIONS`: `logs.collect_garbage_order`).
+    *references* maps a store path to the paths it references. With it, a ``CollectGarbage`` that deletes
+    in another valid order agrees (:data:`EXEMPTIONS`: ``logs.collect_garbage_order``).
     """
     found: list[Difference] = []
 

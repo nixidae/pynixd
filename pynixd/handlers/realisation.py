@@ -1,9 +1,9 @@
 """Handlers for RegisterDrvOutput (op 42) and QueryRealisation (op 43): the build-trace key as Nix 2.34 reads it.
 
-Without `realisation-with-path-not-hash`, the key is one string, `<hash>!<output>`, and RegisterDrvOutput carries the
-whole realisation as one JSON string (`common-protocol.cc:56` of 2.34). Nix reads both after `startWork`
-(`daemon.cc:958`, `:972`), with `DrvOutput::parse` and the `Realisation` JSON reader. pynixd reads them with ports of
-those (`pynixd_store.build_trace`), so it refuses what Nix refuses, in Nix's words, and keys the build trace as Nix's
+Without ``realisation-with-path-not-hash``, the key is one string, ``<hash>!<output>``, and RegisterDrvOutput carries the
+whole realisation as one JSON string (``common-protocol.cc:56`` of 2.34). Nix reads both after ``startWork``
+(``daemon.cc:958``, ``:972``), with ``DrvOutput::parse`` and the ``Realisation`` JSON reader. pynixd reads them with ports of
+those (:mod:`pynixd_store.build_trace`), so it refuses what Nix refuses, in Nix's words, and keys the build trace as Nix's
 database keys it: the hash in base16 with its algorithm. With the feature, the request reads as fields.
 """
 
@@ -40,7 +40,7 @@ async def _read_text(ctx: RequestContext) -> str:
 
 
 class RegisterDrvOutputHandler(Handler):
-    """Server handler for RegisterDrvOutput. Nix allows it to every client, `daemon.cc:958` of 2.34."""
+    """Server handler for RegisterDrvOutput. Nix allows it to every client, ``daemon.cc:958`` of 2.34."""
 
     op: ClassVar[int] = 42
 
@@ -65,7 +65,7 @@ class RegisterDrvOutputHandler(Handler):
 
 
 class QueryRealisationHandler(Handler):
-    """Server handler for QueryRealisation. Nix allows it to every client, `daemon.cc:972` of 2.34."""
+    """Server handler for QueryRealisation. Nix allows it to every client, ``daemon.cc:972`` of 2.34."""
 
     op: ClassVar[int] = 43
 

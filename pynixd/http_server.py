@@ -1,6 +1,7 @@
 """Unified HTTP server for pynixd.
 
 Provides:
+
 - Nix binary cache protocol (narinfo, NAR streaming, uploads)
 - Prometheus metrics endpoint (/metrics)
 - Kubernetes health check endpoint (/healthz)
@@ -84,7 +85,7 @@ def _decompressed(path: Path) -> Generator[bytes]:
 
 
 async def _nar_pieces(path: Path) -> AsyncGenerator[bytes]:
-    """`_decompressed`, each piece read on a worker thread so the event loop stays free."""
+    """:func:`_decompressed`, each piece read on a worker thread so the event loop stays free."""
     pieces = _decompressed(path)
     try:
         while (piece := await run_sync(next, pieces, None)) is not None:
@@ -97,18 +98,18 @@ _FILE_FIELDS = ("URL:", "Compression:", "FileHash:", "FileSize:")
 
 
 _NAR_FILE = re.compile(r"(?P<hash>[0-9a-z]+)\.nar(?P<ext>\.(?:xz|bz2|gz|zst|lz4|br))?")
-"""A NAR file's name in a binary cache, `nar/<hash>.nar<compression>`. Nix names it by the file
-hash in Nix32 (`binary-cache-store.cc`), other uploaders by a hash in Base16. An upload is stored
-under this name, so it holds nothing but a hash, `.nar` and a compression suffix."""
+"""A NAR file's name in a binary cache, ``nar/<hash>.nar<compression>``. Nix names it by the file
+hash in Nix32 (``binary-cache-store.cc``), other uploaders by a hash in Base16. An upload is stored
+under this name, so it holds nothing but a hash, ``.nar`` and a compression suffix."""
 
 
 _STORE_HASH = re.compile(r"[0-9a-df-np-sv-z]{32}")
-"""A store path's hash part, 160 bits in Nix32 (`StorePath::HashLen`): the only name a `.narinfo` has.
+"""A store path's hash part, 160 bits in Nix32 (``StorePath::HashLen``): the only name a ``.narinfo`` has.
 A request names one, and it reaches the store's lookup and each upstream's URL, so nothing else may."""
 
 
 NARINFO_MAX_SIZE = 16 * 1024**2
-"""The largest `.narinfo` an upload may send. A reference takes about 60 bytes, so this holds over
+"""The largest ``.narinfo`` an upload may send. A reference takes about 60 bytes, so this holds over
 250,000; the application's own limit, 1 TiB, is for NARs."""
 
 
@@ -117,16 +118,16 @@ class UploadNeedsCredentialsError(ValueError):
 
 
 def _uncompressed_narinfo(raw: str, path_hash: str) -> str:
-    """An upstream `.narinfo`, describing the raw NAR this cache streams.
+    """An upstream ``.narinfo``, describing the raw NAR this cache streams.
 
-    The four fields of the upstream's file go, and `URL` and `Compression:
-    none` take their place. NarHash, NarSize and the signatures stay: a
+    The four fields of the upstream's file go, and ``URL`` and ``Compression:
+    none`` take their place. NarHash, NarSize and the signatures stay: a
     signature covers the path, NarHash, NarSize and references
-    (`path-info.cc:50` `fingerprint`), never the file. `Compression` is
-    always written, because an absent one means bzip2 (`nar-info.cc:101`).
+    (``path-info.cc:50`` ``fingerprint``), never the file. ``Compression`` is
+    always written, because an absent one means bzip2 (``nar-info.cc:101``).
 
     **One URL, one set of bytes.** Nix keeps a narinfo for 30 days
-    (`narinfo-cache-positive-ttl`) and honours no HTTP header that would
+    (``narinfo-cache-positive-ttl``) and honours no HTTP header that would
     shorten it. A URL that served an upstream's xz file and then a local raw
     NAR failed with "input compression not recognized".
     nixidae/nixidae#1137.
@@ -365,10 +366,10 @@ class PynixdHttpServer:
         )
 
     async def handle_upstream_narinfo(self, hash_part: str) -> web.Response:
-        """Answer a local `.narinfo` miss from the fastest upstream.
+        """Answer a local ``.narinfo`` miss from the fastest upstream.
 
         The winner's text goes out describing the raw NAR, so the client
-        fetches the NAR here and `handle_nar` chooses the upstream. The
+        fetches the NAR here and :meth:`handle_nar` chooses the upstream. The
         losing requests are not cancelled: they land in the substitution
         caches and rank that later choice by priority. Issue #85.
         """
@@ -453,9 +454,9 @@ class PynixdHttpServer:
 
         The source is the highest-priority upstream that answered for the
         hash, not the fastest: the race already happened for the
-        `.narinfo`, so this ranks its results instead of re-racing. No
+        ``.narinfo``, so this ranks its results instead of re-racing. No
         redirect: an upstream's file is compressed, and the narinfo this
-        cache served says `Compression: none`. nixidae/nixidae#1137.
+        cache served says ``Compression: none``. nixidae/nixidae#1137.
         """
         if not self.upstream_race or self.substitution_queue is None:
             return web.Response(status=HTTPStatus.NOT_FOUND, text="not found\n")

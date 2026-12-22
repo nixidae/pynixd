@@ -3,9 +3,9 @@
 Only a machine that stops (power, watchdog, kernel panic) loses data the kernel had not written; a process that
 dies does not. So a run that ended by a crash of pynixd alone costs one check and finds nothing.
 
-While pynixd runs, `MARKER` in the state directory holds the time of its last heartbeat. A clean stop removes it.
+While pynixd runs, :data:`MARKER` in the state directory holds the time of its last heartbeat. A clean stop removes it.
 A marker found at start says the machine may have stopped with writes in flight: the paths registered after the
-last heartbeat, less `WRITEBACK_MARGIN`, are hashed again (nixidae/nixidae#1699).
+last heartbeat, less :data:`WRITEBACK_MARGIN`, are hashed again (nixidae/nixidae#1699).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ WRITEBACK_MARGIN = 120
 
 
 def last_heartbeat(state_dir: Path) -> int | None:
-    """The last heartbeat of a run that did not stop cleanly, or `None` after a clean stop."""
+    """The last heartbeat of a run that did not stop cleanly, or ``None`` after a clean stop."""
     try:
         text = (state_dir / MARKER).read_text()
     except FileNotFoundError:

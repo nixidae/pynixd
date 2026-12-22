@@ -1,20 +1,20 @@
 """Notice that a client has gone, on every transport a session runs over.
 
-`daemon.cc:1016` of Nix runs `MonitorFdHup` on the client's descriptor for
+``daemon.cc:1016`` of Nix runs ``MonitorFdHup`` on the client's descriptor for
 the whole session and interrupts the running operation when the client
-goes. `DaemonProxy` cancels the session on the same signal, so a request
+goes. :class:`DaemonProxy` cancels the session on the same signal, so a request
 gives its build references back. Issue #91.
 
 Each transport gets the strongest signal it carries:
 
-- Unix socket, Linux: `POLLHUP`, which needs both directions shut, so a
-  half-close is not a hangup. The question Nix asks at `monitor-fd.hh:105`.
-- Unix socket, darwin: kqueue `EV_EOF` on the read filter, as Nix does at
-  `monitor-fd.hh:64`. It also fires on a half-close: kqueue has no
-  `POLLHUP` that tells the two apart, and Nix accepts the same.
+- Unix socket, Linux: ``POLLHUP``, which needs both directions shut, so a
+  half-close is not a hangup. The question Nix asks at ``monitor-fd.hh:105``.
+- Unix socket, darwin: kqueue ``EV_EOF`` on the read filter, as Nix does at
+  ``monitor-fd.hh:64``. It also fires on a half-close: kqueue has no
+  ``POLLHUP`` that tells the two apart, and Nix accepts the same.
 - SSH channel: end of file or channel close. Nix serves SSH as
-  `nix-daemon --stdio` behind sshd, where stdin is a pipe, and a pipe
-  raises `POLLHUP` when its writer closes. The client's ssh closes the
+  ``nix-daemon --stdio`` behind sshd, where stdin is a pipe, and a pipe
+  raises ``POLLHUP`` when its writer closes. The client's ssh closes the
   channel's input when the client dies, so EOF is the hangup there.
 """
 
@@ -82,8 +82,8 @@ async def _kqueue_hangup(fd: int) -> None:
 def ssh_hangup(process: asyncssh.SSHServerProcess[bytes]) -> Callable[[], Awaitable[None]]:
     """A waiter that returns when the SSH client ends the channel's input.
 
-    asyncssh calls `eof_received` on the session for a channel EOF, and
-    `connection_lost` calls it too when the channel closes first, so one
+    asyncssh calls :meth:`eof_received` on the session for a channel EOF, and
+    :meth:`connection_lost` calls it too when the channel closes first, so one
     hook sees both. Install it before the session reads anything.
     """
     gone = anyio.Event()

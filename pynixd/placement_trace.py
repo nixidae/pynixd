@@ -3,12 +3,12 @@
 Each decision names every store the scheduler weighed and every store it left
 out, with each term of each score, the reason a store was no candidate, and
 what each phase of the build was expected to cost there. After the build,
-`observationId` points at what the build cost, in `PynixdBuildObservation`.
+``observationId`` points at what the build cost, in ``PynixdBuildObservation``.
 nixidae/nixidae#1070.
 
-A scheduling pass never waits on SQLite: it adds to a buffer, and `run`
-writes the buffer in one transaction per flush. `run` also deletes the rows
-older than `max_age`, the oldest first, in chunks of one transaction each: a
+A scheduling pass never waits on SQLite: it adds to a buffer, and :meth:`run`
+writes the buffer in one transaction per flush. :meth:`run` also deletes the rows
+older than :attr:`max_age`, the oldest first, in chunks of one transaction each: a
 long delete would hold the write lock of the store database that nix-daemon
 shares.
 """
@@ -50,12 +50,12 @@ class CandidateTrace:
 
     store_id: str
     rank: int | None = None
-    """The position in the final order, 0 first; `None` for a store left out."""
+    """The position in the final order, 0 first; ``None`` for a store left out."""
     reason: str | None = None
     """Why the store was left out, or a note on a candidate."""
     chosen: bool = False
     roomy: bool | None = None
-    """Whether the store had a free build slot; `None` where nobody asked."""
+    """Whether the store had a free build slot; ``None`` where nobody asked."""
     failed_here: int = 0
     breakdown: ScoreBreakdown | None = None
     estimate: StoreEstimate | None = None
@@ -64,7 +64,7 @@ class CandidateTrace:
 
 @dataclass
 class PlacementDecision:
-    """One decision of `Scheduler._assign_one` for one build."""
+    """One decision of :meth:`Scheduler._assign_one` for one build."""
 
     pass_id: int
     build_id: str
@@ -129,7 +129,7 @@ def decision_row(decision: PlacementDecision) -> tuple[object, ...]:
 
 
 def candidate_row(candidate: CandidateTrace) -> tuple[object, ...]:
-    """A candidate's row, without the `decisionId` the write puts first."""
+    """A candidate's row, without the ``decisionId`` the write puts first."""
     terms = candidate.breakdown
     estimate = candidate.estimate
     link = estimate.link if estimate is not None else None
@@ -195,7 +195,7 @@ class PlacementTrace:
         return self.settings.enabled and self.records is not None and self.records.writable
 
     def due(self, previous: tuple[tuple[object, ...], float] | None, decision: PlacementDecision) -> bool:
-        """Whether *decision* differs from *previous*, or repeats it after `repeat_interval`."""
+        """Whether *decision* differs from *previous*, or repeats it after :attr:`repeat_interval`."""
         if previous is None or decision.outcome is not Outcome.WAITING:
             return True
         key, at = previous
@@ -247,7 +247,7 @@ class PlacementTrace:
             return 0
 
     async def sweep(self, now_ms: int | None = None) -> int:
-        """Delete the decisions older than `max_age`, chunk by chunk; answer how many."""
+        """Delete the decisions older than :attr:`max_age`, chunk by chunk; answer how many."""
         records = self.records
         if records is None or not self.enabled:
             return 0
@@ -268,7 +268,7 @@ class PlacementTrace:
         return removed
 
     async def run(self) -> None:
-        """Flush on each `flush_interval`, and sweep on each `sweep_interval`, until cancelled."""
+        """Flush on each :attr:`flush_interval`, and sweep on each :attr:`sweep_interval`, until cancelled."""
         try:
             while True:
                 await anyio.sleep(self.settings.flush_interval)

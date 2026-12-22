@@ -16,7 +16,7 @@ class AddPermRootResponse(WireResponse):
 
 
 class AddPermRootRequest(WireRequest):
-    """AddPermRoot request: a store path, then the root, a path that `absPath` makes absolute (`daemon.cc:743`)."""
+    """AddPermRoot request: a store path, then the root, a path that ``absPath`` makes absolute (``daemon.cc:743``)."""
 
     op: ClassVar[int] = 47
     min_protocol: ClassVar[int] = proto(1, 36)

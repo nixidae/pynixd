@@ -1,11 +1,11 @@
-"""What a store can do beyond `Store`: one stateless class per ability (`docs/design/store-architecture.md`).
+"""What a store can do beyond :class:`Store`: one stateless class per ability (``docs/design/store-architecture.md``).
 
-Each ability inherits `Store`, as Nix's `GcStore : virtual Store` does, and has no `__init__` and no field, so a
+Each ability inherits :class:`Store`, as Nix's ``GcStore : virtual Store`` does, and has no :meth:`__init__` and no field, so a
 class may inherit several with no order to get wrong. A class inherits the abilities it has; a store that lacks
-one is not an instance of it. `isinstance(store, Ability)` asks, and `require` asks and refuses with Nix's
-message (`store-cast.hh`). Nix refuses after `startWork`, so the op fails and the session stays.
+one is not an instance of it. ``isinstance(store, Ability)`` asks, and :func:`require` asks and refuses with Nix's
+message (``store-cast.hh``). Nix refuses after ``startWork``, so the op fails and the session stays.
 
-An ability with no method yet marks an op the store answers through `execute`; its methods come with the steps
+An ability with no method yet marks an op the store answers through :meth:`execute`; its methods come with the steps
 of the design.
 """
 
@@ -34,25 +34,25 @@ if TYPE_CHECKING:
 
 
 class Unsupported(PynixdError):
-    """A store lacks the ability an op needs: Nix's `require<T>` (`store-cast.hh`)."""
+    """A store lacks the ability an op needs: Nix's ``require<T>`` (``store-cast.hh``)."""
 
 
 class Ability(Store):
     """The root of the abilities; never a store's class on its own."""
 
     operation_name: ClassVar[str]
-    """What Nix calls the ability in its refusal (`T::operationName`)."""
+    """What Nix calls the ability in its refusal (``T::operationName``)."""
 
 
 def require[A: Ability](store: Store, ability: type[A]) -> A:
-    """*store* as *ability*, or `Unsupported` with Nix's text: "%s not supported by store '%s'"."""
+    """*store* as *ability*, or :exc:`Unsupported` with Nix's text: "%s not supported by store '%s'"."""
     if not isinstance(store, ability):
         raise Unsupported(f"{ability.operation_name} not supported by store '{store.human_readable_uri()}'")
     return store
 
 
 class WritableStore(Ability):
-    """Adds paths and realisations: Nix's `Store` writes, which a read-only store refuses."""
+    """Adds paths and realisations: Nix's ``Store`` writes, which a read-only store refuses."""
 
     operation_name = "Writing to the store"
 
@@ -60,7 +60,7 @@ class WritableStore(Ability):
     async def add_to_store(
         self, info: ValidPathInfo, source: Source, *, repair: bool = False, dont_check_sigs: bool = False
     ) -> None:
-        """Nix's `addToStore(info, source)`: the path *info* names, its NAR read from *source*."""
+        """Nix's ``addToStore(info, source)``: the path *info* names, its NAR read from *source*."""
 
     async def add_multiple_to_store(
         self,
@@ -70,10 +70,10 @@ class WritableStore(Ability):
         repair: bool = False,
         dont_check_sigs: bool = False,
     ) -> None:
-        """Nix's `addMultipleToStore`: *count* paths, each NAR read to its end before the next path.
+        """Nix's ``addMultipleToStore``: *count* paths, each NAR read to its end before the next path.
 
-        Here each path goes through `add_to_store` in the order *paths* gives, as `Store::addMultipleToStore`
-        does (`store-api.cc:220`); a daemon takes them as one op 44.
+        Here each path goes through :meth:`add_to_store` in the order *paths* gives, as ``Store::addMultipleToStore``
+        does (``store-api.cc:220``); a daemon takes them as one op 44.
         """
         del count
         async for info, nar in paths:
@@ -81,39 +81,39 @@ class WritableStore(Ability):
 
     @abstractmethod
     async def register_drv_output(self, realisation: Realisation, drv_path: StorePath) -> None:
-        """Nix's `registerDrvOutput`: *realisation* of an output of *drv_path*."""
+        """Nix's ``registerDrvOutput``: *realisation* of an output of *drv_path*."""
 
     @abstractmethod
     async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
-        """Nix's `addTextToStore`: put a text file in the store, and answer the path it took."""
+        """Nix's ``addTextToStore``: put a text file in the store, and answer the path it took."""
 
 
 class IndexedStore(Ability):
-    """Answers questions over every path: Nix's base `Store` refuses them (`store-api.hh:503`, `:575`)."""
+    """Answers questions over every path: Nix's base ``Store`` refuses them (``store-api.hh:503``, ``:575``)."""
 
     operation_name = "Querying all paths"
 
     @abstractmethod
     async def query_all_valid_paths(self) -> set[StorePath]:
-        """Nix's `queryAllValidPaths`."""
+        """Nix's ``queryAllValidPaths``."""
 
 
 class BuildingStore(Ability):
-    """Builds and substitutes for its client: Nix's `RemoteStore` forwards these to its daemon."""
+    """Builds and substitutes for its client: Nix's ``RemoteStore`` forwards these to its daemon."""
 
     operation_name = "Building"
 
     @abstractmethod
     async def ensure_path(self, path: StorePath) -> None:
-        """Nix's `ensurePath`: substitute *path* when the store lacks it."""
+        """Nix's ``ensurePath``: substitute *path* when the store lacks it."""
 
     @abstractmethod
     async def query_missing(self, targets: Iterable[DerivedPath]) -> QueryMissingResponse:
-        """Nix's `queryMissing`: what *targets* need built, substituted, or cannot be known."""
+        """Nix's ``queryMissing``: what *targets* need built, substituted, or cannot be known."""
 
 
 class LocalFSStore(Ability):
-    """Its paths are files on this machine: Nix's `LocalFSStore`."""
+    """Its paths are files on this machine: Nix's ``LocalFSStore``."""
 
     operation_name = "Local Filesystem Store"
 
@@ -122,20 +122,31 @@ class LocalFSStore(Ability):
         """Where *path*'s files are on this machine."""
 
 
+class InPlaceStore(Ability):
+    """A substituter whose paths' files are already in the local store: a substitution registers them, and writes
+    and deletes no file. pynixd's own (nixidae/nixidae#1975)."""
+
+    operation_name = "Substituting in place"
+
+    @abstractmethod
+    async def closure_infos(self, path: StorePath) -> list[ValidPathInfo]:
+        """The info of each path in *path*'s closure, *path* included."""
+
+
 class GcStore(Ability):
-    """Collects garbage and keeps roots: Nix's `GcStore` and `IndirectRootStore`."""
+    """Collects garbage and keeps roots: Nix's ``GcStore`` and ``IndirectRootStore``."""
 
     operation_name = "Garbage collection"
 
 
 @dataclass(frozen=True, slots=True)
 class DeadDeleted:
-    """What `PolicyGcStore.delete_dead` deleted of the paths it was given."""
+    """What :meth:`PolicyGcStore.delete_dead` deleted of the paths it was given."""
 
     deleted: frozenset[str]
     freed: int
     failed: bool
-    """An error stopped the collection; the paths before it are gone, and `freed` is 0."""
+    """An error stopped the collection; the paths before it are gone, and :attr:`freed` is ``0``."""
 
 
 class PolicyGcStore(GcStore):
@@ -149,52 +160,52 @@ class PolicyGcStore(GcStore):
 
     @abstractmethod
     async def delete_dead(self, paths: list[str]) -> DeadDeleted:
-        """Nix's `DELETE_DEAD` within *paths*: each one no root, temporary root or unnamed referrer needs.
+        """Nix's ``DELETE_DEAD`` within *paths*: each one no root, temporary root or unnamed referrer needs.
 
         One collection for all of *paths*: the lock, the roots socket and the walk of the roots once. A path
-        that something still needs stays, where `DELETE_SPECIFIC` would refuse the whole request.
+        that something still needs stays, where ``DELETE_SPECIFIC`` would refuse the whole request.
         """
 
 
 class LogStore(Ability):
-    """Keeps build logs: Nix's `LogStore`."""
+    """Keeps build logs: Nix's ``LogStore``."""
 
     operation_name = "Build log storage and retrieval"
 
 
 class SignatureStore(Ability):
-    """Takes signatures for its paths: Nix's `Store::addSignatures`."""
+    """Takes signatures for its paths: Nix's ``Store::addSignatures``."""
 
     operation_name = "Adding signatures"
 
     @abstractmethod
     async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None:
-        """Nix's `addSignatures`: merge *sigs* into the signatures of *path*."""
+        """Nix's ``addSignatures``: merge *sigs* into the signatures of *path*."""
 
 
 class VerifyStore(Ability):
-    """Checks its paths against its database: Nix's `Store::verifyStore`."""
+    """Checks its paths against its database: Nix's ``Store::verifyStore``."""
 
     operation_name = "Verifying the store"
 
 
 class OptimiseStore(Ability):
-    """Links identical files: Nix's `Store::optimiseStore`."""
+    """Links identical files: Nix's ``Store::optimiseStore``."""
 
     operation_name = "Optimising the store"
 
 
 class NarHashIndex(Ability):
-    """Finds a path by its NAR hash: what the HTTP cache's `/nar/<hash>` needs. pynixd's own."""
+    """Finds a path by its NAR hash: what the HTTP cache's ``/nar/<hash>`` needs. pynixd's own."""
 
     operation_name = "Finding a path by its NAR hash"
 
     @abstractmethod
     async def query_path_from_nar_hash(self, nar_hash: str) -> StorePath | None:
-        """A valid path whose NAR has this base-16 SHA-256 hash, or `None`: none, or no index to ask."""
+        """A valid path whose NAR has this base-16 SHA-256 hash, or ``None``: none, or no index to ask."""
 
 
 class LocalBuildStore(LocalFSStore, WritableStore):
-    """A sandbox build writes its outputs in place here: Nix's `LocalBuildStoreConfig` (`local-store.hh:36`)."""
+    """A sandbox build writes its outputs in place here: Nix's ``LocalBuildStoreConfig`` (``local-store.hh:36``)."""
 
     operation_name = "Building in place"

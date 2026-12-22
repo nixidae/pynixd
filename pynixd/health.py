@@ -3,7 +3,7 @@
 Two things a probe has to tell apart, and a TCP accept on the data port tells
 neither (nixidae/nixidae#432, #53):
 
-- **Wedged.** The kernel completes `connect()` from the listen backlog whether
+- **Wedged.** The kernel completes ``connect()`` from the listen backlog whether
   or not the application ever accepts, so a TCP probe passes against a process
   that has stopped serving entirely.
 - **Busy.** A transfer that does not yield stalls the loop, and a stalled loop
@@ -14,7 +14,7 @@ So health here is two questions. Is the loop running callbacks, and is every
 interface the configuration asked for actually serving? Neither is answerable
 from outside the process.
 
-`EVENT_LOOP_LAG` is exported whether or not it is over the threshold, because
+:data:`EVENT_LOOP_LAG` is exported whether or not it is over the threshold, because
 the useful form of this number is a graph that rises before anything restarts.
 """
 
@@ -52,7 +52,7 @@ log = structlog.get_logger(__name__)
 class HealthReport:
     """The verdict, and why.
 
-    `checks` carries every check by name so a failing probe says which one
+    *checks* carries every check by name so a failing probe says which one
     failed in its own response body. A probe that only says "unhealthy" moves
     the diagnosis to a log nobody has yet.
     """
@@ -85,14 +85,14 @@ class StallWatchdog:
     CPU-bound Python releases the GIL every switch interval, so this thread
     is scheduled even while the loop never yields.
 
-    **A C call that holds the GIL defeats this thread, and a signal covers
-    it when asked to (`gil_dump`).** The thread runs only after the call
+    A C call that holds the GIL defeats this thread, and a signal covers
+    it when asked to (*gil_dump*). The thread runs only after the call
     returns, so its dump shows the loop idle: 101 of 107 dumps on dynhetz did
-    (nixidae/nixidae#1139). Every beat re-arms a one-shot `ITIMER_REAL`, so
-    SIGALRM arrives once per stall, while the call still runs. `faulthandler`'s
+    (nixidae/nixidae#1139). Every beat re-arms a one-shot :data:`ITIMER_REAL`, so
+    SIGALRM arrives once per stall, while the call still runs. :mod:`faulthandler`'s
     C handler then dumps the stack of the thread it interrupted.
 
-    **One thread, not `faulthandler.dump_traceback_later`.** That walks every
+    One thread, not :func:`faulthandler.dump_traceback_later`. That walks every
     thread's state from a C thread without the lock that guards the list. A
     thread that exits during the walk frees its state under it, and CPython
     3.14.7 segfaults: 3 of 3 runs of 3000 dumps against 20 exiting threads.
@@ -115,7 +115,7 @@ class StallWatchdog:
     hundreds.
     """
 
-    #: The default cap on the file sink. `stall_traceback_max_bytes` overrides
+    #: The default cap on the file sink. :attr:`stall_traceback_max_bytes` overrides
     #: it, because whoever points the sink at a volume is the person who knows
     #: what that volume can spare, and a constant can only be changed by a
     #: release.
@@ -186,7 +186,7 @@ class StallWatchdog:
     def dump(self) -> None:
         """Write every thread's stack.
 
-        `sys._current_frames` rather than `faulthandler.dump_traceback`, which
+        :func:`sys._current_frames` rather than :func:`faulthandler.dump_traceback`, which
         needs a real file descriptor and so cannot write to a buffer a test
         holds. faulthandler's advantage is that it runs without the GIL, and
         that does not apply here: this is a Python thread, so it holds the GIL
@@ -214,7 +214,7 @@ class StallWatchdog:
         The thread stack above stops at the innermost coroutine frame: the loop
         resumes a task from C, so that frame has no Python caller. A stall in a
         helper every op uses then names the helper and not the op. The chain of
-        `cr_await` from the task's coroutine down names both.
+        :attr:`cr_await` from the task's coroutine down names both.
 
         Read from another thread without the loop's cooperation. The loop is
         not running callbacks, which is the premise of a dump, so the chain
@@ -359,10 +359,10 @@ class WorkerThreadMonitor:
 
     Every file call goes through that pool. With each thread blocked, the loop
     still runs and the lag check passes, but nothing touching the store
-    finishes: sg1's central said ok through two `flock` deadlocks
+    finishes: sg1's central said ok through two ``flock`` deadlocks
     (nixidae/nixidae#1647).
 
-    A background probe, not one per request: `/healthz` stays synchronous, and
+    A background probe, not one per request: ``/healthz`` stays synchronous, and
     a probe stuck in the queue is itself the measurement.
     """
 
@@ -407,13 +407,13 @@ def _nothing() -> None:
 class LoopLagMonitor:
     """Sample how long the event loop goes without running a ready callback.
 
-    The measurement is the delay a `sleep` overshoots by: the loop was asked to
-    wake this task after `interval` and did not, so the difference is time it
+    The measurement is the delay a :func:`sleep` overshoots by: the loop was asked to
+    wake this task after *interval* and did not, so the difference is time it
     spent not scheduling. That is exactly what a probe experiences.
 
-    `window_max` is what health asks about, and it decays -- a stall a minute
+    :attr:`window_max` is what health asks about, and it decays -- a stall a minute
     ago must not hold the process unhealthy once it is serving again.
-    `lifetime_max` never decays, because the largest stall a process ever had
+    :attr:`lifetime_max` never decays, because the largest stall a process ever had
     is what an operator wants after the fact.
     """
 
@@ -446,7 +446,7 @@ class LoopLagMonitor:
     async def wait_for_sample(self) -> None:
         """Return once another sample lands.
 
-        `start_soon` schedules a task; it does not run one. Anything that wants
+        :meth:`start_soon` schedules a task; it does not run one. Anything that wants
         the monitor to have observed something has to wait for the observation,
         not for a duration.
         """

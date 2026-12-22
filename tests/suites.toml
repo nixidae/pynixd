@@ -33,6 +33,8 @@ args = []
 [functional]
 path = "tests/functional"
 args = ["--async-test-timeout=600", "--numprocesses=auto", "--dist=worksteal"]
+# Delta transfer against the NAR route over generated trees (`test_delta_differential.py`).
+extended = true
 
 [differential]
 path = "tests/differential"

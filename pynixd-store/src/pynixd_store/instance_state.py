@@ -1,9 +1,9 @@
 """pynixd's records of this instance: what builds cost, where the scheduler placed them, the machines it started.
 
-`docs/design/store-architecture.md`, "Data owners". The records belong to the
+``docs/design/store-architecture.md``, "Data owners". The records belong to the
 instance, not to the store a client is served from. A store pynixd manages
 holds them in its store database. A relay's database is its daemon's, so the
-records go in pynixd's own file (`InstanceDB`, `PynixdSettings.instance_db`),
+records go in pynixd's own file (:class:`InstanceDB`, :attr:`PynixdSettings.instance_db`),
 never in another store's.
 """
 
@@ -39,7 +39,7 @@ change of network, many enough that one stalled transfer does not decide."""
 
 
 def _bytes_per_s(transfers: list[tuple[int, int]]) -> float | None:
-    """Total bytes over total time, for `(bytes, ms)` pairs."""
+    """Total bytes over total time, for ``(bytes, ms)`` pairs."""
     total_ms = sum(ms for _, ms in transfers)
     return sum(size for size, _ in transfers) * 1000 / total_ms if total_ms else None
 
@@ -64,9 +64,9 @@ class InstanceState:
         return self.usable and not self._db.read_only
 
     async def record_build_observation(self, identity: DerivationIdentity, observation: BuildObservation) -> int | None:
-        """Store one build's cost, and keep the newest `OBSERVATIONS_KEPT` of its identity and store, and its newest `BUILT`.
+        """Store one build's cost, and keep the newest :data:`OBSERVATIONS_KEPT` of its identity and store, and its newest ``BUILT``.
 
-        Answers the row id, or `None` when nothing was written.
+        Answers the row id, or ``None`` when nothing was written.
         """
         if not self.writable:
             return None
@@ -126,7 +126,7 @@ class InstanceState:
         return row_id
 
     async def expected_build_ms(self, identity: DerivationIdentity) -> int | None:
-        """The median time of the identity's recent `BUILT` builds, on any store.
+        """The median time of the identity's recent ``BUILT`` builds, on any store.
 
         Falls back to the name and system under any shape: a derivation that
         gained an attribute is still mostly the same build.
@@ -149,10 +149,10 @@ class InstanceState:
         return None
 
     async def memory_model(self, identity: DerivationIdentity) -> MemoryModel | None:
-        """The peak memory of the identity's recent `BUILT` and killed attempts, on any store, as a function of cores.
+        """The peak memory of the identity's recent ``BUILT`` and killed attempts, on any store, as a function of cores.
 
         A VM build counts its host peak: the guest's RAM is what the host's available memory loses. Falls back to the
-        name and system under any shape, as `expected_build_ms` does.
+        name and system under any shape, as :meth:`expected_build_ms` does.
         """
         if not self.usable:
             return None
@@ -180,9 +180,9 @@ class InstanceState:
         return None
 
     async def cores_used(self, identity: DerivationIdentity) -> float | None:
-        """The median cores the identity's recent `BUILT` builds kept busy: CPU time over build time, on any store.
+        """The median cores the identity's recent ``BUILT`` builds kept busy: CPU time over build time, on any store.
 
-        Falls back to the name and system under any shape, as `expected_build_ms` does.
+        Falls back to the name and system under any shape, as :meth:`expected_build_ms` does.
         """
         if not self.usable:
             return None
@@ -206,7 +206,7 @@ class InstanceState:
     async def expected_build_ms_on(
         self, identity: DerivationIdentity, store_id: str
     ) -> tuple[int | None, BuildEstimateSource | None]:
-        """The median time of the identity's recent `BUILT` builds on *store_id*, and which history answered.
+        """The median time of the identity's recent ``BUILT`` builds on *store_id*, and which history answered.
 
         Falls back to the shape on any store, then to the name and system.
         """

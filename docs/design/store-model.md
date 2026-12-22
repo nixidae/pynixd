@@ -78,6 +78,29 @@ Nine sites go and four stay. The narinfo race is a cache ability, as Nix's
 - The `Config`/`Store` class pair: the spec already is the config.
 - Virtual multiple inheritance.
 
+## `nixkube-store-request://`
+
+`nixkube-store-request://<socket>` is nixkube's store-request socket
+(nixidae/nixidae#1970) as a substituter, a store of pynixd's own
+(nixidae/nixidae#1975). Nix has no such scheme. It reads `trusted`,
+`priority` and `want-mass-query`; any other parameter gives `None`.
+
+- The query is the request. nixkube substitutes the closure into its node's
+  store, binds each path into the pod's `/nix/store`, and answers with
+  `nix-store --dump-db` of the closure. One answer gives the infos of the whole
+  closure, so a query for a reference asks nothing more.
+- The import registers the closure and writes no file (`InPlaceStore`,
+  `EngineWrites.register_in_place`). In a libkrun guest that `/nix/store` is
+  the lower layer of an overlay, and a normal import deletes the path first: on
+  the overlay that delete writes a whiteout over the shared copy. A path whose
+  files are not there is refused. A relay refuses the import: a daemon has no
+  op for it.
+- The registration has no signatures. With `require-sigs` on, the URL needs
+  `?trusted=1`; the refusal says so.
+- Nothing may look up a path in the guest before the request, because the
+  overlay keeps a negative lookup. The substitution queue reads only the
+  database before the query.
+
 ## Where `ssh-ng://` fits
 
 `ssh-ng://[user@]host[:port]` becomes an `SSHSubprocessStoreSpec` with

@@ -1,4 +1,4 @@
-"""The colours of a Nix message, from `nix_daemon_protocol.hintfmt`, which a store path's own checks need too."""
+"""The colours of a Nix message, from :mod:`nix_daemon_protocol.hintfmt`, which a store path's own checks need too."""
 
 from __future__ import annotations
 

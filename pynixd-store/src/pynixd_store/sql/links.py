@@ -1,4 +1,4 @@
-"""The statements over `PynixdLink`: the `.links` entry of each inode. nixidae/nixidae#1937."""
+"""The statements over ``PynixdLink``: the ``.links`` entry of each inode. nixidae/nixidae#1937."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from ..db_migrations import LINK_TABLE as T
 @dataclass(frozen=True, slots=True)
 class LinksSql:
     record: str
-    """`inode`, `digest`, one row each (`executemany`): a new inode takes the row of the old one."""
+    """``inode``, ``digest``, one row each (:meth:`executemany`): a new inode takes the row of the old one."""
     named: str
-    """`inodes` (`Codec.integers`): `(inode, digest)` of each that has a row."""
+    """``inodes`` (:meth:`Codec.integers`): ``(inode, digest)`` of each that has a row."""
     forget: str
-    """`inode`, `digest`, one row each (`executemany`): only a row that still names that digest goes."""
+    """``inode``, ``digest``, one row each (:meth:`executemany`): only a row that still names that digest goes."""
     count: str
     """The number of rows."""
 

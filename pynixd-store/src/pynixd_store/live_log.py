@@ -1,8 +1,8 @@
 """The log of a running build, as its clients receive it: one copy, off the Python heap.
 
-Kept as `LogMessage` models, the 231,489 messages of one Chromium build were about 40% of the objects the garbage
+Kept as :data:`LogMessage` models, the 231,489 messages of one Chromium build were about 40% of the objects the garbage
 collector walked, and a full collection stopped the event loop for 3 s (nixidae/nixidae#1632). Serialized bytes are
-no objects to the collector. A log past `SPILL_BYTES` moves to a file-backed map of an unlinked temporary file, so a
+no objects to the collector. A log past :data:`SPILL_BYTES` moves to a file-backed map of an unlinked temporary file, so a
 build log of a gigabyte costs page cache that the kernel can write back, not resident memory.
 """
 
@@ -34,7 +34,7 @@ class LiveLog:
         self._map: mmap.mmap | None = None
         self._size = 0
         self._marks: list[int] = []
-        """Message starts about `PIECE_BYTES` apart, so a piece ends on a boundary without a parse."""
+        """Message starts about :data:`PIECE_BYTES` apart, so a piece ends on a boundary without a parse."""
         self.closed = False
 
     @property

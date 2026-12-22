@@ -1,8 +1,8 @@
-"""A dump added as a NAR, for a store whose content keeps no files (`LocalStore::addToStoreFromDump`, `local-store.cc:1151`).
+"""A dump added as a NAR, for a store whose content keeps no files (``LocalStore::addToStoreFromDump``, ``local-store.cc:1151``).
 
-The dump is spooled and hashed as it comes, in memory up to `nar-buffer-size`. A flat or text dump is one file, so
+The dump is spooled and hashed as it comes, in memory up to ``nar-buffer-size``. A flat or text dump is one file, so
 its NAR is the dump inside a regular file's framing; a NAR dump is its own NAR. The NAR then goes through
-`StoreEngine.add_to_store`, which checks it as any added NAR. A scan keeps the references whose hash part the dump
+:meth:`StoreEngine.add_to_store`, which checks it as any added NAR. A scan keeps the references whose hash part the dump
 names: the framing holds no run of nix32 characters, so the dump scans as its NAR does.
 """
 
@@ -25,6 +25,7 @@ from .add import AddError
 from .builder.refscan import RefScanner
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash
 from .errors import NoFiles
+from .payload import Nar
 from .source import Prefixed
 from .text_add import regular_framing
 
@@ -51,7 +52,7 @@ async def add_framed_dump(
     scan: bool,
     report: Report | None,
 ) -> str:
-    """Add the dump from *source* to *engine* as a NAR; the shape of `add.add_dump`. A Git dump needs files."""
+    """Add the dump from *source* to *engine* as a NAR; the shape of :func:`add.add_dump`. A Git dump needs files."""
     if method is Method.GIT:
         raise NoFiles(f"store {engine.name} takes no Git dump: add '{name}' as a NAR")
     settings = await engine.settings()
@@ -86,7 +87,7 @@ async def add_framed_dump(
                 provenance=provenance,
             ),
         )
-        await engine.add_to_store(info, spool.source(head, tail), repair=repair, report=report)
+        await engine.add_to_store(info, Nar(spool.source(head, tail)), repair=repair, report=report)
         return path
     finally:
         spool.close()

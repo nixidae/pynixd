@@ -383,3 +383,13 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
    :members:
    :no-index:
 ```
+
+---
+
+### Ops 116 to 119 — QueryDeltaMissing, AddDeltaFiles, QueryDeltaManifest, ReadDeltaFiles (framed bodies)
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.delta
+   :members:
+   :no-index:
+```

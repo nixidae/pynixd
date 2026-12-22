@@ -44,15 +44,15 @@ _REGISTRATION_COMMAND = "pynixd-register"
 LEASE_TIMEOUT = 10.0
 
 UNDECLARED_MAX_JOBS = 8
-"""The build slots of a builder that declares no `max_jobs`. The pool size
+"""The build slots of a builder that declares no ``max_jobs``. The pool size
 was the ceiling, 48, and dynhetz sent 48 fetches to macbook in one minute,
 none of which finished in 55 min. nixidae/nixidae#1073."""
 REVERSE_TRANSFER_CONNECTIONS = 16
-"""The transfer pool of a reverse builder: a quarter of `DaemonStore.MAX_CONNECTIONS`."""
+"""The transfer pool of a reverse builder: a quarter of :attr:`~DaemonStore.MAX_CONNECTIONS`."""
 
 
 def build_slots(declared: object, store_id: str) -> int:
-    """The build slots of a registering builder: the `max_jobs` it declares, else `UNDECLARED_MAX_JOBS`."""
+    """The build slots of a registering builder: the ``max_jobs`` it declares, else :data:`UNDECLARED_MAX_JOBS`."""
     if isinstance(declared, int) and not isinstance(declared, bool) and declared >= 1:
         return declared
     if declared is not None:
@@ -66,7 +66,7 @@ class Admitted:
 
     store_id: StoreId
     mandatory_features: frozenset[str] = frozenset()
-    """Features a build must need to go here (`Machine::mandatoryMet`); a pool sets them on its builders."""
+    """Features a build must need to go here (``Machine::mandatoryMet``); a pool sets them on its builders."""
     lease: Lease | None = None
     """What the acceptor tells the builder at registration; a builder no pool launched gets none."""
     pool: str | None = None
@@ -119,7 +119,7 @@ async def admit(
     A builder that sends a join token is admitted by the token alone, under
     the id of its instance: a token holder cannot take another store's id.
     A wrong token is refused even from a pinned key. Without a token, the
-    key must be among *pins*; `None` pins nothing and admits any key, from a
+    key must be among *pins*; ``None`` pins nothing and admits any key, from a
     *local* peer only (loopback or a Unix socket, which is where a tunnel
     that authenticates elsewhere arrives).
     """
@@ -190,10 +190,10 @@ def _local_peer(conn: asyncssh.SSHClientConnection) -> bool:
 def _known_hosts_matcher(
     pins: list[asyncssh.SSHKey],
 ) -> Callable[[str, str, int | None], tuple[list[asyncssh.SSHKey], list[object], list[object]]]:
-    """A `known_hosts` matcher that trusts exactly *pins*, no filenames.
+    """A ``known_hosts`` matcher that trusts exactly *pins*, no filenames.
 
     asyncssh matches the builder's presented host key against the
-    returned trusted keys during the handshake, before `handle_builder`
+    returned trusted keys during the handshake, before :func:`handle_builder`
     ever runs. An empty pin set must never reach here: asyncssh reads
     an empty list as "use ~/.ssh/known_hosts", not "trust nothing".
     """
@@ -205,7 +205,7 @@ def _known_hosts_matcher(
 
 
 class _Dialler(asyncssh.SSHClient):
-    """A builder's connection, counted from its first byte until `admit` takes it or it closes."""
+    """A builder's connection, counted from its first byte until :func:`admit` takes it or it closes."""
 
     def __init__(self, startups: Startups) -> None:
         self._startups = startups
@@ -261,7 +261,7 @@ async def start_reverse_acceptor(
     Returns the SSH acceptor, or ``None`` if the reverse server is not enabled.
 
     With a *joiner*, a builder the provisioner launched has a host key
-    nobody pinned, so the handshake accepts every key and `admit` checks
+    nobody pinned, so the handshake accepts every key and :func:`admit` checks
     the pins or the join token before the builder gets a build.
     """
     if not settings.enabled:
@@ -333,7 +333,7 @@ async def start_reverse_acceptor(
 
         async def _hand_over(admitted: Admitted, reg: dict[str, object]) -> None:
             """A build pod's store goes to the attempt that waits for it, until that attempt closes it: the
-            scheduler already placed the build, so no `add_store`, no probe and no lease."""
+            scheduler already placed the build, so no :meth:`~Server.add_store`, no probe and no lease."""
             if admitted.claim is None:
                 return
             store = ReverseStore(reverse_spec(reg, admitted.store_id, frozenset(), None), conn)

@@ -1,9 +1,9 @@
-"""A binary cache in a directory: Nix's `LocalBinaryCacheStore`, `file://`.
+"""A binary cache in a directory: Nix's ``LocalBinaryCacheStore``, ``file://``.
 
-`getFile` reads `<dir>/<name>`, and a missing file is a miss
-(`local-binary-cache-store.cc`). With a `secret_key` the store also takes
+``getFile`` reads ``<dir>/<name>``, and a missing file is a miss
+(``local-binary-cache-store.cc``). With a :attr:`secret_key` the store also takes
 writes: each file goes to a temporary file in its directory, then a rename
-puts it in place, as `upsertFile` does (`local-binary-cache-store.cc:76`).
+puts it in place, as ``upsertFile`` does (``local-binary-cache-store.cc:76``).
 """
 
 from __future__ import annotations
@@ -46,10 +46,10 @@ log = structlog.get_logger(__name__)
 
 
 class LocalBinaryCacheStore(BinaryCacheStore):
-    """Store over a directory in Nix's binary cache layout; it writes when its spec names a `secret_key`."""
+    """Store over a directory in Nix's binary cache layout; it writes when its spec names a :attr:`secret_key`."""
 
     def __new__(cls, spec: LocalBinaryCacheSpec) -> LocalBinaryCacheStore:
-        """`WritableLocalBinaryCacheStore` when the spec names a `secret_key`, as `pathlib.Path()` gives a `PosixPath`."""
+        """:class:`WritableLocalBinaryCacheStore` when the spec names a :attr:`secret_key`, as :class:`pathlib.Path`() gives a :class:`PosixPath`."""
         target: type[LocalBinaryCacheStore] = cls
         if cls is LocalBinaryCacheStore and spec.writable:
             target = WritableLocalBinaryCacheStore
@@ -86,7 +86,7 @@ class LocalBinaryCacheStore(BinaryCacheStore):
         return f"file://{self.path}"
 
     def file(self, name: str) -> Path:
-        """`<dir>/<name>`, as `getFile` joins them."""
+        """``<dir>/<name>``, as ``getFile`` joins them."""
         return self.path / name.lstrip("/")
 
     def stream_nar(self, narinfo: NarInfo) -> AsyncGenerator[bytes]:
@@ -123,10 +123,10 @@ class LocalBinaryCacheStore(BinaryCacheStore):
         return True
 
     async def _write_cache_info(self) -> None:
-        """NIX-DEVIATION (#27): `BinaryCacheStore::init` (`binary-cache-store.cc:56`) writes `nix-cache-info` when it
-        opens a cache that has none, and `LocalBinaryCacheStore::init` (`local-binary-cache-store.cc:123`) creates
+        """NIX-DEVIATION (#27): ``BinaryCacheStore::init`` (``binary-cache-store.cc:56``) writes ``nix-cache-info`` when it
+        opens a cache that has none, and ``LocalBinaryCacheStore::init`` (``local-binary-cache-store.cc:123``) creates
         its directories. pynixd writes the file before the first write instead: a cache that pynixd only reads
-        stays untouched, a read-only one too. Reverse it if a client needs `nix-cache-info` before any path is in.
+        stays untouched, a read-only one too. Reverse it if a client needs ``nix-cache-info`` before any path is in.
         """
         if self._cache_info_written:
             return
@@ -158,7 +158,7 @@ class LocalBinaryCacheStore(BinaryCacheStore):
         return out.digest
 
     async def _io[*Args, T](self, fn: Callable[[*Args], T], *args: *Args) -> T:
-        """*fn* on a worker thread; an `OSError` becomes the `CacheFault` a write raises."""
+        """*fn* on a worker thread; an :exc:`OSError` becomes the :exc:`CacheFault` a write raises."""
         try:
             return await anyio.to_thread.run_sync(fn, *args)
         except OSError as ex:
@@ -166,7 +166,7 @@ class LocalBinaryCacheStore(BinaryCacheStore):
 
 
 class _Pending:
-    """A file in the making next to *target*: compressed, counted, and renamed into place by `commit`."""
+    """A file in the making next to *target*: compressed, counted, and renamed into place by :meth:`commit`."""
 
     def __init__(self, target: Path, compress: _Compressor) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -192,7 +192,7 @@ class _Pending:
         os.replace(self._temp, self._target)  # noqa: PTH105 -- as above
 
     def drop(self) -> None:
-        """Remove the temporary file, unless `commit` renamed it."""
+        """Remove the temporary file, unless :meth:`commit` renamed it."""
         self._handle.close()
         with contextlib.suppress(FileNotFoundError):  # renamed by `commit`
             os.unlink(self._temp)  # noqa: PTH108 -- as above
@@ -213,4 +213,4 @@ def _open(path: Path) -> io.BufferedReader:
 
 @final
 class WritableLocalBinaryCacheStore(LocalBinaryCacheStore, CacheWrites):
-    """LocalBinaryCacheStore that takes writes: the spec names a `secret_key`."""
+    """:class:`LocalBinaryCacheStore` that takes writes: the spec names a :attr:`secret_key`."""

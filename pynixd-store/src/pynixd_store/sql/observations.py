@@ -1,4 +1,4 @@
-"""The statements over pynixd's build history: `PynixdDerivationShape`, `PynixdBuildObservation` and its samples."""
+"""The statements over pynixd's build history: ``PynixdDerivationShape``, ``PynixdBuildObservation`` and its samples."""
 
 from __future__ import annotations
 
@@ -13,25 +13,25 @@ class ObservationSql:
     insert_build_observation: str
     insert_build_observation_sample: str
     prune_build_observation_samples: str
-    """The samples of the rows `prune_build_observations` removes; it runs first, while the rows are there."""
+    """The samples of the rows :attr:`prune_build_observations` removes; it runs first, while the rows are there."""
     prune_build_observations: str
-    """The rows of one identity and store past the newest `kept`, except its newest `BUILT` row: an
+    """The rows of one identity and store past the newest ``kept``, except its newest ``BUILT`` row: an
     estimate reads only those, so a run of failures must not take the last one."""
     build_ms_of_shape: str
     build_ms_of_shape_on_store: str
     build_ms_of_name: str
     memory_points_of_shape: str
-    """The cores, peak, OOM kills and measuring source of the identity's `BUILT` attempts and its killed ones,
+    """The cores, peak, OOM kills and measuring source of the identity's ``BUILT`` attempts and its killed ones,
     newest first."""
     memory_points_of_name: str
     cpu_of_shape: str
-    """The CPU time and build time of the identity's `BUILT` builds, newest first."""
+    """The CPU time and build time of the identity's ``BUILT`` builds, newest first."""
     cpu_of_name: str
     store_link: str
     inputs_bytes: str
     pull_bytes: str
     """Not the local store's rows: a local build pulls from itself and records 0 bytes. 40 local builds of a
-    `qemu-root-image` made the median 0, and one remote pull of 8.6 GB took 322 s. nixidae/nixidae#1259."""
+    ``qemu-root-image`` made the median 0, and one remote pull of 8.6 GB took 322 s. nixidae/nixidae#1259."""
 
 
 _SQLITE_PRUNED_OBSERVATIONS = f"""

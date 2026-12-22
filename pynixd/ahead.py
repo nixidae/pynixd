@@ -22,14 +22,14 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class AheadKind:
-    """What a provisioner reads of a build ahead, as `QueuedBuild` holds it once queued."""
+    """What a provisioner reads of a build ahead, as :class:`QueuedBuild` holds it once queued."""
 
     platform: str
     features: frozenset[str]
     build_mode: BuildMode
     build_local: bool
     builders: frozenset[StoreId] | None
-    """The stores the client's `builders` names, as `Scheduler.reach` reads them."""
+    """The stores the client's ``builders`` names, as :meth:`Scheduler.reach` reads them."""
     pools: frozenset[str]
 
 

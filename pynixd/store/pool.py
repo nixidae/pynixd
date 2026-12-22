@@ -27,15 +27,15 @@ log = structlog.get_logger(__name__)
 DISCARDING_DIRTY_IDLE: Final = "pool_discarding_dirty_conn"
 """An idle connection found dirty when it is taken: an earlier caller gave it back unclean."""
 DISCARDING_DIRTY_RETURNED: Final = "store_discarding_dirty_connection"
-"""A connection given back dirty. The test suite fails a test that causes either (`tests/_conftest/invariants.py`)."""
+"""A connection given back dirty. The test suite fails a test that causes either (``tests/_conftest/invariants.py``)."""
 CLOSING_AFTER_ERROR: Final = "pool_closing_after_daemon_error"
 CLOSING_IN_USE: Final = "pool_closing_with_connections_in_use"
 """The pool closed while a caller still held a connection: the caller outlived its store."""
 CLOSING_DIRTY_IDLE: Final = "pool_closing_dirty_idle_conn"
-"""The pool closed an idle connection that was dirty. No later `acquire` finds it, so this is the last chance."""
+"""The pool closed an idle connection that was dirty. No later :meth:`acquire` finds it, so this is the last chance."""
 
 _RETIRE_WAIT = 5.0
-"""Seconds `retire_idle` waits for one idle worker to exit; an idle worker exits at once on EOF."""
+"""Seconds :meth:`retire_idle` waits for one idle worker to exit; an idle worker exits at once on EOF."""
 
 
 # Per-store connection holder tracking via ContextVar
@@ -71,7 +71,7 @@ class ConnectionPool:
         self.max_lifetime = max_lifetime
         """How long a connection may serve before the pool retires it.
 
-        `idle_ttl` retires a connection that nobody uses. This retires one
+        :attr:`idle_ttl` retires a connection that nobody uses. This retires one
         that everybody uses, and the reason is the temporary roots of the
         daemon. A worker adds a root for each path that it builds or
         substitutes, and it releases those roots when it exits. A pooled
@@ -83,14 +83,14 @@ class ConnectionPool:
         goes away at the end of the client that made it. Issue #20.
         """
         self.lane = lane
-        """Which of a store's pools this is: `build` or `transfer`. Issue #97."""
+        """Which of a store's pools this is: ``build`` or ``transfer``. Issue #97."""
         self.reuse = reuse
         """Whether a returned connection waits for the next caller, or closes.
 
         A build pool does not reuse. The daemon's worker keeps a temporary
         root on each output a build checked or made, for as long as it
         lives, so an idle build connection kept those roots past the build.
-        `multiple-outputs.sh:80` of Nix's suite deletes such an output
+        ``multiple-outputs.sh:80`` of Nix's suite deletes such an output
         around pynixd and failed. Nix's worker serves one client and exits
         with it; a build connection here serves one build and closes."""
         self.max_connections = max_connections
@@ -102,20 +102,20 @@ class ConnectionPool:
         """Called once the pool holds no connection at all, active or idle.
 
         A store that owns a transport under the pool releases it here. An SSH
-        store holds one `asyncssh` connection for every channel it opens, and
+        store holds one :mod:`asyncssh` connection for every channel it opens, and
         nothing above the pool knows when the last one goes away.
         """
 
         self.active_connections = 0
         self._idle: anyio.Event | None = None
-        """Set when `active_connections` drops to zero; made on first wait."""
+        """Set when :attr:`active_connections` drops to zero; made on first wait."""
         self.idle_conns: list[tuple[Connection, float]] = []
         self.all_conns: list[Connection] = []
         self._background = background
         """The owning store's loops. The idle sweep runs there, so it ends when the store closes."""
         self._sweep: anyio.CancelScope | None = None
         self._renewed_at = float("-inf")
-        """A connection opened before this, on `time.monotonic`'s clock, closes when given back (`renew`)."""
+        """A connection opened before this, on :func:`time.monotonic`'s clock, closes when given back (:meth:`renew`)."""
         # The collector holds this weakly and reads the three counts above on
         # each scrape, so nothing here updates a gauge per acquire.
         metrics.STORE_POOLS.register(self)
@@ -125,7 +125,7 @@ class ConnectionPool:
         """Wire bytes of connections this pool has retired.
 
         Live connections carry their own totals on their readers and
-        writers; `traffic_totals` adds both. A store that goes away takes
+        writers; :meth:`traffic_totals` adds both. A store that goes away takes
         its pool -- and these numbers -- with it; the traffic collector
         keeps the highest total per store across that.
         """
@@ -246,12 +246,12 @@ class ConnectionPool:
         """Return a reusable idle connection, or create a new one.
 
         **A connection carries the options of one client for its whole life.**
-        The daemon protocol has `SetOptions` and no operation that takes an
-        option away, so a second `SetOptions` on one connection adds to the
+        The daemon protocol has ``SetOptions`` and no operation that takes an
+        option away, so a second ``SetOptions`` on one connection adds to the
         first set rather than replacing it. A client that built with
-        `--auto-optimise-store` therefore left that setting on, and the next
+        ``--auto-optimise-store`` therefore left that setting on, and the next
         client got a store that optimises when it asked for none.
-        `main:optimise-store` reads exactly that. So an idle connection with
+        ``main:optimise-store`` reads exactly that. So an idle connection with
         another set is of no use here, and this discards it. Issue nixidae/nixidae#231.
         """
 
@@ -465,7 +465,7 @@ class ConnectionPool:
     async def retire_idle(self) -> int:
         """Close each connection that nobody uses now, and say how many.
 
-        `idle_ttl` does this after some seconds, and a garbage collection
+        :attr:`idle_ttl` does this after some seconds, and a garbage collection
         cannot wait: a worker of the daemon holds a temporary root for each
         path that it took, and it releases those roots when it exits. An idle
         connection keeps a worker alive, so the collector reads a root that no
@@ -476,18 +476,18 @@ class ConnectionPool:
         client from taking a connection and adding a root between this call
         and the moment the collector reads the file. And a client that reaches
         the store directly, with no pynixd in the path, never calls this at
-        all: `multiple-outputs.sh:80` of Nix runs
-        `env -u NIX_REMOTE nix store delete --ignore-liveness`, and it fails
+        all: ``multiple-outputs.sh:80`` of Nix runs
+        ``env -u NIX_REMOTE nix store delete --ignore-liveness``, and it fails
         for that reason.
 
         The lifetime of the connection is the mechanism, so the answer is the
         one that issue #20 states: give each client session its own upstream
         connection, and close it with the session. Then a root lives as long
-        as the client that made it, as in `nix-daemon`, and no window is left.
+        as the client that made it, as in ``nix-daemon``, and no window is left.
 
-        Each close waits for its worker to exit (`close_after_peer`), so the
+        Each close waits for its worker to exit (:meth:`close_after_peer`), so the
         worker's temporary roots are gone when this returns. A close that
-        returns at once leaves a race: the walk of `FindRoots` reads the roots
+        returns at once leaves a race: the walk of ``FindRoots`` reads the roots
         files within milliseconds, which can be sooner than a worker exits.
         """
         idle = self.idle_conns
@@ -503,7 +503,7 @@ class ConnectionPool:
     async def renew(self) -> int:
         """Retire every connection open now: an idle one at once, a busy one when its holder gives it back.
 
-        A reconnect calls this, not `close`. A busy connection may run on a transport that already came back,
+        A reconnect calls this, not :meth:`close`. A busy connection may run on a transport that already came back,
         and closing it cuts its operation: on sg1 a NAR from a restarted central broke off mid-stream. One on
         the dead transport fails by itself.
         """

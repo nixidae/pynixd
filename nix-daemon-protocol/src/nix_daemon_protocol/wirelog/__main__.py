@@ -1,12 +1,12 @@
-"""Run the recorder, or compare two directories of recordings.
+"""Run the recorder, or compare two directories of recordings::
 
     python -m nix_daemon_protocol.wirelog record --listen L --connect C \
         --out DIR -- nix daemon
     python -m nix_daemon_protocol.wirelog compare CONTROL_DIR CANDIDATE_DIR
 
-`record` starts the backend as its own child, waits for the socket of that
-backend, and then serves on `--listen`. So one process owns both, and the
-`startDaemon` of the functional tests kills one pid and both go away.
+``record`` starts the backend as its own child, waits for the socket of that
+backend, and then serves on ``--listen``. So one process owns both, and the
+``startDaemon`` of the functional tests kills one pid and both go away.
 """
 
 from __future__ import annotations
@@ -41,10 +41,10 @@ async def _wait_for_socket(path: Path) -> None:
 async def _stop_on_signal(scope: anyio.CancelScope) -> None:
     """Cancel the run when somebody asks this process to stop.
 
-    Python ends on a SIGTERM that nothing handles, and it runs no `finally`
+    Python ends on a SIGTERM that nothing handles, and it runs no ``finally``
     clause on the way out. The backend is a child of this process, so it would
-    stay behind with nobody to kill it. `killDaemon` of Nix's functional tests
-    sends exactly that signal, and `restartDaemon` then starts a second
+    stay behind with nobody to kill it. ``killDaemon`` of Nix's functional tests
+    sends exactly that signal, and ``restartDaemon`` then starts a second
     backend beside the first one.
     """
     with anyio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as signals:

@@ -4,12 +4,12 @@ The template is a pod manifest. The provider adds the name, the tags and the
 join ticket, and nothing else: how pynixd reaches the pod (an image, a nixkube
 store volume, the node's store) is the template's. The ticket goes in a Secret
 the pod owns, mounted as a file the pod's pynixd reads as
-`reverse_initiator.join_ticket`, so it shows in no pod spec and goes when the
+``reverse_initiator.join_ticket``, so it shows in no pod spec and goes when the
 pod goes.
 
 A label value holds 63 characters of a small alphabet, and a tag value need
 not fit. So one label marks the provider's pods and an annotation holds the
-tags as JSON; `machines` filters by those.
+tags as JSON; :meth:`machines` filters by those.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ log = structlog.get_logger(__name__)
 
 
 def _lines(response: httpx.Response) -> AsyncGenerator[str]:
-    """`response.aiter_lines()`, which httpx types as an iterator with no `aclose`, though it is a generator."""
+    """:meth:`response.aiter_lines`, which httpx types as an iterator with no :meth:`aclose`, though it is a generator."""
     lines = response.aiter_lines()
     if not isinstance(lines, AsyncGenerator):
         raise TypeError(f"httpx's aiter_lines gave {type(lines).__name__}, not a generator")
@@ -73,7 +73,7 @@ MANAGED_LABEL: Final = "app.kubernetes.io/managed-by"
 MANAGED_VALUE: Final = "pynixd"
 TAGS_ANNOTATION: Final = "pynixd.nixidae.org/tags"
 TRACEPARENT_ANNOTATION: Final = "pynixd.nixidae.org/traceparent"
-"""A build pod's annotation: the W3C `traceparent` of the build attempt it runs, for readers of the pod."""
+"""A build pod's annotation: the W3C ``traceparent`` of the build attempt it runs, for readers of the pod."""
 TICKET_KEY: Final = "ticket"
 TICKET_VOLUME: Final = "pynixd-join-ticket"
 _NAME_PREFIX: Final = "pynixd-"
@@ -150,7 +150,7 @@ def _failure(status: Manifest) -> str:
 
 
 def machine(pod: Manifest) -> Machine | None:
-    """A machine from a pod; `None` for a pod with no tags."""
+    """A machine from a pod; ``None`` for a pod with no tags."""
     metadata: Manifest = pod.get("metadata") or {}
     try:
         tags = json.loads((metadata.get("annotations") or {})[TAGS_ANNOTATION])
@@ -197,7 +197,7 @@ _FAILURES: Final = (
     OSError,
 )
 """What a kr8s call raises when the API server fails it, refuses it or is not there. kr8s raises httpx's own
-errors for a transport failure, and `APITimeoutError` for each httpx timeout. A 403 on `/version` comes while a
+errors for a transport failure, and :exc:`APITimeoutError` for each httpx timeout. A 403 on ``/version`` comes while a
 new cluster's RBAC is not yet in place."""
 
 
@@ -206,18 +206,18 @@ REQUEST_SECONDS: Final = 30.0
 provisioner's loop for ever."""
 
 POOL_SECONDS: Final = 20.0
-"""How long a call waits for a free connection in the client's pool, below `REQUEST_SECONDS`: a full pool then
+"""How long a call waits for a free connection in the client's pool, below :data:`REQUEST_SECONDS`: a full pool then
 names itself. sg1: each build pod held two of the pool's 100 connections, and at about 50 pods every other call
-answered "no answer in 30 s" while the API server answered `kubectl` in 0.11 s (nixidae/nixidae#1827)."""
+answered "no answer in 30 s" while the API server answered ``kubectl`` in 0.11 s (nixidae/nixidae#1827)."""
 
 CALL_TIMEOUT: Final = httpx.Timeout(None, pool=POOL_SECONDS)
-"""Every call's timeout: only the wait for the pool. `failing` bounds the rest. A log follow passes it too, as
+"""Every call's timeout: only the wait for the pool. :func:`failing` bounds the rest. A log follow passes it too, as
 kr8s' default there is 3600 s for each read, and a build that writes nothing for an hour is not a failure."""
 
 
 @contextlib.contextmanager
 def failing(what: str, seconds: float = REQUEST_SECONDS) -> Iterator[None]:
-    """A failed or unanswered call as `ProviderError`, which the provisioner retries; any other exception ends
+    """A failed or unanswered call as :exc:`ProviderError`, which the provisioner retries; any other exception ends
     pynixd."""
     try:
         with anyio.fail_after(seconds):
@@ -230,7 +230,7 @@ def failing(what: str, seconds: float = REQUEST_SECONDS) -> Iterator[None]:
 
 def _described(error: Exception) -> str:
     """*error*'s text, or its class and HTTP status when it has none: an httpx transport error and an API server
-    answer with no `message` both stringify to "" (nixidae/nixidae#1724)."""
+    answer with no ``message`` both stringify to "" (nixidae/nixidae#1724)."""
     if isinstance(error.__cause__, httpx.PoolTimeout):
         return f"no free connection in the client's pool in {POOL_SECONDS:g} s"
     if text := str(error):
@@ -242,7 +242,7 @@ def _described(error: Exception) -> str:
 
 
 WATCH_SECONDS: Final = 300
-"""How long the API server keeps one watch open (`timeoutSeconds`). The client lists again after each."""
+"""How long the API server keeps one watch open (``timeoutSeconds``). The client lists again after each."""
 _RELIST_SECONDS: Final = 5.0
 """The wait before a list again after a failed list or watch."""
 
@@ -261,11 +261,11 @@ async def list_and_watch(
     apply: Callable[[str, Manifest], None],
 ) -> None:
     """Keep a copy of a collection up to date, until cancelled: list it and give the items to *replace*, with
-    the `time.monotonic()` of the moment the list was asked; then give each change to *apply*, from the list's
-    resourceVersion. A failed call, an `ERROR` event (410 Gone among them) or a closed watch lists again.
-    *namespaced* reads *namespace*, or the client's own when it is `None`; else the collection is cluster-wide.
+    the :func:`time.monotonic` of the moment the list was asked; then give each change to *apply*, from the list's
+    resourceVersion. A failed call, an ``ERROR`` event (410 Gone among them) or a closed watch lists again.
+    *namespaced* reads *namespace*, or the client's own when it is ``None``; else the collection is cluster-wide.
 
-    Not kr8s' `watch`: after a 410 in the stream it watches again from the same expired version, and its list
+    Not kr8s' :meth:`watch`: after a 410 in the stream it watches again from the same expired version, and its list
     drops the list's own resourceVersion.
     """
     base = {"labelSelector": selector} if selector else {}
@@ -315,10 +315,10 @@ def _name(manifest: Manifest) -> str:
 
 @dataclass(slots=True)
 class NodeCache:
-    """The cluster's nodes, as `list_and_watch` keeps them."""
+    """The cluster's nodes, as :func:`list_and_watch` keeps them."""
 
     nodes: dict[str, ReadyNode | None] = field(default_factory=dict)
-    """By name; `None` for a node that takes no new pods."""
+    """By name; ``None`` for a node that takes no new pods."""
     synced: anyio.Event = field(default_factory=anyio.Event)
     """Set at the first list."""
 
@@ -365,8 +365,8 @@ class KubernetesProvider:
         return self._api
 
     async def watch_cluster(self) -> None:
-        """Keep `node_cache` and `build_pods` up to date, until cancelled: one watch of the nodes and one of the build
-        pods, for every store. Needs `list` and `watch` on nodes, cluster-wide, and on pods in the namespace."""
+        """Keep :attr:`node_cache` and :attr:`build_pods` up to date, until cancelled: one watch of the nodes and one of the build
+        pods, for every store. Needs ``list`` and ``watch`` on nodes, cluster-wide, and on pods in the namespace."""
         async with anyio.create_task_group() as watching:
             watching.start_soon(self._watch_nodes)
             watching.start_soon(self._watch_build_pods)
@@ -458,14 +458,14 @@ class KubernetesProvider:
         self._api = None
 
     async def ready_nodes(self) -> list[ReadyNode]:
-        """Each node that takes new pods, from the node watch (`watch_cluster`). Before its first list, it waits:
+        """Each node that takes new pods, from the node watch (:meth:`watch_cluster`). Before its first list, it waits:
         an empty answer would say no node takes a pod."""
         with failing("listing nodes"):
             await self.node_cache.synced.wait()
         return self.node_cache.ready()
 
     def build_pod_template(self, template: str) -> KubernetesTemplateSettings:
-        """The template build pods of a store start from; `ProviderError` for a name the settings lack."""
+        """The template build pods of a store start from; :exc:`ProviderError` for a name the settings lack."""
         return self._template(template)
 
     async def start_build_pod(
@@ -484,7 +484,7 @@ class KubernetesProvider:
         """A pod for one build of *owner*, with *job* in a Secret it owns (nixidae/nixidae#1560, spike).
 
         *priority_class* replaces the template's. *runner* fills the template's runner container. The pod has no
-        tags, so `machines` and the provisioner never see it.
+        tags, so :meth:`machines` and the provisioner never see it.
         """
         spec = self._template(template)
         api = await self._client()
@@ -528,7 +528,7 @@ class KubernetesProvider:
     @contextlib.contextmanager
     def watching(self, name: str, watch: BuildPodWatch) -> Iterator[None]:
         """Keep *watch* up to date with build pod *name* inside the block, from the build pod watch
-        (`watch_cluster`). Enter it before `start_build_pod`, so no change of the new pod is missed.
+        (:meth:`watch_cluster`). Enter it before :meth:`start_build_pod`, so no change of the new pod is missed.
 
         No limit of its own: a pod waits for room and builds for as long as its deadline lets it.
         """
@@ -610,7 +610,7 @@ class BuildPodEnd:
     message: str
     """The container's termination message: the build's result, or empty."""
     cause: str
-    """Why the pod ended: `PreemptionByScheduler`, `Evicted`, `DeadlineExceeded`, or the container's reason."""
+    """Why the pod ended: ``PreemptionByScheduler``, ``Evicted``, ``DeadlineExceeded``, or the container's reason."""
 
     @property
     def disrupted(self) -> bool:
@@ -627,13 +627,13 @@ DISRUPTIONS: Final = frozenset(
         "Evicted",
     }
 )
-"""Why Kubernetes takes a pod for its own reasons: the `DisruptionTarget` reasons, and the kubelet's
-node-pressure `Evicted`. A build pod ended so did nothing wrong."""
+"""Why Kubernetes takes a pod for its own reasons: the ``DisruptionTarget`` reasons, and the kubelet's
+node-pressure ``Evicted``. A build pod ended so did nothing wrong."""
 
 
 @dataclass(slots=True)
 class BuildPodWatch:
-    """What one watch of a build pod has seen (`KubernetesProvider.watch_build_pod`).
+    """What one watch of a build pod has seen (:meth:`KubernetesProvider._watch_build_pods`).
 
     The reason for an end is kept from each change, not read at the end: a pod can be gone by then. Measured:
     the scheduler preempted a build pod at 23:05:10, the kubelet killed it at 23:05:11, and a read at 23:05:23
@@ -649,11 +649,11 @@ class BuildPodWatch:
     ran: bool = False
     end: BuildPodEnd | None = None
     cause: str | None = None
-    """The last reason seen for the pod's end (`pod_end`)."""
+    """The last reason seen for the pod's end (:func:`pod_end`)."""
     unschedulable: str | None = None
-    """The scheduler's last word on why no node takes the pod: its `PodScheduled` condition's message."""
+    """The scheduler's last word on why no node takes the pod: its ``PodScheduled`` condition's message."""
     never_placed: bool = False
-    """`unplaced` ended the pod: no node took it in time."""
+    """:meth:`unplaced` ended the pod: no node took it in time."""
 
     def saw(self, pod: Manifest) -> None:
         """One state of the pod. The log ends when the container exits, and the kubelet writes the container's
@@ -687,7 +687,7 @@ class BuildPodWatch:
 
     def unplaced(self, seconds: float) -> None:
         """No node took the pod in *seconds*: end it, unless the scheduler placed it. A pod that no node can take
-        waits for one for ever, and its `activeDeadlineSeconds` counts only from its start on a node."""
+        waits for one for ever, and its ``activeDeadlineSeconds`` counts only from its start on a node."""
         if self.placed.is_set():
             return
         why = self.unschedulable or "the scheduler gave no reason"
@@ -707,12 +707,12 @@ class BuildPodWatch:
 class _Registered:
     watch: BuildPodWatch
     created: float | None = None
-    """The `time.monotonic()` at which the pod's create returned."""
+    """The :func:`time.monotonic` at which the pod's create returned."""
 
 
 @dataclass(slots=True)
 class BuildPodWatches:
-    """Each build pod's watch, by pod name, fed by one list and watch of every build pod (`list_and_watch`).
+    """Each build pod's watch, by pod name, fed by one list and watch of every build pod (:func:`list_and_watch`).
 
     One watch per pod held one of the client's pool connections for the pod's life (nixidae/nixidae#1827).
     """
@@ -769,9 +769,9 @@ def _started(pod: Manifest, container: str) -> bool:
 def pod_end(pod: Manifest) -> str | None:
     """Why the pod ended or is ending, or None while it may still run.
 
-    The scheduler and the kubelet mark a pod they remove with a `DisruptionTarget` condition before they
-    delete it: its reason says preemption or eviction. A pod past `activeDeadlineSeconds` fails with
-    `DeadlineExceeded` and never runs a container that waits.
+    The scheduler and the kubelet mark a pod they remove with a ``DisruptionTarget`` condition before they
+    delete it: its reason says preemption or eviction. A pod past ``activeDeadlineSeconds`` fails with
+    ``DeadlineExceeded`` and never runs a container that waits.
     """
     status: Manifest = pod.get("status") or {}
     for condition in status.get("conditions") or []:
@@ -784,46 +784,46 @@ def pod_end(pod: Manifest) -> str | None:
 
 _STORE_PATH: Final = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+\-._?=]+")
 FARM_PRESENTATION: Final = {"presentation": "farm"}
-"""nixkube's CSI attribute for one read-only bind per closure path (`nixkube/pkgs/nixkube/src/presentation.py`)."""
+"""nixkube's CSI attribute for one read-only bind per closure path (``nixkube/pkgs/nixkube/src/presentation.py``)."""
 RUNNER_STORE_ATTRIBUTE: Final = "runnerStore"
 TRACEPARENT_ATTRIBUTE: Final = "traceparent"
-"""A farm volume's attribute: the build attempt's `traceparent`, which nixkube's `NodePublishVolume` receives
-and opens its span under (nixkube `tracing.TRACEPARENT_ATTRIBUTE`). nixidae/nixidae#1654."""
+"""A farm volume's attribute: the build attempt's ``traceparent``, which nixkube's ``NodePublishVolume`` receives
+and opens its span under (nixkube :data:`tracing.TRACEPARENT_ATTRIBUTE`). nixidae/nixidae#1654."""
 """nixkube's CSI attribute for the runner's own store in the farm: the closure of this path's references, at the
-runner's chroot (`RunnerSandboxSpec.root`)."""
+runner's chroot (:attr:`RunnerSandboxSpec.root`)."""
 STORE_VOLUME_ANNOTATION: Final = "nixkube.nixidae.org/store-volume"
-"""On a template's pod: nixkube's NRI plugin gives each container a writable `/nix` on this emptyDir, a farm of the
-paths in `NRI_PATHS_ANNOTATION` (nixkube `nri/pod_store.py`). The farm's binds stay out of the node's mount table,
+"""On a template's pod: nixkube's NRI plugin gives each container a writable ``/nix`` on this emptyDir, a farm of the
+paths in :data:`NRI_PATHS_ANNOTATION` (nixkube ``nri/pod_store.py``). The farm's binds stay out of the node's mount table,
 which a CSI farm's reach: nixidae/nixidae#1832."""
 NRI_PATHS_ANNOTATION: Final = "nixkube/pod"
-"""Not nixkube's `nixkube/pod@<system>`: the API server refuses `@` in an annotation key (measured). The template's
-`kubernetes.io/arch` selector fixes the node's system instead."""
+"""Not nixkube's ``nixkube/pod@<system>``: the API server refuses ``@`` in an annotation key (measured). The template's
+``kubernetes.io/arch`` selector fixes the node's system instead."""
 
 
 class FarmRoute(StrEnum):
-    """How a template's pod gets its farm `/nix`."""
+    """How a template's pod gets its farm ``/nix``."""
 
     CSI = "csi"
     """The template's CSI volume, with the farm root in its attributes."""
     NRI = "nri"
-    """nixkube's NRI plugin, on the emptyDir `STORE_VOLUME_ANNOTATION` names, with the root in an annotation."""
+    """nixkube's NRI plugin, on the emptyDir :data:`STORE_VOLUME_ANNOTATION` names, with the root in an annotation."""
 
 
 def template_store_paths(template: KubernetesTemplateSettings) -> frozenset[str]:
-    """Every store path the template's pod names: what its containers run, and what a farm `/nix` must hold.
+    """Every store path the template's pod names: what its containers run, and what a farm ``/nix`` must hold.
 
-    nixkube reads a pod the same way (`extract_store_paths`). A path inside another names that one.
+    nixkube reads a pod the same way (:func:`extract_store_paths`). A path inside another names that one.
     """
     return frozenset(_STORE_PATH.findall(json.dumps(template.pod)))
 
 
 def node_selector(template: KubernetesTemplateSettings) -> dict[str, str]:
-    """The labels a node needs for the template's pod: its `nodeSelector`."""
+    """The labels a node needs for the template's pod: its ``nodeSelector``."""
     return dict((template.pod.get("spec") or {}).get("nodeSelector") or {})
 
 
 def pod_tolerations(template: KubernetesTemplateSettings) -> list[Manifest]:
-    """The template pod's `tolerations`."""
+    """The template pod's ``tolerations``."""
     return list((template.pod.get("spec") or {}).get("tolerations") or [])
 
 
@@ -845,11 +845,11 @@ class PodPlacement:
 
 
 _REPELLING: Final = frozenset({"NoSchedule", "NoExecute"})
-"""The taint effects that keep a pod off a node. `PreferNoSchedule` only steers the scheduler."""
+"""The taint effects that keep a pod off a node. ``PreferNoSchedule`` only steers the scheduler."""
 
 
 def ready_node(node: Manifest) -> ReadyNode | None:
-    """A node that takes new pods, or `None` for one that is not Ready or is cordoned."""
+    """A node that takes new pods, or ``None`` for one that is not Ready or is cordoned."""
     if (node.get("spec") or {}).get("unschedulable"):
         return None
     conditions: list[Manifest] = (node.get("status") or {}).get("conditions") or []
@@ -860,9 +860,9 @@ def ready_node(node: Manifest) -> ReadyNode | None:
 
 
 def tolerates(toleration: Manifest, taint: Manifest) -> bool:
-    """Whether *toleration* tolerates *taint*, as `ToleratesTaint` (k8s `pkg/apis/core/v1/helper/helpers.go`).
+    """Whether *toleration* tolerates *taint*, as ``ToleratesTaint`` (k8s ``pkg/apis/core/v1/helper/helpers.go``).
 
-    An empty effect matches every effect; an empty key with `Exists` matches every taint.
+    An empty effect matches every effect; an empty key with ``Exists`` matches every taint.
     """
     if (effect := toleration.get("effect")) and effect != taint.get("effect"):
         return False
@@ -886,7 +886,7 @@ def takes(placement: PodPlacement, node: ReadyNode) -> bool:
 
 
 def first_placeable(placements: Sequence[PodPlacement], nodes: Sequence[ReadyNode]) -> str | None:
-    """The first template some node takes a pod of, or `None`."""
+    """The first template some node takes a pod of, or ``None``."""
     for placement in placements:
         if any(takes(placement, node) for node in nodes):
             return placement.template
@@ -894,7 +894,7 @@ def first_placeable(placements: Sequence[PodPlacement], nodes: Sequence[ReadyNod
 
 
 def farm_volume(pod: Manifest, volume: str) -> Manifest:
-    """The pod's CSI volume *volume*; `ValueError` when it has none of that name."""
+    """The pod's CSI volume *volume*; :exc:`ValueError` when it has none of that name."""
     for entry in (pod.get("spec") or {}).get("volumes") or []:
         if entry.get("name") == volume and "csi" in entry:
             found: Manifest = entry
@@ -903,7 +903,7 @@ def farm_volume(pod: Manifest, volume: str) -> Manifest:
 
 
 def farm_route(pod: Manifest, volume: str) -> FarmRoute:
-    """How *pod* gets its farm: by NRI when it names a store volume, else by its CSI volume *volume*. `ValueError`
+    """How *pod* gets its farm: by NRI when it names a store volume, else by its CSI volume *volume*. :exc:`ValueError`
     for a store volume that is no emptyDir of the pod, or no CSI volume *volume*."""
     store = ((pod.get("metadata") or {}).get("annotations") or {}).get(STORE_VOLUME_ANNOTATION)
     if store is None:
@@ -931,7 +931,7 @@ class FarmVolume:
 @dataclass(frozen=True, slots=True)
 class RunnerPod:
     """A template's runner container, which its annotation names, and the store path of its build shell, which
-    Nix's sandbox holds as a `sandbox-paths` entry's. *launched*: nixkube binds `LAUNCHER` in the runner, and the
+    Nix's sandbox holds as a ``sandbox-paths`` entry's. *launched*: nixkube binds :data:`LAUNCHER` in the runner, and the
     builder runs through it."""
 
     container: str
@@ -940,7 +940,7 @@ class RunnerPod:
 
 
 def runner_pod(template: KubernetesTemplateSettings) -> RunnerPod | None:
-    """The template's runner, or `None` for a template without one; `ValueError` for a runner that cannot be."""
+    """The template's runner, or ``None`` for a template without one; :exc:`ValueError` for a runner that cannot be."""
     pod = template.pod
     annotations: Manifest = (pod.get("metadata") or {}).get("annotations") or {}
     container = annotations.get(SANDBOX_ANNOTATION)
@@ -969,7 +969,7 @@ class RunnerFill:
     network: bool
     """A fixed-output build: the runner keeps the pod's network."""
     launched: bool = False
-    """`RunnerPod.launched`: the builder runs through `LAUNCHER`."""
+    """:attr:`RunnerPod.launched`: the builder runs through :data:`LAUNCHER`."""
 
 
 def build_pod_manifest(
@@ -983,12 +983,12 @@ def build_pod_manifest(
     size: PodSize | None = None,
     traceparent: str = "",
 ) -> Manifest:
-    """The template's pod for one build of *owner*: no tags, *owner*'s labels, and the job Secret at `JOB_DIR`
+    """The template's pod for one build of *owner*: no tags, *owner*'s labels, and the job Secret at :data:`JOB_DIR`
     in its container. *size*'s requests replace the template's on the container the build runs in.
     *traceparent*, when not empty, goes on the pod and on its farm volume, so nixkube's spans join the build's.
 
     With *farm*, the pod asks nixkube for a farm of the build's root path: in its CSI volume, or by annotation
-    for nixkube's NRI plugin (`farm_route`). nixkube keys the path by the node's system, not the derivation's: an
+    for nixkube's NRI plugin (:func:`farm_route`). nixkube keys the path by the node's system, not the derivation's: an
     i686 build on an x86_64 node reads the x86_64 key.
     """
     pod: Manifest = copy.deepcopy(template.pod)

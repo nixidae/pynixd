@@ -30,6 +30,7 @@ from pynixd.write_router import (
 from pynixd_store.add import ImportSettings
 from pynixd_store.errors import PynixdError
 from pynixd_store.hintfmt import magenta
+from pynixd_store.payload import Nar, Payload, Tree
 from pynixd_store.source import Source
 
 STORE = "router-test"
@@ -62,14 +63,16 @@ class _Engine:
         self.forgotten: list[str] = []
         self.trees: list[Path | None] = []
 
-    async def import_nar(self, info: ValidPathInfo, source: Source, *, tree: Path | None = None, **_: Any) -> None:
-        self.trees.append(tree)
+    async def import_nar(self, info: ValidPathInfo, payload: Payload, **_: Any) -> None:
+        self.trees.append(payload.files if isinstance(payload, Tree) else None)
 
     async def settings(self) -> ImportSettings:
         return self._settings
 
-    async def add_to_store(self, info: ValidPathInfo, source: Source, **_: Any) -> None:
-        await source.skip(info.info.nar_size)
+    async def add_to_store(self, info: ValidPathInfo, payload: Payload, **_: Any) -> None:
+        if not isinstance(payload, Nar):
+            raise TypeError(f"a client's add is a NAR, not {payload!r}")
+        await payload.source.skip(info.info.nar_size)
         self.added.append(str(info.path))
 
     def invalidate_path_info_cache_for(self, path: object) -> None:

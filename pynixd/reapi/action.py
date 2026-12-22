@@ -162,7 +162,7 @@ def check_platform(platform: re_pb2.Platform, system: str) -> None:
 def named_hashes(command: re_pb2.Command) -> set[str]:
     """The hash parts of the store paths that *command* names.
 
-    A name may run into the text after it (`=`, `.`): only the hash part is sure. nixpkgs' scrubbed paths, all `e`,
+    A name may run into the text after it (``=``, ``.``): only the hash part is sure. nixpkgs' scrubbed paths, all ``e``,
     are no store paths.
     """
     texts = (*command.arguments, *(variable.value for variable in command.environment_variables))
@@ -191,7 +191,7 @@ def inside(path: str, base: str = "") -> None:
 def manifest(
     command: re_pb2.Command, inputs: Sequence[tuple[str, str]], outputs: Sequence[str], seconds: int = 0
 ) -> str:
-    """What the runner (`nix/reapi/runner.c`) reads. *inputs* are directories, each with the store path of its entries.
+    """What the runner (``nix/reapi/runner.c``) reads. *inputs* are directories, each with the store path of its entries.
 
     The command may take *seconds*, 0 for no limit.
     """
@@ -216,7 +216,7 @@ def manifest(
 
 @dataclass(frozen=True, slots=True)
 class ActionDerivation:
-    """The derivation of an action. Its path is a text address, so the store needs no `.drv` file to build it."""
+    """The derivation of an action. Its path is a text address, so the store needs no ``.drv`` file to build it."""
 
     drv_path: StorePath
     derivation: BasicDerivation

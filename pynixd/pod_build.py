@@ -1,12 +1,12 @@
-"""`pynixd build-pod`: a build pod's pynixd, a reverse builder for one build of central's. nixidae/nixidae#1560, spike.
+"""``pynixd build-pod``: a build pod's pynixd, a reverse builder for one build of central's. nixidae/nixidae#1560, spike.
 
 Central's Secret gives the pod a job with a join ticket for this attempt
 alone. The pod registers at central's reverse acceptor and serves central's
 daemon sessions there, as any reverse builder: central sends the inputs, runs
-`BuildDerivation` with its log, and pulls the outputs. The pod ends when
+``BuildDerivation`` with its log, and pulls the outputs. The pod ends when
 central closes the connection (pynixd/docs/design/build-pod-isolation.md).
-A `recursive-nix` build also gets an SSH key that central granted the
-derivation, for its nested builds (`build_grant.py`).
+A ``recursive-nix`` build also gets an SSH key that central granted the
+derivation, for its nested builds (``build_grant.py``).
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ log = structlog.get_logger(__name__)
 
 CENTRAL: Final = StoreId("central")
 BUILD_USER: Final = "pynixd-build"
-"""The local name of a build pod's uid that has none: central's SSH server reads the username `pod`, not this."""
+"""The local name of a build pod's uid that has none: central's SSH server reads the username ``pod``, not this."""
 
 
 async def build_pod(job_dir: Path) -> int:
@@ -105,7 +105,7 @@ def arm(sandbox: SandboxBuilder, job: Job, recursive: RecursiveNix | None) -> No
 
 def planned(job: Job) -> Callable[[BuildSettings], BuildSettings] | None:
     """What central planned the build with: the runner container's invocation holds the same
-    (`pynixd_store.builder.runner.planned_invocation`)."""
+    (:func:`pynixd_store.builder.runner.planned_invocation`)."""
     if job.runner is not None:
         runner = job.runner
         return lambda settings: replace(settings, build_cores=runner.build_cores, impure_env=runner.impure_env)
@@ -118,8 +118,8 @@ def planned(job: Job) -> Callable[[BuildSettings], BuildSettings] | None:
 def without_probe(settings: PynixdSettings) -> None:
     """The pod's store builds the one derivation central placed here, so it proves nothing by probe builds.
 
-    `SandboxBuilder.probe` builds a probe for each system of nix.conf: 1.59 s of the pod's 2.19 s server start (run
-    `nkunsb1`). It guards nothing here: a pod whose probe fails answers MISC_FAILURE, as a failed build does.
+    :meth:`SandboxBuilder.probe` builds a probe for each system of nix.conf: 1.59 s of the pod's 2.19 s server start (run
+    ``nkunsb1``). It guards nothing here: a pod whose probe fails answers MISC_FAILURE, as a failed build does.
     """
     local = settings.stores.get(str(LOCAL_STORE_ID))
     if local is not None:
@@ -127,10 +127,10 @@ def without_probe(settings: PynixdSettings) -> None:
 
 
 def _own_name() -> None:
-    """asyncssh asks `getpass.getuser()` on each connection, which fails for a uid with no passwd entry and no USER.
+    """asyncssh asks :func:`getpass.getuser` on each connection, which fails for a uid with no passwd entry and no USER.
 
-    Measured in a nixkube farm pod as uid 1000: Python 3.14 raises `OSError` there, which asyncssh's
-    `SSHClientConnectionOptions.prepare` does not catch, so the dial to central fails before it starts.
+    Measured in a nixkube farm pod as uid 1000: Python 3.14 raises :exc:`OSError` there, which asyncssh's
+    :meth:`SSHClientConnectionOptions.prepare` does not catch, so the dial to central fails before it starts.
     """
     try:
         getpass.getuser()
@@ -141,9 +141,9 @@ def _own_name() -> None:
 def _own_home(settings: PynixdSettings) -> None:
     """Nix takes HOME only when this user owns it, and asks passwd else; a pod's image may have no entry for its uid.
 
-    Measured in a farm pod as uid 1000 with no passwd: "cannot determine user's home directory". A `HOME` that
+    Measured in a farm pod as uid 1000 with no passwd: "cannot determine user's home directory". A ``HOME`` that
     is not there yet is made, so this user owns it. Else the home goes under the local store's root, which the
-    pod writes: a build pod may have no writable `/tmp` (measured).
+    pod writes: a build pod may have no writable ``/tmp`` (measured).
     """
     home = os.environ.get("HOME")
     if home and not os.path.lexists(home):
@@ -160,7 +160,7 @@ def _own_home(settings: PynixdSettings) -> None:
 
 
 async def until_terminated(job_dir: Path) -> int:
-    """`build_pod`, cancelled by SIGTERM. The container's pid 1 gets no default action for it (nixidae/nixidae#1830)."""
+    """:func:`build_pod`, cancelled by SIGTERM. The container's pid 1 gets no default action for it (nixidae/nixidae#1830)."""
     code = 128 + signal.SIGTERM
     async with anyio.create_task_group() as tg:
 

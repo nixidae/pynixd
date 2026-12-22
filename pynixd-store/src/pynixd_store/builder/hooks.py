@@ -1,5 +1,5 @@
-"""The programs a build runs outside its sandbox: `diff-hook` (`unix/build/derivation-builder.cc:121`) and
-`post-build-hook` (`build/derivation-building-goal.cc:1105`)."""
+"""The programs a build runs outside its sandbox: ``diff-hook`` (``unix/build/derivation-builder.cc:121``) and
+``post-build-hook`` (``build/derivation-building-goal.cc:1105``)."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ _log = structlog.get_logger()
 
 
 def status_text(returncode: int) -> str:
-    """`statusToString` (`unix/processes.cc:378`) of a status that is not success."""
+    """``statusToString`` (``unix/processes.cc:378``) of a status that is not success."""
     if returncode >= 0:
         return f"failed with exit code {returncode}"
     return f"failed due to signal {-returncode} ({signal.strsignal(-returncode)})"
@@ -39,15 +39,15 @@ def status_text(returncode: int) -> str:
 async def diff_hook(
     hook: str, user: BuildUser | None, valid: StorePath, rebuilt: Path, drv_path: StorePath, tmp: Path
 ) -> list[Output]:
-    """`handleDiffHook`: run *hook* on a check's two outputs, and answer the lines it logs.
+    """``handleDiffHook``: run *hook* on a check's two outputs, and answer the lines it logs.
 
-    *valid* is the registered output's logical path and *rebuilt* the real path of `<path>.check`.
-    NIX-DEFECT (#23): `derivation-builder.cc:1564` passes `finalDestPath`, the logical path, so in a relocated
-    store the hook's first argument names nothing, or the system store's copy. `store.toRealPath` would name
+    *valid* is the registered output's logical path and *rebuilt* the real path of ``<path>.check``.
+    NIX-DEFECT (#23): ``derivation-builder.cc:1564`` passes ``finalDestPath``, the logical path, so in a relocated
+    store the hook's first argument names nothing, or the system store's copy. ``store.toRealPath`` would name
     the output. pynixd passes the same; Lillecarl/nix#396.
 
-    NIX-DEFECT (#23): `derivation-builder.cc:1567` passes the build directory `tmpDir`, under a top directory
-    that is root's at 0700, to a hook that runs as the build user, which cannot enter it. Measured: `test -d`
+    NIX-DEFECT (#23): ``derivation-builder.cc:1567`` passes the build directory ``tmpDir``, under a top directory
+    that is root's at 0700, to a hook that runs as the build user, which cannot enter it. Measured: ``test -d``
     fails in the hook on both routes. Running the hook before the directory closes, or opening it to the build
     user, would let it read the build. pynixd passes the same; Lillecarl/nix#398.
     """
@@ -93,9 +93,9 @@ async def post_build_hook(
     *,
     on_line: Callable[[str], Awaitable[None]],
 ) -> int:
-    """`runPostBuildHook`: run *hook* with stdout and stderr in one pipe, and answer its exit status.
+    """``runPostBuildHook``: run *hook* with stdout and stderr in one pipe, and answer its exit status.
 
-    *on_line* gets each line, as `LogSink` cuts them (`derivation-building-goal.cc:80`): a last line with no
+    *on_line* gets each line, as ``LogSink`` cuts them (``derivation-building-goal.cc:80``): a last line with no
     line feed ends in one.
     """
     env = dict(env)

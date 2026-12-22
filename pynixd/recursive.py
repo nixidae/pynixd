@@ -1,11 +1,11 @@
-"""Recursive Nix: the daemon a sandboxed builder reaches, restricted as `RestrictedStore` (`restricted-store.cc`).
+"""Recursive Nix: the daemon a sandboxed builder reaches, restricted as ``RestrictedStore`` (``restricted-store.cc``).
 
-`startDaemon` (`derivation-builder.cc:1153`) runs `processConnection` with `NotTrusted` and `Recursive` over a
-store that answers only for the input closure and what the builder added since. `RestrictedProxy` is that
-session: pynixd's own op handling, with each `RestrictedStore` override applied before or after it.
+``startDaemon`` (``derivation-builder.cc:1153``) runs ``processConnection`` with ``NotTrusted`` and ``Recursive`` over a
+store that answers only for the input closure and what the builder added since. :class:`RestrictedProxy` is that
+session: pynixd's own op handling, with each ``RestrictedStore`` override applied before or after it.
 
-A `builder-rpc-v0` build gets `RecursiveSubmitted` instead (`unix-derivation-builder.cc:693`): the version and
-features of `builderRpcV0`, the operations of `daemon.cc:332` alone, and `SubmitOutput` for its outputs.
+A ``builder-rpc-v0`` build gets ``RecursiveSubmitted`` instead (``unix-derivation-builder.cc:693``): the version and
+features of ``builderRpcV0``, the operations of ``daemon.cc:332`` alone, and ``SubmitOutput`` for its outputs.
 """
 
 from __future__ import annotations
@@ -92,10 +92,10 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 STORE_NAME = "local"
-"""What `Store::unsupported` names the restricted store, measured on Nix 2.35.3 (`local-store.cc:452`)."""
+"""What ``Store::unsupported`` names the restricted store, measured on Nix 2.35.3 (``local-store.cc:452``)."""
 
 _ADDS = frozenset({7, 39, 44})
-"""AddToStore, AddToStoreNar, AddMultipleToStore: each path they add joins the build (`restricted-store.cc:203`)."""
+"""AddToStore, AddToStoreNar, AddMultipleToStore: each path they add joins the build (``restricted-store.cc:203``)."""
 
 _PASSED = frozenset({45, 47})
 """AddBuildLog and AddPermRoot: an untrusted client gets Nix's refusal from the handler already."""
@@ -106,20 +106,20 @@ _SUBMITTING_OPS = _ADDS | {
     AddTempRootRequest.op,
     IsValidPathRequest.op,
 }
-"""The allowlist of `RecursiveSubmitted` (`daemon.cc:332`)."""
+"""The allowlist of ``RecursiveSubmitted`` (``daemon.cc:332``)."""
 
 BUILDER_RPC_FEATURES = frozenset(
     {FEATURE_REALISATION_WITH_PATH, FEATURE_DISABLE_SET_OPTIONS, FEATURE_ADD_TO_STORE_SCANNING, FEATURE_SUBMIT_OUTPUT}
 )
-"""The features of `WorkerProto::builderRpcV0` (`worker-protocol.cc:42`)."""
+"""The features of ``WorkerProto::builderRpcV0`` (``worker-protocol.cc:42``)."""
 
 
 class RestrictedError(PynixdError):
-    """An error `RestrictedStore` throws after `startWork`: the session goes on."""
+    """An error ``RestrictedStore`` throws after ``startWork``: the session goes on."""
 
 
 def _unsupported(op: str) -> RestrictedError:
-    """`Store::unsupported` (`store-api.hh:950`)."""
+    """``Store::unsupported`` (``store-api.hh:950``)."""
     return RestrictedError(f"operation {_quoted(op)} is not supported by store {_quoted(STORE_NAME)}")
 
 
@@ -151,7 +151,7 @@ class RestrictedProxy(DaemonProxy):
 
     @property
     def service(self) -> StoreService:
-        """The service of the build's job: its nested builds go through `builds` (a build pod's go to central)."""
+        """The service of the build's job: its nested builds go through :attr:`~StoreService.builds` (a build pod's go to central)."""
         return self._service
 
     pynixd_features = frozenset()
@@ -163,17 +163,17 @@ class RestrictedProxy(DaemonProxy):
         return self.restriction.repairing
 
     def honourable_features(self) -> frozenset[str]:
-        """`builderRpcV0` names its own features (`daemon.cc:1170`); recursive mode names those of the stores."""
+        """``builderRpcV0`` names its own features (``daemon.cc:1170``); recursive mode names those of the stores."""
         if self.restriction.submitting:
             return BUILDER_RPC_FEATURES
         return super().honourable_features()
 
     def server_features(self, honourable: frozenset[str]) -> set[str]:
-        """The protocol features alone: none of pynixd's own operations, and not `queryActiveBuilds`.
+        """The protocol features alone: none of pynixd's own operations, and not ``queryActiveBuilds``.
 
-        NIX-DEFECT (#23): `processConnection` (`daemon.cc:1161` of Determinate v3.24.0) names every feature of
-        `WorkerProto::latest` to a recursive build too. Its `RestrictedStore` is no `QueryActiveBuildsStore`, so
-        op 48 then throws in `require` (`daemon.cc:1115`). pynixd names only what this socket answers, and a
+        NIX-DEFECT (#23): ``processConnection`` (``daemon.cc:1161`` of Determinate v3.24.0) names every feature of
+        ``WorkerProto::latest`` to a recursive build too. Its ``RestrictedStore`` is no ``QueryActiveBuildsStore``, so
+        op 48 then throws in ``require`` (``daemon.cc:1115``). pynixd names only what this socket answers, and a
         build sees no other build of the machine. Lillecarl/nix#420.
         """
         return set(honourable)
@@ -226,7 +226,7 @@ class RestrictedProxy(DaemonProxy):
         return await self.execute(await wire_cls.from_reader(self.read_context))
 
     async def _add(self, op_num: int) -> WireResponse | None:
-        """`RestrictedStore::addToStore` and `addToStoreFromDump`: the store adds the path, then the build does."""
+        """``RestrictedStore::addToStore`` and ``addToStoreFromDump``: the store adds the path, then the build does."""
         self._adding = []
         try:
             response = await super().dispatch(op_num)
@@ -240,7 +240,7 @@ class RestrictedProxy(DaemonProxy):
         return response
 
     def _submit(self, request: SubmitOutputRequest) -> SubmitOutputResponse:
-        """`SubmitOutput` (`daemon.cc:1113`)."""
+        """``SubmitOutput`` (``daemon.cc:1113``)."""
         try:
             self.restriction.submit_output(request.path, request.output)
         except SubmitError as e:
@@ -248,9 +248,9 @@ class RestrictedProxy(DaemonProxy):
         return SubmitOutputResponse(value=1)
 
     async def _add_scanning(self, request: AddToStoreScanningRequest) -> AddToStoreScanningResponse:
-        """`AddToStoreScanning` (`daemon.cc:1081`) over `RestrictedStore::addToStoreScanning` (`:294`).
+        """``AddToStoreScanning`` (``daemon.cc:1081``) over ``RestrictedStore::addToStoreScanning`` (``:294``).
 
-        The candidates are what the build may see (`queryAllValidPaths`), and the new path joins it.
+        The candidates are what the build may see (``queryAllValidPaths``), and the new path joins it.
         """
         if FEATURE_ADD_TO_STORE_SCANNING not in self.standard_features:
             raise ClosingError("Adding to store with scanning was requested, but not supported in negotiated protocol")
@@ -279,7 +279,7 @@ class RestrictedProxy(DaemonProxy):
         return AddToStoreScanningResponse(info=ValidPathInfo(path=StorePath(path), info=found.info))
 
     def _knows(self, derived: DerivedPath) -> bool:
-        """Whether the build may see the store path a derived path starts from (`pathPartOfReq`)."""
+        """Whether the build may see the store path a derived path starts from (``pathPartOfReq``)."""
         return self.restriction.is_allowed(derived.base_store_path())
 
     async def _add_dependency(self, path: StorePath) -> None:
@@ -294,7 +294,7 @@ class RestrictedProxy(DaemonProxy):
         return self._target
 
     async def _next(self, request: WireRequest) -> WireResponse:
-        """The answer of the store behind the restriction (`next`)."""
+        """The answer of the store behind the restriction (``next``)."""
         response: WireResponse = await super().execute(request)
         return response
 
@@ -374,7 +374,7 @@ class RestrictedProxy(DaemonProxy):
         raise ClosingError(f"invalid operation {request.op}")
 
     async def _path_info(self, request: QueryPathInfoRequest) -> WireResponse:
-        """`queryPathInfoUncached` (`restricted-store.cc:179`): the impure fields censored."""
+        """``queryPathInfoUncached`` (``restricted-store.cc:179``): the impure fields censored."""
         if not self.restriction.is_allowed(request.path):
             return QueryPathInfoResponse(valid=False)
         response = await self._next(request)
@@ -386,7 +386,7 @@ class RestrictedProxy(DaemonProxy):
         return QueryPathInfoResponse(valid=response.valid, info=info)
 
     async def _path_infos(self, request: QueryPathInfosRequest) -> QueryPathInfosResponse:
-        """`Store::queryPathInfos` of Determinate Nix: `queryPathInfo` for each path, so the same censoring."""
+        """``Store::queryPathInfos`` of Determinate Nix: ``queryPathInfo`` for each path, so the same censoring."""
         infos: list[ValidPathInfo] = []
         for path in request.paths:
             response = await self._path_info(QueryPathInfoRequest(path=path))
@@ -395,7 +395,7 @@ class RestrictedProxy(DaemonProxy):
         return QueryPathInfosResponse(infos=infos)
 
     async def _build(self, request: BuildPathsRequest | BuildPathsWithResultsRequest) -> WireResponse:
-        """`buildPathsWithResults` (`restricted-store.cc:248`): the closure of what it built joins the build."""
+        """``buildPathsWithResults`` (``restricted-store.cc:248``): the closure of what it built joins the build."""
         if request.build_mode == BuildMode.REPAIR:
             # `daemon.cc:554`, before `startWork`.
             raise ClosingError("repairing is not allowed because you are not in 'trusted-users'")
@@ -434,7 +434,7 @@ class RestrictedProxy(DaemonProxy):
         return BuildPathsResponse(value=1)
 
     async def _missing(self, request: QueryMissingRequest) -> WireResponse:
-        """`queryMissing` (`restricted-store.cc:283`): an unknown path is unknown, and the rest is asked."""
+        """``queryMissing`` (``restricted-store.cc:283``): an unknown path is unknown, and the rest is asked."""
         allowed = {d for d in request.derived_paths if self._knows(d)}
         unknown = {d.base_store_path() for d in request.derived_paths - allowed}
         response = await self._next(request.model_copy(update={"derived_paths": allowed}))
@@ -443,11 +443,11 @@ class RestrictedProxy(DaemonProxy):
         return response.model_copy(update={"unknown": response.unknown | unknown})
 
     async def _realisation(self, request: QueryRealisationRequest) -> WireResponse:
-        """`queryRealisationUncached` (`restricted-store.cc:226`).
+        """``queryRealisationUncached`` (``restricted-store.cc:226``).
 
-        NIX-DEFECT (#23): `restricted-store.cc:251` answers `callback(nullptr)` for an output the build may not
-        see, then goes on to ask the next store, with no `return`: the second answer fails the assertion of
-        `Callback::operator()`. pynixd answers "not found" alone; Lillecarl/nix#394 holds the report.
+        NIX-DEFECT (#23): ``restricted-store.cc:251`` answers ``callback(nullptr)`` for an output the build may not
+        see, then goes on to ask the next store, with no ``return``: the second answer fails the assertion of
+        ``Callback::operator()``. pynixd answers "not found" alone; Lillecarl/nix#394 holds the report.
         """
         if request.keyed_drv_output is not None:
             key = f"{request.keyed_drv_output.drv_path}^{request.keyed_drv_output.output_name}"
@@ -475,8 +475,8 @@ class RecursiveNix:
 
 
 def restricted_server(ctx: PynixdContext, service: StoreService, engine: StoreEngine, serves: str) -> RecursiveServer:
-    """The `RecursiveServer` for one recursive-nix build into *engine*: its nested builds go through *service*'s
-    `builds`."""
+    """The :class:`RecursiveServer` for one recursive-nix build into *engine*: its nested builds go through *service*'s
+    :attr:`~StoreService.builds`."""
 
     @contextlib.asynccontextmanager
     async def serve(listener: socket.socket, restriction: RestrictionContext) -> AsyncIterator[None]:

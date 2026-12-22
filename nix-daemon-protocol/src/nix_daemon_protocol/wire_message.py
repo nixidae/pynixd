@@ -53,33 +53,33 @@ class WirePlan(NamedTuple):
 
 
 def _nested_context(ctx: ReadContext) -> ReadContext:
-    """The context a nested `WireModel` reads under.
+    """The context a nested :class:`WireModel` reads under.
 
-    **`error_factory`, `logger` and `log_sink` cross over.**
-    `WireResponse.logs` is a `WireLogs`, so every response of the protocol
-    reads its stderr stream through here, and `WireLogs.from_reader` is the
+    :attr:`error_factory`, :attr:`logger` and :attr:`log_sink` cross over.
+    :attr:`WireResponse.logs` is a :class:`WireLogs`, so every response of the protocol
+    reads its stderr stream through here, and :meth:`WireLogs.from_reader` is the
     one reader that acts on the log settings. A nested read built a bare
     context, so none of them reached it, and a daemon error came back as
-    `DaemonProtocolError` although the caller asked for its own class.
+    :exc:`DaemonProtocolError` although the caller asked for its own class.
 
-    `log_sink` crosses so that the stream reaches the client while it is
+    :attr:`log_sink` crosses so that the stream reaches the client while it is
     read. A response kept every message until the answer instead, and a
-    substituting `QueryValidPaths` kept one per chunk of the closure: 10.4
+    substituting ``QueryValidPaths`` kept one per chunk of the closure: 10.4
     GB, and garbage collections that stalled the loop until the liveness
     probe killed pynixd. Issue #507. A streamed message is not kept unless
-    the caller asks, so `proxy.py` writing the response back sends it once.
+    the caller asks, so ``proxy.py`` writing the response back sends it once.
 
-    `buffer_logs` crosses as it is. False with no sink discards the stream
-    and keeps only an error, which `WireLogs.from_reader` always keeps.
-    `SetOptions` reads its stream that way, and so does a substituting
-    `QueryValidPaths` that no client receives: kept, its progress grew
+    :attr:`buffer_logs` crosses as it is. False with no sink discards the stream
+    and keeps only an error, which :meth:`WireLogs.from_reader` always keeps.
+    ``SetOptions`` reads its stream that way, and so does a substituting
+    ``QueryValidPaths`` that no client receives: kept, its progress grew
     pynixd by 5 GiB in two minutes on sg1 (nixidae/nixidae#1349).
 
-    `raise_on_error` does not cross: it would turn a daemon error into a
-    silent success. `DaemonStore.call` declares `raise_on_error=False` as
+    :attr:`raise_on_error` does not cross: it would turn a daemon error into a
+    silent success. :meth:`DaemonStore.call` declares ``raise_on_error=False`` as
     its default, and every operation of pynixd goes through it. Honouring
-    that flag here made `_try_substitute_upstream` read a failed
-    `EnsurePath` as a hit, and `nix build` then waited 112 s for a
+    that flag here made :func:`_try_substitute_upstream` read a failed
+    ``EnsurePath`` as a hit, and ``nix build`` then waited 112 s for a
     substitution that never came. Issue #46.
     """
     if ctx.raise_on_error:
@@ -104,8 +104,8 @@ def _nested_context(ctx: ReadContext) -> ReadContext:
 
 
 def narrow_int(ann: Any) -> NixNum | None:
-    """What `Annotated[int, NixNum(...)]` reads into: a number Nix reads as `readNum<T>` for a *T* narrower than 64
-    bits, such as `readInt`'s `unsigned int`. None for any other annotation."""
+    """What ``Annotated[int, NixNum(...)]`` reads into: a number Nix reads as ``readNum<T>`` for a *T* narrower than 64
+    bits, such as ``readInt``'s ``unsigned int``. None for any other annotation."""
     if get_origin(ann) is not Annotated:
         return None
     base, *extras = get_args(ann)
@@ -115,18 +115,18 @@ def narrow_int(ann: Any) -> NixNum | None:
 
 @dataclass(frozen=True)
 class EmplacedMap:
-    """A map Nix reads by hand: a count that `readNum` reads into *count*, then each pair `emplace`d, so a repeated
-    key keeps its first value. `Annotated[dict[str, str], EmplacedMap(UNSIGNED)]`.
+    """A map Nix reads by hand: a count that ``readNum`` reads into *count*, then each pair ``emplace``\\ d, so a repeated
+    key keeps its first value. ``Annotated[dict[str, str], EmplacedMap(UNSIGNED)]``.
 
-    A plain `dict` is `Serialise<std::map>`, which reads a `size_t` count and keeps the last value
-    (`length-prefixed-protocol-helper.hh:121`).
+    A plain :class:`dict` is ``Serialise<std::map>``, which reads a ``size_t`` count and keeps the last value
+    (``length-prefixed-protocol-helper.hh:121``).
     """
 
     count: NixNum
 
 
 def emplaced_map(ann: Any) -> EmplacedMap | None:
-    """The `EmplacedMap` of `Annotated[dict[K, V], EmplacedMap(...)]`. None for any other annotation."""
+    """The :class:`EmplacedMap` of ``Annotated[dict[K, V], EmplacedMap(...)]``. None for any other annotation."""
     if get_origin(ann) is not Annotated:
         return None
     base, *extras = get_args(ann)
@@ -138,10 +138,10 @@ def emplaced_map(ann: Any) -> EmplacedMap | None:
 def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozenset()) -> Any:
     """Look up a reader for a wire type.
 
-    **Each reader takes the whole `ReadContext`, and not the `NixReader`
-    alone.** A nested `WireModel` needs the settings of the read that
-    contains it, and `WireLogs` is nested in every response, so a reader that
-    took the reader alone had no way to reach them. See `_read_nested`.
+    Each reader takes the whole :class:`ReadContext`, and not the :class:`NixReader`
+    alone. A nested :class:`WireModel` needs the settings of the read that
+    contains it, and :class:`WireLogs` is nested in every response, so a reader that
+    took the reader alone had no way to reach them. See :func:`_read_nested`.
 
     The cache keys on the annotation, the version and the feature set. The
     context is an argument of the reader for that reason: it holds the
@@ -318,10 +318,10 @@ def _find_reader(ann: type, version: int = 0, features: frozenset[str] = frozens
 
 @functools.cache
 def _find_writer(ann: type, version: int = 0, features: frozenset[str] = frozenset()) -> Any:
-    """Look up an async writer for a wire type, mirroring `_find_reader`.
+    """Look up an async writer for a wire type, mirroring :func:`_find_reader`.
 
-    Every writer is `async`, so a container can `await` its element writer
-    whatever the element is. Each takes the value and the `WriteContext`. The
+    Every writer is ``async``, so a container can ``await`` its element writer
+    whatever the element is. Each takes the value and the :class:`WriteContext`. The
     cache keys on the annotation, the version and the feature set, because a
     version- or feature-gated annotation resolves to a different writer.
     """
@@ -473,9 +473,9 @@ def _find_writer(ann: type, version: int = 0, features: frozenset[str] = frozens
 
 
 CODEC_FEATURES: set[str] = set()
-"""Every feature that a field names in `needs_features` or `unless_features`.
+"""Every feature that a field names in ``needs_features`` or ``unless_features``.
 
-A codec depends on no other feature, so `_compiled_or_none` compiles for the
+A codec depends on no other feature, so :func:`_compiled_or_none` compiles for the
 negotiated set cut to these. A client picks its set: pynixd's 10 features make
 4096 pairs over 1.35-1.38, and one compiled pair holds 805 KiB (3.2 GiB for
 all). Cut to the 4 that fields name, 64 pairs compile, and every other pair
@@ -523,32 +523,32 @@ def WireField(  # noqa: N802
         legacy_field: str = WireField(default="", max_version=proto(1, 27))
 
     **The version number stopped at 1.38, and a new capability is a feature.**
-    `worker-protocol.hh:105` of Nix says so. Both sides send a set of names in
+    ``worker-protocol.hh:105`` of Nix says so. Both sides send a set of names in
     the handshake, and the negotiated set is the intersection, so a version
     number alone no longer says what shape a field has.
 
     Nix writes that choice as an if/else over the negotiated set, and these
-    two arguments are its two halves. `worker-protocol.cc:268` is the
-    example: `BuildResult.builtOutputs` is a map of `UnkeyedRealisation` when
-    `realisation-with-path-not-hash` is on, and a map of JSON strings when it
+    two arguments are its two halves. ``worker-protocol.cc:268`` is the
+    example: ``BuildResult.builtOutputs`` is a map of ``UnkeyedRealisation`` when
+    ``realisation-with-path-not-hash`` is on, and a map of JSON strings when it
     is off::
 
         built_outputs_new: ... = WireField(needs_features=[FEATURE_REALISATION_WITH_PATH])
         built_outputs_old: ... = WireField(unless_features=[FEATURE_REALISATION_WITH_PATH])
 
-    `needs_features` keeps the field when the negotiated set holds **every**
-    name. `unless_features` keeps it when the set holds **none** of them. A
+    *needs_features* keeps the field when the negotiated set holds **every**
+    name. *unless_features* keeps it when the set holds **none** of them. A
     field with neither is there whatever the peers agreed, which is every
     field of the Nix 2.34 shape. Issue #14.
 
-    `text_errors` is the error handler for the bytes of a `str` field, and it
-    is `"strict"` unless the field says otherwise. `"surrogateescape"` decodes
+    *text_errors* is the error handler for the bytes of a :class:`str` field, and it
+    is ``"strict"`` unless the field says otherwise. ``"surrogateescape"`` decodes
     every byte and re-encodes it back to the same byte, which is what a field
     takes when Nix treats it as opaque bytes that it never validates: log and
     error text. A builder prints whatever it prints, and the daemon forwards
     it without looking, so strict decoding fails the whole build on a gzip
-    stream in the log. Issue nixidae/nixidae#662. Anything but `"strict"` or
-    `"surrogateescape"` is refused here: a lossy handler would round-trip the
+    stream in the log. Issue nixidae/nixidae#662. Anything but ``"strict"`` or
+    ``"surrogateescape"`` is refused here: a lossy handler would round-trip the
     bytes into something else, silently.
     """
     if text_errors not in ("strict", "surrogateescape"):
@@ -579,7 +579,7 @@ def WireField(  # noqa: N802
 
 @functools.cache
 def _type_hints(cls: type) -> dict[str, Any]:
-    """`get_type_hints` of *cls*, once for every version: it compiles and evaluates each postponed annotation."""
+    """:func:`get_type_hints` of *cls*, once for every version: it compiles and evaluates each postponed annotation."""
     return get_type_hints(cls, include_extras=True)
 
 
@@ -646,15 +646,15 @@ def _wire_fields(
 
 @functools.cache
 def _compiled_or_none(cls: type, version: int = 0, features: frozenset[str] = frozenset()) -> Any:
-    """The compiled codec for (model, version, features), or `None`.
+    """The compiled codec for (model, version, features), or ``None``.
 
     A model with a custom codec refuses, and the refusal is cached like the
     codec: every operation looks this up, and a refusal that recompiled its
     error each time would cost what the cache exists to remove. Only the
     deliberate refusal is caught: any other error is a compiler bug, and a
     silent fallback would hide it. The import is lazy because the compiler
-    imports this module. The cache has no bound, as `compile_codec`'s has
-    none: a bounded one evicts a pair that `precompile` warmed, and the
+    imports this module. The cache has no bound, as :func:`compile_codec`'s has
+    none: a bounded one evicts a pair that :func:`precompile` warmed, and the
     next operation compiles again on the event loop.
     """
     from .experimental_compiled import NotCompilableError, compile_codec
@@ -669,7 +669,7 @@ def _lossless_reader(errors: str) -> Any:
     """Read one wire string without validating its bytes as text.
 
     The length prefix frames the bytes whatever they hold, so the decode
-    cannot fail: `errors` round-trips each byte through the `str` and back.
+    cannot fail: *errors* round-trips each byte through the :class:`str` and back.
     """
 
     async def _read_lossless(ctx: ReadContext) -> str:
@@ -679,9 +679,9 @@ def _lossless_reader(errors: str) -> Any:
 
 
 def _lossless_optional_reader(errors: str) -> Any:
-    """The `str | None` half of `_lossless_reader`.
+    """The ``str | None`` half of :func:`_lossless_reader`.
 
-    The empty-wire-string-answers-`None` rule of `_find_reader`, spelled for
+    The empty-wire-string-answers-``None`` rule of :func:`_find_reader`, spelled for
     a codec that never raises on the bytes. Issue nixidae/nixidae#233.
     """
 
@@ -692,7 +692,7 @@ def _lossless_optional_reader(errors: str) -> Any:
 
 
 def _lossless_writer(errors: str) -> Any:
-    """Write one `str` back to the bytes it decoded from."""
+    """Write one :class:`str` back to the bytes it decoded from."""
 
     async def _write_lossless(val: str, ctx: WriteContext) -> None:
         ctx.writer.write_bytes(val.encode("utf-8", errors=errors))
@@ -701,9 +701,9 @@ def _lossless_writer(errors: str) -> Any:
 
 
 def _lossless_optional_writer(errors: str) -> Any:
-    """The `str | None` half of `_lossless_writer`.
+    """The ``str | None`` half of :func:`_lossless_writer`.
 
-    The absent-scalar-travels-as-empty rule of `_find_writer`: `None` takes
+    The absent-scalar-travels-as-empty rule of :func:`_find_writer`: ``None`` takes
     the empty string, which encodes under every handler.
     """
 
@@ -717,10 +717,10 @@ def _lossless_optional_writer(errors: str) -> Any:
 
 
 def _lossless_shape(ann: Any) -> str | None:
-    """`plain` for `str`, `optional` for `str | None`, else `None`.
+    """``plain`` for :class:`str`, ``optional`` for ``str | None``, else ``None``.
 
-    Only these two shapes take `text_errors`: anything else with the flag is
-    a declaration bug, and `_wire_plan` refuses it rather than guessing.
+    Only these two shapes take ``text_errors``: anything else with the flag is
+    a declaration bug, and :func:`_wire_plan` refuses it rather than guessing.
     """
     if ann is str:
         return "plain"
@@ -740,14 +740,14 @@ def _wire_plan(
     """One resolved codec per (model, version, features): readers, writers, defaults.
 
     A session negotiates one version and one feature set, and then decodes
-    thousands of operations under them. `_wire_fields` already caches the
+    thousands of operations under them. :func:`_wire_fields` already caches the
     field list, but every operation still paid a lookup per field
-    (`_find_reader`, `_find_writer`), a pass over `model_fields` for the
+    (:func:`_find_reader`, :func:`_find_writer`), a pass over ``model_fields`` for the
     defaults, and the gating walk that the cache made redundant. This
     resolves all of it once: the per-operation path below is one cache
     lookup and straight-line reads and writes.
 
-    The dynamic half stays dynamic. `wire_depends_on` reads the values of
+    The dynamic half stays dynamic. ``wire_depends_on`` reads the values of
     the operation, so it still runs per operation, and a default factory
     still runs per operation -- the factory is shared, its product is not.
     """
@@ -782,7 +782,8 @@ def _wire_plan(
 class WireModel(BaseModel):
     """Pydantic base class with auto-generated Nix daemon protocol serde.
 
-    Usage:
+    Usage::
+
         class FooResponse(WireModel):
             valid: int   # uint64 on the wire
             path: str    # length-prefixed UTF-8
@@ -866,7 +867,7 @@ class WireModel(BaseModel):
 
 
 def wire_models() -> frozenset[type[WireModel]]:
-    """Every subclass of `WireModel` loaded now, at any depth."""
+    """Every subclass of :class:`WireModel` loaded now, at any depth."""
     found: set[type[WireModel]] = set()
     pending = [WireModel]
     while pending:
@@ -881,7 +882,7 @@ def precompile(version: int, features: frozenset[str]) -> None:
     """Compile the codec of every loaded wire model for one negotiated (version, features) pair.
 
     A codec compiles at its first use otherwise, on the thread that reads or
-    writes the message: 0.7 ms on average and 6.6 ms for `BuildResources`,
+    writes the message: 0.7 ms on average and 6.6 ms for :class:`BuildResources`,
     86 ms for the 99 models of this package, 140-240 ms for the 128 that
     pynixd loads (measured per pair, protocol 1.35-1.38). A server calls this in a worker
     thread when a connection negotiates a pair, after it loaded every module

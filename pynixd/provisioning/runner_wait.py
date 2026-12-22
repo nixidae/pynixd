@@ -1,14 +1,14 @@
-"""The controller's end of a runner build (`pynixd_store.builder.runner`, nixidae/nixidae#1560, spike).
+"""The controller's end of a runner build (:mod:`pynixd_store.builder.runner`, nixidae/nixidae#1560, spike).
 
-`build()` starts this as the helper's process, on the build's terminal: `python -I -m
-pynixd.provisioning.runner_wait TOP SPEC CONTAINER READY`. It checks that the runner's spec holds the job's
+:func:`build` starts this as the helper's process, on the build's terminal: ``python -I -m
+pynixd.provisioning.runner_wait TOP SPEC CONTAINER READY``. It checks that the runner's spec holds the job's
 builder, arguments and environment, touches READY so the runner starts, copies the runner's log to the terminal
 through the API, and writes the builder's exit status to TOP once the runner ended. A set-up error goes to TOP
 as well, as the other sites' do.
 
-With a fifth argument, LAUNCH, the runner runs `/bin/launcher` (pynixd/launcher) on nixkube's NRI store route:
+With a fifth argument, LAUNCH, the runner runs ``/bin/launcher`` (pynixd/launcher) on nixkube's NRI store route:
 the log comes through a FIFO in LAUNCH and the status through a file there, and this reads nothing through the
-API (`wait_launched`, pynixd/docs/design/build-pod-isolation.md).
+API (:func:`wait_launched`, ``pynixd/docs/design/build-pod-isolation.md``).
 
 Killing this process does not stop the runner: central deletes the pod once the controller reports.
 """
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 POD_HOSTS: Final = "/etc/hosts"
-"""The controller's `/etc/hosts`, which the kubelet writes for the pod."""
+"""The controller's ``/etc/hosts``, which the kubelet writes for the pod."""
 
 
 class SetupError(Exception):
@@ -111,7 +111,7 @@ async def copy_log(log: int, out: int) -> None:
     """Copy the FIFO *log* to *out* until every writer closed it.
 
     Opened non-blocking before any writer: Linux reports a hang-up on a FIFO only once a writer has come
-    (`pipe_poll`), so this waits for the launcher instead of reading an end at once."""
+    (``pipe_poll``), so this waits for the launcher instead of reading an end at once."""
     while True:
         await anyio.wait_readable(log)
         try:
@@ -124,7 +124,7 @@ async def copy_log(log: int, out: int) -> None:
 
 
 async def wait_launched(top: Path, spec_file: Path, ready: Path, launch: Path, out: int = 1) -> None:
-    """The NRI store route: the runner's `/bin/launcher` runs the builder, and the log and exit status come
+    """The NRI store route: the runner's ``/bin/launcher`` runs the builder, and the log and exit status come
     through *launch*. No API: central wrote the runner's command from the same job this spec is."""
     spec: dict[str, Any] = json.loads(await anyio.Path(spec_file).read_text())  # Any: the job's ChildSpec JSON
     await _write_etc(top, spec)

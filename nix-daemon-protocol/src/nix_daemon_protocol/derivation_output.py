@@ -85,18 +85,18 @@ def check_output(
     hash_text: str,
     features: frozenset[str] | None = None,
 ) -> None:
-    """`parseOutput` (`aterm.cc:308`): the combinations of path, method and hash that name an output.
+    """``parseOutput`` (``aterm.cc:308``): the combinations of path, method and hash that name an output.
 
-    A daemon reading a `BuildDerivation` request passes its *features*, and an output needs each feature where Nix
-    requires it: `git:` in `parsePrefix` (`content-address.cc:88`), then `aterm.cc:322`, `:325` and `:361`.
+    A daemon reading a ``BuildDerivation`` request passes its *features*, and an output needs each feature where Nix
+    requires it: ``git:`` in ``parsePrefix`` (``content-address.cc:88``), then ``aterm.cc:322``, ``:325`` and ``:361``.
 
-    NIX-DEVIATION (#27): Nix requires them of a file too (and `DrvWithVersion` at `:469`), from the settings of the
+    NIX-DEVIATION (#27): Nix requires them of a file too (and ``DrvWithVersion`` at ``:469``), from the settings of the
     process that parses. pynixd parses files a daemon already admitted, and holds no client's settings at this
-    point, so *features* is None there and the daemon that builds checks. Reverse it if a derivation that needs a
+    point, so *features* is ``None`` there and the daemon that builds checks. Reverse it if a derivation that needs a
     disabled feature builds through pynixd and fails through nix-daemon. nixidae/nixidae#416.
 
-    NIX-DEFECT (#23): `parseDerivationOutput` of 2.34, 2.35 and Determinate (`derivations.cc:312`) checks a path
-    for its leading `/` alone (`validatePath`, `derivations.cc:277`), never compares a fixed output's path with its
+    NIX-DEFECT (#23): ``parseDerivationOutput`` of 2.34, 2.35 and Determinate (``derivations.cc:312``) checks a path
+    for its leading ``/`` alone (``validatePath``, ``derivations.cc:277``), never compares a fixed output's path with its
     address, and reads a hash with no algorithm as an output with none. So one output has several encodings, and a
     client can name a fixed output's path freely. pynixd checks as Nix master does on every version.
     nixidae/nixidae#412.

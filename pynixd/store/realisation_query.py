@@ -1,4 +1,4 @@
-"""A realisation asked of a store over the worker protocol: Nix's `queryRealisation` on a remote store."""
+"""A realisation asked of a store over the worker protocol: Nix's ``queryRealisation`` on a remote store."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class Answers(Protocol):
 
 
 async def query_realisation_over_wire(store: Answers, key: DrvOutput, drv_path: StorePath) -> Realisation | None:
-    """The realisation of *key* that *store* answers to `QueryRealisation` (op 43), or `None`."""
+    """The realisation of *key* that *store* answers to ``QueryRealisation`` (op 43), or ``None``."""
     # **Both shapes go in, and the codec writes the one the peers agreed
     # on.** `realisation-with-path-not-hash` decides whether the wire
     # carries `"<drvHash>!<output>"` as one string or a derivation path
@@ -56,13 +56,13 @@ def _the_realisation(response: QueryRealisationResponse, drv_output: DrvOutput) 
     """The one realisation of the answer, whichever shape carried it.
 
     Nix 2.34 answers a set, and the master branch answers an
-    `optional<UnkeyedRealisation>`: a tag, and the body when the tag is 1
-    (`daemon.cc:1024`). The caller asked about one output either way.
+    ``optional<UnkeyedRealisation>``: a tag, and the body when the tag is 1
+    (``daemon.cc:1024``). The caller asked about one output either way.
 
-    **The feature shape carries no id, and this puts *drv_output* back.** The
+    The feature shape carries no id, and this puts *drv_output* back. The
     request already named the output, so the answer does not name it again.
-    A `Realisation` of pynixd carries its own id, and `_register_realisations`
-    reads `id.output_name`, so an answer with an empty id would register the
+    A :class:`Realisation` of pynixd carries its own id, and :meth:`_register_realisations`
+    reads ``id.output_name``, so an answer with an empty id would register the
     output under no name at all. The caller built that id to ask the
     question, so it is the right one to give back. Issue #14.
     """

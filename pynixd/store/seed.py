@@ -1,7 +1,7 @@
 """A store's seed: another store whose paths this store takes in the first time a read names one.
 
-`docs/design/store-seed.md`. The seed reads its store through the `Store` interface alone, so any store serves:
-`local?root=`, a binary cache, `ssh-ng://`. A path taken in is the store's own from then on, with its NAR in the
+``docs/design/store-seed.md``. The seed reads its store through the :class:`Store` interface alone, so any store serves:
+``local?root=``, a binary cache, ``ssh-ng://``. A path taken in is the store's own from then on, with its NAR in the
 store's content; the seed never answers for the store.
 """
 
@@ -91,7 +91,7 @@ class Seed:
             return set()
 
     async def realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
-        """The seed's realisation of *key*, asked as a substituter is; `None` when it holds none or cannot say."""
+        """The seed's realisation of *key*, asked as a substituter is; ``None`` when it holds none or cannot say."""
         try:
             return await self.store.find_realisation(key, drv_path, by_path=by_path)
         except Exception as error:  # noqa: BLE001 -- as `held`
@@ -99,7 +99,7 @@ class Seed:
             return None
 
     async def path_from_hash_part(self, hash_part: str) -> StorePath | None:
-        """The seed's path of *hash_part*, or `None`, also when it cannot say."""
+        """The seed's path of *hash_part*, or ``None``, also when it cannot say."""
         try:
             return await self.store.query_path_from_hash_part(hash_part)
         except Exception as error:  # noqa: BLE001 -- as `held`
@@ -141,7 +141,7 @@ class Seed:
         return held
 
     async def _closure(self, roots: set[StorePath]) -> dict[StorePath, ValidPathInfo]:
-        """Each path of the closure of *roots* in the seed, with its info (Nix's `computeFSClosure`)."""
+        """Each path of the closure of *roots* in the seed, with its info (Nix's ``computeFSClosure``)."""
         infos: dict[StorePath, ValidPathInfo] = {}
         todo = list(roots)
         while todo:

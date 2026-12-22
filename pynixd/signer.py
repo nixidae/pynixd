@@ -1,4 +1,4 @@
-"""The instance's `secret-key-files`: what signs the outputs pulled from builders and what an admin adds."""
+"""The instance's ``secret-key-files``: what signs the outputs pulled from builders and what an admin adds."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class SignedStore(Protocol):
 
 
 class Signer:
-    """Signs paths of the served store with the instance's `secret-key-files`.
+    """Signs paths of the served store with the instance's ``secret-key-files``.
 
     The keys are read on each call, so a key file that cannot be read fails the
     signing that needs it, as it fails a local build. A session cannot name the
@@ -50,7 +50,7 @@ class Signer:
         self.store = store
         self._key_files = key_files
         self.sign_added_paths = sign_added_paths
-        """Whether what an admin adds is signed (`PynixdSettings.sign_added_paths`)."""
+        """Whether what an admin adds is signed (:attr:`~PynixdSettings.sign_added_paths`)."""
 
     async def sign(
         self, paths: Iterable[StorePath | str], *, expected: Mapping[str, UnkeyedValidPathInfo | None] | None = None
@@ -78,9 +78,9 @@ class Signer:
     async def sign_realisations(
         self, realisations: Iterable[Realisation], key_files: Iterable[str] | None = None
     ) -> list[Realisation]:
-        """Each hash-keyed realisation with a signature of each key: Nix 2.34's `signRealisation`.
+        """Each hash-keyed realisation with a signature of each key: Nix 2.34's ``signRealisation``.
 
-        It signs with the worker's `secret-key-files`, which a trusted client's override replaces: *key_files*.
+        It signs with the worker's ``secret-key-files``, which a trusted client's override replaces: *key_files*.
         """
         files = await self._key_files() if key_files is None else key_files
         keys = await anyio.to_thread.run_sync(read_secret_keys, files)
@@ -105,30 +105,30 @@ class Signer:
         """Sign the outputs of a build on another store.
 
         NIX-DIVERGENCE: Nix copies a hook build's outputs back unsigned
-        (`build-remote.cc:432`). pynixd fronts its builders, so a client that
+        (``build-remote.cc:432``). pynixd fronts its builders, so a client that
         trusts pynixd's key trusts what they built too.
         """
         await self.sign(out_paths)
 
     async def sign_added(self, sent: Mapping[str, UnkeyedValidPathInfo | None]) -> None:
-        """Sign what an admin added, when `sign_added_paths` is on.
+        """Sign what an admin added, when :attr:`~Signer.sign_added_paths` is on.
 
-        *sent* maps each path to the info the admin sent, or `None` for a
+        *sent* maps each path to the info the admin sent, or ``None`` for a
         content-addressed add, whose path fixes its content. A path already
         valid is skipped unread, so a stored NAR hash or reference set that
         differs is someone else's, and stays unsigned: the signature covers both.
-        One that matches is signed: an admin's `AddToStoreNar` of a valid path
+        One that matches is signed: an admin's ``AddToStoreNar`` of a valid path
         is how a path that an untrusted client added gets this store's
-        signature (ekn's `storecheck.resend_unsigned`; `nix copy` skips a valid path).
+        signature (ekn's ``storecheck.resend_unsigned``; ``nix copy`` skips a valid path).
 
-        NIX-DEVIATION (#27): Nix signs build outputs alone (`derivation-builder.cc:1605`),
-        and its add of a valid path changes nothing (`LocalStore::addToStore`,
-        `local-store.cc:1046`). A store that others build in hands back what its
+        NIX-DEVIATION (#27): Nix signs build outputs alone (``derivation-builder.cc:1605``),
+        and its add of a valid path changes nothing (``LocalStore::addToStore``,
+        ``local-store.cc:1046``). A store that others build in hands back what its
         admins pushed too, and a client that trusts only this store's key refuses
         it unsigned: on sg1 on 2026-11-28 one path of a node environment's 371
         had no signature, and no node took it. The caller checks the role: an
         untrusted client's path carries no attestation of pynixd's key
-        (nixidae/nixidae#1009). Off unless `sign_added_paths` is set. To reverse
+        (nixidae/nixidae#1009). Off unless :attr:`~Signer.sign_added_paths` is set. To reverse
         it, show a client that trusts this store's key and must not trust what
         its admins add.
         """
@@ -139,7 +139,7 @@ class Signer:
         """Sign what an AddToStore (op 7) added with these keys, and answer the signed info.
 
         These keys sign on the daemon's route too: a plain Nix daemon has no SignPathInfo (op 107), and
-        `DaemonStore.op_sign_path_info` holds no key of its own (nixidae/nixidae#1742).
+        :meth:`DaemonStore.op_sign_path_info` holds no key of its own (nixidae/nixidae#1742).
         """
         await self.sign([info.path])
         signed = await self._info(info.path)

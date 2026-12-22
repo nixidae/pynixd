@@ -17,12 +17,12 @@ if TYPE_CHECKING:
 
 
 class VerifyStoreHandler(Handler):
-    """Server handler for VerifyStore. Nix refuses only a repair to an untrusted client (`daemon.cc:896`)."""
+    """Server handler for VerifyStore. Nix refuses only a repair to an untrusted client (``daemon.cc:896``)."""
 
     op: ClassVar[int] = 35
 
     async def handle(self, ctx: RequestContext) -> object | None:
-        """Decode the request, refuse an untrusted repair as `daemon.cc:896` does, then route it."""
+        """Decode the request, refuse an untrusted repair as ``daemon.cc:896`` does, then route it."""
         req = await read_request(VerifyStoreRequest, ctx.proxy.read_context)
 
         if req.repair and ctx.role < Role.ADMIN:

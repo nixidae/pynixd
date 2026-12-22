@@ -33,7 +33,7 @@ class Goal[T]:
 
     The value is True here, so a new kind of goal is safe before anybody reads
     this file. A goal that reaches no other goal of the request sets it False,
-    and `EnsureDerivedPathGoal.run_child` names what that buys.
+    and :meth:`EnsureDerivedPathGoal.run_child` names what that buys.
     """
 
     def __init__(self, engine: GoalEngine) -> None:
@@ -45,8 +45,8 @@ class Goal[T]:
     async def start(self) -> None:
         """Begin the goal in the task group of the request, and do not wait for the answer.
 
-        `result` waits as well, and a caller that wants the goal to run
-        beside it needs the two apart. `EnsureDerivedPathGoal` starts a build
+        :meth:`result` waits as well, and a caller that wants the goal to run
+        beside it needs the two apart. :class:`EnsureDerivedPathGoal` starts a build
         goal and then waits for the build to reach the queue, which is
         earlier than the end of the build. Issue nixidae/nixidae#246.
         """
@@ -66,7 +66,7 @@ class Goal[T]:
                 self._answer.set_exception(RuntimeError(f"{type(self).__name__} was cancelled"))
 
     def has_started(self) -> bool:
-        """Did `start` or `result` spawn this goal?
+        """Did :meth:`start` or :meth:`result` spawn this goal?
 
         A goal serves every request that names its derived path, so a request
         can meet a goal that another one already runs. Such a goal is past

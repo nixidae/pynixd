@@ -14,17 +14,17 @@ from .hintfmt import magenta
 
 @dataclass(frozen=True)
 class NixNum:
-    """The C++ type that `readNum<T>` (`serialise.hh:568`) reads a wire number into.
+    """The C++ type that ``readNum<T>`` (``serialise.hh:568``) reads a wire number into.
 
-    Every number is 64 bits on the wire, and Nix refuses one that does not fit *T*. `type_name` is
-    `typeid(T).name()`, which the refusal names.
+    Every number is 64 bits on the wire, and Nix refuses one that does not fit *T*. :attr:`type_name` is
+    ``typeid(T).name()``, which the refusal names.
     """
 
     type_name: str
     largest: int
 
     def check(self, number: int) -> int:
-        """*number*, or `SerialisationError` in Nix's words when it does not fit."""
+        """*number*, or :exc:`SerialisationError` in Nix's words when it does not fit."""
         if number > self.largest:
             raise SerialisationError(
                 f"serialised integer {magenta(number)} is too large for type '{magenta(self.type_name)}'"
@@ -35,23 +35,23 @@ class NixNum:
 UINT64 = NixNum("m", (1 << 64) - 1)
 TIME_T = NixNum("l", (1 << 63) - 1)
 BOOL = NixNum("b", 1)
-"""`conn.from >> b` for a `bool b`, which is `readNum<bool>`. Not every flag: `readInt` reads an `unsigned int`."""
+"""``conn.from >> b`` for a ``bool b``, which is ``readNum<bool>``. Not every flag: ``readInt`` reads an ``unsigned int``."""
 UINT8 = NixNum("h", (1 << 8) - 1)
 UNSIGNED = NixNum("j", (1 << 32) - 1)
-"""`unsigned int`, which `readInt` reads."""
+"""``unsigned int``, which ``readInt`` reads."""
 
 
 def strict_bool(number: int) -> bool:
-    """A flag read as `readNum<bool>` reads it."""
+    """A flag read as ``readNum<bool>`` reads it."""
     return bool(BOOL.check(number))
 
 
 class WireIntEnum(IntEnum):
-    """An enum that Nix reads as `readNum<T>`. Both codecs read it with `from_wire_number`, so a refusal comes from
+    """An enum that Nix reads as ``readNum<T>``. Both codecs read it with :meth:`from_wire_number`, so a refusal comes from
     the reader, where Nix's comes from. A subclass says what a number no member has becomes."""
 
     _nix_num: ClassVar[NixNum]
-    """What `readNum` reads the number into."""
+    """What ``readNum`` reads the number into."""
 
     @classmethod
     def from_wire_number(cls, number: int) -> Self:
@@ -60,9 +60,9 @@ class WireIntEnum(IntEnum):
 
 
 class ClampedWireEnum(WireIntEnum):
-    """An enum that Nix reads as `readNum<T>` and then clamps to its largest member.
+    """An enum that Nix reads as ``readNum<T>`` and then clamps to its largest member.
 
-    `class Verbosity(ClampedWireEnum, nix_num=UNSIGNED)` is `verbosityFromIntClamped(readInt(...))`.
+    ``class Verbosity(ClampedWireEnum, nix_num=UNSIGNED)`` is ``verbosityFromIntClamped(readInt(...))``.
     """
 
     def __init_subclass__(cls, *, nix_num: NixNum, **kwargs: Any) -> None:
@@ -71,18 +71,18 @@ class ClampedWireEnum(WireIntEnum):
 
     @classmethod
     def from_wire_number(cls, number: int) -> Self:
-        """The member *number* names, or the largest member for a larger number that fits `_nix_num`."""
+        """The member *number* names, or the largest member for a larger number that fits :attr:`_nix_num`."""
         return cls(min(cls._nix_num.check(number), max(cls)))
 
 
 class WireEnum(WireIntEnum):
-    """An enum that Nix reads as `readNum<T>` and then a `switch`, which refuses a number no member has.
+    """An enum that Nix reads as ``readNum<T>`` and then a ``switch``, which refuses a number no member has.
 
-    A subclass names both: `class BuildMode(WireEnum, nix_num=UINT8, invalid="Invalid build mode")`.
+    A subclass names both: ``class BuildMode(WireEnum, nix_num=UINT8, invalid="Invalid build mode")``.
     """
 
     _invalid: ClassVar[str]
-    """What the `default:` arm of the `switch` throws."""
+    """What the ``default:`` arm of the ``switch`` throws."""
 
     def __init_subclass__(cls, *, nix_num: NixNum, invalid: str, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -107,7 +107,7 @@ class WireUInt64(int):
 
     @classmethod
     def from_wire_number(cls, number: int) -> Self:
-        """A number off the wire, refused as Nix refuses it when it does not fit `NIX_NUM`."""
+        """A number off the wire, refused as Nix refuses it when it does not fit :attr:`NIX_NUM`."""
         return cls(cls.NIX_NUM.check(number))
 
     def __new__(cls, value: int = 0) -> Self:

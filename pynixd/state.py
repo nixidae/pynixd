@@ -1,11 +1,11 @@
-"""Daemon state collection for `pynixd state` (issue #81).
+"""Daemon state collection for ``pynixd state`` (issue #81).
 
 One function per section, each a pure read over the context, each answering
-a model of `state_models`. Point-in-time state reads its own sources: queue
+a model of :mod:`state_models`. Point-in-time state reads its own sources: queue
 depth is a walk, sessions come from the session registry, health from the
 stores. Lifetime totals come from the metrics readers, which is the only
 place they exist. Unknown section names are ignored, so an old daemon answers
-a new client's `wants` with what it knows instead of failing the whole
+a new client's ``wants`` with what it knows instead of failing the whole
 request.
 """
 
@@ -60,7 +60,7 @@ KNOWN_SECTIONS: tuple[str, ...] = (
     "benchmark",
     "provisioning",
 )
-"""Section names `collect` answers. New sections extend this tuple."""
+"""Section names :func:`collect` answers. New sections extend this tuple."""
 
 
 def collect(ctx: PynixdContext, wants: list[str] | None = None) -> StateReport:
@@ -142,7 +142,7 @@ def pending_reason(scheduler: Scheduler, build: QueuedBuild, wanters: set[Reques
 
 
 def pending_reasons(scheduler: Scheduler) -> Counter[WaitReason]:
-    """Pending builds counted by `pending_reason`, for `pynixd_builds_waiting`."""
+    """Pending builds counted by :func:`pending_reason`, for ``pynixd_builds_waiting``."""
     queue = scheduler.queue
     return Counter(
         pending_reason(scheduler, build, queue.live_wanters(build)) for build in queue.queue if build.is_pending
@@ -221,7 +221,7 @@ def _stores_section(ctx: PynixdContext) -> dict[str, StoreRow]:
 
 
 def _experiments_section(ctx: PynixdContext) -> list[ExperimentRow]:
-    """The experiments each store has turned on (`pynixd/experiments.py`)."""
+    """The experiments each store has turned on (``pynixd/experiments.py``)."""
     return [row for store in ctx.stores.values() for row in store.experiments]
 
 
@@ -255,9 +255,9 @@ def _limit_of(store: ScheduledStore | None, now: float) -> LimitRow | None:
 
 
 def _transfers_section(ctx: PynixdContext) -> Transfers:
-    """NAR movement totals. Follows `metrics_enabled`: zeros when off.
+    """NAR movement totals. Follows :attr:`metrics_enabled`: zeros when off.
 
-    The per-store map does not: its sums are one `.inc()` per path from
+    The per-store map does not: its sums are one ``.inc()`` per path from
     infos the transfer already walks, recorded unconditionally.
     """
     store_ids = [str(store_id) for store_id in ctx.stores]
@@ -273,7 +273,7 @@ def _transfers_section(ctx: PynixdContext) -> Transfers:
 
 
 def _totals_section() -> Totals:
-    """Lifetime totals. Follows `metrics_enabled`: zeros when off."""
+    """Lifetime totals. Follows :attr:`metrics_enabled`: zeros when off."""
     return Totals(
         builds_completed=metrics.builds_completed_by_status(),
         sessions_accepted=metrics.sessions_accepted_by_transport(),
@@ -287,7 +287,7 @@ TOP_ALLOCATIONS = 25
 def _benchmark_section() -> Benchmark:
     """Allocator census for the growth benchmark. Cheap when tracing is off.
 
-    Production answers one boolean and runs no census. With `PYNIXD_BENCH=1`
+    Production answers one boolean and runs no census. With ``PYNIXD_BENCH=1``
     the daemon traces every allocation, and the harness reads current and
     peak bytes plus the live object count around each build.
     """

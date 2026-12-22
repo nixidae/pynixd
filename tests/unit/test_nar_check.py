@@ -34,6 +34,7 @@ from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_check import CheckedSource, NarCheck, check_source
 from pynixd_store.nar_fs import dump_path, restore_path
+from pynixd_store.payload import Nar
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
 
@@ -101,7 +102,7 @@ async def _pieces(data: bytes) -> AsyncIterator[bytes]:
 async def _on_disk(tmp_path: Path, info: ValidPathInfo, nar: bytes, *, positions: bool) -> str | None:
     async with _engine(tmp_path / "root", positions=positions) as engine:
         try:
-            await engine.add_to_store(info, Pieces(_pieces(nar)), repair=False, auto_optimise=False, fsync=False)
+            await engine.add_to_store(info, Nar(Pieces(_pieces(nar))), repair=False, auto_optimise=False, fsync=False)
         except AddError as error:
             return ANSI.sub("", str(error))
     return None

@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 def _human(n: int) -> str:
-    """Bytes as the hog-finder reads them: `96.9G`, not twelve digits."""
+    """Bytes as the hog-finder reads them: ``96.9G``, not twelve digits."""
     value = float(n)
     for unit in ("B", "K", "M", "G", "T"):
         if value < 1024 or unit == "T":

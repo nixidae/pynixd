@@ -30,9 +30,13 @@ from .._lazy import ssh_errors
 from ..exceptions import BackendError, PynixdError
 from ..nar import NarRegular, parse_nar
 from ..serde import (
+    AddDeltaFilesRequest,
     AddToStoreRequest,
     DrvOutput,
+    QueryDeltaManifestRequest,
+    QueryDeltaMissingRequest,
     QueryRealisationResponse,
+    ReadDeltaFilesRequest,
     Realisation,
     StorePath,
 )
@@ -76,13 +80,13 @@ _BOUNDED_READS = (
     QueryPathFromHashPartRequest,
     QueryDerivationOutputMapRequest,
 )
-"""Reads of the store database that take no lock, so `read_timeout` bounds
+"""Reads of the store database that take no lock, so :attr:`read_timeout` bounds
 them. A GC, a build and anything behind the GC lock stay unbounded: the
 daemon can be silent for a long time and still be right (#93).
 
-The bound covers the whole read, except for a `QueryValidPaths` with
-`substitute` set. That one downloads before it answers (`substitutePaths`
-at `daemon.cc:347`), for as long as the closure takes, and the daemon
+The bound covers the whole read, except for a ``QueryValidPaths`` with
+:attr:`substitute` set. That one downloads before it answers (``substitutePaths``
+at ``daemon.cc:347``), for as long as the closure takes, and the daemon
 reports progress all the way. So the bound covers its silence instead.
 nixidae/nixidae#1074."""
 
@@ -118,13 +122,13 @@ async def _until_silent[T](conn: Connection, call: Callable[[], Awaitable[T]], l
 
 
 SSHD_DEFAULT_MAX_SESSIONS: Final[int] = 10
-"""`MaxSessions` in `sshd_config(5)`, which a client cannot read.
+"""``MaxSessions`` in ``sshd_config(5)``, which a client cannot read.
 
 It counts "open shell, login or subsystem sessions permitted per network
 connection", and the same page says setting it to 0 "will prevent all shell,
 login and subsystem sessions **while still permitting forwarding**". So a
 forwarded channel does not count against it and a session channel does. That
-is why `SSHSubprocessStore` and `SSHSocketStore` take different bounds."""
+is why :class:`SSHSubprocessStore` and :class:`SSHSocketStore` take different bounds."""
 
 # **The asyncssh half is read at the moment of the `except`, and not here.**
 # A `try: import asyncssh` at module level loads the library for every store,
@@ -177,7 +181,7 @@ def answer_in_both_shapes(response: QueryRealisationResponse, request: Any) -> Q
 
 
 def for_the_session(call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-    """*call*, a `Connection.call`, with the running session's client: its options, its trace context, its log."""
+    """*call*, a :meth:`Connection.call`, with the running session's client: its options, its trace context, its log."""
     client = current().client
     if client is None:
         return call
@@ -198,12 +202,12 @@ class DaemonStore(
     """Store that communicates with a Nix daemon via the wire protocol.
 
     Adds connection pooling, protocol probing and reconnect logic to what
-    `ScheduledStore` knows of a store.
+    :class:`ScheduledStore` knows of a store.
     """
 
     runs_daemon = True
     adopts_proof = False
-    """Whether a handshake that names `PROVEN_MATRIX` replaces this store's matrix on each connection."""
+    """Whether a handshake that names :data:`PROVEN_MATRIX` replaces this store's matrix on each connection."""
 
     def adopted(self, proof: dict[str, set[str]]) -> dict[str, set[str]]:
         """The matrix this store takes from the matrix its answerer proved."""
@@ -272,16 +276,16 @@ class DaemonStore(
         return sum([await pool.retire_idle() for pool in self.pools])
 
     async def _on_a_pool_empty(self) -> None:
-        """`_on_pool_empty`, once both pools are empty: they share one transport."""
+        """:meth:`_on_pool_empty`, once both pools are empty: they share one transport."""
         if all(not (pool.active_connections or pool.idle_conns or pool.all_conns) for pool in self.pools):
             await self._on_pool_empty()
 
     async def add_text_to_store(self, name: str, text: str, references: AbstractSet[str]) -> str:
         """Put a text file in the store of the daemon, and answer the path it took.
 
-        `AddToStore` with `text:sha256` is what `Store::addTextToStore` of Nix
+        ``AddToStore`` with ``text:sha256`` is what ``Store::addTextToStore`` of Nix
         sends. The ingestion method is flat, so the framed body is the file
-        itself and not a NAR, at `daemon.cc:436`.
+        itself and not a NAR, at ``daemon.cc:436``.
 
         The daemon computes the path. pynixd could compute it as well, and
         then two implementations of one formula would have to agree; the
@@ -429,8 +433,8 @@ class DaemonStore(
     ) -> Any:
         """Execute an operation, dispatching to a registered executor or falling back to call().
 
-        `mark` is accepted and ignored here: only a store with an engine records
-        reference observations, so planning queries pass `mark=False`
+        *mark* is accepted and ignored here: only a store with an engine records
+        reference observations, so planning queries pass ``mark=False``
         uniformly instead of branching on the store class. Issue #65.
         """
         if not skip_probe:
@@ -449,7 +453,7 @@ class DaemonStore(
         """Release whatever this store holds under the pool. Nothing, by default.
 
         A store whose connections ride on a transport of its own overrides
-        this. `SSHStore` does: its `asyncssh` connection outlives every
+        this. :class:`SSHStore` does: its :mod:`asyncssh` connection outlives every
         channel, and holding it open keeps a builder that starts on demand
         awake for as long as pynixd runs.
         """
@@ -625,10 +629,10 @@ class DaemonStore(
         """FindRoots (op 14) — delegate to daemon.
 
         The idle connections go first, for the reason that
-        `retire_idle_connections` gives: each one keeps a worker of the daemon
+        :meth:`retire_idle_connections` gives: each one keeps a worker of the daemon
         alive, and that worker holds a temporary root for every path that it
-        took. `nix-store -q --roots` reads those roots and prints `{temp:NNN}`
-        beside the root that the client really made. `gc.sh:16` of the
+        took. ``nix-store -q --roots`` reads those roots and prints ``{temp:NNN}``
+        beside the root that the client really made. ``gc.sh:16`` of the
         functional tests of Nix compares that output with one line.
         """
         await self.retire_idle_connections()
@@ -641,11 +645,11 @@ class DaemonStore(
     async def op_collect_garbage(self, request: Any, suppress_last: bool = False) -> Any:
         """CollectGarbage (op 20) — delegate to daemon, and forget what it deleted.
 
-        A collected path stays in `path_info_cache` for 300 s, and
-        `QueryPathInfo` answers `valid=True` from it. Deletion is the only
-        daemon-mediated write that nothing invalidated: `nix store delete`
-        is this operation with `DELETE_SPECIFIC`, and `nix-collect-garbage`
-        is it with `DELETE_DEAD`. The response names every deleted path, so
+        A collected path stays in :attr:`path_info_cache` for 300 s, and
+        ``QueryPathInfo`` answers ``valid=True`` from it. Deletion is the only
+        daemon-mediated write that nothing invalidated: ``nix store delete``
+        is this operation with :attr:`DELETE_SPECIFIC`, and ``nix-collect-garbage``
+        is it with :attr:`DELETE_DEAD`. The response names every deleted path, so
         each one is forgotten individually rather than clearing the cache
         that the live paths still use.
         """
@@ -693,16 +697,16 @@ class DaemonStore(
     async def op_add_signatures(self, request: Any, suppress_last: bool = False) -> Any:
         """AddSignatures (op 37) — delegate to daemon, and forget what it changed.
 
-        The cached `ValidPathInfo` of this path holds the signatures from
-        before this call, and `QueryPathInfo` answers from that cache for
-        300 s. `forget_path_info` says why that is a divergence.
+        The cached :class:`ValidPathInfo` of this path holds the signatures from
+        before this call, and ``QueryPathInfo`` answers from that cache for
+        300 s. :meth:`forget_path_info` says why that is a divergence.
         """
         response = await self.call(request, suppress_last=suppress_last)
         self.forget_path_info(request.path)
         return response
 
     async def add_signatures(self, path: StorePath, sigs: Iterable[Signature]) -> None:
-        """`SignatureStore`: AddSignatures (op 37) over the wire."""
+        """:class:`SignatureStore`: AddSignatures (op 37) over the wire."""
         await DaemonWrites(self).add_signatures(str(path), sigs)
 
     async def op_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
@@ -777,17 +781,27 @@ class DaemonStore(
         # Determinate Nix names it only with the `provenance` experimental feature (`daemon.cc:1165` of v3.24.0).
         return wire.FEATURE_PROVENANCE in self.features
 
-    async def op_query_active_builds(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryActiveBuilds (op 48), to a daemon that names `queryActiveBuilds` alone.
+    @property
+    def takes_deltas(self) -> bool:
+        # A pynixd names the ops only to an administrator, and only when its store optimises
+        # (`DaemonProxy.server_features`); nix-daemon never does.
+        return {QueryDeltaMissingRequest.name, AddDeltaFilesRequest.name} <= self.features
 
-        Upstream Nix throws "invalid operation" before `startWork` on an op it does not know, and closes the session.
+    @property
+    def gives_deltas(self) -> bool:
+        return {QueryDeltaManifestRequest.name, ReadDeltaFilesRequest.name} <= self.features
+
+    async def op_query_active_builds(self, request: Any, suppress_last: bool = False) -> Any:
+        """QueryActiveBuilds (op 48), to a daemon that names ``queryActiveBuilds`` alone.
+
+        Upstream Nix throws "invalid operation" before ``startWork`` on an op it does not know, and closes the session.
         """
         if not self.answers_active_builds:
             raise PynixdError(f"Querying active builds not supported by store '{magenta(self.store_id)}'")
         return await self.call(request, suppress_last=suppress_last)
 
     async def op_query_path_infos(self, request: Any, suppress_last: bool = False) -> Any:
-        """QueryPathInfos (op 50): one call to a daemon that names `queryPathInfos`, else one call per path."""
+        """QueryPathInfos (op 50): one call to a daemon that names ``queryPathInfos``, else one call per path."""
 
         from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
@@ -902,9 +916,9 @@ class DaemonStore(
     ) -> Any:
         """SignPathInfo (op 107) — sign with local keys and relay to daemon.
 
-        `conn` is a connection the caller already holds, idle and carrying
+        *conn* is a connection the caller already holds, idle and carrying
         the client's options. Signing over it saves a pool acquire for a
-        connection that does the same work. `AddToStore` passes its transfer
+        connection that does the same work. ``AddToStore`` passes its transfer
         connection, idle once the NAR and the response crossed it.
         """
         # The held connection or a pooled one: one call either way.

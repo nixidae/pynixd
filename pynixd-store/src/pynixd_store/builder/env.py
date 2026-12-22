@@ -1,4 +1,4 @@
-"""The builder's environment: `initEnv` (`unix/build/derivation-builder.cc:692`) over `DesugaredEnv`."""
+"""The builder's environment: ``initEnv`` (``unix/build/derivation-builder.cc:692``) over ``DesugaredEnv``."""
 
 from __future__ import annotations
 
@@ -23,19 +23,19 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
 SANDBOX_BUILD_DIR = "/build"
-"""`sandbox-build-dir`'s default: the build directory as the builder sees it."""
+"""``sandbox-build-dir``'s default: the build directory as the builder sees it."""
 
 HOME_DIR = "/homeless-shelter"
-"""`DerivationBuilderImpl::homeDir`; it must not exist."""
+"""``DerivationBuilderImpl::homeDir``; it must not exist."""
 
 SANDBOX_HOSTS = "127.0.0.1 localhost\n::1 localhost\n"
-"""The sandbox's `/etc/hosts` (`chroot-derivation-builder.cc`) when the build has no network."""
+"""The sandbox's ``/etc/hosts`` (``chroot-derivation-builder.cc``) when the build has no network."""
 NETWORK_NSSWITCH = "hosts: files dns\nservices: files\n"
-"""The sandbox's `/etc/nsswitch.conf` when the build has the network."""
+"""The sandbox's ``/etc/nsswitch.conf`` when the build has the network."""
 
 
 def sandbox_passwd(uid: int, gid: int) -> str:
-    """`setupBuildChroot`'s `/etc/passwd` (`chroot.cc`)."""
+    """``setupBuildChroot``'s ``/etc/passwd`` (``chroot.cc``)."""
     return (
         f"root:x:0:0:Nix build user:{SANDBOX_BUILD_DIR}:/noshell\n"
         f"nixbld:x:{uid}:{gid}:Nix build user:{SANDBOX_BUILD_DIR}:/noshell\n"
@@ -44,17 +44,17 @@ def sandbox_passwd(uid: int, gid: int) -> str:
 
 
 def sandbox_group(gid: int) -> str:
-    """`setupBuildChroot`'s `/etc/group` (`chroot.cc`)."""
+    """``setupBuildChroot``'s ``/etc/group`` (``chroot.cc``)."""
     return f"root:x:0:\nnixbld:!:{gid}:\nnogroup:x:65534:\n"
 
 
 def hash_placeholder(output_name: str) -> str:
-    """`hashPlaceholder` (`derivations.cc`): what `builtins.placeholder` returns."""
+    """``hashPlaceholder`` (``derivations.cc``): what ``builtins.placeholder`` returns."""
     return "/" + nix32_encode(hashlib.sha256(f"nix-output:{output_name}".encode()).digest())
 
 
 def rewrite_strings(text: str, rewrites: Mapping[str, str]) -> str:
-    """`rewriteStrings`: each pair in key order, every occurrence."""
+    """``rewriteStrings``: each pair in key order, every occurrence."""
     for old in sorted(rewrites):
         text = text.replace(old, rewrites[old])
     return text
@@ -124,11 +124,11 @@ _SH_VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _STORE_PATH_BASE = re.compile(r"[0-9a-df-np-sv-z]{32}-([A-Za-z0-9+\-._?=]{1,211})")
 _EXPORT_FILE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 _TOKEN_SEPARATORS = re.compile(r"[ \t\n\r]+")
-"""`tokenizeString`'s default separators; `str.split` splits on more."""
+"""``tokenizeString``'s default separators; :meth:`str.split` splits on more."""
 
 
 def is_store_path(word: str, store_dir: str) -> bool:
-    """`StoreDirConfig::isStorePath`: in the store directory itself, with a valid base name."""
+    """``StoreDirConfig::isStorePath``: in the store directory itself, with a valid base name."""
     parent, _, base = word.rpartition("/")
     match = _STORE_PATH_BASE.fullmatch(base)
     if parent != store_dir or match is None:
@@ -138,7 +138,7 @@ def is_store_path(word: str, store_dir: str) -> bool:
 
 
 def to_store_path(word: str, store_dir: str) -> str | None:
-    """`StoreDirConfig::toStorePath`: the store path that holds *word*, a path in the store, or `None`."""
+    """``StoreDirConfig::toStorePath``: the store path that holds *word*, a path in the store, or ``None``."""
     prefix = store_dir + "/"
     if not word.startswith(prefix):
         return None
@@ -159,7 +159,7 @@ def _float(text: str) -> float:
 
 
 def _single(value: float) -> float:
-    """`static_cast<float>`: `struct.pack` raises exactly where the cast gives an infinity."""
+    """``static_cast<float>``: :func:`struct.pack` raises exactly where the cast gives an infinity."""
     try:
         (single,) = struct.unpack("f", struct.pack("f", value))
     except OverflowError:
@@ -168,11 +168,11 @@ def _single(value: float) -> float:
 
 
 def _c_int(value: float) -> int:
-    """`static_cast<int>` of a finite double, as this machine's instruction answers.
+    """``static_cast<int>`` of a finite double, as this machine's instruction answers.
 
-    NIX-DEFECT (#23): `handleSimpleType` (`parsed-derivations.cc:155`) casts a whole double to `int`, which C++
-    leaves undefined outside `int`. Measured with Nix 2.35.3 on x86_64: `cvttsd2si` gives INT_MIN for every one.
-    aarch64's `fcvtzs` saturates (Arm ARM; not measured). pynixd copies the machine's value, so a path gets the
+    NIX-DEFECT (#23): ``handleSimpleType`` (``parsed-derivations.cc:155``) casts a whole double to ``int``, which C++
+    leaves undefined outside ``int``. Measured with Nix 2.35.3 on x86_64: ``cvttsd2si`` gives INT_MIN for every one.
+    aarch64's ``fcvtzs`` saturates (Arm ARM; not measured). pynixd copies the machine's value, so a path gets the
     same content from pynixd and from Nix there; Lillecarl/nix#418.
     """
     whole = math.trunc(value)
@@ -204,7 +204,7 @@ def _check_text(value: Any) -> None:
 
 
 def parse_structured_attrs(raw: str) -> dict[str, Any]:
-    """`StructuredAttrs::parse`, refusing what pynixd would not dump as nlohmann does."""
+    """``StructuredAttrs::parse``, refusing what pynixd would not dump as nlohmann does."""
     try:
         attrs = json.loads(raw, parse_float=_float, parse_int=_integer, parse_constant=_refuse_number)
         _check_text(attrs)
@@ -216,7 +216,7 @@ def parse_structured_attrs(raw: str) -> dict[str, Any]:
 
 
 def structured_attrs_reason(env: Mapping[str, str]) -> str | None:
-    """Why pynixd leaves a `__structuredAttrs` build to the daemon, or `None`."""
+    """Why pynixd leaves a ``__structuredAttrs`` build to the daemon, or ``None``."""
     try:
         attrs = parse_structured_attrs(env["__json"])
     except ValueError as e:
@@ -234,7 +234,7 @@ def structured_attrs_reason(env: Mapping[str, str]) -> str | None:
 
 
 def _flatten(value: Any) -> Iterable[str]:
-    """`flatten` (`derivation-options.cc:106`)."""
+    """``flatten`` (``derivation-options.cc:106``)."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, list):
@@ -245,9 +245,9 @@ def _flatten(value: Any) -> Iterable[str]:
 
 
 def export_graph_error(env: Mapping[str, str], store_dir: str) -> str | None:
-    """What `derivationOptionsFromStructuredAttrs` throws for a plain `exportReferencesGraph`, or `None`.
+    """What ``derivationOptionsFromStructuredAttrs`` throws for a plain ``exportReferencesGraph``, or ``None``.
 
-    `derivation-options.cc:334` and `:339` check each pair in order, and `toStorePath` (`store-api.cc:137`)
+    ``derivation-options.cc:334`` and ``:339`` check each pair in order, and ``toStorePath`` (``store-api.cc:137``)
     refuses a path outside the store. Structured attrs warn and go on, so they throw nothing here.
     """
     if "__json" in env:
@@ -265,10 +265,10 @@ def export_graph_error(env: Mapping[str, str], store_dir: str) -> str | None:
 
 
 def export_requests(env: Mapping[str, str], store_dir: str) -> dict[str, list[StorePath]]:
-    """`DerivationOptions::exportReferencesGraph`: each name and its store paths, in Nix's `std::map` order.
+    """``DerivationOptions::exportReferencesGraph``: each name and its store paths, in Nix's ``std::map`` order.
 
-    `ValueError` names what pynixd leaves to the daemon: what Nix refuses or
-    warns about, and a derived path, which a `BasicDerivation` cannot resolve.
+    :exc:`ValueError` names what pynixd leaves to the daemon: what Nix refuses or
+    warns about, and a derived path, which a :class:`BasicDerivation` cannot resolve.
     """
     requests: dict[str, set[str]] = {}
     if "__json" in env:
@@ -298,7 +298,7 @@ def export_requests(env: Mapping[str, str], store_dir: str) -> dict[str, list[St
 
 
 def validity_registration(infos: Sequence[ValidPathInfo]) -> str:
-    """`Store::makeValidityRegistration` without derivers or hashes (`store-api.cc:804`)."""
+    """``Store::makeValidityRegistration`` without derivers or hashes (``store-api.cc:804``)."""
     lines: list[str] = []
     for info in infos:
         references = sorted(ref.path for ref in info.info.references)
@@ -307,7 +307,7 @@ def validity_registration(infos: Sequence[ValidPathInfo]) -> str:
 
 
 def path_info_json(infos: Sequence[ValidPathInfo]) -> list[dict[str, Any]]:
-    """`pathInfoToJSON` (`parsed-derivations.cc`); *infos* is a closure, so each `closureSize` sums within it."""
+    """``pathInfoToJSON`` (``parsed-derivations.cc``); *infos* is a closure, so each ``closureSize`` sums within it."""
     by_path = {info.path.path: info for info in infos}
     entries: list[dict[str, Any]] = []
     for info in infos:
@@ -333,7 +333,7 @@ def path_info_json(infos: Sequence[ValidPathInfo]) -> list[dict[str, Any]]:
 
 
 def _multiply(x: tuple[int, int], y: tuple[int, int]) -> tuple[int, int]:
-    """`diyfp::mul`: the upper 64 bits of the product, rounded half up after the lowest 32 bits are dropped."""
+    """``diyfp::mul``: the upper 64 bits of the product, rounded half up after the lowest 32 bits are dropped."""
     return (((x[0] * y[0]) >> 32) + (1 << 31)) >> 32, x[1] + y[1] + 64
 
 
@@ -343,7 +343,7 @@ def _normalize(f: int, e: int) -> tuple[int, int]:
 
 
 def _grisu2_round(digits: list[int], dist: int, delta: int, rest: int, ten_k: int) -> None:
-    """`grisu2_round`, in its unsigned 64-bit arithmetic."""
+    """``grisu2_round``, in its unsigned 64-bit arithmetic."""
     while (
         rest < dist
         and (delta - rest) & _U64 >= ten_k
@@ -354,9 +354,9 @@ def _grisu2_round(digits: list[int], dist: int, delta: int, rest: int, ten_k: in
 
 
 def _grisu2(value: float) -> tuple[list[int], int]:
-    """nlohmann's `dtoa_impl::grisu2` for a positive finite double: its digits and decimal exponent.
+    """nlohmann's ``dtoa_impl::grisu2`` for a positive finite double: its digits and decimal exponent.
 
-    Not always the shortest form Python's `repr` gives: measured, 259 of 200,012 random doubles differ.
+    Not always the shortest form Python's :func:`repr` gives: measured, 259 of 200,012 random doubles differ.
     """
     bits = struct.unpack("<Q", struct.pack("<d", value))[0]
     big_e, big_f = bits >> 52, bits & ((1 << 52) - 1)
@@ -406,7 +406,7 @@ def _grisu2(value: float) -> tuple[list[int], int]:
 
 
 def dump_float(value: float) -> str:
-    """nlohmann's `to_chars`: Grisu2 digits, fixed notation for an exponent from -4 to 15, else `1e+15`."""
+    """nlohmann's ``to_chars``: Grisu2 digits, fixed notation for an exponent from -4 to 15, else ``1e+15``."""
     if math.copysign(1.0, value) < 0:
         return "-" + dump_float(-value)
     if value == 0:
@@ -425,7 +425,7 @@ def dump_float(value: float) -> str:
 
 
 def dump_json(value: Any) -> str:
-    """nlohmann's `dump()`: keys sorted (`std::map`), no spaces, UTF-8 left unescaped."""
+    """nlohmann's ``dump()``: keys sorted (``std::map``), no spaces, UTF-8 left unescaped."""
     if isinstance(value, float):
         return dump_float(value)
     if isinstance(value, dict):
@@ -436,7 +436,7 @@ def dump_json(value: Any) -> str:
 
 
 def _shell_quote(text: str) -> str:
-    """`escapeShellArgAlways` (`util.cc:216`)."""
+    """``escapeShellArgAlways`` (``util.cc:216``)."""
     return "'" + text.replace("'", "'\\''") + "'"
 
 
@@ -458,7 +458,7 @@ def _shell_simple(value: Any) -> str | None:
 
 
 def write_shell(attrs: Mapping[str, Any]) -> str:
-    """`StructuredAttrs::writeShell` (`parsed-derivations.cc`): each value Bash can declare."""
+    """``StructuredAttrs::writeShell`` (``parsed-derivations.cc``): each value Bash can declare."""
     lines: list[str] = []
     for key in sorted(attrs):
         if not _SH_VAR_NAME.fullmatch(key):
@@ -490,11 +490,11 @@ def build_env(
     exported: Mapping[str, Sequence[ValidPathInfo]],
     build_dir: str = SANDBOX_BUILD_DIR,
 ) -> BuildEnv:
-    """The environment the builder runs with. A structured build must pass `structured_attrs_reason` first.
+    """The environment the builder runs with. A structured build must pass :func:`structured_attrs_reason` first.
 
-    *fixed_output* and *sandboxed* are `isFixed` and `isSandboxed` of the derivation's type: an impure
-    derivation is neither. *exported* is `exportReferences` of each `export_requests` name. *build_dir* is
-    `tmpDirInSandbox`: the host's build directory for a build without the chroot.
+    *fixed_output* and *sandboxed* are ``isFixed`` and ``isSandboxed`` of the derivation's type: an impure
+    derivation is neither. *exported* is ``exportReferences`` of each :func:`export_requests` name. *build_dir* is
+    ``tmpDirInSandbox``: the host's build directory for a build without the chroot.
     """
     variables = {
         "PATH": "/path-not-set",

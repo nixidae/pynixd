@@ -1,7 +1,7 @@
 """What the substituters hold: ops 32, 21 and 30 over the substitution queue, which the goals own.
 
 A store with no queue has no substituter pynixd runs for it, and no daemon: nothing is substitutable there. That
-store is a client's builder, opened for one session (`session_builders.py`). `docs/design/store-architecture.md`,
+store is a client's builder, opened for one session (``session_builders.py``). ``docs/design/store-architecture.md``,
 "StoreService".
 """
 
@@ -40,18 +40,18 @@ async def substitutable_paths(
 ) -> QuerySubstitutablePathsResponse:
     """QuerySubstitutablePaths: the paths some substituter holds, from the scheduler's race.
 
-    `Store::querySubstitutablePaths` at `store-api.cc:504` skips each
-    substituter without `want-mass-query` (`:526`), so a cache that opts
+    ``Store::querySubstitutablePaths`` at ``store-api.cc:504`` skips each
+    substituter without ``want-mass-query`` (``:526``), so a cache that opts
     out of mass queries gets none, and pynixd skips it too
-    (`binary-cache.sh:53`). Nix then asks the others one after another;
+    (``binary-cache.sh:53``). Nix then asks the others one after another;
     pynixd asks them at once for each path and takes the first hit
-    (`SubstitutionQueue.can_substitute`). The set is the same: a path
+    (:meth:`SubstitutionQueue.can_substitute`). The set is the same: a path
     counts when any of them holds it.
 
     A client that names its own substituters is asked of backends for
-    those (`SubstitutionQueue.substituters_for`). A substituter no backend
-    stands for is left out. Without `substitute`, nothing is substitutable
-    (`store-api.cc:506`).
+    those (:meth:`SubstitutionQueue.substituters_for`). A substituter no backend
+    stands for is left out. Without ``substitute``, nothing is substitutable
+    (``store-api.cc:506``).
     """
     if queue is None:
         return QuerySubstitutablePathsResponse.fast(paths=set())
@@ -75,7 +75,7 @@ async def substitutable_paths(
 async def substitutable_path_info(
     queue: SubstitutionQueue | None, request: QuerySubstitutablePathInfoRequest
 ) -> QuerySubstitutablePathInfoResponse:
-    """QuerySubstitutablePathInfo (`daemon.cc:819`): op 30 for one path, with no path in the answer."""
+    """QuerySubstitutablePathInfo (``daemon.cc:819``): op 30 for one path, with no path in the answer."""
     found = await _substitutable_path_infos(queue, {request.path: None})
     if not found:
         return QuerySubstitutablePathInfoResponse.fast(found=False)
@@ -94,9 +94,9 @@ async def substitutable_path_info(
 async def substitutable_path_infos(
     queue: SubstitutionQueue | None, request: QuerySubstitutablePathInfosRequest
 ) -> QuerySubstitutablePathInfosResponse:
-    """QuerySubstitutablePathInfos (`daemon.cc:837`): what a substituter knows of each path it holds.
+    """QuerySubstitutablePathInfos (``daemon.cc:837``): what a substituter knows of each path it holds.
 
-    A content address lets a substituter of another store directory hold the path (`store-api.cc:461`).
+    A content address lets a substituter of another store directory hold the path (``store-api.cc:461``).
     """
     addresses = {path: ContentAddress.parse(str(ca)) if ca else None for path, ca in request.paths.items()}
     found = await _substitutable_path_infos(queue, addresses)
@@ -108,14 +108,14 @@ async def _substitutable_path_infos(
 ) -> list[SubstitutablePathInfo]:
     """What the highest-priority backend holding each path knows of it, in Nix's map order.
 
-    `querySubstitutablePathInfos` (`misc.cc:90`) walks the substituters
+    ``querySubstitutablePathInfos`` (``misc.cc:90``) walks the substituters
     in priority order and takes the first that holds the path, which is
-    the one `SubstitutionQueue.get_substituter` picks. Without
-    `substitute` nothing is substitutable (`misc.cc:92`).
+    the one :meth:`SubstitutionQueue.get_substituter` picks. Without
+    ``substitute`` nothing is substitutable (``misc.cc:92``).
 
     NIX-DEVIATION (#27): a substituter whose query fails reads as one
-    that lacks the path. With `fallback` off Nix raises that error
-    (`misc.cc:151`). pynixd's race counts the failure against the
+    that lacks the path. With ``fallback`` off Nix raises that error
+    (``misc.cc:151``). pynixd's race counts the failure against the
     store's health instead, so one unreachable cache does not fail every
     plan. To reverse it, measure how often a plan fails that way on Nix.
     """

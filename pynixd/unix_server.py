@@ -42,9 +42,9 @@ SD_LISTEN_FDS_START = 3
 
 
 def inherited_listener(socket_path: Path) -> socket.socket | None:
-    """The socket systemd passed for `socket_path`, if it passed one.
+    """The socket systemd passed for *socket_path*, if it passed one.
 
-    `sd_listen_fds(3)`: descriptors from 3 on, for this pid only. A socket
+    ``sd_listen_fds(3)``: descriptors from 3 on, for this pid only. A socket
     unit binds the path before pynixd starts, so a client that connects
     early waits in the backlog. Without it, a user's Nix finds no daemon
     and fails on the store it cannot open (#59).
@@ -63,9 +63,9 @@ def inherited_listener(socket_path: Path) -> socket.socket | None:
 class UnixServer:
     """The listener, and the loop that hands each client to the owner's task group.
 
-    Not `listener.serve`: its own task group cancels every client when the
+    Not :meth:`listener.serve`: its own task group cancels every client when the
     listener closes, and shutdown closes the listener first and answers the
-    clients after (`Instance.close`, issue #64).
+    clients after (:meth:`Instance.close`, issue #64).
     """
 
     def __init__(self, listener: SocketListener, socket_path: Path, *, owns_path: bool) -> None:
@@ -115,9 +115,9 @@ class UnixServer:
 async def bind_unix_server(
     socket_path: Path, handed: list[socket.socket] | None = None, *, inherited_owns_path: bool = False
 ) -> UnixServer:
-    """Bind and listen on `socket_path`, accepting nothing yet: a client waits in the backlog.
+    """Bind and listen on *socket_path*, accepting nothing yet: a client waits in the backlog.
 
-    *handed* are the sockets a predecessor passed on a hand-over. One bound at `socket_path` is adopted, and
+    *handed* are the sockets a predecessor passed on a hand-over. One bound at *socket_path* is adopted, and
     the path stays whose it was: *inherited_owns_path* says whether the predecessor bound it or systemd did.
     """
     for sock in handed or []:
@@ -143,7 +143,7 @@ async def start_unix_server(
     spawn: Spawn,
     schedule_mode: ScheduleMode | None = None,
 ) -> UnixServer:
-    """Listen on `socket_path`, and run each client session through *spawn*."""
+    """Listen on *socket_path*, and run each client session through *spawn*."""
     server = await bind_unix_server(socket_path)
     serve_unix_clients(server, ctx, spawn, schedule_mode)
     return server
@@ -155,7 +155,7 @@ def serve_unix_clients(
     spawn: Spawn,
     schedule_mode: ScheduleMode | None = None,
 ) -> None:
-    """Accept on `server`, and run each client session through *spawn*. `ctx.trust` must be set."""
+    """Accept on *server*, and run each client session through *spawn*. ``ctx.trust`` must be set."""
 
     async def handle_client(accepted: SocketStream) -> None:
         # An error here must not reach the owner's task group: it would end

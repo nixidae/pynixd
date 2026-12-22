@@ -1214,6 +1214,15 @@ let
       }
     );
 
+    # Copies between two guests as deltas, against the NAR route, with a collection during an open delta.
+    # nixidae/nixidae#1976.
+    delta-transfer = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/delta-transfer {
+        inherit package;
+        inherit vivariumLib;
+      }
+    );
+
     # A pod on a kubeadm node as a builder: the real provider and API server. nixidae/nixidae#1560.
     provisioning-kubernetes = withDefaultNix (
       pkgs.callPackage ./tests/derivations/provisioning-kubernetes {

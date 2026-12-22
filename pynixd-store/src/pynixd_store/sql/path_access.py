@@ -1,4 +1,4 @@
-"""The statements over `PynixdPathAccess`: when traffic last named a path, and the closures that date it."""
+"""The statements over ``PynixdPathAccess``: when traffic last named a path, and the closures that date it."""
 
 from __future__ import annotations
 
@@ -12,14 +12,14 @@ class PathAccessSql:
     touch: str
     """The touched paths, and only them: the flush expands each queued seed
     over its closure first, so this writes the union. Unmarked paths
-    resolve their age from `registrationTime`, so nothing needs the
+    resolve their age from ``registrationTime``, so nothing needs the
     closure's testimony twice."""
     runtime_closure: str
     """The runtime closure of a seed set: the seeds and everything reachable
-    through references, never crossing a derivation boundary. A `.drv`
+    through references, never crossing a derivation boundary. A ``.drv``
     file's references are its build inputs, so walking through one would
     refresh a build closure from a mere observation -- the pushed
-    derivations stay heads. Store derivation paths always end in `.drv`,
+    derivations stay heads. Store derivation paths always end in ``.drv``,
     so the suffix is the boundary. The parameter is a JSON array of store
     paths. Issue #65."""
     build_closure: str
@@ -30,13 +30,13 @@ class PathAccessSql:
     store has registered every layer. Same array parameter. Issue #65."""
     referrer_closure: str
     """The referrers of each seed, transitively, seeds included: the mirror of
-    `runtime_closure` walking `Refs` the other way. A delete set travels
-    with its referrers (`gc.cc:653`), so the planner closes its set under
+    :attr:`runtime_closure` walking ``Refs`` the other way. A delete set travels
+    with its referrers (``gc.cc:653``), so the planner closes its set under
     this."""
     weights: str
     unreferenced_since: str
     prune: str | None
-    """The join the tables of pynixd get by living in Nix's own database. `None` where a foreign key drops the row
+    """The join the tables of pynixd get by living in Nix's own database. ``None`` where a foreign key drops the row
     with its path."""
 
 

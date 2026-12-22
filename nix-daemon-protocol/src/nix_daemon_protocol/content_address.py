@@ -1,6 +1,6 @@
 """ContentAddress — a content-addressed store path identifier.
 
-Wire format: ``text:sha256:<hash>``, ``fixed:r:sha256:<hash>`` and the like, `ContentAddress::render` of Nix.
+Wire format: ``text:sha256:<hash>``, ``fixed:r:sha256:<hash>`` and the like, ``ContentAddress::render`` of Nix.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 class Method(StrEnum):
-    """`ContentAddressMethod::Raw`, by the prefix `makeFileIngestionPrefix` gives it."""
+    """``ContentAddressMethod::Raw``, by the prefix ``makeFileIngestionPrefix`` gives it."""
 
     TEXT = "text:"
     FLAT = ""
@@ -26,15 +26,15 @@ class Method(StrEnum):
     GIT = "git:"
 
     def render(self) -> str:
-        """`ContentAddressMethod::render` (`content-address.cc:25`)."""
+        """``ContentAddressMethod::render`` (``content-address.cc:25``)."""
         return {Method.TEXT: "text", Method.FLAT: "flat", Method.NAR: "nar", Method.GIT: "git"}[self]
 
 
 def parse_method_prefix(whole: str, features: frozenset[str]) -> tuple[Method, str, str]:
-    """`parseContentAddressMethodPrefix` (`content-address.cc:154`): the method, the algorithm and what follows.
+    """``parseContentAddressMethodPrefix`` (``content-address.cc:154``): the method, the algorithm and what follows.
 
-    `ValueError` in Nix's words, in Nix's order: the method `git:` needs `git-hashing` before the algorithm is read,
-    and the algorithm `blake3` needs `blake3-hashes` before the hash is.
+    :exc:`ValueError` in Nix's words, in Nix's order: the method ``git:`` needs ``git-hashing`` before the algorithm is read,
+    and the algorithm ``blake3`` needs ``blake3-hashes`` before the hash is.
     """
     prefix, sep, rest = whole.partition(":")
     if not sep:
@@ -57,13 +57,13 @@ def parse_method_prefix(whole: str, features: frozenset[str]) -> tuple[Method, s
 
 
 def render(method: Method, algo: str, digest: bytes) -> str:
-    """`ContentAddress::render` (`content-address.cc:149`): the hash in Nix32."""
+    """``ContentAddress::render`` (``content-address.cc:149``): the hash in Nix32."""
     head = "text:" if method is Method.TEXT else f"fixed:{method}"
     return f"{head}{algo}:{nix32_encode(digest)}"
 
 
 class ContentAddress(WireScalar):
-    """A content address, as `ContentAddress::render` writes it."""
+    """A content address, as ``ContentAddress::render`` writes it."""
 
     def __new__(cls, value: str = "", *, content_address: str | None = None) -> ContentAddress:
         if content_address is not None:
@@ -74,10 +74,10 @@ class ContentAddress(WireScalar):
 
     @classmethod
     def from_wire(cls, value: str, ctx: ReadContext) -> Self:
-        """`ContentAddress::parse` (`content-address.cc:191`), as `ContentAddress::parseOpt` calls it off the wire.
+        """``ContentAddress::parse`` (``content-address.cc:191``), as ``ContentAddress::parseOpt`` calls it off the wire.
 
-        The value is Nix's rendering of what it read. An absent address is the empty string (`parseOpt`), which a
-        path info's `ca` holds as itself.
+        The value is Nix's rendering of what it read. An absent address is the empty string (``parseOpt``), which a
+        path info's ``ca`` holds as itself.
         """
         if not value:
             return cls(value)

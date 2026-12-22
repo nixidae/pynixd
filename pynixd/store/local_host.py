@@ -1,7 +1,7 @@
 """LocalHost: what a local store knows of itself and its machine, with a daemon or without one.
 
-`LocalStore` adds a Nix daemon to it for a relay, and `NoDaemonStore` adds
-none for a store pynixd manages (`LocalSocketStoreSpec.owned`). Both read nix.conf in the store's
+:class:`LocalStore` adds a Nix daemon to it for a relay, and :class:`NoDaemonStore` adds
+none for a store pynixd manages (:attr:`LocalSocketStoreSpec.owned`). Both read nix.conf in the store's
 environment, sample the machine, and read a derivation from its file.
 nixidae/nixidae#1325.
 """
@@ -50,14 +50,14 @@ log = structlog.get_logger(__name__)
 
 
 def feature_matrix_from_nix_config(config: dict[str, Any]) -> dict[str, set[str]]:
-    """What a daemon builds, from the output of `nix config show --json`.
+    """What a daemon builds, from the output of ``nix config show --json``.
 
     The daemon decides with these settings whether it can build a
-    derivation itself: `system` and `extra-platforms` for the platform,
-    `system-features` for every one of them.
+    derivation itself: ``system`` and ``extra-platforms`` for the platform,
+    ``system-features`` for every one of them.
 
-    The store adds a feature for each experimental feature in `_EXPERIMENTAL_SYSTEM_FEATURES`
-    (`Store::Config::getDefaultSystemFeatures`, `store-api.cc:397`). `nix config show` prints the
+    The store adds a feature for each experimental feature in :data:`_EXPERIMENTAL_SYSTEM_FEATURES`
+    (``Store::Config::getDefaultSystemFeatures``, ``store-api.cc:397``). ``nix config show`` prints the
     global setting without them.
     """
     systems = {config["system"]["value"], *config["extra-platforms"]["value"]}
@@ -67,22 +67,22 @@ def feature_matrix_from_nix_config(config: dict[str, Any]) -> dict[str, set[str]
 
 
 def disk_floor_from_nix_config(config: dict[str, Any]) -> int:
-    """The free space under which this store's Nix collects as it builds: `min-free`, from `nix config show --json`."""
+    """The free space under which this store's Nix collects as it builds: ``min-free``, from ``nix config show --json``."""
     return AutoGCSettings.from_nix_config(config, {}).min_free
 
 
 @dataclass(frozen=True, slots=True)
 class BuildCapacity:
-    """What the machine's Nix allows its builds: `max-jobs` builds at once, `cores` each."""
+    """What the machine's Nix allows its builds: ``max-jobs`` builds at once, ``cores`` each."""
 
     max_jobs: int | None
-    """`None` for `max-jobs = 0`: this Nix builds nothing itself."""
+    """``None`` for ``max-jobs = 0``: this Nix builds nothing itself."""
     cores: int | None
-    """`None` for `cores = 0`: every core."""
+    """``None`` for ``cores = 0``: every core."""
 
     @classmethod
     def from_nix_config(cls, config: dict[str, Any]) -> BuildCapacity:
-        """Read from `nix config show --json`; Nix resolves `max-jobs = auto` to the CPU count."""
+        """Read from ``nix config show --json``; Nix resolves ``max-jobs = auto`` to the CPU count."""
         return cls(
             max_jobs=int(config["max-jobs"]["value"]) or None,
             cores=int(config["cores"]["value"]) or None,
@@ -93,20 +93,20 @@ def _sandbox_fallback_arguments(layout: StoreLayout) -> list[str]:
     """Refuse the silent sandbox fallback for a store Nix has diverted.
 
     **A diverted store that falls back to no sandbox cannot build anything.**
-    nix 2.34.8 `derivation-builder.cc:2111` forces the sandbox on when
-    `storeDir != realStoreDir`, because only the chroot puts the real
+    nix 2.34.8 ``derivation-builder.cc:2111`` forces the sandbox on when
+    ``storeDir != realStoreDir``, because only the chroot puts the real
     directory at the store path the builder writes to. Twelve lines later, at
-    `:2120`, a system without mount and PID namespaces turns it back off with
-    `debug()` and `sandbox-fallback` left at its default of true. The builder
-    then writes to `/nix/store/<hash>-<name>`, which is the store of the
+    ``:2120``, a system without mount and PID namespaces turns it back off with
+    ``debug()`` and ``sandbox-fallback`` left at its default of true. The builder
+    then writes to ``/nix/store/<hash>-<name>``, which is the store of the
     machine, and Nix looks for the output under the real directory and finds
     nothing.
 
-    That is how a GitHub runner answered `failed to produce output path` for
-    `echo x86_64-linux > $out`. The runner blocks unprivileged user
-    namespaces, so `mountAndPidNamespacesSupported()` is false there and true
+    That is how a GitHub runner answered ``failed to produce output path`` for
+    ``echo x86_64-linux > $out``. The runner blocks unprivileged user
+    namespaces, so ``mountAndPidNamespacesSupported()`` is false there and true
     on every developer machine. The fallback is right for a store at
-    `/nix/store` and wrong for every store pynixd relocates, so it goes off
+    ``/nix/store`` and wrong for every store pynixd relocates, so it goes off
     here and stays on there. Issue #47.
     """
     if layout.store_dir == layout.real_store_dir:
@@ -186,7 +186,7 @@ class LocalHost(ScheduledStore):
         await super().start(sync_paths=sync_paths)
 
     async def _prepare(self) -> None:
-        """What `start` needs before the shared part."""
+        """What :meth:`start` needs before the shared part."""
 
     @property
     def _features_from_config(self) -> bool:
@@ -194,7 +194,7 @@ class LocalHost(ScheduledStore):
         return True
 
     def config_arguments(self) -> list[str]:
-        """What a `nix` command line over this store sets of its settings; none for a store pynixd does not manage."""
+        """What a ``nix`` command line over this store sets of its settings; none for a store pynixd does not manage."""
         if not self.managed:
             return []
         return [
@@ -208,7 +208,7 @@ class LocalHost(ScheduledStore):
         ]
 
     async def trust_policy(self) -> TrustPolicy:
-        """`trusted-users`, `allowed-users` and `build-users-group`, as this store's Nix reads them.
+        """``trusted-users``, ``allowed-users`` and ``build-users-group``, as this store's Nix reads them.
 
         Read once: nix-daemon reads its configuration once, at start, too.
         """
@@ -217,14 +217,14 @@ class LocalHost(ScheduledStore):
         return self._trust_policy
 
     async def daemon_header(self) -> DaemonHeader:
-        """The header settings nix-daemon has for a client that sends no `SetOptions`, read once."""
+        """The header settings nix-daemon has for a client that sends no ``SetOptions``, read once."""
         if self._daemon_header is None:
             self._daemon_header = DaemonHeader.from_nix_config(await self.read_nix_config())
         return self._daemon_header
 
     async def read_nix_config(self) -> dict[str, Any]:
-        """`nix config show --json` in the daemon's environment, so includes,
-        `extra-` settings and `NIX_CONFIG` resolve as they do for nix-daemon."""
+        """``nix config show --json`` in the daemon's environment, so includes,
+        ``extra-`` settings and ``NIX_CONFIG`` resolve as they do for nix-daemon."""
         return await read_nix_config(self.nix_bin, nix_environment(self.layout, self.extra_env))
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:

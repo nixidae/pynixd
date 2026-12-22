@@ -18,7 +18,7 @@ class AddTempRootsResponse(WireResponse):
 class AddTempRootsRequest(WireRequest):
     """AddTempRoots request — a set of store paths, answered with 1.
 
-    Only sent when the `addTempRoots` feature was negotiated (1.38+);
+    Only sent when the ``addTempRoots`` feature was negotiated (1.38+);
     older sessions use repeated AddTempRoot instead.
     """
 

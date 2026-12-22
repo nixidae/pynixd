@@ -2,11 +2,11 @@
 
 A feature has one source, by its kind:
 
-- built: a probe build proves it (`kvm`, `uid-range`);
+- built: a probe build proves it (``kvm``, ``uid-range``);
 - software: a switch in the sandbox's own nix.conf turns it on, and the sandbox's shape must allow it;
 - label: nix.conf declares it, and nothing proves it.
 
-`mandatory_features` is policy, not a capability: it belongs to the store's spec, not to its sandbox.
+:attr:`mandatory_features` is policy, not a capability: it belongs to the store's spec, not to its sandbox.
 """
 
 from __future__ import annotations
@@ -31,21 +31,21 @@ class FeatureKind(Enum):
 
 
 BUILT_FEATURES: Final[frozenset[str]] = frozenset({"kvm", "uid-range"})
-"""The features a sandbox must prove with a build: `kvm` needs `/dev/kvm`, `uid-range` 65536 ids.
+"""The features a sandbox must prove with a build: ``kvm`` needs ``/dev/kvm``, ``uid-range`` 65536 ids.
 
 A build for every other feature cost a store with no daemon a median of 21 s at
 start: 6 systems by 6 features, 42 builds (nixidae/nixidae#1541).
 
-NIX-DEFECT (#23): `getDefaultSystemFeatures` (`globals.cc:225`) advertises `uid-range` on every Linux machine,
-and nix.conf's `system-features` is taken as is. A build user with fewer than 65536 ids then fails the build in
-`setupBuildChroot` (`chroot.cc:52`), after the scheduler chose the machine. pynixd advertises `uid-range` only
-when the probe built it, so the client reads `missing system features` instead. Lillecarl/nix#448.
+NIX-DEFECT (#23): ``getDefaultSystemFeatures`` (``globals.cc:225``) advertises ``uid-range`` on every Linux machine,
+and nix.conf's ``system-features`` is taken as is. A build user with fewer than 65536 ids then fails the build in
+``setupBuildChroot`` (``chroot.cc:52``), after the scheduler chose the machine. pynixd advertises ``uid-range`` only
+when the probe built it, so the client reads ``missing system features`` instead. Lillecarl/nix#448.
 """
 
 SWITCHES: Final[Mapping[str, str]] = MappingProxyType(
     {"ca-derivations": "ca-derivations", "recursive-nix": "recursive-nix", BUILDER_RPC: "dynamic-derivations"}
 )
-"""Each software feature, by the experimental feature that grants it (`getDefaultSystemFeatures`, `store-api.cc:392`)."""
+"""Each software feature, by the experimental feature that grants it (``getDefaultSystemFeatures``, ``store-api.cc:392``)."""
 
 RECURSIVE_FEATURES: Final[frozenset[str]] = frozenset({"recursive-nix", BUILDER_RPC})
 """The features whose builder talks to a store through a socket the sandbox serves."""
@@ -63,7 +63,7 @@ def granted(declared: Iterable[str], experimental: Iterable[str]) -> frozenset[s
     """What nix.conf grants: its declared features and those its switches turn on.
 
     Nix also advertises a software feature that is declared while its switch is
-    off, and then fails each such build in `startDaemon`. pynixd does not offer it.
+    off, and then fails each such build in ``startDaemon``. pynixd does not offer it.
     """
     on = frozenset(experimental)
     # Nix 2.35, which the parity tests run, adds no `builder-rpc-v0`; only Nix master's `store-api.cc:392` does.
@@ -78,11 +78,11 @@ class Sandbox:
 
     name: str
     builder_server: bool
-    """A store serves a `recursive-nix` or `builder-rpc-v0` builder through a socket."""
+    """A store serves a ``recursive-nix`` or ``builder-rpc-v0`` builder through a socket."""
     action_server: bool = False
-    """A store serves a `reapi` builder the Remote Execution API through a socket (nixidae/nixidae#1599)."""
+    """A store serves a ``reapi`` builder the Remote Execution API through a socket (nixidae/nixidae#1599)."""
     build_users: bool = True
-    """A `uid-range` build gets 65536 ids of its own."""
+    """A ``uid-range`` build gets 65536 ids of its own."""
 
 
 RUNNER: Final = Sandbox("the runner container", builder_server=False, build_users=False)
@@ -90,7 +90,7 @@ RUNNER: Final = Sandbox("the runner container", builder_server=False, build_user
 
 
 def shape_refusal(feature: str, sandbox: Sandbox) -> str | None:
-    """Why *sandbox*'s shape refuses a build that needs *feature*, or `None`."""
+    """Why *sandbox*'s shape refuses a build that needs *feature*, or ``None``."""
     if feature in RECURSIVE_FEATURES and not sandbox.builder_server:
         return f"{sandbox.name} has no socket for a recursive build"
     if feature == REAPI and not sandbox.action_server:
@@ -101,7 +101,7 @@ def shape_refusal(feature: str, sandbox: Sandbox) -> str | None:
 
 
 def refusal(feature: str, settings: BuildSettings, sandbox: Sandbox) -> str | None:
-    """Why this sandbox refuses a build that needs *feature*, or `None`. `offered` is what this refuses nothing of."""
+    """Why this sandbox refuses a build that needs *feature*, or ``None``. :func:`offered` is what this refuses nothing of."""
     if feature not in settings.system_features:
         return f"nix.conf grants no '{feature}'"
     return shape_refusal(feature, sandbox)

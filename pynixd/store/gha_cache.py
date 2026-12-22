@@ -1,9 +1,9 @@
 """A binary cache in the GitHub Actions cache: the store of magic-nix-cache, served by pynixd itself.
 
-The reference is DeterminateSystems/magic-nix-cache at `12fb09b61266`. There a second daemon serves
+The reference is DeterminateSystems/magic-nix-cache at ``12fb09b61266``. There a second daemon serves
 the cache over localhost HTTP and a post-build hook feeds it. Here pynixd is the runner's daemon:
 it reads the cache as a substituter and uploads what it builds, with no hook and no second process.
-nixidae/nixidae#1377. Each deliberate difference carries an `MNC-DEVIATION (#1398)` marker.
+nixidae/nixidae#1377. Each deliberate difference carries an ``MNC-DEVIATION (#1398)`` marker.
 
 One entry holds one store path: a head line, the narinfo, and the NAR compressed with zstd.
 """
@@ -65,9 +65,9 @@ _COPY_PIECE: Final = 1024 * 1024
 
 
 def cache_version(store: str, salt: str) -> str:
-    """The `version` of every entry: what makes two entries of one key interchangeable.
+    """The ``version`` of every entry: what makes two entries of one key interchangeable.
 
-    MNC-DEVIATION (#1398): `api.rs:296` hashes the crate's name and version, so each release of
+    MNC-DEVIATION (#1398): ``api.rs:296`` hashes the crate's name and version, so each release of
     magic-nix-cache starts an empty cache. pynixd hashes the entry format and the store directory,
     and a release that keeps the format keeps the cache. Reverse it if an entry ever needs a
     pynixd version to read.
@@ -82,7 +82,7 @@ def entry_head(narinfo: str) -> bytes:
 
 
 def parse_head(data: bytes) -> tuple[int, int] | None:
-    """The offset and length of the narinfo in an entry that starts with *data*; `None` for another format."""
+    """The offset and length of the narinfo in an entry that starts with *data*; ``None`` for another format."""
     line, newline, _ = data.partition(b"\n")
     if not newline:
         return None
@@ -110,7 +110,7 @@ class _Located:
 
 @dataclass
 class UploadCounts:
-    """What the upload queue did, for `pynixd gha-cache wait`."""
+    """What the upload queue did, for ``pynixd gha-cache wait``."""
 
     uploaded: int = 0
     present: int = 0
@@ -126,15 +126,15 @@ class UploadCounts:
 class GhaCacheStore(BinaryCacheStore):
     """Substitutes from, and uploads built outputs to, the GitHub Actions cache of this job.
 
-    MNC-DEVIATION (#1398): `main.rs:438` adds the cache as a substituter of priority 1, so Nix asks
+    MNC-DEVIATION (#1398): ``main.rs:438`` adds the cache as a substituter of priority 1, so Nix asks
     it first for every path, a cache.nixos.org path too, and each miss is an entry download of the
-    1500 a minute. pynixd asks it only for a path every other substituter missed (`asked_last`):
+    1500 a minute. pynixd asks it only for a path every other substituter missed (:attr:`asked_last`):
     the cache holds only what pynixd built, and no other substituter has that. Reverse it if a
     path the cache holds is often found elsewhere first, slower.
     """
 
     def __new__(cls, spec: GhaCacheSpec) -> GhaCacheStore:
-        """`WritableGhaCacheStore` when the spec turns `uploads` on. Its credentials decide at start whether the cache takes them, so it relays the cache's refusal, as a wire store relays its peer's, as `pathlib.Path()` gives a `PosixPath`."""
+        """:class:`WritableGhaCacheStore` when the spec turns :attr:`uploads` on. Its credentials decide at start whether the cache takes them, so it relays the cache's refusal, as a wire store relays its peer's, as :class:`pathlib.Path`() gives a :class:`PosixPath`."""
         target: type[GhaCacheStore] = cls
         if cls is GhaCacheStore and spec.uploads:
             target = WritableGhaCacheStore
@@ -251,8 +251,8 @@ class GhaCacheStore(BinaryCacheStore):
     def enqueue(self, paths: Iterable[StorePath]) -> None:
         """Queue *paths* for upload; each path once a run.
 
-        MNC-DEVIATION (#1398): `gha.rs:96-111` uploads the closure of every built path, and
-        `api.rs:83-86` every path the store gained during the job, substituted ones too. Each
+        MNC-DEVIATION (#1398): ``gha.rs:96-111`` uploads the closure of every built path, and
+        ``api.rs:83-86`` every path the store gained during the job, substituted ones too. Each
         costs an entry upload of the 200 a minute and space of the 10 GB, for paths cache.nixos.org
         or another substituter already serves. pynixd uploads only the outputs it built. Reverse
         it if jobs fetch many paths from a substituter that is slower than this cache.
@@ -302,7 +302,7 @@ class GhaCacheStore(BinaryCacheStore):
                 self._idle.set()
 
     async def _upload(self, path: StorePath) -> None:
-        """`BinaryCacheStore.upload`, with each call that the service rate limits asked again after its wait.
+        """:meth:`BinaryCacheStore.upload`, with each call that the service rate limits asked again after its wait.
 
         The NAR is staged once: a refused entry creation does not compress it again.
         """
@@ -351,7 +351,7 @@ class GhaCacheStore(BinaryCacheStore):
         return SpooledNar(info=info, url="nar", compression="zstd", digest=digest, spool=spool)
 
     async def publish(self, staged: StagedNar) -> None:
-        """One entry `<hash part>-<random>`: a head line, the narinfo and the NAR, finalized as the commit."""
+        """One entry ``<hash part>-<random>``: a head line, the narinfo and the NAR, finalized as the commit."""
         if not isinstance(staged, SpooledNar):
             raise TypeError(f"{self.store_id} publishes only what it staged, not a {type(staged).__name__}")
         api = self._require_api()
@@ -373,14 +373,14 @@ class GhaCacheStore(BinaryCacheStore):
 
     @staticmethod
     async def _new_entry(api: GhaCacheApi, hash_part: str) -> tuple[str, str]:
-        """A new entry `<hash part>-<random>`: its key and signed upload URL.
+        """A new entry ``<hash part>-<random>``: its key and signed upload URL.
 
         A key the service has seen stays taken, finalized or not: an entry a dead job left
-        unfinished still answered 409 and a miss 3 h later (`ci/gha_cache_probe.py`, 2026-11-16).
-        With the bare hash part as key, that path could never be cached again. `api.rs:352-372`
-        adds the same random suffix; lookups match it by prefix (`GhaCacheApi.download_url`).
+        unfinished still answered 409 and a miss 3 h later (``ci/gha_cache_probe.py``, 2026-11-16).
+        With the bare hash part as key, that path could never be cached again. ``api.rs:352-372``
+        adds the same random suffix; lookups match it by prefix (:meth:`GhaCacheApi.download_url`).
 
-        MNC-DEVIATION (#1398): `gha.rs:162-196` creates an entry for every path with no lookup
+        MNC-DEVIATION (#1398): ``gha.rs:162-196`` creates an entry for every path with no lookup
         first, so each job uploads again what an earlier job cached. pynixd looks up first: a
         lookup costs one of the 1500 a minute, a creation one of the 200. Reverse it if lookups
         become the limit.
@@ -393,7 +393,7 @@ class GhaCacheStore(BinaryCacheStore):
 
 
 async def _until_allowed[T](call: Callable[[], Awaitable[T]]) -> T:
-    """*call*, asked again after each `RateLimited` wait."""
+    """*call*, asked again after each :exc:`RateLimited` wait."""
     while True:
         try:
             return await call()
@@ -409,4 +409,4 @@ async def _entry_chunks(head: bytes, spool: io.BufferedRandom) -> AsyncIterator[
 
 @final
 class WritableGhaCacheStore(GhaCacheStore, CacheWrites):
-    """GhaCacheStore that takes writes: the spec turns `uploads` on. Its credentials decide at start whether the cache takes them, so it relays the cache's refusal, as a wire store relays its peer's."""
+    """GhaCacheStore that takes writes: the spec turns :attr:`uploads` on. Its credentials decide at start whether the cache takes them, so it relays the cache's refusal, as a wire store relays its peer's."""

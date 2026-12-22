@@ -1,15 +1,15 @@
-"""The darwin build VM's side in the guest: run the helper, then hand the outputs to the host (`darwin_vm`).
+"""The darwin build VM's side in the guest: run the helper, then hand the outputs to the host (:mod:`darwin_vm`)::
 
     python -I -m pynixd_store.builder.darwin_vm_guest TOP/darwin-vm.json
 
-The helper's file descriptor 3 is `top/vm-status`, as in the Linux build VM. Its output is this process's, which
+The helper's file descriptor 3 is ``top/vm-status``, as in the Linux build VM. Its output is this process's, which
 the guest's agent sends to the host. The outputs are on the tmpfs over the store, which the host cannot see: each
-one is copied into `top/vm-out`, a writable share. Not with macOS `cp -p`: its copyfile gave a 0644 file 0755 on
+one is copied into ``top/vm-out``, a writable share. Not with macOS ``cp -p``: its copyfile gave a 0644 file 0755 on
 the share (measured).
 
 The build directory is a tmpfs too: a file made on the share costs about 3 ms, and unpacking coreutils' 3786
-files took 6 s there against 1 s on the host (measured). With `keep-failed`, a failed build's directory is copied
-to `top/vm-build`, which the launcher puts in its place.
+files took 6 s there against 1 s on the host (measured). With ``keep-failed``, a failed build's directory is copied
+to ``top/vm-build``, which the launcher puts in its place.
 
 A recursive build's socket is in the build directory. The guest listens there and relays each connection over
 vsock to the host, where pynixd listens at the same path.
@@ -72,7 +72,7 @@ def build_on_tmpfs(build: Path) -> None:
 
 
 class _SockaddrVm(ctypes.Structure):
-    """`struct sockaddr_vm` (`sys/vsock.h`); CPython has `AF_VSOCK` on Linux only."""
+    """``struct sockaddr_vm`` (``sys/vsock.h``); CPython has :data:`AF_VSOCK` on Linux only."""
 
     _fields_ = (
         ("svm_len", ctypes.c_uint8),

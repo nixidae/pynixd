@@ -15,7 +15,7 @@ import os
 import socket
 import struct
 import time
-from typing import TYPE_CHECKING, Any, Protocol, overload
+from typing import TYPE_CHECKING, Any, Final, Protocol, overload
 
 import anyio
 import anyio.to_thread
@@ -59,14 +59,14 @@ if TYPE_CHECKING:
 
 
 _WARM: set[tuple[int, frozenset[str]]] = set()
-"""The (version, features) pairs whose codecs `warm_codecs` compiled."""
+"""The (version, features) pairs whose codecs :func:`warm_codecs` compiled."""
 
 _COLD = False
-"""Set by `compile_on_use`: `warm_codecs` compiles nothing, and each codec compiles at its first message."""
+"""Set by :func:`compile_on_use`: :func:`warm_codecs` compiles nothing, and each codec compiles at its first message."""
 
 
 def compile_on_use() -> None:
-    """For this process, a codec compiles at its first message and not with its pair (`warm_start` off)."""
+    """For this process, a codec compiles at its first message and not with its pair (``warm_start`` off)."""
     global _COLD  # noqa: PLW0603 -- one switch for the process, set before its first connection
     _COLD = True
 
@@ -91,9 +91,9 @@ async def warm_codecs(version: int, features: frozenset[str]) -> None:
 def _env_int(name: str, default: int) -> int:
     """The integer that *name* holds, or *default* when it holds nothing.
 
-    `environs` did this, and it cost 64 ms of every daemon start for four
-    calls across three modules: it pulls `marshmallow` and `python-dotenv`,
-    and nothing here ever called `env.read_env()`. Issue #30.
+    ``environs`` did this, and it cost 64 ms of every daemon start for four
+    calls across three modules: it pulls ``marshmallow`` and ``python-dotenv``,
+    and nothing here ever called ``env.read_env()``. Issue #30.
     """
     raw = os.environ.get(name, "")
     return int(raw) if raw else default
@@ -102,6 +102,9 @@ def _env_int(name: str, default: int) -> int:
 _CHUNK_SIZE = _env_int("PYNIXD_CHUNK_SIZE", 1024 * 1024)
 
 _SSH_WINDOW_SIZE = _env_int("PYNIXD_SSH_WINDOW", 16 * 1024 * 1024)
+
+FRAME_PIECE: Final = 1024 * 1024
+"""The most :class:`FramedReader` reads of one frame at a time. Nix frames 32 KiB; a peer may declare any size."""
 
 _SSH_READ_AHEAD = 16 * 1024  # read-ahead size to amortize asyncssh lock overhead
 
@@ -118,8 +121,8 @@ def _nar_pad(n: int) -> int:
 class NarDepth:
     """Where a NAR ends, read one token at a time without parsing the archive.
 
-    The token after `name`, `target` or `contents` is data: an entry named
-    `)` or a symlink to `(` is no structure (`archive.cc:237`, `:272` in
+    The token after ``name``, ``target`` or ``contents`` is data: an entry named
+    ``)`` or a symlink to ``(`` is no structure (``archive.cc:237``, ``:272`` in
     Nix 2.34).
     """
 
@@ -129,7 +132,7 @@ class NarDepth:
         self.complete = False
 
     def step(self, body: bytes) -> bool:
-        """Account for one token's *body*; true once the archive's last `)` is read."""
+        """Account for one token's *body*; true once the archive's last ``)`` is read."""
         if self._data_next:
             self._data_next = False
         elif body == b"(":
@@ -159,7 +162,7 @@ class NixReader:
         protocol reads it serves, and off every per-chunk path.
         """
         self.last_read_at = time.monotonic()
-        """When the transport last delivered bytes. `pynixd state` reads it
+        """When the transport last delivered bytes. ``pynixd state`` reads it
         to say how long a daemon has been silent. Issue #93."""
 
     async def readexactly(self, n: int) -> bytes:
@@ -231,7 +234,7 @@ class NixReader:
         return False
 
     def has_unread(self) -> bool:
-        """Whether bytes wait below this reader that no read has asked for; `False` where it cannot tell."""
+        """Whether bytes wait below this reader that no read has asked for; ``False`` where it cannot tell."""
         return False
 
     def peer_closed(self) -> bool:
@@ -333,7 +336,7 @@ class SSHNixReader(NixReader):
 
 
 def _peek(sock: socket.socket) -> bytes | None:
-    """A byte the kernel holds for *sock*, `b""` at its end, or `None` when nothing waits."""
+    """A byte the kernel holds for *sock*, ``b""`` at its end, or ``None`` when nothing waits."""
     try:
         return sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
     except BlockingIOError:
@@ -343,7 +346,7 @@ def _peek(sock: socket.socket) -> bytes | None:
 
 
 def _queued(stream: SocketStream) -> bool:
-    """Whether the transport under *stream* holds bytes no `receive` took yet.
+    """Whether the transport under *stream* holds bytes no :meth:`receive` took yet.
 
     anyio's asyncio backend keeps them in its protocol, and says so nowhere else.
     """
@@ -374,7 +377,7 @@ class UnixNixReader(NixReader):
         self._pos = 0
 
     async def _receive(self, max_bytes: int) -> bytes:
-        """At most *max_bytes*, and `b""` at the end of the stream."""
+        """At most *max_bytes*, and ``b""`` at the end of the stream."""
         try:
             chunk = await self.stream.receive(max_bytes)
         except anyio.EndOfStream:
@@ -478,8 +481,8 @@ class NixWriter:
         self.bytes_written = 0
         """Transport bytes handed to the wire through this writer.
 
-        Counted in `_write_to_transport`, so one coalesced flush costs
-        one int-add, and framed bytes count too: a `FramedWriter` writes
+        Counted in :meth:`_write_to_transport`, so one coalesced flush costs
+        one int-add, and framed bytes count too: a :class:`FramedWriter` writes
         into its underlying writer's buffer.
         """
 
@@ -587,7 +590,7 @@ class BytesWriter(NixWriter):
     def get_bytes_since(self, offset: int) -> bytes:
         """The bytes written since *offset*, copying only those.
 
-        `get_bytes()[offset:]` copies the whole buffer on every call,
+        ``get_bytes()[offset:]`` copies the whole buffer on every call,
         which wedged the event loop for 31 s on a gigabyte build log:
         one synchronous copy per log message, never yielding. This
         copies the delta alone.
@@ -636,7 +639,11 @@ class SSHNixWriter(NixWriter):
         self.writer.write(data)
 
     async def _drain_transport(self) -> None:
-        await self.writer.drain()
+        # asyncssh re-raises the connection's error here, which is no OSError: the reader's EOFError has its twin.
+        try:
+            await self.writer.drain()
+        except ssh_connection_lost():
+            raise BrokenPipeError("SSH connection lost") from None
 
     def _transport_is_dirty(self) -> bool:
         return self.writer.channel.get_write_buffer_size() > 0
@@ -672,6 +679,10 @@ class UnixNixWriter(NixWriter):
         self._draining = anyio.Lock(fast_acquire=True)
 
     def _write_to_transport(self, data: bytes) -> None:
+        # A transport the peer closed: uvloop drops the bytes while it closes and raises `RuntimeError` once it has
+        # closed, and asyncio drops them with a log line. The peer is gone either way; the drain says `BrokenPipeError`.
+        if self._transport.is_closing():
+            raise BrokenPipeError("the peer closed the connection")
         self.bytes_written += len(data)
         self._transport.write(data)
 
@@ -708,7 +719,7 @@ async def stream_parse_nar(
     """Copy a NAR archive from src to dst by parsing the NAR structure.
 
     The NAR format is a sequence of length-prefixed, 8-byte-padded tokens.
-    `NarDepth` says where the NAR ends.
+    :class:`NarDepth` says where the NAR ends.
 
     If capture=True, returns the raw NAR bytes.
     """
@@ -786,19 +797,19 @@ async def forward_framed(
     Streams the data without buffering the entire payload in memory.
     Each chunk is: uint64 length + raw data, terminated by length=0.
 
-    AddToStore (op 7) and AddToStoreNar (op 39) reach this. `nix copy` does
+    AddToStore (op 7) and AddToStoreNar (op 39) reach this. ``nix copy`` does
     not: that is AddMultipleToStore at protocol 1.32 and above,
-    `remote-store.cc:508`.
+    ``remote-store.cc:508``.
 
     **The frames that go out are not the frames that came in.** Nix frames
-    with `FramedSink`, a `BufferedSink` of 32 KiB (`serialise.hh:71,724`),
-    and a frame boundary carries no meaning -- `FramedSource` reassembles the
-    frames into one byte stream and never sees them (`serialise.hh:694`). So
-    this gathers up to `chunk_size` of client frames into one outgoing frame.
+    with ``FramedSink``, a ``BufferedSink`` of 32 KiB (``serialise.hh:71,724``),
+    and a frame boundary carries no meaning -- ``FramedSource`` reassembles the
+    frames into one byte stream and never sees them (``serialise.hh:694``). So
+    this gathers up to *chunk_size* of client frames into one outgoing frame.
     Measured on one 256 MiB path, this machine, uvloop: 8.6 ms/MiB frame for
     frame against 7.8 ms/MiB coalesced, and 206.9 MiB resident against 18.9.
 
-    `on_bytes` takes each outgoing chunk's length. The caller passes its own
+    *on_bytes* takes each outgoing chunk's length. The caller passes its own
     counter rather than this naming one, because the op a transfer belongs to
     is known at the handler and not here.
     """
@@ -848,10 +859,10 @@ async def send_framed(
     on_bytes: Callable[[int], None] | None = None,
     go_on: Callable[[], Awaitable[bool]] | None = None,
 ) -> None:
-    """`forward_framed` from a byte source: `read(n)` gives at most n bytes, and `b""` at the end.
+    """:func:`forward_framed` from a byte source: ``read(n)`` gives at most n bytes, and ``b""`` at the end.
 
     The frames gather up to *chunk_size*, with the drain and the checkpoint
-    per frame, for the reasons `forward_framed` gives. *go_on* runs before each
+    per frame, for the reasons :func:`forward_framed` gives. *go_on* runs before each
     read; when it answers false, the send stops there, without the last frame.
     """
     pending: list[bytes] = []
@@ -886,7 +897,7 @@ async def send_raw(
     chunk_size: int = _CHUNK_SIZE,
     on_bytes: Callable[[int], None] | None = None,
 ) -> None:
-    """`forward_raw` from a byte source: exactly *size* bytes, or `EOFError`."""
+    """:func:`forward_raw` from a byte source: exactly *size* bytes, or :exc:`EOFError`."""
     remaining = size
     while remaining > 0:
         chunk = await read(min(remaining, chunk_size))
@@ -914,11 +925,11 @@ async def forward_raw(
     is a Unix socket that is nearly always ready, and writes to the client.
     Neither end reaches the event loop on its own, so the drain and the
     checkpoint per chunk are what keep the process answering while a closure
-    moves. See `forward_framed`.
+    moves. See :func:`forward_framed`.
 
-    `on_bytes` takes each chunk's length. The caller passes its own counter
+    *on_bytes* takes each chunk's length. The caller passes its own counter
     rather than this naming one, because the op a transfer belongs to is
-    known at the handler and not here. `on_chunk` sees each chunk itself.
+    known at the handler and not here. *on_chunk* sees each chunk itself.
     """
     remaining = size
     while remaining > 0:
@@ -951,25 +962,37 @@ class FramedReader(NixReader):
         self._buf = bytearray()
         self._pos = 0
         self._eof = False
+        self._left = 0
+        """Bytes of the current frame not read from :attr:`_src` yet."""
 
     def _compact(self) -> None:
         if self._pos > 0:
             del self._buf[: self._pos]
             self._pos = 0
 
+    async def _piece(self) -> bytes:
+        """The next :data:`FRAME_PIECE` bytes at most of the stream, ``b""`` at its end.
+
+        The peer declares each frame's size; reading a frame whole would let one header of 2^40 bytes fill memory
+        before any limit of the caller sees a byte.
+        """
+        if self._eof:
+            return b""
+        while self._left == 0:
+            self._left = await self._src.read_uint64()
+            if self._left == 0:
+                self._eof = True
+                return b""
+        data = await self._src.readexactly(min(self._left, FRAME_PIECE))
+        self._left -= len(data)
+        return data
+
     async def readexactly(self, n: int) -> bytes:
         while (len(self._buf) - self._pos) < n:
-            if self._eof:
+            data = await self._piece()
+            if not data:
                 have = len(self._buf) - self._pos
                 raise EOFError(f"Framed stream ended, need {n} bytes, have {have}")
-            size = await self._src.read_uint64()
-            if size == 0:
-                self._eof = True
-                have = len(self._buf) - self._pos
-                if have < n:
-                    raise EOFError(f"Framed stream ended, need {n} bytes, have {have}")
-                break
-            data = await self._src.readexactly(size)
             self._buf.extend(data)
         result = bytes(self._buf[self._pos : self._pos + n])
         self._pos += n
@@ -978,7 +1001,7 @@ class FramedReader(NixReader):
         return result
 
     async def next_chunk(self) -> bytes:
-        """What is buffered, else the next frame whole; `b""` at the end.
+        """What is buffered, else the next frame, :data:`FRAME_PIECE` bytes at most; ``b""`` at the end.
 
         A reader on another thread pays one hop per call, so a frame is the unit, not a token.
         """
@@ -987,16 +1010,10 @@ class FramedReader(NixReader):
             self._buf.clear()
             self._pos = 0
             return rest
-        if self._eof:
-            return b""
-        size = await self._src.read_uint64()
-        if size == 0:
-            self._eof = True
-            return b""
-        return await self._src.readexactly(size)
+        return await self._piece()
 
     async def read(self, n: int) -> bytes:
-        """At most *n* bytes of the next frame, `b""` at the end: the store engine's `Source`."""
+        """At most *n* bytes of the next frame, ``b""`` at the end: the store engine's ``Source``."""
         chunk = await self.next_chunk()
         if len(chunk) > n:
             self.unread(chunk[n:])
@@ -1026,17 +1043,9 @@ class FramedReader(NixReader):
         This is important to ensure the underlying reader is positioned
         correctly for the next operation.
         """
-        if self._eof:
-            # We already saw the 0 frame, but there might be unread data in _buf.
-            # However, for protocol sync, seeing the 0 frame from _src is what matters.
-            return
-
-        while True:
-            size = await self._src.read_uint64()
-            if size == 0:
-                self._eof = True
-                break
-            await self._src.readexactly(size)
+        # Data still in _buf does not matter: for protocol sync, seeing the 0 frame from _src is what matters.
+        while await self._piece():
+            pass
 
     async def is_dirty(self) -> bool:
         if self._pos < len(self._buf):
@@ -1072,8 +1081,8 @@ class FramedWriter(NixWriter):
     async def drain(self) -> None:
         """Drain the writer underneath, which is the one holding the bytes.
 
-        `NixWriter.drain` would call this object's own `_drain_transport`, and
-        a FramedWriter has no transport -- it writes through `_dst`.
+        :meth:`NixWriter.drain` would call this object's own :meth:`_drain_transport`, and
+        a FramedWriter has no transport -- it writes through :attr:`_dst`.
         """
         await self._dst.drain()
 

@@ -1,19 +1,19 @@
 """What a provisioner launches and terminates, from the queue and the instances it holds. nixidae/nixidae#1198.
 
 Pure: the provisioner loop reads the queue and its instance table, calls
-`decide`, and does what the `Decision` says.
+:func:`decide`, and does what the :class:`Decision` says.
 
 A waiting build counts against the first pool, in configuration order, that
 can build it. A pool launches enough instances to give each waiting build a
 slot, less the slots of instances still booting or idle, up to its maximum.
 An instance under an interruption notice gives no slot: a replacement starts
 before it ends. An idle instance is terminated once it has been idle for as
-long as it took to boot, within the pool's `idle_seconds` and
-`idle_max_seconds`, and no build waits for its pool; one stuck booting past
-`launch_timeout` is terminated too.
+long as it took to boot, within the pool's :attr:`idle_seconds` and
+:attr:`idle_max_seconds`, and no build waits for its pool; one stuck booting past
+:attr:`launch_timeout` is terminated too.
 
-A pool with a `claim_weight` also launches for its backlog: the builds it
-takes, queued or waiting on their inputs (`backlog_machines`). It keeps
+A pool with a :attr:`claim_weight` also launches for its backlog: the builds it
+takes, queued or waiting on their inputs (:func:`backlog_machines`). It keeps
 the machines the backlog pays for, idle or not.
 
 A single-use pool's instance takes one build. Once it has, it gives no slot
@@ -78,11 +78,11 @@ class Pool:
     single_use: bool = False
     """Each instance takes one build, then ends."""
     claim_weight: float | None = None
-    """Boots of an instance a build must be expected to run for this pool to claim it; `claiming_pool`."""
+    """Boots of an instance a build must be expected to run for this pool to claim it; :func:`claiming_pool`."""
     boot_seconds: float = 60.0
-    """The boot `claim_weight` prices before one is measured."""
+    """The boot :attr:`claim_weight` prices before one is measured."""
     unknown_build_seconds: float = 30.0
-    """What the backlog counts for a build with no history; `backlog_machines`."""
+    """What the backlog counts for a build with no history; :func:`backlog_machines`."""
 
     def idle_limit(self, boot_seconds: float | None) -> float:
         """How long an instance that took *boot_seconds* to register may idle: its boot, within the pool's bounds."""
@@ -91,7 +91,7 @@ class Pool:
 
     def builds(self, want: Want) -> bool:
         """Whether a builder of this pool takes *want*. A build whose client named the pool needs not its
-        `mandatory_features`; a build that names other pools never comes here."""
+        :attr:`mandatory_features`; a build that names other pools never comes here."""
         named = self.name in want.pools
         return (
             want.system in self.systems
@@ -110,7 +110,7 @@ class Want:
     held_for: float | None = None
     """For a build a busy store holds, seconds since it was queued; None when no store can take it."""
     pools: frozenset[str] = frozenset()
-    """The pools the build's client named in `builders`; empty is any pool whose features it meets."""
+    """The pools the build's client named in ``builders``; empty is any pool whose features it meets."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,10 +163,10 @@ def claiming_pool(
 ) -> str | None:
     """The pool that keeps *want* off every store outside it, or None. nixidae/nixidae#1736.
 
-    The first pool that builds it, as `attribute` counts demand, claims a build expected to run at least
-    `claim_weight` of its boots: the measured one in *boots*, else `boot_seconds`. A build of unknown length
+    The first pool that builds it, as :func:`attribute` counts demand, claims a build expected to run at least
+    :attr:`claim_weight` of its boots: the measured one in *boots*, else :attr:`boot_seconds`. A build of unknown length
     is short. A pool in *cooling* may not launch now, and one whose builds and claims in *taken* fill every
-    slot of `max_instances` has no machine to give: neither claims, so the build goes elsewhere at once.
+    slot of :attr:`max_instances` has no machine to give: neither claims, so the build goes elsewhere at once.
 
     A pool in *free* claims any build, short or not: one of its registered machines ranks for the build and has
     a free slot, so a machine the pool pays for takes work before the stores outside it, and the build waits
@@ -203,9 +203,9 @@ class Backlog:
 def backlog_machines(pool: Pool, backlog: Backlog, boot: float) -> int:
     """How many of *pool*'s machines *backlog* pays for. nixidae/nixidae#1740.
 
-    A machine pays when the backlog, spread over every slot, keeps it busy for `claim_weight` boots: the
-    largest n with `seconds / (slots + n * pool.slots) >= claim_weight * boot`, up to `max_instances`. Builds
-    each too short to claim a machine (`claiming_pool`) pay for one together. A pool without a weight
+    A machine pays when the backlog, spread over every slot, keeps it busy for :attr:`claim_weight` boots: the
+    largest n with ``seconds / (slots + n * pool.slots) >= claim_weight * boot``, up to :attr:`max_instances`. Builds
+    each too short to claim a machine (:func:`claiming_pool`) pay for one together. A pool without a weight
     launches for no backlog.
     """
     if pool.claim_weight is None:
@@ -230,7 +230,7 @@ def decide(
     now: float,
     paid: Mapping[str, int] | None = None,
 ) -> Decision:
-    """*paid*: by pool, the machines its backlog pays for (`backlog_machines`)."""
+    """*paid*: by pool, the machines its backlog pays for (:func:`backlog_machines`)."""
     demand = attribute(pools, waiting)
     paid = paid or {}
     launch: dict[str, int] = {}

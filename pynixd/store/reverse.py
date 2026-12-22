@@ -58,7 +58,7 @@ class ReverseStore(SSHStore):
     async def start(self, sync_paths: bool = True) -> None:
         """Start the store over the connection the builder already opened.
 
-        Not `SSHStore.start`: that dials `self.host`, and a reverse store
+        Not :meth:`SSHStore.start`: that dials ``self.host``, and a reverse store
         has none. tests/functional/test_reverse_store.py registers one.
         """
         await super(SSHStore, self).start(sync_paths=sync_paths)

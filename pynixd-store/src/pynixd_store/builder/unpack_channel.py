@@ -1,11 +1,11 @@
-"""`builtin:unpack-channel` (`builtins/unpack-channel.cc`) in the sandbox helper: a channel tarball, unpacked.
+"""``builtin:unpack-channel`` (``builtins/unpack-channel.cc``) in the sandbox helper: a channel tarball, unpacked.
 
-The helper runs this inside the chroot as the sandbox user, as `runChild` runs a
-builtin (`unix/build/derivation-builder.cc:994`). The tarball goes through the
-libarchive that Nix links, with the calls of `unpackTarfile` (`tarfile.cc:202`),
+The helper runs this inside the chroot as the sandbox user, as ``runChild`` runs a
+builtin (``unix/build/derivation-builder.cc:994``). The tarball goes through the
+libarchive that Nix links, with the calls of ``unpackTarfile`` (``tarfile.cc:202``),
 so formats, filters and error words are libarchive's own. The calls go to a
 handle of our own: libarchive-c's wrappers raise on every code below zero and
-log `ARCHIVE_WARN` through `logging`, and Nix tells the codes apart.
+log :data:`ARCHIVE_WARN` through :mod:`logging`, and Nix tells the codes apart.
 
 The library loads at import: inside the chroot no library is left to load.
 """
@@ -28,9 +28,9 @@ if TYPE_CHECKING:
 
 ARCHIVE_EOF, ARCHIVE_OK, ARCHIVE_WARN = 1, 0, -20
 AE_IFDIR = 0o040000
-#: `extract_archive` (`tarfile.cc:157`).
+#: ``extract_archive`` (``tarfile.cc:157``).
 EXTRACT_FLAGS = EXTRACT_TIME | EXTRACT_SECURE_SYMLINKS | EXTRACT_SECURE_NODOTDOT
-#: `TarArchive::check`'s default reason (`tarfile.hh:17`).
+#: ``TarArchive::check``'s default reason (``tarfile.hh:17``).
 EXTRACT_REASON = "failed to extract archive (%s)"
 
 _lib = ctypes.CDLL(ffi.libarchive_path)
@@ -77,7 +77,7 @@ def _warn(text: str) -> None:
 
 
 class _Archive:
-    """`TarArchive` over a file (`tarfile.cc:133`)."""
+    """``TarArchive`` over a file (``tarfile.cc:133``)."""
 
     def __init__(self, path: str) -> None:
         self.archive = _read_new()
@@ -92,7 +92,7 @@ class _Archive:
         return _text(_error_string(self.archive))
 
     def check(self, code: int, reason: str = EXTRACT_REASON) -> None:
-        """`TarArchive::check` with fatal warnings (`tarfile.cc:42`)."""
+        """``TarArchive::check`` with fatal warnings (``tarfile.cc:42``)."""
         if code == ARCHIVE_EOF:
             raise UnpackError("reached end of archive")
         if code != ARCHIVE_OK:
@@ -103,12 +103,12 @@ class _Archive:
 
 
 def _join(directory: str, rel: str) -> str:
-    """`destDir / relPath`, where `relative_path` drops the leading separators."""
+    """``destDir / relPath``, where ``relative_path`` drops the leading separators."""
     return f"{directory}/{rel.lstrip('/')}"
 
 
 def unpack_tarfile(tar_file: str, dest_dir: str) -> None:
-    """`unpackTarfile` and `extract_archive` (`tarfile.cc:155`)."""
+    """``unpackTarfile`` and ``extract_archive`` (``tarfile.cc:155``)."""
     archive = _Archive(tar_file)
     try:
         os.makedirs(dest_dir, exist_ok=True)
@@ -139,7 +139,7 @@ def unpack_tarfile(tar_file: str, dest_dir: str) -> None:
 
 
 def unpack_channel(out: str, channel_name: str | None, src: str | None) -> None:
-    """`builtinUnpackChannel` (`builtins/unpack-channel.cc:6`)."""
+    """``builtinUnpackChannel`` (``builtins/unpack-channel.cc:6``)."""
     if channel_name is None:
         raise UnpackError(f"attribute '{magenta('channelName')}' missing")
     if src is None:
@@ -165,7 +165,7 @@ def unpack_channel(out: str, channel_name: str | None, src: str | None) -> None:
 
 
 def run(spec: UnpackChannelSpec) -> None:
-    """After `enterChroot`. Exits the process."""
+    """After ``enterChroot``. Exits the process."""
     out = spec["out"]
     if out is None:
         # `ctx.outputs.at("out")` throws `std::out_of_range`: `runChild` writes its `what()` alone.

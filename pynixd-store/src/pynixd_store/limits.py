@@ -7,14 +7,14 @@ import resource
 
 
 def bump_file_limit() -> None:
-    """`bumpFileLimit` (`libmain/shared.cc:130`): the open files soft limit up to the hard one, best effort.
+    """``bumpFileLimit`` (``libmain/shared.cc:130``): the open files soft limit up to the hard one, best effort.
 
     Every Nix process does it at start, so a build under nix-daemon inherits it. A container's soft limit is
     containerd's 1024 (measured, a build pod), and systemd's default soft limit is 1024 too: the dynhetz daemon ran
-    out at that limit under an sg1 deploy (`OSError: [Errno 24] Too many open files`, 2026-11-26).
+    out at that limit under an sg1 deploy (``OSError: [Errno 24] Too many open files``, 2026-11-26).
 
-    Linux only: on darwin Nix raises it to `kern.maxfilesperproc` instead, as a hard limit of infinity breaks
-    programs that size buffers by it (`shared.cc:139`).
+    Linux only: on darwin Nix raises it to ``kern.maxfilesperproc`` instead, as a hard limit of infinity breaks
+    programs that size buffers by it (``shared.cc:139``).
     """
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     # Not `soft < hard`: RLIM_INFINITY is -1 here. The soft limit never exceeds the hard one.

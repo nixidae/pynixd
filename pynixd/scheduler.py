@@ -2,6 +2,7 @@
 Scheduler for build distribution.
 
 Runs scheduling passes triggered by:
+
 - New builds enqueued
 - Build completes (slot opens)
 - Path transfer completes (availability changes)
@@ -90,7 +91,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 STOP_WAIT_SECONDS = 30.0
-"""How long `Scheduler.close` waits for the cancelled builds to unwind. Each build's teardown is shielded and
+"""How long :meth:`Scheduler.close` waits for the cancelled builds to unwind. Each build's teardown is shielded and
 bounded on its own; this bound only keeps a stuck one from holding the server's shutdown."""
 
 
@@ -116,9 +117,9 @@ def waits_on_nested(builds: Iterable[QueuedBuild]) -> set[BuildId]:
 def running_builds(builds: Sequence[QueuedBuild]) -> dict[StoreId, int]:
     """The builds that hold a slot, per store: the count the gate and the build limit both read.
 
-    **The count is of builds, not connections.** `DaemonStore.in_flight`
-    answers `pool.active_connections`, which a single `QueryPathInfo`
-    raises. Counted as builds, one query fills the single slot of `-j1`
+    **The count is of builds, not connections.** :attr:`DaemonStore.in_flight`
+    answers :attr:`pool.active_connections`, which a single ``QueryPathInfo``
+    raises. Counted as builds, one query fills the single slot of ``-j1``
     (nixidae/nixidae#235), and each client query of the local store costs
     it a build's worth of score, so builds go remote (nixidae/nixidae#1125).
     A daemonless local store has no pool at all: a count from the store saw
@@ -163,7 +164,7 @@ class Scheduler:
         self.local_store = ctx.local_store
         local_builder = self.local_store.local_builder
         self.local_builder: Builder | None = None if local_builder is None else Builder(local_builder, self.local_store)
-        """The builder that builds into the local store, or `None`: builds go to other stores; `local_store`
+        """The builder that builds into the local store, or ``None``: builds go to other stores; :attr:`local_store`
         answers its reads."""
         self._builders: dict[StoreId, Builder] = {}
         """One builder for each id, for its whole life: a store that reconnects swaps in under the same builder."""
@@ -177,7 +178,7 @@ class Scheduler:
         self.running = False
         self._loop_scope: anyio.CancelScope | None = None
         self._loop_ended: anyio.Event | None = None
-        """Set when `start` returns: every build it ran has unwound and let go of its store."""
+        """Set when :meth:`start` returns: every build it ran has unwound and let go of its store."""
         self.stores_opened: anyio.Event | None = None
         """Set once the server's stores have opened; the loop places no build before, or every early one goes local."""
         self._workers: TaskGroup | None = None
@@ -191,13 +192,13 @@ class Scheduler:
         """Whether a store takes one build and then no more: a single-use pool's builder; a provisioner sets it."""
         self.claim: Callable[[QueuedBuild, float | None, Mapping[str, int], Set[str]], str | None] = lambda *_: None
         """The pool whose machine a build waits for, from its expected seconds and each pool's builds and claims;
-        a provisioner sets it (`Provisioner.claim`)."""
+        a provisioner sets it (:meth:`Provisioner.claim`)."""
         self.pool_store_added: Callable[[Builder], None] = lambda _builder: None
         """Told each store of a provisioning pool as it joins, before the pass that may place on it."""
         self.ahead = Ahead()
-        """The builds goals will run once their inputs exist (`expect`); a provisioner counts them."""
+        """The builds goals will run once their inputs exist (:meth:`expect`); a provisioner counts them."""
         self.trace = PlacementTrace(None, ctx.settings.placement_trace)
-        """Writes nothing until `start` hands it the instance's records, which open with the local store after this."""
+        """Writes nothing until :meth:`start` hands it the instance's records, which open with the local store after this."""
         self.estimator = TransferEstimator(
             self.local_store,
             lambda: ctx.instance_state,
@@ -307,8 +308,8 @@ class Scheduler:
     def _sandbox_of(self, builder: Builder) -> SandboxBuilder | None:
         """pynixd's sandbox for *builder*: the local store's, or another local store's that runs no daemon.
 
-        On op 36's `pynixd` route the local store's sandbox takes every build and refuses what it cannot build;
-        on the `daemon` route the daemon builds. Another local store's daemon takes every build.
+        On op 36's ``pynixd`` route the local store's sandbox takes every build and refuses what it cannot build;
+        on the ``daemon`` route the daemon builds. Another local store's daemon takes every build.
         """
         if builder is self.local_builder:
             if not isinstance(self.local_store, EngineStore):
@@ -441,9 +442,9 @@ class Scheduler:
     async def reach(
         self, options: SetOptionsRequest | None, askers: Sequence[ClientConn]
     ) -> tuple[frozenset[StoreId] | None, frozenset[str]]:
-        """The stores and the pools a build of these clients may run on: their `builders`, and the pools they named.
+        """The stores and the pools a build of these clients may run on: their ``builders``, and the pools they named.
 
-        `None` stores: any store.
+        ``None`` stores: any store.
         """
         builders = None
         pools: frozenset[str] = frozenset()
@@ -466,9 +467,9 @@ class Scheduler:
     async def expect(
         self, drv_path: str, derivation: BasicDerivation, build_mode: BuildMode, askers: Sequence[ClientConn]
     ) -> bool:
-        """Hold a build a goal will run once its inputs exist in `ahead`; whether it did. nixidae/nixidae#1740.
+        """Hold a build a goal will run once its inputs exist in :attr:`ahead`; whether it did. nixidae/nixidae#1740.
 
-        The goal releases it (`Ahead.release`) when the build reaches the queue or the goal ends.
+        The goal releases it (:meth:`Ahead.release`) when the build reaches the queue or the goal ends.
         """
         if not self.ahead.enabled:
             return False
@@ -500,10 +501,10 @@ class Scheduler:
         slot_of: StorePath | None = None,
         service: StoreService | None = None,
     ) -> tuple[BuildId, Answer[BuildDerivationResponse]]:
-        """Add a build to the queue and trigger the scheduler. *askers* go to `BuildQueue.enqueue`.
+        """Add a build to the queue and trigger the scheduler. *askers* go to :meth:`BuildQueue.enqueue`.
 
-        *slot_of* is the derivation of a running build that waits for this one (`QueuedBuild.slot_of`). *service* is
-        what the build builds for (`QueuedBuild.service`); `None` is the instance's.
+        *slot_of* is the derivation of a running build that waits for this one (:attr:`QueuedBuild.slot_of`). *service* is
+        what the build builds for (:attr:`QueuedBuild.service`); ``None`` is the instance's.
         """
         t0 = time.monotonic()
         hint = None
@@ -631,9 +632,9 @@ class Scheduler:
     def on_sample(self, health: SystemHealth) -> None:
         """Run a pass on a store's sample while a build waits.
 
-        A store the ranking dropped, under `min_schedule_score` or short of
+        A store the ranking dropped, under :attr:`min_schedule_score` or short of
         disk, comes back by its figures alone, and nothing else would wake
-        the loop: the build waited until an unrelated event. `on_capacity`
+        the loop: the build waited until an unrelated event. :attr:`on_capacity`
         covers only a rising build limit. nixidae/nixidae#1016.
         """
         del health
@@ -705,7 +706,7 @@ class Scheduler:
         self,
         pending: list[QueuedBuild],
     ) -> tuple[list[QueuedBuild], dict[StoreId, int]]:
-        """Triage pending builds into schedulable, and count the running builds per store (`running_builds`)."""
+        """Triage pending builds into schedulable, and count the running builds per store (:func:`running_builds`)."""
         schedulable: list[QueuedBuild] = []
 
         assigned_count: dict[StoreId, int] = {s.store_id: 0 for s in self.stores.values()}
@@ -722,7 +723,7 @@ class Scheduler:
         return schedulable, assigned_count
 
     def request_has_a_local_slot(self, request_id: RequestId) -> bool:
-        """Whether *request_id* runs fewer local builds than its `max-jobs`."""
+        """Whether *request_id* runs fewer local builds than its ``max-jobs``."""
         return request_has_a_local_slot(self.queue, self.local_store.store_id, request_id)
 
     def _update_store_metrics(self) -> None:

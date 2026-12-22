@@ -106,8 +106,8 @@ SILENT_UPSTREAM_WARN = 600.0
 SILENT_UPSTREAM_CHECK = 60.0
 DRAIN_POLL = 1.0
 STORE_START_BACKOFF: Final = (1.0, 60.0)
-"""Seconds before the first restart of a store whose start failed, and the most between two: `SSHStore`'s
-`INITIAL_BACKOFF` and `MAX_BACKOFF`, so a store that never started and one that lost its link wait alike."""
+"""Seconds before the first restart of a store whose start failed, and the most between two: :class:`SSHStore`'s
+``INITIAL_BACKOFF`` and ``MAX_BACKOFF``, so a store that never started and one that lost its link wait alike."""
 
 _SUN_PATH_LIMIT = {"linux": 108, "darwin": 104}
 _SUN_PATH_LIMIT_DEFAULT = 104
@@ -119,21 +119,21 @@ def _adopt_store_dir(local_store: Store) -> None:
     """Take the two store directories from the store that pynixd serves.
 
     **They are not always the same directory, and which one moves depends on
-    the shape of the store.** `--store <root>` puts the files at
-    `<root>/nix/store` and leaves `builtins.storeDir` at `/nix/store`.
-    Measured against Nix 2.34.8: `nix --store $T eval --expr
-    builtins.storeDir` answers `"/nix/store"`, and the layout appears under
-    `$T/nix/store`. `NIX_STORE_DIR` moves both, because a relocated store
+    the shape of the store.** ``--store <root>`` puts the files at
+    ``<root>/nix/store`` and leaves ``builtins.storeDir`` at ``/nix/store``.
+    Measured against Nix 2.34.8: ``nix --store $T eval --expr
+    builtins.storeDir`` answers ``"/nix/store"``, and the layout appears under
+    ``$T/nix/store``. ``NIX_STORE_DIR`` moves both, because a relocated store
     keeps its files at the directory that its paths name.
 
-    `StoreLayout` answers both, so this reads the layout of the store rather
+    :class:`StoreLayout` answers both, so this reads the layout of the store rather
     than a root. It used to set the real directory alone, from the root, and
-    a relocated store then got `/nix/store` for the logical one and answered
+    a relocated store then got ``/nix/store`` for the logical one and answered
     a store path that no client could read. Issue nixidae/nixidae#215.
 
-    A store at `/` changes neither, and it is the default.
+    A store at ``/`` changes neither, and it is the default.
 
-    Issue nixidae/nixidae#212 holds what one constant did instead: it put `/nix/store/` in
+    Issue nixidae/nixidae#212 holds what one constant did instead: it put ``/nix/store/`` in
     front of a path that already named another store, and reported nothing.
     """
     layout = getattr(local_store, "layout", None)
@@ -146,9 +146,9 @@ def _adopt_store_dir(local_store: Store) -> None:
 
 
 def _signer(local_store: Store) -> Signer | None:
-    """The instance `Signer` over a local store pynixd writes; `None` over a daemon alone, which signs nothing.
+    """The instance :class:`Signer` over a local store pynixd writes; ``None`` over a daemon alone, which signs nothing.
 
-    The keys are the local store's `secret-key-files`.
+    The keys are the local store's ``secret-key-files``.
     """
     if not isinstance(local_store, EngineStore) or not isinstance(local_store, SignatureStore):
         return None
@@ -165,10 +165,10 @@ def _signer(local_store: Store) -> Signer | None:
 
 
 def _configured_substituters(local_store: Store) -> Sequence[str] | None:
-    """The substituters the local store's `nix_config` names, or `None` without one.
+    """The substituters the local store's :attr:`nix_config` names, or ``None`` without one.
 
-    `None` defers to what the daemon's own nix.conf says, which `Server.start`
-    reads. In a given `nix_config`, an unset `substituters` is Nix's default.
+    ``None`` defers to what the daemon's own nix.conf says, which :meth:`Server.start`
+    reads. In a given :attr:`nix_config`, an unset ``substituters`` is Nix's default.
     """
     nix_config = getattr(local_store, "nix_config", None)
     if nix_config is None:
@@ -180,11 +180,11 @@ def _configured_substituters(local_store: Store) -> Sequence[str] | None:
 def _add_substituter_stores(
     stores: dict[StoreId, Store], configured: Sequence[str], settings: PynixdSettings
 ) -> list[Store]:
-    """A store in `stores` for each substituter of `configured` the registry opens and `stores` lacks; returns the new ones.
+    """A store in *stores* for each substituter of *configured* the registry opens and *stores* lacks; returns the new ones.
 
-    `store_url.substituter_spec` leaves out this pynixd's own HTTP cache, and
-    a `file://` directory pynixd cannot read, which the daemon may: it stays
-    in `SubstitutionQueue.uncovered`, so the daemon answers for it, and its
+    :func:`store_url.substituter_spec` leaves out this pynixd's own HTTP cache, and
+    a ``file://`` directory pynixd cannot read, which the daemon may: it stays
+    in :attr:`SubstitutionQueue.uncovered`, so the daemon answers for it, and its
     paths do not read as missing.
     """
     added: list[Store] = []
@@ -205,11 +205,11 @@ def _add_substituter_stores(
 
 _START_PAIRS: Final = ((wire.PROTOCOL_VERSION, frozenset[str]()), (UNVERSIONED_PATH_INFO, frozenset[str]()))
 """The codec pairs no handshake names: build logs and stderr at pynixd's own version, and the path infos of an
-unversioned `AddMultipleToStore` stream."""
+unversioned ``AddMultipleToStore`` stream."""
 
 
 def optional_modules(settings: PynixdSettings, stores: Iterable[Store]) -> frozenset[str]:
-    """The `_optional` modules a server with *settings* and *stores* runs."""
+    """The :mod:`_optional` modules a server with *settings* and *stores* runs."""
     wanted = {
         "ssh_server": settings.ssh_port is not None,
         "http_server": settings.http_port is not None or settings.https_port is not None,
@@ -224,10 +224,10 @@ def optional_modules(settings: PynixdSettings, stores: Iterable[Store]) -> froze
 def preload(modules: Iterable[str]) -> None:
     """Load what a server needs later, so its first use does not load it on the event loop. It blocks.
 
-    The `_optional` *modules* (an import reads files), the codecs of
-    `_START_PAIRS` (a codec compiles at its first message), and a build's
+    The :mod:`_optional` *modules* (an import reads files), the codecs of
+    :data:`_START_PAIRS` (a codec compiles at its first message), and a build's
     default cores (they come from cgroup files). A server names only the
-    modules its settings run (`optional_modules`): all of them are 35 MiB of a
+    modules its settings run (:func:`optional_modules`): all of them are 35 MiB of a
     node agent that runs none (nixidae/nixidae#1931).
     """
     _optional.preload(modules)
@@ -327,8 +327,8 @@ class Server:
         self._done_event = anyio.Event()
         self._background = Background("Server")
         self._singleton_loops = Background("Server singletons")
-        """The singleton loops' own group: `close` ends them before the database, which they read; the store hosts
-        in `_background` close after it. nixidae/nixidae#1859."""
+        """The singleton loops' own group: :meth:`close` ends them before the database, which they read; the store hosts
+        in :attr:`_background` close after it. nixidae/nixidae#1859."""
         self._running: contextlib.AbstractAsyncContextManager[Server] | None = None
         self._store_hosts: dict[StoreId, _StoreHost] = {}
         self._inherited = inherited
@@ -343,7 +343,7 @@ class Server:
         self._tcp: dict[ListenerName, list[socket.socket]] = {}
         """The TCP listening sockets, by listener, for a hand-over."""
         self._more_acceptors: list[asyncssh.SSHAcceptor] = []
-        """SSH acceptors past the first of `ssh_server` and `reverse_acceptor`: one per address of the host."""
+        """SSH acceptors past the first of :attr:`ssh_server` and :attr:`reverse_acceptor`: one per address of the host."""
         """Singleton passes running now: a GC pass, a cold-tier round, a liveness refresh."""
 
     @staticmethod
@@ -363,10 +363,10 @@ class Server:
     def _check_unix_socket_length(socket_path: Path) -> None:
         """Refuse a socket path the operating system cannot bind.
 
-        `sun_path` is `char[108]` on Linux and `char[104]` on darwin, and a
-        path over the limit fails at `bind`. The failure arrives late and from
+        ``sun_path`` is ``char[108]`` on Linux and ``char[104]`` on darwin, and a
+        path over the limit fails at ``bind``. The failure arrives late and from
         the wrong place: the directory is made, the server starts, and uvloop
-        raises `OSError: AF_UNIX path too long` with no path in the message.
+        raises ``OSError: AF_UNIX path too long`` with no path in the message.
 
         The check is here, beside the directory check, so the error names the
         path and the limit before anything is created.
@@ -405,7 +405,7 @@ class Server:
         dynamic: bool = False,
         admit: Callable[[Store], Awaitable[bool]] | None = None,
     ) -> bool:
-        """Start *store* and serve from it until `remove_store` or shutdown.
+        """Start *store* and serve from it until :meth:`remove_store` or shutdown.
 
         If dynamic=True, the store's feature_matrix is also registered in
         the scheduler's dynamic_feature_matrix, so builds for that platform
@@ -463,7 +463,7 @@ class Server:
 
         A store loop that raises closes that store alone, and the daemon
         serves on. The *local* store is the exception: without it pynixd
-        serves nothing. It is never registered, because its `store_id` need
+        serves nothing. It is never registered, because its :attr:`store_id` need
         not be the key it already has.
         """
         host = _StoreHost()
@@ -571,7 +571,7 @@ class Server:
                 self._spawn(store.sweep)
 
     def _provisioner(self, controller_key: str) -> Provisioner | None:
-        """The provisioner `provisioning.pools` asks for, or None for no pools."""
+        """The provisioner ``provisioning.pools`` asks for, or None for no pools."""
         settings = self.ctx.settings.provisioning
         if not settings.pools:
             return None
@@ -618,12 +618,12 @@ class Server:
         """Run *fn* for the daemon's lifetime, in the server's background task group.
 
         A loop that raises takes the server down with it: the error leaves
-        `async with Server(...)`, and systemd restarts the daemon.
+        ``async with Server(...)``, and systemd restarts the daemon.
         """
         self._background.spawn(fn, *args)
 
     def _spawn_singleton(self, fn: Callable[..., Awaitable[object]], *args: object) -> None:
-        """`_spawn`, for a loop that a drain stops: GC, the cold tier, liveness."""
+        """:meth:`_spawn`, for a loop that a drain stops: GC, the cold tier, liveness."""
         self._singletons.append(self._singleton_loops.spawn(fn, *args))
 
     @contextlib.asynccontextmanager
@@ -650,7 +650,7 @@ class Server:
             scope.cancel()
 
     async def handover_refusal(self, offer: Offer) -> str | None:
-        """Why this process cannot overlap with a successor, or `None`. docs/design/upgrade-handover.md."""
+        """Why this process cannot overlap with a successor, or ``None``. docs/design/upgrade-handover.md."""
         if self.draining:
             return "it is draining already"
         # A moved socket or local store comes up with units the switch starts after the reload: the successor
@@ -698,7 +698,7 @@ class Server:
         return self.unix_server is not None and self.unix_server.owns_path
 
     async def drain(self) -> None:
-        """Stop accepting, stop the singleton loops, and set `drained` once no session and no build is left.
+        """Stop accepting, stop the singleton loops, and set :attr:`drained` once no session and no build is left.
 
         The successor holds the same listening sockets, so every path stays.
         """
@@ -749,7 +749,7 @@ class Server:
         """Close each reverse builder, so it registers with the successor, once no build here waits or runs.
 
         Not per builder by its open connections: between a build's end and the copy of its outputs a builder has
-        none, and a release there left the client waiting for ever (tests.upgrade `remote`). A queued build could
+        none, and a release there left the client waiting for ever (tests.upgrade ``remote``). A queued build could
         also lose the one builder of its system.
         """
         scheduler = self.ctx.scheduler
@@ -790,7 +790,7 @@ class Server:
         log.info("stores_opened", stores=len(self.ctx._stores) - 1, seconds=round(time.monotonic() - started, 3))
 
     async def _open_configured(self, store: Store) -> None:
-        """Start a configured *store*; one whose start fails starts again in the background (`_restart`)."""
+        """Start a configured *store*; one whose start fails starts again in the background (:meth:`_restart`)."""
         if not await self.add_store(store, False, None) and self._failed(store):
             self._spawn_singleton(self._restart, store)
 
@@ -800,7 +800,7 @@ class Server:
         return failure is not None and failure.store is store
 
     async def _restart(self, failed: Store) -> None:
-        """Start a fresh store from *failed*'s spec until one starts, with `SSHStore`'s backoff.
+        """Start a fresh store from *failed*'s spec until one starts, with :class:`SSHStore`'s backoff.
 
         Without it, a configured store whose first start fails, as on a network that is not up yet, stays out
         until pynixd restarts (nixidae/nixidae#1789). A store is not opened twice, so each attempt is a new
@@ -828,8 +828,8 @@ class Server:
         """Watch the disk on a short cadence, collect on pressure or schedule.
 
         Over the high watermark a drive starts at once, and the store's target ends it. A drive that ends
-        over the target starts no other until the store changes (`Collector.store_state`). The scheduled pass
-        collects below the watermark at `gc_interval`.
+        over the target starts no other until the store changes (:meth:`Collector.store_state`). The scheduled pass
+        collects below the watermark at :attr:`gc_interval`.
         """
         settings = self.ctx.settings
         log.info(
@@ -882,9 +882,9 @@ class Server:
         """Collect until the store's target, waiting on the cold tier between runs; whether it reached the target.
 
         A run passes until the disk reaches the target or a pass frees nothing on disk
-        (`Collector.run`), so the drive starts another only once the world changed: the cold tier
-        covered what the next run would delete (`_wait_for_cover`). Without a tier the drive ends.
-        At most `gc_drive_max_runs` runs. nixidae/nixidae#1600.
+        (:meth:`Collector.run`), so the drive starts another only once the world changed: the cold tier
+        covered what the next run would delete (:meth:`_wait_for_cover`). Without a tier the drive ends.
+        At most :attr:`gc_drive_max_runs` runs. nixidae/nixidae#1600.
         """
         cap = self.ctx.settings.gc_drive_max_runs
         if not await anyio.to_thread.run_sync(self._over_gc_target):
@@ -902,8 +902,8 @@ class Server:
         """Put the uncovered paths the next pass would delete first in the upload queue, and wait for half.
 
         Each pass plans the whole store, so the drive waits for half the window rather than pass after each
-        path. Answers whether the next pass has covered paths to take: `False` when the window is empty or
-        the tier stopped. A window the uploader covered after the last pass planned answers `True` at once:
+        path. Answers whether the next pass has covered paths to take: ``False`` when the window is empty or
+        the tier stopped. A window the uploader covered after the last pass planned answers ``True`` at once:
         no later upload changes the store's state, so no later drive would take it. nixidae/nixidae#1680.
         """
         settings = self.ctx.settings
@@ -932,7 +932,7 @@ class Server:
         return bool(pending or window.covered) and not uploader.stopped
 
     def _over_gc_target(self) -> bool:
-        """Continue an active drive until the local store reaches its target. A `statvfs`: call it in a thread."""
+        """Continue an active drive until the local store reaches its target. A ``statvfs``: call it in a thread."""
         local = self.ctx.local_store
         target = local.gc_target_usage
         if target is None:
@@ -944,7 +944,7 @@ class Server:
         return total > 0 and used / total > target
 
     def _over_watermark(self) -> bool:
-        """Whether disk pressure currently warrants a bounded pass. A `statvfs`: call it in a thread."""
+        """Whether disk pressure currently warrants a bounded pass. A ``statvfs``: call it in a thread."""
         watermark = self.ctx.settings.gc_high_watermark
         if watermark is None:
             return False
@@ -966,7 +966,7 @@ class Server:
     async def _gc_pass(self, reason: str) -> PynixdCollectGarbageResponse | None:
         """One EXECUTE pass, with the metrics the loop always reports.
 
-        Answers what the pass deleted, or `None` when it deleted nothing:
+        Answers what the pass deleted, or ``None`` when it deleted nothing:
         refused, errored, or planned nothing. The drive uses the answer to
         stop when passes stop freeing.
         """
@@ -1004,7 +1004,7 @@ class Server:
         """Log each upstream operation once when its store goes quiet too long.
 
         Nothing is cut off: a GC or a build may be silent for an hour and be
-        right. The warning and `pynixd state --section upstream` are how a
+        right. The warning and ``pynixd state --section upstream`` are how a
         stalled one gets seen (#93).
         """
         warned: set[tuple[str, str]] = set()
@@ -1062,7 +1062,7 @@ class Server:
 
         Both halves are invisible from outside. A TCP probe on the data port
         passes against a wedged process, because the kernel completes
-        `connect()` from the listen backlog with no help from this code, and it
+        ``connect()`` from the listen backlog with no help from this code, and it
         says nothing at all about the other interfaces.
 
         An interface that was never configured is not reported. Only one that

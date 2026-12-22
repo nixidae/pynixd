@@ -1,7 +1,7 @@
 """What a provisioner hands a builder it launches, as the machine's user data, and at registration. nixidae/nixidae#1198.
 
 A provider whose user data is public seals the ticket: a GitHub Actions
-`workflow_dispatch` input shows on the run's page (nixidae/nixidae#1473).
+``workflow_dispatch`` input shows on the run's page (nixidae/nixidae#1473).
 """
 
 from __future__ import annotations
@@ -23,14 +23,14 @@ from pydantic import BaseModel, ConfigDict
 
 SEALED_PREFIX: Final = "pynixd-ticket-v1:"
 LEASE_COMMAND: Final = "pynixd-lease"
-"""The command the acceptor runs on the builder with a `Lease` as its input."""
+"""The command the acceptor runs on the builder with a :class:`Lease` as its input."""
 KEY_BYTES: Final = crypto_aead_xchacha20poly1305_ietf_KEYBYTES
 _NONCE_BYTES: Final = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
 _TAG_BYTES: Final = crypto_aead_xchacha20poly1305_ietf_ABYTES
 
 
 class JoinTicket(BaseModel):
-    """The builder reads this at each dial (`ReverseInitiatorSettings.join_ticket`)."""
+    """The builder reads this at each dial (:attr:`ReverseInitiatorSettings.join_ticket`)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -52,9 +52,9 @@ class JoinTicket(BaseModel):
 
 
 class Lease(BaseModel):
-    """What the controller tells a builder it admitted by token: `pynixd-lease`, at registration.
+    """What the controller tells a builder it admitted by token: ``pynixd-lease``, at registration.
 
-    The builder writes it to `ReverseInitiatorSettings.idle_lease`, and its idle
+    The builder writes it to :attr:`ReverseInitiatorSettings.idle_lease`, and its idle
     guard then ends the machine shortly after the controller would.
     """
 
@@ -72,7 +72,7 @@ class SealError(ValueError):
 
 
 def ticket_key(text: str) -> bytes:
-    """The shared key from its text form: base64 of `KEY_BYTES` random bytes, as a secret store holds it."""
+    """The shared key from its text form: base64 of :data:`KEY_BYTES` random bytes, as a secret store holds it."""
     try:
         key = base64.b64decode(text.strip(), validate=True)
     except binascii.Error as error:

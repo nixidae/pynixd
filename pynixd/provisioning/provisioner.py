@@ -1,18 +1,18 @@
 """The provisioner: launches builders for waiting builds and ends the ones it no longer needs. nixidae/nixidae#1198.
 
 Each step reads the builds the last scheduling pass left without a store,
-the instances in `PynixdProvisionedInstance`, and asks `decide`. A launch
+the instances in ``PynixdProvisionedInstance``, and asks :func:`decide`. A launch
 writes its row before the provider is called, so a pynixd that dies in
 between finds the row at its next start and ends the machine.
 
-A launched machine gets a `JoinTicket` as its user data. Its builder dials
+A launched machine gets a :class:`JoinTicket` as its user data. Its builder dials
 the reverse acceptor and registers by the ticket's token, once: the
-acceptor calls `join`, and `left` when the builder goes. A builder that
+acceptor calls :meth:`join`, and :meth:`left` when the builder goes. A builder that
 left cannot come back, so its machine ends.
 
 Each step also lists this owner's machines. A machine under an
-interruption notice gives no slot, so `decide` launches its replacement,
-and its builder drains until `NOTICE_MARGIN` before the notice ends: the
+interruption notice gives no slot, so :func:`decide` launches its replacement,
+and its builder drains until :data:`NOTICE_MARGIN` before the notice ends: the
 builds that do not finish go back to the queue. A machine the provider
 ended ends its row.
 
@@ -154,15 +154,15 @@ class Provisioner:
         self._cooldown: dict[str, float] = {}
         """Pools that may not launch yet, and when they may: the provider refused, or machines ended early."""
         self._early_ends: dict[str, int] = {}
-        """Early ends by pool since its last machine ended idle (`EARLY_ENDS`)."""
+        """Early ends by pool since its last machine ended idle (:data:`EARLY_ENDS`)."""
         self._boots: dict[str, float] = {}
-        """The boot of each pool's last machine to register: what `claim` prices."""
+        """The boot of each pool's last machine to register: what :meth:`Scheduler.claim` prices."""
         self._paid_before: dict[str, int] = {}
         """What the last step's backlog paid for, by pool: a change is logged."""
         self._draining: set[str] = set()
         self._group: TaskGroup | None = None
         self._seen: list[tuple[InstanceRow, Held]] = []
-        """What the last step read, for `report`."""
+        """What the last step read, for :meth:`report`."""
         self.launches_held = False
         """Set while a hand-over runs: a machine launched now would be one the successor ends as an orphan."""
 
@@ -189,7 +189,7 @@ class Provisioner:
         taken: Mapping[str, int],
         free: Set[str],
     ) -> str | None:
-        """The pool whose machine *build* waits for, or None; `claiming_pool`, with this provisioner's state."""
+        """The pool whose machine *build* waits for, or None; :func:`claiming_pool`, with this provisioner's state."""
         if self.launches_held or not counts(build):
             return None
         now = self._clock()
@@ -218,7 +218,7 @@ class Provisioner:
 
     @contextlib.asynccontextmanager
     async def tasks(self) -> AsyncIterator[None]:
-        """The group the drains run in; `step` starts none outside it."""
+        """The group the drains run in; :meth:`step` starts none outside it."""
         async with anyio.create_task_group() as group:
             self._group = group
             try:
@@ -243,9 +243,9 @@ class Provisioner:
                     await self._terminate(provider, machine.provider_id)
 
     async def _step(self) -> float:
-        """`step`, or a heartbeat's wait when the store database refuses.
+        """:meth:`step`, or a heartbeat's wait when the store database refuses.
 
-        Contention on `db.sqlite` is expected under a burst of builds, and a
+        Contention on ``db.sqlite`` is expected under a burst of builds, and a
         loop that raises ends the daemon (nixidae/nixidae#1582). A step that
         stops part way leaves what a crash leaves: each row is written before
         its provider call, and the next step reads every row again.
@@ -257,7 +257,7 @@ class Provisioner:
             return self._settings.heartbeat
 
     async def step(self) -> float:
-        """Launch and end what `decide` says; answer how long until a timer could change the answer."""
+        """Launch and end what :func:`decide` says; answer how long until a timer could change the answer."""
         now = self._clock()
         rows = await self._tables.live()
         listed = await self._listed()
@@ -300,7 +300,7 @@ class Provisioner:
         return self._until_next(held, now)
 
     def _paid(self) -> dict[str, int]:
-        """By pool, the machines its backlog pays for (`backlog_machines`). nixidae/nixidae#1740."""
+        """By pool, the machines its backlog pays for (:func:`backlog_machines`). nixidae/nixidae#1740."""
         weighted = [pool for pool in self.pools if pool.claim_weight is not None]
         if not weighted:
             return {}
@@ -340,7 +340,7 @@ class Provisioner:
         return len(await self._tables.live())
 
     def report(self) -> list[ProvisionedRow]:
-        """The machines the last step saw, for `pynixd state`."""
+        """The machines the last step saw, for ``pynixd state``."""
         now = self._clock()
         pools = {pool.name: pool for pool in self.pools}
         return [
@@ -379,7 +379,7 @@ class Provisioner:
 
         A row is written before its launch, so no machine of a launch in flight is untracked. One is left when
         a terminate failed after its row ended, or when a launch that never answered was not found by its tag.
-        Without this, only the next start's `reconcile` or the builder's own idle guard ended it.
+        Without this, only the next start's :meth:`reconcile` or the builder's own idle guard ended it.
         """
         for provider, machine in listed:
             if machine.gone or machine.tags.get(INSTANCE_TAG) in tracked:
@@ -422,7 +422,7 @@ class Provisioner:
         )
 
     def _used(self, store_id: StoreId) -> bool:
-        """Whether the scheduler stopped a single-use builder taking builds (`Scheduler.single_use`)."""
+        """Whether the scheduler stopped a single-use builder taking builds (:attr:`Scheduler.single_use`)."""
         builder = self._scheduler.stores.get(store_id)
         return builder is not None and self._scheduler.single_use(builder) and builder.draining
 

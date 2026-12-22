@@ -1,12 +1,12 @@
 """Which inputs each builder's own substituters hold: what a delegation does not send.
 
-`prepare_build` asks the builder to substitute the input closure first
-(`stream_paths_store_to_store` with `substitute`), and pushes only the rest.
+:meth:`prepare_build` asks the builder to substitute the input closure first
+(:func:`stream_paths_store_to_store` with ``substitute``), and pushes only the rest.
 A price that counts every path the builder lacks counted those too: over three
 days, sg1's estimates summed 183 GB of inputs, and the transfers sent 21 GB.
 nixidae/nixidae#1808.
 
-The builder answers `QuerySubstitutablePaths` itself, with its own
+The builder answers ``QuerySubstitutablePaths`` itself, with its own
 substituters. sg1 took 13 s for 1000 paths cold, and 1 s warm: too slow for a
 scheduling pass. So the pass reads the answers kept here, and asks for the
 paths it does not know in the background. A build priced with unknown paths
@@ -62,7 +62,7 @@ class AnswersSubstitutes(Protocol):
 @dataclass(slots=True)
 class _Store:
     known: dict[StorePath, float | None] = field(default_factory=dict)
-    """Each answered path: `None` when a substituter holds it, else when it was found absent."""
+    """Each answered path: ``None`` when a substituter holds it, else when it was found absent."""
     wanted: set[StorePath] = field(default_factory=set)
     answering: AnswersSubstitutes | None = None
     asking: bool = False
@@ -72,13 +72,13 @@ class _Store:
 
 
 class Substitutes:
-    """The builders' answers to `QuerySubstitutablePaths`, kept across builds and asked for in the background."""
+    """The builders' answers to ``QuerySubstitutablePaths``, kept across builds and asked for in the background."""
 
     def __init__(self, on_learned: Callable[[], None] = lambda: None) -> None:
         self.on_learned = on_learned
         """Called when answers arrive: the scheduler runs a pass that prices the waiting builds again."""
         self.task_group: TaskGroup | None = None
-        """Where the asks run, `Scheduler.workers`; with none, nothing is asked and unknown paths count as sent."""
+        """Where the asks run, :meth:`Scheduler.workers`; with none, nothing is asked and unknown paths count as sent."""
         self._stores: dict[StoreId, _Store] = {}
 
     def split(

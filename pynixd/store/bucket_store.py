@@ -1,6 +1,6 @@
 """BucketStore: pynixd's store whose NARs and narinfos are in a bucket, served as its engine store.
 
-`docs/design/store-architecture.md`, step 9a. A bucket store holds no file on this machine and runs no daemon, so no
+``docs/design/store-architecture.md``, step 9a. A bucket store holds no file on this machine and runs no daemon, so no
 route leads to a daemon, and the store has nothing to route: the engine store answers every operation itself.
 """
 

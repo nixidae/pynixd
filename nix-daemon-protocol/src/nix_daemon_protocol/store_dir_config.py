@@ -1,4 +1,4 @@
-"""Store paths from content, as `store-dir-config.cc` of Nix makes and reads them."""
+"""Store paths from content, as ``store-dir-config.cc`` of Nix makes and reads them."""
 
 from __future__ import annotations
 
@@ -33,21 +33,21 @@ def compress_hash(data: bytes, new_size: int) -> bytes:
 
 
 def text_needs_sha256(name: str, algo: str) -> str:
-    """The refusal of a text address with another algorithm than SHA-256, in the words of `remote-store.cc:363`.
+    """The refusal of a text address with another algorithm than SHA-256, in the words of ``remote-store.cc:363``.
 
-    NIX-DEFECT (#23): the daemon (protocol >= 1.25) parses `text:sha1` and
-    adds the dump; `makeFixedOutputPathFromCA` then asserts SHA-256
-    (`store-dir-config.cc:137`), and the worker aborts. The client reads a
+    NIX-DEFECT (#23): the daemon (protocol >= 1.25) parses ``text:sha1`` and
+    adds the dump; ``makeFixedOutputPathFromCA`` then asserts SHA-256
+    (``store-dir-config.cc:137``), and the worker aborts. The client reads a
     closed connection, not an error. pynixd refuses with the client's own
-    check (`remote-store.cc:363`) instead. Lillecarl/nix#414.
+    check (``remote-store.cc:363``) instead. Lillecarl/nix#414.
     """
     return f"When adding text-hashed data called '{magenta(name)}', only SHA-256 is supported but '{magenta(algo)}' was given"
 
 
 def make_store_path(kind: str, algo: str, digest: bytes, name: str, store_dir: str) -> str:
-    """`StoreDirConfig::makeStorePath`. Like the `StorePath` it makes, it refuses a name `checkName` refuses.
+    """``StoreDirConfig::makeStorePath``. Like the :class:`StorePath` it makes, it refuses a name ``checkName`` refuses.
 
-    The name is bytes read off the wire (`surrogateescape`), and is hashed as those bytes, before `checkName` reads it.
+    The name is bytes read off the wire (``surrogateescape``), and is hashed as those bytes, before ``checkName`` reads it.
     """
     clear = f"{kind}:{algo}:{digest.hex()}:{store_dir}:{name}"
     base = f"{nix32_encode(compress_hash(hashlib.sha256(clear.encode(errors='surrogateescape')).digest(), 20))}-{name}"
@@ -60,7 +60,7 @@ def make_store_path(kind: str, algo: str, digest: bytes, name: str, store_dir: s
 
 
 def _make_type(kind: str, references: Iterable[str], self_reference: bool) -> str:
-    """`makeType` at `store-dir-config.cc:93`. `StorePathSet` is ordered by path."""
+    """``makeType`` at ``store-dir-config.cc:93``. ``StorePathSet`` is ordered by path."""
     parts = [kind, *sorted(references)]
     if self_reference:
         parts.append("self")
@@ -75,7 +75,7 @@ def content_addressed_path(
     *,
     self_reference: bool = False,
 ) -> str:
-    """`makeFixedOutputPathFromCA` at `store-dir-config.cc:129`.
+    """``makeFixedOutputPathFromCA`` at ``store-dir-config.cc:129``.
 
     *references* are the others; a path that refers to itself says so in
     *self_reference*, which a text address cannot.
@@ -101,8 +101,8 @@ def content_addressed_path(
 
 
 def parse_store_path_canonical(path: str) -> StorePath:
-    """`StoreDirConfig::parseStorePathCanonical` (`store-dir-config.cc:34`) of the global store: `canonical_in_store`.
+    """``StoreDirConfig::parseStorePathCanonical`` (``store-dir-config.cc:34``) of the global store: :meth:`~StorePath.canonical_in_store`.
 
-    NixOS/nix#16287: a store path in a derivation has one spelling, so `/nix/store/x/../y` is refused.
+    NixOS/nix#16287: a store path in a derivation has one spelling, so ``/nix/store/x/../y`` is refused.
     """
     return StorePath.canonical_in_store(path, store_dir())

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 class AddBuildLogHandler(Handler):
-    """Server handler for AddBuildLog — admin only (`daemon.cc:1015`)."""
+    """Server handler for AddBuildLog — admin only (``daemon.cc:1015``)."""
 
     op: ClassVar[int] = 45
 
@@ -24,7 +24,7 @@ class AddBuildLogHandler(Handler):
         """Decode the header, refuse a non-admin, then the write router records the log.
 
         The trust check comes before the framed body, as Nix throws before it
-        drains the `FramedSource` (`daemon.cc:1015`). The body then stays
+        drains the ``FramedSource`` (``daemon.cc:1015``). The body then stays
         unread, and the client drops the connection, as it does against Nix.
         """
         req = await read_request(AddBuildLogRequest, ctx.proxy.read_context)

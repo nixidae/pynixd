@@ -1,6 +1,6 @@
 """What an upload to an S3 binary cache writes: the NAR object, its parts, and the narinfo.
 
-The layout is Nix's (`binary-cache-store.cc:addToStoreCommon`), so stock Nix reads the bucket. One
+The layout is Nix's (``binary-cache-store.cc:addToStoreCommon``), so stock Nix reads the bucket. One
 difference: the NAR object is named by the NAR hash, not the file hash. The NAR hash is known before
 the upload starts, so the compressed NAR streams to the bucket in parts and needs no spool to learn
 its own name. Two paths with one NAR share one object.
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from ..config import NarCompression as Compression
 
 EXTENSION: Final[dict[Compression, str]] = {"zstd": ".zst", "xz": ".xz", "none": ""}
-"""`nar/<hash>.nar` and this, as `addToStoreCommon` names the file (`binary-cache-store.cc:197`)."""
+"""``nar/<hash>.nar`` and this, as ``addToStoreCommon`` names the file (``binary-cache-store.cc:197``)."""
 
 MIN_PART: Final = 5 * 1024 * 1024
 """S3's and R2's smallest part but the last."""
@@ -66,7 +66,7 @@ class _Identity:
 
 
 def compressor(compression: Compression) -> _Compressor:
-    """A streaming compressor for *compression*, as Nix's `makeCompressionSink` picks one."""
+    """A streaming compressor for *compression*, as Nix's ``makeCompressionSink`` picks one."""
     if compression == "zstd":
         return zstd.ZstdCompressor(level=3).compressobj()
     if compression == "xz":
@@ -75,7 +75,7 @@ def compressor(compression: Compression) -> _Compressor:
 
 
 def nar_object(info: ValidPathInfo, compression: Compression) -> str:
-    """The NAR object's key under the cache prefix: `nar/<NAR hash>.nar` and the extension."""
+    """The NAR object's key under the cache prefix: ``nar/<NAR hash>.nar`` and the extension."""
     digest = nar_hash_for_a_fingerprint(info.info.nar_hash).removeprefix("sha256:")
     return f"nar/{digest}.nar{EXTENSION[compression]}"
 
@@ -84,7 +84,7 @@ def part_size(nar_size: int, chunk_size: int) -> int:
     """The size of every part but the last.
 
     R2 refuses an upload whose parts before the last differ in size, so one size holds for the whole
-    upload. It must fit the compressed NAR in `MAX_PARTS` before the size is known: zstd and xz grow
+    upload. It must fit the compressed NAR in :data:`MAX_PARTS` before the size is known: zstd and xz grow
     data that does not compress by well under 1 %, so the bound is the NAR size and a margin.
     """
     bound = nar_size + nar_size // 64 + MIN_PART
@@ -115,7 +115,7 @@ class Parts:
 
 
 class FileDigest:
-    """The `FileHash` and `FileSize` of the compressed NAR, counted as it streams."""
+    """The ``FileHash`` and ``FileSize`` of the compressed NAR, counted as it streams."""
 
     def __init__(self) -> None:
         self._sha256 = hashlib.sha256()
@@ -131,9 +131,9 @@ class FileDigest:
 
 
 def narinfo_text(info: ValidPathInfo, *, url: str, compression: str, file_hash: str, file_size: int) -> str:
-    """`NarInfo::to_string` (`nar-info.cc:108`): its fields, order and hash forms.
+    """``NarInfo::to_string`` (``nar-info.cc:108``): its fields, order and hash forms.
 
-    `References:` is written when empty too, as Nix writes it. Every `Sig:` of *info* stays.
+    ``References:`` is written when empty too, as Nix writes it. Every ``Sig:`` of *info* stays.
     """
     lines = [
         f"StorePath: {info.path}",
@@ -154,12 +154,12 @@ def narinfo_text(info: ValidPathInfo, *, url: str, compression: str, file_hash: 
 
 
 def cache_info_text(store_dir: str) -> str:
-    """What `BinaryCacheStore::init` writes into a cache that has no `nix-cache-info` (`binary-cache-store.cc:50`)."""
+    """What ``BinaryCacheStore::init`` writes into a cache that has no ``nix-cache-info`` (``binary-cache-store.cc:50``)."""
     return f"StoreDir: {store_dir}\n"
 
 
 def complete_body(etags: list[str]) -> bytes:
-    """The `CompleteMultipartUpload` request: each part's number and ETag, in order."""
+    """The ``CompleteMultipartUpload`` request: each part's number and ETag, in order."""
     root = ElementTree.Element("CompleteMultipartUpload", xmlns=_S3_XMLNS)
     for number, etag in enumerate(etags, start=1):
         part = ElementTree.SubElement(root, "Part")
@@ -178,7 +178,7 @@ def _child_text(root: ElementTree.Element, name: str) -> str | None:
 
 
 def upload_id(body: bytes) -> str:
-    """The `UploadId` of a `CreateMultipartUpload` answer; `ValueError` when it has none."""
+    """The ``UploadId`` of a ``CreateMultipartUpload`` answer; :exc:`ValueError` when it has none."""
     found = _child_text(ElementTree.fromstring(body), "UploadId")
     if not found:
         raise ValueError(f"CreateMultipartUpload answered no UploadId: {body[:200]!r}")
@@ -186,7 +186,7 @@ def upload_id(body: bytes) -> str:
 
 
 def list_page(body: bytes) -> tuple[list[str], str | None]:
-    """The keys of one `ListObjectsV2` answer, and the token of the next page; `None` on the last page."""
+    """The keys of one ``ListObjectsV2`` answer, and the token of the next page; ``None`` on the last page."""
     root = ElementTree.fromstring(body)
     keys = [key for child in root if _local(child.tag) == "Contents" and (key := _child_text(child, "Key"))]
     if _child_text(root, "IsTruncated") != "true":
@@ -198,9 +198,9 @@ def list_page(body: bytes) -> tuple[list[str], str | None]:
 
 
 def error_of(body: bytes) -> str | None:
-    """`Code: Message` when *body* is an S3 `<Error>` document, else `None`.
+    """``Code: Message`` when *body* is an S3 ``<Error>`` document, else ``None``.
 
-    `CompleteMultipartUpload` can answer 200 and still fail: the error is in the body.
+    ``CompleteMultipartUpload`` can answer 200 and still fail: the error is in the body.
     """
     if not body.strip():
         return None

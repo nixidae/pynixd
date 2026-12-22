@@ -1,7 +1,7 @@
 """The parts of build pods that need no Kubernetes client: the farm's inputs, and what a pod's answer means.
 
-`execution` and `builders` read these on every daemon. `build_pods` loads
-`kr8s` and `asyncssh`, so a daemon that runs no build pod imports them from
+:mod:`execution` and :mod:`builders` read these on every daemon. :mod:`build_pods` loads
+:mod:`kr8s` and :mod:`asyncssh`, so a daemon that runs no build pod imports them from
 here only.
 """
 
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 FARM_ROOT_NAME: Final = "pynixd-build-inputs"
-"""The name of the text path whose closure is a build pod's farm (`BuildPodFarmSpec`)."""
+"""The name of the text path whose closure is a build pod's farm (:class:`BuildPodFarmSpec`)."""
 
 
 def farm_references(request: BuildDerivationRequest, template_paths: frozenset[str]) -> frozenset[str]:
@@ -34,7 +34,7 @@ RUNNER_ROOT_NAME: Final = "pynixd-runner-inputs"
 
 def runner_references(request: BuildDerivationRequest, shell: str | None) -> frozenset[str]:
     """What the runner's store holds the closure of, as Nix's sandbox does: the build's inputs, and the store path
-    of its shell (`chroot-derivation-builder.cc:52`, `derivation-building-goal.cc:951`)."""
+    of its shell (``chroot-derivation-builder.cc:52``, ``derivation-building-goal.cc:951``)."""
     inputs = {str(StorePath(str(path)).with_store_prefix()) for path in request.derivation.input_srcs}
     return frozenset(inputs | ({shell} if shell is not None else set()))
 
@@ -45,7 +45,7 @@ def farm_text(references: frozenset[str]) -> str:
 
 
 class PodUnplaced(InfrastructureError):
-    """No node took the pod in `schedule_seconds`."""
+    """No node took the pod in :attr:`schedule_seconds`."""
 
 
 class PodDisrupted(InfrastructureError):

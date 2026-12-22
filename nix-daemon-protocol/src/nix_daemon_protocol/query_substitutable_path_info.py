@@ -1,7 +1,7 @@
 """QuerySubstitutablePathInfo operation — WireRequest/WireResponse types.
 
-This is the singular form of `QuerySubstitutablePathInfos`. A store that uses
-a daemon as one of its substituters asks it, at `daemon.cc:851`. The response
+This is the singular form of ``QuerySubstitutablePathInfos``. A store that uses
+a daemon as one of its substituters asks it, at ``daemon.cc:851``. The response
 carries no path, because the request named one.
 
 pynixd knew no codec for it, and an unknown operation desynced the wire.
@@ -20,7 +20,7 @@ from .wire_ops import WireRequest, WireResponse
 class UnkeyedSubstitutablePathInfo(WireModel):
     """What one substituter knows about the path that the request named.
 
-    Wire order follows `daemon.cc:862`: the deriver, the references, the
+    Wire order follows ``daemon.cc:862``: the deriver, the references, the
     download size and the NAR size.
     """
 

@@ -1,4 +1,4 @@
-"""The output of an action's derivation as an `ActionResult`. These block."""
+"""The output of an action's derivation as an :class:`ActionResult`. These block."""
 
 from __future__ import annotations
 
@@ -18,13 +18,13 @@ if TYPE_CHECKING:
     from .blobs import Blobs
 
 INLINE_BYTES: Final = 64 * 1024
-"""The most of stdout or stderr that an `ActionResult` carries itself."""
+"""The most of stdout or stderr that an :class:`ActionResult` carries itself."""
 TIMEOUT: Final = "timeout"
 """What the runner writes for the exit status of a command that took longer than it may."""
 
 
 class Collector:
-    """Stages each file of the outputs as a blob, and says what `ActionResult` names it."""
+    """Stages each file of the outputs as a blob, and says what :class:`ActionResult` names it."""
 
     def __init__(self, blobs: Blobs) -> None:
         self._blobs = blobs
@@ -74,7 +74,7 @@ class Collector:
         return result
 
     def _directory(self, name: str, path: Path, *, separate: bool) -> re_pb2.OutputDirectory:
-        """*separate* stores each `Directory` too."""
+        """*separate* stores each :class:`Directory` too."""
         parents: list[bytes] = []
         """Each directory once, a child before its parents."""
         seen: set[bytes] = set()

@@ -1,4 +1,4 @@
-"""The statements over `PynixdProvisionedInstance`, the builder machines the provisioner started. nixidae/nixidae#1198."""
+"""The statements over ``PynixdProvisionedInstance``, the builder machines the provisioner started. nixidae/nixidae#1198."""
 
 from __future__ import annotations
 

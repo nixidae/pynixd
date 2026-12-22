@@ -1,20 +1,20 @@
-"""NAR to and from the file system, streamed, as Nix's `archive.cc` does.
+"""NAR to and from the file system, streamed, as Nix's ``archive.cc`` does.
 
-`dump_path` is `SourceAccessor::dumpPath` (`archive.cc:44`): entries sorted
-by their bytes, `executable` when the owner may execute a regular file, and
-nothing else of the metadata. `restore_path` is `parseDump` into a
-`RestoreSink` (`archive.cc:177`, `fs-sink.cc:146-328`): it checks the grammar
-as Nix does, creates every file with `O_EXCL`, and gives an executable file
+:func:`dump_path` is ``SourceAccessor::dumpPath`` (``archive.cc:44``): entries sorted
+by their bytes, ``executable`` when the owner may execute a regular file, and
+nothing else of the metadata. :func:`restore_path` is ``parseDump`` into a
+``RestoreSink`` (``archive.cc:177``, ``fs-sink.cc:146-328``): it checks the grammar
+as Nix does, creates every file with ``O_EXCL``, and gives an executable file
 all three execute bits. Neither holds a whole NAR or a whole file in memory.
 
 Both are synchronous: the work is file system calls. An async caller runs
-them on a worker thread. `nar.py` holds the in-memory tree, for test NARs.
+them on a worker thread. ``nar.py`` holds the in-memory tree, for test NARs.
 
-`use-case-hack` (`archive.cc:23`) is one setting of the process, as in Nix,
+``use-case-hack`` (``archive.cc:23``) is one setting of the process, as in Nix,
 because the Nix in this process applies it through its own global: the two
 must agree on each name. On a case-insensitive file system, a restore gives
-a name that equals an earlier one under `strcasecmp` the suffix
-`~nix~case~hack~N`, and a dump removes it again.
+a name that equals an earlier one under ``strcasecmp`` the suffix
+``~nix~case~hack~N``, and a dump removes it again.
 """
 
 from __future__ import annotations
@@ -55,12 +55,12 @@ _CHUNK = 64 * 1024
 
 
 CASE_HACK_SUFFIX = b"~nix~case~hack~"
-"""`caseHackSuffix`, `archive.hh:83`."""
+"""``caseHackSuffix``, ``archive.hh:83``."""
 
 
 @dataclass(slots=True)
 class ArchiveSettings:
-    """`ArchiveSettings` (`archive.cc:17`). The engine sets it from the store's Nix settings."""
+    """:class:`ArchiveSettings` (``archive.cc:17``). The engine sets it from the store's Nix settings."""
 
     use_case_hack: bool = sys.platform == "darwin"
 
@@ -94,7 +94,7 @@ def dump_path(path: Path) -> Generator[bytes]:
             yield from contents(at)
         elif stat.S_ISDIR(st.st_mode):
             out.extend(_string(b"directory"))
-            for name, on_disk in sorted(_unhacked(at).items()):
+            for name, on_disk in sorted(nar_names(at).items()):
                 out.extend(_string(b"entry") + _string(b"(") + _string(b"name") + _string(name) + _string(b"node"))
                 yield from node(os.path.join(at, on_disk), depth + 1)
                 out.extend(_string(b")"))
@@ -125,11 +125,11 @@ def dump_path(path: Path) -> Generator[bytes]:
 
 
 _UNHACKED_INVALID: Final = {b"": "cannot be empty", b".": "cannot be '.'", b"..": "cannot be '..'"}
-"""What removing the suffix alone can leave, with `BadFilename::describe`'s words (`filename.cc`)."""
+"""What removing the suffix alone can leave, with ``BadFilename::describe``'s words (``filename.cc``)."""
 
 
-def _unhacked(at: bytes) -> dict[bytes, bytes]:
-    """Each entry of the directory *at* by its NAR name, to its name on disk (`archive.cc:86-101`)."""
+def nar_names(at: bytes) -> dict[bytes, bytes]:
+    """Each entry of the directory *at* by its NAR name, to its name on disk (``archive.cc:86-101``)."""
     names = os.listdir(at)
     if not archive_settings.use_case_hack:
         return {name: name for name in names}
@@ -148,10 +148,10 @@ def _unhacked(at: bytes) -> dict[bytes, bytes]:
 
 
 def nar_sha256(path: Path) -> hashlib._Hash:
-    """The SHA-256 of *path*'s NAR, as `hashPath(..., NixArchive, SHA256)` of Nix computes it.
+    """The SHA-256 of *path*'s NAR, as ``hashPath(..., NixArchive, SHA256)`` of Nix computes it.
 
-    `optimiseStore` reads it in Nix32 (`.links` entry names) and `verifyStore`
-    in Base16 (the `narHash` column), so the caller takes the digest in the
+    ``optimiseStore`` reads it in Nix32 (``.links`` entry names) and ``verifyStore``
+    in Base16 (the ``narHash`` column), so the caller takes the digest in the
     form it needs.
     """
     digest = hashlib.sha256()
@@ -161,25 +161,25 @@ def nar_sha256(path: Path) -> hashlib._Hash:
 
 
 INLINE_LINK_LIMIT: Final = 64 * 1024
-"""The largest file a restore holds in memory to look up in `.links` before it writes a byte.
+"""The largest file a restore holds in memory to look up in ``.links`` before it writes a byte.
 
-On dynhetz 98% of the duplicate copies under `.links` are this size or smaller (nixidae/nixidae#1937)."""
+On dynhetz 98% of the duplicate copies under ``.links`` are this size or smaller (nixidae/nixidae#1937)."""
 
 
 @dataclass(slots=True)
 class InlineLinks:
-    """What a restore into a store with `auto-optimise-store` did about `.links`.
+    """What a restore into a store with ``auto-optimise-store`` did about ``.links``.
 
-    A file of at most `INLINE_LINK_LIMIT` bytes and a symlink are looked up in *links_dir* before they are
+    A file of at most :data:`INLINE_LINK_LIMIT` bytes and a symlink are looked up in *links_dir* before they are
     created: a hit becomes a hard link to the entry, and its bytes are never written. Every other file is
-    hashed as it is written, and `missed` keeps its link name, so the placement links it without reading it
-    again. A restore only reads `.links`: it runs before the NAR hash is checked, and an entry a failed
+    hashed as it is written, and :attr:`missed` keeps its link name, so the placement links it without reading it
+    again. A restore only reads ``.links``: it runs before the NAR hash is checked, and an entry a failed
     import made would have no store file for a collection to find it by.
     """
 
     links_dir: bytes
     missed: dict[bytes, str] = field(default_factory=dict)
-    """Each created file or symlink, by its path below the restored root (`b""` for the root), to its link name."""
+    """Each created file or symlink, by its path below the restored root (``b""`` for the root), to its link name."""
     hits: int = 0
     hit_bytes: int = 0
 
@@ -187,8 +187,8 @@ class InlineLinks:
 def restore_path(dest: Path, read: Callable[[int], bytes], links: InlineLinks | None = None) -> None:
     """Unpack the NAR that *read* gives into *dest*, which must not exist.
 
-    `RestoreSink` (`fs-sink.cc:146-328`) over `nar_parse`'s entries. It reads no byte past the NAR's end.
-    With *links* it shares content with `.links` as `InlineLinks` says.
+    ``RestoreSink`` (``fs-sink.cc:146-328``) over :mod:`nar_parse`'s entries. It reads no byte past the NAR's end.
+    With *links* it shares content with ``.links`` as :class:`InlineLinks` says.
     """
     at = os.fsencode(dest)
     root_length = len(at)
@@ -212,12 +212,12 @@ def restore_path(dest: Path, read: Callable[[int], bytes], links: InlineLinks | 
                     at = os.path.join(directory.path, name)
                 case Regular(executable=executable, size=size):
                     if links is None:
-                        open_nodes.append(_create(at, executable=executable))
+                        open_nodes.append(create_file(at, executable=executable))
                     elif size <= INLINE_LINK_LIMIT:
                         open_nodes.append(_HeldFile(at, executable, size))
                     else:
-                        created = _create(at, executable=executable)
-                        open_nodes.append(_HashedFile(at, created, _file_hasher(executable, size), size))
+                        created = create_file(at, executable=executable)
+                        open_nodes.append(_HashedFile(at, created, file_hasher(executable, size), size))
                 case Contents(data=data):
                     file = open_nodes[-1]
                     if file is None or isinstance(file, _OpenDirectory):
@@ -227,7 +227,7 @@ def restore_path(dest: Path, read: Callable[[int], bytes], links: InlineLinks | 
                     if links is None:
                         os.symlink(target, at)
                     else:
-                        _place_held(at, _symlink_name(target), len(target), links, held_names, root_length, target)
+                        _place_held(at, symlink_name(target), len(target), links, held_names, root_length, target)
                     open_nodes.append(None)
                 case End():
                     node = open_nodes.pop()
@@ -240,7 +240,7 @@ def restore_path(dest: Path, read: Callable[[int], bytes], links: InlineLinks | 
                         node.file.close()
                         if links is None:
                             raise TypeError("a hashed file without `.links`")
-                        node.hasher.update(_file_trailer(node.size))
+                        node.hasher.update(file_trailer(node.size))
                         links.missed[node.at[root_length:]] = nix32_encode(node.hasher.digest())
                     elif node is not None and not isinstance(node, _OpenDirectory):
                         node.close()
@@ -282,29 +282,31 @@ _CLOSE: Final = _string(b")")
 _SYMLINK_HEAD: Final = b"".join(map(_string, (NAR_MAGIC, b"(", b"type", b"symlink", b"target")))
 
 
-def _file_hasher(executable: bool, size: int) -> hashlib._Hash:
-    """SHA-256 over the single-file NAR of a file, up to its first byte: what `optimise.link_name` hashes."""
+def file_hasher(executable: bool, size: int) -> hashlib._Hash:
+    """SHA-256 over the single-file NAR of a file, up to its first byte: what :func:`optimise.link_name` hashes."""
     return hashlib.sha256(_REGULAR_HEAD + (_EXECUTABLE if executable else b"") + _CONTENTS + struct.pack("<Q", size))
 
 
-def _file_trailer(size: int) -> bytes:
+def file_trailer(size: int) -> bytes:
+    """What :func:`file_hasher` takes after the file's *size* bytes, to end the single-file NAR."""
     return b"\0" * (-size % 8) + _CLOSE
 
 
 def _file_name(executable: bool, size: int, pieces: Iterable[bytes]) -> str:
-    hasher = _file_hasher(executable, size)
+    hasher = file_hasher(executable, size)
     for piece in pieces:
         hasher.update(piece)
-    hasher.update(_file_trailer(size))
+    hasher.update(file_trailer(size))
     return nix32_encode(hasher.digest())
 
 
-def _symlink_name(target: bytes) -> str:
+def symlink_name(target: bytes) -> str:
+    """The ``.links`` name of a symlink to *target*."""
     return nix32_encode(hashlib.sha256(_SYMLINK_HEAD + _string(target) + _CLOSE).digest())
 
 
 _HIT_REFUSED: Final = frozenset({errno.ENOENT, errno.EMLINK, errno.ENOSPC})
-"""Why a hard link to a `.links` entry fails and the restore writes the bytes instead: a collector removed the
+"""Why a hard link to a ``.links`` entry fails and the restore writes the bytes instead: a collector removed the
 entry, the entry holds the most links the file system allows (empty files reach it), or the directory is full."""
 
 
@@ -317,7 +319,7 @@ def _place_held(  # noqa: PLR0913 -- one node's coordinates and the restore's st
     root_length: int,
     content: _HeldFile | bytes,
 ) -> None:
-    """A small file or symlink: a hard link to its `.links` entry or to its first copy in this NAR, else created."""
+    """A small file or symlink: a hard link to its ``.links`` entry or to its first copy in this NAR, else created."""
     is_symlink = isinstance(content, bytes)
     entry = os.path.join(links.links_dir, name.encode())
     try:
@@ -325,24 +327,26 @@ def _place_held(  # noqa: PLR0913 -- one node's coordinates and the restore's st
     except FileNotFoundError:
         st = None
     # A wrong size or type is a corrupt entry; the placement replaces it (`optimise_path`).
-    if st is not None and st.st_size == size and stat.S_ISLNK(st.st_mode) == is_symlink and _link(entry, at):
+    if st is not None and st.st_size == size and stat.S_ISLNK(st.st_mode) == is_symlink and link_entry(entry, at):
         links.hits += 1
         links.hit_bytes += size
         return
     first = held_names.get(name)
-    if first is not None and _link(first, at):
+    if first is not None and link_entry(first, at):
         return
     if isinstance(content, bytes):
         os.symlink(content, at)
     else:
-        with _create(at, executable=content.executable) as file:
+        with create_file(at, executable=content.executable) as file:
             for piece in content.pieces:
                 file.write(piece)
     held_names[name] = at
     links.missed[at[root_length:]] = name
 
 
-def _link(existing: bytes, at: bytes) -> bool:
+def link_entry(existing: bytes, at: bytes) -> bool:
+    """Hard-link *existing* at *at*; ``False`` when the file system refuses the link for a reason
+    :data:`_HIT_REFUSED` names, so the caller writes the bytes instead."""
     try:
         os.link(existing, at, follow_symlinks=False)
     except OSError as error:
@@ -356,11 +360,12 @@ def _link(existing: bytes, at: bytes) -> bool:
 class _OpenDirectory:
     path: bytes
     seen: dict[bytes, tuple[bytes, int]] = field(default_factory=dict)
-    """`CaseInsensitiveCompare` (`archive.cc:170`): `strcasecmp`, which folds ASCII alone, as `bytes.lower`.
+    """``CaseInsensitiveCompare`` (``archive.cc:170``): ``strcasecmp``, which folds ASCII alone, as :meth:`bytes.lower`.
     The key is the folded name, the value the first spelling and its collision count."""
 
 
-def _create(at: bytes, *, executable: bool) -> BinaryIO:
+def create_file(at: bytes, *, executable: bool) -> BinaryIO:
+    """A new file at *at*, open to write, as ``RestoreSink`` creates it; *executable* gives it every execute bit."""
     # O_EXCL with O_CREAT follows no symlink in the last component (`fs-sink.cc:268`).
     fd = os.open(at, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o666)
     if executable:
@@ -373,7 +378,7 @@ def _create(at: bytes, *, executable: bool) -> BinaryIO:
 
 
 FICLONE: Final = 0x40049409
-"""`_IOW(0x94, 9, int)` from `linux/fs.h`: the target shares every extent of the source."""
+"""``_IOW(0x94, 9, int)`` from ``linux/fs.h``: the target shares every extent of the source."""
 
 _COPY_REFUSED: Final = frozenset(
     {
@@ -390,22 +395,22 @@ _COPY_REFUSED: Final = frozenset(
         errno.ENOENT,
     }
 )
-"""What `copy_file_range` answers when it cannot copy these two files at all, before the first byte.
+"""What :func:`os.copy_file_range` answers when it cannot copy these two files at all, before the first byte.
 
-coreutils 9.12 `is_CLONENOTSUP` (`copy-file-data.c:92`), plus `ENOENT`, seen over CIFS (`:171`).
-`EPERM` is a seccomp filter that refuses the call; a read and a write still work."""
+coreutils 9.12 ``is_CLONENOTSUP`` (``copy-file-data.c:92``), plus :data:`errno.ENOENT`, seen over CIFS (``:171``).
+:data:`errno.EPERM` is a seccomp filter that refuses the call; a read and a write still work."""
 
 _COPY_CHUNK: Final = 1 << 30
-"""coreutils' `copy_max`, a multiple of every block size."""
+"""coreutils' ``copy_max``, a multiple of every block size."""
 
 
 def copy_path(src: Path, dest: Path) -> None:
-    """What `restore_path(dest, dump_path(src))` makes, with each file's bytes copied by the kernel.
+    """What ``restore_path(dest, dump_path(src))`` makes, with each file's bytes copied by the kernel.
 
     The same file types, modes and symlinks as the restore, so the copy's NAR is the source's.
-    A file's bytes go the way coreutils' `cp --reflink=auto` takes them: a clone that shares
-    the extents, then `copy_file_range`, then a read and a write. Measured by
-    `internal.tests.copy-offload` (310 MB, cold cache, against the NAR stream): btrfs 21% and XFS 37%
+    A file's bytes go the way coreutils' ``cp --reflink=auto`` takes them: a clone that shares
+    the extents, then :func:`os.copy_file_range`, then a read and a write. Measured by
+    ``internal.tests.copy-offload`` (310 MB, cold cache, against the NAR stream): btrfs 21% and XFS 37%
     faster with 1% of the space, ext4 12% faster. Blocking: call it from a worker thread.
 
     With the case hack, the entries go through a NAR, which renames them as a restore does.
@@ -417,7 +422,7 @@ def copy_path(src: Path, dest: Path) -> None:
 
 
 class _PieceReader:
-    """The `read` that `restore_path` takes, over `dump_path`'s pieces."""
+    """The ``read`` that :func:`restore_path` takes, over :func:`dump_path`'s pieces."""
 
     def __init__(self, pieces: Iterable[bytes]) -> None:
         self._pieces = iter(pieces)
@@ -465,7 +470,7 @@ def _copy_file(src: bytes, dest: bytes, *, executable: bool) -> None:
 
 
 def copy_file_data(src_fd: int, dest_fd: int) -> None:
-    """Every byte of *src_fd* into the empty *dest_fd*: a clone, else `copy_file_range`, else read and write."""
+    """Every byte of *src_fd* into the empty *dest_fd*: a clone, else :func:`os.copy_file_range`, else read and write."""
     try:
         fcntl.ioctl(dest_fd, FICLONE, src_fd)
     except OSError as exc:
@@ -498,7 +503,7 @@ def copy_file_data(src_fd: int, dest_fd: int) -> None:
 
 
 def _case_hacked(name: bytes, seen: dict[bytes, tuple[bytes, int]]) -> bytes:
-    """*name* as `parse` writes it with `use-case-hack` (`archive.cc:256-270`)."""
+    """*name* as ``parse`` writes it with ``use-case-hack`` (``archive.cc:256-270``)."""
     key = name.lower()
     if key not in seen:
         seen[key] = (name, 0)

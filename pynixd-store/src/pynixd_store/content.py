@@ -1,8 +1,8 @@
-"""Where a store's bytes are: the part of an engine store that holds the files (`docs/design/store-architecture.md`).
+"""Where a store's bytes are: the part of an engine store that holds the files (``docs/design/store-architecture.md``).
 
-The engine (`StoreEngine`) runs add, register, GC and verify; a content answers where each path's bytes are.
+The engine (:class:`StoreEngine`) runs add, register, GC and verify; a content answers where each path's bytes are.
 A content reads the catalog through the engine it is attached to, at the time of each call: the engine's owner
-replaces `engine.db` at start, after the content exists.
+replaces :attr:`engine.db` at start, after the content exists.
 """
 
 from __future__ import annotations
@@ -31,14 +31,14 @@ if TYPE_CHECKING:
 
     from .drv_parser import Derivation
     from .engine import Report, StoreEngine
+    from .payload import Payload
     from .register import DrvReader
-    from .source import Source
     from .store_layout import StoreLayout
 
 
 @dataclass(frozen=True, slots=True)
 class PutOptions:
-    """A session's overrides of how files are placed; `None` reads the store's setting. A bucket has no files."""
+    """A session's overrides of how files are placed; ``None`` reads the store's setting. A bucket has no files."""
 
     ignored_acls: frozenset[str] = add.IGNORED_ACLS
     auto_optimise: bool | None = None
@@ -47,7 +47,7 @@ class PutOptions:
 
 @dataclass(frozen=True, slots=True)
 class Placed:
-    """What a `put` stored: the info to register, and how registration reads a `.drv` it stored (`None`: on disk)."""
+    """What a :meth:`put` stored: the info to register, and how registration reads a ``.drv`` it stored (``None``: on disk)."""
 
     info: ValidPathInfo
     read: DrvReader | None = None
@@ -68,9 +68,9 @@ class Content(Protocol):
         ...
 
     def put(
-        self, info: ValidPathInfo, source: Source, *, repair: bool, valid: bool, options: PutOptions, tree: Path | None
+        self, info: ValidPathInfo, payload: Payload, *, repair: bool, valid: bool, options: PutOptions
     ) -> AbstractAsyncContextManager[Placed]:
-        """Store and check *info*'s bytes from *source*, or from the files at *tree*, under `hold`.
+        """Store and check *info*'s bytes from *payload*, under :meth:`hold`.
 
         *valid* is the engine's answer under the lock: the add repairs a valid path. The engine registers the
         path in the body. A body that raises leaves no bytes that a later add or the sweep cannot remove.
@@ -82,18 +82,18 @@ class Content(Protocol):
         ...
 
     async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
-        """Run *merge*, which commits *sigs* into the signatures of *path*; `False` for no valid path.
+        """Run *merge*, which commits *sigs* into the signatures of *path*; ``False`` for no valid path.
 
         A content whose readers see the signatures shows them the merged info.
         """
         ...
 
     def nar(self, path: StorePath | str) -> AsyncGenerator[bytes]:
-        """The NAR of valid *path* (`Store::narFromPath`)."""
+        """The NAR of valid *path* (``Store::narFromPath``)."""
         ...
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
-        """The parsed `.drv` of *drv_path*, or `None` when the content holds none."""
+        """The parsed ``.drv`` of *drv_path*, or ``None`` when the content holds none."""
         ...
 
     async def contents_good(self, path: str, expected: bytes) -> bool:
@@ -101,21 +101,21 @@ class Content(Protocol):
         ...
 
     async def entries(self) -> list[str]:
-        """The names the collector's walk reads (`gc.cc:829`)."""
+        """The names the collector's walk reads (``gc.cc:829``)."""
         ...
 
     async def present(self) -> set[str]:
-        """The base names whose bytes are there now, for `verifyStore`'s existence pass (`local-store.cc:1388`)."""
+        """The base names whose bytes are there now, for ``verifyStore``'s existence pass (``local-store.cc:1388``)."""
         ...
 
     async def check_links(self, report: Report, *, repair: bool) -> bool:
-        """The link-hash pass of `verifyStore` (`local-store.cc:1394`); whether it found an error."""
+        """The link-hash pass of ``verifyStore`` (``local-store.cc:1394``); whether it found an error."""
         ...
 
     async def hash_of(self, path: str) -> tuple[str, int]:
         """The SHA-256 of *path*'s NAR as hex, and its size, read again from the bytes.
 
-        `OSError` or `BucketObjectGone` when the bytes are lost: verify reports it and goes on.
+        :exc:`OSError` or :exc:`BucketObjectGone` when the bytes are lost: verify reports it and goes on.
         """
         ...
 
@@ -124,14 +124,14 @@ class Content(Protocol):
         ...
 
     async def remove(self, base_name: str, shared: dict[int, int] | None = None) -> int:
-        """Delete the bytes of one name; the bytes freed (`LocalStore::deleteStorePath`).
+        """Delete the bytes of one name; the bytes freed (``LocalStore::deleteStorePath``).
 
-        *shared* gets the inode of each deleted file with more than one link (`collect.delete_path`).
+        *shared* gets the inode of each deleted file with more than one link (:func:`collect.delete_path`).
         """
         ...
 
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
-        """Keep *drv*'s build log (`LocalStore::addBuildLog`)."""
+        """Keep *drv*'s build log (``LocalStore::addBuildLog``)."""
         ...
 
     async def recover(self, since: int) -> tuple[list[str], list[str]]:
@@ -141,7 +141,7 @@ class Content(Protocol):
     async def optimise(
         self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None
     ) -> hard_links.OptimiseStats:
-        """Share the bytes that two paths hold alike (`LocalStore::optimiseStore`)."""
+        """Share the bytes that two paths hold alike (``LocalStore::optimiseStore``)."""
         ...
 
     async def collected(self, report: Report) -> None:
@@ -150,10 +150,10 @@ class Content(Protocol):
 
 
 async def dump_tree(tree: Path) -> AsyncGenerator[bytes]:
-    """The NAR of the files at *tree* (`Store::narFromPath`, `store-api.cc:385`).
+    """The NAR of the files at *tree* (``Store::narFromPath``, ``store-api.cc:385``).
 
     Each piece is read on a worker thread, one hop per piece of about 64 KiB. A thread that fed a queue would
-    need a task group across the `yield`, which an async generator cannot hold.
+    need a task group across the ``yield``, which an async generator cannot hold.
     """
     pieces = nar_fs.dump_path(tree)
     try:
@@ -179,7 +179,7 @@ class Attached:
 
 
 class DiskContent(Attached):
-    """A store directory on this machine, as Nix's `LocalStore` keeps it."""
+    """A store directory on this machine, as Nix's ``LocalStore`` keeps it."""
 
     keeps_files = True
 
@@ -195,7 +195,7 @@ class DiskContent(Attached):
 
     @asynccontextmanager
     async def hold(self, path: str) -> AsyncIterator[None]:
-        """Nix's lock file beside the path. A body that raises keeps the file; Nix's `PathLocks` does the same."""
+        """Nix's lock file beside the path. A body that raises keeps the file; Nix's ``PathLocks`` does the same."""
         lock = add.PathLock(self.layout.real_path(path))
         await lock.acquire_async()
         done = False
@@ -207,13 +207,13 @@ class DiskContent(Attached):
 
     @asynccontextmanager
     async def put(
-        self, info: ValidPathInfo, source: Source, *, repair: bool, valid: bool, options: PutOptions, tree: Path | None
+        self, info: ValidPathInfo, payload: Payload, *, repair: bool, valid: bool, options: PutOptions
     ) -> AsyncIterator[Placed]:
-        """Restore the NAR, or copy *tree*, to a temporary, check it, and rename it into place (`add.one_unit`)."""
+        """Make the files from *payload* in a temporary, check them, and rename them into place (:func:`add.one_unit`)."""
         del valid
         engine = self.engine
         real = self.layout.real_path(info.path)
-        stage = add.tree_stage(tree) if tree is not None else add.nar_stage(source)
+        stage = add.stage_of(payload)
         async with add.one_unit(engine, {str(info.path): real}):
             placement = await add.placement_for(
                 engine, options.ignored_acls, repair, options.auto_optimise, options.fsync
@@ -225,7 +225,7 @@ class DiskContent(Attached):
         del info
 
     async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
-        """The merge alone: Nix's `addSignatures` takes no path lock (`local-store.cc:1583`)."""
+        """The merge alone: Nix's ``addSignatures`` takes no path lock (``local-store.cc:1583``)."""
         del path, sigs
         return await merge()
 
@@ -253,7 +253,7 @@ class DiskContent(Attached):
         return await anyio.to_thread.run_sync(verify.scan_store_dir, self.layout.real_store_dir)
 
     async def check_links(self, report: Report, *, repair: bool) -> bool:
-        """The link-hash pass of `verifyStore` (`local-store.cc:1394`): a modified `.links` entry is an error.
+        """The link-hash pass of ``verifyStore`` (``local-store.cc:1394``): a modified ``.links`` entry is an error.
 
         With *repair* the entry goes instead, and that is no error.
         """
@@ -288,7 +288,7 @@ class DiskContent(Attached):
         """Hash again each path registered at or after *since*; a damaged one loses its row and its files.
 
         Nothing else holds a path yet. The newest go first, so a damaged referrer is gone before the path it
-        refers to is judged. A damaged path that a valid path still refers to stays, as in `verify_store`:
+        refers to is judged. A damaged path that a valid path still refers to stays, as in :meth:`verify_store`:
         removing it would break that path's closure.
         """
         engine = self.engine
@@ -312,7 +312,7 @@ class DiskContent(Attached):
     async def optimise(
         self, *, hold: Callable[[str], Awaitable[None]], report: Report | None = None
     ) -> hard_links.OptimiseStats:
-        """Hard-link identical files of every valid path into `.links` (`optimise-store.cc`)."""
+        """Hard-link identical files of every valid path into ``.links`` (``optimise-store.cc``)."""
         engine = self.engine
         real_store_dir, links_dir = self.layout.real_store_dir, self.layout.links_dir
         # `LocalStore`'s constructor makes `.links`; a bare chroot store has none yet.

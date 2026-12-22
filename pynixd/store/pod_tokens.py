@@ -1,8 +1,8 @@
 """The join tokens central gives its build pods (pynixd/docs/design/build-pod-isolation.md).
 
-Each token admits one registration at the reverse acceptor, for one attempt of one build: `BuildPodStore.build`
-makes it, waits for the pod's `ReverseStore`, and drops it when the attempt ends. The scheduler never sees the
-pod's store: it already placed the build on the `BuildPodStore`.
+Each token admits one registration at the reverse acceptor, for one attempt of one build: :meth:`BuildPodStore.build`
+makes it, waits for the pod's :class:`ReverseStore`, and drops it when the attempt ends. The scheduler never sees the
+pod's store: it already placed the build on the :class:`BuildPodStore`.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ class PodClaim:
 
 
 class PodTokens:
-    """The acceptor's `Joiner`: a build pod's token first, then *then*'s (the provisioner's), if any."""
+    """The acceptor's :class:`Joiner`: a build pod's token first, then *then*'s (the provisioner's), if any."""
 
     def __init__(self, then: Joiner | None = None) -> None:
         self.then = then

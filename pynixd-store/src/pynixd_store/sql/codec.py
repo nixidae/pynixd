@@ -1,8 +1,8 @@
 """How each engine binds and reads the values its schema stores in a type of its own.
 
 Callers hand typed values to the codec of the session's engine, never a packed
-string. SQLite keeps Nix's shapes: a JSON array for `json_each`, signatures
-joined by spaces, `ultimate` as 1 or NULL, the NAR hash as `sha256:<base16>`.
+string. SQLite keeps Nix's shapes: a JSON array for ``json_each``, signatures
+joined by spaces, ``ultimate`` as 1 or NULL, the NAR hash as ``sha256:<base16>``.
 PostgreSQL binds native types, and the NAR hash as its 32 bytes.
 """
 
@@ -28,15 +28,15 @@ class Codec(Protocol):
         ...
 
     def path_signatures(self, sigs: Sequence[str]) -> object:
-        """`ValidPaths.sigs`, in the order the caller gives."""
+        """``ValidPaths.sigs``, in the order the caller gives."""
         ...
 
     def trace_signatures(self, sigs: Sequence[str]) -> object:
-        """`BuildTraceV3.signatures` and `Realisations.signatures`."""
+        """``BuildTraceV3.signatures`` and ``Realisations.signatures``."""
         ...
 
     def ultimate(self, flag: bool) -> object:
-        """`ValidPaths.ultimate`."""
+        """``ValidPaths.ultimate``."""
         ...
 
     def strings(self, value: object) -> list[str]:
@@ -48,11 +48,11 @@ class Codec(Protocol):
         ...
 
     def nar_hash(self, digest: bytes) -> object:
-        """`ValidPaths.hash`: the SHA-256 digest of the NAR."""
+        """``ValidPaths.hash``: the SHA-256 digest of the NAR."""
         ...
 
     def nar_hash_hex(self, value: object) -> str:
-        """`ValidPaths.hash` as base-16, with no algorithm name."""
+        """``ValidPaths.hash`` as base-16, with no algorithm name."""
         ...
 
 

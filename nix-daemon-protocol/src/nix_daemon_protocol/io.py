@@ -90,7 +90,7 @@ class BytesReader:
     def remaining(self) -> bytes:
         """Every byte that this reader has not read yet.
 
-        `wirelog.decode` reads the log messages of a response and keeps what
+        :func:`wirelog.decode` reads the log messages of a response and keeps what
         is left, which is the payload that the client consumes.
         """
         return self._data[self._position :]
@@ -126,7 +126,7 @@ class BytesReader:
         return bool(await self.read_uint64())
 
     async def read_bytes(self, limit: int | None = None) -> bytes:
-        """Read an aligned Nix byte string, refused unread when it is longer than *limit* (`check_length`)."""
+        """Read an aligned Nix byte string, refused unread when it is longer than *limit* (:func:`check_length`)."""
         length = await self.read_uint64()
         check_length(length, limit)
         position = self._position

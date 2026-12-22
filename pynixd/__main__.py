@@ -1,6 +1,7 @@
-"""Entry point: python -m pynixd
+"""Entry point: ``python -m pynixd``
 
-Subcommands:
+Subcommands::
+
   daemon    Start the pynixd daemon server
   gc        Trigger garbage collection on stores
 """
@@ -90,7 +91,7 @@ def daemon_main(_args: argparse.Namespace) -> None:
 
 
 def handover_main(args: argparse.Namespace) -> None:
-    """CLI entry point for ``pynixd handover``: the unit's `ExecReload=`."""
+    """CLI entry point for ``pynixd handover``: the unit's ``ExecReload=``."""
     settings = load_settings()
     setup_logging(settings)
     if settings.handover_path is None:
@@ -104,7 +105,7 @@ def handover_main(args: argparse.Namespace) -> None:
 
 
 def shares_store_main(args: argparse.Namespace) -> None:
-    """CLI entry point for ``pynixd shares-store``: `shared_database_refusal` as JSON, exit 1 on a refusal."""
+    """CLI entry point for ``pynixd shares-store``: :func:`shared_database_refusal` as JSON, exit 1 on a refusal."""
     own = anyio.run(read_nix_version, args.nix_bin, dict(os.environ))
     refusal = shared_database_refusal(own, args.other_nix)
     print(json.dumps({"pynixd_nix": own, "other_nix": args.other_nix, "refusal": refusal}))  # noqa: T201

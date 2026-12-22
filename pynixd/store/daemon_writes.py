@@ -1,16 +1,16 @@
-"""The writes of a Nix daemon, with the engine's names and plain types: Nix's `RemoteStore`.
+"""The writes of a Nix daemon, with the engine's names and plain types: Nix's ``RemoteStore``.
 
 Each method opens a transfer connection, sends one op, and its body from a
-`Source`. The bytes to the daemon carry the same content as the client's, in
-frames of their own: a frame boundary carries no meaning (`forward_framed`).
+:class:`Source`. The bytes to the daemon carry the same content as the client's, in
+frames of their own: a frame boundary carries no meaning (:func:`forward_framed`).
 
 **The connection that adds a path carries the options of the client.**
-`LocalStore::addToStore` checks each signature against `trusted-public-keys`,
-and that setting reaches the daemon through `SetOptions` alone. With no
-options, the daemon read its own keys, and `nix copy --from` with
-`--trusted-public-keys` was refused for a path the cache had signed
-correctly. `secret-key-files` travels the same way; `require-sigs` does not
-(`daemon.cc:489`). nixidae/nixidae#236 and nixidae/nixidae#231.
+``LocalStore::addToStore`` checks each signature against ``trusted-public-keys``,
+and that setting reaches the daemon through ``SetOptions`` alone. With no
+options, the daemon read its own keys, and ``nix copy --from`` with
+``--trusted-public-keys`` was refused for a path the cache had signed
+correctly. ``secret-key-files`` travels the same way; ``require-sigs`` does not
+(``daemon.cc:489``). nixidae/nixidae#236 and nixidae/nixidae#231.
 """
 
 from __future__ import annotations
@@ -34,11 +34,23 @@ from nix_daemon_protocol.add_to_store_nar import AddToStoreNarRequest, AddToStor
 from nix_daemon_protocol.optimise_store import OptimiseStoreRequest, OptimiseStoreResponse
 from nix_daemon_protocol.store_path import StoreBaseName
 from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResponse
+from pynixd_store.manifest import ManifestError, encode, files_at, read_files
+from pynixd_store.source import Pieces
 
-from ..serde import AddToStoreRequest, StorePath
+from ..delta import failing_as_delta, on_a_thread, read_positions
+from ..exceptions import BackendError
+from ..serde import (
+    AddDeltaFilesRequest,
+    AddDeltaFilesResponse,
+    AddToStoreRequest,
+    DeltaCodec,
+    QueryDeltaMissingRequest,
+    QueryDeltaMissingResponse,
+    StorePath,
+)
 from ..serde.context import ReadContext
 from ..session import current
-from ..wire import FramedWriter, send_framed, send_raw
+from ..wire import FramedReader, FramedWriter, send_framed, send_raw
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
@@ -46,6 +58,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.collect_garbage import CollectGarbageRequest, CollectGarbageResponse
     from nix_daemon_protocol.signature import Signature
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
+    from pynixd_store.manifest import Outgoing
     from pynixd_store.source import Source
 
     from ..connection import ClientConn, Connection
@@ -58,9 +71,9 @@ async def _answer_beside_send[T](
 ) -> T:
     """*read*'s answer, read while *send* uploads the body on *conn*.
 
-    Nix's `FramedSink` reads the daemon's answer before each frame it sends
-    (`remote-store.cc:849`). A daemon that refuses before it reads the body
-    writes its error and closes (`daemon.cc:1113`). A write after that close
+    Nix's ``FramedSink`` reads the daemon's answer before each frame it sends
+    (``remote-store.cc:849``). A daemon that refuses before it reads the body
+    writes its error and closes (``daemon.cc:1113``). A write after that close
     fails, and uvloop then closes the transport with the error still unread in
     the kernel. So *send* calls the function it is given before each frame:
     that lets the reader take what the daemon sent, and answers false once the
@@ -69,7 +82,7 @@ async def _answer_beside_send[T](
     The answer never cancels the send. The body is often the client's own
     frames, and a read cut off inside a frame leaves the client's stream where
     no drain can find the end: the client then blocks on a full socket. A
-    daemon that refuses drains the rest itself (`daemon.cc:946`), and one that
+    daemon that refuses drains the rest itself (``daemon.cc:946``), and one that
     closed breaks the send. A send that fails on its own while *upstream* is
     open cancels the read, which would wait for a body that never comes.
     """
@@ -140,9 +153,9 @@ class DaemonWrites:
     async def collect_garbage(self, request: CollectGarbageRequest) -> CollectGarbageResponse:
         """CollectGarbage (op 20). The session's client gives its options and takes the daemon's lines as they come.
 
-        `execute`, not `call`: `DaemonStore.op_collect_garbage` forgets the
-        cached info of each deleted path, as `invalidatePath` does
-        (`local-store.cc:1016`). nixidae/nixidae#1007.
+        :meth:`execute`, not :meth:`call`: :meth:`DaemonStore.op_collect_garbage` forgets the
+        cached info of each deleted path, as ``invalidatePath`` does
+        (``local-store.cc:1016``). nixidae/nixidae#1007.
         """
         response: CollectGarbageResponse = await self.store.execute(request)
         return response
@@ -150,8 +163,8 @@ class DaemonWrites:
     async def verify_store(self, *, check_contents: bool, repair: bool) -> VerifyStoreResponse:
         """VerifyStore (op 35). The session's client gives its options and takes the daemon's lines as they come.
 
-        A repair substitutes (`Store::repairPath`, `build/entry-points.cc:118`), so the daemon needs the client's
-        `substituters`: without them it answered "cannot repair path" for a path the client's substituter held.
+        A repair substitutes (``Store::repairPath``, ``build/entry-points.cc:118``), so the daemon needs the client's
+        ``substituters``: without them it answered "cannot repair path" for a path the client's substituter held.
         """
         request = VerifyStoreRequest(check_contents=bool(check_contents), repair=bool(repair))
         response: VerifyStoreResponse = await self.store.call(request)
@@ -166,10 +179,10 @@ class DaemonWrites:
         return response
 
     async def add_build_log(self, path: str, log: bytes) -> AddBuildLogResponse:
-        """AddBuildLog (op 45). The log follows the header framed; `addBuildLog` reads no option.
+        """AddBuildLog (op 45). The log follows the header framed; ``addBuildLog`` reads no option.
 
-        No client options travel: `LocalStore::addBuildLog` reads no setting,
-        as `addSignatures` does not (`OPTIONLESS_ROUTER_METHODS`).
+        No client options travel: ``LocalStore::addBuildLog`` reads no setting,
+        as ``addSignatures`` does not (:data:`OPTIONLESS_ROUTER_METHODS`).
         """
         view = memoryview(log)
         offset = 0
@@ -211,6 +224,55 @@ class DaemonWrites:
                 conn,
             )
 
+    async def push_delta(self, info: ValidPathInfo, outgoing: Outgoing, *, dont_check_sigs: bool = False) -> int:
+        """QueryDeltaMissing, then AddDeltaFiles, to a pynixd that takes deltas: the manifest, then the files it lacks.
+        Answers the bytes of those files.
+
+        Each body is sent beside the read of its answer, as AddToStoreNar's is, so a refusal stops the send. The
+        receiver holds the path and its stage for the session, so the pool closes the connection after. Every failure
+        of the exchange is a :class:`~pynixd.delta.DeltaError`.
+        """
+        with failing_as_delta(f"the delta of '{info.path}' to {self.store.store_id}"):
+            return await self._push_delta(info, outgoing, dont_check_sigs=dont_check_sigs)
+
+    async def _push_delta(self, info: ValidPathInfo, outgoing: Outgoing, *, dont_check_sigs: bool) -> int:
+        logs = current().client
+        options = _options_of(logs)
+        async with self.store.transfer_conn(options) as conn:
+            conn.holds_roots = True
+            await conn.apply_options(options)
+            await conn.send_request(QueryDeltaMissingRequest(info=info, codec=DeltaCodec.NONE))
+            await conn.w.drain()
+            async with Pieces(on_a_thread(encode(outgoing.manifest))) as manifest:
+                missing = await _answer_beside_send(
+                    lambda go_on: send_framed(manifest.read, conn.w, go_on=go_on),
+                    lambda: conn.read_reply(QueryDeltaMissingResponse, ReadContext.from_conn(conn, sink=logs)),
+                    conn,
+                )
+            if missing.valid:
+                return 0
+            positions = await read_positions(FramedReader(conn.r))
+
+            def files_and_size() -> tuple[list[tuple[bytes, int]], int]:
+                files = files_at(outgoing.scanned, positions)
+                return files, sum(size for _, size in files)
+
+            try:
+                files, size = await anyio.to_thread.run_sync(files_and_size)
+            except ManifestError as error:
+                raise BackendError(f"{self.store.store_id} asked for files of '{info.path}': {error}") from error
+            await conn.send_request(
+                AddDeltaFilesRequest(path=info.path, dont_check_sigs=bool(dont_check_sigs), codec=DeltaCodec.NONE)
+            )
+            await conn.w.drain()
+            async with Pieces(on_a_thread(read_files(files))) as contents:
+                await _answer_beside_send(
+                    lambda go_on: send_framed(contents.read, conn.w, go_on=go_on),
+                    lambda: conn.read_reply(AddDeltaFilesResponse, ReadContext.from_conn(conn, sink=logs)),
+                    conn,
+                )
+        return size
+
     async def add_to_store_from_dump(
         self,
         name: str,
@@ -229,7 +291,7 @@ class DaemonWrites:
 
         *sign* runs over the same connection, idle once the response is read.
         A second pooled connection without the client's options makes the
-        pool discard the idle one that carries them (`pool.py:196`), so every
+        pool discard the idle one that carries them (``pool.py:196``), so every
         AddToStore would pay a fresh handshake.
         """
         request = AddToStoreRequest(

@@ -1,9 +1,9 @@
 """What a build pod asks the scheduler for, and the cores its build gets, from the build's history.
 
 The cores are a cap: a build that cannot use them leaves them idle, and Kubernetes lends idle CPU to a pod
-past its request. The memory request belongs to those cores (`MemoryModel.peak`), as the memory of a build
-grows with `-j`. The CPU request is what the build used, which is less than the cores it may use: the
-scheduler then packs pods by their real load. The request is also the container's CPU weight, so a `cpu_share`
+past its request. The memory request belongs to those cores (:meth:`MemoryModel.peak`), as the memory of a build
+grows with ``-j``. The CPU request is what the build used, which is less than the cores it may use: the
+scheduler then packs pods by their real load. The request is also the container's CPU weight, so a :attr:`cpu_share`
 below 1 overbooks the nodes with builds and puts them behind the services on a busy node.
 """
 
@@ -31,11 +31,11 @@ class SizeSource(StrEnum):
 @dataclass(frozen=True, slots=True)
 class PodSize:
     cores: int
-    """The build's `NIX_BUILD_CORES`."""
+    """The build's ``NIX_BUILD_CORES``."""
     cpu_millis: int | None
-    """The CPU request; `None` keeps the template's."""
+    """The CPU request; ``None`` keeps the template's."""
     memory_bytes: int | None
-    """The memory request; `None` keeps the template's."""
+    """The memory request; ``None`` keeps the template's."""
     cpu_source: SizeSource
     memory_source: SizeSource
 

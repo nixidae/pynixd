@@ -1,8 +1,8 @@
-"""A local store as a substituter: the `LocalStore` that a path, `local://<root>` or `local?root=` opens.
+"""A local store as a substituter: the :class:`LocalStore` that a path, ``local://<root>`` or ``local?root=`` opens.
 
-NIX-DEVIATION (#27): Nix opens such a store as it opens its own. It takes the big lock in `db/` and migrates an
-old schema (`local-store.cc:232`, `:255`), so a substituter it only reads from changes. pynixd opens the database
-read-only (`LocalStoreDB.open`) and dumps each NAR from the files, so the store stays as it was. A database that
+NIX-DEVIATION (#27): Nix opens such a store as it opens its own. It takes the big lock in ``db/`` and migrates an
+old schema (``local-store.cc:232``, ``:255``), so a substituter it only reads from changes. pynixd opens the database
+read-only (:meth:`LocalStoreDB.open`) and dumps each NAR from the files, so the store stays as it was. A database that
 needs a migration does not open, and the daemon answers for the substituter. Reverse it if such stores are common.
 """
 
@@ -113,7 +113,7 @@ class LocalStoreSubstituter(LocalFSStore):
         return self.layout.real_store_dir / path.name
 
     async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
-        """The NAR of *path*, dumped from the store's files (`Store::narFromPath`, `store-api.cc:334`)."""
+        """The NAR of *path*, dumped from the store's files (``Store::narFromPath``, ``store-api.cc:334``)."""
         del nar_size
         pieces = dump_path(self.layout.real_store_dir / path.name)
         try:

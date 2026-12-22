@@ -119,11 +119,11 @@ async def _paths(
     permit: Callable[[ValidPathInfo], None] | None = None,
     tally: Tally | None = None,
 ) -> AsyncGenerator[tuple[ValidPathInfo, Source]]:
-    """The paths of a client's AddMultipleToStore stream, each NAR `Bounded`.
+    """The paths of a client's AddMultipleToStore stream, each NAR :class:`Bounded`.
 
     A frame holds the end of one NAR and the start of the next path's info, so
-    each NAR is read to its end before the next info: `EnsureRead::finish`
-    (`daemon.cc:564`) skips a valid path's NAR unread. *pull* runs on each
+    each NAR is read to its end before the next info: ``EnsureRead::finish``
+    (``daemon.cc:564``) skips a valid path's NAR unread. *pull* runs on each
     path's references before the path goes on, skipping the paths sent so far
     and the references it already saw: one check per reference and op.
     """

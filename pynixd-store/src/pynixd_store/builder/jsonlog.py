@@ -1,4 +1,4 @@
-"""The builder's `@nix` lines: `handleJSONLogMessage` with `trusted = false` (`logging.cc:437`).
+"""The builder's ``@nix`` lines: ``handleJSONLogMessage`` with ``trusted = false`` (``logging.cc:437``).
 
 A line the handler consumes is no log line and stays out of the tail. A line
 it cannot read is a log line, after one line of Nix's complaint.
@@ -50,7 +50,7 @@ class SetPhase:
 
 @dataclass(frozen=True)
 class Message:
-    """A line for `logger->log`: the builder's own `msg`, or Nix's complaint about a line."""
+    """A line for ``logger->log``: the builder's own ``msg``, or Nix's complaint about a line."""
 
     level: int
     text: str
@@ -122,7 +122,7 @@ def _string(message: dict[str, Any], key: str) -> str:
 
 
 def _number(message: dict[str, Any], key: str) -> int:
-    """nlohmann's arithmetic `get`: a number or a boolean, a float truncated."""
+    """nlohmann's arithmetic ``get``: a number or a boolean, a float truncated."""
     value = message.get(key)
     if not isinstance(value, int | float):
         raise _Unreadable(f"[json.exception.type_error.302] type must be number, but is {_kind(value)}")
@@ -130,15 +130,15 @@ def _number(message: dict[str, Any], key: str) -> int:
 
 
 def _fields(raw: Any) -> tuple[Field, ...]:
-    """`getFields` (`logging.cc:411`): an unsigned number or a string each.
+    """``getFields`` (``logging.cc:411``): an unsigned number or a string each.
 
-    NIX-DEVIATION (#27): `getFields` throws a plain `Error` on any other
-    type, which the handler's `json::exception` catch misses, so it escapes
-    `BuildLog::flushLine` and ends the build. pynixd treats the line as one
+    NIX-DEVIATION (#27): ``getFields`` throws a plain ``Error`` on any other
+    type, which the handler's ``json::exception`` catch misses, so it escapes
+    ``BuildLog::flushLine`` and ends the build. pynixd treats the line as one
     it cannot read: the build goes on and the line is a log line. A builder
     controls this text, and ending a sandboxed build over a log line buys
-    nothing. Measure: a builder that prints `@nix {"action":"result",
-    "id":1,"type":1,"fields":[-1]}` after starting activity 1, on both routes.
+    nothing. Measure: a builder that prints ``@nix {"action":"result",
+    "id":1,"type":1,"fields":[-1]}`` after starting activity 1, on both routes.
     """
     values = list(raw.values()) if isinstance(raw, dict) else [] if raw is None else raw
     if not isinstance(values, list):
@@ -153,7 +153,7 @@ def _fields(raw: Any) -> tuple[Field, ...]:
 
 
 def _kind(value: Any) -> str:
-    """nlohmann's `type_name`."""
+    """nlohmann's ``type_name``."""
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -166,7 +166,7 @@ def _kind(value: Any) -> str:
 
 
 def _json_type(value: Any) -> int:
-    """nlohmann's `value_t`, which `getFields` prints."""
+    """nlohmann's ``value_t``, which ``getFields`` prints."""
     if value is None:
         return 0
     if isinstance(value, dict):

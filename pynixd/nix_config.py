@@ -117,7 +117,7 @@ class NixConfig(BaseModel):
     eval_profiler: str | None = None
     eval_system: str | None = None
     external_builders: str | None = None
-    """JSON text: a list of `{systems, program, args}` (`local-settings.hh:649`)."""
+    """JSON text: a list of ``{systems, program, args}`` (``local-settings.hh:649``)."""
     flake_registry: str | None = None
     json_log_path: str | None = None
     lint_absolute_path_literals: str | None = None
