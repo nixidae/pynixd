@@ -7,6 +7,7 @@ a member placement reads. nixidae/nixidae#1244.
 from __future__ import annotations
 
 import contextlib
+import math
 import random
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
@@ -130,6 +131,9 @@ class FakeStore:
         self.session_only = session_only
         self.disk_full_until = 0.0
         self.unreachable_wait = 600.0
+        self.reach_failed_at = math.inf
+        self.reached_for = 0
+        """How many times placement asked this store to reconnect at once."""
         self.build_limit = BuildLimit(str(store_id), 1_000, PressureSettings())
         self.feature_matrix: dict[str, set[str]] = {}
         self.daemon_client = self
@@ -152,6 +156,9 @@ class FakeStore:
         self.handshakes += 1
         if self.handshake is not None:
             await self.handshake()
+
+    def reach_soon(self) -> None:
+        self.reached_for += 1
 
     def supports_derivation(self, system: str, features: set[str]) -> bool:
         return self.mandatory_features <= features and (self.systems is None or system in self.systems)

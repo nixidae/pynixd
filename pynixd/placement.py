@@ -73,6 +73,9 @@ _LINK_REREAD_SECONDS = 60.0
 """How long a store's measured link stands before the next read."""
 _MISSING_BYTES_TIMEOUT = 5.0
 """Seconds a store has to say which inputs it holds, before its cost counts as unknown."""
+REACH_RECHECK_SECONDS = 5.0
+"""Seconds after a build's wait for an unhealthy store ends until the next pass looks for the reconnect it asked
+for. A reconnect that succeeds runs a pass by itself."""
 
 
 def slot_wait(queue: BuildQueue, store_id: StoreId) -> float | None:
@@ -546,6 +549,9 @@ class Placer[S: PlacedStore]:
         self.no_candidate: set[BuildId] = set()
         """Builds the last pass left pending because no store could take
         them at all: what a provisioner launches a builder for."""
+        self.next_wake: float | None = None
+        """When, as :func:`time.monotonic`, the earliest wait of the last pass for an unhealthy store ends:
+        the scheduler runs a pass then (:meth:`_used_up_or_unreachable`)."""
         self.pass_id = 0
         self._weights = settings.model_dump_json()
 
@@ -567,6 +573,7 @@ class Placer[S: PlacedStore]:
         reserved = reserved_memory(self.queue.by_id.values())
         self.held_by_pressure = set()
         self.no_candidate = set()
+        self.next_wake = None
         self._claimed = {}
 
         for build in schedulable:
@@ -824,7 +831,7 @@ class Placer[S: PlacedStore]:
             # A builder of a dynamic platform can still register, and its
             # registration runs a pass (`on_store_added`) that places the build.
             dynamic = self.builder_may_come(build, build_features)
-            used_up = None if dynamic else self._compatible_and_used_up(build, build_features)
+            used_up = None if dynamic else self._used_up_or_unreachable(build, build_features)
             if used_up:
                 notes.end(Outcome.FAILED, "every capable store failed it too often")
                 await self._fail_all_compatible_blacklisted(build, build_features, used_up)
@@ -971,6 +978,52 @@ class Placer[S: PlacedStore]:
         if compatible and all(build.is_blacklisted(s.store_id) for s in compatible):
             return compatible
         return None
+
+    def _used_up_or_unreachable(self, build: QueuedBuild, build_features: set[str]) -> list[S] | None:
+        """The stores that support *build*, when each failed it too often or stayed unhealthy past its
+        ``unreachable_wait`` while the build waited for it; else ``None``.
+
+        A store in cooldown gets no attempt, and a reconnect that fails renews the cooldown, so the wait is
+        measured here: from the first pass that found the store unhealthy. When it ends, the store reconnects at
+        once (:meth:`reach_soon`), and only a reconnect that started after the end and failed fails the store for
+        the build. :attr:`next_wake` names when a pass is due, so one runs with no other event.
+        nixidae/nixidae#1901.
+        """
+        compatible = [
+            s
+            for s in self._stores_of(build)
+            if s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
+        ]
+        if not compatible:
+            return None
+        now = time.monotonic()
+        ended = True
+        for store in compatible:
+            if build.is_blacklisted(store.store_id):
+                continue
+            if store.is_healthy:
+                build.unreachable_since.pop(store.store_id, None)
+                ended = False
+                continue
+            deadline = build.unreachable_since.setdefault(store.store_id, now) + store.unreachable_wait
+            if now < deadline:
+                wake = deadline
+            elif store.reach_failed_at < deadline:
+                # The store's reconnect may wait minutes after a long outage while the store is back: only a
+                # reconnect that starts after the deadline may fail the store. One after a 45 s outage that
+                # followed a dead builder failed the build while the builder answered (tests.builder-takeover).
+                store.reach_soon()
+                wake = now + REACH_RECHECK_SECONDS
+            else:
+                continue
+            ended = False
+            self.next_wake = wake if self.next_wake is None else min(self.next_wake, wake)
+        if not ended:
+            return None
+        for store in compatible:
+            if not build.is_blacklisted(store.store_id):
+                build.give_up_on(store.store_id, f"unreachable for {store.unreachable_wait:.0f} s")
+        return compatible
 
     def _has_compatible_store(
         self,

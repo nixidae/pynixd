@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import math
 import random
 import time
 from typing import TYPE_CHECKING, Protocol
@@ -690,7 +691,9 @@ class Scheduler:
                 self._workers.start_soon(self.trace.run)
             while self.running:
                 try:
-                    await self.trigger_event.wait()
+                    wake = self.placer.next_wake
+                    with anyio.move_on_after(math.inf if wake is None else max(0.0, wake - time.monotonic())):
+                        await self.trigger_event.wait()
                     self.trigger_event = anyio.Event()
                     await self.schedule()
                     await anyio.sleep(0.01)

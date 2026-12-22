@@ -417,13 +417,12 @@ class StoreSpecBase(BaseModel):
     Chromium sources at 9 MB/s from dynhetz. A fetch that fails falls back to the push.
     ``docs/design/fixed-input-fetch.md``."""
     unreachable_wait: float = Field(default=600.0, ge=0)
-    """Seconds a build waits for this store while no new connection to it succeeds, before the build counts the
-    store as failed.
+    """Seconds a build waits for this store while no new connection to it succeeds, or while the store is in
+    cooldown, before the build counts the store as failed.
 
     A connection that fails before a request reaches the store is no attempt of the build: the store is
-    restarting, or another replica takes it over. The circuit breaker keeps the build off the store meanwhile.
-    The wait is checked at each failed attempt, so it can run over by one cooldown (at most 300 s).
-    nixidae/nixidae#1901."""
+    restarting, or another replica takes it over. The circuit breaker keeps the build off the store meanwhile,
+    and the scheduler runs a pass when the wait ends. nixidae/nixidae#1901."""
     pool: str | None = None
     """The provisioning pool that launched this builder (a reverse store); a client's ``builders`` may name it."""
     last_resort: bool = False

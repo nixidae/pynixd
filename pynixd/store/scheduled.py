@@ -136,6 +136,9 @@ class ScheduledStore(Store):
         self.monitor: ResourceMonitor | None = None
         self.consecutive_failures: int = 0
         self.cooldown_until: float = 0.0
+        self.reach_failed_at: float = math.inf
+        """When the last reconnect that failed started (:meth:`reach_soon`). A store with no reconnect loop
+        answers no reconnect, so a build's wait for it ends at its deadline."""
         self.disk_floor_bytes: int = 0
         """The ``min-free`` of this store's Nix, when pynixd knows it; each disk sample of its host carries it."""
         self.build_cores: int | None = None
@@ -270,6 +273,9 @@ class ScheduledStore(Store):
     def is_healthy(self) -> bool:
         """Whether the store is not in cooldown."""
         return time.monotonic() >= self.cooldown_until
+
+    def reach_soon(self) -> None:
+        """Try to reach the store now, past any reconnect delay. A store with no reconnect loop has nothing to try."""
 
     def record_success(self) -> None:
         """Reset circuit breaker after a successful operation."""

@@ -345,6 +345,12 @@ class QueuedBuild:
         self.store_errors[failed_store_id] = reason
         self.unreachable_since.pop(failed_store_id, None)
 
+    def give_up_on(self, store_id: StoreId, reason: str) -> None:
+        """Count *store_id* as failed for good for this build, which waited for it too long; *reason* says so."""
+        self.store_failures[store_id] = MAX_STORE_RETRIES
+        last = self.store_errors.get(store_id)
+        self.store_errors[store_id] = reason if last is None else f"{reason}: {last}"
+
     def wait_for_unreachable(self, store_id: StoreId, reason: str, limit: float) -> float | None:
         """Queue the build again after no connection to *store_id* succeeded, without counting an attempt there.
 

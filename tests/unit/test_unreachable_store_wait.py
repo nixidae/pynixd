@@ -9,6 +9,8 @@ failure, which the circuit breaker counts, and not the build's. nixidae/nixidae#
 from __future__ import annotations
 
 import socket
+import time
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -20,6 +22,9 @@ from pynixd.serde import BasicDerivation, BuildDerivationRequest, BuildMode
 from pynixd.store.ssh import SSHSubprocessStore
 from pynixd_store.store_path import StorePath
 from tests._conftest.placement import FakeStore, FixedRanking, Spawned, fake_placer
+
+if TYPE_CHECKING:
+    from pynixd.placement import Placer
 
 DRV = StorePath("/nix/store/00000000000000000000000000000001-remote.drv")
 BUILDER = StoreId("builder")
@@ -38,17 +43,20 @@ async def _queued() -> tuple[BuildQueue, QueuedBuild]:
     return queue, queue.by_id[build_id]
 
 
-async def _place(queue: BuildQueue, build: QueuedBuild) -> Spawned:
+async def _place(
+    queue: BuildQueue, build: QueuedBuild, wait: float = 600.0, builder: FakeStore | None = None
+) -> Placer[FakeStore]:
     """One placement pass where the builder is in cooldown and the local store lacks the system."""
-    builder = FakeStore(BUILDER)
+    if builder is None:
+        builder = FakeStore(BUILDER)
     builder.is_healthy = False
+    builder.unreachable_wait = wait
     local = FakeStore(LOCAL_STORE_ID, systems={"aarch64-linux"})
-    spawned = Spawned()
     placer = fake_placer(
-        queue, FixedRanking.of(), spawned, local=local, stores={LOCAL_STORE_ID: local, BUILDER: builder}
+        queue, FixedRanking.of(), Spawned(), local=local, stores={LOCAL_STORE_ID: local, BUILDER: builder}
     )
     await placer.assign([build], {})
-    return spawned
+    return placer
 
 
 @pytest.mark.anyio
@@ -59,8 +67,41 @@ async def test_refusals_inside_the_wait_count_no_attempt() -> None:
         assert build.wait_for_unreachable(BUILDER, REASON, 600.0) is not None
 
     assert not build.is_blacklisted(BUILDER)
-    await _place(queue, build)
+    placer = await _place(queue, build)
     assert not build.is_done, "the build failed while its only store was in cooldown"
+    assert placer.next_wake is not None, "no pass is due when the wait ends"
+
+
+@pytest.mark.anyio
+async def test_a_store_in_cooldown_past_the_wait_fails_the_build_with_no_attempt() -> None:
+    """A store whose reconnects keep failing stays in cooldown, so the build never reaches it. The wait still
+    ends: `tests.builder-takeover`, `gone`, waited 540 s for a store that never came back."""
+    queue, build = await _queued()
+
+    await _place(queue, build, wait=0.0)
+
+    assert build.is_done, "the build waits for a store in cooldown past its unreachable_wait"
+    assert f"{BUILDER}: unreachable for 0 s" in str(build.answer.result().result.error_msg)
+
+
+@pytest.mark.anyio
+async def test_the_wait_ends_in_a_reconnect_not_in_the_cooldown() -> None:
+    """After a long outage the store's reconnect waits minutes, while the store may be back. The wait's end asks
+    for a reconnect now, and only one that starts after the end and fails fails the build."""
+    queue, build = await _queued()
+    builder = FakeStore(BUILDER)
+    builder.reach_failed_at = 0.0
+
+    placer = await _place(queue, build, wait=0.0, builder=builder)
+
+    assert not build.is_done, "the build failed on a reconnect from before its wait ended"
+    assert builder.reached_for == 1, "the end of the wait asked for no reconnect"
+    assert placer.next_wake is not None, "no pass looks for the reconnect"
+
+    builder.reach_failed_at = time.monotonic()
+    await placer.assign([build], {})
+
+    assert build.is_done, "a reconnect after the wait failed, and the build still waits"
 
 
 @pytest.mark.anyio
@@ -87,17 +128,41 @@ async def test_a_store_reached_again_starts_the_wait_anew() -> None:
     assert build.unreachable_since[BUILDER] >= first
 
 
-@pytest.mark.anyio
-async def test_a_refused_connection_is_store_unreachable() -> None:
-    """The pool raises it, and it stays an :exc:`OSError` for every ``except OSError`` around a pool."""
+def _refusing_store() -> SSHSubprocessStore:
+    """An SSH store on a port nothing listens on."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    store = SSHSubprocessStore(
+    return SSHSubprocessStore(
         SSHSubprocessStoreSpec(
             store_id=BUILDER, host="127.0.0.1", port=port, monitor=False, probe=False, known_hosts="accept-any"
         )
     )
+
+
+@pytest.mark.anyio
+async def test_reach_soon_connects_past_the_backoff() -> None:
+    """A reconnect asked for at the end of a build's wait slept the SSH backoff first: 60 s in `gone`."""
+    store = _refusing_store()
+    try:
+        with pytest.raises(StoreUnreachable):
+            async with store.build_conn():
+                pass
+        store.backoff = 60.0
+
+        store.reach_soon()
+        started = time.monotonic()
+        with pytest.raises(OSError):
+            await store.ensure_ssh()
+    finally:
+        await store.close()
+    assert time.monotonic() - started < 10, "the connect slept the backoff"
+
+
+@pytest.mark.anyio
+async def test_a_refused_connection_is_store_unreachable() -> None:
+    """The pool raises it, and it stays an :exc:`OSError` for every ``except OSError`` around a pool."""
+    store = _refusing_store()
     try:
         with pytest.raises(StoreUnreachable) as raised:
             async with store.build_conn():

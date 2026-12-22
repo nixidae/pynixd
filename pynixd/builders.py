@@ -125,6 +125,13 @@ class Builder:
         return self.store.unreachable_wait
 
     @property
+    def reach_failed_at(self) -> float:
+        return self.store.reach_failed_at
+
+    def reach_soon(self) -> None:
+        self.store.reach_soon()
+
+    @property
     def runs_daemon(self) -> bool:
         return self.store.runs_daemon
 

@@ -247,7 +247,16 @@ class DaemonStore(
         self.reconnect_max_delay = spec.reconnect_max_delay
         self._reconnect_scope: anyio.CancelScope | None = None
         self._reconnect_trigger = anyio.Event()
+        self._reconnect_now = anyio.Event()
         self._reconnect_delay = self.reconnect_min_delay
+        self.reach_failed_at = 0.0
+        """When the last reconnect that failed started, as :func:`time.monotonic`; 0 before any failed."""
+
+    def reach_soon(self) -> None:
+        """Reconnect now, past the reconnect delay: a build's wait for this store ends, and only a reconnect
+        that starts after its end may fail the store for it. nixidae/nixidae#1901."""
+        self._reconnect_trigger.set()
+        self._reconnect_now.set()
 
     @property
     def daemon_client(self) -> DaemonStore:
@@ -369,12 +378,15 @@ class DaemonStore(
             self._reconnect_trigger = anyio.Event()
 
             while True:
-                delay = self._reconnect_delay
-                await anyio.sleep(delay)
+                with anyio.move_on_after(self._reconnect_delay):
+                    await self._reconnect_now.wait()
+                self._reconnect_now = anyio.Event()
 
+                started = time.monotonic()
                 try:
                     await self._do_reconnect()
                 except _TRANSPORT_ERRORS + ssh_errors():
+                    self.reach_failed_at = started
                     self._reconnect_delay = min(self._reconnect_delay * 2, self.reconnect_max_delay)
                     log.warning("store_reconnect_failed", store_id=self.store_id, next_retry=self._reconnect_delay)
                     continue
@@ -382,6 +394,7 @@ class DaemonStore(
                     raise
                 except Exception:
                     log.exception("store_reconnect_unexpected_error", store_id=self.store_id)
+                    self.reach_failed_at = started
                     self._reconnect_delay = min(self._reconnect_delay * 2, self.reconnect_max_delay)
                     continue
                 else:

@@ -165,6 +165,8 @@ class SSHStore(DaemonStore):
         self.backoff = self.INITIAL_BACKOFF
         self.max_backoff = self.MAX_BACKOFF
         self.last_failure = 0.0
+        self._connect_now = False
+        """The next connect skips the backoff once: :meth:`reach_soon` asked for it."""
         self.monitor_enabled = monitor_enabled
         self.client_keys = client_keys
         self.settings = settings or PynixdSettings()
@@ -359,7 +361,8 @@ class SSHStore(DaemonStore):
             # Respect backoff from previous failure
             now = time.monotonic()
             wait = self.last_failure + self.backoff - now
-            if self.last_failure > 0 and wait > 0:
+            connect_now, self._connect_now = self._connect_now, False
+            if self.last_failure > 0 and wait > 0 and not connect_now:
                 log.info("ssh_backoff", store_id=self.store_id, backoff_seconds=wait)
                 await anyio.sleep(wait)
 
@@ -462,6 +465,14 @@ class SSHStore(DaemonStore):
         except (asyncssh.misc.Error, OSError):
             self.invalidate_ssh()
             raise
+
+    def reach_soon(self) -> None:
+        """:meth:`DaemonStore.reach_soon`, past the SSH connect backoff too: the next connect does not wait.
+
+        A flag, not a reset of :attr:`last_failure`: a connect that fails at the same time sets it again, and
+        the reconnect then slept the full 60 s backoff (tests.builder-takeover, `gone`)."""
+        self._connect_now = True
+        super().reach_soon()
 
     def invalidate_ssh(self) -> None:
         """Mark SSH connection as dead so next ensure_ssh reconnects."""
