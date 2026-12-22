@@ -56,7 +56,9 @@ READY_TIMEOUT: Final = 300.0
 """A start opens the stores and binds every listener: 2 s in a guest. The limit is for a successor that hangs."""
 STOP_TIMEOUT: Final = 30.0
 ADOPT_TIMEOUT: Final = 30.0
-"""Between :class:`Adopted` and :class:`Commit` the draining main only closes its copies: milliseconds."""
+"""Between :class:`Adopted` and :class:`Commit` the draining main only stops its session: milliseconds."""
+OFFER_TIMEOUT: Final = 5.0
+"""How long a held client waits for :class:`Adopted`. The client's next request waits in the socket meanwhile."""
 
 
 class ListenerName(StrEnum):
@@ -173,7 +175,10 @@ class Adopted(_Message):
 
 
 class Commit(_Message):
-    """From the draining main, once it let go of the client: the successor serves from here."""
+    """From the draining main, once its session stopped: it reads no more and writes nothing to the client.
+
+    Its copy of the socket closes after this, with no ``shutdown``; the successor serves from here.
+    """
 
     serve: bool = True
 
@@ -414,7 +419,8 @@ async def offer_session(
     """Give an idle client to the successor on *path*: ``None`` once it serves the client, else why it stays here.
 
     *let_go* runs once the successor holds the descriptors and before the commit; after it, this process must not
-    touch the client. Only an answer decides: a session that waits for one stays held, never served twice.
+    touch the client. No answer in :data:`OFFER_TIMEOUT` leaves the session here: the successor serves only after
+    the commit, so it never has two readers.
     """
     try:
         stream = await anyio.connect_unix(path)
@@ -422,11 +428,16 @@ async def offer_session(
         return f"no successor answers on {path}: {ex.strerror}"
     async with stream:
         reader = BufferedByteReceiveStream(stream)
-        try:
-            await _send(stream, Adopt(session=state), [client] if roots is None else [client, roots])
-            answer = Adopted.model_validate_json(await _read_line(reader))
-        except (anyio.EndOfStream, anyio.BrokenResourceError, anyio.IncompleteRead, ValidationError, OSError) as ex:
-            return f"the successor did not take the client: {ex!r}"
+        # Bounded: the successor serves nothing before `Commit`, so closing the control stream is a safe abort.
+        # Its control lock may be busy with a hand-over to the next successor, which takes up to READY_TIMEOUT.
+        with anyio.move_on_after(OFFER_TIMEOUT) as offered:
+            try:
+                await _send(stream, Adopt(session=state), [client] if roots is None else [client, roots])
+                answer = Adopted.model_validate_json(await _read_line(reader))
+            except (anyio.EndOfStream, anyio.BrokenResourceError, anyio.IncompleteRead, ValidationError, OSError) as ex:
+                return f"the successor did not take the client: {ex!r}"
+        if offered.cancelled_caught:
+            return f"the successor did not answer in {OFFER_TIMEOUT} s"
         if answer.refused is not None:
             return f"pynixd {answer.pid} refuses the client: {answer.refused}"
         await let_go()

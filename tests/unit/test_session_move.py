@@ -16,6 +16,7 @@ import pytest
 
 from nix_daemon_protocol.constants import STDERR_LAST
 from nix_daemon_protocol.ids import StoreId
+from pynixd import handover
 from pynixd.command_options import PynixdOption
 from pynixd.config import PynixdSettings, ScheduleMode
 from pynixd.connection import Connection
@@ -275,8 +276,40 @@ async def test_a_refusing_successor_leaves_the_session(tmp_path: Path, answered_
         await conn.call(IsValidPathRequest(path=_PATH))
 
         assert answered_by == [old, old]
+        assert proxy.move_refusal() == "a successor refused it a moment ago"
         await conn.close()
         await control.aclose(unlink=True)
+        tg.cancel_scope.cancel()
+
+
+async def test_a_successor_that_never_answers_leaves_the_session(
+    tmp_path: Path, answered_by: list[PynixdContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A successor busy with another hand-over holds its control lock: the client waits no longer than the bound."""
+    monkeypatch.setattr(handover, "OFFER_TIMEOUT", 0.5)
+    old = _context()
+    path = tmp_path / "handover.sock"
+    async with anyio.create_task_group() as tg, await anyio.create_unix_listener(path) as listener:
+
+        async def hold_each() -> None:
+            async def handle(stream: anyio.abc.SocketStream) -> None:
+                async with stream:
+                    await anyio.sleep_forever()
+
+            await listener.serve(handle)
+
+        tg.start_soon(hold_each)
+        conn, proxy = await _Pair(old).start(tg)
+        await conn.call(IsValidPathRequest(path=_PATH))
+        await _parked(proxy)
+
+        assert proxy.move_refusal() is None
+        with anyio.fail_after(5):
+            assert not await proxy.move(path)
+        await conn.call(IsValidPathRequest(path=_PATH))
+
+        assert answered_by == [old, old]
+        await conn.close()
         tg.cancel_scope.cancel()
 
 

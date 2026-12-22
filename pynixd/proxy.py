@@ -103,6 +103,8 @@ log = structlog.get_logger(__name__)
 
 BUILDER_ONLY_OPS = frozenset({SubmitOutputRequest.op, AddToStoreScanningRequest.op})
 """The operations of ``builder-rpc-v0``, which only a builder's own daemon serves."""
+MOVE_BACKOFF_LIMIT = 60.0
+"""The longest wait, in seconds, before a draining process offers a refused session again."""
 _THIS_MACHINE = frozenset({"unix", "recursive"})
 """The transports whose client runs on this machine."""
 _TRACED_OPS = frozenset(
@@ -238,6 +240,9 @@ class DaemonProxy:
         self._parked_at: int | None = None
         """:attr:`NixReader.bytes_read` when :meth:`op_loop` began to wait for an op with nothing read ahead."""
         self._moving: anyio.Event | None = None
+        self._offer_after = 0.0
+        """:func:`time.monotonic` before which :meth:`move_refusal` offers this session to no successor."""
+        self._offer_delay = 0.0
         self._tracked: TrackedSession | None = None
         self._metrics_enabled = ctx.settings.metrics_enabled
         # The Prometheus children for (op, result), looked up once per series.
@@ -434,6 +439,8 @@ class DaemonProxy:
             return "a delta is open"
         if self._moving is not None or self.moved:
             return "it moves already"
+        if time.monotonic() < self._offer_after:
+            return "a successor refused it a moment ago"
         if self.current_op is not None or self._parked_at is None or reader.bytes_read != self._parked_at:
             return "an operation runs"
         if self._temp_roots is not None:
@@ -461,7 +468,10 @@ class DaemonProxy:
             log.info("client_session_moved", pid=self.pid)
             return True
         reader.unhold()
-        log.info("client_session_stays", pid=self.pid, reason=refused)
+        # A successor that predates the move refuses every offer, and logs each one: ask less often.
+        self._offer_delay = min(max(1.0, self._offer_delay * 2), MOVE_BACKOFF_LIMIT)
+        self._offer_after = time.monotonic() + self._offer_delay
+        log.info("client_session_stays", pid=self.pid, reason=refused, next_offer_s=self._offer_delay)
         return False
 
     async def _let_go(self) -> None:
