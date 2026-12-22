@@ -11,8 +11,11 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
+from pynixd.cli.base import open_pynixd
 from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.daemon_extensions.pynixd_state import PynixdStateRequest
 from pynixd.store import LocalSocketStore
@@ -69,6 +72,25 @@ async def test_state_local_sections_through_a_live_daemon(tmp_path: Path) -> Non
     assert set(payload["totals"]) == {"builds_completed", "sessions_accepted"}
     assert payload["experiments"] == [row.model_dump(mode="json") for row in ctrl_local.experiments]
     assert "managed" in {row["switch"] for row in payload["experiments"] if row["store"] == "local"}
+
+
+async def test_the_cli_reaches_a_live_daemon_with_no_nix_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A systemd unit has no ``nix`` on PATH, and the builder's idle guard asks from one. nixidae/nixidae#2045."""
+    _builder_priv, builder_pub = _keypair(tmp_path, "builder")
+    ctrl_settings, ctrl_local = _local_controller(tmp_path, builder_pub)
+
+    async with Server(
+        stores={StoreId("local"): ctrl_local},
+        settings=ctrl_settings,
+    ):
+        assert ctrl_settings.unix_path is not None
+        monkeypatch.setenv("PATH", str(tmp_path / "no-nix-here"))
+        async with open_pynixd(PynixdSettings(), ctrl_settings.unix_path, PynixdStateRequest.name) as daemon:
+            resp = await daemon.call(PynixdStateRequest(wants=["clients"], federated=False))
+
+    assert "clients" in json.loads(resp.payload)
 
 
 async def test_state_federated_merges_a_registered_builder(tmp_path: Path) -> None:

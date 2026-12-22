@@ -57,9 +57,9 @@ async def _gc_main(args: argparse.Namespace) -> None:
         parser_error = f"--limit takes a count, and {args.limit} is not one"
         raise SystemExit(f"pynixd gc: error: {parser_error}")
 
-    async with open_pynixd(settings, args.socket, PynixdCollectGarbageRequest.name) as store:
+    async with open_pynixd(settings, args.socket, PynixdCollectGarbageRequest.name) as daemon:
         try:
-            resp = await store.call(
+            resp = await daemon.call(
                 PynixdCollectGarbageRequest(
                     action=action,
                     has_limit=args.limit is not None,

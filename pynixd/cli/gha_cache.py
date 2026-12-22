@@ -27,6 +27,6 @@ def wait_main(args: argparse.Namespace) -> None:
 async def _wait_main(args: argparse.Namespace) -> None:
     settings = load_settings()
     setup_logging(settings)
-    async with open_pynixd(settings, args.socket, PynixdGhaCacheWaitRequest.name) as store:
-        resp = await store.execute(PynixdGhaCacheWaitRequest())
+    async with open_pynixd(settings, args.socket, PynixdGhaCacheWaitRequest.name) as daemon:
+        resp = await daemon.call(PynixdGhaCacheWaitRequest())
     print(resp.payload)  # noqa: T201

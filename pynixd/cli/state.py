@@ -50,9 +50,9 @@ async def _state_main(args: argparse.Namespace) -> None:
     setup_logging(settings)
     log = structlog.get_logger(__name__)
 
-    async with open_pynixd(settings, args.socket, PynixdStateRequest.name) as store:
+    async with open_pynixd(settings, args.socket, PynixdStateRequest.name) as daemon:
         try:
-            resp = await store.execute(
+            resp = await daemon.call(
                 PynixdStateRequest(wants=args.section, federated=args.federated),
             )
         except Exception:

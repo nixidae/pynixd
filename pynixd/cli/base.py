@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     import argparse
     from collections.abc import AsyncIterator, Awaitable, Callable
 
+    from ..connection import Connection
+
 PYNIXD_SOCKET = Path("/run/pynixd/pynixd.sock")
 NIX_DAEMON_SOCKET = Path("/nix/var/nix/daemon-socket/socket")
 
@@ -75,34 +77,36 @@ def run_client(main: Callable[[argparse.Namespace], Awaitable[None]], args: argp
 
 
 @contextlib.asynccontextmanager
-async def open_pynixd(
-    settings: PynixdSettings, explicit: Path | None, operation: str
-) -> AsyncIterator[LocalSocketStore]:
-    """Connect to the first candidate socket whose daemon serves *operation*.
+async def open_pynixd(settings: PynixdSettings, explicit: Path | None, operation: str) -> AsyncIterator[Connection]:
+    """A connection to the first candidate socket whose daemon serves *operation*.
 
     The handshake names every extension operation pynixd serves, so a plain
     ``nix-daemon`` on the same path is told apart before any request goes out.
     Raises :class:`PynixdNotFoundError` when no candidate serves it.
+
+    One connection and no store: starting a store reads ``nix config show``,
+    and a systemd unit, such as a builder's idle guard, has no ``nix`` on
+    its PATH (nixidae/nixidae#2045).
     """
     tried: list[str] = []
     for path in socket_candidates(settings, explicit):
         if not await anyio.Path(path).exists():
             tried.append(f"{path}: no such socket")
             continue
-        store = LocalSocketStore(
+        dialer = LocalSocketStore(
             LocalSocketStoreSpec(store_id=StoreId("cli"), socket_path=path, probe=False, monitor=False),
         )
-        async with contextlib.AsyncExitStack() as stack:
-            try:
-                await stack.enter_async_context(store)
-                async with store.transfer_conn(None) as conn:
-                    features = set(conn.features)
-            except Exception as ex:  # noqa: BLE001 -- reported below, with every other candidate
-                tried.append(f"{path}: {type(ex).__name__}: {ex}")
-                continue
-            if operation in features:
-                yield store
+        try:
+            conn = await dialer.create_conn()
+        except Exception as ex:  # noqa: BLE001 -- reported below, with every other candidate
+            tried.append(f"{path}: {type(ex).__name__}: {ex}")
+            continue
+        try:
+            if operation in set(conn.features):
+                yield conn
                 return
+        finally:
+            await conn.close()
         tried.append(f"{path}: a Nix daemon that does not serve {operation}, so not pynixd")
     lines = "\n  ".join(tried)
     raise PynixdNotFoundError(

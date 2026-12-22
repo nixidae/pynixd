@@ -49,9 +49,9 @@ async def _roots_main(args: argparse.Namespace) -> None:
     setup_logging(settings)
     log = structlog.get_logger(__name__)
 
-    async with open_pynixd(settings, args.socket, PynixdRootsReportRequest.name) as store:
+    async with open_pynixd(settings, args.socket, PynixdRootsReportRequest.name) as daemon:
         try:
-            resp = await store.execute(PynixdRootsReportRequest())
+            resp = await daemon.call(PynixdRootsReportRequest())
         except Exception:
             log.exception("roots_failed")
             raise

@@ -44,7 +44,7 @@ class _FakeStore:
     async def start(self, **kwargs: Any) -> None:
         return None
 
-    async def execute(self, request: Any) -> PynixdRootsReportResponse:
+    async def call(self, request: Any) -> PynixdRootsReportResponse:
         self.request = request
         return PynixdRootsReportResponse(rows=list(ROWS))
 
