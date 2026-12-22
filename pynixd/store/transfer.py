@@ -334,7 +334,7 @@ async def _send_delta(
 ) -> None:
     """*info*'s path as a delta, else as a NAR: a peer that breaks the exchange costs the files sent so far."""
     try:
-        crossed = await route.send(info)
+        sent = await route.send(info)
     except DeltaError as error:
         log.warning(
             "delta_fell_back_to_nar",
@@ -349,10 +349,16 @@ async def _send_delta(
         await _send_nars(src, dst, [info], cancel_event)
         return
     log.debug(
-        "delta_sent", src=src.store_id, dst=dst.store_id, path=str(info.path), crossed=crossed, way=route.direction
+        "delta_sent",
+        src=src.store_id,
+        dst=dst.store_id,
+        path=str(info.path),
+        crossed=sent.files,
+        wire=sent.wire,
+        way=route.direction,
     )
     if peer_store_id is not None and direction is not None:
-        metrics.record_delta(peer_store_id, direction, info.info.nar_size, crossed)
+        metrics.record_delta(peer_store_id, direction, info.info.nar_size, sent.files, sent.wire)
 
 
 async def _nars_of(

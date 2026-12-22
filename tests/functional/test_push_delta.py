@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pynixd import delta
+from pynixd.daemon_extensions import DELTA_ZSTD_FEATURE
 from pynixd.delta import DeltaError, on_a_thread, read_positions
 from pynixd.exceptions import BackendError
 from pynixd.proxy import DaemonProxy
@@ -95,7 +96,7 @@ async def test_only_the_files_the_receiver_lacks_cross(tmp_path: Path) -> None:
         assert peer.takes_deltas
         info, outgoing = await _sent(sender, second)
         crossed = await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True)
-        assert crossed == len(CHANGED[1]) + len(NEW)
+        assert crossed.files == len(CHANGED[1]) + len(NEW)
         assert await receiver.engine.is_valid_path_uncached(second)
         assert not _stages(receiver)
     assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
@@ -111,8 +112,41 @@ async def test_a_receiver_with_no_links_takes_every_file(tmp_path: Path) -> None
     ):
         info, outgoing = await _sent(sender, second)
         crossed = await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True)
-        assert crossed == sum(outgoing.manifest.digests().values())
-        assert crossed == len(SAME) + len(CHANGED[1]) + len(NEW) + len(SCRIPT)
+        assert crossed.files == sum(outgoing.manifest.digests().values())
+        assert crossed.files == len(SAME) + len(CHANGED[1]) + len(NEW) + len(SCRIPT)
+        assert await receiver.engine.is_valid_path_uncached(second)
+    assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
+
+
+async def test_a_receiver_that_names_zstd_takes_the_files_compressed(tmp_path: Path) -> None:
+    second = await add(tmp_path / "a", version(tmp_path, 2))
+    async with (
+        pynixd(tmp_path, "a", optimise=True) as (sender, _socket),
+        pynixd(tmp_path, "b", optimise=True) as (receiver, socket),
+        client(socket, tmp_path / "b") as peer,
+    ):
+        assert peer.delta_codec == DeltaCodec.ZSTD
+        info, outgoing = await _sent(sender, second)
+        crossed = await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True)
+        assert crossed.files == len(SAME) + len(CHANGED[1]) + len(NEW) + len(SCRIPT)
+        assert crossed.wire < crossed.files // 4
+        assert await receiver.engine.is_valid_path_uncached(second)
+    assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
+
+
+async def test_a_receiver_that_names_no_codec_takes_the_files_plain(tmp_path: Path) -> None:
+    """An older pynixd refuses a codec it does not know, so it gets none."""
+    second = await add(tmp_path / "a", version(tmp_path, 2))
+    async with (
+        pynixd(tmp_path, "a", optimise=True) as (sender, _socket),
+        pynixd(tmp_path, "b", optimise=True) as (receiver, socket),
+        client(socket, tmp_path / "b") as peer,
+    ):
+        peer._features.discard(DELTA_ZSTD_FEATURE)  # noqa: SLF001 -- what an older pynixd names
+        assert peer.delta_codec == DeltaCodec.NONE
+        info, outgoing = await _sent(sender, second)
+        crossed = await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True)
+        assert crossed.wire > crossed.files
         assert await receiver.engine.is_valid_path_uncached(second)
     assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
 
@@ -130,7 +164,7 @@ async def test_a_path_the_receiver_holds_is_answered_valid(tmp_path: Path) -> No
             conn.holds_roots = True
             assert await _query_missing(conn, info, outgoing) is None
             assert not _stages(receiver)
-        assert await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True) == 0
+        assert (await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True)).files == 0
 
 
 async def test_the_hits_stay_pinned_while_the_receiver_waits_for_the_files(tmp_path: Path) -> None:
@@ -357,7 +391,7 @@ async def test_a_path_whose_every_file_is_a_hit_takes_no_file(tmp_path: Path) ->
     ):
         await copy(tmp_path, sending, socket, other)
         info, outgoing = await _sent(sender, second)
-        assert await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True) == 0
+        assert (await DaemonWrites(peer).push_delta(info, outgoing, dont_check_sigs=True)).files == 0
         assert await receiver.engine.is_valid_path_uncached(second)
     assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
 

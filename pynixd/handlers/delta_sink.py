@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING, ClassVar
 import structlog
 
 from ..delta import read_manifest, send_positions
+from ..delta_codec import framed_reader
 from ..exceptions import ClosingError, ResponseBroken, error_text
 from ..serde import AddDeltaFilesRequest, AddDeltaFilesResponse, QueryDeltaMissingRequest, QueryDeltaMissingResponse
 from ..serde.auth import Role
 from ..store.engine_store import delta_sink
-from ..wire import FramedReader
 from ..write_router import Write
 from ._base import Handler, read_request
 from ._import import pull_backend_references, sign_admins_paths, write_client
@@ -47,7 +47,7 @@ class QueryDeltaMissingHandler(Handler):
         structlog.contextvars.bind_contextvars(operation=type(self).__name__)
         req = await read_request(QueryDeltaMissingRequest, ctx.proxy.read_context)
         sink = _sink(ctx, req.name)
-        frames = FramedReader(ctx.proxy.r)
+        frames = framed_reader(req.codec, ctx.proxy.r)
         try:
             found = await read_manifest(frames)
         except Exception as exc:
@@ -94,7 +94,7 @@ class AddDeltaFilesHandler(Handler):
             raise ClosingError(f"no delta of '{req.path}' is open in this session")
         ctx.proxy.open_delta = None
         info = opened.info
-        frames = FramedReader(ctx.proxy.r)
+        frames = framed_reader(req.codec, ctx.proxy.r)
         try:
             try:
                 await pull_backend_references(ctx, info.info.references, {str(info.path)})

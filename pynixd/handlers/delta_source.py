@@ -13,6 +13,7 @@ from pynixd_store.manifest import encode, files_at, read_files
 from pynixd_store.source import Pieces
 
 from ..delta import DeltaError, on_a_thread, read_positions
+from ..delta_codec import pieces_for
 from ..exceptions import ClosingError, ResponseBroken, error_text
 from ..serde import QueryDeltaManifestRequest, QueryDeltaManifestResponse, ReadDeltaFilesRequest, ReadDeltaFilesResponse
 from ..serde.auth import Role
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.wire_ops import WireResponse
 
+    from ..serde import DeltaCodec
     from ..serde.context import RequestContext
     from ..store.engine_store import EngineStore
 
@@ -48,13 +50,15 @@ async def _held(ctx: RequestContext, source: EngineStore, path: str) -> None:
         raise DeltaError(f"path '{magenta(path)}' is not valid")
 
 
-async def _stream(ctx: RequestContext, answer: WireResponse, pieces: Generator[bytes], what: str) -> None:
-    """*answer* (``STDERR_LAST``), then *pieces* as one framed stream. A failure after ``STDERR_LAST`` ends the
-    session with the stream short of its last frame, so the peer never reads a cut stream as a whole one."""
+async def _stream(
+    ctx: RequestContext, answer: WireResponse, pieces: Generator[bytes], codec: DeltaCodec, what: str
+) -> None:
+    """*answer* (``STDERR_LAST``), then *pieces* in *codec* as one framed stream. A failure after ``STDERR_LAST`` ends
+    the session with the stream short of its last frame, so the peer never reads a cut stream as a whole one."""
     await ctx.proxy.client.flush()
     await answer.to_writer(ctx.proxy.write_context)
     try:
-        async with Pieces(on_a_thread(pieces)) as source:
+        async with Pieces(on_a_thread(pieces_for(codec, pieces))) as source:
             await send_framed(source.read, ctx.proxy.w)
     except Exception as exc:
         raise ResponseBroken(f"pynixd: {what} broke off: {error_text(exc)}") from exc
@@ -74,7 +78,9 @@ class QueryDeltaManifestHandler(Handler):
         path = str(req.path)
         await _held(ctx, source, path)
         outgoing = await source.engine.outgoing(path)
-        await _stream(ctx, QueryDeltaManifestResponse(), encode(outgoing.manifest), f"the manifest of '{path}'")
+        await _stream(
+            ctx, QueryDeltaManifestResponse(), encode(outgoing.manifest), req.codec, f"the manifest of '{path}'"
+        )
 
 
 class ReadDeltaFilesHandler(Handler):
@@ -100,4 +106,4 @@ class ReadDeltaFilesHandler(Handler):
         scanned = await source.engine.scanned(path)
         files = await anyio.to_thread.run_sync(files_at, scanned, positions)
         logger.debug("read_delta_files", path=path, files=len(files))
-        await _stream(ctx, ReadDeltaFilesResponse(), read_files(files), f"the files of '{path}'")
+        await _stream(ctx, ReadDeltaFilesResponse(), read_files(files), req.codec, f"the files of '{path}'")

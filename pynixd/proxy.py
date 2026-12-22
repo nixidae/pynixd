@@ -32,6 +32,7 @@ from . import handshake, metrics, wire
 from ._lazy import ssh_connection_lost
 from .config import ScheduleMode
 from .connection import ClientConn
+from .daemon_extensions import DELTA_ZSTD_FEATURE
 from .exceptions import (
     ClosingError,
     OpNotImplementedError,
@@ -470,6 +471,8 @@ class DaemonProxy:
             our_features |= delta_sink_features()
         if self.role >= Role.ADMIN and delta_source(self.local_store) is not None:
             our_features |= delta_source_features()
+        if our_features & (delta_sink_features() | delta_source_features()):
+            our_features.add(DELTA_ZSTD_FEATURE)
 
         # Only build-capable stores contribute scheduling capabilities.
         # Substituters are deliberately `no_schedule`; advertising

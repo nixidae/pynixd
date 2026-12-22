@@ -29,7 +29,7 @@ wire model's list, 500 000 of them took 62 ms of the event loop. Administrators 
 from __future__ import annotations
 
 from enum import IntEnum
-from typing import Annotated, ClassVar
+from typing import Annotated, ClassVar, Final
 
 from nix_daemon_protocol.store_path import StorePath  # noqa: TC001
 from nix_daemon_protocol.valid_path_info import ValidPathInfo  # noqa: TC001
@@ -41,6 +41,13 @@ class DeltaCodec(IntEnum):
     """How the framed streams of a delta are encoded. A peer refuses a value it does not know."""
 
     NONE = 0
+    ZSTD = 1
+    """The manifest and the files as zstd frames of one piece each (:mod:`pynixd.delta_codec`). A requester names it
+    only to a peer that names :data:`DELTA_ZSTD_FEATURE`."""
+
+
+DELTA_ZSTD_FEATURE: Final = "pynixd-delta-zstd"
+"""The handshake name of a pynixd that reads and writes :attr:`DeltaCodec.ZSTD`. An older peer refuses the value."""
 
 
 class DeltaSinkRequest(WireRequest):

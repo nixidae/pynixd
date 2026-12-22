@@ -5,6 +5,7 @@ protocol package: upstream Nix daemons do not define their opcodes.
 """
 
 from .delta import (
+    DELTA_ZSTD_FEATURE as DELTA_ZSTD_FEATURE,
     AddDeltaFilesRequest as AddDeltaFilesRequest,
     AddDeltaFilesResponse as AddDeltaFilesResponse,
     DeltaCodec as DeltaCodec,

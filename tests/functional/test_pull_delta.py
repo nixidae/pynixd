@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pynixd import delta
+from pynixd.daemon_extensions import DELTA_ZSTD_FEATURE
 from pynixd.delta import DeltaError, send_positions
 from pynixd.exceptions import BackendError
 from pynixd.serde import DeltaCodec, ReadDeltaFilesRequest, ReadDeltaFilesResponse
@@ -76,7 +77,7 @@ async def test_only_the_files_the_local_store_lacks_cross(tmp_path: Path) -> Non
         fetched = await pull_delta(
             peer, await _info(source, second), _sink(local), dont_check_sigs=True, client=WriteClient()
         )
-        assert fetched == len(CHANGED[1]) + len(NEW)
+        assert fetched.files == len(CHANGED[1]) + len(NEW)
         assert await local.engine.is_valid_path_uncached(second)
     assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
 
@@ -92,7 +93,42 @@ async def test_a_local_store_with_no_links_takes_every_file(tmp_path: Path) -> N
         fetched = await pull_delta(
             peer, await _info(source, second), _sink(local), dont_check_sigs=True, client=WriteClient()
         )
-        assert fetched == len(SAME) + len(CHANGED[1]) + len(NEW) + len(SCRIPT)
+        assert fetched.files == len(SAME) + len(CHANGED[1]) + len(NEW) + len(SCRIPT)
+        assert await local.engine.is_valid_path_uncached(second)
+    assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
+
+
+async def test_a_source_that_names_zstd_sends_the_files_compressed(tmp_path: Path) -> None:
+    second = await add(tmp_path / "a", version(tmp_path, 2))
+    async with (
+        pynixd(tmp_path, "a", optimise=True) as (source, sending),
+        pynixd(tmp_path, "b", optimise=True) as (local, _receiving),
+        client(sending, tmp_path / "a") as peer,
+    ):
+        assert peer.delta_codec == DeltaCodec.ZSTD
+        fetched = await pull_delta(
+            peer, await _info(source, second), _sink(local), dont_check_sigs=True, client=WriteClient()
+        )
+        assert fetched.files == len(SAME) + len(CHANGED[1]) + len(NEW) + len(SCRIPT)
+        assert fetched.wire < fetched.files // 4
+        assert await local.engine.is_valid_path_uncached(second)
+    assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
+
+
+async def test_a_source_that_names_no_codec_sends_the_files_plain(tmp_path: Path) -> None:
+    """An older pynixd refuses a codec it does not know, so it is asked for none."""
+    second = await add(tmp_path / "a", version(tmp_path, 2))
+    async with (
+        pynixd(tmp_path, "a", optimise=True) as (source, sending),
+        pynixd(tmp_path, "b", optimise=True) as (local, _receiving),
+        client(sending, tmp_path / "a") as peer,
+    ):
+        peer._features.discard(DELTA_ZSTD_FEATURE)  # noqa: SLF001 -- what an older pynixd names
+        assert peer.delta_codec == DeltaCodec.NONE
+        fetched = await pull_delta(
+            peer, await _info(source, second), _sink(local), dont_check_sigs=True, client=WriteClient()
+        )
+        assert fetched.wire > fetched.files
         assert await local.engine.is_valid_path_uncached(second)
     assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)
 
@@ -108,7 +144,7 @@ async def test_a_pull_of_a_path_the_local_store_holds_reads_no_file(tmp_path: Pa
         fetched = await pull_delta(
             peer, await _info(source, second), _sink(local), dont_check_sigs=True, client=WriteClient()
         )
-        assert fetched == 0
+        assert fetched.files == 0
         assert await peer.is_valid_path(StorePath(path=second))
 
 
@@ -225,6 +261,7 @@ async def test_pynixd_names_the_ops_only_to_an_administrator_of_a_store_that_opt
         named = optimise and trusted
         assert ({"QueryDeltaManifest", "ReadDeltaFiles"} <= peer.features) is named
         assert peer.gives_deltas is named
+        assert (DELTA_ZSTD_FEATURE in peer.features) is named
 
 
 async def test_an_untrusted_client_may_not_read_a_delta(tmp_path: Path) -> None:
@@ -274,6 +311,6 @@ async def test_a_path_whose_every_file_is_a_hit_reads_no_file(tmp_path: Path) ->
         fetched = await pull_delta(
             peer, await _info(source, second), _sink(local), dont_check_sigs=True, client=WriteClient()
         )
-        assert fetched == 0
+        assert fetched.files == 0
         assert await local.engine.is_valid_path_uncached(second)
     assert nar(tmp_path / "b", second) == nar(tmp_path / "a", second)

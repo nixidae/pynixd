@@ -468,6 +468,12 @@ STORE_DELTA_CROSSED_BYTES = Counter(
     ["store_id", "direction"],
 )
 
+STORE_DELTA_WIRE_BYTES = Counter(
+    "pynixd_store_delta_wire_bytes_total",
+    "Payload bytes the link carried for the paths a copy sent as a delta: the manifest and the files, after the codec",
+    ["store_id", "direction"],
+)
+
 STORE_DELTA_FALLBACKS = Counter(
     "pynixd_store_delta_fallbacks_total",
     "Paths whose delta failed, so the copy sent the NAR",
@@ -475,10 +481,12 @@ STORE_DELTA_FALLBACKS = Counter(
 )
 
 
-def record_delta(store_id: str, direction: Literal["in", "out"], nar_bytes: int, crossed: int) -> None:
-    """Count one path that a copy sent as a delta: its NAR size, and the bytes of the files that crossed."""
+def record_delta(store_id: str, direction: Literal["in", "out"], nar_bytes: int, crossed: int, wire: int) -> None:
+    """Count one path that a copy sent as a delta: its NAR size, the bytes of the files that crossed, and the bytes
+    the link carried for it."""
     STORE_DELTA_NAR_BYTES.labels(store_id=store_id, direction=direction).inc(nar_bytes)
     STORE_DELTA_CROSSED_BYTES.labels(store_id=store_id, direction=direction).inc(crossed)
+    STORE_DELTA_WIRE_BYTES.labels(store_id=store_id, direction=direction).inc(wire)
 
 
 def record_delta_fallback(store_id: str, direction: Literal["in", "out"]) -> None:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import struct
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 import anyio
@@ -32,6 +33,16 @@ MAX_ITEMS: Final = 1 << 24
 """The most items a peer decodes: the same 16 million files."""
 
 POSITION_SIZE: Final = 8
+
+
+@dataclass(frozen=True, slots=True)
+class DeltaSent:
+    """What one path's delta moved."""
+
+    files: int
+    """The bytes of the files that crossed, as the receiver writes them."""
+    wire: int
+    """The payload bytes of the manifest and the files on the link: under zstd, the compressed bytes."""
 
 
 class DeltaError(PynixdError):

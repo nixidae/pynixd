@@ -19,6 +19,7 @@ from .engine_store import delta_sink, delta_source
 if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
+    from ..delta import DeltaSent
     from ..write_router import EngineWrites
     from .base import Store
     from .engine_store import EngineStore
@@ -33,7 +34,7 @@ class _Push:
     source: EngineStore
     peer: DaemonStore
 
-    async def send(self, info: ValidPathInfo) -> int:
+    async def send(self, info: ValidPathInfo) -> DeltaSent:
         with failing_as_delta(f"the manifest of '{info.path}' in {self.source.store_id}"):
             outgoing = await self.source.engine.outgoing(info.path)
         return await DaemonWrites(self.peer).push_delta(info, outgoing, dont_check_sigs=True)
@@ -44,7 +45,7 @@ class _Pull:
     peer: DaemonStore
     sink: EngineWrites
 
-    async def send(self, info: ValidPathInfo) -> int:
+    async def send(self, info: ValidPathInfo) -> DeltaSent:
         # No root: the NAR route's add roots nothing for a copy either.
         return await pull_delta(self.peer, info, self.sink, dont_check_sigs=True, client=WriteClient())
 
@@ -64,8 +65,8 @@ class DeltaRoute:
         """Whether *info*'s path goes by delta: a NAR of at least :attr:`min_nar_size`."""
         return info.info.nar_size >= self.min_nar_size
 
-    async def send(self, info: ValidPathInfo) -> int:
-        """Add *info*'s path to the destination as a delta. Answers the bytes of the files that crossed.
+    async def send(self, info: ValidPathInfo) -> DeltaSent:
+        """Add *info*'s path to the destination as a delta. Answers what crossed.
 
         Raises :class:`~pynixd.delta.DeltaError` for every failure of the exchange: the caller sends the NAR.
         """

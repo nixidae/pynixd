@@ -964,6 +964,12 @@ class FramedReader(NixReader):
         self._eof = False
         self._left = 0
         """Bytes of the current frame not read from :attr:`_src` yet."""
+        self._payload_bytes = 0
+
+    @property
+    def wire_bytes(self) -> int:
+        """The payload bytes read from :attr:`_src` so far: what the link carried, apart from the frame headers."""
+        return self._payload_bytes
 
     def _compact(self) -> None:
         if self._pos > 0:
@@ -985,6 +991,7 @@ class FramedReader(NixReader):
                 return b""
         data = await self._src.readexactly(min(self._left, FRAME_PIECE))
         self._left -= len(data)
+        self._payload_bytes += len(data)
         return data
 
     async def readexactly(self, n: int) -> bytes:

@@ -31,6 +31,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.background import Background
 from pynixd_store.store_path import StorePath
 
+from ..daemon_extensions.delta import DeltaCodec
 from ..daemon_extensions.query_closure import QueryClosureRequest
 from ..daemon_extensions.query_closure_with_info import QueryClosureWithInfoRequest
 from ..exceptions import BackendError, OpNotImplementedError
@@ -221,6 +222,11 @@ class Store(ABC):
         """Whether pynixd may read a path of this store as a manifest and the files it lacks
         (``docs/design/delta-transfer.md``)."""
         return False
+
+    @property
+    def delta_codec(self) -> DeltaCodec:
+        """The codec of a delta with this store: the one every pynixd that takes or gives deltas reads."""
+        return DeltaCodec.NONE
 
     @property
     def store_dir(self) -> str:

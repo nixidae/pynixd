@@ -27,11 +27,13 @@ from pynixd_store.hintfmt import magenta
 
 from .. import metrics, wire
 from .._lazy import ssh_errors
+from ..daemon_extensions import DELTA_ZSTD_FEATURE
 from ..exceptions import BackendError, PynixdError
 from ..nar import NarRegular, parse_nar
 from ..serde import (
     AddDeltaFilesRequest,
     AddToStoreRequest,
+    DeltaCodec,
     DrvOutput,
     QueryDeltaManifestRequest,
     QueryDeltaMissingRequest,
@@ -790,6 +792,11 @@ class DaemonStore(
     @property
     def gives_deltas(self) -> bool:
         return {QueryDeltaManifestRequest.name, ReadDeltaFilesRequest.name} <= self.features
+
+    @property
+    def delta_codec(self) -> DeltaCodec:
+        """The codec of a delta with this daemon: zstd when it names the feature, else none, which every pynixd reads."""
+        return DeltaCodec.ZSTD if DELTA_ZSTD_FEATURE in self.features else DeltaCodec.NONE
 
     async def op_query_active_builds(self, request: Any, suppress_last: bool = False) -> Any:
         """QueryActiveBuilds (op 48), to a daemon that names ``queryActiveBuilds`` alone.
