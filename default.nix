@@ -691,6 +691,8 @@ let
         ps.pytest
         ps.moto
         ps.hypothesis
+        # `docs/conf.py`'s hook takes a `Sphinx`; the docs build has its own environment.
+        ps.sphinx
         # pynixd-fuse's: no packaged first-party project carries it.
         pyfuse3
         vivarium-runner
