@@ -1253,6 +1253,14 @@ let
       }
     );
 
+    # A build survives the loss of its only builder mid-build: crash, outage, silent address. nixidae/nixidae#1901.
+    builder-takeover = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/builder-takeover {
+        inherit package;
+        inherit vivariumLib;
+      }
+    );
+
     # Copies between two guests as deltas, against the NAR route, with a collection during an open delta.
     # nixidae/nixidae#1976.
     delta-transfer = withDefaultNix (

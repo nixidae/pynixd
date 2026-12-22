@@ -510,9 +510,24 @@ advisory lock can stay as the fast path while both ends are alive.
 - Question 3: a build that the old instance dispatched may run again, as long as the client survives the
   switchover. That holds where the client is a pynixd that uses this one as a remote store (dynhetz, a nixkube
   node): it reconnects to the Service and asks again. It does not hold for a stock Nix client connected straight to
-  the pod, whose session dies with it and which does not reconnect. A pynixd client needs nixidae/nixidae#1901 fixed
-  first: today a build whose SSH store drops is marked retryable and never retried. Option B stays the way to save
-  the builder's time, later.
+  the pod, whose session dies with it and which does not reconnect. Option B stays the way to save the builder's
+  time, later.
+
+### A pynixd client across a takeover
+
+tests.builder-takeover measures it: a client pynixd whose only store for a feature is another pynixd, reached over
+pynixd's own SSH listener as sg1's clients reach it. Each phase ends the builder in the middle of a build.
+
+| Phase | Failure | Without the wait (`unreachable_wait = 0`) | With it |
+| --- | --- | --- | --- |
+| `crash` | SIGKILL, systemd starts it 5 s later | fails in 2 s: three refused connects used the build's three attempts | passes, 41 s |
+| `outage` | gone 45 s, as long as a lease change | fails at the first refused connect | passes, 89 s |
+| `vanish` | its address silent 75 s, then a new process | passes: the store is in cooldown, so no connect is tried | passes, 107 s |
+
+A connection that fails before a request reaches the store is the store's failure, not the build's
+(`StoreUnreachable`, the glossary's "Unreachable store"). The build waits for the store up to `unreachable_wait`
+(600 s, per store), then fails it with the store's last error. The build of `crash` and `outage` started on the
+builder a second time and returned its output to the client. nixidae/nixidae#1901.
 
 ### Question 1: what a standby serves
 
