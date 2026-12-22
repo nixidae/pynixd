@@ -1460,6 +1460,18 @@ class Ec2StoreVolumeSettings(BaseModel):
     iops: int = Field(default=3000, ge=3000, le=80000)
     throughput: int = Field(default=125, ge=125, le=2000)
     """MiB/s."""
+    gc_max_age: int = Field(default=14 * 24 * 3600, gt=0)
+    """The builder's :attr:`StoreSpecBase.gc_max_age`: a store that outlives its instances needs the age rule."""
+    gc_target_usage: float = Field(default=0.8, gt=0, lt=1)
+    """The builder's :attr:`StoreSpecBase.gc_target_usage` on the volume."""
+    gc_high_watermark: float = Field(default=0.9, gt=0, lt=1)
+    """The builder's :attr:`PynixdSettings.gc_high_watermark`: one Chromium build writes tens of GB within the hour."""
+
+    @model_validator(mode="after")
+    def _watermark_over_target(self) -> Ec2StoreVolumeSettings:
+        if self.gc_high_watermark <= self.gc_target_usage:
+            raise ValueError("gc_high_watermark must be over gc_target_usage: the gap between them is the hysteresis")
+        return self
 
 
 class Ec2TemplateSettings(BaseModel):

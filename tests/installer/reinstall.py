@@ -7,6 +7,7 @@ pynixd migrated, and the store keeps what the first machine built.
 
 from __future__ import annotations
 
+import json
 import shlex
 
 from install import FIRST_OUT, NIX, as_tester, expression
@@ -34,9 +35,22 @@ async def reinstall(vms: Machines) -> None:
     print("[test] the first pynixd was killed, and everything outside /nix is gone")
 
     await vm.succeed(f"zstd -dc {settings['tarball']} | tar -x -C /")
-    await vm.succeed("/nix/.pynixd/install --trusted-user tester", timeout=300)
+    # The flags the EC2 bootstrap passes with a store volume (`store_install_flags`).
+    await vm.succeed(
+        "/nix/.pynixd/install --trusted-user tester"
+        " --gc-max-age 3600 --gc-target-usage 0.8 --gc-high-watermark 0.9 --spot-notice",
+        timeout=300,
+    )
     await vm.succeed("systemctl is-active pynixd.service pynixd.socket")
     print("[test] installed again over the remembered store")
+
+    conf = json.loads((await vm.succeed("cat /etc/pynixd/pynixd.json")).stdout)
+    local = conf["stores"]["local"]
+    if (local.get("gc_max_age"), local.get("gc_target_usage"), conf.get("gc_high_watermark")) != (3600, 0.8, 0.9):
+        raise AssertionError(f"the store collects no garbage: {conf}")
+    # No metadata service here, so no notice: the watcher keeps asking and the machine stays up.
+    await vm.succeed("systemctl is-active pynixd-spot-notice.service")
+    print("[test] the remembered store collects garbage, and the spot watcher runs")
 
     await vm.succeed(f"test -e {first}")
     await as_tester(vm, f"{NIX} path-info {first}")

@@ -490,6 +490,23 @@ def test_the_bootstrap_mounts_the_store_volume_before_the_installer_unpacks() ->
     assert "STORE_DEVICE = None" in bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7g.xlarge"]))
 
 
+def test_a_builder_on_a_store_volume_collects_garbage_and_stops_at_the_notice() -> None:
+    template = Ec2TemplateSettings(
+        instance_types=["c7g.xlarge"], store_volume=Ec2StoreVolumeSettings(size_gib=300, gc_max_age=3600)
+    )
+    script = bootstrap(TICKET, template, "vol-0abc")
+    flags = "['--gc-max-age', '3600', '--gc-target-usage', '0.8', '--gc-high-watermark', '0.9', '--spot-notice']"
+    assert f"STORE_FLAGS = {flags}" in script
+    assert "*STORE_FLAGS," in script
+    # No capacity in the volume's zone: the launch goes on with a fresh store, which needs neither.
+    assert "STORE_FLAGS = []" in bootstrap(TICKET, template)
+
+
+def test_a_store_volume_collects_before_it_is_full() -> None:
+    with pytest.raises(ValueError, match="hysteresis"):
+        Ec2StoreVolumeSettings(size_gib=300, gc_target_usage=0.9, gc_high_watermark=0.9)
+
+
 def test_the_bootstrap_never_stops_the_lifetime() -> None:
     script = bootstrap(TICKET, Ec2TemplateSettings(instance_types=["c7g.xlarge"]))
     assert script.count("pynixd-max-lifetime") == 1, "armed once, and stopped nowhere"

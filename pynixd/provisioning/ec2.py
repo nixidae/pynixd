@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from botocore.credentials import Credentials
     from botocore.model import ServiceModel
 
-    from ..config import Ec2Settings, Ec2TemplateSettings
+    from ..config import Ec2Settings, Ec2StoreVolumeSettings, Ec2TemplateSettings
 
 log = structlog.get_logger(__name__)
 
@@ -122,6 +122,16 @@ def store_device(volume_id: str) -> str:
     return f"/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_{volume_id.replace('-', '')}"
 
 
+def store_install_flags(volume: Ec2StoreVolumeSettings) -> list[str]:
+    """The installer's flags for a builder on a store volume: it collects garbage and stops cleanly at the notice."""
+    return [
+        "--gc-max-age", str(volume.gc_max_age),
+        "--gc-target-usage", str(volume.gc_target_usage),
+        "--gc-high-watermark", str(volume.gc_high_watermark),
+        "--spot-notice",
+    ]  # fmt: skip
+
+
 def bootstrap(ticket: str, template: Ec2TemplateSettings, volume_id: str | None = None) -> str:
     """The user data: a Python script cloud-init runs as root on the stock image.
 
@@ -133,6 +143,9 @@ def bootstrap(ticket: str, template: Ec2TemplateSettings, volume_id: str | None 
     none, and mounts it at ``/nix`` before the installer runs (``docs/design/remembered-store.md``).
     """
     device = None if volume_id is None else store_device(volume_id)
+    store_flags = (
+        [] if volume_id is None or template.store_volume is None else store_install_flags(template.store_volume)
+    )
     return f"""#!/usr/bin/env python3
 import json, os, shutil, subprocess, sys, time, urllib.request
 
@@ -142,6 +155,7 @@ IDLE = {template.idle_poweroff!r}
 DEADLINE = {template.bootstrap_deadline!r}
 LIFETIME = {template.max_lifetime!r}
 STORE_DEVICE = {device!r}
+STORE_FLAGS = {store_flags!r}
 
 
 def poweroff():
@@ -205,6 +219,7 @@ try:
             "--extra-conf", "/etc/pynixd/extra-nix.conf",
             "--idle-poweroff", str(IDLE),
             *plugins,
+            *STORE_FLAGS,
         ],
         check=True,
     )

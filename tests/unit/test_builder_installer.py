@@ -35,6 +35,7 @@ def _load(name: str) -> ModuleType:
 
 install = _load("install")
 guard = _load("idle_guard")
+spot = _load("spot_notice")
 
 BUILD_UID = 0x34000000
 
@@ -64,6 +65,35 @@ def _local(conf: dict[str, object]) -> LocalSocketStoreSpec:  # object: JSON, wh
 
 def test_a_conf_without_the_initiator_keeps_it_off() -> None:
     assert not PynixdSettings.model_validate_json(json.dumps(install.pynixd_conf(False))).reverse_initiator.enabled
+
+
+def test_a_remembered_store_collects_by_age_and_pressure() -> None:
+    gc = install.StoreGc(max_age=86400, target_usage=0.8, high_watermark=0.9)
+    conf = install.pynixd_conf(False, {"join_ticket": "/etc/pynixd/join-ticket.json"}, None, gc)
+    local = _local(conf)
+    assert (local.gc_max_age, local.gc_target_usage) == (86400, 0.8)
+    assert PynixdSettings.model_validate_json(json.dumps(conf)).gc_high_watermark == 0.9
+    plain = install.pynixd_conf(False, {"join_ticket": "/etc/pynixd/join-ticket.json"})
+    assert (_local(plain).gc_max_age, _local(plain).gc_target_usage) == (None, None), "a fresh store keeps no age rule"
+    assert PynixdSettings.model_validate_json(json.dumps(plain)).gc_high_watermark is None
+
+
+def test_the_gc_flags_go_together() -> None:
+    assert install.store_gc(None, None, None) is None
+    assert install.store_gc(60, 0.8, 0.9) == install.StoreGc(60, 0.8, 0.9)
+    with pytest.raises(SystemExit, match="go together"):
+        install.store_gc(60, None, 0.9)
+
+
+def test_the_spot_notice_unit_runs_the_watcher_again_when_it_dies() -> None:
+    unit = install.spot_notice_unit(Path("/nix/store/x-spot/bin/pynixd-spot-notice"))
+    assert "ExecStart=/nix/store/x-spot/bin/pynixd-spot-notice\n" in unit
+    assert "Restart=always" in unit
+
+
+@pytest.mark.parametrize(("status", "notice"), [(200, True), (404, False), (401, False), (500, False)])
+def test_only_an_answered_instance_action_is_a_notice(status: int, notice: bool) -> None:
+    assert spot.noticed(status) is notice
 
 
 def test_the_idle_timer_runs_the_guard_with_the_limit() -> None:

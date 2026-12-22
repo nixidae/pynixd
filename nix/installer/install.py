@@ -47,6 +47,7 @@ TICKET_KEY_ENV: Final = "PYNIXD_TICKET_KEY"
 TICKET_CONTEXT_ENV: Final = "PYNIXD_TICKET_CONTEXT"
 UNITS: Final = ("pynixd.socket", "pynixd.service")
 IDLE_UNIT: Final = "pynixd-idle"
+SPOT_NOTICE_UNIT: Final = "pynixd-spot-notice.service"
 DARWIN: Final = sys.platform == "darwin"
 # `launchdLabel` in `default.nix`.
 LAUNCHD_LABEL: Final = "org.nixidae.pynixd"
@@ -71,6 +72,7 @@ class Bundle:
     cacert: Path
     units: Path
     idle_guard: Path
+    spot_notice: Path
 
     @classmethod
     def read(cls, root: Path) -> Bundle:
@@ -81,7 +83,17 @@ class Bundle:
             cacert=Path(data["cacert"]),
             units=Path(data["units"]),
             idle_guard=Path(data["idle_guard"]),
+            spot_notice=Path(data["spot_notice"]),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class StoreGc:
+    """Garbage collection for a store that outlives its machine: pynixd's age rule, bounded by disk pressure."""
+
+    max_age: int
+    target_usage: float
+    high_watermark: float
 
 
 def _run(argv: list[str], *, stdin: Path | None = None) -> None:
@@ -139,12 +151,13 @@ def pynixd_conf(
     gha_cache: bool,
     reverse_initiator: dict[str, object] | None = None,  # object: JSON, which `ReverseInitiatorSettings` parses
     derivation_plugins: list[object] | None = None,  # object: JSON, which `DerivationPluginSpec` parses
+    gc: StoreGc | None = None,
 ) -> dict[str, object]:  # object: JSON, which `PynixdSettings` parses
     """pynixd on the daemon socket, serving the machine's store `/` with no daemon under it.
 
     With *gha_cache*, also the job's GitHub Actions cache, from `GHA_CACHE_CREDENTIALS`. With
     *reverse_initiator*, the machine is a builder: pynixd dials a controller and registers this store.
-    With *derivation_plugins*, the store loads them.
+    With *derivation_plugins*, the store loads them. With *gc*, the store collects its garbage.
     """
     local: dict[str, object] = {
         "type": "local-socket",
@@ -154,6 +167,9 @@ def pynixd_conf(
     }
     if derivation_plugins:
         local["derivation_plugins"] = derivation_plugins
+    if gc is not None:
+        local["gc_max_age"] = gc.max_age
+        local["gc_target_usage"] = gc.target_usage
     stores: dict[str, object] = {"local": local}
     if gha_cache:
         stores["gha-cache"] = {"type": "gha-cache", "credentials_file": str(GHA_CACHE_CREDENTIALS)}
@@ -165,6 +181,8 @@ def pynixd_conf(
     }
     if reverse_initiator is not None:
         conf["reverse_initiator"] = {"idle_lease": str(IDLE_LEASE), **reverse_initiator, "enabled": True}
+    if gc is not None:
+        conf["gc_high_watermark"] = gc.high_watermark
     return conf
 
 
@@ -181,6 +199,14 @@ def idle_units(guard: Path, seconds: float) -> dict[str, str]:
             "[Install]\nWantedBy=timers.target\n"
         ),
     }
+
+
+def spot_notice_unit(watcher: Path) -> str:
+    """A service that runs *watcher*: it powers the machine off at an EC2 spot interruption notice."""
+    return (
+        "[Unit]\nDescription=Power off at the spot interruption notice\nAfter=network-online.target\n\n"
+        f"[Service]\nExecStart={watcher}\nRestart=always\nRestartSec=5s\n"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,22 +319,25 @@ def start_launchd(bundle: Bundle) -> None:
     _wait_for_socket(DAEMON_SOCKET, SOCKET_WAIT)
 
 
-def start_systemd(bundle: Bundle, idle_poweroff: float | None) -> None:
+def start_systemd(bundle: Bundle, idle_poweroff: float | None, spot_notice: bool = False) -> None:
     for unit in UNITS:
         target = UNIT_DIR / unit
         target.unlink(missing_ok=True)
         target.symlink_to(bundle.units / unit)
-    timers: list[str] = []
+    extra: list[str] = []
     if idle_poweroff is not None:
         for name, text in idle_units(bundle.idle_guard, idle_poweroff).items():
             _write(UNIT_DIR / name, text)
-        timers.append(f"{IDLE_UNIT}.timer")
+        extra.append(f"{IDLE_UNIT}.timer")
+    if spot_notice:
+        _write(UNIT_DIR / SPOT_NOTICE_UNIT, spot_notice_unit(bundle.spot_notice))
+        extra.append(SPOT_NOTICE_UNIT)
     systemctl = shutil.which("systemctl")
     if systemctl is None:
         raise SystemExit("pynixd-install: no systemctl; only systemd machines are supported")
     _run([systemctl, "daemon-reload"])
     # The service is `Type=notify`: `start` returns once pynixd says its listener is bound.
-    _run([systemctl, "start", *UNITS, *timers])
+    _run([systemctl, "start", *UNITS, *extra])
 
 
 def install(
@@ -319,9 +348,13 @@ def install(
     reverse_initiator: dict[str, object] | None = None,  # object: JSON, which `ReverseInitiatorSettings` parses
     idle_poweroff: float | None = None,
     derivation_plugins: list[object] | None = None,  # object: JSON, which `DerivationPluginSpec` parses
+    gc: StoreGc | None = None,
+    spot_notice: bool = False,
 ) -> None:
     if idle_poweroff is not None and DARWIN:
         raise SystemExit("pynixd-install: --idle-poweroff needs systemd")
+    if spot_notice and DARWIN:
+        raise SystemExit("pynixd-install: --spot-notice needs systemd")
     for name in trusted_users:
         pwd.getpwnam(name)  # KeyError names a user the machine lacks, before anything is written.
     if gha_cache is not None:
@@ -347,13 +380,23 @@ def install(
             builder=reverse_initiator is not None,
         ),
     )
-    conf = pynixd_conf(gha_cache is not None, reverse_initiator, derivation_plugins)
+    conf = pynixd_conf(gha_cache is not None, reverse_initiator, derivation_plugins, gc)
     _write(PYNIXD_CONF, json.dumps(conf, indent=2) + "\n")
     DAEMON_SOCKET.parent.mkdir(parents=True, exist_ok=True)
     if DARWIN:
         start_launchd(bundle)
     else:
-        start_systemd(bundle, idle_poweroff)
+        start_systemd(bundle, idle_poweroff, spot_notice)
+
+
+def store_gc(max_age: int | None, target_usage: float | None, high_watermark: float | None) -> StoreGc | None:
+    """The `--gc-*` flags as one setting: all three, or none."""
+    given = [value is not None for value in (max_age, target_usage, high_watermark)]
+    if not any(given):
+        return None
+    if not all(given) or max_age is None or target_usage is None or high_watermark is None:
+        raise SystemExit("pynixd-install: --gc-max-age, --gc-target-usage and --gc-high-watermark go together")
+    return StoreGc(max_age, target_usage, high_watermark)
 
 
 def main() -> None:
@@ -385,6 +428,19 @@ def main() -> None:
         help="power the machine off after this many seconds with no build",
     )
     parser.add_argument(
+        "--spot-notice",
+        action="store_true",
+        help="power the machine off at its EC2 spot interruption notice, so the store stops cleanly",
+    )
+    parser.add_argument(
+        "--gc-max-age",
+        type=int,
+        metavar="SECONDS",
+        help="collect a dead path unused this long: for a store that outlives the machine",
+    )
+    parser.add_argument("--gc-target-usage", type=float, metavar="FRACTION", help="disk usage a collection ends at")
+    parser.add_argument("--gc-high-watermark", type=float, metavar="FRACTION", help="disk usage a collection starts at")
+    parser.add_argument(
         "--sealed-join-ticket",
         action="store_true",
         help=f"make this machine a builder from the sealed join ticket in ${TICKET_ENV}, "
@@ -410,7 +466,18 @@ def main() -> None:
         settings = builder_settings(ticket)
         reverse_initiator, plugins = settings.initiator, settings.derivation_plugins
         extra = settings.extra_conf + extra
-    install(Bundle.read(ROOT), args.trusted_user, extra, args.gha_cache, reverse_initiator, args.idle_poweroff, plugins)
+    gc = store_gc(args.gc_max_age, args.gc_target_usage, args.gc_high_watermark)
+    install(
+        Bundle.read(ROOT),
+        args.trusted_user,
+        extra,
+        args.gha_cache,
+        reverse_initiator,
+        args.idle_poweroff,
+        plugins,
+        gc,
+        args.spot_notice,
+    )
 
 
 if __name__ == "__main__":

@@ -131,9 +131,17 @@ let
     chmod +x $out/bin/pynixd-idle-guard
   '';
 
+  # `install.py --spot-notice`: a remembered store stops cleanly at the spot notice.
+  spotNotice = pkgs.runCommand "pynixd-spot-notice" { } ''
+    mkdir -p $out/bin
+    { echo "#!${python} -I"; cat ${./spot_notice.py}; } > $out/bin/pynixd-spot-notice
+    chmod +x $out/bin/pynixd-spot-notice
+  '';
+
   manifest = builtins.toJSON {
     inherit nix profile units;
     idle_guard = "${idleGuard}/bin/pynixd-idle-guard";
+    spot_notice = "${spotNotice}/bin/pynixd-spot-notice";
     inherit (pkgs) cacert;
   };
 
@@ -141,6 +149,7 @@ let
     rootPaths = [
       installer
       idleGuard
+      spotNotice
       profile
       units
     ];
@@ -171,6 +180,7 @@ let
           inherit
             installer
             idleGuard
+            spotNotice
             profile
             units
             closure

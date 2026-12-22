@@ -89,8 +89,11 @@ needs no credentials.
   directory, which is on the volume, makes the next start hash again every
   path registered since the last heartbeat (`pynixd_store/unclean.py`,
   nixidae/nixidae#1699). A cache tree may hold a half-run ninja state, which
-  ninja rebuilds by its log. The spot notice already drains the builder; a
-  clean stop and unmount on the notice is step 4.
+  ninja rebuilds by its log. The notice comes two minutes before the stop,
+  and the controller drains the builder at it, so the build is lost either
+  way. `pynixd-spot-notice` reads the metadata service each 5 s and powers
+  the machine off at the notice. systemd stops pynixd, which removes its
+  marker, then unmounts `/nix` (`RequiresMountsFor` on the units).
 - **Second launch.** The installer then meets a store whose schema pynixd
   migrated, and runs the bundle's `nix-store --load-db` against it. A guest
   test launches twice on one volume (step 3), because a failure here is a
@@ -103,10 +106,17 @@ needs no credentials.
 
 ## Growth
 
-The store persists, so the builder collects garbage: `gc_max_age` and
-`gc_target_usage` on its local store, set by the installer when the pool
-has a volume. The impure cache trees count toward the same target
+The store persists, so the builder collects garbage. `store_volume` holds
+the limits: `gc_max_age` (14 days), `gc_target_usage` (0.8) and
+`gc_high_watermark` (0.9). The bootstrap passes them to the installer as
+`--gc-*` flags only when it mounts the volume; a fresh store needs no age
+rule. The impure cache trees count toward the same target
 (`ImpureCachePluginSpec`).
+
+The controller's IAM user needs `CreateVolume` (request tag
+`pynixd-cloud-builder=true`), tagging at `CreateVolume`, `AttachVolume`
+(resource tag on the volume and the instance), `DescribeVolumes` and
+`DescribeAvailabilityZones`.
 
 ## Fixed-input fetch and delta
 
@@ -137,5 +147,14 @@ the volume too.
    attachable disks, so the installer test stands in for a second launch:
    it kills pynixd, removes everything outside `/nix` and installs again.
    The attach itself is proved live.
-4. Garbage collection on the builder; a clean stop on the spot notice.
+4. Done: garbage collection on the builder; a clean stop on the spot
+   notice. The installer test's second install passes the bootstrap's
+   flags; the notice itself is proved live.
 5. Measure on `aws-arm-big`: an edit, a pin bump, an interruption.
+6. Collect when the builder goes idle: once its last build and connection
+   end, it runs a collection pass, so the next instance mounts a store
+   that is already pruned (User, 2026-12-22).
+7. Decide the idle lifetime from measurement (User, 2026-12-22). Measure
+   the time from launch to a running build with everything in place: the
+   remembered store, delta transfer and any other speed-up still to come.
+   That number sets how long an idle builder stays up after its builds.
