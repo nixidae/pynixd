@@ -399,7 +399,18 @@ limit. Now the drain gives each idle Unix session to the successor, once a secon
 `tests.upgrade` checks it on both guests (`idle` on the relay, Nix's collector; `owned-idle`, pynixd's): an idle
 client and a busy one move, the old process ends while both stay connected, a collection keeps the idle client's
 path, every op the busy client sent across the switch gets its answer, and once the clients leave the same
-collection deletes the path.
+collection deletes the path. Each check failed once with its part taken out, 2026-12-22:
+
+| Taken out | What failed |
+| --- | --- |
+| The move (`drain_moves_sessions = false`) | "the old process still runs 30 s after the switch", "the successor holds no roots file", both guests |
+| The successor's adoption of the roots file | "the successor holds no roots file", "the collection deleted a path the moved client holds", both guests |
+| The close with no `shutdown` (`aclose` instead) | the idle client saw an error, both guests |
+| The check that no byte was read since the wait began | `test_a_partly_read_op_keeps_the_session` |
+
+`builtins.storePath` of a valid path roots nothing in Nix (`ensurePath` returns at `entry-points.cc:27`; only a
+substitution adds a root), so the test holds its path with `builtins.toFile`. pynixd's own `ensure_path` on an
+owned store holds even a valid path.
 
 Owner's answers, 2026-11-18:
 
