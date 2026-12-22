@@ -103,6 +103,7 @@ let
   ownedPhases = [
     "owned-handover"
     "owned-idle"
+    "owned-policy"
   ];
 
   chain =
@@ -250,6 +251,8 @@ vivariumLib.mkTest {
     vivarium.memory = "1024M";
     services.pynixd.settings = {
       stores.local.managed = true;
+      # As on dynhetz: `owned-policy` runs pynixd's own collection.
+      stores.local.gc_allow_execute = true;
       pressure.build_cgroup = "/sys/fs/cgroup/system.slice/pynixd.service";
       # Off: the reverse acceptor is the relay guest's subject. No builder dials this guest.
       reverse_acceptor.enabled = lib.mkForce false;
@@ -261,6 +264,8 @@ vivariumLib.mkTest {
     environment.systemPackages = [
       pkgs.iproute2
       pkgs.procps
+      # Rooted by the system: the phases collect garbage, and every build here runs busybox.
+      pkgs.busybox
     ];
     nix.settings = {
       experimental-features = [ "nix-command" ];
@@ -273,6 +278,12 @@ vivariumLib.mkTest {
         upgrade.pynixd = pynixdB;
       };
       c.upgrade.tag = "C";
+      # pynixd's own pass plans a dead path by age only with `gc_max_age` (dynhetz: 86400). A store setting the switch
+      # changes: the hand-over must not refuse it as a moved store.
+      d = {
+        upgrade.tag = "D";
+        services.pynixd.settings.stores.local.gc_max_age = 1;
+      };
     };
   };
 }

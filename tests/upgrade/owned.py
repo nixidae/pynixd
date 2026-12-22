@@ -6,6 +6,7 @@ manages", lists what each phase proves.
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Mapping
 
 from build_helpers import (
@@ -16,10 +17,12 @@ from build_helpers import (
     client_outcome,
     long_drv,
     main_pid,
+    nix_string,
     read,
     until,
     valid,
 )
+from daemon_helpers import as_tester, store_path
 from vivarium_runner import Machine, Machines
 
 BUILD_SECONDS = 30
@@ -135,10 +138,7 @@ async def idle(vm: Machine, settings: Mapping[str, str], problems: list[str]) ->
     old, new = await switch(vm, "c", problems)
     if new == old:
         return
-    collected = await vm.execute("nix-store --gc 2>&1")
-    print(f"[test] gc through the successor: exit {collected.returncode}\n{collected.stdout[-2000:]}")
-    if collected.returncode != 0:
-        problems.append(f"the successor's collection failed: {collected.stdout[-500:]}")
+    await collect(vm, problems)
     if not await valid(vm, out):
         problems.append("the successor collected a path the old process's client holds")
     system = (await vm.succeed("readlink -f /run/current-system")).stdout.strip()
@@ -151,6 +151,93 @@ async def idle(vm: Machine, settings: Mapping[str, str], problems: list[str]) ->
     await vm.succeed("systemctl kill repl.service")
     if await until(lambda: gone(vm, old), 60) is None:
         problems.append(f"the old process {old} still runs after its last client left")
+        return
+    # The control: with its client gone, nothing holds the path, and the same collection deletes it.
+    await collect(vm, problems)
+    if await valid(vm, out):
+        problems.append("the collection kept the path with no root at all: it proves nothing about the temporary root")
+
+
+async def root_configurations(vm: Machine) -> None:
+    """Root the systems the later phases switch to, as a machine's generations are: vivarium registers them, no more."""
+    links = " && ".join(
+        f"ln -sfn {shlex.quote(path)} /nix/var/nix/gcroots/vivarium-{name}"
+        for name, path in vm.systems.configurations.items()
+    )
+    if links:
+        await vm.succeed(links)
+
+
+async def collect(vm: Machine, problems: list[str]) -> None:
+    """Nix's collector, in pynixd: through the daemon socket. Root would open the store itself, past pynixd."""
+    await root_configurations(vm)
+    done = await vm.execute("nix-store --store daemon --gc 2>&1")
+    print(f"[test] nix-store --gc through pynixd: exit {done.returncode}\n{done.stdout[-1500:]}")
+    if done.returncode != 0:
+        problems.append(f"the collection failed: {done.stdout[-500:]}")
+
+
+async def policy_collect(vm: Machine, problems: list[str]) -> str:
+    """pynixd's own pass (op 101), as dynhetz's GC loop runs it: the daemon behind the socket plans and deletes."""
+    await root_configurations(vm)
+    done = await vm.execute(
+        "pynixd gc --execute --show-paths --socket /nix/var/nix/daemon-socket/socket 2>&1", timeout=300
+    )
+    print(f"[test] pynixd gc: exit {done.returncode}\n{done.stdout[-1500:]}")
+    if done.returncode != 0:
+        problems.append(f"pynixd's collection failed: {done.stdout[-500:]}")
+    return done.stdout
+
+
+async def policy(vm: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
+    """The successor's own collection spares the input of a build that runs in the old process."""
+    held_drv, held = await long_drv(vm, settings, "owned-input", 1)
+    await client_build(vm, "client-owned-input", held_drv)
+    rc, tail = await client_outcome(vm, "client-owned-input", 120)
+    if rc != "0":
+        problems.append(f"the input did not build: rc {rc}: {tail}")
+        return
+    # The input's client is gone: only the build below keeps the input, and only while it runs.
+    drv, out = await input_drv(vm, settings, held)
+    await client_build(vm, "client-owned-user", drv)
+    if await until(lambda: builder_alive(vm, "owned-user"), 90) is None:
+        problems.append(f"the build never started: {await read(vm, '/tmp/client-owned-user.out')}")
+        return
+    old, new = await switch(vm, "d", problems)
+    if new == old:
+        return
+    await policy_collect(vm, problems)
+    if not await valid(vm, held):
+        problems.append("the successor's own collection deleted the input of the old process's running build")
+    rc, tail = await client_outcome(vm, "client-owned-user", BUILD_SECONDS + 120)
+    if rc != "0" or not await valid(vm, out):
+        problems.append(f"the build failed across the switch and the collection: rc {rc}: {tail}")
+    if await until(lambda: gone(vm, old), 60) is None:
+        problems.append(f"the old process {old} still runs after its build")
+        return
+    # The control: no build runs, and the same pass deletes the input and the output.
+    await policy_collect(vm, problems)
+    if await valid(vm, held):
+        problems.append("pynixd's collection kept the input with no build and no root: it proves nothing")
+
+
+async def input_drv(vm: Machine, settings: Mapping[str, str], held: str) -> tuple[str, str]:
+    """A build of `BUILD_SECONDS` that reads *held*, so *held* is its input."""
+    script = (
+        f"i=0; while [ $i -lt {BUILD_SECONDS} ]; do echo tick owned-user $i;"
+        f" ${{bb}}/bin/sleep 1; i=$((i+1)); done; ${{bb}}/bin/cat ${{held}} > $out"
+    )
+    expression = (
+        f'let bb = builtins.storePath "{settings["busybox"]}"; held = builtins.storePath "{held}"; in derivation {{'
+        ' name = "handover-owned-user";'
+        f' system = "{settings["system"]}";'
+        ' builder = "${bb}/bin/sh";'
+        f' args = [ "-c" {nix_string(script)} ];'
+        " }"
+    )
+    drv = store_path(await as_tester(vm, f"nix-instantiate --expr {shlex.quote(expression)}"))
+    out = (await vm.succeed(f"nix-store -q --outputs {drv}")).stdout.strip()
+    return drv, out
 
 
 async def _says(vm: Machine, text: str) -> bool:
@@ -160,6 +247,7 @@ async def _says(vm: Machine, text: str) -> bool:
 PHASES = {
     "owned-handover": handover,
     "owned-idle": idle,
+    "owned-policy": policy,
 }
 
 
