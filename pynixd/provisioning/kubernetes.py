@@ -37,7 +37,7 @@ import httpx
 import kr8s
 import kr8s.asyncio
 import structlog
-from kr8s.asyncio.objects import Pod, Secret
+from kr8s.asyncio.objects import Pod
 
 from pynixd_store.builder.runner import (
     LAUNCH_DIR,
@@ -82,6 +82,18 @@ _HASH_CHARS: Final = 10
 
 type Manifest = dict[str, Any]
 """A Kubernetes object as JSON: its schema is the API server's, not Python's."""
+
+
+async def _call(api: kr8s.asyncio.Api, method: str, url: str, namespace: str, body: Manifest | None = None) -> Manifest:
+    """One core ``v1`` call, its answer as plain JSON.
+
+    Not kr8s' objects: each one converts its whole manifest to a python-box ``Box`` on the event loop, 2.2 ms for an
+    8.6 KB pod against 0.04 ms for ``json.loads`` (nixidae/nixidae#1646).
+    """
+    content = None if body is None else json.dumps(body)
+    async with api.call_api(method, version="v1", url=url, namespace=namespace, content=content) as response:
+        answer: Manifest = response.json()
+    return answer
 
 
 def pod_name(tags: Mapping[str, str]) -> str:
@@ -347,7 +359,6 @@ class KubernetesProvider:
         self.build_pods = BuildPodWatches()
 
     async def _client(self) -> kr8s.asyncio.Api:
-        # kr8s reads the kubeconfig's TLS files on the event loop at each session, 0.16 ms: nixidae/nixidae#1562.
         if self._api is None:
             with failing("opening the API"):
                 try:
@@ -387,6 +398,9 @@ class KubernetesProvider:
             apply=self.build_pods.apply,
         )
 
+    def _namespace(self, api: kr8s.asyncio.Api) -> str:
+        return self._settings.namespace or api.namespace
+
     def _template(self, name: str) -> KubernetesTemplateSettings:
         try:
             return self._settings.templates[name]
@@ -396,22 +410,23 @@ class KubernetesProvider:
     async def launch(self, template: str, tags: Mapping[str, str], user_data: str) -> Machine:
         spec = self._template(template)
         api = await self._client()
+        namespace = self._namespace(api)
         name = pod_name(tags)
-        pod = Pod(pod_manifest(spec, name, tags), api=api)
         with failing(f"creating pod {name}"):
             try:
-                await pod.create()
+                pod = await _call(api, "POST", "pods", namespace, pod_manifest(spec, name, tags))
             except kr8s.ServerError as error:
                 if _quota(error):
                     raise NoCapacity(f"kubernetes: {error}") from error
                 if _status_code(error) != HTTPStatus.CONFLICT:
                     raise
                 # A launch whose answer was lost made it: the same tags name the same pod.
-                pod = await Pod.get(name, namespace=self._settings.namespace, api=api)
+                pod = await _call(api, "GET", f"pods/{name}", namespace)
         try:
             with failing(f"creating secret {name}"):
                 try:
-                    await Secret(secret_manifest(name, str(pod.raw["metadata"]["uid"]), user_data), api=api).create()
+                    secret = secret_manifest(name, str(pod["metadata"]["uid"]), user_data)
+                    await _call(api, "POST", "secrets", namespace, secret)
                 except kr8s.ServerError as error:
                     if _status_code(error) != HTTPStatus.CONFLICT:
                         raise
@@ -421,7 +436,7 @@ class KubernetesProvider:
             with contextlib.suppress(ProviderError):
                 await self.terminate(name)
             raise
-        found = machine(pod.raw)
+        found = machine(pod)
         if found is None:
             raise ProviderError(f"kubernetes: pod {name} lost its tags")
         return found
@@ -430,10 +445,9 @@ class KubernetesProvider:
         api = await self._client()
         with failing(f"deleting pod {provider_id}"):
             try:
-                pod = await Pod.get(provider_id, namespace=self._settings.namespace, api=api)
-                await pod.delete(propagation_policy="Background")
-            except kr8s.NotFoundError:
-                return
+                await _call(
+                    api, "DELETE", f"pods/{provider_id}", self._namespace(api), {"propagationPolicy": "Background"}
+                )
             except kr8s.ServerError as error:
                 if _status_code(error) != HTTPStatus.NOT_FOUND:
                     raise
@@ -491,18 +505,20 @@ class KubernetesProvider:
         manifest = build_pod_manifest(
             spec, name, owner, farm, priority_class=priority_class, runner=runner, size=size, traceparent=traceparent
         )
-        pod = Pod(manifest, api=api)
+        namespace = self._namespace(api)
         with failing(f"creating build pod {name}"):
             try:
-                await pod.create()
+                pod = await _call(api, "POST", "pods", namespace, manifest)
             except kr8s.ServerError as error:
                 if _quota(error):
                     raise NoCapacity(f"kubernetes: {error}") from error
                 raise
-        self.build_pods.created(name, pod.raw, time.monotonic())
+        self.build_pods.created(name, pod, time.monotonic())
         try:
             with failing(f"creating secret {name}"):
-                await Secret(job_secret_manifest(name, str(pod.raw["metadata"]["uid"]), job), api=api).create()
+                await _call(
+                    api, "POST", "secrets", namespace, job_secret_manifest(name, str(pod["metadata"]["uid"]), job)
+                )
         except ProviderError:
             with contextlib.suppress(ProviderError):
                 await self.terminate(name)
@@ -515,12 +531,12 @@ class KubernetesProvider:
         with failing(f"deleting the build pods earlier runs of store {owner.store} left"):
             names: list[str] = []
             async with contextlib.aclosing(
-                api.get(Pod, namespace=self._settings.namespace, label_selector=owner.others())
+                api.get("pods", namespace=self._namespace(api), label_selector=owner.others(), raw=True)
             ) as listed:
                 async for pod in listed:
-                    if not isinstance(pod, Pod):
+                    if not isinstance(pod, dict):
                         raise ProviderError(f"kubernetes: listing pods answered {type(pod).__name__}")
-                    names.append(pod.name)
+                    names.append(_name(pod))
         for name in names:
             await self.terminate(name)
         return names
@@ -543,7 +559,7 @@ class KubernetesProvider:
         waits for room, as a low-priority pod does on a full cluster, answers a log request with 400."""
         api = await self._client()
         # The pod's own object, with no read: a read is one more call per build.
-        pod = Pod({"metadata": {"name": name, "namespace": self._settings.namespace or api.namespace}}, api=api)
+        pod = Pod({"metadata": {"name": name, "namespace": self._namespace(api)}}, api=api)
         # As long as the build: the pod's `activeDeadlineSeconds` bounds it.
         with failing(f"reading the log of build pod {name}", seconds=math.inf):
             async with contextlib.aclosing(pod.logs(container=container, follow=True, timeout=CALL_TIMEOUT)) as lines:

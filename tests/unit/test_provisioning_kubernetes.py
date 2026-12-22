@@ -5,14 +5,16 @@ The calls against an API server run in `internal.tests.provisioning-kubernetes`,
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import anyio
 import httpx
 import kr8s
+import kr8s._objects
 import pytest
 
 from pynixd.config import KubernetesSettings, KubernetesTemplateSettings, ProvisioningSettings
@@ -20,13 +22,19 @@ from pynixd.provisioning.kubernetes import (
     MANAGED_LABEL,
     TAGS_ANNOTATION,
     TICKET_VOLUME,
+    BuildPodOwner,
+    KubernetesProvider,
     failing,
+    job_secret_manifest,
     machine,
     pod_manifest,
     pod_name,
     secret_manifest,
 )
 from pynixd.provisioning.provider import MachineState, ProviderError
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 TAGS = {"pynixd-owner": "controller", "pynixd-instance": "big-0a1b2c3d", "pynixd-pool": "big"}
 DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
@@ -183,6 +191,108 @@ async def test_unanswered_call_is_a_provider_error() -> None:
         failing("listing pods", seconds=0.05),
     ):
         await anyio.Event().wait()
+
+
+class _Answer:
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+
+    def json(self) -> dict[str, Any]:
+        return self.body
+
+
+class _Api:
+    """kr8s' `Api.call_api`, each answer given in turn: a body, or an exception to raise."""
+
+    namespace = "default"
+
+    def __init__(self, *answers: dict[str, Any] | Exception) -> None:
+        self.answers = list(answers)
+        self.asked: list[tuple[str, str, str, dict[str, Any] | None]] = []
+
+    @contextlib.asynccontextmanager
+    async def call_api(
+        self, method: str, *, version: str, url: str, namespace: str, content: str | None
+    ) -> AsyncIterator[_Answer]:
+        assert version == "v1"
+        self.asked.append((method, url, namespace, None if content is None else json.loads(content)))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        yield _Answer(answer)
+
+
+def _refused(code: int) -> kr8s.ServerError:
+    return kr8s.ServerError("refused", response=httpx.Response(code, request=httpx.Request("POST", "https://k")))
+
+
+@pytest.fixture
+def no_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """kr8s' objects convert their manifest to a python-box `Box` on the event loop, 2.2 ms for a pod
+    (nixidae/nixidae#1646): any object the provider builds fails the test."""
+
+    def refuse(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("the provider built a kr8s object")
+
+    monkeypatch.setattr(kr8s._objects, "Box", refuse)
+
+
+def _provider(api: _Api, template: KubernetesTemplateSettings | None = None) -> KubernetesProvider:
+    settings = KubernetesSettings(namespace="builders", templates={"t": template or _template()})
+    provider = KubernetesProvider(settings)
+    provider._api = cast("kr8s.asyncio.Api", api)
+    return provider
+
+
+@pytest.mark.usefixtures("no_box")
+async def test_a_launch_creates_the_pod_then_its_secret_as_json() -> None:
+    created = {**_pod("Pending"), "metadata": {**_pod(None)["metadata"], "name": pod_name(TAGS), "uid": "u1"}}
+    api = _Api(created, {})
+    found = await _provider(api).launch("t", TAGS, "ticket-data")
+    assert found.provider_id == pod_name(TAGS)
+    [(method, url, namespace, pod), (method2, url2, namespace2, secret)] = api.asked
+    assert (method, url, namespace) == ("POST", "pods", "builders")
+    assert pod is not None
+    assert pod["metadata"]["name"] == pod_name(TAGS)
+    assert (method2, url2, namespace2) == ("POST", "secrets", "builders")
+    assert secret == secret_manifest(pod_name(TAGS), "u1", "ticket-data")
+
+
+@pytest.mark.usefixtures("no_box")
+async def test_a_launch_whose_pod_exists_reads_it() -> None:
+    existing = {**_pod("Running"), "metadata": {**_pod(None)["metadata"], "uid": "u2"}}
+    api = _Api(_refused(409), existing, _refused(409))
+    found = await _provider(api).launch("t", TAGS, "ticket-data")
+    assert found.state == MachineState.RUNNING
+    assert [(method, url) for method, url, _, _ in api.asked] == [
+        ("POST", "pods"),
+        ("GET", f"pods/{pod_name(TAGS)}"),
+        ("POST", "secrets"),
+    ]
+    assert api.asked[2][3] == secret_manifest(pod_name(TAGS), "u2", "ticket-data")
+
+
+@pytest.mark.usefixtures("no_box")
+async def test_a_build_pod_is_created_and_registered_as_json() -> None:
+    template = KubernetesTemplateSettings.model_validate(
+        {"pod": {"spec": {"containers": [{"name": "pynixd", "command": ["pynixd", "build-one"]}]}}}
+    )
+    api = _Api({"metadata": {"name": "pynixd-build-x", "uid": "u3"}}, {})
+    provider = _provider(api, template)
+    await provider.start_build_pod("t", "pynixd-build-x", BuildPodOwner(store="pods", run="r0"), {"job": "j"})
+    assert [(method, url, namespace) for method, url, namespace, _ in api.asked] == [
+        ("POST", "pods", "builders"),
+        ("POST", "secrets", "builders"),
+    ]
+    assert api.asked[1][3] == job_secret_manifest("pynixd-build-x", "u3", {"job": "j"})
+
+
+@pytest.mark.usefixtures("no_box")
+@pytest.mark.parametrize("answer", [{}, _refused(404)], ids=["deleted", "gone"])
+async def test_terminate_deletes_in_the_background(answer: dict[str, Any] | Exception) -> None:
+    api = _Api(answer)
+    await _provider(api).terminate("p")
+    assert api.asked == [("DELETE", "pods/p", "builders", {"propagationPolicy": "Background"})]
 
 
 def test_kubernetes_provider_needs_its_settings() -> None:
