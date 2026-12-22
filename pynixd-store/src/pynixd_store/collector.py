@@ -403,7 +403,8 @@ class Collection:
                 await self.report(Verbosity.DEBUG, f'skipping locked tempdir "{real_path}"')
                 return
         try:
-            await self.report(Verbosity.INFO, f"deleting '{path}'")
+            if self.options.on_delete is None:
+                await self.report(Verbosity.INFO, f"deleting '{path}'")
             self.results.paths.add(path)
             try:
                 freed = await self.engine.delete_store_path(base_name, self.shared if self._frees_dying else None)
@@ -415,6 +416,8 @@ class Collection:
             if held is not None:
                 os.close(held)
         self.results.bytes_freed += freed
+        if self.options.on_delete is not None:
+            await self.options.on_delete(path, freed)
         if self.results.bytes_freed > self.options.max_freed:
             await self.report(Verbosity.INFO, f"deleted more than {self.options.max_freed} bytes; stopping")
             raise _LimitReached

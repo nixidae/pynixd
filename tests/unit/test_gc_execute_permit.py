@@ -35,6 +35,7 @@ from pynixd.daemon_extensions import (
 )
 from pynixd.exceptions import GCNotPermittedError
 from pynixd.gc import Collector
+from pynixd.gc_activity import GCActivity
 from pynixd.serde import ValidPathInfo
 from pynixd.store.abilities import DeadDeleted, IndexedStore, PolicyGcStore
 from tests._conftest.not_a_store import NotAStore
@@ -108,7 +109,7 @@ class FakeLocal(NotAStore):
     async def probe(self) -> None:
         return None
 
-    async def delete_dead(self, paths: list[str]) -> DeadDeleted:
+    async def delete_dead(self, paths: list[str], on_delete: Any = None) -> DeadDeleted:
         self.collections += 1
         self.deleted.extend(paths)
         return DeadDeleted(frozenset(paths), len(paths), False)
@@ -146,6 +147,7 @@ class FakeCache:
 @dataclass
 class FakeContext:
     local: FakeLocal
+    gc_activity: GCActivity = field(default_factory=GCActivity)
 
     @property
     def local_store(self) -> Any:
@@ -209,6 +211,7 @@ async def test_execute_without_the_attribute_is_denied() -> None:
     @dataclass
     class LegacyContext:
         local: LegacyLocal
+        gc_activity: GCActivity = field(default_factory=GCActivity)
 
         @property
         def local_store(self) -> Any:

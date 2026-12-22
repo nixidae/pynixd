@@ -983,6 +983,7 @@ class Server:
             return False
         if usage is None or usage[1] <= 0:
             return False
+        self.ctx.gc_activity.measured(usage)
         metrics.GC_STORE_USED_BYTES.set(usage[0])
         metrics.GC_STORE_CAPACITY_BYTES.set(usage[1])
         return usage[0] / usage[1] > watermark

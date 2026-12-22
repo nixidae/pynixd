@@ -192,6 +192,56 @@ class ProvisionedRow(_Model):
     """How long it may idle before it ends: its boot time, within the pool's bounds."""
 
 
+class GCRunRow(_Model):
+    """A run of the collector in progress. nixidae/nixidae#2016."""
+
+    action: str
+    """``dry_run`` or ``execute``."""
+    phase: str
+    """A :class:`~pynixd.gc_activity.GCPhase`."""
+    phase_s: float
+    age_s: float
+    droppable_paths: int | None = None
+    """Paths its plan may delete."""
+    batch_paths: int | None = None
+    """Paths this pass deletes: a target ends it before the whole plan."""
+    batch_done: int = 0
+    deleted_paths: int = 0
+    deleted_bytes: int = 0
+    """Over all passes of the run, as the store counts each delete."""
+
+
+class GCLastRow(_Model):
+    """The last run that deleted, or tried to."""
+
+    ended_s: float
+    """Seconds since it ended."""
+    took_s: float
+    paths: int
+    bytes: int
+    error: str | None = None
+
+
+class GCSection(_Model):
+    """The local store's collector, and how full what holds the store is."""
+
+    used_bytes: int | None = None
+    """Of the store's file system, or of its bucket. None until something reads it."""
+    capacity_bytes: int | None = None
+    usage_age_s: float | None = None
+    used_percent: float | None = None
+    high_watermark_percent: float | None = None
+    """``gc_high_watermark``: over it, a pass starts."""
+    target_percent: float | None = None
+    """``gc_target_usage``: a pass stops there."""
+    max_age_s: int | None = None
+    """``gc_max_age``: the pass at ``gc_interval`` takes paths idle for longer."""
+    execute_permitted: bool = False
+    """``gc_allow_execute``: without it, no pass deletes."""
+    running: list[GCRunRow] = []
+    last: GCLastRow | None = None
+
+
 class FederatedError(_Model):
     error: str
 
@@ -208,6 +258,7 @@ class StateReport(_Model):
     totals: Totals | None = None
     benchmark: Benchmark | None = None
     provisioning: list[ProvisionedRow] | None = None
+    gc: GCSection | None = None
     federated: dict[str, FederatedError | StateReport] | None = None
     """Each other store's answer. :class:`FederatedError` first: with unknown keys
     ignored, ``{"error": ...}`` would also parse as an empty report."""

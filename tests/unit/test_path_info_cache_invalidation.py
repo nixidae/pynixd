@@ -96,8 +96,9 @@ class RecordingStore(DaemonStore):
         raise_on_error: bool = False,
         skip_probe: bool = False,
         keep_logs: bool = False,
+        sink: Any = None,
     ) -> Any:
-        del suppress_last, raise_on_error, skip_probe, keep_logs
+        del suppress_last, raise_on_error, skip_probe, keep_logs, sink
         self.sent.append(type(request).__name__)
         if isinstance(request, CollectGarbageRequest):
             return CollectGarbageResponse(paths_deleted={str(path) for path in self.deleted}, bytes_freed=0, obsolete=0)

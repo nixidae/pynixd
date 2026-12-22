@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING
 
-import structlog
+from nix_daemon_protocol.logs import LogNext
 
 from ..daemon_extensions.pynixd_collect_garbage import PynixdCollectGarbageRequest
+from ..exceptions import BackendError
 from ..serde.protocol import PynixdGCAction
 from .base import add_socket_argument, load_settings, open_pynixd, run_client, setup_logging
 
 if TYPE_CHECKING:
     import argparse
+
+    from nix_daemon_protocol.logs import LogMessage
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -42,10 +46,17 @@ def gc_main(args: argparse.Namespace) -> None:
     run_client(_gc_main, args)
 
 
+class StderrLines:
+    """The daemon's log lines on stderr as they arrive: a pass over a big store runs for minutes."""
+
+    async def send(self, message: LogMessage, /) -> None:
+        if isinstance(message, LogNext) and (text := message.text.rstrip("\n")):
+            print(text, file=sys.stderr, flush=True)  # noqa: T201
+
+
 async def _gc_main(args: argparse.Namespace) -> None:
     settings = load_settings()
     setup_logging(settings)
-    log = structlog.get_logger(__name__)
 
     action = PynixdGCAction.EXECUTE if args.execute else PynixdGCAction.DRY_RUN
     if args.limit is not None and args.limit < 0:
@@ -60,16 +71,11 @@ async def _gc_main(args: argparse.Namespace) -> None:
                     has_limit=args.limit is not None,
                     limit=args.limit or 0,
                 ),
-                keep_logs=True,
+                raise_on_error=True,
+                sink=StderrLines(),
             )
-        except Exception:
-            log.exception("gc_failed")
-            raise
-
-    for msg in resp.logs.messages:
-        text = getattr(msg, "text", None) or getattr(msg, "msg", None)
-        if text:
-            print(text)  # noqa: T201
+        except BackendError as exc:
+            raise SystemExit(f"pynixd gc: error: {exc}") from exc
 
     label = "dry-run" if action == PynixdGCAction.DRY_RUN else "gc"
     if args.show_paths:

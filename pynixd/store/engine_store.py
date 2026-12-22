@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.add import ImportSettings
+    from pynixd_store.collect import OnDelete
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import SyncReader
     from pynixd_store.source import Source
@@ -696,7 +697,7 @@ class EngineStore(Store):
         """QuerySubstitutablePathInfos over the goals' queue (:func:`substitutable.substitutable_path_infos`)."""
         return await substitutable.substitutable_path_infos(self.substitution_queue, request)
 
-    async def delete_dead(self, paths: list[str]) -> DeadDeleted:
+    async def delete_dead(self, paths: list[str], on_delete: OnDelete | None = None) -> DeadDeleted:
         """:meth:`PolicyGcStore.delete_dead` on the engine: one CollectGarbage request, its links pruned as the paths die.
 
         Not groups of 100 with a bisect of each refusal, as a Nix daemon needs: one Nix call over a whole batch
@@ -715,7 +716,7 @@ class EngineStore(Store):
             obsolete3=0,
         ).with_both_shapes()
         try:
-            response = await self.router.collect_garbage(request, links=LinksCleanup.DYING)
+            response = await self.router.collect_garbage(request, links=LinksCleanup.DYING, on_delete=on_delete)
             return DeadDeleted(frozenset(str(path) for path in response.paths_deleted), response.bytes_freed, False)
         except PynixdError:
             # A failed unlink stops the collection with the paths before it gone, as Nix's does.

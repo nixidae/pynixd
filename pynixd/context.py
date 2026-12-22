@@ -15,6 +15,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from ._lazy import ssh_errors
 from .build_grant import Grants
 from .exceptions import BackendError, InfrastructureError, NoDaemonError
+from .gc_activity import GCActivity
 from .session_options import DaemonHeader
 from .sessions import ClientSessions
 from .tracing import NO_TRACING, Tracing
@@ -104,6 +105,8 @@ class PynixdContext:
     exit; :meth:`Server.close` answers and closes them after closing the
     listeners. Issue #64.
     """
+    gc_activity: GCActivity = field(default_factory=GCActivity)
+    """What the collector does now and did last, for ``pynixd state``."""
     grants: Grants = field(default_factory=Grants)
     """The SSH keys of central's build pods, each granted one derivation (nixidae/nixidae#1560, spike)."""
     output_locations: dict[str, StoreId] = field(default_factory=OutputLocations)

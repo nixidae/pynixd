@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.signature import Signature
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.add import ImportSettings
+    from pynixd_store.collect import OnDelete
     from pynixd_store.engine import StoreEngine
     from pynixd_store.manifest import Manifest
     from pynixd_store.open_delta import OpenDelta
@@ -483,6 +484,7 @@ class EngineWrites:
         *,
         censor: bool = False,
         links: LinksCleanup = LinksCleanup.SWEEP,
+        on_delete: OnDelete | None = None,
     ) -> CollectGarbageResponse:
         """CollectGarbage (op 20): ``LocalStore::collectGarbage``. The handler has refused what Nix refuses.
 
@@ -499,6 +501,7 @@ class EngineWrites:
             ignore_liveness=bool(request.ignore_liveness),
             censor=censor,
             links=links,
+            on_delete=on_delete,
         )
         results = await self.engine.collect_garbage(
             options,
@@ -680,8 +683,10 @@ class RelayWrites:
         *,
         censor: bool = False,
         links: LinksCleanup = LinksCleanup.SWEEP,
+        on_delete: OnDelete | None = None,
     ) -> CollectGarbageResponse:
-        """CollectGarbage (op 20). The daemon always sweeps, so *links* has no effect here."""
+        """CollectGarbage (op 20). The daemon always sweeps and names no size per path, so *links* and
+        *on_delete* have no effect here."""
         return await self.daemon.collect_garbage(request)
 
     async def import_nar(

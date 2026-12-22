@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from anyio.abc import SocketStream, TaskStatus
 
     Report = Callable[[Verbosity, str], Awaitable[None]]
+    OnDelete = Callable[[str, int], Awaitable[None]]
 
 HASH_LEN = 32
 """``StorePath::HashLen``."""
@@ -68,6 +69,8 @@ class GCOptions:
     #: An untrusted client: a refusal names no runtime or temporary root (``daemon.cc:807`` of Determinate v3.24.0).
     censor: bool = False
     links: LinksCleanup = LinksCleanup.SWEEP
+    #: Gets each deleted path and the bytes counted for it, in place of a ``deleting`` line per path.
+    on_delete: OnDelete | None = None
 
 
 CENSORED = "{censored}"

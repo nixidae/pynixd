@@ -33,12 +33,14 @@ from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.query_path_infos import QueryPathInfosRequest, QueryPathInfosResponse
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.wire_time import Time
+from pynixd import gc as gc_module
 from pynixd.daemon_extensions import (
     PynixdGCAction,
     QueryClosureRequest,
     QueryClosureResponse,
 )
 from pynixd.gc import Collector
+from pynixd.gc_activity import GCActivity, GCPhase
 from pynixd.serde import ValidPathInfo
 from pynixd.session import Session, entered
 from pynixd.store.abilities import DeadDeleted, IndexedStore, PolicyGcStore
@@ -156,8 +158,11 @@ class FakeLocal(NotAStore):
     async def probe(self) -> None:
         return None
 
-    async def delete_dead(self, paths: list[str]) -> DeadDeleted:
+    async def delete_dead(self, paths: list[str], on_delete: Any = None) -> DeadDeleted:
         self.deleted.extend(paths)
+        if on_delete is not None:
+            for path in paths:
+                await on_delete(path, self.sizes[path])
         return DeadDeleted(frozenset(paths), sum(self.sizes[path] for path in paths), False)
 
     async def call(self, request: Any, **_kwargs: Any) -> Any:
@@ -195,6 +200,7 @@ class FakeCache:
 @dataclass
 class FakeContext:
     local: FakeLocal
+    gc_activity: GCActivity = field(default_factory=GCActivity)
 
     @property
     def local_store(self) -> Any:
@@ -300,10 +306,66 @@ async def test_limit_takes_the_weight_order_head(tmp_path: Path) -> None:
 
     assert {str(path) for path in resp.store_paths} == {B}
     assert local.deleted == [B]
-    assert client.sent[0].startswith("volatile veto")
+    assert sum(text.startswith("volatile veto") for text in client.sent) == 1
     assert f"deleting '{B}'" in client.sent
     assert f"deleting '{A}'" not in client.sent
-    assert _texts(resp) == client.sent
+    # Each line reaches the client once: the response is written to the same stream.
+    assert _texts(resp) == []
+
+
+@pytest.mark.anyio
+async def test_a_long_delete_says_how_far_it_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pass that deletes for minutes is not silent, and the state report shows it (nixidae/nixidae#2016)."""
+    monkeypatch.setattr(gc_module, "PROGRESS_SECONDS", 0.0)
+    collector, local, _state_dir = _collector(tmp_path)
+    seen: list[tuple[str, int | None, int]] = []
+
+    class Watching(FakeClient):
+        async def send(self, msg: Any) -> None:
+            await super().send(msg)
+            (run,) = collector.ctx.gc_activity.running
+            seen.append((run.phase, run.batch, run.batch_done))
+
+    client = Watching()
+    with entered(Session(client=client)):  # type: ignore[arg-type]  # fake client
+        resp = await collector.run(PynixdGCAction.EXECUTE)
+
+    assert local.deleted == [B, A]
+    assert "deleted 1 of 2 paths so far, 0.2 KiB" in client.sent
+    assert "deleted 2 of 2 paths so far, 0.3 KiB" in client.sent
+    assert (GCPhase.PLANNING, None, 0) in seen
+    assert (GCPhase.DELETING, 2, 1) in seen
+    activity = collector.ctx.gc_activity
+    assert activity.running == []
+    assert activity.last is not None
+    assert (activity.last.paths, activity.last.bytes, activity.last.error) == (2, resp.bytes, None)
+
+
+@pytest.mark.anyio
+async def test_a_dry_run_is_not_the_last_pass(tmp_path: Path) -> None:
+    """The state report's last pass is the last one that could delete."""
+    collector, _local, _state_dir = _collector(tmp_path)
+
+    await collector.run(PynixdGCAction.DRY_RUN)
+
+    assert collector.ctx.gc_activity.last is None
+
+
+@pytest.mark.anyio
+async def test_a_failed_pass_is_the_last_one_with_its_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    collector, _local, _state_dir = _collector(tmp_path)
+
+    async def broken(*_args: Any) -> DeadDeleted:
+        raise RuntimeError("the disk is gone")
+
+    monkeypatch.setattr(FakeLocal, "delete_dead", broken)
+    with pytest.raises(RuntimeError, match="the disk is gone"):
+        await collector.run(PynixdGCAction.EXECUTE)
+
+    activity = collector.ctx.gc_activity
+    assert activity.running == []
+    assert activity.last is not None
+    assert activity.last.error == "RuntimeError: the disk is gone"
 
 
 @pytest.mark.anyio

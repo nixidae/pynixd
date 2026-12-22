@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import structlog
@@ -49,6 +49,7 @@ from pynixd_store.gc import (
 )
 from pynixd_store.gc_sql import Bound, SqlPlan, referrer_first
 from pynixd_store.local_store_db import DatabaseError
+from pynixd_store.optimise import render_size
 
 from . import _optional, metrics
 from .daemon_extensions import (
@@ -56,6 +57,7 @@ from .daemon_extensions import (
     PynixdGCAction,
 )
 from .exceptions import CacheFault, GCNotPermittedError
+from .gc_activity import GCPhase
 from .psi import ReclaimSample
 from .session import current
 from .store import is_s3_binary_cache
@@ -69,11 +71,15 @@ if TYPE_CHECKING:
 
     from .cold_tier import ColdTier
     from .context import PynixdContext
+    from .gc_activity import GCRun
     from .store.base import Store
 
 log = structlog.get_logger(__name__)
 
 _MAX_FREED = 2**63 - 1
+
+PROGRESS_SECONDS = 10.0
+"""How often a pass that deletes says how far it is, to its client and to the journal."""
 
 
 def cold_tier_of(ctx: PynixdContext) -> ColdTier | None:
@@ -147,11 +153,35 @@ class _MemoryPlan:
         return await self._collector._order_batch(self._collector.ctx.local_store, batch)
 
 
-async def _send(line: LogNext) -> None:
-    """A progress line, live to the session's client when there is one."""
-    client = current().client
-    if client is not None:
-        await client.send(line)
+@dataclass(eq=False, slots=True)
+class _Job:
+    """One run of the collector: where ``pynixd state`` sees it, and what it says."""
+
+    run: GCRun
+    lines: list[LogNext] = field(default_factory=list)
+    """What it said with no client to hear it: the response carries these."""
+    said: float = field(default_factory=time.monotonic)
+    """When :meth:`deleted` last said something."""
+
+    async def say(self, text: str) -> None:
+        """One line: to the session's client as it happens, or into the response when no client listens."""
+        line = LogNext(text=text)
+        client = current().client
+        if client is None:
+            self.lines.append(line)
+        else:
+            await client.send(line)
+
+    async def deleted(self, path: str, freed: int) -> None:
+        """Count a deleted path; every :data:`PROGRESS_SECONDS`, say how far the pass is."""
+        run = self.run
+        run.deleted(freed)
+        now = time.monotonic()
+        if now - self.said < PROGRESS_SECONDS:
+            return
+        self.said = now
+        log.info("gc_deleting", done=run.batch_done, batch=run.batch, bytes=run.bytes, path=path)
+        await self.say(f"deleted {run.batch_done} of {run.batch} paths so far, {render_size(run.bytes)}")
 
 
 class Collector:
@@ -195,10 +225,9 @@ class Collector:
         :attr:`gc_allow_execute` on the local store is the signature, off by
         default, and EXECUTE without it raises :exc:`GCNotPermittedError`.
 
-        Progress travels on the wire when the session has a client: one ``deleting``
-        line per path, in the words ``gc.cc:574`` uses, plus the veto line
-        and the outcome. The same lines buffer into the response, which is
-        what a client that reads at the end prints.
+        A session's client gets each line as it happens: the plan, how far
+        the deletes are, the outcome. With no client, the response carries
+        them. :attr:`PynixdContext.gc_activity` shows the run meanwhile.
 
         A pass without *limit* then deletes the derivation plugins' state,
         and its bytes count in the response's.
@@ -213,7 +242,20 @@ class Collector:
                 "collector EXECUTE is not permitted: set gc_allow_execute "
                 "after the liveness mirror shows sustained zero-divergence"
             )
-        lines: list[LogNext] = []
+        execute = action == PynixdGCAction.EXECUTE
+        with self.ctx.gc_activity.run(action.name.lower(), deletes=execute) as run:
+            job = _Job(run)
+            response = await self._run(action, limit, target_usage, job)
+            # The engine counts file sizes per delete; the response has the blocks they held.
+            run.paths, run.bytes = len(response.store_paths), response.bytes
+        for line in job.lines:
+            response.logs.add(line)
+        return response
+
+    async def _run(
+        self, action: PynixdGCAction, limit: int | None, target_usage: float | None, job: _Job
+    ) -> PynixdCollectGarbageResponse:
+        """:meth:`run`, once its arguments and the permit are checked."""
         local = self.ctx.local_store
         usage = await self._usage(local)
         target = target_usage if target_usage is not None else local.gc_target_usage
@@ -227,22 +269,18 @@ class Collector:
             # planning first is all cost: on dynhetz, a 150k-path plan every
             # hour for no delete (#1133).
             log.info("gc_under_target", target=target, used=usage[0], total=usage[1])
-            line = LogNext(
-                text=f"usage {usage[0] / usage[1]:.3f} is at or under the target {target}: nothing to delete"
-            )
-            lines.append(line)
-            await _send(line)
+            await job.say(f"usage {usage[0] / usage[1]:.3f} is at or under the target {target}: nothing to delete")
             # Plugin state on another file system ages out even when this disk is under its target.
-            empty = self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
-            return await self._reclaim_plugin_state(action, empty, target, lines)
+            empty = PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
+            return await self._reclaim_plugin_state(action, empty, target, job)
         tier = cold_tier_of(self.ctx)
-        response, before = await self._pass(action, limit, target, usage, lines, tier)
+        response, before = await self._pass(action, limit, target, usage, job, tier)
         if action == PynixdGCAction.EXECUTE and target is not None and before is not None and limit is None:
-            response = await self._until_under_target(response, before, target, lines, tier)
+            response = await self._until_under_target(response, before, target, job, tier)
         if limit is None:
             # After the store paths and before the cold tier's verdict: what is left over target goes from the
             # plugins' state, which no build needs to substitute back.
-            response = await self._reclaim_plugin_state(action, response, target, lines)
+            response = await self._reclaim_plugin_state(action, response, target, job)
         if tier is None or action != PynixdGCAction.EXECUTE or target is None or local.gc_max_age is None:
             return response
         usage = await self._usage(local)
@@ -253,22 +291,18 @@ class Collector:
         # each round, and the next pass takes what it covered.
         metrics.GC_STOPPED_SHORT.inc()
         log.warning("gc_stopped_short", target=target, used=usage[0], total=usage[1])
-        line = LogNext(
-            text=f"usage {usage[0] / usage[1]:.3f} is over the target {target}, "
+        await job.say(
+            f"usage {usage[0] / usage[1]:.3f} is over the target {target}, "
             "but the cold tier holds no more of the dead paths: stopping short"
         )
-        lines.append(line)
-        await _send(line)
-        # A fresh response: `response` already carries every line before this one, and `_answered` appends.
-        stopped = PynixdCollectGarbageResponse(store_paths=response.store_paths, bytes=response.bytes)
-        return self._answered(stopped, lines)
+        return response
 
     async def _until_under_target(
         self,
         response: PynixdCollectGarbageResponse,
         before: tuple[int, int],
         target: float,
-        lines: list[LogNext],
+        job: _Job,
         tier: ColdTier | None,
     ) -> PynixdCollectGarbageResponse:
         """Pass again while a settled reading of the disk stays over *target*.
@@ -284,9 +318,8 @@ class Collector:
         """
         deleted = {str(path) for path in response.store_paths}
         freed_bytes = response.bytes
-        last: PynixdCollectGarbageResponse | None = response
-        said = len(lines)
-        while last is not None and last.store_paths:
+        last = response
+        while last.store_paths:
             settled = await self.planner().settled_usage()
             if settled is None:
                 break
@@ -302,28 +335,22 @@ class Collector:
                 break
             if settled[0] >= before[0]:
                 log.warning("gc_freed_nothing", before=before[0], used=settled[0], total=settled[1])
-                line = LogNext(text=f"usage {settled[0] / settled[1]:.3f}: the last pass freed nothing on disk")
-                lines.append(line)
-                await _send(line)
+                await job.say(f"usage {settled[0] / settled[1]:.3f}: the last pass freed nothing on disk")
                 break
-            last, again = await self._pass(PynixdGCAction.EXECUTE, None, target, settled, lines, tier)
+            last, again = await self._pass(PynixdGCAction.EXECUTE, None, target, settled, job, tier)
             deleted |= {str(path) for path in last.store_paths}
             freed_bytes += last.bytes
             if again is None:
                 break
             before = again
-        if len(lines) == said:
-            return response
-        # A fresh response: `_answered` appends, and `response` already carries the lines up to `said`.
-        merged = PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in deleted}, bytes=freed_bytes)
-        return self._answered(merged, lines)
+        return PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in deleted}, bytes=freed_bytes)
 
     async def _reclaim_plugin_state(
         self,
         action: PynixdGCAction,
         response: PynixdCollectGarbageResponse,
         target: float | None,
-        lines: list[LogNext],
+        job: _Job,
     ) -> PynixdCollectGarbageResponse:
         """Delete the derivation plugins' state by the store paths' rules (:func:`plan_plugin_state`).
 
@@ -333,14 +360,15 @@ class Collector:
         """
         local = self.ctx.local_store
         builder = local.sandbox_builder
-        said = len(lines)
         pieces: list[tuple[ReclaimingPlugin, Reclaimable]] = []
         for plugin in () if builder is None else builder.plugins.reclaiming:
             try:
                 pieces.extend((plugin, piece) for piece in await plugin.reclaimable())
             except Exception:  # noqa: BLE001 -- plugin code: its failure is logged and the pass goes on
                 log.warning("gc_plugin_list_failed", plugin=plugin.name, exc_info=True)
-                await self._say(f"failed to list {plugin.name} state", lines)
+                await job.say(f"failed to list {plugin.name} state")
+        if pieces:
+            job.run.enter(GCPhase.PLUGIN_STATE)
         now = time.time()
         plan = plan_plugin_state(
             pieces,
@@ -351,11 +379,11 @@ class Collector:
         )
         freed = 0
         for plugin, piece in plan.aged:
-            freed += await self._reclaim(action, plugin, piece, None, now, lines)
+            freed += await self._reclaim(action, plugin, piece, None, now, job)
         last: tuple[int, int] | None = None
         for plugin, piece in plan.pressed:
             if action != PynixdGCAction.EXECUTE:
-                await self._reclaim(action, plugin, piece, None, now, lines)
+                await self._reclaim(action, plugin, piece, None, now, job)
                 continue
             # Settled only once something here freed blocks: `syncfs` before the first reading buys nothing.
             usage = await (self.planner().settled_usage() if freed else self._usage(local))
@@ -365,16 +393,12 @@ class Collector:
                 # A snapshot holds the blocks, or a writer outran the delete: more deletes would empty every cache
                 # for nothing, as `_until_under_target` stops for paths.
                 log.warning("gc_plugin_freed_nothing", before=last[0], used=usage[0], total=usage[1])
-                await self._say(f"usage {usage[0] / usage[1]:.3f}: deleting plugin state freed nothing on disk", lines)
+                await job.say(f"usage {usage[0] / usage[1]:.3f}: deleting plugin state freed nothing on disk")
                 break
-            got = await self._reclaim(action, plugin, piece, usage[0] - int(usage[1] * target), now, lines)
+            got = await self._reclaim(action, plugin, piece, usage[0] - int(usage[1] * target), now, job)
             last = usage if got else None
             freed += got
-        if len(lines) == said:
-            return response
-        # A fresh response: `_answered` appends, and `response` already carries the lines up to `said`.
-        merged = PynixdCollectGarbageResponse(store_paths=response.store_paths, bytes=response.bytes + freed)
-        return self._answered(merged, lines)
+        return PynixdCollectGarbageResponse(store_paths=response.store_paths, bytes=response.bytes + freed)
 
     async def _reclaim(
         self,
@@ -383,7 +407,7 @@ class Collector:
         piece: Reclaimable,
         need: int | None,
         now: float,
-        lines: list[LogNext],
+        job: _Job,
     ) -> int:
         """Delete one piece of plugin state, or say a dry run would; the bytes freed."""
         idle = int(now - piece.last_used)
@@ -391,20 +415,20 @@ class Collector:
             "left by an interrupted delete" if piece.garbage else f"idle {idle} s"
         )
         if action != PynixdGCAction.EXECUTE:
-            await self._say(f"would delete {what}", lines)
+            await job.say(f"would delete {what}")
             return 0
         try:
             freed = await plugin.reclaim(piece, need)
         except Exception:  # noqa: BLE001 -- plugin code: its failure is logged and the pass goes on
             log.warning("gc_plugin_reclaim_failed", plugin=plugin.name, piece=piece.name, exc_info=True)
-            await self._say(f"failed to delete {plugin.name} state '{piece.name}'", lines)
+            await job.say(f"failed to delete {plugin.name} state '{piece.name}'")
             return 0
         if freed is None:
             log.info("gc_plugin_state_busy", plugin=plugin.name, piece=piece.name)
-            await self._say(f"kept {plugin.name} state '{piece.name}': a build uses it", lines)
+            await job.say(f"kept {plugin.name} state '{piece.name}': a build uses it")
             return 0
         log.info("gc_plugin_state_deleted", plugin=plugin.name, piece=piece.name, idle=idle, bytes=freed)
-        await self._say(f"deleted {what}: {freed} bytes freed", lines)
+        await job.say(f"deleted {what}: {freed} bytes freed")
         return freed
 
     async def _pass(
@@ -413,7 +437,7 @@ class Collector:
         limit: int | None,
         target: float | None,
         usage: tuple[int, int] | None,
-        lines: list[LogNext],
+        job: _Job,
         tier: ColdTier | None,
     ) -> tuple[PynixdCollectGarbageResponse, tuple[int, int] | None]:
         """One plan and its deletes, and the disk reading just ahead of the deletes (``None`` when none ran).
@@ -423,6 +447,8 @@ class Collector:
         bound on disk (:func:`take_until_freed`); NAR sizes only when the store has
         no directory to count in.
         """
+        job.run.enter(GCPhase.PLANNING)
+        await job.say("planning: reading the roots and the store database")
         volatile = await run_sync(self.planner().volatile_roots)
         vetoed = await self._veto_closure(volatile)
         if usage is None and target is not None:
@@ -440,17 +466,22 @@ class Collector:
         empty = PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
         try:
             async with self._open_plan(pressed=over_target(usage, target), vetoed=vetoed, tier=tier) as plan:
-                veto = LogNext(
-                    text=f"volatile veto: rechecked {len(volatile)} living roots, spared {plan.spared} planned paths"
+                await job.say(
+                    f"volatile veto: rechecked {len(volatile)} living roots, spared {plan.spared} planned paths"
                 )
-                lines.append(veto)
-                await _send(veto)
                 log.info("gc_volatile_veto", fresh=len(volatile), spared=plan.spared)
                 now = int(time.time())
                 rows = await plan.weighed(order=self.order, now=now, bound=None, limit=limit)
                 if rows is None:
-                    return self._answered(empty, lines), None
+                    return empty, None
+                droppable = plan.size - plan.spared
+                job.run.droppable = droppable
+                await job.say(
+                    f"plan: {droppable} droppable paths; the first {len(rows)} hold up to "
+                    f"{render_size(sum(size for _, size, _ in rows))}"
+                )
                 if bound is not None:
+                    job.run.enter(GCPhase.MEASURING)
                     need = bound.used - int(bound.target * bound.total)
                     taken = await self.planner().take_to_free([path for path, _, _ in rows], need)
                     if taken is None:
@@ -471,10 +502,18 @@ class Collector:
                         batch=len(rows),
                         planned=plan.size,
                     )
+                    freeing = sum(size for _, size, _ in rows) if counted is None else counted
+                    await job.say(
+                        f"target: usage goes from {bound.used / bound.total:.1%} to {bound.target:.1%} without the first "
+                        f"{len(rows)} paths, about {render_size(freeing)}"
+                        if freeing >= need
+                        else f"target: the whole plan frees about {render_size(freeing)}, and reaching "
+                        f"{bound.target:.1%} takes {render_size(need)}"
+                    )
                 weights = {path: (size, age) for path, size, age in rows}
                 batch = [path for path, _, _ in rows]
                 if not batch:
-                    return self._answered(empty, lines), None
+                    return empty, None
                 if not plan.whole(batch):
                     # Slicing breaks the referrer closure the planners promise, and
                     # gc.cc refuses a batch whose referrer rides below the slice.
@@ -485,23 +524,21 @@ class Collector:
                 if action != PynixdGCAction.EXECUTE:
                     self._log_top(batch, weights)
                     nar_bytes = sum(weights[path][0] for path in batch)
-                    return self._answered(
-                        PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in batch}, bytes=nar_bytes),
-                        lines,
-                    ), None
+                    planned = {StorePath(path) for path in batch}
+                    return PynixdCollectGarbageResponse(store_paths=planned, bytes=nar_bytes), None
                 batch = await plan.order_batch(batch)
         except DatabaseError:
             # Fail closed: a plan the database could not finish deletes nothing.
             log.warning("gc_plan_failed", exc_info=True)
-            return self._answered(empty, lines), None
+            return empty, None
         # The plan's connection is closed by here: the deletes below must not
         # run under its read transaction.
-        if tier is not None and not await self._cold_still_holds(tier, batch, lines):
-            return self._answered(empty, lines), None
+        if tier is not None and not await self._cold_still_holds(tier, batch, job):
+            return empty, None
         before = await self._usage(self.ctx.local_store)
-        return await self._delete(batch, weights, lines), before
+        return await self._delete(batch, job), before
 
-    async def _cold_still_holds(self, tier: ColdTier, batch: list[str], lines: list[LogNext]) -> bool:
+    async def _cold_still_holds(self, tier: ColdTier, batch: list[str], job: _Job) -> bool:
         """Whether the bucket still holds every path of *batch* its record covers.
 
         One missing path stops the whole pass: dropping it from the batch would leave its referrers in the
@@ -517,9 +554,7 @@ class Collector:
                 return True
             log.warning("gc_cold_lost_paths", store_id=tier.cold.store_id, paths=len(gone), first=sorted(gone)[:3])
             text = f"the cold tier no longer holds {len(gone)} recorded paths: this pass deletes nothing"
-        line = LogNext(text=text)
-        lines.append(line)
-        await _send(line)
+        await job.say(text)
         return False
 
     async def cold_window(self, tier: ColdTier, budget: int) -> ColdWindow:
@@ -636,13 +671,6 @@ class Collector:
         if mirror is not None:
             return mirror
         return {str(path) for path in (await local.call(_request(GCAction.RETURN_LIVE, set()))).paths_deleted}
-
-    @staticmethod
-    def _answered(response: PynixdCollectGarbageResponse, lines: list[LogNext]) -> PynixdCollectGarbageResponse:
-        """*response* carrying the pass's wire lines in its log buffer."""
-        for line in lines:
-            response.logs.add(line)
-        return response
 
     async def _veto_closure(self, volatile: set[str]) -> set[str]:
         """*volatile* and what it keeps alive: the paths no pass may name.
@@ -879,18 +907,18 @@ class Collector:
             log.warning("gc_store_query_failed", store_id=str(store.store_id), exc_info=True)
             return set()
 
-    async def _delete(
-        self, batch: list[str], weights: dict[str, tuple[int, int]], lines: list[LogNext]
-    ) -> PynixdCollectGarbageResponse:
+    async def _delete(self, batch: list[str], job: _Job) -> PynixdCollectGarbageResponse:
         """Delete the batch in one collection (:meth:`PolicyGcStore.delete_dead`)."""
         local = self.ctx.local_store
         if not batch:
-            return self._answered(PynixdCollectGarbageResponse(store_paths=set(), bytes=0), lines)
+            return PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
         store = require(local, PolicyGcStore)
         physical = await self.planner().space_of(batch)
         await local.probe()
-        await self._say(f"deleting '{batch[0]}'" if len(batch) == 1 else f"deleting {len(batch)} paths", lines)
-        result = await store.delete_dead(batch)
+        await job.say(f"deleting '{batch[0]}'" if len(batch) == 1 else f"deleting {len(batch)} paths")
+        job.run.start_batch(len(batch))
+        job.said = time.monotonic()
+        result = await store.delete_dead(batch, job.deleted)
         deleted = set(result.deleted)
         freed = result.freed
         if physical is not None:
@@ -902,24 +930,17 @@ class Collector:
             "gc_pass_done", deleted=len(deleted), kept=kept, failed=result.failed, bytes=freed, paths=sorted(deleted)
         )
         if result.failed:
-            await self._say("the collection stopped at an error; the next pass takes what it left", lines)
+            await job.say("the collection stopped at an error; the next pass takes what it left")
         if kept:
-            await self._say(f"kept {kept} paths that a root or a referrer still needs", lines)
-        await self._say(f"deleted {len(deleted)} paths, {freed} bytes freed", lines)
-        return self._answered(
-            PynixdCollectGarbageResponse(store_paths={StorePath(p) for p in deleted}, bytes=freed), lines
-        )
+            await job.say(f"kept {kept} paths that a root or a referrer still needs")
+        await job.say(f"deleted {len(deleted)} paths, {freed} bytes freed")
+        return PynixdCollectGarbageResponse(store_paths={StorePath(p) for p in deleted}, bytes=freed)
 
-    @staticmethod
-    async def _say(text: str, lines: list[LogNext]) -> None:
-        line = LogNext(text=text)
-        lines.append(line)
-        await _send(line)
-
-    @staticmethod
-    async def _usage(local: Store) -> tuple[int, int] | None:
+    async def _usage(self, local: Store) -> tuple[int, int] | None:
         """``(used, total)`` bytes of what holds the store's paths: its file system, or its bucket."""
-        return await store_usage(local)
+        usage = await store_usage(local)
+        self.ctx.gc_activity.measured(usage)
+        return usage
 
 
 async def store_usage(local: Store) -> tuple[int, int] | None:

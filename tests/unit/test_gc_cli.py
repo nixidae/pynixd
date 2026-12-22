@@ -14,8 +14,10 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
+from nix_daemon_protocol.logs import LogNext
 from pynixd.cli import gc as gc_cli
 from pynixd.daemon_extensions.pynixd_collect_garbage import PynixdCollectGarbageResponse
+from pynixd.exceptions import BackendError
 from pynixd.serde import StorePath
 
 if TYPE_CHECKING:
@@ -28,7 +30,7 @@ PATH_C = "/nix/store/22222222222222222222222222222222-c"
 class _FakeStore:
     """A daemon that planned two paths, and nothing else."""
 
-    kept: ClassVar[list[bool]] = []
+    refusal: ClassVar[str | None] = None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.request: Any = None
@@ -36,9 +38,12 @@ class _FakeStore:
     async def start(self, **kwargs: Any) -> None:
         return None
 
-    async def call(self, request: Any, *, keep_logs: bool = False) -> PynixdCollectGarbageResponse:
+    async def call(self, request: Any, *, raise_on_error: bool, sink: Any) -> PynixdCollectGarbageResponse:
         self.request = request
-        self.kept.append(keep_logs)
+        assert raise_on_error
+        if self.refusal is not None:
+            raise BackendError(self.refusal)
+        await sink.send(LogNext(text="deleted 1 of 2 paths so far\n"))
         return PynixdCollectGarbageResponse(
             store_paths={StorePath(PATH_C), StorePath(PATH_B)},
             bytes=30,
@@ -95,9 +100,24 @@ async def test_paths_stay_quiet_by_default(monkeypatch: pytest.MonkeyPatch, caps
 
 
 @pytest.mark.anyio
-async def test_the_daemon_lines_are_kept_for_printing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The CLI prints the daemon's log lines, and a call with no client keeps none unless asked (nixidae/nixidae#1383)."""
-    _FakeStore.kept.clear()
+async def test_the_daemon_lines_go_to_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Progress as it arrives, and stdout for the result alone (nixidae/nixidae#2016)."""
     await gc_cli._gc_main(_args(monkeypatch))
 
-    assert _FakeStore.kept == [True]
+    said = capsys.readouterr()
+    assert said.err.splitlines() == ["deleted 1 of 2 paths so far"]
+    assert "so far" not in said.out
+
+
+@pytest.mark.anyio
+async def test_a_refusal_exits_with_the_daemon_words(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refused pass is a failure, not a pass that found nothing."""
+    monkeypatch.setattr(_FakeStore, "refusal", "collector EXECUTE is not permitted")
+    with pytest.raises(SystemExit, match="pynixd gc: error: collector EXECUTE is not permitted"):
+        await gc_cli._gc_main(_args(monkeypatch, execute=True))
+
+    assert capsys.readouterr().out == ""

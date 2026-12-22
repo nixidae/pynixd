@@ -20,6 +20,7 @@ from pynixd.config import PynixdSettings
 from pynixd.context import PynixdContext
 from pynixd.daemon_extensions.pynixd_state import PynixdStateRequest
 from pynixd.exceptions import OpNotImplementedError
+from pynixd.gc_activity import GCActivity, GCPhase
 from pynixd.handlers.pynixd_state import PynixdStateHandler, _federated_sections, _query_one
 from pynixd.scheduler import Scheduler
 from pynixd.serde.auth import Role
@@ -71,7 +72,14 @@ def _ctx(
     queue = SimpleNamespace(queue=list(builds or []), _queue=list(builds or []))
     queue.counts = lambda: BuildQueue.counts(cast("Any", queue))
     scheduler = SimpleNamespace(queue=queue)
-    return SimpleNamespace(scheduler=scheduler, stores=stores or {}, sessions=ClientSessions(), provisioner=None)
+    return SimpleNamespace(
+        scheduler=scheduler,
+        stores=stores or {},
+        sessions=ClientSessions(),
+        provisioner=None,
+        gc_activity=GCActivity(),
+        settings=SimpleNamespace(gc_high_watermark=0.9),
+    )
 
 
 def test_benchmark_names_the_largest_allocation_sites() -> None:
@@ -118,6 +126,30 @@ def test_collect_empty_wants_answers_everything() -> None:
     report = state_collector.collect(cast("PynixdContext", _ctx()), [])
     answered = {name for name in StateReport.model_fields if getattr(report, name) is not None}
     assert answered == set(state_collector.KNOWN_SECTIONS)
+
+
+def test_the_gc_section_shows_a_pass_and_the_marks_it_collects_by() -> None:
+    """How full the store is, where the pass is, and how the last one ended (nixidae/nixidae#2016)."""
+    local = SimpleNamespace(gc_target_usage=0.7, gc_max_age=60, gc_allow_execute=True)
+    ctx = _ctx(stores={LOCAL_STORE_ID: local})
+    ctx.local_store = local
+    ctx.gc_activity.measured((80, 100))
+    with ctx.gc_activity.run("execute", deletes=True) as run:
+        run.start_batch(4)
+        run.deleted(10)
+        during = state_collector.collect(cast("PynixdContext", ctx), ["gc"]).gc
+    after = state_collector.collect(cast("PynixdContext", ctx), ["gc"]).gc
+
+    assert during is not None
+    assert (during.used_percent, during.high_watermark_percent, during.target_percent) == (80, 90, 70)
+    assert during.execute_permitted
+    assert during.last is None
+    (row,) = during.running
+    assert (row.phase, row.batch_paths, row.batch_done, row.deleted_bytes) == (GCPhase.DELETING, 4, 1, 10)
+    assert after is not None
+    assert after.running == []
+    assert after.last is not None
+    assert (after.last.paths, after.last.bytes, after.last.error) == (1, 10, None)
 
 
 @pytest.mark.anyio
