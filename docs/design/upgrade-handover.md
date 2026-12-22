@@ -304,8 +304,9 @@ Mechanics, as measured above:
   main keeps everything and the reload fails.
 - The old main then drains. It closes its listeners without unlinking a path, and stops its singleton loops: GC,
   the cold tier and liveness. It serves its live sessions in full, new operations included, and runs its queued
-  builds. It closes when no session and no build is left, or at the drain limit. So an idle client (`nix repl`)
-  keeps the old process until it disconnects or the limit passes: a stock client does not reconnect.
+  builds. It closes when no session and no build is left, or at the drain limit. It gives each idle Unix client
+  to the successor ("Idle sessions" below), so an idle client (`nix repl`) does not keep it: a stock client does
+  not reconnect.
 - A running pynixd that cannot overlap (the rules below, or one that predates the control socket) refuses. Then
   `pynixd handover --unit %n` starts `systemctl --no-block restart`: the new configuration applies as it does
   without the hand-over. A successor that fails to start fails the reload instead, and the old main serves on.
@@ -352,7 +353,7 @@ between pods: the input for HA on Kubernetes (nixidae/nixidae#1407).
 | --- | --- | --- | --- |
 | Database big lock (`create_store.open_local_store`) | both hold it shared | as Nix: only a schema change takes it exclusive, and a schema change refuses the overlap | yes |
 | GC lock (`collect.try_gc_lock_exclusive`) | orders two collectors | as Nix | yes |
-| Temporary roots (`temproots/<pid>`, the roots socket) | each process its own file; a collector reads every live file | as Nix; `tests.upgrade` `owned-idle` | yes |
+| Temporary roots (`temproots/<pid>`, the roots socket) | each process its own file; a collector reads every live file; a moved session's file goes to the successor with its lock | as Nix; `tests.upgrade` `owned-idle` | yes |
 | Path locks of a disk store (`add.PathLock`) | one writer per path | as Nix | yes |
 | Path locks of a bucket store (`PathLocks`) | in-process only, so two writers do not see each other | open: nothing refuses this hand-over, and the NixOS module sets `handover_path` for a bucket store too. `docs/guides/upgrades.md` says to turn it off | — (phase 2) |
 | Build users (`builder/users.py`) | one build per user | as Nix | yes |
@@ -370,6 +371,35 @@ between pods: the input for HA on Kubernetes (nixidae/nixidae#1407).
 | An idle client's temporary root holds against a collection through the successor (`owned-idle`) | the same collection after the client left deleted the path |
 | pynixd's own pass in the successor spares a running build's input (`owned-policy`) | the same pass after the build deleted the input |
 | A store setting that moves nothing hands over (`owned-policy`, `gc_max_age`) | "the local store's settings change; restarting pynixd.service instead" |
+
+### Idle sessions
+
+Nix's client does not reconnect, so before 2026-12-22 an idle `nix repl` kept the old process for up to the drain
+limit. Now the drain gives each idle Unix session to the successor, once a second, until none is left.
+
+- **When a session moves.** It is a Unix session with no grant and no open delta, and `op_loop` waits for an op
+  with no byte of the client in this process: not in the read-ahead, not in the transport's queue, and none read
+  since the wait began. The check and the pause of the transport's reads are one synchronous step, so what the
+  client sends next stays in the socket and travels with it. Three bytes of an op number cannot travel, so that
+  session stays (`tests/unit/test_session_move.py`).
+- **What moves.** The socket and the session's roots file, both over `SCM_RIGHTS` on the control socket that the
+  successor inherited, and the state of the handshake and `SetOptions` (`SessionState`). The successor asks
+  `SO_PEERCRED` for the client's role again. The roots file keeps its name with the old pid: Nix's collector and
+  pynixd's judge a file by its lock (`findTempRoots`), and the lock belongs to the open file, which both
+  descriptors share. So no instant passes with the roots unheld.
+- **The order.** The old process sends `Adopt`; the successor holds the descriptors, reads nothing, and answers
+  `Adopted`. The old process closes its copies with no `shutdown` (anyio's `aclose` sends one, which would end
+  the connection) and lets go of the roots file without unlinking it, then sends `Commit`. Only then does the
+  successor read. A refusal or a closed connection before `Adopted` leaves the session where it was; no
+  timeout decides, so the client never has two readers.
+- **What stays.** SSH, reverse and recursive-Nix sessions, a build pod's session, a session whose roots went to
+  the daemon, and every session while it runs an op. A successor that predates this reads `Adopt` as a bad
+  `Offer` and closes, and the session stays. `drain_moves_sessions = false` turns it off.
+
+`tests.upgrade` checks it on both guests (`idle` on the relay, Nix's collector; `owned-idle`, pynixd's): an idle
+client and a busy one move, the old process ends while both stay connected, a collection keeps the idle client's
+path, every op the busy client sent across the switch gets its answer, and once the clients leave the same
+collection deletes the path.
 
 Owner's answers, 2026-11-18:
 
@@ -410,9 +440,9 @@ Found while testing, and the rule for each:
 
 Limits:
 
-- An idle session keeps the old process, and the old process releases its reverse builders once none of its
-  builds wait. A build the idle client asks for later, on a feature only a reverse builder has, waits until a
-  builder registers there again, which may be never. The successor has the builders by then.
+- A session that stays (SSH, a build pod's) keeps the old process, and the old process releases its reverse
+  builders once none of its builds wait. A build that client asks for later, on a feature only a reverse builder
+  has, waits until a builder registers there again, which may be never. The successor has the builders by then.
 - The hand-over keeps builds across a change of pynixd. A switch that changes `nix-daemon-upstream.service`
   (a new Nix) restarts that unit, and its local builds die whatever pynixd does.
 
