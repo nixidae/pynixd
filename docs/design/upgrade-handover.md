@@ -513,6 +513,95 @@ advisory lock can stay as the fast path while both ends are alive.
   the pod, whose session dies with it and which does not reconnect. Option B stays the way to save the builder's
   time, later.
 
+### The lease (design, 2026-12-23; not implemented)
+
+**The row.** `PynixdLease (name, holder, epoch, expires)` in the store's own PostgreSQL database, one row. The lease
+code creates the table, not a migration: a standby must not migrate, and it needs the table before it can wait. The
+server's clock judges expiry (`clock_timestamp()`), so the clocks of the pods do not matter.
+
+- Take: `UPDATE ... SET holder = me, epoch = epoch + 1, expires = now + ttl WHERE holder IS NULL OR expires + grace <
+  now`. Each take raises the epoch, also for the same pod after a restart: `holder` is the pod name plus a random
+  id per process.
+- Renew, every `renew` seconds: `UPDATE ... SET expires = now + ttl WHERE epoch = mine`. No row means the lease is
+  lost.
+- Release, at a clean stop, after the last write: `holder = NULL WHERE epoch = mine`. A standby then takes it at
+  once, with no `grace`.
+
+**The local deadline.** The holder keeps `sent + ttl`, where `sent` is the monotonic time at which it sent its last
+renew that succeeded. The server set `expires` after `sent`, so the local deadline comes first. Past it the
+instance holds no lease, whatever the server says.
+
+**The fence in the database.** The write transaction (`PostgresSession.transaction`, `PostgresSyncSession.transaction`)
+reads the lease row once, right after `BEGIN`, in the same round trip: `SELECT set_config('pynixd.epoch', epoch,
+true) ... WHERE epoch = mine FOR KEY SHARE`. No row raises `LeaseLost` and rolls back. A statement trigger on each
+pynixd table only asserts that `pynixd.epoch` is set in this transaction, and raises SQLSTATE `PX001` when it is not
+(empty string or NULL: a pooled connection reads `''` after an earlier `SET LOCAL`). So:
+
+- a write of an instance whose lease another one took fails, and the transaction rolls back;
+- a write outside a transaction (autocommit) fails too, so no write path escapes the check unnoticed;
+- the lock orders a take after each write transaction that read the old epoch: a write commits before the take,
+  or fails after it;
+- with no lease table (one instance, as today) the trigger allows the write. A database with a lease table refuses
+  an instance that has no lease configured.
+
+The locks: `epoch` carries a unique index, so a take (it changes `epoch`) takes `FOR UPDATE` and waits for the
+writers' `FOR KEY SHARE`. A renew changes `expires` only, takes `FOR NO KEY UPDATE`, and waits for no writer. The
+renew has a connection of its own, outside the pool. A loop stall longer than the time to the local deadline loses
+the lease, as a pause does.
+
+A migration runs in a write transaction, so the same read fences its DDL. Two pods that create the lease table at
+once take a transaction advisory lock first. A meta test checks that every table of `postgres_schema` carries the
+trigger. Temporary tables carry none.
+
+**The fence in the bucket.** A bucket write has no transaction. A delete of a NAR object that runs after a take can
+remove an object the new holder just put under the same hash: the delete checks its sharers, the new holder adds a
+row and puts the object, then the delete arrives. The new holder's valid row then names an object that is gone: a
+wrong read. A stale narinfo delete or put does the same to a client that reads the bucket as a cache.
+
+Two time rules narrow it and do not close it:
+
+- the holder starts a bucket delete or a narinfo put only while its local deadline is more than `bucket_seconds`
+  away, and each such request has that timeout with no retry;
+- a take waits `grace` past `expires`, and `grace` is more than `bucket_seconds`.
+
+A pause between the check and the send, or a request that a timeout does not recall (a send buffer, a proxy), still
+lands after the take. Open: the epoch in each new NAR key, so a stale delete cannot name a key the new holder wrote;
+or the gap stated as a residual, with a repair that finds rows whose object is gone. A User decision.
+
+A NAR put that lands late writes bytes its key already names, or leaves an object no row names: a leak, not a
+wrong read.
+
+**Lease lost.** A refused write (`PX001`), or a renew that does not succeed by the local deadline, stops the
+instance. Readiness fails at once, and the process exits with code 75. Kubernetes starts the container again, and
+it comes back as a standby. Its in-memory build queue goes with it, as Question 3 allows.
+
+**Start.** A standby connects to PostgreSQL and waits to take the lease. It serves `/healthz` (200) and `/readyz`
+(503) on the HTTP port, and nothing else. When it holds the lease, it opens the stores (migration and `recover`
+included), starts the listeners, the scheduler and the singleton loops (`_spawn_singleton`), and `/readyz` answers
+200. The reverse acceptor is a listener, so builders dial the active instance only.
+
+**Defaults.** `ttl` 15 s, `renew` 5 s, `grace` 10 s, `bucket_seconds` 5 s. A takeover after a hard failure then takes
+up to 25 s plus the store open plus the readiness period. After a clean stop it takes the store open plus the
+readiness period.
+
+**The ordering, in the postgres lane.** Two connections on one database, no pynixd: a write with a stale epoch fails;
+a write transaction that holds `FOR KEY SHARE` makes a take wait, and a renew does not wait; an autocommit write
+fails; a long write transaction does not delay a renew. Each with a control that turns the fence off.
+
+**The test, in vivarium.** PostgreSQL and an S3 server on one guest, two pynixd guests with the same configuration,
+and a client. A knob turns off one fence at a time (the local deadline, the database fence), so each control shows
+the other fence alone. The monotonic clock runs under SIGSTOP, so with both fences on the local deadline wins.
+
+| Phase | Failure | Passes when | Control |
+| --- | --- | --- | --- |
+| `standby` | none | one instance is ready, the other answers `/readyz` 503 and has no SSH listener | |
+| `kill` | SIGKILL of the holder | the other takes over within 25 s plus its open, and reads each path the first added | |
+| `release` | stop of the holder | the other takes over in less than `ttl` | |
+| `pause` | SIGSTOP of the holder past `ttl` + `grace`, then SIGCONT; the local deadline off | the old holder's next write fails with `PX001` and it exits 75; the new holder's rows stay | the database fence off as well: the stale write lands |
+| `partition` | the holder cut from PostgreSQL | it exits by its local deadline; the other takes over | the local deadline off: it serves past the take |
+
+Then `tests.builder-takeover` against the pair, with the client's store on the two addresses.
+
 ### A pynixd client across a takeover
 
 tests.builder-takeover measures it: a client pynixd whose only store for a feature is another pynixd, reached over
