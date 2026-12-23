@@ -109,7 +109,7 @@ vivariumLib.mkTest (
     knobs.storeDatabase = {
       env = "PYNIXD_STORE_DATABASE";
       default = "";
-      description = "postgres keeps the database of every test store pynixd manages on a PostgreSQL server";
+      description = "postgres keeps the database of every test store pynixd manages on a PostgreSQL server; postgres-lease also gives each one a lease";
     };
     knobs.loopAudit = {
       env = "PYNIXD_LOOP_AUDIT";

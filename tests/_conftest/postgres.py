@@ -31,7 +31,7 @@ import pytest
 from psycopg import sql
 from pydantic import SecretStr
 
-from pynixd.config import PostgresSpec
+from pynixd.config import LeaseSpec, PostgresSpec
 from pynixd_store.sql import codec
 from tests._conftest import process_probe
 from tests._conftest.census import descendants
@@ -161,8 +161,19 @@ class _Lane:
 _LANE = _Lane()
 
 
+LANE_LEASE = LeaseSpec(ttl=30.0, renew=5.0, grace=6.0, bucket_seconds=5.0, local_deadline=False)
+"""``PYNIXD_STORE_DATABASE=postgres-lease``: every store's instance holds a lease, so each write meets the database
+fence. No local deadline: anyio's pytest plugin runs a session server's loop only inside a call
+(``run_until_complete``), and with the deadline on, 18 servers lost their lease to it in one functional run. A test
+that kills a server and starts another waits out ``ttl``."""
+
+
 def lane_wanted() -> bool:
-    return os.environ.get("PYNIXD_STORE_DATABASE") == "postgres"
+    return os.environ.get("PYNIXD_STORE_DATABASE") in {"postgres", "postgres-lease"}
+
+
+def lane_lease() -> LeaseSpec | None:
+    return LANE_LEASE if os.environ.get("PYNIXD_STORE_DATABASE") == "postgres-lease" else None
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -197,7 +208,7 @@ def lane_postgres(store_path: Path) -> PostgresSpec | None:
             admin.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
             admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
         _LANE.databases[name] = store_path
-    return PostgresSpec(conninfo=SecretStr(cluster.conninfo(name)))
+    return PostgresSpec(conninfo=SecretStr(cluster.conninfo(name)), lease=lane_lease())
 
 
 def lane_processes() -> set[int]:

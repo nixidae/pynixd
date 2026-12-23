@@ -620,6 +620,19 @@ test off, and its phases assert the outcome the fence prevents. Measured 2026-12
 
 The unit tests (`test_postgres_lease.py`) hold each ordering on two connections, each with a control.
 
+**Every write path under the fence.** `PYNIXD_STORE_DATABASE=postgres-lease` runs the unit and functional suites
+with a lease on each store's database, so each write meets the trigger. A write outside a fenced transaction would
+log `lease_write_refused` and stop its instance. Measured 2026-12-23 against the plain `postgres` lane on the same
+tree: the same functional failures (55, all also in the plain lane; `test_temp_root_waits_for_collector` hangs in
+both and was left out), the same unit failures less one flaky test each way, and no `lease_write_refused`, no
+`PX001`, no `lease_lost`. The lane turns the local deadline off: anyio's pytest plugin runs a session server's loop
+only inside a call, and with the deadline on, 18 servers lost their lease between tests.
+
+The claim holds only for the paths of tests that pass. The default lane passes every functional test; the plain
+`postgres` lane fails 45, 38 of them because a store that Nix's CLI made gets an empty PostgreSQL database
+(nixidae/nixidae#2093). The delta transfer and the local binary cache writes are among those, so the fence has not
+met their writes yet.
+
 Found by the runs:
 
 - A standby under systemd says READY=1 only when it takes the lease. With a start timeout it is killed, and as part
@@ -630,6 +643,10 @@ Found by the runs:
   the database. The `local_deadline` knob now leaves the renew alone too, and the phase checks `lease_write_refused`.
 - The unit tests run PostgreSQL 18, the HA guests 16. PostgreSQL 16 refuses `'-infinity' - now()`, which the
   first take computed from the seed row: no instance took the lease. The guests' version caught it.
+- `keep` started after the store open, so an open longer than `ttl` lost the lease at the first renew. It starts at
+  the take. The `postgres-lease` lane showed it.
+- `pg_stat_activity` lists every database of the server: a take ended the writers of the same epoch in other
+  stores' databases. The take now names its own database. The `postgres-lease` lane showed it.
 - A killed holder that systemd starts again competes for the lease and may win it back: correct, as a restarted pod
   does the same, but no takeover. `kill` keeps it down until the other one holds the lease.
 
