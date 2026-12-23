@@ -1268,6 +1268,9 @@ class Server:
         if lease.taken is None:
             raise StandbyStopped
         self.lease = local_store.lease = lease
+        # Before the store opens: a migration or a `recover` can outlast `ttl`. A lost lease raises here, and the
+        # error ends the daemon: `pynixd daemon` exits 75.
+        self._spawn(lease.keep)
 
     def stop_waiting(self) -> None:
         """End the wait for the lease, now or when it starts; nothing else. A start that holds the lease goes on."""
@@ -1367,9 +1370,6 @@ class Server:
             local_store.predecessor_runs = inherited is not None
             await self._take_lease(local_store)
         await self._background.start(self._host_store, local_store, False, None, True)
-        if self.lease is not None:
-            # A lost lease raises here, and the error ends the daemon: `pynixd daemon` exits 75.
-            self._spawn(self.lease.keep)
 
         self.ctx.trust = await local_store.trust_policy()
         set_experimental_features(self.ctx.trust.experimental_features)
