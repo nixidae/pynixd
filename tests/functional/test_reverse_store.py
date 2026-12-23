@@ -422,3 +422,76 @@ async def test_a_reverse_builder_builds_each_shape_of_derivation(shape: Shape, t
         out = await _build(uri, expression(shape, f"reverse-{shape}-{tmp_path.name}"))
         text = (root / out.lstrip("/")).read_text()  # noqa: ASYNC240 -- the test reads its own store
     assert said(shape) in text, (shape, text)
+
+
+def _stages(tag: str, *, refer: bool) -> str:
+    """Stage A, which only stage B reads, and stage B; B names A in its output when *refer*."""
+    copy = "echo ${a} > $out" if refer else "cp ${a} $out"
+    return f"""with import <nixpkgs> {{}}; let
+      a = runCommand "deferred-a-{tag}" {{}} "head -c 1048576 /dev/urandom > $out";
+    in {{ inherit a; b = runCommand "deferred-b-{tag}" {{}} "{copy}"; }}"""
+
+
+async def _valid_on(uri: str, path: str) -> bool:
+    rc, _out, _err, _both = await run_subproc(
+        [str(NIX_BIN), "path-info", "--store", uri, path], expected_retcode=None, verbose=False
+    )
+    return rc == 0
+
+
+async def _out_path(uri: str, expr: str, attr: str) -> str:
+    rc, stdout, stderr, _both = await run_subproc(
+        [str(NIX_BIN), "eval", "--raw", "--store", uri, "--impure", "--expr", f"({expr}).{attr}.outPath"],
+        expected_retcode=None,
+    )
+    assert rc == 0, stderr
+    return stdout.strip()
+
+
+async def test_an_output_only_the_next_build_on_the_builder_reads_stays_there(tmp_path: Path) -> None:
+    """``docs/design/deferred-outputs.md``, test 1: the client asks for B alone; A never reaches the controller."""
+    async with _reverse_pair(tmp_path, "deferred-builder") as (uri, _root):
+        expr = _stages("alone", refer=False)
+        b = await _build(uri, f"({expr}).b")
+        a = await _out_path(uri, expr, "a")
+
+        assert await _valid_on(uri, b)
+        assert not await _valid_on(uri, a), "A crossed the link though only B, on the builder, reads it"
+
+
+async def test_an_output_the_pulled_output_refers_to_comes_too(tmp_path: Path) -> None:
+    """Test 1, second half: B's output names A, so the closure of what the client gets holds A."""
+    async with _reverse_pair(tmp_path, "deferred-ref-builder") as (uri, _root):
+        expr = _stages("ref", refer=True)
+        b = await _build(uri, f"({expr}).b")
+        a = await _out_path(uri, expr, "a")
+
+        assert await _valid_on(uri, b)
+        assert await _valid_on(uri, a)
+
+
+async def test_an_output_the_client_asks_for_is_pulled(tmp_path: Path) -> None:
+    """Test 2: the client asks for A and B; A is a root goal's output, so it comes here."""
+    async with _reverse_pair(tmp_path, "deferred-both-builder") as (uri, _root):
+        expr = _stages("both", refer=False)
+        rc, _out, stderr, _both = await run_subproc(
+            [
+                str(NIX_BIN),
+                "build",
+                "--store",
+                uri,
+                "--no-link",
+                "--impure",
+                "--expr",
+                expr,
+                "a",
+                "b",
+            ],
+            expected_retcode=None,
+        )
+        assert rc == 0, stderr
+        a = await _out_path(uri, expr, "a")
+        b = await _out_path(uri, expr, "b")
+
+        assert await _valid_on(uri, a)
+        assert await _valid_on(uri, b)
