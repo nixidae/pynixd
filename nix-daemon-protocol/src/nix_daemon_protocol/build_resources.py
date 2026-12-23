@@ -21,6 +21,27 @@ class ResourceSample(WireModel):
     io_write_bytes: int = 0
 
 
+class OutputTimes(WireModel):
+    """Milliseconds each step of a build's output handling took, summed over its outputs (nixidae/nixidae#2147).
+
+    Nothing else measures the time between the builder's end and the build's answer: 400 s of a Domicile pin bump
+    that no log line explained.
+    """
+
+    canonicalise_ms: int = 0
+    refscan_ms: int = 0
+    rewrite_ms: int = 0
+    """Hash rewrites, the copy of a fixed output, and a content-addressed output's hash."""
+    nar_hash_ms: int = 0
+    place_ms: int = 0
+    """The move into the store, and the canonicalisation after it."""
+    optimise_ms: int = 0
+    sync_ms: int = 0
+    sign_ms: int = 0
+    check_ms: int = 0
+    register_ms: int = 0
+
+
 class BuildResources(WireModel):
     """[measured uint64], then the rest when measured is 1.
 
@@ -70,3 +91,6 @@ class BuildResources(WireModel):
     built again with fewer, and the fields above are the last attempt's. nixidae/nixidae#1558."""
     killed_peak_bytes: int = WireField(default=0, wire_depends_on=lambda self: self.measured == 1)
     """That attempt's peak memory: a lower bound on what its cores need."""
+    output_times: OutputTimes = WireField(default_factory=OutputTimes)
+    """Measured or not: a build with no usage record still handled its outputs. All zero for a build that failed
+    before."""

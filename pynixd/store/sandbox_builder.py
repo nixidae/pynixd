@@ -448,6 +448,9 @@ class SandboxBuilder:
                 )
                 for name, path in built.paths.items()
             }
+        resources = _resources(used[0], killed) if used else BuildResources()
+        if built.output_times is not None:
+            resources.output_times = built.output_times
         return BuildDerivationResponse(
             result=BuildResult(
                 status=int(BuildResultStatus.RAISED if built.raised else built.status),
@@ -464,7 +467,7 @@ class SandboxBuilder:
                 # To reverse it, show a client that misreads a BuildResult with CPU times.
                 cpu_user=OptMicroseconds(tag=1, value=used[0].cpu_user_us) if used else OptMicroseconds(),
                 cpu_system=OptMicroseconds(tag=1, value=used[0].cpu_system_us) if used else OptMicroseconds(),
-                resources=_resources(used[0], killed) if used else BuildResources(),
+                resources=resources,
             )
         )
 

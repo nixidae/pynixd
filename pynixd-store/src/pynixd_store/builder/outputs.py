@@ -13,6 +13,7 @@ import errno
 import os
 import re
 import stat
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import anyio.to_thread
 
+from nix_daemon_protocol.build_resources import OutputTimes
 from nix_daemon_protocol.build_result import BuildResultStatus
 from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
 from nix_daemon_protocol.derivation_output import OutputKind
@@ -80,6 +82,11 @@ class BuildFailure(Exception):
 class PlainError(Exception):
     """A plain ``Error`` out of a build, which ``Store::buildDerivation`` answers as ``MISC_FAILURE`` with its
     rendered text (``entry-points.cc:89``)."""
+
+
+def ms_since(started: float) -> int:
+    """Whole milliseconds since *started*, a :func:`time.monotonic` reading."""
+    return int((time.monotonic() - started) * 1000)
 
 
 @dataclass(frozen=True)
@@ -173,6 +180,7 @@ def _scan(
     discard: bool,
     build_uids: tuple[int, int] | None = None,
     seen: set[tuple[int, int]] | None = None,
+    times: OutputTimes,
 ) -> Scanned:
     try:
         st = os.lstat(actual)
@@ -192,13 +200,17 @@ def _scan(
             f"suspicious ownership or permission on {_quoted(actual)} for output "
             f"'{magenta(name)}'; rejecting this build output",
         )
+    started = time.monotonic()
     try:
         canonicalise(actual, uid_range=build_uids, seen=seen)
     except InvalidOwnership as e:
         raise BuildFailure(
             BuildResultStatus.OUTPUT_REJECTED, f"invalid ownership on file {_quoted(Path(e.path))}"
         ) from None
+    times.canonicalise_ms += ms_since(started)
+    started = time.monotonic()
     references = frozenset() if discard else frozenset(scan_for_references(actual, referenceable))
+    times.refscan_ms += ms_since(started)
     return Scanned(path, references, st.st_mode)
 
 
@@ -248,6 +260,7 @@ class Collected:
     copies: list[TempDir] = field(default_factory=list)
     locks: list[PathLock] = field(default_factory=list)
     actual: dict[str, Path] = field(default_factory=dict)
+    times: OutputTimes = field(default_factory=OutputTimes)
 
 
 @dataclass(frozen=True)
@@ -318,6 +331,7 @@ def collect_outputs(
     referenceable = input_paths | set(scratch.values())
     # One for every output, as Nix's: an output may hard-link a file of another (`derivation-builder.cc:1076`).
     seen: set[tuple[int, int]] = set()
+    times = OutputTimes()
     scanned = {
         name: _scan(
             drv_path,
@@ -328,6 +342,7 @@ def collect_outputs(
             discard=name in discard,
             build_uids=build_uids,
             seen=seen,
+            times=times,
         )
         for name, path in scratch.items()
         if known.get(name) not in valid
@@ -346,6 +361,7 @@ def collect_outputs(
             output_path = StorePath(output.path) if output.path else None
             actual = chroot_root / str(s.path).lstrip("/")
             path, references = s.path, s.references
+            started = time.monotonic()
             if fresh and output.kind in (OutputKind.CA_FIXED, OutputKind.IMPURE):
                 copy = TempDir.create(real_store_dir)
                 copies.append(copy)
@@ -378,7 +394,10 @@ def collect_outputs(
                 )
             final[s.path] = path
             dest = real_store_dir / path.name
+            times.rewrite_ms += ms_since(started)
+            started = time.monotonic()
             nar_hash, nar_size = _nar_hash(actual)
+            times.nar_hash_ms += ms_since(started)
             actuals[name] = actual
             if not check:
                 placements.append(
@@ -421,6 +440,7 @@ def collect_outputs(
         placements=placements,
         copies=copies,
         actual=actuals if check else {},
+        times=times,
     )
 
 
@@ -458,7 +478,9 @@ async def place_outputs(
                 collected.locks.append(lock)
             replace = repair and placement.actual != placement.dest
             valid = not replace and placement.path != placement.scratch and await is_valid(placement.path)
+            started = time.monotonic()
             await anyio.to_thread.run_sync(_place, placement, replace, valid)
+            collected.times.place_ms += ms_since(started)
     except BaseException:
         with anyio.CancelScope(shield=True):
             await release_locks(collected.locks, delete=True)

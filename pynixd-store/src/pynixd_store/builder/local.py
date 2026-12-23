@@ -66,6 +66,7 @@ from .outputs import (
     compare_outputs,
     discarded_references,
     known_paths,
+    ms_since,
     output_checks,
     output_rewrites,
     place_outputs,
@@ -85,6 +86,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
+    from nix_daemon_protocol.build_resources import OutputTimes
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
     from ..engine import StoreEngine
@@ -449,6 +451,8 @@ class LocalBuildResult:
     raised: bool = False
     """A plain ``Error`` (:class:`PlainError`): it escapes Nix's worker and ends the request. *error_msg* is its message,
     which ``Store::buildDerivation`` renders for op 36 (``entry-points.cc:89``)."""
+    output_times: OutputTimes | None = None
+    """How long each step of output handling took, once it ran."""
 
 
 def _mkdir(path: Path, mode: int) -> None:
@@ -1209,18 +1213,26 @@ async def build(
                 for info in collected.infos.values()
                 if not await engine.is_valid_path_uncached(str(info.path))
             ]
+            times = collected.times
             async with one_unit(engine, {f"{store_dir}/{name}": layout.real_store_dir / name for name in fresh}):
                 if settings.auto_optimise_store:
+                    started = time.monotonic()
                     await engine.db.links.record(
                         await anyio.to_thread.run_sync(_optimise, layout.real_store_dir, layout.links_dir, fresh)
                     )
+                    times.optimise_ms = ms_since(started)
+                started = time.monotonic()
                 if settings.fsync_store_paths or (await engine.settings()).fsync_metadata:
                     # NIX-DEFECT (#23): `registerOutputs` (`derivation-builder.cc:1600`) registers an output with no
                     # `recursiveSync`, so a crash after the build can leave a valid output with lost contents; only a
                     # fixed output's copy starts its writeback (`:1417`). pynixd syncs each new output, as `add`
                     # syncs any path, before its row commits (nixidae/nixidae#1699); Lillecarl/nix#402.
                     await anyio.to_thread.run_sync(_sync, layout.real_store_dir, fresh)
+                times.sync_ms = ms_since(started)
+                started = time.monotonic()
                 await anyio.to_thread.run_sync(_sign, collected.infos.values(), settings.secret_key_files)
+                times.sign_ms = ms_since(started)
+                started = time.monotonic()
                 failure = collected.failure or await check_outputs(
                     drv_path,
                     output_checks(drv.env),
@@ -1228,12 +1240,15 @@ async def build(
                     store_dir=store_dir,
                     path_info=lambda path: engine.query_path_info(str(path)),
                 )
+                times.check_ms = ms_since(started)
                 if failure is not None:
                     with anyio.CancelScope(shield=True):
                         await engine.register_valid_paths(collected.early)
-                    return LocalBuildResult(failure.status, failure.message, start, stop)
+                    return LocalBuildResult(failure.status, failure.message, start, stop, output_times=times)
+                started = time.monotonic()
                 with anyio.CancelScope(shield=True):
                     await engine.register_valid_paths(collected.infos.values())
+                times.register_ms = ms_since(started)
         finally:
             await release_locks(collected.locks, delete=True)
         built = True
@@ -1245,6 +1260,7 @@ async def build(
             stop,
             collected.infos,
             {name: out for name in drv.outputs if (out := made.get(name) or known.get(name)) is not None},
+            output_times=collected.times,
         )
     finally:
         with anyio.CancelScope(shield=True):

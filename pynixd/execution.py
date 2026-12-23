@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.aliases import StorePathSet
+    from nix_daemon_protocol.build_resources import OutputTimes
     from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
@@ -306,6 +307,28 @@ def output_paths(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePath
     ca_paths = {StorePath(str(r.out_path)).with_store_prefix() for r in realised.values() if r.out_path}
     static_paths = {p for p in build.request.derivation.output_paths().values() if p != StorePath("")}
     return static_paths | ca_paths
+
+
+def output_time_attributes(times: OutputTimes) -> dict[str, int]:
+    """*times* as span attributes; none when the builder sent no times."""
+    steps = times.model_dump()
+    return {f"pynixd.outputs.{step}": ms for step, ms in steps.items()} if any(steps.values()) else {}
+
+
+def note_output_times(build: QueuedBuild, resp: BuildDerivationResponse) -> None:
+    """Put each step of the builder's output handling on the attempt, and in the log (nixidae/nixidae#2147).
+
+    The builder's own spans never reach the trace, and these steps can outlast the build itself.
+    """
+    times = resp.result.resources.output_times
+    if attributes := output_time_attributes(times):
+        build.trace.annotate(attributes)
+        log.info(
+            "output_times",
+            name=identity_of(build.request.derivation).name,
+            build_id=build.build_id,
+            **times.model_dump(),
+        )
 
 
 def keeps_build_log(build: QueuedBuild) -> bool:
@@ -768,6 +791,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             may_defer=may_defer,
         )
         resp = outcome.response
+        note_output_times(build, resp)
         await self._record_kill(build, resp)
         succeeded = result_succeeded(resp.result)
         if not succeeded:
@@ -900,6 +924,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             log.exception("local_build_crashed", build_id=build.build_id)
             resp = BuildDerivationResponse(result=failure(f"pynixd's sandbox failed: {error_text(e)}"))
         observation.build_ms = ms_since(build.started_at)
+        note_output_times(build, resp)
         await self._record_kill(build, resp)
         if result_succeeded(resp.result) and roots is not None:
             try:
