@@ -583,6 +583,51 @@ run the zstd delta codec (nixidae/nixidae#1976). Trace
   and configure (89 s) on every edit. The build phase with its 10 ninja
   steps took 48 s.
 
+## Deferred outputs and a prepared tree, live (2026-12-23)
+
+dynhetz runs deferred outputs (`design/deferred-outputs.md`,
+nixidae/nixidae#2043) on top of deferred inputs and the zstd codec.
+Domicile's engine build no longer unpacks or patches on the builder: a
+store path holds Chromium as nixpkgs' recipe prepares it, and the build
+syncs that tree plus Domicile's layer into the cached tree (Domicile
+`nix/engine-prepared.nix`). The edit: patch 0304 at 507, Domicile
+`vysursks`, on a fresh launch over the same volume, with no builder
+running at submit. Trace `0450043ccdcfc0ec4c1740a0f9128bcf`; logs in
+solid-kubernetes `scratch/impure-cache/cached-13-edit.*`.
+
+| | edit, 2026-12-22 16:46 | this edit, 10:32 |
+| --- | --- | --- |
+| submit to output | 20 min 1 s | 6 min 52 s |
+| client evaluation, to `BuildPathsWithResults` | 8.1 min | 40 s |
+| launch wait | 34 s | 42 s |
+| engine build attempt on the builder | 349 s | 181 s |
+| engine phases: unpack, patch, configure, build | 66, 85, 89, 48 s | none, none, 68, 44 s |
+| ninja steps; cache sync | 10; 2 changed | 10; 1 changed |
+| `domicile-engine-native`, `domicile` builds | not split out | 27 s, 117 s |
+| delta, builder to dynhetz (NAR / files / wire) | 1.71 GB / 977 MB / 508 MB | 1.42 GB / 686 MB / 217 MB |
+
+- The engine build output (`engine.tar.zst`, about 290 MB) stayed on the
+  builder: only the next build on that builder reads it. The pull carried
+  `domicile` and its runtime closure, which holds `domicile-engine-native`
+  (983 MB NAR).
+- `before_pull` brings `domicile-engine-native` in as a deferred input of
+  the output, through `staging_imported`. That is the same closure, not
+  an extra transfer.
+- The configure phase still costs 68 s: sync (1.2M paths) and `gn gen`.
+  `updateAutotoolsGnuConfigScriptsPhase` adds 41 s. `domicile` itself
+  builds for 88 s.
+- The evaluation ran on a quieter host. It was 35.6 s alone and 40 s here.
+- The first cold build of this tree failed in Dawn's tint generator. Go
+  could not create its cache under `/homeless-shelter`, because the cached
+  build skips `preConfigure`, and npmConfigHook there exports `HOME`. Fixed
+  in Domicile `rorsxyzo`. Cold build with the fix: about 19 min 44 s, in
+  two attempts (`cached-11-cold.*`, `cached-12-cold.*`).
+- The layer check before it found the prepared tree (16.85 GB NAR) missing
+  from the volume, and pushed it from dynhetz in 21 min, at about 13 MB/s.
+  The launch for the timed edit found it on the volume. The earlier misses
+  followed launches that had no spot capacity in the volume's zone, so a
+  builder without the volume is the likely cause; not proven.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
