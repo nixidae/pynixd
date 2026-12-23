@@ -227,4 +227,9 @@ vivariumLib.mkTest {
     after = [ "defaults" ];
     description = "both instances stop mid-build: the client's build fails in bounded time";
   };
+  phases.cold-start = {
+    script = ../../ha_takeover/cold_start.py;
+    after = [ "down" ];
+    description = "the client starts with no instance ready: a build sent then waits for the pair";
+  };
 }

@@ -56,19 +56,24 @@ async def has_builder(vm: Machine, timeout: float) -> None:
     await until(registered, timeout)
 
 
+async def last_start_event(client: Machine) -> str:
+    """The last start event of the client's store ``ha`` in the running pynixd, or ``""``."""
+    done = await client.execute(
+        "journalctl -o cat -u pynixd _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value pynixd) "
+        "| grep -F '\"ha\"' | grep -oE 'store_start_failed|store_start_recovered' | tail -1"
+    )
+    return done.stdout.strip()
+
+
 async def client_store_started(client: Machine, timeout: float) -> None:
     """Until the client's store ``ha`` is started: its last start event is not a failure.
 
-    The client starts at boot, before any instance is ready, so the first starts of ``ha`` fail, and a build
-    placed then fails at once (``Store 'ha' can build it, but failed to start``).
+    The client starts at boot, before any instance is ready, so the first starts of ``ha`` fail. ``cold_start``
+    is the phase that sends a build then.
     """
 
     async def started() -> bool:
-        done = await client.execute(
-            "journalctl -o cat -u pynixd _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value pynixd) "
-            "| grep -F '\"ha\"' | grep -oE 'store_start_failed|store_start_recovered' | tail -1"
-        )
-        return done.stdout.strip() != "store_start_failed"
+        return await last_start_event(client) != "store_start_failed"
 
     await until(started, timeout)
 
