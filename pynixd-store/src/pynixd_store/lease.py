@@ -10,6 +10,7 @@ The lease code creates its table, not a migration: a standby waits on the table 
 
 from __future__ import annotations
 
+import contextlib
 import secrets
 import time
 from dataclasses import dataclass
@@ -188,8 +189,10 @@ class Lease:
                     return epoch
                 log.info("lease_waiting", holder=self.holder, held_by=holder, seconds=round(wait, 1))
                 with translated():
-                    async for _notify in conn.notifies(timeout=max(wait, 0.1), stop_after=1):
-                        pass
+                    notifies = conn.notifies(timeout=max(wait, 0.1), stop_after=1)
+                    async with contextlib.aclosing(notifies) as waiting:
+                        async for _notify in waiting:
+                            pass
         finally:
             with anyio.CancelScope(shield=True):
                 await conn.close()
