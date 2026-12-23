@@ -490,10 +490,15 @@ class _Notes[S: Candidate]:
 
 @dataclass(frozen=True, slots=True)
 class StartFailure[S]:
-    """A configured store whose start failed: it takes no build, and a build only it could take names *error*."""
+    """A configured store whose start failed: it takes no build, and a build only it could take names *error*.
+
+    *unreachable*: the start failed for want of a connection, not for a refusal. The restart loop may start the
+    store yet, so a build only it could take waits for it, up to its ``unreachable_wait``. nixidae/nixidae#1901.
+    """
 
     store: S
     error: str
+    unreachable: bool = False
 
 
 class Placer[S: PlacedStore]:
@@ -1031,11 +1036,43 @@ class Placer[S: PlacedStore]:
         build_features: set[str],
     ) -> bool:
         """Check if any live or dynamic store could ever support this build."""
-        return any(
-            s.store_id != self.local_id
-            and s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
-            for s in self._stores_of(build)
-        ) or self.builder_may_come(build, build_features)
+        return (
+            any(
+                s.store_id != self.local_id
+                and s.supports_derivation(build.request.derivation.platform, steered_features(s, build, build_features))
+                for s in self._stores_of(build)
+            )
+            or self.builder_may_come(build, build_features)
+            or self._waits_for_a_start(build, build_features)
+        )
+
+    def _waits_for_a_start(self, build: QueuedBuild, build_features: set[str]) -> bool:
+        """Whether a configured store that supports *build* failed its start for want of a connection, and the
+        build has waited for it less than its ``unreachable_wait``.
+
+        A client that starts during a takeover of the HA pair it builds on finds no instance ready; without the
+        wait, each build placed before the restart loop starts the store fails at once (tests.ha-builder-takeover).
+        Measured from the first pass that found the failure, as :meth:`_used_up_or_unreachable` measures an
+        unhealthy store; :attr:`next_wake` names the end. nixidae/nixidae#1901.
+        """
+        now = time.monotonic()
+        waiting = False
+        for store_id, failure in self.start_failures().items():
+            store = failure.store
+            if (
+                not failure.unreachable
+                or build.is_blacklisted(store_id)
+                or outside_the_session(store, build) is not None
+                or not store.supports_derivation(
+                    build.request.derivation.platform, steered_features(store, build, build_features)
+                )
+            ):
+                continue
+            deadline = build.unreachable_since.setdefault(store_id, now) + store.unreachable_wait
+            if now < deadline:
+                waiting = True
+                self.next_wake = deadline if self.next_wake is None else min(self.next_wake, deadline)
+        return waiting
 
     async def _fail_no_compatible_store(
         self,

@@ -38,6 +38,7 @@ from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
 from . import _optional, metrics, store as store_package, wire
+from ._lazy import ssh_connection_lost
 from .bucket_logs import BuildLogSweep
 from .bucket_losses import BucketLossWatch
 from .config import (
@@ -45,7 +46,7 @@ from .config import (
     PynixdSettings,
 )
 from .context import PynixdContext
-from .exceptions import GCNotPermittedError, error_text
+from .exceptions import GCNotPermittedError, StoreUnreachable, error_text
 from .execution import output_paths
 from .gc import Collector, cold_tier_of, store_usage
 from .goals import GoalEngine
@@ -131,6 +132,16 @@ _SUN_PATH_LIMIT = {"linux": 108, "darwin": 104}
 _SUN_PATH_LIMIT_DEFAULT = 104
 """The smaller of the two, for a platform this table does not name. A path
 that a stricter limit accepts is bindable everywhere."""
+
+
+def failed_to_connect(exc: BaseException) -> bool:
+    """Whether a store's start failed for want of a connection, and not for a refusal such as a key the store denies.
+
+    asyncssh's :exc:`ConnectionLost` is the answer of a TCP proxy with no backend: it accepts, then closes.
+    """
+    if isinstance(exc, BaseExceptionGroup):
+        return all(failed_to_connect(one) for one in exc.exceptions)
+    return isinstance(exc, (StoreUnreachable, OSError, *ssh_connection_lost()))
 
 
 def _adopt_store_dir(local_store: Store) -> None:
@@ -467,7 +478,9 @@ class Server:
                 del self.ctx._stores[store.store_id]
                 if self.ctx.scheduler is not None:
                     self.ctx.scheduler.forget_store(store.store_id)
-            self.ctx.failed_starts[store.store_id] = StartFailure(store, error_text(exc))
+            self.ctx.failed_starts[store.store_id] = StartFailure(
+                store, error_text(exc), unreachable=failed_to_connect(exc)
+            )
             if self.ctx.scheduler is not None:
                 self.ctx.scheduler.substitution_queue.note_failed_start(store)
             return False
