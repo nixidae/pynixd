@@ -117,9 +117,9 @@ Nix's does (`useBuildUsers`, `user-lock.cc:237`):
   user builds already, the build waits.
 - The build directory is the build user's. The chroot's root and its store
   directory belong to the group, as `setupBuildChroot` makes them.
-- The helper unshares as root, and pynixd writes its uid and gid maps
-  (`1000` to the build user): a process inside the new namespace can map no
-  uid but its own. The helper sets up the chroot as root, then becomes uid
+- The helper unshares as root. Before that, it forks a process that stays
+  outside the namespace and writes the uid and gid maps (`1000` to the build
+  user): a process inside the new namespace can map no uid but its own. The helper sets up the chroot as root, then becomes uid
   1000 before it runs the builder. It kills the user's processes first
   (`killUser`), and drops root's supplementary groups.
 - An output, and each file in it, must belong to the build user; a hard link
@@ -259,8 +259,10 @@ build's observation, and a pynixd peer gets it in `BuildResult.resources`.
   one. Otherwise the launcher forks it and writes its `wait4` rusage, because
   libkrun ends the VMM with `_exit`.
 
-The scheduler expects a build to peak at the median peak memory of the
-derivation's recent builds, the host peak for a VM build. It leaves out each store whose available memory,
+The scheduler expects a peak that grows with the cores of the build. The
+recent builds of the derivation give a median peak for each core count, the
+host peak for a VM build. `fit` (`memory_model.py`) lays a line over those
+medians. The scheduler leaves out each store whose available memory,
 less the expected peaks of the builds it runs, is below that figure. When no
 store has the room, the store with the most room goes first, and the
 placement trace says why.

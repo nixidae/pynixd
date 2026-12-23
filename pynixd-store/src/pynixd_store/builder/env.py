@@ -216,7 +216,7 @@ def parse_structured_attrs(raw: str) -> dict[str, Any]:
 
 
 def structured_attrs_reason(env: Mapping[str, str]) -> str | None:
-    """Why pynixd leaves a ``__structuredAttrs`` build to the daemon, or ``None``."""
+    """Why pynixd refuses a ``__structuredAttrs`` build, or ``None``."""
     try:
         attrs = parse_structured_attrs(env["__json"])
     except ValueError as e:
@@ -267,7 +267,7 @@ def export_graph_error(env: Mapping[str, str], store_dir: str) -> str | None:
 def export_requests(env: Mapping[str, str], store_dir: str) -> dict[str, list[StorePath]]:
     """``DerivationOptions::exportReferencesGraph``: each name and its store paths, in Nix's ``std::map`` order.
 
-    :exc:`ValueError` names what pynixd leaves to the daemon: what Nix refuses or
+    :exc:`ValueError` names what pynixd refuses: what Nix refuses or
     warns about, and a derived path, which a :class:`BasicDerivation` cannot resolve.
     """
     requests: dict[str, set[str]] = {}

@@ -1,7 +1,7 @@
 """A local build in pynixd's sandbox: ``DerivationBuildingGoal`` and ``DerivationBuilderImpl`` for one derivation.
 
-``pynixd/docs/design/builder.md`` holds the scope. :func:`unsupported` names what the
-daemon still builds; the caller sends those there before anything starts.
+``pynixd/docs/design/builder.md`` holds the scope. :func:`unsupported` names what
+pynixd does not build; the caller refuses those before anything starts.
 """
 
 from __future__ import annotations
@@ -152,7 +152,7 @@ def external_builder(drv: BasicDerivation, settings: BuildSettings) -> ExternalB
 def unsupported(
     drv: BasicDerivation, settings: BuildSettings, *, store_dir: str, relocated: bool, vm: BuildVm | None = None
 ) -> str | None:
-    """Why pynixd leaves this build to the daemon, or ``None`` when it builds it.
+    """Why pynixd does not build this derivation, or ``None`` when it builds it.
 
     *relocated* is whether the store's real directory is not its logical one (``isRelocatedStore``). *vm* is the
     store's build VM, which on a Mac builds Linux's systems too.
@@ -291,7 +291,7 @@ def rejection(drv_path: StorePath, drv: BasicDerivation, settings: BuildSettings
 
 
 def _url_unsupported(url: str) -> str | None:
-    """A URL with no scheme stays with the daemon. curl takes every scheme, as in Nix's ``curlFileTransfer``,
+    """Why pynixd refuses *url*: it has no scheme. curl takes every scheme, as in Nix's ``curlFileTransfer``,
     and the helper turns ``s3://`` into HTTP (``filetransfer.cc:1294``)."""
     scheme, sep, _rest = url.partition("://")
     if not sep:
@@ -367,7 +367,7 @@ def _buildenv_spec(drv: BasicDerivation, out: str | None) -> BuildenvSpec:
 
 
 def _fetchurl_unsupported(drv: BasicDerivation, settings: BuildSettings) -> str | None:
-    """Why the daemon runs this builtin. The helper refuses the rest in Nix's words (``builtins/fetchurl.cc:24``)."""
+    """Why pynixd refuses this builtin. The helper refuses the rest in Nix's words (``builtins/fetchurl.cc:24``)."""
     main = _builtin_env(drv).get("url")
     for url in ((main,) if main is not None else ()) + tuple(_mirror_urls(drv, settings)):
         if (reason := _url_unsupported(url)) is not None:

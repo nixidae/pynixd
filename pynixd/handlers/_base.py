@@ -37,7 +37,8 @@ class Handler(ABC):
         """Handle this operation from a client.
 
         Must consume the request body from ``ctx``, process it, and
-        return a response (or None to signal the connection should close).
+        return a response, or ``None`` when it wrote the answer itself. The
+        session goes on after both.
         """
         ...
 

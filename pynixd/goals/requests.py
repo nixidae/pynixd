@@ -49,9 +49,9 @@ async def _the_result_unless_it_stops(goal: EnsureDerivedPathGoal, stop: anyio.E
     ``Worker::buildPathsWithResults`` at ``entry-points.cc:93`` skips it. Nix then
     destroys the goal, which kills the builder as well.
 
-    pynixd keeps the build. A build of pynixd serves every client that asked
-    for the same derivation, and one client that gave up must not take the
-    work of the others. So this stops waiting and leaves the build alone.
+    pynixd keeps the build while another request or client wants it: a build
+    of pynixd serves every client that asked for the same derivation. So this
+    stops waiting, and the queue ends a build that nobody else wants.
 
     NIX-DEVIATION (#27): ``Worker::run`` at ``worker.cc:352`` leaves its loop
     when ``topGoals`` is empty, and the destructor of the goals that are left
@@ -195,10 +195,9 @@ class BuildPathsWithResultsGoal(ExecutionGoal[BuildPathsWithResultsResponse]):
         ``Worker::run`` then leaves its loop. A goal that had not started never
         starts, and it reports nothing.
 
-        This starts no goal after the failure, and it cancels none. A build of
-        pynixd survives the client that asked for it, which is the property
-        that nixidae's ``CLAUDE.md`` states, so a cancellation here would kill work that
-        another client still waits for.
+        This starts no goal after the failure, and it cancels none: a
+        cancellation here would kill work that another client still waits for.
+        The queue ends each build that no other request or client wants.
 
         The answer holds ``None`` for each goal that never ran.
 

@@ -1,9 +1,10 @@
 # pynixd architecture
 
 pynixd serves the Nix daemon protocol, from version 1.35. A store it manages has no Nix daemon, and pynixd answers
-every operation from its own store engine (nixidae/nixidae#1155). Any other store is a relay, which sends every
-operation to its Nix daemon. It also places builds on other stores: SSH builders, reverse builders, and the stores a
-client names in `builders`.
+every operation from its own store engine (nixidae/nixidae#1155). Any other store is a relay: its Nix daemon reads
+and writes the store and does the local builds. pynixd's own goals run each `BuildPaths` and `BuildPathsWithResults` on
+both. It also places builds on other stores: SSH builders, reverse builders, and the stores a client names in
+`builders`.
 
 `tests/unit/test_architecture_doc.py` holds this file to the code: each file path and each class or constant
 name in back quotes must exist. The [glossary](glossary.md) defines the terms. The designs behind each part are in
@@ -34,12 +35,14 @@ runs Nix's own client code: it is the oracle of `tests/differential/` and the cl
    - `HANDLER_REGISTRY` (`pynixd/handlers/`): an operation that needs the session, such as roots, writes,
      builds and the admin operations. Each handler applies Nix's trust rules at Nix's point.
    - `WIRE_REGISTRY` (`nix-daemon-protocol/src/nix_daemon_protocol/wire_ops.py`, with pynixd's request types in
-     `pynixd/serde/`): a request type whose `execute` holds the recipe. It calls
-     `Store.execute` on the session's local store, and `Store.call` sends what has no recipe over the wire.
-4. **The local store** answers or delegates (below).
+     `pynixd/serde/`): every other operation. `DaemonProxy.execute` gives a build to the goals, and most other
+     requests to `Store.execute` of the session's local store.
+4. **The local store** answers or delegates (below). `EngineStore.OWNED` and
+   `EngineStore.EXTENDED` name a method for each operation that the engine answers. A `DaemonStore` sends the
+   operation over the wire with `Store.call`.
 
-A request with no recipe on a store with no daemon fails with `NoDaemonError` (`pynixd/exceptions.py`), which
-names the operation.
+An operation that the engine of a managed store does not answer fails with `NoDaemonError`
+(`pynixd/exceptions.py`), which names the operation.
 
 ## Stores
 
@@ -81,8 +84,9 @@ A `BuildPaths` or `BuildPathsWithResults` from a client goes through these stage
    `pynixd/placement_trace.py` records each decision.
 4. **Execution.** `pynixd/execution.py` gives the build its inputs on the chosen store, sends `BuildDerivation`,
    and brings the outputs back.
-5. **The build itself.** On the local store, its `SandboxBuilder` builds with
-   `pynixd-store/src/pynixd_store/builder/local.py`, or gives the build to its daemon. The local builder runs
+5. **The build itself.** On a managed store, its `SandboxBuilder` builds with
+   `pynixd-store/src/pynixd_store/builder/local.py`, and refuses a build that this cannot do. On a relay, the
+   nix-daemon builds. The local builder runs
    the sandbox helper `pynixd-store/src/pynixd_store/builder/child.py`, or an external builder through it. A
    `BuildSite` (`pynixd-store/src/pynixd_store/builder/site.py`) runs the helper: `HostSite` on the host's
    kernel, `VmSite` in a libkrun microVM (`pynixd-store/src/pynixd_store/builder/vm.py`). `choose_site` picks

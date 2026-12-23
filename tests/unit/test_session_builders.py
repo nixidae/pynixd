@@ -204,7 +204,7 @@ async def test_one_store_per_machine_for_every_session(tmp_path: Path) -> None:
 
 
 async def test_a_value_with_no_machine_keeps_pynixds_placement(tmp_path: Path) -> None:
-    """NIX-DEVIATION (#27) in `pynixd/session_builders.py`: no machine means pynixd's own stores."""
+    """A value that names no machine opens no store. `Scheduler.reach` then keeps the build on the local store."""
     server = Server(tmp_path)
     builders = server.builders
     assert await builders.stores_for(f"@{tmp_path}/no-such-file") is None

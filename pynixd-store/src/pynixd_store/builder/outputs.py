@@ -682,7 +682,7 @@ def output_checks(env: Mapping[str, str]) -> OutputChecks | dict[str, OutputChec
 
     Without structured attrs, one set for every output that ignores a
     self-reference in the recursive checks. With them, one set per output
-    name. :exc:`ValueError` names what pynixd leaves to the daemon.
+    name. :exc:`ValueError` names what pynixd refuses.
     """
     if "__json" not in env:
         lists = {name: frozenset(env[name].split()) if name in env else None for name in _REF_LISTS}

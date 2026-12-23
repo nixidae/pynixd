@@ -11,13 +11,8 @@ client's builds may go to that pool's builders, and a waiting one launches
 a builder there, though it lacks the pool's :obj:`mandatory_features`. The
 other columns of such a line are not read. nixidae/nixidae#1198.
 
-NIX-DEVIATION (#27): ``ClientSettings::apply`` (``daemon.cc:234``) sets an empty
-``builders`` too, so a client that sends one gets local builds only. pynixd
-places such a build on its own stores, as it does when the value names no
-machine. NixOS writes ``builders =`` into every ``nix.conf`` without distributed
-builds, so Nix's rule takes the whole fleet away from most clients. Measure
-a client that sends an empty ``builders`` to mean "no remote builds" to
-reverse this.
+An empty ``builders``, or one that names no machine, keeps the client's builds
+on the local store, as in Nix (``Scheduler.reach``).
 """
 
 from __future__ import annotations

@@ -112,7 +112,7 @@ class StoreRefuses(InfrastructureError):
 class BackendError(PynixdError):
     """Raised when the backend sends STDERR_ERROR.
 
-    The error has already been forwarded to the client.
+    The client has not received it: :meth:`DaemonProxy.op_loop <pynixd.proxy.DaemonProxy.op_loop>` sends it.
     """
 
 

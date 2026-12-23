@@ -176,8 +176,8 @@ class SubstitutePathGoal(_PathGoal[SubstituteAttempt]):
     """Substitute one store path and its reference closure.
 
     The goal writes its own messages to each client that waits on it, as ``PathSubstitutionGoal`` does: the
-    copy, and why it failed. One goal serves every request for its path, so a reference that two
-    requests share writes its failure once to each client.
+    copy, and why it failed. One goal serves its path in the whole request, so a reference that two
+    paths share writes its failure once.
     """
 
     def __init__(

@@ -7,9 +7,8 @@ Runs scheduling passes triggered by:
 - Build completes (slot opens)
 - Path transfer completes (availability changes)
 
-DAG-aware: builds are only schedulable when all input_srcs are present
-in the local store. If inputs are missing but available on a remote store,
-they are pulled automatically.
+It knows no build graph: the goals queue a build once its inputs exist, and
+every queued build is schedulable.
 """
 
 from __future__ import annotations

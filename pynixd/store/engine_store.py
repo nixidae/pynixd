@@ -482,7 +482,7 @@ class EngineStore(Store):
             return None
 
     async def own_ensure_path(self, request: Any, suppress_last: bool = False) -> Any:
-        """None: :meth:`DaemonProxy._substitute` runs the goals on this route (``goals/substitute_paths.py``)."""
+        """None: ``DaemonProxy.execute`` runs the goals for this store (``goals/substitute_paths.py``)."""
         return None
 
     async def own_nar_from_path(self, request: Any, suppress_last: bool = False) -> Any:
@@ -939,11 +939,10 @@ class EngineStore(Store):
 
     @contextlib.asynccontextmanager
     async def _run(self) -> AsyncIterator[None]:
-        """The host's lifetime holds the engine's: the database opens after the daemon creates it.
+        """The host's lifetime holds the engine's: :meth:`start` opens the database while the host runs.
 
         An overlay's mount is checked first, as Nix checks it when it opens the store
-        (``local-overlay-store.cc:49``). The daemon checks it per connection, so it starts, and each probe of
-        its socket fails until :data:`_DAEMON_START_TIMEOUT`: measured 30 s.
+        (``local-overlay-store.cc:49``).
         """
         await anyio.to_thread.run_sync(check_mount, self.layout)
         async with self.host, super()._run():

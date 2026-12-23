@@ -189,12 +189,11 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         """Give this goal its place in the order of one request.
 
         **A goal takes a turn once, and only before it runs.** The engine
-        gives one goal to every request that names the same derived path, so
-        a request can meet a goal that already holds a turn, or that another
-        request already started. Neither goal can take the order of this
-        request: the first one keeps the order it has, and the second one is
-        past the gate and would hold this turn for ever. This marks such a
-        turn decided at once, so the goals behind it enqueue. Issue nixidae/nixidae#246.
+        gives one goal to every root of the request that names the same derived
+        path, so a second root can meet a goal that holds a turn already, or that
+        started. The first keeps the turn it has, and the second is past the
+        gate and would hold this turn for ever. This marks such a turn decided
+        at once, so the goals behind it enqueue. Issue nixidae/nixidae#246.
         """
         if self._turn is None and not self.has_started():
             self._turn = turn

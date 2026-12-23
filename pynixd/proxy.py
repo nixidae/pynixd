@@ -2,7 +2,7 @@
 Nix daemon protocol session handler.
 
 Accepts a client connection, performs the handshake, decodes operations,
-and dispatches them to request type handle() classmethods.
+and gives each to its handler or to :meth:`DaemonProxy.execute`.
 """
 
 from __future__ import annotations
@@ -188,9 +188,9 @@ class DaemonProxy:
     ) -> None:
         self.r = client_r
         self.pid = pid
+        """The client's process, where the transport knows it (Unix only)."""
         self.grant = grant
         """A build pod's: the session reads, and adds only the derivation's outputs (``build_grant.py``)."""
-        """The client's process, where the transport knows it (Unix only)."""
         self.request_id: RequestId | None = None
         """The goal request this session runs now: the key of :attr:`BuildRow.requests`
         in ``pynixd state``. nixidae/nixidae#767."""
@@ -799,7 +799,7 @@ class DaemonProxy:
         )
 
     async def dispatch(self, op_num: int) -> WireResponse | None:
-        """Route an operation to its request type's handle method."""
+        """Give an operation to its handler, or read its request and :meth:`execute` it."""
         if op_num in BUILDER_ONLY_OPS:
             # `daemon.cc:353`: only a builder's own daemon serves these.
             raise ClosingError(f"invalid operation {op_num}")

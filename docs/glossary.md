@@ -12,7 +12,7 @@ The high-level code written in the Nix language (typically in `.nix` files). Exp
 A low-level build recipe. It is a static representation of a build task, containing paths to all required inputs (sources and other derivations), the builder script, and the intended output names.
 
 ### StorePath
-A unique, immutable path within the Nix store (e.g., `/nix/store/z12...-hello-2.12`). The hash in the path is derived from the inputs used to produce the item.
+A unique, immutable path within the Nix store (e.g., `/nix/store/z12...-hello-2.12`). The hash in the path comes from the derivation that makes the item, or from the content for a content-addressed path.
 
 ### NAR (Nix Archive)
 The serialization format Nix uses to represent a file system object (file, directory, or symlink) as a single byte stream. It is used for transferring paths between stores.
@@ -62,7 +62,7 @@ The part of a `StoreEngine` for a read-only store under it, as Nix's `LocalOverl
 A dump that a store with no files takes as a NAR (`pynixd-store/src/pynixd_store/framed_dump.py`). The engine spools and hashes the dump. A flat or text dump is one file, so its NAR is the dump inside a regular file's framing; a NAR dump is its own NAR. The engine then adds that NAR as any other add. A disk store writes the dump as a tree instead (`add.add_dump`).
 
 ### DAG (Directed Acyclic Graph)
-The dependency graph of derivations. `pynixd`'s scheduler is "DAG-aware," meaning it understands the order in which builds must execute based on their dependencies.
+The dependency graph of derivations. The goals (`pynixd/goals/`) keep its order: they queue a build when its inputs are in the store. The scheduler does not read the graph, and can place every build in the queue.
 
 ### Content-Addressed (CA) Derivation
 A derivation where the output path is determined by the hash of the *actual produced content* rather than the derivation's inputs. This allows for "early cutoff" optimizations.
@@ -183,9 +183,9 @@ So no client re-creates a path while the collector deletes it.
 
 ### Three-Tier Execution
 The pattern used to separate protocol IO from logic:
-1. **Server Dispatch** (`handle`): Entry point that decodes from the client wire.
-2. **Logic Hook** (`execute`): Implements optimizations and core business logic.
-3. **Transport** (`call`): Low-level wire protocol implementation for upstream communication.
+1. **Server Dispatch** (`Handler.handle`): decodes an operation from the client wire. An operation with no handler goes to `DaemonProxy.execute`.
+2. **Logic Hook** (`Store.execute`): the store's own answer to an operation, or the way to one.
+3. **Transport** (`Store.call`): sends the operation to the store's daemon over the wire protocol.
 
 ### Daemon Protocol Package
 The reusable `nix_daemon_protocol` Python package. It contains the standard
@@ -215,7 +215,7 @@ The store that holds each output pynixd has not pulled to the local store (`Pyni
 *   **Allocator**: Matches a pending build task to the most appropriate store based on ranks and requirements.
 
 ### Store Priority (Float Multiplier)
-A per-store multiplier (`priority`, default `1.0`) applied to the telemetry score during ranking. Values > 1.0 make a store more likely to be picked; < 1.0 make it less likely. The `min_schedule_score` threshold is checked against the *raw* score before multiplication, so priority only reorders stores that are already capable. Set in store config:
+A per-store multiplier (`priority`, default `1.0`) applied to the telemetry score during ranking. On a positive score, a value > 1.0 makes a store more likely to be picked, and < 1.0 less likely. On a negative score the effect is the opposite (nixidae/nixidae#2107). A store without telemetry, or with a long transfer, can have a negative score. The `min_schedule_score` threshold is checked against the *raw* score before multiplication, so priority only reorders stores that are already capable. Set in store config:
 ```nix
 {
   type = "ssh-subprocess";
@@ -246,7 +246,7 @@ A typed side-effect lane owned by the singleton scheduler. Build work lives in t
 The scheduler-owned substitution lane. It exposes `can_substitute(path)` for fast availability checks, `get_substituters(path)` for the healthy sources by priority, and `substitute(path)` for deduplicated path imports into the local store.
 
 ### Build Hold
-A goal request's claim on a queued build. `BuildQueue.enqueue` takes the hold under the same lock as the `.drv` deduplication, and records it both on the build (`QueuedBuild.holders`) and per request. When the request answers, `BuildQueue.release_request` drops every hold of that request in one step. A build that loses its last holder before it finishes is cancelled. A build with no holders at all (`build_derived_paths`, pynixd's own builds) is never ended this way.
+A goal request's claim on a queued build. `BuildQueue.enqueue` takes the hold under the same lock as the `.drv` deduplication, and records it both on the build (`QueuedBuild.holders`) and per request. When the request answers, `BuildQueue.release_request` drops every hold of that request in one step. A build that loses its last holder before it finishes is cancelled, unless a `BuildDerivation` request asked for it too. A build with no holders at all, which only `BuildDerivation` requests or pynixd itself asked for, is never ended this way.
 
 ### Client-Bound Build Subscription
 A build log subscription tied to an active client request. Client-bound subscriptions are reference-counted per build. If the last such subscriber is explicitly removed before completion, the queued build is cancelled; internal no-client scheduler users are not cancelled by this rule.

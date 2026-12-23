@@ -57,14 +57,16 @@ keyed build results.
 - Nested derived path: realise the outer path first, then wrap the produced
   inner `.drv` and continue serially.
 - Flat derivation: parse the `.drv`, check requested outputs, try substituting
-  known outputs, realise missing input derivations, resolve dynamic placeholders
-  when needed, try substitution again on resolved outputs, then build.
+  known outputs, look for a realisation of the others in the local store and at
+  the substituters, realise missing input derivations, resolve the placeholders
+  of the inputs, try substitution again on resolved outputs, look for a
+  realisation of the resolved derivation, then build.
 
 `BuildDerivationGoal` is the boundary between the goal graph and the scheduler.
 It submits one `BuildDerivationRequest` with `from_goal_path=True`, subscribes
-client log consumers to the queued build, awaits the scheduler future, registers
-returned realisations when appropriate, and converts scheduler output into a
-`GoalResult`.
+client log consumers to the queued build, awaits the scheduler future, and
+converts scheduler output into a `GoalResult`. `EnsureDerivedPathGoal` and the
+executor register the realisations.
 
 `SubstitutePathGoal` is the boundary between the goal graph and the substitution
 lane. It asks `SubstitutionQueue.get_substituters(path)` for the sources and takes
@@ -98,8 +100,10 @@ request so two branches that need the same path share the same goal task.
 
 Global deduplication lives below the goal system:
 
-- Build deduplication: `BuildQueue` / scheduler, keyed by `.drv` path.
-- Substitution import deduplication: `SubstitutionQueue`, keyed by store path.
+- Build deduplication: `BuildQueue` / scheduler, keyed by `.drv` path and
+  build mode.
+- Substitution import deduplication: `SubstitutionQueue`, keyed by store path,
+  substituters, repair, and whether the caller checked the signatures.
 - Substitution availability caching: `SubstitutionQueue`, keyed by store path
   and substituter store id.
 
@@ -185,7 +189,7 @@ digraph pynixd_goals {
   substitute -> substitute [label="references"];
 
   build_drv -> scheduler [style=dashed, label="build_derivation"];
-  build_drv -> local [style=dashed, label="register realisations"];
+  ensure -> local [style=dashed, label="register realisations"];
 
   query_missing -> local [style=dashed, label="is valid / read .drv"];
   query_missing -> subq [style=dashed, label="can_substitute"];

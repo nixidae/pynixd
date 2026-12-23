@@ -68,9 +68,9 @@ class Goal[T]:
     def has_started(self) -> bool:
         """Did :meth:`start` or :meth:`result` spawn this goal?
 
-        A goal serves every request that names its derived path, so a request
-        can meet a goal that another one already runs. Such a goal is past
-        every gate that a request sets for it. Issue nixidae/nixidae#246.
+        One goal serves every waiter of its request, so a root can meet a goal
+        that already runs for another one. Such a goal is past every gate that
+        the request sets for it. Issue nixidae/nixidae#246.
         """
         return self._scope is not None
 

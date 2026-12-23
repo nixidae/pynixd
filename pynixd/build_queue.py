@@ -48,7 +48,7 @@ MAX_STORE_RETRIES = 3
 
 @dataclass
 class SchedulerBuildRequest:
-    """Tracks the full lifecycle of a build_derived_paths() call.
+    """The builds that one caller waits for together. Nothing in pynixd makes one: nixidae/nixidae#2112.
 
     Individual QueuedBuilds come and go (completing, spawning trampoline
     derivations, etc.), but this request answer stays until all paths
@@ -829,7 +829,7 @@ class BuildQueue:
         deduplicated build keeps its own, since those clients join it.
 
         Returns (build_id, answer) - caller awaits the answer for the response.
-        Dedup only applies to builds that are still pending (not building/done).
+        A build that waits or runs is joined; one that is done is not.
 
         If scheduler_request_id is set, the build is tracked as part of that
         SchedulerBuildRequest. derived_paths_for_request maps this build to
@@ -1199,7 +1199,7 @@ class BuildQueue:
 
         A build that no goal system holds answers False, because the set is
         empty and every set contains the empty set. Such a build belongs to
-        ``build_derived_paths`` or to pynixd itself, and no request ends it.
+        a BuildDerivation request or to pynixd itself, and no goal request ends it.
         """
         return bool(build.holders) and build.holders <= self._given_up and not build.standalone
 

@@ -98,9 +98,9 @@ def marking() -> bool:
 def _answered[R: WireResponse](response: R) -> R:
     """*response*, or the daemon's error as :exc:`BackendError`.
 
-    :meth:`call` reads with ``raise_on_error=False``, so an error arrives as a
-    :class:`LogError` in the logs and the body keeps its defaults: an empty set
-    reads as "nothing valid". A plain method raises instead.
+    A daemon's error normally raises while the response is read. A response that
+    carries a :class:`LogError` in its logs has a body of defaults: an empty set
+    reads as "nothing valid". So a plain method raises for it too.
     """
     for message in response.logs.messages:
         if isinstance(message, LogError):

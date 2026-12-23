@@ -3,11 +3,11 @@
 ``Store::ensurePath`` (``build/entry-points.cc:99``) runs one path substitution
 goal. ``Store::substitutePaths`` (``store-api.cc:724``), which the daemon runs
 for a QueryValidPaths with ``substitute`` (``daemon.cc:334``), runs one for each
-missing path that is not a derivation. Both are the same work, so the route
-of EnsurePath decides both: on ``pynixd``, the engine's :class:`SubstitutePathGoal`
-fetches, and the NAR goes in through the route of AddToStoreNar
-(:meth:`SubstitutionQueue.substitute`). Outside the test stores the route is
-``daemon``, and the daemon substitutes as before.
+missing path that is not a derivation. Both are the same work, so
+:func:`pynixd_substitutes` decides both: on a store pynixd manages, the
+engine's :class:`SubstitutePathGoal` fetches, and the NAR goes in through the
+route of AddToStoreNar (:meth:`SubstitutionQueue.substitute`). On a relay, the
+daemon substitutes.
 """
 
 from __future__ import annotations
