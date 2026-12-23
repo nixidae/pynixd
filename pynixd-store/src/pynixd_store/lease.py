@@ -163,6 +163,7 @@ class Lease:
 
     async def _take_on_one_connection(self) -> int:
         conn = await self._connect()
+        returned = False
         try:
             await self.ensure_table(conn)
             with translated():
@@ -186,6 +187,7 @@ class Lease:
                     epoch = self._taken = int(row[0])
                     self._deadline = sent + self.timing.ttl
                     log.info("lease_taken", holder=self.holder, epoch=epoch)
+                    returned = True
                     return epoch
                 log.info("lease_waiting", holder=self.holder, held_by=holder, seconds=round(wait, 1))
                 with translated():
@@ -195,6 +197,13 @@ class Lease:
                             pass
         finally:
             with anyio.CancelScope(shield=True):
+                # A backend that waits on a row lock does not see its client go, and its `_TAKE` applies once the
+                # lock frees: a stopped standby then holds the lease (seen once, epoch 3 of a cancelled take in
+                # `test_a_lock_under_another_name_holds_the_take_back`). psycopg cancels only a query it marks
+                # active; a cancel with no query running does nothing, so this one has no condition.
+                if not returned:
+                    with anyio.move_on_after(self.timing.renew), contextlib.suppress(psycopg.Error):
+                        await conn.cancel_safe(timeout=self.timing.renew)
                 await conn.close()
 
     async def keep(self) -> None:
