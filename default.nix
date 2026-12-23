@@ -977,6 +977,8 @@ let
   pynixd-docs = pkgs.python3Packages.callPackage ./nix/docs.nix {
     pynixd = library;
     inherit nixvenv optionsJson;
+    # The program: `graphviz` in this scope is the Python library.
+    inherit (pkgs) graphviz;
   };
 
   guestArgs = {
