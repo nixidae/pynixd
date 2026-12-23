@@ -46,9 +46,11 @@ WHERE name = 'store' AND (holder IS NULL OR expires + make_interval(secs => %(gr
 RETURNING epoch
 """
 _TAKEN_BY = f"""
-SELECT holder, GREATEST(0, EXTRACT(EPOCH FROM expires + make_interval(secs => %(grace)s) - clock_timestamp())), epoch
+SELECT holder, CASE WHEN isfinite(expires) THEN
+    GREATEST(0, EXTRACT(EPOCH FROM expires + make_interval(secs => %(grace)s) - clock_timestamp())) ELSE 0 END, epoch
 FROM {LEASE_TABLE} WHERE name = 'store'
 """
+"""``isfinite``: a release and the seed set ``-infinity``, and PostgreSQL before 17 refuses to subtract it."""
 _END_WRITERS = (
     "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity"
     " WHERE application_name = %s AND pid <> pg_backend_pid()"

@@ -628,6 +628,8 @@ Found by the runs:
 - A standby that starts before PostgreSQL answers waits for it (`take` tries again each `renew`): it exited at first.
 - `pause` passed once for the wrong reason: the woken instance's refused renew stopped it before its write reached
   the database. The `local_deadline` knob now leaves the renew alone too, and the phase checks `lease_write_refused`.
+- The unit tests run PostgreSQL 18, the HA guests 16. PostgreSQL 16 refuses `'-infinity' - now()`, which the
+  first take computed from the seed row: no instance took the lease. The guests' version caught it.
 - A killed holder that systemd starts again competes for the lease and may win it back: correct, as a restarted pod
   does the same, but no takeover. `kill` keeps it down until the other one holds the lease.
 
