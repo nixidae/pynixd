@@ -10,13 +10,17 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import anyio
 import psycopg
 import pytest
 from psycopg import sql
+from pydantic import SecretStr
 
+from pynixd.config import LeaseSpec, PostgresSpec, PynixdSettings
+from pynixd.instance import Server, StandbyStopped
 from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import SCHEMA_TABLE
 from pynixd_store.lease import Lease, LeaseTiming
@@ -27,6 +31,7 @@ from pynixd_store.sql import POSTGRES
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from pynixd.store.engine_store import EngineStore
     from tests._conftest.postgres import PostgresCluster
 
 FAST = LeaseTiming(ttl=3.0, renew=0.5, grace=0.5)
@@ -262,3 +267,48 @@ async def test_every_table_carries_the_fence(postgres_conninfo: str) -> None:
     assert fenced.pop(LEASE_TABLE.lower()) is False
     assert len(fenced) > 10, fenced
     assert [name for name, has in fenced.items() if not has] == []
+
+
+def _standby(conninfo: str) -> tuple[Server, EngineStore]:
+    """A server that started nothing, and a store whose database names a lease another instance holds."""
+    spec = PostgresSpec(
+        conninfo=SecretStr(conninfo),
+        lease=LeaseSpec(holder="b", ttl=FAST.ttl, renew=FAST.renew, grace=FAST.grace, bucket_seconds=FAST.grace / 2),
+    )
+    store = cast("EngineStore", SimpleNamespace(postgres=spec))
+    return Server(settings=PynixdSettings(unix_path=None, ssh_port=None)), store
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+async def test_a_stop_ends_a_standby_s_wait(postgres_conninfo: str, when: str) -> None:
+    """A SIGTERM ends the wait for the lease, whether it comes before the wait starts or in it (``__main__``).
+
+    The control is ``test_without_a_stop_a_standby_waits``.
+    """
+    held = await _holder(postgres_conninfo)
+    server, store = _standby(postgres_conninfo)
+    if when == "before":
+        server.stop_waiting()
+    with anyio.fail_after(TAKEOVER):
+        async with anyio.create_task_group() as tg:
+            if when == "during":
+
+                async def stop() -> None:
+                    await anyio.wait_all_tasks_blocked()
+                    assert server._lease_wait is not None, "the stop came before the wait"  # noqa: SLF001
+                    server.stop_waiting()
+
+                tg.start_soon(stop)
+            with pytest.raises(StandbyStopped):
+                await server._take_lease(store)  # noqa: SLF001 -- the start's first step, alone
+    assert server.lease is None
+    await held.release()
+
+
+async def test_without_a_stop_a_standby_waits(postgres_conninfo: str) -> None:
+    held = await _holder(postgres_conninfo, local_deadline=False)
+    server, store = _standby(postgres_conninfo)
+    with anyio.move_on_after(FAST.renew * 2) as waited:
+        await server._take_lease(store)  # noqa: SLF001 -- the start's first step, alone
+    assert waited.cancelled_caught, "the standby took a lease another instance holds"
+    await held.release()
