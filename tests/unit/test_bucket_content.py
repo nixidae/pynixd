@@ -763,6 +763,33 @@ async def test_paths_of_two_epochs_hold_two_objects(tmp_path: Path) -> None:
         assert await _read(engine, TWIN) == nar
 
 
+@pytest.mark.parametrize(("first", "second"), [(1, 2), (None, None)], ids=["two-epochs", "control-no-lease"])
+async def test_a_stale_holder_s_delete_leaves_the_new_holder_s_path(
+    tmp_path: Path, first: int | None, second: int | None
+) -> None:
+    """The holder of epoch 1 deletes the object of a path it saw die, after epoch 2 added the same NAR.
+
+    A stale holder writes nothing to the database, but a bucket has no fence: its delete reaches the object. With
+    the epoch in the key, that object is not the one epoch 2's row names. The control has no lease: both rows name
+    one object, and the delete takes the other path's NAR with it.
+    """
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        content = _content(engine)
+        content.lease = None if first is None else _Lease(taken=first)
+        await _add(engine, await _info(HELLO, nar), nar)
+        content.lease = None if second is None else _Lease(taken=second)
+        await _add(engine, await _info(TWIN, nar), nar)
+        hello = await engine.db.bucket_nar.find(HELLO)
+        assert hello is not None
+        await cache.delete_file(hello.url)
+        if first is None:
+            with pytest.raises(BucketObjectGone):
+                await _read(engine, TWIN)
+        else:
+            assert await _read(engine, TWIN) == nar
+
+
 async def test_a_delete_with_too_little_lease_left_touches_nothing(tmp_path: Path) -> None:
     nar = _nar(b"its own bytes\n")
     async with _lab(tmp_path) as (engine, cache):
