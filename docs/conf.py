@@ -19,6 +19,7 @@ from sphinx_shared import (  # noqa: E402 -- sys.path must be extended first
     html_theme as html_theme,
     intersphinx_mapping as intersphinx_mapping,
     myst_enable_extensions as myst_enable_extensions,
+    myst_heading_anchors as myst_heading_anchors,
     napoleon_google_docstring as napoleon_google_docstring,
     napoleon_numpy_docstring as napoleon_numpy_docstring,
     napoleon_use_rtype as napoleon_use_rtype,

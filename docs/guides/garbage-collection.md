@@ -19,7 +19,8 @@ A path goes only if both are true:
   `gc_target_usage`.
 
 Large paths that waited for a long time go first: the order is the size
-multiplied by the idle time.
+multiplied by the idle time. A path cannot go before the paths that refer to it,
+so it takes them along, and a pass counts their size too.
 
 ## Configure it
 
@@ -30,7 +31,8 @@ multiplied by the idle time.
 - `gc_max_age` is the age in seconds. Without it, the collector deletes only what
   a store with `gc_defer = true` also holds.
 - `gc_target_usage` ends a pass. Below this share of the disk, a pass deletes
-  nothing. Leave it out to delete every old path in each pass.
+  nothing. Leave it out to delete every old path in each pass. A pass can also end
+  above the target, when too few paths may go.
 - `gc_high_watermark` starts a pass between the hourly ones, when the disk is
   fuller than this. Keep it above the target.
 - `gc_allow_execute` is the permission to delete. It is off by default.
@@ -75,6 +77,22 @@ number there is a group of roots to delete, not a job for the collector.
 - `--older-than 14d` says what goes dead without the roots older than 14 days.
   `--without GLOB` says the same for the roots that a pattern matches. Neither
   deletes a root.
+
+## Bound a store in a bucket
+
+When [the whole store is in a bucket](s3.md), there is no disk to measure, and a
+bucket reports no size. `bucket_capacity` says how much the bucket may hold.
+`gc_target_usage` and `gc_high_watermark` are then shares of it:
+
+```{literalinclude} bucket-gc.nix
+:language: nix
+```
+
+- `gc_target_usage` without `bucket_capacity` is an error. `gc_high_watermark`
+  alone does nothing, and the log says so.
+- Without `bucket_capacity`, only `gc_max_age` bounds the bucket.
+- pynixd adds up the sizes of the objects that it knows. It lists the bucket every
+  six hours to count the others, such as build logs.
 
 ## Keep a copy in a bucket
 
