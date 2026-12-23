@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.store_path import StorePath
@@ -39,6 +40,30 @@ def test_binary_noise_finds_nothing() -> None:
     scanner.feed(os.urandom(1 << 16).replace(b"\0", b"\1"))
     scanner.feed(_hash(A)[:31].encode())
     assert scanner.seen == set()
+
+
+def test_runs_one_byte_short_of_a_hash_scan_at_memory_speed() -> None:
+    """Source code is full of nix32 runs shorter than a hash; a 17 GB Chromium tree scanned at 50 MB/s.
+
+    64 MiB of 31-byte runs took 1.25 s with a ``[nix32]{32,}`` regex, which restarts at every offset, and
+    0.04 s with a translate and find.
+    """
+    run = b"0123456789abcdfghijklmnpqrsvwxy."
+    data = run * ((64 << 20) // len(run))
+    scanner = RefScanner([_hash(A)])
+    started = time.monotonic()
+    for at in range(0, len(data), 1 << 16):
+        scanner.feed(data[at : at + (1 << 16)])
+    assert time.monotonic() - started < 0.5
+    assert scanner.seen == set()
+
+
+def test_a_run_that_ends_a_piece_and_one_that_spans_two_are_found() -> None:
+    scanner = RefScanner([_hash(A), _hash(B)])
+    scanner.feed(f"..{_hash(A)}".encode())
+    scanner.feed(f"--zz{_hash(B)[:10]}".encode())
+    scanner.feed(f"{_hash(B)[10:]}zz--".encode())
+    assert scanner.seen == {_hash(A), _hash(B)}
 
 
 def test_the_nar_names_file_contents_symlink_targets_and_names(tmp_path: Path) -> None:

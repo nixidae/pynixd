@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
 from ..nar_fs import dump_path
 from ..utils import NIX32_CHARS
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
     from pathlib import Path
 
     from nix_daemon_protocol.store_path import StorePath
@@ -17,7 +16,26 @@ if TYPE_CHECKING:
 HASH_LEN = 32
 """``StorePath::HashLen``."""
 
-_RUN = re.compile(rb"[" + re.escape(NIX32_CHARS.encode()) + rb"]{%d,}" % HASH_LEN)
+_MARKS = bytes(ord("1") if chr(b) in NIX32_CHARS else ord("0") for b in range(256))
+"""Maps each nix32 byte to ``1`` and every other byte to ``0``."""
+_FULL = b"1" * HASH_LEN
+
+
+def runs(data: bytes) -> Iterator[bytes]:
+    """Each run of at least :data:`HASH_LEN` nix32 bytes in *data*.
+
+    Not a ``[nix32]{32,}`` regex: that restarts at every offset of a shorter run,
+    and source code is full of those (50 MB/s on a Chromium tree, against about
+    a GB/s for this translate and find).
+    """
+    marks = data.translate(_MARKS)
+    start = marks.find(_FULL)
+    while start != -1:
+        end = marks.find(b"0", start + HASH_LEN)
+        if end == -1:
+            end = len(marks)
+        yield data[start:end]
+        start = marks.find(_FULL, end)
 
 
 class RefScanner:
@@ -37,8 +55,7 @@ class RefScanner:
         if not self._wanted:
             return
         buf = self._tail + data
-        for run in _RUN.finditer(buf):
-            text = run.group()
+        for text in runs(buf):
             for i in range(len(text) - HASH_LEN + 1):
                 window = text[i : i + HASH_LEN]
                 if window in self._wanted:
