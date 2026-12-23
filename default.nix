@@ -1277,6 +1277,14 @@ let
         control = true;
       }
     );
+    # A build survives a lease takeover of the HA pair, whose only builder dials it through a readiness-routed
+    # address, as on sg1. nixidae/nixidae#1407.
+    ha-builder-takeover = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/ha-builder-takeover {
+        inherit package;
+        inherit vivariumLib;
+      }
+    );
 
     # Copies between two guests as deltas, against the NAR route, with a collection during an open delta.
     # nixidae/nixidae#1976.
