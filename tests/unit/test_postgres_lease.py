@@ -15,6 +15,7 @@ import anyio
 import psycopg
 import pytest
 
+from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import SCHEMA_TABLE
 from pynixd_store.lease import Lease, LeaseTiming
 from pynixd_store.postgres_db import LeaseLost, PostgresBackend
@@ -157,28 +158,32 @@ async def test_the_local_deadline_refuses_a_write_before_the_server_does(postgre
         await _touch(nobody_took_it)
 
 
-async def test_a_take_waits_for_a_write_in_flight(postgres_conninfo: str) -> None:
-    """``FOR KEY SHARE`` against the take's ``FOR UPDATE``: the write commits under the old epoch, then the take."""
+async def test_a_take_ends_a_write_transaction_that_outlives_the_lease(postgres_conninfo: str) -> None:
+    """A holder froze inside a write transaction. Its ``FOR KEY SHARE`` holds until PostgreSQL sees the connection
+    die, and a frozen process or a cut link keeps the connection open. The take ends that backend; the write fails."""
     a = await _holder(postgres_conninfo, local_deadline=False)
     b = Lease(postgres_conninfo, "b", FAST)
-    taken = anyio.Event()
+    async with _backend(postgres_conninfo, a) as backend, backend.connection() as session:
+        with pytest.raises(DatabaseError) as failed:
+            async with session.transaction():
+                with anyio.fail_after(TAKEOVER):
+                    assert await b.take() == HELD + 1
+                await session.execute(TOUCH)
+        assert not isinstance(failed.value, LeaseLost), "the backend ended before the trigger saw the write"
 
-    async def take() -> None:
-        await b.take()
-        taken.set()
 
-    async with _backend(postgres_conninfo, a) as backend, anyio.create_task_group() as tg:
-        async with backend.connection() as session, session.transaction():
-            await anyio.sleep(FAST.ttl + FAST.grace + 0.2)
-            tg.start_soon(take)
-            with anyio.move_on_after(1.0):
-                await taken.wait()
-            assert not taken.is_set()
-            await session.execute(TOUCH)
-        with anyio.fail_after(TAKEOVER):
-            await taken.wait()
-        with pytest.raises(LeaseLost):
-            await _touch(backend)
+async def test_a_lock_under_another_name_holds_the_take_back(postgres_conninfo: str) -> None:
+    """The control of the test above: the same lock, under a name no epoch owns, and the take waits it out."""
+    await _holder(postgres_conninfo, local_deadline=False)
+    b = Lease(postgres_conninfo, "b", FAST)
+    with psycopg.connect(postgres_conninfo, autocommit=True) as blocker, blocker.transaction():
+        blocker.execute(f"SELECT 1 FROM {LEASE_TABLE} WHERE name = 'store' FOR KEY SHARE")
+        with anyio.move_on_after(FAST.ttl + FAST.grace + 4 * FAST.renew) as waited:
+            await b.take()
+        assert waited.cancelled_caught
+        assert b.epoch is None
+    with anyio.fail_after(TAKEOVER):
+        assert await b.take() == HELD + 1
 
 
 async def test_a_renew_does_not_wait_for_a_writer(postgres_conninfo: str) -> None:

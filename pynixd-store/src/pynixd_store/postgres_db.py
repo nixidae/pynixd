@@ -36,11 +36,13 @@ __all__ = ["Fence", "LeaseLost", "PostgresBackend", "PostgresDatabase", "transla
 _POOL_CLOSE_SECONDS = 5.0
 
 _FENCE_READ: Final = (
-    f"SELECT set_config('pynixd.epoch', epoch::text, true) FROM {postgres_schema.LEASE_TABLE} "
-    "WHERE name = 'store' AND epoch = %s FOR KEY SHARE"
+    "SELECT set_config('pynixd.epoch', epoch::text, true),"
+    f" set_config('application_name', '{postgres_schema.WRITER_NAME}' || epoch, true)"
+    f" FROM {postgres_schema.LEASE_TABLE} WHERE name = 'store' AND epoch = %s FOR KEY SHARE"
 )
 """The lease, read once per write transaction. ``FOR KEY SHARE`` holds a take back until the transaction ends, and
-lets a renew through. The setting is what the fence trigger asserts."""
+lets a renew through. ``pynixd.epoch`` is what the fence trigger asserts. The name, for this transaction only, lets
+a take end the transaction of a holder that froze inside it: PostgreSQL keeps its lock until the connection dies."""
 _FENCE_UNCHECKED: Final = "SELECT set_config('pynixd.epoch', %s::text, true)"
 """A test's control (``LeaseSpec.fence_database``): the trigger's setting, and no lease read."""
 

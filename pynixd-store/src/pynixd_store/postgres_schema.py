@@ -56,6 +56,8 @@ LEASE_TABLE: Final = "PynixdLease"
 """The lease of the active instance (:mod:`lease`). No fence trigger on it: a take and a renew write it."""
 LEASE_LOST_SQLSTATE: Final = "PX001"
 """The SQLSTATE of the fence trigger's refusal (:data:`FENCE_FUNCTION`)."""
+WRITER_NAME: Final = "pynixd epoch "
+"""``application_name`` of a write transaction, with its epoch after: a take ends the backends of an expired epoch."""
 
 BASE_VERSION = 12
 """The pynixd schema version the PostgreSQL tables start at."""

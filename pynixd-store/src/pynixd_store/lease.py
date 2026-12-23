@@ -21,7 +21,7 @@ import structlog
 
 from .database import DatabaseError
 from .postgres_db import LeaseLost, translated
-from .postgres_schema import LEASE_TABLE
+from .postgres_schema import LEASE_TABLE, WRITER_NAME
 
 log = structlog.get_logger(__name__)
 
@@ -46,9 +46,14 @@ WHERE name = 'store' AND (holder IS NULL OR expires + make_interval(secs => %(gr
 RETURNING epoch
 """
 _TAKEN_BY = f"""
-SELECT holder, GREATEST(0, EXTRACT(EPOCH FROM expires + make_interval(secs => %(grace)s) - clock_timestamp()))
+SELECT holder, GREATEST(0, EXTRACT(EPOCH FROM expires + make_interval(secs => %(grace)s) - clock_timestamp())), epoch
 FROM {LEASE_TABLE} WHERE name = 'store'
 """
+_END_WRITERS = (
+    "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity"
+    " WHERE application_name = %s AND pid <> pg_backend_pid()"
+)
+"""The backends of an expired epoch's write transactions. A role may end its own backends without superuser."""
 _RENEW = f"""
 UPDATE {LEASE_TABLE} SET expires = clock_timestamp() + make_interval(secs => %(ttl)s)
 WHERE name = 'store' AND epoch = %(epoch)s
@@ -141,6 +146,9 @@ class Lease:
         comes first. Neither has a wake-up of its own in the other case, so the wait for an expiry is a sleep
         until the time the server names, and it starts over after. A database that does not answer is waited
         for too, every ``renew`` seconds: a standby that started before its server stays a standby.
+
+        Past ``expires`` plus ``grace`` the take ends the write transactions of the expired epoch: a holder that
+        froze inside one keeps its row lock for as long as its connection lives.
         """
         while True:
             try:
@@ -155,8 +163,18 @@ class Lease:
             await self.ensure_table(conn)
             with translated():
                 await conn.execute(f"LISTEN {_CHANNEL}")
+                # A writer this take did not end holds it back no longer than this; `take` tries again.
+                await conn.execute(f"SET lock_timeout = {int(self.timing.renew * 1000)}")
             params = {"holder": self.holder, "ttl": self.timing.ttl, "grace": self.timing.grace}
             while True:
+                with translated():
+                    taken = await (await conn.execute(_TAKEN_BY, params)).fetchone()
+                holder, wait, held = (None, 0.0, 0) if taken is None else (taken[0], float(taken[1]), taken[2])
+                if holder is not None and wait <= 0:
+                    with translated():
+                        ended = await (await conn.execute(_END_WRITERS, (f"{WRITER_NAME}{held}",))).fetchone()
+                    if ended is not None and ended[0]:
+                        log.warning("lease_writers_ended", held_by=holder, epoch=held, backends=ended[0])
                 sent = time.monotonic()
                 with translated():
                     row = await (await conn.execute(_TAKE, params)).fetchone()
@@ -165,9 +183,6 @@ class Lease:
                     self._deadline = sent + self.timing.ttl
                     log.info("lease_taken", holder=self.holder, epoch=epoch)
                     return epoch
-                with translated():
-                    taken = await (await conn.execute(_TAKEN_BY, params)).fetchone()
-                holder, wait = (None, 0.0) if taken is None else (taken[0], float(taken[1]))
                 log.info("lease_waiting", holder=self.holder, held_by=holder, seconds=round(wait, 1))
                 with translated():
                     async for _notify in conn.notifies(timeout=max(wait, 0.1), stop_after=1):

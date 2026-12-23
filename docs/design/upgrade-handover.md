@@ -549,6 +549,13 @@ writers' `FOR KEY SHARE`. A renew changes `expires` only, takes `FOR NO KEY UPDA
 renew has a connection of its own, outside the pool. A loop stall longer than the time to the local deadline loses
 the lease, as a pause does.
 
+A holder that froze inside a write transaction (SIGSTOP, a cut link) keeps its `FOR KEY SHARE` for as long as
+PostgreSQL keeps its connection, and TCP can keep it for minutes. So the fence read also names the transaction:
+`set_config('application_name', 'pynixd epoch N', true)`, for that transaction only. Past `expires` plus `grace` a
+take ends the backends of the expired epoch with `pg_terminate_backend`, which a role may do to its own backends.
+The take runs with `lock_timeout` = `renew`, so a lock under another name holds it back only that long per try.
+The ended transaction rolls back, as a write after a take must.
+
 A migration runs in a write transaction, so the same read fences its DDL. Two pods that create the lease table at
 once take a transaction advisory lock first. A meta test checks that every table of `postgres_schema` carries the
 trigger. Temporary tables carry none.
@@ -593,8 +600,9 @@ up to 25 s plus the store open plus the readiness period. After a clean stop it 
 readiness period.
 
 **The ordering, in the postgres lane.** Two connections on one database, no pynixd: a write with a stale epoch fails;
-a write transaction that holds `FOR KEY SHARE` makes a take wait, and a renew does not wait; an autocommit write
-fails; a long write transaction does not delay a renew. Each with a control that turns the fence off.
+a take ends a write transaction of the expired epoch that stays open, and a lock under another name holds the take
+back; an autocommit write fails; a long write transaction does not delay a renew. Each with a control that turns
+the fence off.
 
 **The test, in vivarium.** `tests.ha-lease`: PostgreSQL and RustFS on one guest, two pynixd guests with the same
 configuration. The lease runs with `ttl` 6 s, `renew` 2 s, `grace` 4 s, `bucket_seconds` 2 s. Two knobs, for tests
