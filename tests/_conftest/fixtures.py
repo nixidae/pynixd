@@ -13,6 +13,7 @@ import anyio.to_thread
 import pytest
 import structlog
 
+from nix_daemon_protocol.experimental_features import experimental_features, reading_experimental_features
 from pynixd.constants import SSH_KNOWN_HOSTS_FILE_ENV
 from pynixd.testing import clear_test_stash
 from pynixd.unix_socket import _SUN_PATH_MAX
@@ -87,6 +88,16 @@ def clear_instrumentation() -> None:
     """Clear internal test stash before each test."""
     clear_test_stash()
     return
+
+
+@pytest.fixture(autouse=True)
+def process_experimental_features() -> Generator[None]:
+    """The process' experimental features, restored after each test.
+
+    A server that a test starts sets them for the whole process, the session's server included.
+    """
+    with reading_experimental_features(experimental_features()):
+        yield
 
 
 @pytest.fixture(autouse=True)
