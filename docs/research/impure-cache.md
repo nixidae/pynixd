@@ -696,8 +696,11 @@ time (nixidae/nixidae#2145).
 
 The builder fetches each changed DEPS entry itself, from
 chromium.googlesource.com (`+archive/<rev>.tar.gz`), not through dynhetz.
-161 to 162 changed 85 of 164 entries. `src` is the one on the critical
-path, measured with an empty hash on the builder:
+161 to 162 changed 85 of 164 entries. In the first 162 build (trace
+`89f6f8fe8874340b8026949808ef3d9e`) the prepared tree's inputs step,
+where the builder fetches them in parallel, took 239 s; pynixd sends no
+span per fetch, so that time is not split by entry. `src` is the one on
+the critical path, measured with an empty hash on the builder:
 
 | step | seconds |
 | --- | --- |
@@ -764,7 +767,10 @@ The same gap, for the same reason (nixidae/nixidae#2142).
 
 Run `cached-25-pin-unpack` (trace `8ee735337a67efeb6598bde376989b44`):
 the reference-scan fix, Domicile's source recompressed in `$TMPDIR`,
-and `prepared` unpacked in `$out`. 32 min 32 s, submit to output.
+and `prepared` unpacked in `$out`. 32 min 32 s, submit to output,
+against 41 min 21 s for the same salted run before the fixes. (The
+46 min 21 s pin bump also pulled 388 s of outputs with no delta base,
+which a salted run does not.)
 
 | step | run 23 | run 25 |
 | --- | --- | --- |
@@ -782,11 +788,15 @@ up to about 205 s (canonicalise three times 25, reference scan 52, NAR
 hash 31, auto-optimise 75, fsync 13, delete 8). pynixd times nothing in
 output handling, so the other 400 s are not placed yet
 (nixidae/nixidae#2147). Evaluation took 125 s to the first build, not
-about 70: the Domicile tree had changed since the last run.
+about 70; the cause is not measured.
 
 A builder also powered itself off 650 s into this output handling, in
 a run between 24 and 25, and the build started again on a new builder
-(nixidae/nixidae#2146).
+(nixidae/nixidae#2146). Its idle guard ends a machine after the 600 s
+lease and a 60 s margin. Run 24's 1000 s of cold output handling
+finished, but all three warm ones since ended near that edge: more
+than 650 s (powered off), 642 s and 611 s. Until the guard is fixed, a
+warm output handling this long risks the build.
 
 ### What is left, step by step
 
@@ -794,17 +804,17 @@ A pin bump on a warm volume, with the source already fetched:
 
 | step | seconds | can it be cut |
 | --- | --- | --- |
-| `src` download from chromium.googlesource.com | 305 | Not by pynixd: Google serves 5 MB/s. Only on a real pin bump. |
+| `src` download from chromium.googlesource.com | 305 | Not by pynixd: Google serves 5 MB/s. GitHub's mirror (`codeload.github.com/chromium/chromium/tar.gz/<rev>`) answered the builder with HTTP 429 four times out of four. Only on a real pin bump. |
 | `src` unpack and recompress | 38 | No: two fast passes in `$TMPDIR`. |
 | evaluation and launch | 70 to 140 | Partly: a launched builder is already up (`idle_seconds`). |
 | `prepared` unpack and patch | 117 | Little: single-thread gzip and `patch`. |
-| `prepared` output handling | 611 | Yes, to about 200 s: nixidae/nixidae#2145, #2147. |
+| `prepared` output handling | 611 | Yes, to about 200 s: nixidae/nixidae#2147. A cold output also needs #2145. |
 | engine ninja (60,371 steps on 192 cores) | 840 | Not here: Chromium's own build. Only a change to the build (fewer targets) cuts it. |
 | engine, `domicile-engine-native`, `domicile` | 190 | Little. |
 | pull, 256 MB on the wire at 85 MB/s | 3 | To 322 KB: nixidae/nixidae#2142. |
 
-With #2147 and #2145 closed, a pin bump is about 25 min, and ninja
-is then a third of it.
+With #2147 closed, a pin bump is about 25 min, and ninja is then a
+third of it.
 
 ## Suggested order
 
