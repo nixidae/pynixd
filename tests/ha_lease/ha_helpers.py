@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 from cloud_helpers import until
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from vivarium_runner import Machine, Machines
 
 NODES = ("a", "b")
@@ -90,15 +92,31 @@ async def exited_with(vm: Machine, status: int) -> bool:
     return int(result.stdout.strip() or 0) > 0
 
 
-async def set_knobs(vm: Machine, **lease: bool) -> None:
-    """The pynixd of *vm* runs at its next start with the fence knobs *lease* (``local_deadline``, ``fence_database``)."""
+async def set_lease(vm: Machine, edit: Callable[[dict[str, object]], None]) -> None:
+    """The pynixd of *vm* runs at its next start with its lease settings changed by *edit*."""
+    # dict[str, object]: the lease block of pynixd's own JSON, read and written back whole.
     config = json.loads((await vm.succeed("cat /etc/pynixd/pynixd.json")).stdout)
-    config["stores"]["local"]["postgres"]["lease"].update(lease)
+    edit(config["stores"]["local"]["postgres"]["lease"])
     await vm.succeed(f"cat > {KNOB_CONFIG} <<'EOF'\n{json.dumps(config)}\nEOF")
     await vm.succeed(
         f"mkdir -p {KNOB_DROPIN.rsplit('/', 1)[0]} && "
         f"printf '[Service]\\nEnvironment=PYNIXD_CONFIG={KNOB_CONFIG}\\n' > {KNOB_DROPIN} && systemctl daemon-reload"
     )
+
+
+async def set_knobs(vm: Machine, **lease: bool) -> None:
+    """The pynixd of *vm* runs at its next start with the fence knobs *lease* (``local_deadline``, ``fence_database``)."""
+    await set_lease(vm, lambda block: block.update(lease))
+
+
+async def default_periods(vm: Machine) -> None:
+    """The pynixd of *vm* runs at its next start with pynixd's own lease periods, not the test's short ones."""
+
+    def drop(block: dict[str, object]) -> None:
+        for key in ("ttl", "renew", "grace", "bucket_seconds"):
+            block.pop(key, None)
+
+    await set_lease(vm, drop)
 
 
 async def clear_knobs(vm: Machine) -> None:
