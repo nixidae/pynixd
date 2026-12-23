@@ -425,7 +425,7 @@ so a difference with a verdict reports for ever. nixidae/nixidae#431.
 
 `pynixd/tests/parity/test_wire_parity.py` runs one small workload the same
 way, with the same recorder and the same comparison. It is the `parity` suite
-of `internal.tests.guest`, which took 52 s on 2026-11-11.
+of `internal.tests.guest`.
 
 It found four more defects, and each one is a difference that no script of
 the suite reports:

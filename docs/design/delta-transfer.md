@@ -1,7 +1,7 @@
 # Delta transfer: send only the files the receiver lacks
 
-Status: built, 2026-12-21 (nixidae/nixidae#1976): steps 1 to 5 below.
-The decisions are at the end.
+Status: built, 2026-12-21: steps 1 to 5 below. The decisions are at the end.
+nixidae/nixidae#1976 is still open, for what may come next.
 
 ## The problem
 

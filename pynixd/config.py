@@ -2311,7 +2311,7 @@ class PynixdSettings(BaseSettings):
 
     A long-lived server gains: none of that work lands on its event loop later. A process that serves one
     request loses: a build pod paid 0.27 s for :func:`instance.preload` and 140-240 ms for each pair its connections named,
-    for the few codecs it uses. Off, each module and codec loads at its first use (``pynixd build-one``).
+    for the few codecs it uses. Off, each module and codec loads at its first use (``pynixd build-pod``).
     """
     http_enable_cache: bool = True
     """Serve the local store as a binary cache."""

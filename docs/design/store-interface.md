@@ -1,6 +1,6 @@
 # The store interface: Nix's methods on every store
 
-Status: built (nixidae/nixidae#1844), proposed 2026-12-04. `store-architecture.md`
+Status: built, proposed 2026-12-04. nixidae/nixidae#1844 is still open. `store-architecture.md`
 then replaced `LocalDBStore`: an engine store and a relay stand where this
 page names it, and `EngineWrites` and `RelayWrites` where it names
 `WriteRouter`. "Today", the line numbers and the counts are of the proposal's

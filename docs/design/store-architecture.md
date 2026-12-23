@@ -1,6 +1,6 @@
 # The store architecture: the final shape
 
-Status: built, steps 1 to 11 (nixidae/nixidae#1855); each step's "As
+Status: built, steps 1 to 11. nixidae/nixidae#1855 is still open. Each step's "As
 built" says where the code differs from the design. Draft 6 of the design,
 after review rounds 1 to 8 (log at the end). Nix 2.35.6 is the reference
 (`nixpkgs` `nix.src`). The sections before "The steps" are the design:

@@ -8,8 +8,8 @@ A Nix daemon in Python. pynixd speaks the daemon protocol to every Nix client:
 `nix build` on the machine, `ssh-ng://` remote builds, and other pynixd
 instances.
 
-Beside the machine's nix-daemon, pynixd relays store writes and builds to it
-and schedules builds across machines. On a store of its own, pynixd is the
+Beside the machine's nix-daemon, pynixd relays store operations to it and
+schedules builds across machines. On a store of its own, pynixd is the
 whole daemon: store database, sandbox, builds and garbage collection, all in
 Python, with no nix-daemon.
 
