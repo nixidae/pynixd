@@ -7,6 +7,7 @@ pynixd. Each test that shows a refusal also shows the same write pass where the 
 from __future__ import annotations
 
 import time
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -14,16 +15,19 @@ from typing import TYPE_CHECKING
 import anyio
 import psycopg
 import pytest
+from psycopg import sql
 
 from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import SCHEMA_TABLE
 from pynixd_store.lease import Lease, LeaseTiming
 from pynixd_store.postgres_db import LeaseLost, PostgresBackend
-from pynixd_store.postgres_schema import LEASE_TABLE
+from pynixd_store.postgres_schema import LEASE_TABLE, WRITER_NAME
 from pynixd_store.sql import POSTGRES
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from tests._conftest.postgres import PostgresCluster
 
 FAST = LeaseTiming(ttl=3.0, renew=0.5, grace=0.5)
 """Long enough that a holder keeps its lease through a migration; each wait below derives from it."""
@@ -170,6 +174,28 @@ async def test_a_take_ends_a_write_transaction_that_outlives_the_lease(postgres_
                     assert await b.take() == HELD + 1
                 await session.execute(TOUCH)
         assert not isinstance(failed.value, LeaseLost), "the backend ended before the trigger saw the write"
+
+
+async def test_a_take_ends_no_writer_of_another_database(
+    postgres_conninfo: str, postgres_cluster: PostgresCluster
+) -> None:
+    """Each store database counts its own epochs: the same writer name in another database is another store's."""
+    other = f"other_{uuid.uuid4().hex}"
+    with psycopg.connect(postgres_cluster.conninfo(), autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(other)))
+    try:
+        await _holder(postgres_conninfo, local_deadline=False)
+        with (
+            psycopg.connect(postgres_cluster.conninfo(other), autocommit=True) as bystander,
+            bystander.transaction(),
+        ):
+            bystander.execute("SELECT set_config('application_name', %s, true)", (f"{WRITER_NAME}{HELD}",))
+            with anyio.fail_after(TAKEOVER):
+                assert await Lease(postgres_conninfo, "b", FAST).take() == HELD + 1
+            assert bystander.execute("SELECT 1").fetchone() == (1,)
+    finally:
+        with psycopg.connect(postgres_cluster.conninfo(), autocommit=True) as admin:
+            admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(other)))
 
 
 async def test_a_lock_under_another_name_holds_the_take_back(postgres_conninfo: str) -> None:

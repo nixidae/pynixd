@@ -53,9 +53,10 @@ FROM {LEASE_TABLE} WHERE name = 'store'
 """``isfinite``: a release and the seed set ``-infinity``, and PostgreSQL before 17 refuses to subtract it."""
 _END_WRITERS = (
     "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity"
-    " WHERE application_name = %s AND pid <> pg_backend_pid()"
+    " WHERE application_name = %s AND datname = current_database() AND pid <> pg_backend_pid()"
 )
-"""The backends of an expired epoch's write transactions. A role may end its own backends without superuser."""
+"""The backends of an expired epoch's write transactions. A role may end its own backends without superuser.
+``pg_stat_activity`` lists every database of the server, and another store's database has epochs of its own."""
 _RENEW = f"""
 UPDATE {LEASE_TABLE} SET expires = clock_timestamp() + make_interval(secs => %(ttl)s)
 WHERE name = 'store' AND epoch = %(epoch)s
