@@ -16,6 +16,8 @@ import structlog
 
 from pynixd_store.database import LeaseLost
 
+from .instance import StandbyStopped
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
@@ -41,7 +43,6 @@ async def serving(server: Server) -> AsyncIterator[anyio.Event]:
     a lost lease exits 75 (docs/design/upgrade-handover.md, "The lease"): a standby again after the restart.
     """
     stop = anyio.Event()
-    entered = False
 
     async def signals(*, task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED) -> None:
         with anyio.open_signal_receiver(signal.SIGINT, signal.SIGTERM) as received:
@@ -52,9 +53,8 @@ async def serving(server: Server) -> AsyncIterator[anyio.Event]:
                     raise SystemExit(1)
                 log.info("shutdown_signal_received")
                 stop.set()
-                if not entered:
-                    # A standby waits for the lease inside the start: the stop ends the wait.
-                    group.cancel_scope.cancel()
+                # Not a cancel of the whole start: a start's teardown runs unshielded (#61).
+                server.stop_waiting()
 
     async def drained() -> None:
         await server.drained.wait()
@@ -67,12 +67,11 @@ async def serving(server: Server) -> AsyncIterator[anyio.Event]:
             await group.start(signals)
             group.start_soon(drained)
             async with server:
-                entered = True
                 yield stop
             group.cancel_scope.cancel()
+    except* StandbyStopped:
+        log.info("standby_stopped")
+        raise SystemExit(0) from None
     except* LeaseLost as lost:
         log.error("lease_lost_exiting", error=str(lost.exceptions[0]))
         raise SystemExit(LEASE_LOST_EXIT) from None
-    if not entered:
-        log.info("standby_stopped")
-        raise SystemExit(0)

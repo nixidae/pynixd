@@ -97,6 +97,10 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 
+class StandbyStopped(Exception):  # noqa: N818 -- a stop on request, not an error
+    """A stop ended the wait for the lease: the start raises this, and the daemon exits 0."""
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class _StoreHost:
     """The task that holds one store open: cancel *scope*, then await *done*."""
@@ -318,6 +322,8 @@ class Server:
         self._instance_db: InstanceDB | None = None
         self.lease: Lease | None = None
         """The lease this instance holds on its store database, when several instances share it (HA)."""
+        self._lease_wait: anyio.CancelScope | None = None
+        self._waiting_stopped = False
         self.http_server: web.AppRunner | None = None
         self.stall_watchdog = (
             StallWatchdog(
@@ -1250,11 +1256,24 @@ class Server:
         if s.http_port is not None:
             probes = await _optional.http_server.serve_standby_probes(s.http_host, s.http_port)
         try:
-            await lease.take()
+            self._lease_wait = anyio.CancelScope()
+            if self._waiting_stopped:
+                self._lease_wait.cancel()
+            with self._lease_wait:
+                await lease.take()
         finally:
             if probes is not None:
-                await probes.cleanup()
+                with anyio.CancelScope(shield=True):
+                    await probes.cleanup()
+        if lease.taken is None:
+            raise StandbyStopped
         self.lease = local_store.lease = lease
+
+    def stop_waiting(self) -> None:
+        """End the wait for the lease, now or when it starts; nothing else. A start that holds the lease goes on."""
+        self._waiting_stopped = True
+        if self._lease_wait is not None:
+            self._lease_wait.cancel()
 
     async def __aenter__(self) -> Server:
         running = self._run()

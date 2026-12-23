@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, cast
 import anyio
 import pytest
 
-from pynixd.serving import serving
+from pynixd.instance import StandbyStopped
+from pynixd.serving import LEASE_LOST_EXIT, serving
+from pynixd_store.database import LeaseLost
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -27,8 +29,15 @@ if TYPE_CHECKING:
 class FakeServer:
     drained: anyio.Event = field(default_factory=anyio.Event)
     closed: bool = False
+    waiting_stopped: bool = False
+    start_raises: BaseException | None = None
+
+    def stop_waiting(self) -> None:
+        self.waiting_stopped = True
 
     async def __aenter__(self) -> FakeServer:
+        if self.start_raises is not None:
+            raise self.start_raises
         return self
 
     async def __aexit__(
@@ -50,6 +59,7 @@ async def test_a_signal_stops_and_closes_the_server(signum: signal.Signals) -> N
             assert not stop.is_set()
             os.kill(os.getpid(), signum)
             await stop.wait()
+            assert fake.waiting_stopped
             assert not fake.closed
     assert fake.closed
 
@@ -63,6 +73,32 @@ async def test_without_a_signal_the_server_keeps_serving() -> None:
         assert not stop.is_set()
         assert not fake.closed
         stop.set()
+
+
+async def test_a_stopped_standby_exits_0() -> None:
+    """A stop during the wait for the lease: the start raises :exc:`StandbyStopped`, and nothing was served."""
+    fake = FakeServer(start_raises=StandbyStopped())
+    with pytest.raises(SystemExit) as exited:
+        async with serving(_server(fake)):
+            raise AssertionError("a stopped standby serves nothing")
+    assert exited.value.code == 0
+
+
+async def test_a_lost_lease_exits_75() -> None:
+    fake = FakeServer()
+    with pytest.raises(SystemExit) as exited:
+        async with serving(_server(fake)):
+            raise LeaseLost("another instance took the lease")
+    assert exited.value.code == LEASE_LOST_EXIT == 75
+    assert fake.closed
+
+
+async def test_another_error_is_not_an_exit() -> None:
+    """The control: only those two end the process with a status of their own."""
+    fake = FakeServer()
+    with pytest.RaisesGroup(ValueError):
+        async with serving(_server(fake)):
+            raise ValueError("a loop failed")
 
 
 async def test_a_drain_stops_the_server() -> None:
@@ -81,6 +117,7 @@ from pynixd.serving import serving
 
 class Fake:
     drained = None
+    def stop_waiting(self): pass
     async def __aenter__(self): return self
     async def __aexit__(self, *_): await anyio.sleep(30)  # a close that hangs: only the second signal ends it
 
