@@ -628,6 +628,184 @@ solid-kubernetes `scratch/impure-cache/cached-13-edit.*`.
   followed launches that had no spot capacity in the volume's zone, so a
   builder without the volume is the likely cause; not proven.
 
+## Where a pin bump's time goes (2026-12-23)
+
+A pin bump measured step by step, to find what is left to cut. A salt on
+the prepared tree (an experiment commit, not in the Domicile PR) gives a
+new `prepared`, so the engine builds from an empty tree as after a real
+pin bump; the sources are already on the builder. Logs carry seconds
+since submit (solid-kubernetes `scratch/impure-cache/*.log.t`).
+
+### The breakdown
+
+Salted run `cached-23-pin-salt`, trace `7b7c253d6c10cc8430472592280b92cb`:
+41 min 21 s, submit to output.
+
+| step | seconds |
+| --- | --- |
+| evaluation, builder launch | 76 |
+| `prepared`: unpack, patch, configure (preConfigure), install | 97, 73, 5, 52 |
+| `prepared`: output handling on the builder, after the build | 1133 |
+| engine: sync and `gn gen`; ninja (60,371 steps) | 31; 828 |
+| engine output handling | 24 |
+| `domicile-engine-native` (autopatchelf) | 36 |
+| `domicile`: configure 5, build 18, install 28, fixup 20 | 71 |
+| pull and registration on dynhetz | 38 |
+
+The output handling of `prepared` (16.7 GB, 1.08 M files) is pynixd's
+own, serial, in one Python thread. Timed pass by pass with the builder's
+interpreter on the real tree (`regbench`, aws-arm-big, old code):
+
+| pass | seconds |
+| --- | --- |
+| reference scan | 654 |
+| auto-optimise-store (the installer sets it for builders) | 72 |
+| NAR hash | 32 |
+| fsync (fsync-metadata) | 13 |
+| canonicalise (once; `_place` runs it twice more) | 8 |
+| delete of the build directory's copy of the tree | 24 |
+
+The reference scan found nix32 runs with a `[nix32]{32,}` regex, which
+restarts at every offset of a shorter run: 78 of its 96 s on Chromium's
+4.7 GB `src` NAR on dynhetz. `bytes.translate` and `bytes.find` find the
+same runs in 5.2 s (landed, `perf(pynixd-store): find reference-scan
+runs with translate and find`).
+
+That fix barely moved the builder. Run `cached-24-pin-fixed` (both
+fixes, trace `cfcca1f72e4cca2e2cdbdd4f2bdee4b2`) took 39 min 35 s, and
+its `prepared` output handling took 1000 s, not 1133. The bench again,
+with the fixed scan and a plain read first:
+
+| pass | seconds |
+| --- | --- |
+| read every file once (one thread, 1 MiB reads), cold | 691 |
+| reference scan (fixed), right after, warm | 90 |
+
+CloudWatch counted about 88k read ops a minute on the store volume
+during the read: 1470 IOPS, a quarter of its 6000. One reader at queue
+depth 1 waits out each EBS request. The builder had 340 GB free and
+31 GB of page cache, so nothing evicted the tree: it never was in the
+cache. `prepared`'s install ran `cp -a` into `$out`, and on XFS that
+is a reflink (50 s for 16.7 GB). A reflinked file is a new inode with
+no cached pages, so the 17 GB that unpack and patch had just written
+was read again from EBS. Domicile now unpacks the tree in `$out`
+(`nix/engine-prepared.nix`); pynixd reads a cold output one file at a
+time (nixidae/nixidae#2145).
+
+### Source fetches
+
+The builder fetches each changed DEPS entry itself, from
+chromium.googlesource.com (`+archive/<rev>.tar.gz`), not through dynhetz.
+161 to 162 changed 85 of 164 entries. `src` is the one on the critical
+path, measured with an empty hash on the builder:
+
+| step | seconds |
+| --- | --- |
+| download, 1.536 GB at 5.05 MB/s (first byte 0.4 s) | 305 |
+| fetchzip's `unpackFile` (single-thread gzip) | 27 |
+| fetchzip's move of the tree from `/build` into `$out` | 55 |
+| the recipe's `tar --remove-files` of that copy, in `$out` | 344 |
+
+The same tar takes 13 s in `$TMPDIR`, and the same unpack and tar in
+`$out` on a freshly unpacked tree take the same time as in `/build`: the
+cost follows the cross-mount copy. Domicile's recipe now unpacks and
+recompresses in `$TMPDIR` (Domicile `xxrvyqly`): same hash and store
+path, post-download work 38 s instead of 427 s. The download itself is
+Google's rate.
+
+### The link
+
+dynhetz has a 1 Gbit/s NIC. 2 GiB of random data (no compression or
+delta helps):
+
+| | dynhetz to eu-north-1 | eu-north-1 to dynhetz |
+| --- | --- | --- |
+| S3, 10 to 64 connections | 114 MB/s | 104 to 112 MB/s |
+| S3, 2 connections | 105 MB/s | 94 MB/s |
+| S3, 1 connection | 87 MB/s | 64 MB/s |
+| pynixd, to and from a builder | 77 MB/s (27.9 s) | 85 MB/s (25.2 s) |
+
+Trace `6e7cae5dfe68f8dba09f5de245a780a7`. pynixd runs one TCP stream and
+reaches about one stream's rate: 0.68 and 0.78 of the link. Parallel
+streams would fill the NIC (nixidae/nixidae#2144). A pin bump's pull is
+256 MB on the wire, about 3 s, so this is not where its time goes.
+
+### Delta completeness
+
+The pin bump's pull (1.42 GB NAR) against the previous pin's outputs on
+dynhetz, with a floor from `zstd --patch-from` (solid-kubernetes
+`scratch/impure-cache/delta_bound.py`):
+
+| | bytes |
+| --- | --- |
+| files dynhetz already holds (26,095), linked | 605 MB, 0 sent |
+| changed files (156) | 810 MB |
+| sent: each changed file whole, zstd | 256 MB |
+| floor: each changed file patched against its old copy | 322 KB |
+
+`.chrome-unwrapped` (665 MB) patches to 282 KB. The delta sends exactly
+the changed files, so the gap is the codec: a patch against the
+receiver's old copy (nixidae/nixidae#2142). On this link it saves about
+2 s; on a 50 Mbit/s link, about 41 s.
+
+The edit build (`cached-26-edit`, a one-line change to patch 0304 on
+the run-25 tree: 274 s, 10 ninja steps) against run 25's outputs:
+
+| | bytes |
+| --- | --- |
+| files dynhetz already holds (26,100), linked | 726 MB, 0 sent |
+| changed files (151; most only name the new store paths) | 688 MB |
+| sent: each changed file whole, zstd | 218 MB |
+| floor: each changed file patched against its old copy | 291 KB |
+
+The same gap, for the same reason (nixidae/nixidae#2142).
+
+### After the fixes
+
+Run `cached-25-pin-unpack` (trace `8ee735337a67efeb6598bde376989b44`):
+the reference-scan fix, Domicile's source recompressed in `$TMPDIR`,
+and `prepared` unpacked in `$out`. 32 min 32 s, submit to output.
+
+| step | run 23 | run 25 |
+| --- | --- | --- |
+| evaluation, builder launch | 76 | 142 |
+| `prepared`: unpack, patch, configure, install | 227 | 117 |
+| `prepared`: output handling on the builder | 1133 | 611 |
+| engine: sync and `gn gen`; ninja | 859 | 893 |
+| engine output handling, `domicile-engine-native` | 60 | 39 |
+| `domicile` and the pull | 110 | 147 |
+| total | 2481 | 1952 |
+
+The output handling is still 611 s on a warm tree. The same passes,
+timed one by one on that builder with the tree in the page cache, add
+up to about 205 s (canonicalise three times 25, reference scan 52, NAR
+hash 31, auto-optimise 75, fsync 13, delete 8). pynixd times nothing in
+output handling, so the other 400 s are not placed yet
+(nixidae/nixidae#2147). Evaluation took 125 s to the first build, not
+about 70: the Domicile tree had changed since the last run.
+
+A builder also powered itself off 650 s into this output handling, in
+a run between 24 and 25, and the build started again on a new builder
+(nixidae/nixidae#2146).
+
+### What is left, step by step
+
+A pin bump on a warm volume, with the source already fetched:
+
+| step | seconds | can it be cut |
+| --- | --- | --- |
+| `src` download from chromium.googlesource.com | 305 | Not by pynixd: Google serves 5 MB/s. Only on a real pin bump. |
+| `src` unpack and recompress | 38 | No: two fast passes in `$TMPDIR`. |
+| evaluation and launch | 70 to 140 | Partly: a launched builder is already up (`idle_seconds`). |
+| `prepared` unpack and patch | 117 | Little: single-thread gzip and `patch`. |
+| `prepared` output handling | 611 | Yes, to about 200 s: nixidae/nixidae#2145, #2147. |
+| engine ninja (60,371 steps on 192 cores) | 840 | Not here: Chromium's own build. Only a change to the build (fewer targets) cuts it. |
+| engine, `domicile-engine-native`, `domicile` | 190 | Little. |
+| pull, 256 MB on the wire at 85 MB/s | 3 | To 322 KB: nixidae/nixidae#2142. |
+
+With #2147 and #2145 closed, a pin bump is about 25 min, and ninja
+is then a third of it.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
