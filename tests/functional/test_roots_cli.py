@@ -9,9 +9,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import anyio
+import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
@@ -20,10 +21,13 @@ from pynixd.store import Store, local_store_for
 from pynixd_store.root_labels import PROCESSES, RESULT_LINKS
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
 
-if TYPE_CHECKING:
-    import pytest
-
 SIZE = 1 << 20
+
+
+@pytest.fixture(autouse=True)
+def _suite_logging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command's own setup caches loggers for the process, and no later test captures them again."""
+    monkeypatch.setattr(roots_cli, "setup_logging", lambda settings: None)
 
 
 async def _report(socket: Path, capsys: pytest.CaptureFixture[str], *argv: str) -> dict[str, Any]:

@@ -43,6 +43,9 @@ async def socket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
         return OVER - COUNT * EACH + held, CAPACITY
 
     monkeypatch.setattr(GarbagePlanner, "disk_usage", usage)
+    # The command's own setup caches loggers for the process, and no later test captures them again.
+    monkeypatch.setattr(gc_cli, "setup_logging", lambda settings: None)
+    monkeypatch.setattr(state_cli, "setup_logging", lambda settings: None)
     spec = make_test_spec(
         store_id="local",
         store_path=store_path,
