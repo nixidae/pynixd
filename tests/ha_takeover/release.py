@@ -3,12 +3,8 @@
 from __future__ import annotations
 
 from ha_helpers import takeover_bound
-from takeover_ha import survives
-from vivarium_runner import Machine, Machines
-
-
-async def stop(vm: Machine) -> None:
-    await vm.succeed("systemctl stop pynixd.service", timeout=120)
+from takeover_ha import stop, survives
+from vivarium_runner import Machines
 
 
 async def test(vms: Machines) -> None:

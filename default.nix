@@ -1286,6 +1286,14 @@ let
       }
     );
 
+    # A build on a build pod survives a lease takeover of the HA pair: sg1's shape. nixidae/nixidae#1407.
+    ha-build-pods = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/ha-build-pods {
+        inherit package vivariumLib phaseKr8s;
+        k8sModule = vivarium.nixosModules.k8s;
+      }
+    );
+
     # Copies between two guests as deltas, against the NAR route, with a collection during an open delta.
     # nixidae/nixidae#1976.
     delta-transfer = withDefaultNix (

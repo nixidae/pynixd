@@ -98,13 +98,34 @@ async def build_pids(builder: Machine, name: str) -> set[int]:
     return {one["pid"] for one in await builder.processes() if marker in one["cmdline"]}
 
 
-async def survives(vms: Machines, name: str, failure: Callable[[Machine], Awaitable[None]], timeout: float) -> Takeover:
+@dataclass(frozen=True, slots=True)
+class Rig:
+    """Where a build across a takeover runs."""
+
+    client: Machine
+    """The pynixd that sends the build to the pair."""
+    builder: Machine
+    """The machine whose processes run the build: the builder, or the node of a build pod."""
+    start: Callable[[], Awaitable[tuple[Machine, Machine]]]
+    """Brings the pair up, ready to build, and answers the holder and the standby."""
+
+
+async def survives(
+    vms: Machines,
+    name: str,
+    failure: Callable[[Machine], Awaitable[None]],
+    timeout: float,
+    rig: Rig | None = None,
+) -> Takeover:
     """A build only the builder takes starts through the holder, *failure* ends the holder, and the build succeeds.
 
-    *timeout* bounds a takeover. The old holder starts again after it, as a new pod.
+    *timeout* bounds a takeover. The old holder starts again after it, as a new pod. *rig* defaults to the guests
+    ``client`` and ``builder`` of ``tests.ha-builder-takeover``.
     """
-    client, builder = vms.client, vms.builder
-    active, standby = await up(vms, timeout)
+    if rig is None:
+        rig = Rig(client=vms.client, builder=vms.builder, start=lambda: up(vms, timeout))
+    client, builder = rig.client, rig.builder
+    active, standby = await rig.start()
     drv, out = await feature_drv(
         client, vms.settings, name, f": takeover-{name}; ${{bb}}/bin/sleep {BUILD_SECONDS}; echo {name} > $out"
     )
@@ -141,6 +162,11 @@ async def survives(vms: Machines, name: str, failure: Callable[[Machine], Awaita
         f"the client lacks {out} after its build returned"
     )
     return Takeover(takeover=ready_at - failed_at, returned=returned_at - ready_at, runs=len(pids))
+
+
+async def stop(vm: Machine) -> None:
+    """A clean stop of *vm*'s pynixd, as a rollout ends a pod."""
+    await vm.succeed("systemctl stop pynixd.service", timeout=120)
 
 
 async def kill(vm: Machine) -> None:
