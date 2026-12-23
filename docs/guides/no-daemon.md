@@ -19,9 +19,9 @@ you start.
 
 - pynixd runs the builds, so the limits of `nix-daemon.service` no longer
   apply. Put memory limits on `pynixd.service`.
-- A new configuration restarts pynixd, and the builds that run then die. With
-  nix-daemon behind it, pynixd [hands over](upgrades.md) instead: two processes
-  must not manage one store.
+- A new configuration does not stop the builds: pynixd
+  [hands over](upgrades.md) to a new process, as it does with nix-daemon. The
+  switch to `managed` itself restarts pynixd.
 - A few operations of nix-daemon have no answer. They fail with the text `runs no
   Nix daemon`. [The inventory](../design/daemonless.md) lists them.
 - `nix.conf` still counts. pynixd reads the sandbox, the build users, the

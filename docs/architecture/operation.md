@@ -122,8 +122,9 @@ nothing. On its own SSH port, pynixd notices it after about a minute.
   path that only this client held.
 
 When pynixd itself stops, each client with a running operation gets the error
-`pynixd: server is shutting down`. On a relay, an upgrade normally does not
-interrupt the clients: [Upgrade without losing builds](../guides/upgrades.md).
+`pynixd: server is shutting down`. An upgrade normally does not interrupt the
+clients: the old process stays until its sessions and builds end.
+[Upgrade without losing builds](../guides/upgrades.md) has the exceptions.
 
 ## Where in the code
 
