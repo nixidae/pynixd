@@ -314,7 +314,14 @@ class Scheduler:
 
     def _start_failures(self) -> dict[StoreId, StartFailure[Builder]]:
         return {
-            store_id: StartFailure(Builder(client, failure.store), failure.error, unreachable=failure.unreachable)
+            # Every field: a dropped one silently took the wait away (run hatk3).
+            store_id: StartFailure(
+                Builder(client, failure.store),
+                failure.error,
+                unreachable=failure.unreachable,
+                attempted_at=failure.attempted_at,
+                again=failure.again,
+            )
             for store_id, failure in self.ctx.failed_starts.items()
             if (client := failure.store.local_builder) is not None and not client.no_schedule
         }

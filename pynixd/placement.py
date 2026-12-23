@@ -6,6 +6,7 @@ passes a real queue and no fake. :class:`TransferEstimator` measures the cost.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
@@ -488,17 +489,25 @@ class _Notes[S: Candidate]:
         self.reason = reason
 
 
+def _nothing() -> None:
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class StartFailure[S]:
     """A configured store whose start failed: it takes no build, and a build only it could take names *error*.
 
     *unreachable*: the start failed for want of a connection, not for a refusal. The restart loop may start the
     store yet, so a build only it could take waits for it, up to its ``unreachable_wait``. nixidae/nixidae#1901.
+    *attempted_at* (:func:`time.monotonic`) is when the failed attempt began, and *again* asks the restart loop
+    for an attempt now.
     """
 
     store: S
     error: str
     unreachable: bool = False
+    attempted_at: float = -math.inf
+    again: Callable[[], None] = _nothing
 
 
 class Placer[S: PlacedStore]:
@@ -849,6 +858,10 @@ class Placer[S: PlacedStore]:
                 return False
             if disk is not None:
                 await build.tell_wait(disk.text)
+            for failure in self._start_waits(build, build_features)[:1]:
+                await build.tell_wait(
+                    f"waits for store '{failure.store.store_id}', whose start failed: {failure.error}"
+                )
             self.no_candidate.add(build.build_id)
             if disk is not None:
                 notes.end(Outcome.WAITING, disk.text)
@@ -1043,20 +1056,22 @@ class Placer[S: PlacedStore]:
                 for s in self._stores_of(build)
             )
             or self.builder_may_come(build, build_features)
-            or self._waits_for_a_start(build, build_features)
+            or bool(self._start_waits(build, build_features))
         )
 
-    def _waits_for_a_start(self, build: QueuedBuild, build_features: set[str]) -> bool:
-        """Whether a configured store that supports *build* failed its start for want of a connection, and the
-        build has waited for it less than its ``unreachable_wait``.
+    def _start_waits(self, build: QueuedBuild, build_features: set[str]) -> list[StartFailure[S]]:
+        """The configured stores that support *build*, failed their start for want of a connection, and that
+        *build* still waits for.
 
         A client that starts during a takeover of the HA pair it builds on finds no instance ready; without the
         wait, each build placed before the restart loop starts the store fails at once (tests.ha-builder-takeover).
-        Measured from the first pass that found the failure, as :meth:`_used_up_or_unreachable` measures an
-        unhealthy store; :attr:`next_wake` names the end. nixidae/nixidae#1901.
+        The rules of :meth:`_used_up_or_unreachable` for an unhealthy store: the wait counts from the first pass
+        that found the failure, and at its end the restart loop tries at once; only an attempt that began after
+        the end and failed fails the store for the build. :attr:`next_wake` names when a pass is due.
+        nixidae/nixidae#1901.
         """
         now = time.monotonic()
-        waiting = False
+        waiting: list[StartFailure[S]] = []
         for store_id, failure in self.start_failures().items():
             store = failure.store
             if (
@@ -1070,8 +1085,14 @@ class Placer[S: PlacedStore]:
                 continue
             deadline = build.unreachable_since.setdefault(store_id, now) + store.unreachable_wait
             if now < deadline:
-                waiting = True
-                self.next_wake = deadline if self.next_wake is None else min(self.next_wake, deadline)
+                wake = deadline
+            elif failure.attempted_at < deadline:
+                failure.again()
+                wake = now + REACH_RECHECK_SECONDS
+            else:
+                continue
+            waiting.append(failure)
+            self.next_wake = wake if self.next_wake is None else min(self.next_wake, wake)
         return waiting
 
     async def _fail_no_compatible_store(

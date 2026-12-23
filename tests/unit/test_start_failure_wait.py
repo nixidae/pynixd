@@ -8,7 +8,12 @@ start fails, and the restart loop starts it seconds later. A build placed in bet
 
 from __future__ import annotations
 
+import errno
+import math
 import re
+import socket
+import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import asyncssh
@@ -35,8 +40,19 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 DRV = StorePath("/nix/store/00000000000000000000000000000001-probe.drv")
 
 
-async def _place(*, unreachable: bool, wait: float) -> tuple[Answer[BuildDerivationResponse], float | None]:
-    """One pass over a build that only the failed store ``ha`` can take: its answer, and the next wake."""
+@dataclass(slots=True)
+class _Pass:
+    """What one placement pass did with a build only the failed store ``ha`` can take."""
+
+    answer: Answer[BuildDerivationResponse]
+    wake: float | None
+    told: str | None
+    """The last wait the build told its clients of."""
+    asked: int
+    """How many times placement asked the restart loop for a start now."""
+
+
+async def _place(*, unreachable: bool, wait: float, attempted_at: float = -math.inf) -> _Pass:
     queue = BuildQueue()
     build_id, answer = await queue.enqueue(
         BuildDerivationRequest(
@@ -50,27 +66,50 @@ async def _place(*, unreachable: bool, wait: float) -> tuple[Answer[BuildDerivat
     local.feature_matrix = {"aarch64-linux": set()}
     ha = FakeStore(StoreId("ha"))
     ha.unreachable_wait = wait
-    failures = {ha.store_id: StartFailure(ha, "ConnectionLost: Connection lost", unreachable=unreachable)}
+    asked: list[None] = []
+    failures = {
+        ha.store_id: StartFailure(
+            ha,
+            "ConnectionLost: Connection lost",
+            unreachable=unreachable,
+            attempted_at=attempted_at,
+            again=lambda: asked.append(None),
+        )
+    }
     placer = fake_placer(queue, FixedRanking.of(), Spawned(), local=local, start_failures=failures)
+    build = queue.by_id[build_id]
 
-    await placer.assign([queue.by_id[build_id]], {})
+    await placer.assign([build], {})
 
-    return answer, placer.next_wake
+    return _Pass(answer=answer, wake=placer.next_wake, told=build.told_wait, asked=len(asked))
 
 
 @pytest.mark.anyio
 async def test_a_build_waits_for_a_store_that_failed_to_connect() -> None:
-    answer, wake = await _place(unreachable=True, wait=600)
+    seen = await _place(unreachable=True, wait=600)
 
-    assert not answer.done(), "the build failed while its store's restart may still start it"
-    assert wake is not None, "no pass is due when the wait ends"
+    assert not seen.answer.done(), "the build failed while its store's restart may still start it"
+    assert seen.wake is not None, "no pass is due when the wait ends"
+    assert seen.told == "waits for store 'ha', whose start failed: ConnectionLost: Connection lost"
+    assert seen.asked == 0
 
 
 @pytest.mark.anyio
-async def test_the_wait_ends_in_the_start_error() -> None:
-    answer, _wake = await _place(unreachable=True, wait=0)
+async def test_at_the_end_of_the_wait_the_restart_loop_tries_at_once() -> None:
+    """The attempt that failed began before the wait ended: the build waits for one more, asked for now."""
+    seen = await _place(unreachable=True, wait=0)
 
-    result = answer.result().result
+    assert not seen.answer.done()
+    assert seen.asked > 0
+    assert seen.wake is not None
+    assert seen.wake <= time.monotonic() + 5
+
+
+@pytest.mark.anyio
+async def test_an_attempt_after_the_end_that_failed_fails_the_build() -> None:
+    seen = await _place(unreachable=True, wait=0, attempted_at=time.monotonic() + 1)
+
+    result = seen.answer.result().result
     assert result.status == BuildResultStatus.INPUT_REJECTED
     assert ANSI.sub("", str(result.error_msg)).splitlines()[-1] == (
         "Store 'ha' can build it, but failed to start: ConnectionLost: Connection lost"
@@ -79,23 +118,32 @@ async def test_the_wait_ends_in_the_start_error() -> None:
 
 @pytest.mark.anyio
 async def test_a_refused_start_fails_the_build_at_once() -> None:
-    answer, _wake = await _place(unreachable=False, wait=600)
+    seen = await _place(unreachable=False, wait=600)
 
-    assert answer.done(), "a build waited for a store that refused its start"
+    assert seen.answer.done(), "a build waited for a store that refused its start"
 
 
 @pytest.mark.parametrize("unreachable", [True, False])
 def test_the_scheduler_hands_placement_the_kind_of_start_failure(unreachable: bool) -> None:
-    """The scheduler wraps each failed store for placement; the wrap once dropped *unreachable* (run hatk3)."""
+    """The scheduler wraps each failed store for placement; every field reaches placement; the wrap once dropped *unreachable* (run hatk3)."""
     remote = MockStore("ha", feature_matrix={"x86_64-linux": {"remote"}})
     local = MockStore(LOCAL_STORE_ID, feature_matrix={"x86_64-linux": set()})
     stores: dict[StoreId, Store] = {LOCAL_STORE_ID: local}
     ctx = PynixdContext(settings=PynixdSettings(), _stores=stores)
-    ctx.failed_starts[StoreId("ha")] = StartFailure(remote, "ConnectionLost: Connection lost", unreachable=unreachable)
 
-    handed = Scheduler(ctx).placer.start_failures()
+    asked: list[None] = []
+    ctx.failed_starts[StoreId("ha")] = StartFailure(
+        remote,
+        "ConnectionLost: Connection lost",
+        unreachable=unreachable,
+        attempted_at=12.5,
+        again=lambda: asked.append(None),
+    )
 
-    assert handed[StoreId("ha")].unreachable is unreachable
+    handed = Scheduler(ctx).placer.start_failures()[StoreId("ha")]
+    handed.again()
+
+    assert (handed.unreachable, handed.attempted_at, asked) == (unreachable, 12.5, [None])
 
 
 @pytest.mark.parametrize(
@@ -109,6 +157,10 @@ def test_the_scheduler_hands_placement_the_kind_of_start_failure(unreachable: bo
         (asyncssh.PermissionDenied("denied"), False),
         (ExceptionGroup("start", [ConnectionRefusedError(), asyncssh.PermissionDenied("denied")]), False),
         (RuntimeError("managed nix daemon exited"), False),
+        (socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"), True),
+        (OSError(errno.EHOSTUNREACH, "No route to host"), True),
+        (FileNotFoundError(errno.ENOENT, "no such key file"), False),
+        (PermissionError(errno.EACCES, "key file not readable"), False),
     ],
 )
 def test_which_start_failures_are_a_want_of_connection(error: BaseException, connect: bool) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import errno
 import importlib
 import os
 import random
@@ -134,14 +135,21 @@ _SUN_PATH_LIMIT_DEFAULT = 104
 that a stricter limit accepts is bindable everywhere."""
 
 
+_UNREACHABLE_ERRNOS: Final = frozenset({errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN, errno.ENETDOWN})
+"""What a connect to an address with no host behind it gives, as a pod's address after the pod is gone."""
+
+
 def failed_to_connect(exc: BaseException) -> bool:
     """Whether a store's start failed for want of a connection, and not for a refusal such as a key the store denies.
 
-    asyncssh's :exc:`ConnectionLost` is the answer of a TCP proxy with no backend: it accepts, then closes.
+    asyncssh's :exc:`ConnectionLost` is the answer of a TCP proxy with no backend: it accepts, then closes. Not
+    every :exc:`OSError`: a missing key file or socket path is a mistake in the configuration, and fails at once.
     """
     if isinstance(exc, BaseExceptionGroup):
         return all(failed_to_connect(one) for one in exc.exceptions)
-    return isinstance(exc, (StoreUnreachable, OSError, *ssh_connection_lost()))
+    if isinstance(exc, OSError) and exc.errno in _UNREACHABLE_ERRNOS:
+        return True
+    return isinstance(exc, (StoreUnreachable, ConnectionError, TimeoutError, socket.gaierror, *ssh_connection_lost()))
 
 
 def _adopt_store_dir(local_store: Store) -> None:
@@ -365,6 +373,8 @@ class Server:
         in :attr:`_background` close after it. nixidae/nixidae#1859."""
         self._running: contextlib.AbstractAsyncContextManager[Server] | None = None
         self._store_hosts: dict[StoreId, _StoreHost] = {}
+        self._start_again: dict[StoreId, anyio.Event] = {}
+        """Set by placement when a build's wait for a failed store ends: :meth:`_restart` tries at once."""
         self._inherited = inherited
         self.handover: HandoverControl | None = None
         self.draining = False
@@ -461,6 +471,7 @@ class Server:
 
             scheduled._on_reconnect = _on_store_reconnect
 
+        attempted_at = time.monotonic()
         try:
             host = await self._background.start(self._host_store, store, dynamic, admit, False)
         except Exception as exc:
@@ -479,7 +490,11 @@ class Server:
                 if self.ctx.scheduler is not None:
                     self.ctx.scheduler.forget_store(store.store_id)
             self.ctx.failed_starts[store.store_id] = StartFailure(
-                store, error_text(exc), unreachable=failed_to_connect(exc)
+                store,
+                error_text(exc),
+                unreachable=failed_to_connect(exc),
+                attempted_at=attempted_at,
+                again=self._start_again.setdefault(store.store_id, anyio.Event()).set,
             )
             if self.ctx.scheduler is not None:
                 self.ctx.scheduler.substitution_queue.note_failed_start(store)
@@ -887,7 +902,9 @@ class Server:
         store = failed
         while self._failed(store):
             # Jitter, so stores that failed together do not retry together; not cryptographic.
-            await anyio.sleep(delay * random.uniform(0.5, 1.0))  # noqa: S311
+            with anyio.move_on_after(delay * random.uniform(0.5, 1.0)):  # noqa: S311
+                await self._start_again.setdefault(store.store_id, anyio.Event()).wait()
+            self._start_again.pop(store.store_id, None)
             delay = min(delay * 2, STORE_START_BACKOFF[1])
             store = store.spec.to_store(str(store.store_id))
             if await self.add_store(store, False, None):

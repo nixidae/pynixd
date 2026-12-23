@@ -114,6 +114,36 @@ async def test_a_configured_store_whose_start_fails_starts_again(monkeypatch: py
     assert [entry["exc_info"] for entry in failed] == [True, False]
 
 
+@pytest.mark.parametrize("asked", [True, False])
+@pytest.mark.anyio
+async def test_a_waiting_build_cuts_the_restart_s_sleep_short(monkeypatch: pytest.MonkeyPatch, asked: bool) -> None:
+    """At the end of a build's wait for a failed store, placement asks for a start now (``again``).
+
+    The control does not ask, and the store stays out for the backoff. nixidae/nixidae#1901.
+    """
+    monkeypatch.setattr(instance, "STORE_START_BACKOFF", (30.0, 30.0))
+    _STARTS[:] = [False, True]
+    server = Server(
+        stores={
+            StoreId("local"): MockStore("local", feature_matrix={"x86_64-linux": set()}),
+            StoreId("flaky"): _Flaky(),
+        },
+        ssh_port=None,
+        unix_path=None,
+        stall_traceback_seconds=0,
+    )
+    async with server:
+        await server._stores_opened()
+        assert server.scheduler is not None
+        failure = server.scheduler.placer.start_failures()[StoreId("flaky")]
+        if asked:
+            failure.again()
+        with anyio.move_on_after(2):
+            while StoreId("flaky") not in server.scheduler.stores:  # noqa: ASYNC110 -- no event says a store came
+                await anyio.sleep(0.01)
+        assert (StoreId("flaky") in server.scheduler.stores) is asked
+
+
 @pytest.mark.anyio
 async def test_a_failed_loop_is_logged_and_stops_the_server() -> None:
     reached_the_end = False
