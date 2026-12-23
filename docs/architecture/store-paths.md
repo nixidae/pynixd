@@ -30,7 +30,7 @@ There are three ways in:
   it before each build, with your sources and the derivations.
 - **pynixd downloads it** from a substituter.
 - **A build makes it**, on this machine or on a builder. pynixd copies the outputs
-  back from a builder before the build is done.
+  that are needed here back from a builder.
   [One build, from the queue to its outputs](build-derivation.md) shows both.
 
 The steps below are for a client that adds a finished path to a managed store. A

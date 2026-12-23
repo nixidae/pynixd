@@ -95,7 +95,7 @@ paths that move.
    [A client asks for a build](build-paths.md) follows it.
 4. **The queue takes what must be built.** Two clients that ask for the same
    derivation wait for one build. pynixd chooses this machine or a builder. It
-   sends the inputs to a builder, and brings the outputs back.
+   sends the inputs to a builder, and brings back the outputs that are needed here.
    [One build, from the queue to its outputs](build-derivation.md) follows it.
 5. **A build on this machine runs in a sandbox.**
    [The sandbox: one build on this machine](sandbox.md) explains it for a managed

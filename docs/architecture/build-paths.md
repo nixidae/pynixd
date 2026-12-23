@@ -79,7 +79,7 @@ another machine. A dashed arrow is data that moves. Any step can fail.
    at once. From those that have the path with a signature that the client trusts,
    it takes the one with the best priority. The paths that it needs come first:
    `lib` before `app`. So a path in the store is never without its closure.
-6. **A goal puts a derivation on the build queue** when all the inputs are valid.
+6. **A goal puts a derivation on the build queue** when all the inputs are ready.
    The whole server has one queue. The page about
    [one build](build-derivation.md) shows how pynixd chooses a machine and brings
    the outputs back.
@@ -108,6 +108,12 @@ Red is a failure; the other colours are as above.
 4. **Make the inputs valid.** The goal starts a goal like itself for each output of
    an input that is not valid, and waits for all of them. This is the step down the
    build graph.
+
+   One exception saves copies. When pynixd's machine can never do the build, for
+   example because it has another system, an input does not have to come here. It is
+   enough that a cache has it, or that the builder that made it keeps it. pynixd
+   gets it when the build starts, if the builder lacks it. With `--fallback`, every
+   input comes here first.
 5. **Write the real paths into the derivation.** Most store paths are known before
    the build. The path of a *content-addressed* output is not: it comes from the
    files that the build makes. A derivation that needs such an output holds a mark
@@ -212,6 +218,7 @@ request to `nix-daemon`. On a managed store, the goals do it.
 | 6: from the goal to the queue | `pynixd/goals/build_derivation.py` | `BuildDerivationGoal` |
 | The queue, the shared builds and their logs | `pynixd/build_queue.py` | `BuildQueue`, `QueuedBuild` |
 | A failure of an input | `pynixd/goals/ensure.py` | `EnsureDerivedPathGoal._refuse_a_failed_input` |
+| An input that does not come here first | `pynixd/goals/ensure.py` | `EnsureDerivedPathGoal._lets_inputs_wait` |
 | `BuildPaths` and its error | `pynixd/goals/engine.py` | `GoalEngine.build_paths` |
 | `BuildDerivation` | `pynixd/handlers/build_derivation.py` | `BuildDerivationHandler` |
 | The client goes away | `pynixd/hangup.py`, `pynixd/build_queue.py` | `wait_for_socket_hangup`, `BuildQueue.release_request` |

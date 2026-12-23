@@ -8,7 +8,8 @@ derivation itself, as `nix` does to a remote builder.
 
 **The inputs are ready before this page starts.** A build that needs the result
 of another build is not in the queue yet. [A client asks for a build](build-paths.md)
-shows how pynixd gets the inputs in the right order.
+shows how pynixd gets the inputs in the right order. Ready does not always mean
+"in pynixd's store": step 4 has the exception.
 
 ## The words
 
@@ -53,11 +54,23 @@ disk, and red is a failure. A dashed arrow is data that moves.
    deletes a part of it. It asks which inputs the builder has, and lets it
    download others from the caches in its own settings. Only the rest comes from
    pynixd.
+
+   When pynixd's machine can never do this build, for example because it has
+   another system, an input can still be in a cache or on the builder that made
+   it. pynixd then gets the input now, and only if this builder lacks it. So an
+   input that nobody needs here is not copied here. A setting also lets a builder
+   download large sources itself ([design](../design/fixed-input-fetch.md)).
 5. **The builder builds.** pynixd sends it `BuildDerivation`. The log comes back
    while the build runs, and goes to every client that waits. pynixd also keeps a
    copy, so `nix log` works here.
 6. **pynixd copies the outputs back.** The builder keeps them until the copy is
    done. When a copy breaks, pynixd tries it again, three times in all.
+
+   One exception: outputs can stay on the builder when only other builds need
+   them, and pynixd's machine can never do those builds. The builder keeps them
+   until the request ends. When something needs them here after all, pynixd
+   copies them then. The [design of deferred outputs](../design/deferred-outputs.md)
+   has the conditions.
 7. **pynixd signs the outputs** with its own keys, if it has any. The signature
    says that the files come from this pynixd, so a client that trusts its key
    trusts what its builders made. pynixd does not sign the work of a machine that a
@@ -121,6 +134,7 @@ broken derivation must not go from machine to machine.
 | Kubernetes takes the pod away | The build goes back to the queue. This counts as no failure. |
 | The build itself fails | The client gets the error and the end of the log. pynixd does not try again, unless the error looks like a fault of the machine. A download can also run again, because another machine may reach the server. |
 | The outputs cannot be copied back | The build fails, with "pynixd could not collect the outputs". |
+| An input that stayed in a cache or on a builder is gone | The build fails, with "some substitutes for the inputs of derivation … failed". A new request looks for the input again. |
 | No machine can ever build it | The client gets an error that names the system or the feature that is missing. When a machine can still come, such as a pod that starts, the build waits. |
 
 A client reads a line for each attempt that failed, also when a later one works.
@@ -187,6 +201,8 @@ The [map for contributors](../architecture.md) lists the other parts.
 | 3: this machine, a pod or another builder | `pynixd/execution.py` | `Executor.run` |
 | 4 to 6, in order | `pynixd/builders.py` | `RemoteBuild.build` |
 | 4 and 6: the copy | `pynixd/store/transfer.py` | `stream_paths_store_to_store` |
+| 4: an input that is not here yet | `pynixd/staging.py` | `Staged.into_local` |
+| 6: outputs that stay on the builder | `pynixd/output_holds.py` | `OutputHolds` |
 | 7: the signatures | `pynixd/signer.py` | `Signer.sign_pulled` |
 | 8: the answer | `pynixd/build_queue.py` | `BuildQueue.complete` |
 | SSH and reverse builders | `pynixd/store/ssh.py`, `pynixd/store/reverse.py` | `SSHStore`, `ReverseStore` |
