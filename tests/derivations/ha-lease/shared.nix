@@ -1,6 +1,6 @@
 # What the HA tests share: an HA pynixd instance on a bucket store whose
 # database is on PostgreSQL, and the guest that runs PostgreSQL and RustFS.
-# `ha-lease` and `ha-builder-takeover` import it.
+# `ha-lease`, `ha-builder-takeover` and `ha-build-pods` import it.
 {
   pkgs,
   lib,
@@ -10,6 +10,9 @@
 rec {
   dbAddress = "10.9.0.3";
   httpPort = 8080;
+  # Each instance's SSH listener, and its reverse acceptor.
+  sshPort = 2234;
+  acceptorPort = 2235;
   s3Port = 9000;
   s3Endpoint = "http://${dbAddress}:${toString s3Port}";
   # S3 wants 3 to 63 characters.
@@ -17,6 +20,42 @@ rec {
   # Test keys: they guard nothing outside the guests.
   s3AccessKey = "pynixdtestaccess";
   s3SecretKey = "pynixdtestsecretkey0123456789";
+
+  # Not secrets: they open nothing outside a guest. `host` and `acceptor` are one Secret in both pods.
+  keys = pkgs.runCommand "ha-takeover-keys" { nativeBuildInputs = [ pkgs.openssh ]; } ''
+    mkdir $out
+    ssh-keygen -q -t ed25519 -N "" -C host -f $out/host
+    ssh-keygen -q -t ed25519 -N "" -C acceptor -f $out/acceptor
+    ssh-keygen -q -t ed25519 -N "" -C builder -f $out/builder
+    ssh-keygen -q -t ed25519 -N "" -C client -f $out/client
+  '';
+
+  # Each port goes to the one instance whose /readyz answers 200, checked each second, as a Service sends
+  # it to the one ready pod. A connection open at a takeover stays with the old instance until that ends it.
+  haproxyConfig = ''
+    defaults
+      mode tcp
+      timeout connect 2s
+      timeout client 1h
+      timeout server 1h
+      default-server check port ${toString httpPort} inter 1s fall 1 rise 1
+
+    ${lib.concatMapStrings
+      (port: ''
+        listen ha-${toString port}
+          bind :${toString port}
+          option httpchk
+          http-check send meth GET uri /readyz
+          server a 10.9.0.1:${toString port}
+          server b 10.9.0.2:${toString port}
+
+      '')
+      [
+        sshPort
+        acceptorPort
+      ]
+    }
+  '';
 
   # One signing key for both instances, as one Secret in both pods.
   signingKey = pkgs.runCommand "ha-lease-key" { nativeBuildInputs = [ pkgs.nix ]; } ''
