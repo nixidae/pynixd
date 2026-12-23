@@ -720,6 +720,63 @@ B does not exclude C: C can come later on the same build table.
 Not covered by any option: a client's own session dies with the pod, because the Nix wire protocol does not
 resume. The client sees an error and must retry.
 
+### Builders across a takeover (investigation, 2026-12-23)
+
+`tests.ha-builder-takeover` runs a build across a takeover. It has the HA pair, haproxy on `db` in the place of
+the Service (it routes each new connection to the instance whose `/readyz` answers 200), one reverse builder that
+dials the acceptor through haproxy, and a client pynixd whose only store for the feature is the pair. Run hatk4,
+measured:
+
+| Phase | Failure | New holder ready after | Client's build back after that | Build ran |
+| --- | --- | --- | --- | --- |
+| `kill` | SIGKILL of the holder | 13.5 s | 29.0 s | twice |
+| `release` | clean stop of the holder | 5.6 s | 28.6 s | twice |
+| `defaults` | SIGKILL, at pynixd's own lease periods | 28.6 s | 32.2 s | twice |
+| `down` | both instances stop | | fails after 67.2 s (`unreachable_wait` 60) | |
+| `cold-start` | the client starts while both are down | | 41.8 s after the build was sent | |
+
+The new holder runs the build again on the builder: Question 3's A, as decided.
+
+pynixd has three kinds of external builder, and a takeover treats each differently. Read from the code:
+
+| Kind | Used by | What central holds of it | At a takeover today |
+| --- | --- | --- | --- |
+| A builder that dials in on its own: `reverse_initiator`, its key in `authorized_builder_keys` | a MacBook; the test's builder | nothing durable. The scheduler learns its systems and features at registration, in memory (`Scheduler.on_store_added`) | it dials the new holder after its reconnect delay, 1 s to 60 s. A build that reaches the new holder first fails at once with "missing system features" (in the test the builder came 6.7 s before the client) |
+| A pool machine: `provisioning.pools` (vivarium, EC2, GitHub Actions, Kubernetes) | not sg1 | a row per machine in `PynixdProvisionedInstance`, in the shared database, with its join token's hash | the new holder's `Provisioner.reconcile` ends every live row as an orphan, and a clean stop ends every row (`Provisioner.run`). `join` refuses a row that registered once (`set_registered`: `registeredAtMs IS NULL`). The owner tag is the host name unless `provisioning.owner` is set, so the two instances tag machines differently |
+| A build pod: `BuildPodStore`, `nixkube.buildPods` | sg1 | for one attempt of one build: a token and a claim in memory (`pod_tokens.py`), a `run` label new in each process, an owner reference to central's pod (`build_pods.py`) | Kubernetes deletes the old holder's pods with its pod, and the new holder's `BuildPodStore.sweep` deletes every pod of another run. The build runs again in a new pod: Question 3's A |
+
+So on sg1 a takeover already does what was decided: each running build starts again, and costs the time it had
+run. The other two kinds lose more than that, and each fix is a change to what central keeps across processes:
+
+1. **A builder that dials in on its own.** The fix chosen on 2026-12-23: central writes what each such builder
+   offered to the store database, with the time it last saw it, and a new holder holds a build for those
+   platforms until the builder dials, or until an expiry. It adds a table and a timer, and a seeded platform needs
+   a deadline that the in-memory dynamic platforms do not have (they never expire). Not designed in detail yet.
+2. **A pool machine.** The fix chosen on 2026-12-23, on the wrong premise that sg1 runs pool machines: a clean stop
+   leaves the machines, a new holder adopts the live rows, and a machine that does not register again within a set
+   time is ended. It changes the provisioner's ownership model: one owner tag for the pair, a join that accepts a
+   registered row once after adoption, `left()` and the shutdown that leave rows under a lease, and the `restart`
+   phase of `tests.provisioning`, which asserts the opposite. Not designed in detail yet.
+3. **A build pod.** Keeping a running build across a takeover is Question 3's C: the attempt, its token and its
+   claim in the database, the pod owned by something that outlives one central pod, and a way to match the
+   client's retried request to the running pod. Not proposed.
+
+nixkube's central does not run the HA shape yet. Read from `nixkube/kubenix/pynixd.nix`, three changes are needed:
+
+- `replicas = 1` becomes 2.
+- The `readinessProbe` reads `/healthz`, which a standby answers with 200, so the Service would send clients to
+  the standby. HA needs `/readyz`.
+- The `startupProbe` also reads `/healthz`. A standby passes it at once, which is right: a startup probe ends at its
+  first success, so it cannot cover a standby's store open (see "Start" above).
+
+Its probes run every 10 s with a failure threshold of 6. So a client sees a takeover later than the test's haproxy
+does, which checks each second: up to 10 s after the new holder's `/readyz` answers 200, and up to 60 s more while
+the Service still lists an old holder whose node went away. The default `unreachable_wait` of 600 s covers both.
+
+One change from this work stays inside the present design: a configured store whose start failed to connect (the
+client of `cold-start`) holds a build up to its `unreachable_wait`, by the rules that already hold for an unhealthy
+store (`Placer._start_waits`).
+
 ## What to expect where
 
 Each cell says how it is known: **measured** (a run, with its date), **read** (code or documentation), or
