@@ -220,6 +220,9 @@ class Lease:
                             sent = time.monotonic()
                             with translated():
                                 row = await (await conn.execute(_RENEW, params)).fetchone()
+                            if (took := time.monotonic() - sent) > self.timing.renew:
+                                # Before a loss: the deadline then had less than `ttl - renew` left.
+                                log.warning("lease_renew_slow", holder=self.holder, epoch=epoch, seconds=round(took, 1))
                         except DatabaseError:
                             log.warning(
                                 "lease_renew_failed", epoch=epoch, remaining=round(self.remaining(), 1), exc_info=True

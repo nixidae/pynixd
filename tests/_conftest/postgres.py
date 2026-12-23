@@ -111,6 +111,11 @@ def running_cluster() -> Iterator[PostgresCluster]:
                 "listen_addresses=",
                 "-c",
                 "fsync=off",
+                # What a statement waited for: kept with the test logs below.
+                "-c",
+                "log_lock_waits=on",
+                "-c",
+                "log_min_duration_statement=1000",
             ],
             stdout=subprocess.DEVNULL,
             stderr=server_log,
@@ -129,6 +134,9 @@ def running_cluster() -> Iterator[PostgresCluster]:
         except subprocess.TimeoutExpired:
             server.kill()
             server.wait()
+        logs = Path(os.environ.get("PYNIXD_TEST_LOG_DIR", "/tmp/pynixd-logs"))
+        logs.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / "server.log", logs / f"postgres-{server.pid}.log")
         shutil.rmtree(root, ignore_errors=True)
 
 
