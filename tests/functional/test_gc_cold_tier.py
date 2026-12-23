@@ -7,12 +7,13 @@ deleted path comes back.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import TYPE_CHECKING
 
 import anyio
 import botocore.session
 import pytest
+from botocore.credentials import Credentials
 
 from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.ids import StoreId
@@ -546,3 +547,95 @@ async def test_a_path_the_bucket_lost_stays(tmp_path: Path, monkeypatch: pytest.
             else:
                 assert {str(path) for path in first.store_paths} == {lab.stale, lab.parent, lab.child}
                 assert lab.parent not in await _valid(lab.store_path)
+
+
+async def _age_record(tier: ColdTier, paths: set[str]) -> None:
+    """Record *paths* as covered long ago: a row as new as the bucket's answer stays."""
+    await tier._db().held_by.record(tier.cold.held_key, paths, 1)
+
+
+async def _until_covered(tier: ColdTier, paths: set[str], covered: set[str]) -> None:
+    with anyio.fail_after(60):
+        while await tier.covered(paths) != covered:
+            await anyio.sleep(0.05)  # the record sends no event
+
+
+async def _read(tier: ColdTier, path: str) -> None:
+    async with aclosing(tier.cold.read_nar(StorePath(path), 0)) as chunks:
+        async for _ in chunks:
+            pass
+
+
+@pytest.mark.parametrize("lost", ["narinfo", "nar"])
+async def test_a_read_that_finds_a_path_lost_corrects_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """With no `gc_cold_verify`: the read drops the row, so the pass keeps the path the record would have let go."""
+    lab = await _lab(tmp_path)
+    paths = {lab.parent, lab.child, lab.stale}
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _pynixd(lab, tmp_path, bucket.endpoint, verify=False) as (server, tier):
+            await tier.upload_closure({StorePath(lab.parent), StorePath(lab.stale)})
+            await _age_record(tier, paths)
+            narinfo = await tier.cold.get_narinfo(StorePath(lab.parent))
+            assert narinfo is not None
+            key = narinfo.url if lost == "nar" else f"{StorePath(lab.parent).hash_part()}.narinfo"
+            s3 = botocore.session.get_session().create_client(
+                "s3", endpoint_url=bucket.endpoint, region_name="us-east-1"
+            )
+            s3.delete_object(Bucket="cache", Key=key)
+            assert await tier.covered(paths) == paths
+            with pytest.raises(NarGone):
+                await _read(tier, lab.parent)
+            await _until_covered(tier, paths, {lab.child, lab.stale})
+            deleted = await Collector(server.ctx).run(PynixdGCAction.EXECUTE)
+    assert {str(path) for path in deleted.store_paths} == {lab.stale}
+    assert {lab.parent, lab.child} <= await _valid(lab.store_path)
+
+
+async def test_a_refused_read_says_nothing_about_the_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 403 is about the credentials: a rotated key must not empty the record."""
+    lab = await _lab(tmp_path)
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _pynixd(lab, tmp_path, bucket.endpoint, verify=False) as (_server, tier):
+            await tier.upload_closure({StorePath(lab.stale)})
+            await _age_record(tier, {lab.stale})
+            narinfo = await tier.cold.get_narinfo(StorePath(lab.stale))
+            assert narinfo is not None
+            assert tier.cold.losses is not None
+            seen: list[str] = []
+            monkeypatch.setattr(tier.cold.losses, "missing", seen.append)
+            monkeypatch.setattr(tier.cold.bucket, "credentials", Credentials("rotated", "rotated"))
+            assert await tier.cold.get_narinfo(StorePath(lab.stale)) is None
+            with pytest.raises(NarGone) as gone:
+                async with aclosing(tier.cold.stream_nar(narinfo)) as chunks:
+                    async for _ in chunks:
+                        pass
+            assert gone.value.status == 403
+            assert seen == []
+
+
+@pytest.mark.parametrize("found_by", ["read", "verify"])
+async def test_a_lost_path_goes_up_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found_by: str) -> None:
+    """The local store still has it, so the uploader the server runs puts it back, with no pressure and no restart."""
+    lab = await _lab(tmp_path)
+    dead = {lab.stale, lab.parent, lab.child}
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _pynixd(lab, tmp_path, bucket.endpoint, workers=2) as (server, tier):
+            uploader = server.cold_uploader
+            assert uploader is not None
+            await _cover(uploader, dead)
+            await _age_record(tier, dead)
+            s3 = botocore.session.get_session().create_client(
+                "s3", endpoint_url=bucket.endpoint, region_name="us-east-1"
+            )
+            s3.delete_object(Bucket="cache", Key=f"{StorePath(lab.stale).hash_part()}.narinfo")
+            assert not await tier.cold.holds(StorePath(lab.stale))
+            if found_by == "read":
+                assert await tier.cold.get_narinfo(StorePath(lab.stale)) is None
+            else:
+                assert (await Collector(server.ctx).run(PynixdGCAction.EXECUTE)).store_paths == set()
+            with anyio.fail_after(60):
+                while not await tier.cold.holds(StorePath(lab.stale)):
+                    await anyio.sleep(0.05)  # a bucket sends no event
+            await _until_covered(tier, dead, dead)

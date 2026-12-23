@@ -1,12 +1,12 @@
 # Reusable Wire Types
 
-Shared types used as fields within requests and responses. These are not protocol operations themselves — they are `WireModel` or `WireString` subclasses that appear as field types in the operations above.
+Shared types used as fields within requests and responses. These are not protocol operations themselves: they are wire scalars or `WireModel` subclasses that appear as field types in the operations above.
 
 ---
 
-## WireString Types
+## Wire scalars
 
-Single length-prefixed UTF-8 strings on the wire.
+Single length-prefixed strings on the wire.
 
 ### StorePath
 

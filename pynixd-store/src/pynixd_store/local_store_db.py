@@ -50,7 +50,7 @@ from .store_layout import StoreLayout
 from .store_path import StorePath
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
     from pathlib import Path
 
@@ -58,11 +58,12 @@ if TYPE_CHECKING:
 
     from .background import Background
     from .database import SyncSession
+    from .root_labels import LabeledRoot
     from .sql import Statements
 
 log = structlog.get_logger(__name__)
 
-__all__ = ["DatabaseError", "LocalStoreDB", "RootAttribution", "Session", "SyncReader"]
+__all__ = ["DatabaseError", "LocalStoreDB", "RootStorage", "RootsReport", "Session", "SyncReader"]
 
 
 MarkKind = Literal["runtime", "build"]
@@ -77,9 +78,9 @@ around refreshes its head and never its build closure. Issue #65.
 """
 
 
-@dataclass(frozen=True)
-class RootAttribution:
-    """One root's storage: full and exclusive path counts and bytes.
+@dataclass(frozen=True, slots=True)
+class RootStorage:
+    """The storage of a root, or of several together: full and exclusive path counts and bytes.
 
     Full counts everything the root keeps alive, shared or not;
     exclusive counts what no other root reaches. Both close over the
@@ -87,11 +88,35 @@ class RootAttribution:
     collection decisions instead of telling a second story.
     """
 
-    label: str
-    full_paths: int
-    full_bytes: int
-    exclusive_paths: int
-    exclusive_bytes: int
+    full_paths: int = 0
+    full_bytes: int = 0
+    exclusive_paths: int = 0
+    exclusive_bytes: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RootAttribution:
+    root: LabeledRoot
+    storage: RootStorage
+
+
+@dataclass(frozen=True, slots=True)
+class GroupAttribution:
+    """The storage of the roots of one group together."""
+
+    name: str
+    roots: int
+    since: int | None
+    """When its oldest root appeared."""
+    storage: RootStorage
+
+
+@dataclass(frozen=True, slots=True)
+class RootsReport:
+    roots: list[RootAttribution]
+    groups: list[GroupAttribution]
+    selected: RootStorage
+    """What goes dead without the selected roots: the exclusive counts alone."""
 
 
 _DEFAULT_REFERENCE_FLUSH_INTERVAL = 5.0
@@ -423,62 +448,88 @@ class LocalStoreDB:
             log.debug("query_paths_not_referenced_since_failed", exc_info=True)
             return None
 
-    async def query_roots_report(self, labeled: list[tuple[str, list[str]]]) -> list[RootAttribution] | None:
-        """Full and exclusive storage per labeled root, exact.
+    async def query_roots_report(
+        self,
+        roots: Sequence[LabeledRoot],
+        *,
+        selected: Collection[LabeledRoot] = (),
+        progress: Callable[[int, int], Awaitable[None]] | None = None,
+    ) -> RootsReport | None:
+        """Full and exclusive storage per root and per group, and what only *selected* roots keep; exact.
 
-        Labels sharing a seed set compute one closure; a path reachable
-        from exactly one label counts exclusive to it. The counting runs
-        through one integer counter per valid path in a temp table --
-        pairs would work but store an order of magnitude more -- and the
-        table drops with the connection. Read-only throughout: the temp
-        schema is the only thing written, and it never leaves the session.
-        ``None`` when the database cannot answer.
+        Roots sharing a seed set compute one closure. A temp table holds, per
+        valid path, the one root and the one group that reached it, or that
+        several did; it drops with the connection, and nothing else is
+        written. A root's exclusive bytes are what no other root reaches, a
+        group's what no root outside it reaches. *progress* gets how many
+        closures of how many are done. ``None`` when the database cannot
+        answer.
         """
         if not self.active:
             return None
-        groups: dict[tuple[str, ...], list[str]] = {}
-        for label, seed_paths in labeled:
-            key = tuple(sorted(set(seed_paths)))
-            if key:
-                groups.setdefault(key, []).append(label)
-        if not groups:
-            return []
+        by_seeds: dict[frozenset[str], list[int]] = {}
+        for index, root in enumerate(roots):
+            if root.seeds:
+                by_seeds.setdefault(root.seeds, []).append(index)
+        names = sorted({root.group for root in roots if root.seeds})
+        numbers = {name: number for number, name in enumerate(names, start=1)}
+        if not by_seeds:
+            return RootsReport([], [], RootStorage())
+        chosen = set(selected)
+        steps = len(by_seeds) + len(names)
         try:
             async with self.connection() as db:
                 try:
                     await db.execute(self.sql.liveness.create_root_hits)
                     await db.execute(self.sql.liveness.fill_root_hits)
-                    full: dict[tuple[str, ...], tuple[int, int]] = {}
-                    for seeds in groups:
-                        params = (self.sql.codec.path_set(seeds),)
-                        counts = await db.fetchone(self.sql.liveness.root_full_counts, params)
-                        full[seeds] = (int(counts[0]), int(counts[1])) if counts is not None else (0, 0)
+                    full: dict[int, tuple[int, int]] = {}
+                    for done, (seeds, sharing) in enumerate(by_seeds.items()):
+                        if progress is not None:
+                            await progress(done, steps)
+                        path_set = self.sql.codec.path_set(sorted(seeds))
+                        full |= dict.fromkeys(sharing, await self._root_full(db, seeds))
+                        # A number for one owner; 0 when the roots that share these seeds differ.
+                        owner = sharing[0] + 1 if len(sharing) == 1 else 0
+                        groups = {numbers[roots[index].group] for index in sharing}
+                        group = groups.pop() if len(groups) == 1 else 0
+                        alone = int(all(roots[index] in chosen for index in sharing))
                         await db.execute(
-                            self.sql.liveness.mark_root_hits, (len(groups[seeds]), self.sql.codec.path_set(seeds))
+                            self.sql.liveness.mark_root_hits, (owner, owner, group, group, alone, alone, path_set)
                         )
-                    report: list[RootAttribution] = []
-                    for seeds, labels in groups.items():
-                        counts = await db.fetchone(
-                            self.sql.liveness.root_exclusive_counts, (self.sql.codec.path_set(seeds),)
-                        )
-                        exclusive = (int(counts[0]), int(counts[1])) if counts is not None else (0, 0)
-                        for label in labels:
-                            report.append(
-                                RootAttribution(
-                                    label=label,
-                                    full_paths=full[seeds][0],
-                                    full_bytes=full[seeds][1],
-                                    exclusive_paths=exclusive[0],
-                                    exclusive_bytes=exclusive[1],
-                                )
-                            )
-                    return report
+                    own = await self._exclusive(db, self.sql.liveness.exclusive_by_root)
+                    together = await self._exclusive(db, self.sql.liveness.exclusive_by_group)
+                    only = await self._exclusive(db, self.sql.liveness.exclusive_to_selected)
+                    rows = [
+                        RootAttribution(roots[index], RootStorage(*full[index], *own.get(index + 1, (0, 0))))
+                        for index in sorted(full)
+                    ]
+                    grouped: list[GroupAttribution] = []
+                    for done, name in enumerate(names, start=len(by_seeds)):
+                        if progress is not None:
+                            await progress(done, steps)
+                        members = [root for root in roots if root.seeds and root.group == name]
+                        union = frozenset[str]().union(*(root.seeds for root in members))
+                        storage = RootStorage(*await self._root_full(db, union), *together.get(numbers[name], (0, 0)))
+                        dated = [root.since for root in members if root.since is not None]
+                        grouped.append(GroupAttribution(name, len(members), min(dated, default=None), storage))
+                    freed = only.get(1, (0, 0))
+                    return RootsReport(rows, grouped, RootStorage(exclusive_paths=freed[0], exclusive_bytes=freed[1]))
                 finally:
                     with suppress(Exception):
                         await db.execute(self.sql.liveness.drop_root_hits)
         except DatabaseError:
-            log.debug("query_roots_report_failed", exc_info=True)
+            log.warning("query_roots_report_failed", exc_info=True)
             return None
+
+    async def _root_full(self, db: Session, seeds: Iterable[str]) -> tuple[int, int]:
+        """The paths and bytes the closure of *seeds* holds."""
+        counts = await db.fetchone(self.sql.liveness.root_full_counts, (self.sql.codec.path_set(sorted(seeds)),))
+        return (0, 0) if counts is None else (int(counts[0]), int(counts[1]))
+
+    @staticmethod
+    async def _exclusive(db: Session, statement: str) -> dict[int, tuple[int, int]]:
+        """An ``exclusive_*`` statement's paths and bytes, by number."""
+        return {int(number): (int(paths), int(size)) for number, paths, size in await db.fetchall(statement)}
 
     async def query_closure(
         self, paths: Iterable[str], *, keep_derivations: bool, keep_outputs: bool, keep_produced: bool

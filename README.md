@@ -8,17 +8,10 @@ A Nix daemon in Python. pynixd speaks the daemon protocol to every Nix client:
 `nix build` on the machine, `ssh-ng://` remote builds, and other pynixd
 instances.
 
-Beside the machine's nix-daemon, pynixd relays store writes and builds to it
-and schedules builds across machines. On a store of its own, pynixd is the
+Beside the machine's nix-daemon, pynixd relays store operations to it and
+schedules builds across machines. On a store of its own, pynixd is the
 whole daemon: store database, sandbox, builds and garbage collection, all in
 Python, with no nix-daemon.
-
-## nixidae
-
-`pynixd` is the daemon-service project of the nixidae monorepo, beside huggorm
-and pynix. It stays a standalone package and Nix project, and nixidae exports
-it to its own repository. [pynixd in nixidae](docs/umbrella.md) gives the
-ownership boundary and the compatibility contract.
 
 ## Features
 
@@ -60,4 +53,4 @@ ownership boundary and the compatibility contract.
 
 ## License
 
-MIT
+Apache-2.0, in [LICENSE](LICENSE).

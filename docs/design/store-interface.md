@@ -1,9 +1,10 @@
 # The store interface: Nix's methods on every store
 
-Status: built (nixidae/nixidae#1844), proposed 2026-12-04. `store-architecture.md`
+Status: built, proposed 2026-12-04. nixidae/nixidae#1844 is still open. `store-architecture.md`
 then replaced `LocalDBStore`: an engine store and a relay stand where this
 page names it, and `EngineWrites` and `RelayWrites` where it names
-`WriteRouter`.
+`WriteRouter`. "Today", the line numbers and the counts are of the proposal's
+date.
 It is the middle layer that `store-engine.md` names `StoreInterface`. The
 bucket-backed store (nixidae/nixidae#1845) and a FUSE view (nixidae/nixidae#1846)
 are the two consumers it is sized for.
@@ -192,7 +193,7 @@ Nix's `Store::addMultipleToStore` does.
 
 The design is right when this table is small and has no exception.
 
-| | bucket store (#1845) | FUSE view (#1846) |
+| | bucket store (nixidae/nixidae#1845) | FUSE view (nixidae/nixidae#1846) |
 | --- | --- | --- |
 | reads (`is_valid_path` to `query_closure_with_info`) | implements | uses |
 | `read_nar` | implements | uses; needs the NAR parser below |
@@ -203,7 +204,7 @@ The design is right when this table is small and has no exception.
 | `local_builder` | `None` | not used |
 
 Both consumers need a NAR parser that gives entries one at a time:
-nixidae/nixidae#1843 for the checks on an add, #1846 for a listing. That
+nixidae/nixidae#1843 for the checks on an add, nixidae/nixidae#1846 for a listing. That
 parser belongs to `pynixd-store`, beside `nar_fs`.
 
 ## The steps
@@ -232,4 +233,4 @@ parity and the differential suite prove that no answer moved.
    `execution.py` lists the plain methods it calls, and the test fakes
    implement them.
 
-The bucket store work (nixidae/nixidae#1840 to #1845) starts after step 7.
+The bucket store work (nixidae/nixidae#1840 to nixidae/nixidae#1845) starts after step 7.

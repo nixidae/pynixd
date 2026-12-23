@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
+    from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.build_stats import DerivationIdentity
 
@@ -162,6 +163,7 @@ class StatsTestStore(LocalStore):
         raise_on_error: bool = False,
         skip_probe: bool = False,
         keep_logs: bool = False,
+        sink: LogSink | None = None,
     ) -> Any:
         return await super().call(
             request,
@@ -169,6 +171,7 @@ class StatsTestStore(LocalStore):
             raise_on_error,
             skip_probe=skip_probe,
             keep_logs=keep_logs,
+            sink=sink,
         )
 
 

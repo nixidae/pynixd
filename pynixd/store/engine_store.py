@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.add import ImportSettings
+    from pynixd_store.collect import OnDelete
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import SyncReader
     from pynixd_store.source import Source
@@ -148,6 +149,10 @@ class EngineStore(Store):
         self._big_locks: list[int] = []
         #: Held for each write of :data:`unclean.MARKER`; ``None`` while this store keeps no marker.
         self._marker_lock: anyio.Lock | None = None
+        #: This process is a hand-over's successor: the marker it finds is its predecessor's heartbeat, not a crash.
+        self.predecessor_runs = False
+        #: This process drains for a successor, which keeps the marker: a crash of the machine stays visible.
+        self.successor_runs = False
         #: The store's ``auto-optimise-store``, read at :meth:`start`: the handshake asks it with no wait.
         self._optimises = False
         # `min-free` measures this machine's disk, which holds none of a bucket store's paths.
@@ -696,7 +701,7 @@ class EngineStore(Store):
         """QuerySubstitutablePathInfos over the goals' queue (:func:`substitutable.substitutable_path_infos`)."""
         return await substitutable.substitutable_path_infos(self.substitution_queue, request)
 
-    async def delete_dead(self, paths: list[str]) -> DeadDeleted:
+    async def delete_dead(self, paths: list[str], on_delete: OnDelete | None = None) -> DeadDeleted:
         """:meth:`PolicyGcStore.delete_dead` on the engine: one CollectGarbage request, its links pruned as the paths die.
 
         Not groups of 100 with a bisect of each refusal, as a Nix daemon needs: one Nix call over a whole batch
@@ -715,7 +720,7 @@ class EngineStore(Store):
             obsolete3=0,
         ).with_both_shapes()
         try:
-            response = await self.router.collect_garbage(request, links=LinksCleanup.DYING)
+            response = await self.router.collect_garbage(request, links=LinksCleanup.DYING, on_delete=on_delete)
             return DeadDeleted(frozenset(str(path) for path in response.paths_deleted), response.bytes_freed, False)
         except PynixdError:
             # A failed unlink stops the collection with the paths before it gone, as Nix's does.
@@ -1002,7 +1007,7 @@ class EngineStore(Store):
         """After a run with no clean stop, the paths it registered last are hashed again (:mod:`pynixd_store.unclean`)."""
         state_dir = self.layout.state_dir
         last = await anyio.to_thread.run_sync(unclean.last_heartbeat, state_dir)
-        if last is not None:
+        if last is not None and not self.predecessor_runs:
             since = max(0, last - unclean.WRITEBACK_MARGIN)
             started = time.monotonic()
             removed, kept = await self.engine.check_after_unclean_stop(since)
@@ -1033,9 +1038,9 @@ class EngineStore(Store):
                     log.exception("unclean_marker_not_written", store_id=str(self.store_id))
 
     async def close(self) -> None:
-        """Close the SQLite databases, and let go of the big lock. A clean stop: the marker goes."""
+        """Close the SQLite databases, and let go of the big lock. A clean stop: the marker goes, unless a successor runs."""
         lock, self._marker_lock = self._marker_lock, None
-        if lock is not None:
+        if lock is not None and not self.successor_runs:
             with anyio.CancelScope(shield=True):
                 async with lock:
                     await anyio.to_thread.run_sync(unclean.clear, self.layout.state_dir)

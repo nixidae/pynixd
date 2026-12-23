@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Set as AbstractSet
     from contextlib import AbstractAsyncContextManager
 
+    from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.signature import Signature
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.store_path import StorePath
@@ -407,8 +408,9 @@ class DaemonStore(
         raise_on_error: bool = False,
         skip_probe: bool = False,
         keep_logs: bool = False,
+        sink: LogSink | None = None,
     ) -> Any:
-        """Send a wire request over a pooled connection."""
+        """Send a wire request over a pooled connection. *sink* gets the log lines in place of the session's client."""
         if not skip_probe:
             await self.probe()
 
@@ -428,6 +430,8 @@ class DaemonStore(
                         raise_on_error=raise_on_error,
                         keep_logs=keep_logs,
                     )
+                    if sink is not None:
+                        call = functools.partial(call, sink=sink)
                     if not _downloads(request):
                         return await call()
                     whole_read.deadline = math.inf

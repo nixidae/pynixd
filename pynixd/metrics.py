@@ -646,6 +646,11 @@ COLD_UPLOAD_FAULTS = Counter(
     ["kind"],  # transient, permanent
 )
 
+COLD_LOST = Counter(
+    "pynixd_cold_lost_total",
+    "Paths the record said the cold tier held and its bucket did not have",
+)
+
 # One while the tier has stopped uploading: refusals across many paths, so the bucket or its credentials
 # are wrong. The collector then deletes only what is already covered.
 COLD_STOPPED = Gauge(
@@ -659,6 +664,21 @@ COLD_STOPPED = Gauge(
 GC_LAST_SUCCESS = Gauge(
     "pynixd_gc_last_success_timestamp_seconds",
     "When a garbage collection pass last finished, in unix seconds",
+)
+
+GC_STORE_USED_BYTES = Gauge(
+    "pynixd_gc_store_used_bytes",
+    "What the high watermark reads: bytes used on the store's file system, or in its bucket",
+)
+
+GC_STORE_CAPACITY_BYTES = Gauge(
+    "pynixd_gc_store_capacity_bytes",
+    "The size of the store's file system, or its bucket_capacity",
+)
+
+GC_BUCKET_STRAY_BYTES = Gauge(
+    "pynixd_gc_bucket_stray_bytes",
+    "Bytes in the store's bucket that no path names, such as build logs; the collector cannot free them",
 )
 
 # Consecutive liveness agreements the mirror filed. A divergence resets it

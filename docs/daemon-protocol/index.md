@@ -24,7 +24,7 @@ the outermost message boundary, then re-raise the original exception. Events
 contain message type, protocol version, operation (when known), reader ID, and
 exception type; they never include raw wire payload data.
 
-[nix-protocol]: https://github.com/NixOS/nix/blob/master/src/libstore/build/worker-protocol.hh
+[nix-protocol]: https://github.com/NixOS/nix/blob/master/src/libstore/include/nix/store/worker-protocol.hh
 
 ## How it works
 
@@ -60,11 +60,11 @@ Class variables (`ClassVar[T]`) are **skipped** by default — they hold protoco
 
 Nested `WireModel` fields are serialized **inline** — the child's fields are written directly into the parent's wire stream with no length prefix. This matches the Nix daemon's flat wire format.
 
-### `WireString` — single string on the wire
+### Wire scalars — single string on the wire
 
-Some types are represented as a **single length-prefixed UTF-8 string** on the wire — `StorePath` (`"/nix/store/hash-name"`), `Signature` (`"name:base64sig"`), `DerivedPath` (`"drv!out"`), etc. These inherit from `WireString`, which overrides `to_writer`/`from_reader` to read/write the whole object as one string.
+Some types are a **single length-prefixed string** on the wire: `StorePath` (`"/nix/store/hash-name"`), `Signature` (`"name:base64sig"`), `DerivedPath` (`"drv!out"`), `DrvOutput`, `ContentAddress` and `NARHash`. They are plain values, not models. The codec accepts any class with the methods of `WireScalarLike`, and `from_wire` parses the string. Most of them subclass `WireScalar`, which is a `str`.
 
-Multi-field `WireString` subclasses (like `Signature` and `DrvOutput`) override `from_str`/`to_str` to parse/format with delimiters.
+`WireString` does the same for a Pydantic model: a subclass overrides `from_str` and `to_str`. The package has the base class and no type that uses it.
 
 ### `WireRequest` / `WireResponse` — operation envelopes
 
@@ -88,7 +88,7 @@ class BuildDerivationRequest(WireRequest):
 
     drv_path: StorePath
     derivation: BasicDerivation
-    build_mode: int
+    build_mode: BuildMode
 
 
 class BuildDerivationResponse(WireResponse):
@@ -109,11 +109,11 @@ The serialization engine maps Python types to wire primitives:
 | `list[T]` | `uint64` count, then N elements |
 | `set[T]` | `uint64` count, then N elements |
 | `dict[K, V]` | `uint64` count, then N key-value pairs |
-| `Optional[T]` | same as `T` (absent/none is context-dependent) |
-| `WireString` subclass | single length-prefixed string |
+| `T \| None` | same as `T` (absent/none is context-dependent) |
+| wire scalar | single length-prefixed string |
 | `WireModel` subclass | inline field-by-field |
 
-Special case: `Optional[StorePath]` writes `""` for `None` — this is Nix's convention for an absent deriver field.
+Special case: `StorePath | None`, or any other wire scalar, writes `""` for `None`. This is Nix's convention for an absent deriver field.
 
 ## Version constraints
 

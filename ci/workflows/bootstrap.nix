@@ -60,19 +60,22 @@ rec {
       "root"
       "runner"
     ];
-    # lillecarl is the cache this repository pushes docs to. nixkube's is
+    # nixidae is the cache that nixidae's sources push to, and lillecarl holds
+    # what they pushed before it. nixkube's is
     # here because the test suite names it as a substituter of its own, in
     # `tests/_conftest/nix_config.py`, so a job that cannot read it builds
     # from source what a cache already holds.
     trusted-public-keys = [
       "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
       "nixkube.cachix.org-1:H8UE0jlI9pxHexK/NhDmEoLDarJXp1WTymQrsajlh7M="
+      "nixidae.cachix.org-1:uCaVnitr9gF6HEQsBCFO7nAFaTpKMq9kiIFFvmh1tuA="
       "lillecarl.cachix.org-1:NN/LLMg7mbyvZCu32Qlo8LpSHqNw7Rr3VBCEYQvRpT0="
     ];
     substituters = [
       "https://cache.nixos.org?priority=1"
       "https://nixkube.cachix.org?priority=2"
-      "https://lillecarl.cachix.org?priority=3"
+      "https://nixidae.cachix.org?priority=3"
+      "https://lillecarl.cachix.org?priority=4"
     ];
   };
 

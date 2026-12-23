@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final
 
 from ..db_migrations import BUCKET_NAR_TABLE as T
+
+OBJECT_BLOCK: Final = 4096
+"""What an object's size rounds up to in :attr:`BucketNarSql.usage`. Ceph RGW checks a quota against sizes rounded this way."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +27,10 @@ class BucketNarSql:
     """``path``: the row goes."""
     unfinished: str
     """``(path, url)`` of each row whose path is not valid, by path."""
+    usage: str
+    """``(objects, bytes)`` of every stored NAR object, each counted once, and of a narinfo per row."""
+    holders: str
+    """A path set: ``(path, url, fileSize, rows)`` of each stored row in it; ``rows`` is how many paths name the object."""
 
 
 SQLITE = BucketNarSql(
@@ -42,6 +50,16 @@ WHERE path = :path
     unfinished=f"""
 SELECT b.path, b.url FROM {T} b WHERE NOT EXISTS (SELECT 1 FROM ValidPaths v WHERE v.path = b.path) ORDER BY b.path
 """,
+    usage=f"""
+SELECT count(*) + coalesce(sum(n.paths), 0),
+       coalesce(sum((n.size + {OBJECT_BLOCK - 1}) / {OBJECT_BLOCK}), 0) * {OBJECT_BLOCK}
+       + coalesce(sum(n.paths), 0) * {OBJECT_BLOCK}
+FROM (SELECT max(fileSize) AS size, count(*) AS paths FROM {T} WHERE fileSize IS NOT NULL GROUP BY url) n
+""",
+    holders=f"""
+SELECT b.path, b.url, b.fileSize, (SELECT count(*) FROM {T} o WHERE o.url = b.url) FROM {T} b
+WHERE b.fileSize IS NOT NULL AND b.path IN (SELECT value FROM json_each(:paths))
+""",
 )
 
 POSTGRES = BucketNarSql(
@@ -60,5 +78,15 @@ WHERE path = %(path)s
     forget=f"DELETE FROM {T} WHERE path = %(path)s",
     unfinished=f"""
 SELECT b.path, b.url FROM {T} b WHERE NOT EXISTS (SELECT 1 FROM ValidPaths v WHERE v.path = b.path) ORDER BY b.path
+""",
+    usage=f"""
+SELECT count(*) + coalesce(sum(n.paths), 0),
+       coalesce(sum((n.size + {OBJECT_BLOCK - 1}) / {OBJECT_BLOCK}), 0) * {OBJECT_BLOCK}
+       + coalesce(sum(n.paths), 0) * {OBJECT_BLOCK}
+FROM (SELECT max(fileSize) AS size, count(*) AS paths FROM {T} WHERE fileSize IS NOT NULL GROUP BY url) n
+""",
+    holders=f"""
+SELECT b.path, b.url, b.fileSize, (SELECT count(*) FROM {T} o WHERE o.url = b.url) FROM {T} b
+WHERE b.fileSize IS NOT NULL AND b.path IN (SELECT unnest(%(paths)s::text[]))
 """,
 )

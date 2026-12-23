@@ -53,7 +53,11 @@ class LivenessSql:
     """One root's closure over references and derivers: :attr:`live_set` at Nix's default settings.
     The report runs it once per distinct seed set."""
     mark_root_hits: str
-    root_exclusive_counts: str
+    """Counts a closure for one root, its group and the what-if: each column keeps the one number that reached
+    the path, and ``0`` once another did."""
+    exclusive_by_root: str
+    exclusive_by_group: str
+    exclusive_to_selected: str
     drop_root_hits: str
 
     def edges(self, *, keep_derivations: bool, keep_outputs: bool, keep_produced: bool, build_trace: bool) -> str:
@@ -100,6 +104,20 @@ _SQLITE_ROOT_CLOSURE_OF_SEEDS = """
     )
     SELECT id FROM closure
 """
+
+
+def _hits(column: str, mark: str) -> str:
+    """The new value of *column* of a path a closure reached: *mark*, taken twice, is the number that reached it."""
+    return f"{column} = CASE WHEN {column} IS NULL OR {column} = {mark} THEN {mark} ELSE 0 END"
+
+
+def _exclusive(column: str, size: str) -> str:
+    """The paths and bytes that one number of *column* alone reached, per number."""
+    return (
+        f"SELECT h.{column}, COUNT(*), COALESCE({size}, 0) FROM _pynixd_root_hits h "
+        f"JOIN ValidPaths v ON v.id = h.id WHERE h.{column} > 0 GROUP BY h.{column}"
+    )
+
 
 SQLITE = LivenessSql(
     live_set=_SQLITE_CLOSURE.format(
@@ -153,17 +171,18 @@ ON CONFLICT (id) DO UPDATE SET
     updatedAt = unixepoch()
 """,
     read_streak=f"SELECT agreements, divergences, checks, live, updatedAt FROM {LIVENESS_STREAK_TABLE} WHERE id = 1",
-    create_root_hits="CREATE TEMP TABLE _pynixd_root_hits(id INTEGER PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0)",
+    create_root_hits="CREATE TEMP TABLE _pynixd_root_hits(id INTEGER PRIMARY KEY, root INTEGER, grp INTEGER, selected INTEGER)",
     fill_root_hits="INSERT INTO _pynixd_root_hits(id) SELECT id FROM ValidPaths",
     root_full_counts=(
         f"SELECT COUNT(*), COALESCE(SUM(narSize), 0) FROM ValidPaths WHERE id IN ({_SQLITE_ROOT_CLOSURE_OF_SEEDS})"
     ),
-    mark_root_hits=f"UPDATE _pynixd_root_hits SET n = n + ? WHERE id IN ({_SQLITE_ROOT_CLOSURE_OF_SEEDS})",
-    root_exclusive_counts=(
-        f"SELECT COUNT(*), COALESCE(SUM(v.narSize), 0) FROM ValidPaths v "
-        f"JOIN _pynixd_root_hits h ON h.id = v.id "
-        f"WHERE h.n = 1 AND v.id IN ({_SQLITE_ROOT_CLOSURE_OF_SEEDS})"
+    mark_root_hits=(
+        f"UPDATE _pynixd_root_hits SET {_hits('root', '?')}, {_hits('grp', '?')}, {_hits('selected', '?')} "
+        f"WHERE id IN ({_SQLITE_ROOT_CLOSURE_OF_SEEDS})"
     ),
+    exclusive_by_root=_exclusive("root", "SUM(v.narSize)"),
+    exclusive_by_group=_exclusive("grp", "SUM(v.narSize)"),
+    exclusive_to_selected=_exclusive("selected", "SUM(v.narSize)"),
     drop_root_hits="DROP TABLE _pynixd_root_hits",
 )
 
@@ -254,16 +273,17 @@ ON CONFLICT (id) DO UPDATE SET
     updatedAt = extract(epoch FROM now())::bigint
 """,
     read_streak=f"SELECT agreements, divergences, checks, live, updatedAt FROM {LIVENESS_STREAK_TABLE} WHERE id = 1",
-    create_root_hits="CREATE TEMP TABLE _pynixd_root_hits(id BIGINT PRIMARY KEY, n BIGINT NOT NULL DEFAULT 0)",
+    create_root_hits="CREATE TEMP TABLE _pynixd_root_hits(id BIGINT PRIMARY KEY, root BIGINT, grp BIGINT, selected BIGINT)",
     fill_root_hits="INSERT INTO _pynixd_root_hits(id) SELECT id FROM ValidPaths",
     root_full_counts=(
         f"SELECT COUNT(*), COALESCE(SUM(narSize), 0)::bigint FROM ValidPaths WHERE id IN ({_POSTGRES_ROOT_CLOSURE_OF_SEEDS})"
     ),
-    mark_root_hits=f"UPDATE _pynixd_root_hits SET n = n + %s WHERE id IN ({_POSTGRES_ROOT_CLOSURE_OF_SEEDS})",
-    root_exclusive_counts=(
-        f"SELECT COUNT(*), COALESCE(SUM(v.narSize), 0)::bigint FROM ValidPaths v "
-        f"JOIN _pynixd_root_hits h ON h.id = v.id "
-        f"WHERE h.n = 1 AND v.id IN ({_POSTGRES_ROOT_CLOSURE_OF_SEEDS})"
+    mark_root_hits=(
+        f"UPDATE _pynixd_root_hits SET {_hits('root', '%s::bigint')}, {_hits('grp', '%s::bigint')}, "
+        f"{_hits('selected', '%s::bigint')} WHERE id IN ({_POSTGRES_ROOT_CLOSURE_OF_SEEDS})"
     ),
+    exclusive_by_root=_exclusive("root", "SUM(v.narSize)::bigint"),
+    exclusive_by_group=_exclusive("grp", "SUM(v.narSize)::bigint"),
+    exclusive_to_selected=_exclusive("selected", "SUM(v.narSize)::bigint"),
     drop_root_hits="DROP TABLE _pynixd_root_hits",
 )

@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.query_missing import QueryMissingResponse
     from nix_daemon_protocol.signature import Signature
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
+    from pynixd_store.collect import OnDelete
     from pynixd_store.gc import GarbagePlanner
     from pynixd_store.source import Source
     from pynixd_store.store_path import StorePath
@@ -159,11 +160,12 @@ class PolicyGcStore(GcStore):
         """What PolicyGC reads of this store: its roots, its database, and the disk that holds its files."""
 
     @abstractmethod
-    async def delete_dead(self, paths: list[str]) -> DeadDeleted:
+    async def delete_dead(self, paths: list[str], on_delete: OnDelete | None = None) -> DeadDeleted:
         """Nix's ``DELETE_DEAD`` within *paths*: each one no root, temporary root or unnamed referrer needs.
 
         One collection for all of *paths*: the lock, the roots socket and the walk of the roots once. A path
         that something still needs stays, where ``DELETE_SPECIFIC`` would refuse the whole request.
+        *on_delete* gets each path once it is gone, and the client then gets no line per path.
         """
 
 

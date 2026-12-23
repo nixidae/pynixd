@@ -1,6 +1,6 @@
 # Nix Daemon Trusted-User Gating
 
-Source: `src/libstore/daemon.cc` in the Nix repo.
+Source: `src/libstore/daemon.cc` in Nix 2.35.
 
 ## Ops Requiring `trusted-users`
 
@@ -12,9 +12,10 @@ Source: `src/libstore/daemon.cc` in the Nix repo.
 | `VerifyStore` | `repair == true` | `"you are not privileged to repair paths"` |
 | `AddPermRoot` | always | `"you are not privileged to create perm roots"` |
 | `AddBuildLog` | always | `"you are not privileged to add logs"` |
-| `AddToStore` / `AddMultipleToStore` / `AddToStoreNar` | `dontCheckSigs == true` | silently downgraded to `false` for untrusted |
-| `SetOptions` | restricted settings (build-timeout, trusted substituters, etc.) | silently ignored for untrusted |
-| `FindRoots` | always | untrusted only sees permanent roots, not temp roots |
+| `AddMultipleToStore` / `AddToStoreNar` | `dontCheckSigs == true` | silently downgraded to `false` for untrusted |
+| `AddToStoreNar` | `ultimate == true` | silently downgraded to `false` for untrusted |
+| `SetOptions` | each setting but a few (`timeout`, `max-silent-time`, `connect-timeout`, substituters that `trusted-substituters` names, ...) | ignored for untrusted, with a warning |
+| `FindRoots` | always | untrusted sees every root, with `{censored}` in place of the names of temporary and runtime roots |
 
 ## Ops That Do NOT Require Trusted Status
 
@@ -24,8 +25,8 @@ All read queries (`IsValidPath`, `QueryPathInfo`, `QueryValidPaths`, `QuerySubst
 
 1. Daemon creates socket with mode `0666`
 2. Client connects → daemon calls `getPeerInfo(remote.get())` → `SO_PEERCRED` gets PID, UID, GID
-3. `authPeer(peer)` maps UID against `trusted-users` and `allowed-users` in nix.conf
-4. If neither list matches → connection rejected entirely
+3. `authPeer(peer)` matches the user and the group against `trusted-users` and `allowed-users` in nix.conf
+4. If neither list matches, or the group is `build-users-group` → connection rejected entirely
 5. If only `allowed-users` matches → `TrustedFlag = NotTrusted`
 6. If `trusted-users` matches → `TrustedFlag = Trusted`
 7. The `TrustedFlag` is passed to `performOp()` which gates operations per the table above

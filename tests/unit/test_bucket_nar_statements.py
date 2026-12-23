@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from pynixd_store import register
-from pynixd_store.bucket_nar_tables import BucketNar
+from pynixd_store.bucket_nar_tables import BucketNar, HeldObject
 
 if TYPE_CHECKING:
     from pynixd_store.local_store_db import LocalStoreDB
@@ -67,3 +67,28 @@ async def test_unfinished_rows_are_those_of_paths_not_valid(store_db: LocalStore
     for path in (HELLO, TWIN, LOST):
         await tables.intend(path, URL, "xz")
     assert await tables.unfinished() == [(TWIN, URL), (LOST, URL)]
+
+
+async def test_usage_counts_an_object_once_and_rounds_each_file_up(store_db: LocalStoreDB) -> None:
+    tables = store_db.bucket_nar
+    assert await tables.usage() == (0, 0)
+    for path in (HELLO, TWIN):
+        await tables.intend(path, URL, "xz")
+    # An add in flight has no size yet.
+    assert await tables.usage() == (0, 0)
+    for path in (HELLO, TWIN):
+        await tables.stored(path, BucketNar(URL, "xz", FILE_HASH, (1 << 34) + 1))
+    await tables.intend(LOST, "nar/2222.nar", "none")
+    await tables.stored(LOST, BucketNar("nar/2222.nar", "none", FILE_HASH, 4096))
+    # Two NAR objects and three narinfos.
+    assert await tables.usage() == (5, (1 << 34) + 4096 + 4096 + 3 * 4096)
+
+
+async def test_holders_name_each_stored_object_and_how_many_paths_it_has(store_db: LocalStoreDB) -> None:
+    tables = store_db.bucket_nar
+    for path in (HELLO, TWIN, LOST):
+        await tables.intend(path, URL, "xz")
+    for path in (HELLO, TWIN):
+        await tables.stored(path, BucketNar(URL, "xz", FILE_HASH, 1 << 34))
+    assert await tables.holders([HELLO, LOST]) == {HELLO: HeldObject(URL, 1 << 34, 3)}
+    assert await tables.holders([]) == {}

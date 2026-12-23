@@ -27,6 +27,7 @@ from pynixd.daemon_extensions import (
     QueryClosureResponse,
 )
 from pynixd.gc import Collector
+from pynixd.gc_activity import GCActivity
 from pynixd.store.abilities import IndexedStore, PolicyGcStore
 from tests._conftest.not_a_store import NotAStore
 from tests._conftest.policy_gc import planner_over_layout
@@ -139,6 +140,7 @@ class FakeCache:
 class FakeContext:
     local: FakeLocal
     cache: FakeCache | None
+    gc_activity: GCActivity = field(default_factory=GCActivity)
 
     @property
     def local_store(self) -> Any:

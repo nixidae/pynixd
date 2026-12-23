@@ -21,7 +21,8 @@ from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
 from pynixd.config import HTTPBinaryCacheSpec
 from pynixd.daemon_extensions import PynixdGCAction
-from pynixd.gc import Collector
+from pynixd.gc import Collector, _Job
+from pynixd.gc_activity import GCRun
 from pynixd.store import Store, local_store_for
 from pynixd.write_router import EngineWrites
 from tests.conftest import NIX_BIN, make_test_spec, run_subproc
@@ -231,7 +232,9 @@ async def test_chunk_refusals_keep_roots_and_release_cross_chunk_references(
     root = lab.store_path / "nix/var/nix/gcroots/chunk-test"
     root.symlink_to(lab.unique)  # noqa: ASYNC240 -- test setup
     async with _pynixd(lab, None) as server:
-        response = await Collector(server.ctx)._delete([lab.child, lab.unique, lab.parent, lab.spare], {}, [])
+        response = await Collector(server.ctx)._delete(
+            [lab.child, lab.unique, lab.parent, lab.spare], _Job(GCRun("execute"))
+        )
     assert {str(path) for path in response.store_paths} == {lab.child, lab.parent, lab.spare}
     assert await _valid(lab.store_path) == {lab.unique}
     assert response.bytes > 0
@@ -268,7 +271,7 @@ async def test_a_real_store_deletes_205_paths_in_one_collection(
     calls: list[int] = []
     _record_deletes(monkeypatch, lambda request: calls.append(len(request.paths_to_delete)))
     async with _pynixd(lab, None) as server:
-        response = await Collector(server.ctx)._delete(paths, {}, [])
+        response = await Collector(server.ctx)._delete(paths, _Job(GCRun("execute")))
     assert {str(path) for path in response.store_paths} == set(paths)
     assert calls == [205]
     assert await _valid(store_path) == set()

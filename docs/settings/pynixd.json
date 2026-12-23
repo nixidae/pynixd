@@ -1,0 +1,13 @@
+{
+  "unix_path": "/run/pynixd/pynixd.sock",
+  "http_port": 8080,
+  "log_level": "INFO",
+  "stores": {
+    "builder": {
+      "type": "ssh-socket",
+      "host": "builder.example.org",
+      "systems": ["x86_64-linux"],
+      "system_features": ["big-parallel"]
+    }
+  }
+}

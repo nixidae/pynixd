@@ -25,6 +25,7 @@ from nix_daemon_protocol import (
 )
 from nix_daemon_protocol.store_path import StorePath
 from pynixd.gc import Collector
+from pynixd.gc_activity import GCActivity
 from pynixd.store.abilities import IndexedStore, PolicyGcStore
 from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, apply_migrations
 from pynixd_store.gc import over_target
@@ -117,6 +118,7 @@ class FakeLocal(NotAStore):
 @dataclass
 class FakeContext:
     local: FakeLocal
+    gc_activity: GCActivity = field(default_factory=GCActivity)
 
     @property
     def local_store(self) -> Any:

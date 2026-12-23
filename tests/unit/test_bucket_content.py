@@ -327,6 +327,9 @@ class _Failing:
         self._maybe("has_file")
         return await self._cache.has_file(name)
 
+    def listing(self) -> AsyncGenerator[tuple[str, int]]:
+        return self._cache.listing()
+
     async def put_log(self, drv: str, log: bytes) -> None:
         self._maybe("put_log")
         await self._cache.put_log(drv, log)

@@ -86,6 +86,9 @@ async def test(vms: Machines) -> None:
         if done.returncode != 0:
             problems.append(f"switch-to-configuration exited {done.returncode}:\n{done.stdout}\n{done.stderr}")
 
+    # A refused hand-over restarts pynixd with `--no-block` after the switch returns (nixidae/nixidae#1525), so the
+    # restart may still be queued here.
+    await vm.wait_until_succeeds('test -z "$(systemctl list-jobs --no-legend)"', timeout=120)
     failed = (await vm.succeed("systemctl --failed --no-legend --plain")).stdout.strip()
     if failed:
         problems.append(f"failed units: {failed}")

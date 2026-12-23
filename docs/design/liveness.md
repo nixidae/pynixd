@@ -1,6 +1,6 @@
 # Liveness: telling a dead builder from a slow build
 
-Status: proposed, 2026-12-15, waiting for User's approval. nixidae/nixidae#1901.
+Status: proposed, 2026-12-15, not built. nixidae/nixidae#1901.
 Nix 2.35.6 is the reference; Nix paths are under `src/libstore/`.
 
 ## The problem
@@ -60,7 +60,7 @@ Making the probe `builtin:` would buy nothing.
 **A pynixd remote.** pynixd's scheduler queues every build request it
 receives, and may forward one to a store of its own. A probe sent there
 measures the remote's queue, and possibly a third machine. dynhetz runs
-pynixd, so this is the case in #1901.
+pynixd, so this is the case in nixidae/nixidae#1901.
 
 **SSH.** Each probe takes a channel, and `sshd` allows ten sessions by
 default. `PROBE_CONCURRENCY` already holds back for this.
@@ -115,7 +115,7 @@ a switch.
 
 ### 2. Build deadlines from history
 
-User's formula, `avg_history_time × N × (cores on running builder / cores
+The maintainer's formula, `avg_history_time × N × (cores on running builder / cores
 on history builders)`, made concrete:
 
 ```
@@ -158,7 +158,7 @@ A missed deadline is a question, not a verdict.
 3. **Probe passes**: the store is alive, so check this attempt.
    - Ask over a *new* connection whether the outputs are valid there
      (`QueryValidPaths`, a bounded read). If they are, the build finished
-     and the attempt's own channel is wedged, the #1901 shape. Cancel the
+     and the attempt's own channel is wedged, the nixidae/nixidae#1901 shape. Cancel the
      channel, fetch the outputs, and count the build as a success.
    - On a pynixd remote, ask what it knows about the derivation: building,
      queued, or unknown, and when it last wrote log output (a small new
@@ -181,8 +181,8 @@ holds a request, its bound, and the reason for it.
 | class | bound | requests |
 | --- | --- | --- |
 | lock-free read | `read_timeout` (300 s) | the current `_BOUNDED_READS`, plus `QueryRealisation` and `QueryValidDerivers` |
-| stream the remote sends | silence (`_until_silent`) | today only `QueryValidPaths` with `substitute` (#1074); add `NarFromPath`, whose remote writes the NAR as it reads it |
-| write or lock holder | unbounded (#93) | `BuildDerivation`, `BuildPaths*`, `AddToStoreNar`, `AddMultipleToStore`, `AddTempRoot`, `CollectGarbage`, `RegisterDrvOutput`, `AddSignatures` |
+| stream the remote sends | silence (`_until_silent`) | today only `QueryValidPaths` with `substitute` (nixidae/nixidae#1074); add `NarFromPath`, whose remote writes the NAR as it reads it |
+| write or lock holder | unbounded (nixidae/nixidae#768) | `BuildDerivation`, `BuildPaths*`, `AddToStoreNar`, `AddMultipleToStore`, `AddTempRoot`, `CollectGarbage`, `RegisterDrvOutput`, `AddSignatures` |
 
 A write can rightly wait in silence behind the GC lock for as long as a
 collection takes. What protects a write is part 3: the deadline of the
@@ -222,10 +222,10 @@ facts does.
   segment, while an attempt with history runs. The build is retried
   elsewhere within deadline plus probe timeout, and the store cools down.
 - **vivarium, a wedged channel:** stall one channel while the connection
-  lives, the #1901 shape. The outputs are fetched over a new connection,
+  lives, the nixidae/nixidae#1901 shape. The outputs are fetched over a new connection,
   and the attempt counts as a success.
 
-## Open questions for User
+## Open questions for the maintainer
 
 1. The core ratio, inverted and clamped at 1 as above, or as written?
 2. N = 3, floor 10 min, `liveness.interval` 120 s, probe timeout 60 s:

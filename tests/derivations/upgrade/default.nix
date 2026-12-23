@@ -98,6 +98,29 @@ let
     "broken"
     "control"
   ];
+
+  # The store pynixd manages itself (`managed = true`), as on dynhetz: two processes serve it during a drain.
+  ownedPhases = [
+    "owned-handover"
+    "owned-idle"
+    "owned-policy"
+  ];
+
+  chain =
+    {
+      names,
+      script,
+      nodes,
+    }:
+    lib.listToAttrs (
+      lib.imap0 (
+        index: name:
+        lib.nameValuePair name {
+          inherit script nodes;
+          after = [ (if index == 0 then "boot" else lib.elemAt names (index - 1)) ];
+        }
+      ) names
+    );
 in
 vivariumLib.mkTest {
   name = "pynixd-upgrade";
@@ -118,15 +141,21 @@ vivariumLib.mkTest {
 
   segments.fleet = { };
 
-  phases = lib.listToAttrs (
-    lib.imap0 (
-      index: name:
-      lib.nameValuePair name {
-        script = ../../upgrade/check.py;
-        after = [ (if index == 0 then "boot" else lib.elemAt phases (index - 1)) ];
-      }
-    ) phases
-  );
+  # The relay's phases and the owned store's run at once: no guest is in both.
+  phases =
+    chain {
+      names = phases;
+      script = ../../upgrade/check.py;
+      nodes = [
+        "machine"
+        "builder"
+      ];
+    }
+    // chain {
+      names = ownedPhases;
+      script = ../../upgrade/owned.py;
+      nodes = [ "owned" ];
+    };
 
   # A reverse builder: the only store with `remoteFeature`, so a build that needs it runs here.
   nodes.builder = {
@@ -212,6 +241,48 @@ vivariumLib.mkTest {
       control = {
         upgrade.tag = "control";
         upgrade.reload = false;
+      };
+    };
+  };
+
+  # dynhetz's cell: `replace`, and pynixd serves the store itself with no daemon.
+  nodes.owned = {
+    imports = [ upgrade ];
+    vivarium.memory = "1024M";
+    services.pynixd.settings = {
+      stores.local.managed = true;
+      # As on dynhetz: `owned-policy` runs pynixd's own collection.
+      stores.local.gc_allow_execute = true;
+      pressure.build_cgroup = "/sys/fs/cgroup/system.slice/pynixd.service";
+      # Off: the reverse acceptor is the relay guest's subject. No builder dials this guest.
+      reverse_acceptor.enabled = lib.mkForce false;
+    };
+    users.users.tester = {
+      isNormalUser = true;
+      uid = 1000;
+    };
+    environment.systemPackages = [
+      pkgs.iproute2
+      pkgs.procps
+      # Rooted by the system: the phases collect garbage, and every build here runs busybox.
+      pkgs.busybox
+    ];
+    nix.settings = {
+      experimental-features = [ "nix-command" ];
+      substituters = lib.mkForce [ ];
+    };
+    networking.hosts."127.0.0.1" = [ "cache.nixos.org" ];
+    vivarium.configurations = {
+      b = {
+        upgrade.tag = "B";
+        upgrade.pynixd = pynixdB;
+      };
+      c.upgrade.tag = "C";
+      # pynixd's own pass plans a dead path by age only with `gc_max_age` (dynhetz: 86400). A store setting the switch
+      # changes: the hand-over must not refuse it as a moved store.
+      d = {
+        upgrade.tag = "D";
+        services.pynixd.settings.stores.local.gc_max_age = 1;
       };
     };
   };

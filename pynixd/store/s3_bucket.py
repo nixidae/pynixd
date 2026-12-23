@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from xml.etree import ElementTree
 
 import aiohttp
 import anyio
@@ -30,7 +31,7 @@ from ..exceptions import CacheFault
 from .s3_upload import NAR_TYPE, FileDigest, Parts, complete_body, compressor, error_of, list_page, part_size, upload_id
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 
     from botocore.credentials import Credentials
 
@@ -233,7 +234,13 @@ class S3Bucket:
         await self.expect("DELETE", name)
 
     async def names(self, prefix: str = "", *, page_size: int | None = None) -> AsyncIterator[str]:
-        """The name of every object whose name starts with *prefix*, a ``ListObjectsV2`` page at a time, in key order.
+        """The name of every object whose name starts with *prefix*, in key order (:meth:`listing`)."""
+        async with contextlib.aclosing(self.listing(prefix, page_size=page_size)) as objects:
+            async for name, _size in objects:
+                yield name
+
+    async def listing(self, prefix: str = "", *, page_size: int | None = None) -> AsyncGenerator[tuple[str, int]]:
+        """The name and size of every object whose name starts with *prefix*, a ``ListObjectsV2`` page at a time.
 
         *page_size* is ``max-keys``; ``None`` is the bucket's own, 1000 on S3 and R2.
         """
@@ -245,9 +252,13 @@ class S3Bucket:
             if token is not None:
                 query = f"continuation-token={quote(token, safe='')}&{query}"
             status, answer = await self._request("GET", self.root, query=query)
-            keys, token = list_page(self._checked("GET", f"?{query}", status, answer))
-            for key in keys:
-                yield key.removeprefix(self.prefix)
+            page = self._checked("GET", f"?{query}", status, answer)
+            try:
+                keys, token = list_page(page)
+            except (ValueError, ElementTree.ParseError) as e:
+                raise CacheFault(f"'{self.label}' answered no listing: {page[:200]!r}") from e
+            for key, size in keys:
+                yield key.removeprefix(self.prefix), size
             if token is None:
                 return
 

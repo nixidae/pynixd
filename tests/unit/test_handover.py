@@ -14,7 +14,16 @@ import anyio
 import anyio.lowlevel
 import pytest
 
-from pynixd.handover import Answer, Inherited, ListenerName, Offer, _inherited
+from pynixd.config import LocalSocketStoreSpec, PynixdSettings
+from pynixd.handover import (
+    LOCATION_FIELDS,
+    Answer,
+    Inherited,
+    ListenerName,
+    Offer,
+    _inherited,
+    local_store_key,
+)
 from pynixd.instance import Server
 from pynixd.tcp_listen import adopt_tcp, bind_tcp
 from pynixd_store.db_migrations import TARGET_VERSION
@@ -46,6 +55,19 @@ async def test_a_changed_local_store_refuses_the_overlap() -> None:
 
 async def test_an_offer_from_an_older_handover_checks_the_schema_only() -> None:
     assert await Server().handover_refusal(Offer(schema_version=TARGET_VERSION)) is None
+
+
+async def test_a_store_pynixd_manages_overlaps(tmp_path: Path) -> None:
+    """Two processes serve one store under Nix's file locks; tests.upgrade's `owned-*` phases run it."""
+    settings = PynixdSettings.model_validate(
+        {
+            "unix_path": str(tmp_path / "socket"),
+            "stores": {"local": {"type": "local-socket", "store_path": str(tmp_path / "root"), "managed": True}},
+        }
+    )
+    server = Server(settings.to_stores(), settings)
+    assert server.ctx.local_store.managed
+    assert await server.handover_refusal(Offer.of(server.settings)) is None
 
 
 async def test_a_draining_process_refuses_a_second_hand_over() -> None:
@@ -195,6 +217,53 @@ def test_the_local_store_key_is_the_same_in_every_process(tmp_path: Path) -> Non
         for seed in range(1, 9)
     }
     assert len(keys) == 1, keys
+
+
+def _key(local: dict[str, object]) -> str:
+    return local_store_key(PynixdSettings.model_validate({"stores": {"local": {"type": "local-socket", **local}}}))
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"gc_target_usage": 0.5},
+        {"system_features": ["kvm"]},
+        {"monitor": False},
+        {"usage_sample_seconds": 1.0},
+    ],
+    ids=["gc", "features", "monitor", "a-default-a-release-moves"],
+)
+def test_a_setting_that_does_not_move_the_store_hands_over(changed: dict[str, object]) -> None:
+    """dynhetz refused 4 of 13 hand-overs on "the local store's settings change": 3 with an unchanged `stores.local`."""
+    base = {"socket_path": "/nix/var/nix/daemon-socket/upstream", "managed": True}
+    assert _key(base) == _key({**base, **changed})
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"socket_path": "/nix/var/nix/daemon-socket/socket"},
+        {"managed": False},
+        {"store_path": "/srv/store"},
+        {"read_only": True},
+        {"postgres": {"conninfo": "host=elsewhere"}},
+    ],
+    ids=["socket", "ownership", "root", "read-only", "database"],
+)
+def test_a_setting_that_moves_the_store_refuses(changed: dict[str, object]) -> None:
+    base: dict[str, object] = {
+        "socket_path": "/nix/var/nix/daemon-socket/upstream",
+        "managed": True,
+        "postgres": {"conninfo": "host=here"},
+    }
+    if "postgres" not in changed:
+        base.pop("postgres")
+    assert _key(base) != _key({**base, **changed})
+
+
+def test_each_location_field_is_a_field_of_the_local_store() -> None:
+    """``model_dump(include=...)`` skips a name that is no field: a renamed field would stop being compared, silently."""
+    assert set(LOCATION_FIELDS) - set(LocalSocketStoreSpec.model_fields) == set()
 
 
 def test_listener_names_are_the_wire_names() -> None:

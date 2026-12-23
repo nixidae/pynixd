@@ -1,11 +1,11 @@
 # The store engine: pynixd's local store, apart from the daemon
 
-pynixd is on the way to a full local store without a Nix daemon
-(`daemonless.md`, nixidae/nixidae#1155). The result is a second
-implementation of the store side of Nix. It must also serve as a platform
+pynixd has a full local store without a Nix daemon
+(`daemonless.md`, nixidae/nixidae#1155). It is a second
+implementation of the store side of Nix. It also serves as a platform
 for experiments: a change that works here can become a proposal for Nix.
 This document gives the layering that both goals need, and the steps that
-reach it from the code of today.
+reached it. The steps name the classes of their time.
 
 ## Where the code is today
 
@@ -33,7 +33,7 @@ Nix has three layers, and pynixd takes the same three.
 | Nix | pynixd | holds |
 | --- | --- | --- |
 | `daemon.cc` | the handlers | wire decode and encode, the trust rules before `startWork` |
-| `Store` interface | `StoreInterface` (new) | the operations, with Nix's names and plain types |
+| `Store` interface | `Store` (`store/base.py`) and its abilities (`store/abilities.py`) | the operations, with Nix's names and plain types |
 | `LocalStore`, `RemoteStore` | the engine, and the daemon backend | the work |
 
 **The engine** is pynixd's local store. It has Nix's method names:
@@ -82,8 +82,9 @@ where the synchronous unpacking runs.
 
 ## Experiments, and how Nix learns from them
 
-An experiment is a variant of one engine method, behind the router like any
-other route. It is off by default, and a measurement decides it.
+An experiment is a field of the store's settings that carries an
+`Experiment` (`pynixd/experiments.py`). It is off by default, and a
+measurement decides it.
 
 The divergence markers stay the ledger of what pynixd does differently:
 `NIX-DEFECT` where Nix is wrong, `NIX-DEVIATION` where pynixd answers
@@ -135,9 +136,8 @@ that nothing moved.
    pynixd. (Done: `pynixd_store/gc.py` holds the weights, the disk
    pressure and `GarbagePlanner`, which reads the roots, the mirror and
    the database. `pynixd_store/gc_sql.py` holds the age rule's plan. The
-   collector in `pynixd/gc.py` chooses the rule, asks the substituters,
-   streams to the client and deletes. The delete is a write, so it stays
-   on the daemon. The engine gets `collect_garbage` when the writes move
-   to it.)
+   collector in `pynixd/gc.py` chooses the rule, asks the substituters and
+   streams to the client. The engine deletes, through
+   `PolicyGcStore.delete_dead`.)
 
-New operations go into the engine from step 2 on, not into `LocalDBStore`.
+New operations go into the engine.

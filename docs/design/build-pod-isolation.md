@@ -1,10 +1,10 @@
 # Build pods: one store per container, the reverse builder as the channel
 
-Status: facts collected, design open. Started 2026-12-03. This document collects what is true of the
-code today, with a citation for each fact, so that the design chosen at its end follows from facts and
-not from memory. Paths are relative to the nixidae repository root.
+Status: built, as the store type `kubernetes-build-pods`. The facts are from 2026-12-03, before the
+design: each has a citation, and "today" in them is that date. "Implementation state" and "Design" say
+what was built. Paths are relative to the nixidae repository root.
 
-## Goals (User, 2026-12-03)
+## Goals (2026-12-03)
 
 1. **Correctness first.** No throughput work on build pods until these goals hold.
 2. **One store per container.** The build container's `/nix` holds only what Nix's own build sandbox
@@ -57,7 +57,7 @@ then CSI, then runner (`:398-401`).
     (`local.py:1155`).
   - The NRI-store route refuses runner pods: "nixkube's NRI store has no runner store"
     (`kubernetes.py:977-979`).
-  - Decided by User on 2026-11-25: "the runner's store is as close to Nix's sandbox as possible"
+  - Decided by the maintainer on 2026-11-25: "the runner's store is as close to Nix's sandbox as possible"
     (`pynixd/docs/design/build-pods.md:484-495`).
 
 ### Controller and build container
@@ -101,11 +101,11 @@ then CSI, then runner (`:398-401`).
    - `wait` is nri-wait, a Python program that uses pyzmq.
    - The hook runs in the host's mount namespace, so the chroot makes its interpreter's store paths
      resolve.
-   - A static binary would need no chroot here (User, 2026-12-03).
+   - A static binary would need no chroot here (2026-12-03).
 2. **`nri/mount.py:405-425`.** fchdir and chroot into the container's rootfs after `setns`, before
    pivot_root. This is how `/nix` is attached; it is not about Python.
 3. **`nri/pod_store.py:146-186`.** The writer chroots into the pod's emptyDir and drops to the pod's uid.
-   This keeps links the pod planted from redirecting root's writes (#1835).
+   This keeps links the pod planted from redirecting root's writes (nixidae/nixidae#1835).
 
 ## Facts: what a second store per container takes
 
@@ -151,7 +151,7 @@ Paths in this section are under `nixkube/pkgs/nixkube/src/` unless they begin ot
 - The binds are in the namespace kubelet sees, so a volume publish carries them to the controller at
   `/nix/runner` (`volume.py:339-443`; `csi/server.py:553-569`).
 - The runner's `/nix/store` is an NRI rbind of that node path (`nri/sandbox.py:135-151,209`).
-- Every bind lands in the node's mount table: the PID 1 stall of #1832, which `buildpods.py:474-499`
+- Every bind lands in the node's mount table: the PID 1 stall of nixidae/nixidae#1832, which `buildpods.py:474-499`
   measures. It does not carry over to NRI, because an NRI adjustment can name only a host path.
 
 ### Ways without per-path binds
@@ -184,7 +184,7 @@ Paths in this section are under `nixkube/pkgs/nixkube/src/` unless they begin ot
     - The controller's view of the inputs is fixed when it starts.
 - **B. NRI: composefs for the build container, outputs only for the controller.** The controller cannot
   place inputs.
-- **C. CSI: the runner store for every template.** Mostly exists, but has the cost of #1832.
+- **C. CSI: the runner store for every template.** Mostly exists, but has the cost of nixidae/nixidae#1832.
 - **Fallback:** the controller copies the inputs into the build emptyDir. It changes nothing in nixkube.
 
 ## Facts: the reverse builder
@@ -267,18 +267,18 @@ Paths in this section are under `nixkube/pkgs/nixkube/src/` unless they begin ot
 - Settings that `build_one` sets and the reverse pod also needs: the OOM retry and core count, the
   restricted recursive server, and `without_probe` (`pod_build.py:163,172-177,202-210`).
 
-## Decided (User, 2026-12-03)
+## Decided (2026-12-03)
 
 - **Store shape: A.** On the NRI route, nixkube's mount worker binds the input closure over the build
   container's emptyDir twice:
   - at `/nix` in the build container;
   - at `/build/nix` in the controller.
 - **Listener: the reverse acceptor, 2235.** The pod registers there with a join ticket bound to its
-  attempt. The grant on 2234 stays only for a derivation that needs `recursive-nix` (User, 2026-12-04).
+  attempt. The grant on 2234 stays only for a derivation that needs `recursive-nix` (2026-12-04).
 
 ## The build container's output without stdout
 
-Decided (User, 2026-12-03): "a tiny rust launcher that's impurely mounted into /bin/launcher … A single
+Decided (2026-12-03): "a tiny rust launcher that's impurely mounted into /bin/launcher … A single
 static Rust binary is an ok deviation if it makes the rest of the architecture better." The store stays as
 close to Nix's sandbox as possible. The launcher lives outside `/nix`.
 
@@ -308,7 +308,7 @@ close to Nix's sandbox as possible. The launcher lives outside `/nix`.
 | pynixd: the controller reads `<dir>/log` and `<dir>/exit` | committed (`runner_sandbox.launch`, `runner_wait.wait_launched`); unit tests; paired by hand with the real launcher. A postStart hook runs beside the container's command, not before it (UML) |
 | nixkube template and central: an NRI-store runner pod (own stores, `sees`, launcher, launch dir mount; no API access) | committed (`buildpods-<system>-nri-runner`). UML `_check_runner_build` passes through central (2026-12-03): localhost, 1000:100, no job key, no token, exactly Nix's sandbox store (6 paths), output in order. Two fixes it needed: an output move across the two store mounts (EXDEV, as Nix's `moveFile`), and no fetch of a builder's spec paths, which name its outputs |
 | launcher: the builder's output on a terminal | committed. The launcher makes Nix's pseudo-terminal (raw mode, stdin `/dev/null`, `setsid`) and copies it to the FIFO; contract test; UML runner build through central reports `tty=yes stdin=other` (2026-12-03) |
-| pynixd: the pod as a one-shot reverse builder | implemented (`pod_tokens.py`, `BuildPodStore.attempt`, `Executor._build_remote`, `pynixd build-pod`); unit tests; UML pending |
+| pynixd: the pod as a one-shot reverse builder | committed (`pod_tokens.py`, `BuildPodStore.attempt`, `RemoteBuild` in `builders.py`, `pynixd build-pod`); unit tests; the UML phase `_check_runner_build` builds through it |
 
 **The build container on NRI as Nix's sandbox.**
 - Today the sandbox branch of `CreateContainer` returns before any injection (`nri/server.py:329-360`). It
@@ -356,7 +356,7 @@ probe runs only from `add_store` (`reverse_server.py:344-353`).
 5. **Pod failures.** The pod watch stays. Unplaced: `PodUnplaced`. Running but no registration within a
    deadline: `InfrastructureError`, retried. A connection that drops while the watch says disrupted:
    `PodDisrupted`, which counts no failure.
-6. **Recursive Nix (User, 2026-12-04: grant only when needed).** A derivation that needs `recursive-nix` also
+6. **Recursive Nix (2026-12-04: grant only when needed).** A derivation that needs `recursive-nix` also
    gets the 2234 grant key in its Secret, and the pod's restricted recursive server builds at central through
    it, as `build-one` does today. Every other pod holds no grant.
 7. **What goes:** `build-one`'s job fetch, the input and output copies over 2234, the stdout line format,
@@ -381,7 +381,7 @@ grant has the same property today.
 
 1. ~~Scheduler pieces~~ Not needed: see the design.
 2. ~~Which operation?~~ `BuildDerivation`, through the generic body.
-3. ~~Which listener?~~ 2235 (User, 2026-12-03).
+3. ~~Which listener?~~ 2235 (2026-12-03).
 4. ~~The build container's output~~ The launcher's FIFO and `wait_launched` (committed).
 5. ~~Inputs?~~ Already valid in the pod's farm; `prepare_build` moves nothing.
 6. ~~A second store per container?~~ Shape A (committed).

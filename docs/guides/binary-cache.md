@@ -1,0 +1,78 @@
+# Serve a binary cache
+
+pynixd serves its local store as a binary cache over HTTP. Any Nix client can
+substitute from it.
+
+## Make the signing key
+
+A client takes a path only if a key that it trusts signed the path.
+
+```console
+$ sudo mkdir --parents /var/lib/pynixd
+$ sudo nix-store --generate-binary-cache-key cache.example.org-1 \
+    /var/lib/pynixd/cache.secret /var/lib/pynixd/cache.public
+```
+
+## Configure the server
+
+```{literalinclude} binary-cache.nix
+:language: nix
+```
+
+nginx holds the certificate. pynixd can do that itself with `https_port`,
+`https_cert` and `https_key`.
+
+`http_host` is every interface when you leave it out. The port also serves
+`/metrics` without a password (`http_metrics_no_auth`), so keep it on the
+loopback, or behind a proxy that you control.
+
+## What gets a signature
+
+`secret-key-files` is a setting of Nix, and it signs what is built on this
+machine from now on. Paths that came from another cache keep the signature of
+that cache.
+
+Outputs that a remote builder made are signed only when pynixd manages the store
+([Run without nix-daemon](no-daemon.md)). A relay leaves its store to nix-daemon,
+and pynixd logs a warning at the start.
+
+Sign the paths that are there already:
+
+```console
+$ sudo nix store sign --all --key-file /var/lib/pynixd/cache.secret
+```
+
+## Use the cache
+
+On each client:
+
+```nix
+{
+  nix.settings = {
+    extra-substituters = [ "https://cache.example.org" ];
+    extra-trusted-public-keys = [ "cache.example.org-1:..." ];
+  };
+}
+```
+
+Check it from a client:
+
+```console
+$ nix store info --store https://cache.example.org
+Store URL: https://cache.example.org
+```
+
+A path with no trusted signature fails with `lacks a signature by a trusted key`.
+
+## Paths that the store does not hold
+
+pynixd also answers for the binary caches it knows itself. It asks all of them at
+the same time, and streams the path from the best one. `http_upstream_race =
+false` serves the local store alone.
+
+## Passwords and uploads
+
+`http_user` with `http_pass`, or `http_htpasswd`, asks each client for a password.
+`http_upload_dir` lets clients push with `nix copy --to`, and needs a password. The
+settings file is in the Nix store, which every user can read, so prefer
+`http_htpasswd`: it names a file.

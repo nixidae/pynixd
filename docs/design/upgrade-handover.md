@@ -4,7 +4,10 @@ Status: implemented. `pynixd handover` is the NixOS unit's `ExecReload=`
 (`nix/nixos/default.nix`). The measurements below, from 2026-10-22, come from `tests.handover` (`tests/derivations/handover`), a
 vivarium UML guest with pynixd in `replace` mode and small toy units
 (`tests/handover/toy.py`). Each toy proves one thing that systemd or
-nix-daemon does. None of them is pynixd.
+nix-daemon does. None of them is pynixd. The sections up to "Open questions at
+the time" are the proposal of that date: "today" in them is pynixd before the
+hand-over, and a *managed* pynixd then ran a private nix-daemon. A pynixd that
+manages its store runs none now, and still refuses the hand-over.
 
 Run it:
 
@@ -277,7 +280,7 @@ longest build: hours, on dynhetz. And every new client waits as long.
 | A `systemctl restart` by hand | loses all | loses all | keeps (fd store survives restart) | loses the draining process | as C | blocks as D |
 | Evidence | measured | measured | measured (toy) | measured (toy) | measured (premises) | measured (backlog only) |
 
-## Open questions for the owner
+## Open questions at the time
 
 - How long may a drain run on dynhetz before the old process is killed?
   Builds there run for hours.
@@ -289,8 +292,7 @@ longest build: hours, on dynhetz. And every new client waits as long.
 
 ## Implementation (B), from 2026-11-18
 
-User chose B on 2026-11-18 (nixidae/nixidae#1519). The work stays off `main`, on bookmark `pynixd-handover`, until the
-checks below pass in vivarium.
+The maintainer chose B on 2026-11-18 (nixidae/nixidae#1519).
 
 Mechanics, as measured above:
 
@@ -313,8 +315,8 @@ GC and the cold tier across a hand-over:
   half recorded. A pass in flight runs to its end.
 - A drain cancels the cold tier's uploader at once, inside an upload too. A cut upload leaves a NAR without its
   narinfo, which no client sees, and no `PynixdHeldBy` row, so the successor queues the path again.
-- The successor's GC loop sleeps first (`gc_poll_interval`), so its first pass seldom meets the old one's last.
-  If they meet, nix-daemon's GC lock orders two collectors. Its uploader starts at once and may upload a path
+- A collector runs only in a pynixd that manages its store, and such a pynixd refuses the hand-over. So no two
+  collectors meet. A successor's uploader starts at once and may upload a path
   the old process is uploading: the bucket keys a NAR by its NAR hash, so a second upload writes the same
   objects.
 - The old process's sessions keep their temporary roots: flock'd files under `temproots`. The successor's veto
@@ -327,13 +329,45 @@ What assumes the previous instance is dead, and the rule for each:
 | Site | Rule |
 | --- | --- |
 | `UnixServer.aclose` unlinks a path it bound | a drain closes without unlinking |
-| managed local daemon: `removing_stale_socket`, `killpg` | refuse the handover (step 1) |
+| a store pynixd manages | overlap; see "Two processes on a store pynixd manages" below |
 | provisioner `reconcile` ends machines of a previous run; its shutdown ends every live machine | refuse while a provisioned machine is live; with none, the old process launches none from the offer on, and the successor's provisioner takes over. Adopting live machines comes later |
 | reverse initiator: the builder would register twice with its controller | refuse (step 1) |
 | GC, cold-tier and liveness loops | stop between passes (above) |
 | `http_server.cleanup()` cuts NAR transfers | stop accepting, then wait for the transfers |
 | a schema migration under a running old process | refuse the overlap |
 | per-build cgroups (`build-<pid>-<n>`, shared leaf) | safe as is |
+
+### Two processes on a store pynixd manages
+
+From 2026-12-10 dynhetz runs `managed = true`: pynixd serves the store with no daemon. Until 2026-12-22 the old
+process refused every such hand-over ("pynixd manages the local store"; 9 of the 13 refusals on dynhetz from
+2026-12-14 to 2026-12-21), so each switch restarted pynixd and cancelled its builds. The refusal guarded a managed
+nix-daemon, which the store-architecture change removed. What remains is each piece of the owned store that
+assumes one process, with its rule. The last column says whether the rule rests on `flock`, which no lock crosses
+between pods: the input for HA on Kubernetes (nixidae/nixidae#1407).
+
+| Piece | Two processes | Rule | `flock` |
+| --- | --- | --- | --- |
+| Database big lock (`create_store.open_local_store`) | both hold it shared | as Nix: only a schema change takes it exclusive, and a schema change refuses the overlap | yes |
+| GC lock (`collect.try_gc_lock_exclusive`) | orders two collectors | as Nix | yes |
+| Temporary roots (`temproots/<pid>`, the roots socket) | each process its own file; a collector reads every live file | as Nix; `tests.upgrade` `owned-idle` | yes |
+| Path locks of a disk store (`add.PathLock`) | one writer per path | as Nix | yes |
+| Path locks of a bucket store (`PathLocks`) | in-process only | not reached on NixOS: a bucket store runs in a pod | — (phase 2) |
+| Build users (`builder/users.py`) | one build per user | as Nix | yes |
+| Build cgroups (`build-<pid>-<n>`) | names hold the pid | safe; `owned-handover` checks the successor's builds stay out of `.control` | — |
+| Unclean-stop marker (`unclean.MARKER`) | the successor found the old process's heartbeat and checked the store as after a crash; the old process's clean stop removed the marker under the running successor | a successor skips the check (`EngineStore.predecessor_runs`); a draining process keeps the marker (`successor_runs`); each process writes its own temporary file | — |
+| SQLite (`db.sqlite`, WAL) | two writers | `BEGIN IMMEDIATE` serialises them, as with Nix's CLI beside a daemon | yes (SQLite's locks) |
+
+`tests.upgrade` runs these as the `owned` guest's phases. Each check failed once with its fix taken out, 2026-12-22:
+
+| Check (phase) | With the fix taken out |
+| --- | --- |
+| A managed store hands over (`owned-handover`) | "pynixd manages the local store; restarting pynixd.service instead" |
+| The successor builds under the unit, not `.control` (`owned-handover`) | the build ran in `pynixd.service/.control/build-603-12` |
+| The marker stays, and the successor checks nothing (`owned-handover`) | both checks failed |
+| An idle client's temporary root holds against a collection through the successor (`owned-idle`) | the same collection after the client left deleted the path |
+| pynixd's own pass in the successor spares a running build's input (`owned-policy`) | the same pass after the build deleted the input |
+| A store setting that moves nothing hands over (`owned-policy`, `gc_max_age`) | "the local store's settings change; restarting pynixd.service instead" |
 
 Owner's answers, 2026-11-18:
 
@@ -400,16 +434,15 @@ Each cell says how it is known: **measured** (a run, with its date), **read** (c
 | Kubernetes (nixkube) | Replaces the pod, as before: nothing names `handover_path`. A successor-and-drain there is a rolling update within `terminationGracePeriodSeconds` (nixidae/nixidae#1519). | read |
 | `Server(...)` in a program or a test | No control socket: `handover_path` defaults to none. | read, `config.py` |
 
-The running process refuses to overlap, and the unit restarts instead, when any of these holds: pynixd runs
-its own daemon (`managed`, so daemonless too), a provisioned machine is live, the reverse initiator is on, the
-database schema changes, the daemon socket or the local store's settings change, or the new settings turn
-`handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
+The running process refuses to overlap, and the unit restarts instead, when any of these holds: a provisioned
+machine is live, the reverse initiator is on, the database schema changes, the daemon socket or the local store's
+settings change, or the new settings turn `handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
 
 ### `tests.upgrade`, by how it runs
 
 | Run | Linux (x86_64) | macOS |
 | --- | --- | --- |
-| By hand: `nix run --file . internal.tests.upgrade.driver -- --out <dir>` | measured 2026-11-18: 9 of 9 phases pass on UML guests (dynhetz) | not run. vivarium runs krun guests on a Mac behind a router guest, with a Linux builder in `/etc/nix/machines` (`vivarium/docs/howto.md`); this test's `.krun` variant is untried |
+| By hand: `nix run --file . internal.tests.upgrade.driver -- --out <dir>` | measured 2026-11-18: 9 of 9 phases pass on UML guests (dynhetz) | not run. vivarium runs krun guests on a Mac behind a router guest, with a Linux builder in `/etc/nix/machines` (`vivarium/docs/guides/run-a-test.md`); this test's `.krun` variant is untried |
 | In a build: `nix build --file . internal.tests.upgrade` | measured 2026-11-18: 9 of 9 pass, 174 s, sandbox `relaxed` with `uid-range`, no `/dev/net` in the sandbox paths | not run; vivarium documents no sandboxed run on darwin |
 | Other backends on Linux (`.qemu`, `.krun`, `.container`) | not run | — |
 
@@ -418,11 +451,12 @@ database schema changes, the daemon socket or the local store's settings change,
 
 ## Found on the way
 
-- pynixd adds `https://cache.nixos.org/` as a store whatever `nix.conf`
-  says (`instance.py`, `_default_http_substituter_urls`). In a guest with no
-  network its query delays every build.
+- pynixd added `https://cache.nixos.org/` as a store whatever `nix.conf`
+  said. In a guest with no network its query delayed every build. pynixd now
+  takes the substituters of `nix.conf` (`instance.py`,
+  `_configured_substituters`).
 - A build whose stores the ranking drops (score under `min_schedule_score`,
-  or free disk under `min_free_bytes`, 2 GiB) stays pending with
-  `waiting_slot`, and nothing triggers a new pass. On the one-CPU guest with
+  or free disk under `min_free_bytes`, 2 GiB) stayed pending with
+  `waiting_slot`, and nothing triggered a new pass. On the one-CPU guest with
   a 512 MiB root, every local build waited past 90 s. The session raises the
   disk and lowers the threshold so its builds run.

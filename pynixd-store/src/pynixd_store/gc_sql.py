@@ -57,6 +57,32 @@ def referrer_first(ordered: Sequence[str], references: Mapping[str, set[str]]) -
     return result
 
 
+def behind_referrers(ordered: Sequence[str], references: Mapping[str, set[str]]) -> list[str]:
+    """*ordered*, each path straight after the referrers it still needs gone.
+
+    *references* names the referrers too, also those *ordered* lacks. Every prefix of the answer is closed
+    under them, so a pass may stop at any path. :func:`referrer_first` keeps no such order of weight: it puts a
+    path that something refers to behind every path that nothing does.
+    """
+    referrers: dict[str, list[str]] = {}
+    for referrer in sorted(references):
+        for reference in references[referrer] - {referrer}:
+            referrers.setdefault(reference, []).append(referrer)
+    placed: dict[str, None] = {}
+    opened: set[str] = set()
+    for seed in ordered:
+        stack = [seed]
+        while stack:
+            path = stack[-1]
+            if path in opened:
+                stack.pop()
+                placed.setdefault(path)
+                continue
+            opened.add(path)
+            stack.extend(referrer for referrer in referrers.get(path, ()) if referrer not in opened)
+    return list(placed)
+
+
 @dataclass(frozen=True, slots=True)
 class Bound:
     """Delete in weight order until ``used - freed`` over ``total`` is at most ``target``."""
@@ -88,6 +114,9 @@ class SqlPlan:
         self._sql = session.sql.gc
         self.size = 0
         self.spared = 0
+        self.dead_bytes = 0
+        #: Paths :meth:`cover` took out of the plan.
+        self.uncovered = 0
 
     @classmethod
     @asynccontextmanager
@@ -121,6 +150,7 @@ class SqlPlan:
         )
         self.size = counts.planned
         self.spared = counts.spared
+        self.dead_bytes = counts.reclaimable_bytes
         return counts
 
     async def cover(self, stores: Iterable[str]) -> int:
@@ -132,7 +162,8 @@ class SqlPlan:
         if row is None:
             raise RuntimeError("the plan counts returned no row")
         self.size, self.spared = int(row[0]), int(row[1])
-        return before - self.size
+        self.uncovered = before - self.size
+        return self.uncovered
 
     def whole(self, batch: list[str]) -> bool:
         """Whether *batch* is every planned path the veto left.
@@ -200,7 +231,15 @@ class SqlPlan:
         if row is None or row[0] != len(set(batch)):
             log.warning("gc_delete_order_incomplete", asked=len(set(batch)), answered=0 if row is None else row[0])
             return []
+        return referrer_first(batch, await self._batch_references())
+
+    async def references_in(self, batch: list[str]) -> dict[str, set[str]]:
+        """What each path of *batch* refers to in *batch*."""
+        await self._set_batch(batch)
+        return await self._batch_references()
+
+    async def _batch_references(self) -> dict[str, set[str]]:
         edges: dict[str, set[str]] = {}
         for referrer, reference in await self._session.fetchall(self._sql.batch_edges):
             edges.setdefault(referrer, set()).add(reference)
-        return referrer_first(batch, edges)
+        return edges

@@ -1,63 +1,93 @@
 # pynixd
 
 A Nix daemon in Python. pynixd speaks the daemon protocol to every Nix client.
-Beside the machine's nix-daemon, it relays store writes and builds to it and
+Beside the machine's nix-daemon, it relays store operations to it and
 schedules builds across machines. On a store of its own, it is the whole
 daemon: store database, sandbox, builds and garbage collection, with no
-nix-daemon. [Architecture](architecture.md) lists the experiments.
+nix-daemon.
 
-```{toctree}
-:maxdepth: 2
-:caption: Contents
-
-getting-started
-architecture
-umbrella
-options
-daemon-protocol/index
-api
-```
-
-Designs: options weighed against measurements, and the one recommended.
+The guides configure the NixOS module. On macOS, import the
+nix-darwin module `nix/darwin` from the source of pynixd: it has the same options,
+and no `replace` mode. In a Kubernetes
+cluster, [nixkube](https://nixidae.org/nixkube/) runs pynixd for its nodes and
+builders.
 
 ```{toctree}
 :maxdepth: 1
-:caption: Design
+:caption: Start
 
-design/builder
-design/build-pods
-design/build-pod-isolation
-design/containerfile
-design/daemonless
-design/deferred-inputs
-design/deferred-outputs
-design/delta-transfer
-design/fixed-input-fetch
-design/impure-cache
-design/liveness
-design/remembered-store
+getting-started
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Guides
+
+guides/remote-builders
+guides/reverse-builder
+guides/binary-cache
+guides/no-daemon
+guides/garbage-collection
+guides/s3
+guides/monitoring
+guides/upgrades
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Reference
+
+options
+settings
+command
+api
+glossary
+daemon-protocol/index
+```
+
+How pynixd works. The architecture is the map, and each page after it is the
+design of one part that is built, with the measurements behind its choices.
+
+```{toctree}
+:maxdepth: 1
+:caption: Explanation
+
+architecture
 design/store-architecture
 design/store-engine
 design/store-interface
 design/store-model
 design/store-seed
+design/daemonless
+design/builder
+design/containerfile
+design/build-pod-isolation
+design/delta-transfer
 design/upgrade-handover
+design/deferred-inputs
+design/deferred-outputs
+design/fixed-input-fetch
+design/impure-cache
+design/remembered-store
 ```
 
-Research: measurements and options behind a design, kept as they were taken.
+Designs that no code follows yet.
 
 ```{toctree}
 :maxdepth: 1
-:caption: Research
+:caption: Proposals, not built
 
+design/liveness
+```
+
+What was tried and measured, kept for contributors. Newer pages replace parts
+of these.
+
+```{toctree}
+:maxdepth: 1
+:caption: Records
+
+design/build-pods
 research/impure-cache
-```
-
-Working notes: rough records from the work, kept for contributors.
-
-```{toctree}
-:maxdepth: 1
-:caption: Working notes
-
-Overview <notes/index>
+Working notes <notes/index>
 ```

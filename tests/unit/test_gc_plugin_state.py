@@ -143,7 +143,7 @@ def _pass(
 ) -> tuple[Collector, Holding, FakeLocal]:
     """A collector over a disk of 100 bytes with *used* in use, which only the plugin frees."""
     disk = [used]
-    monkeypatch.setattr(Collector, "_disk_usage", staticmethod(lambda _local: (disk[0], 100)))
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (disk[0], 100))
     monkeypatch.setattr(GarbagePlanner, "sync", lambda _self: None)
     monkeypatch.setattr(GarbagePlanner, "device", lambda _self: STORE_DEVICE)
     state_dir = tmp_path / "state"
@@ -225,9 +225,10 @@ async def test_a_dry_run_lists_the_whole_plan_and_deletes_nothing(
     resp = await collector.run(PynixdGCAction.DRY_RUN)
 
     assert plugin.needs == []
-    assert [text for text in _texts(resp) if text.startswith("would delete holding")] == [
+    # An execute deletes the piece on the store's disk only over the target, so the line says so.
+    assert [text for text in _texts(resp) if "would delete holding" in text] == [
         "would delete holding state 'elsewhere', idle 600 s",
-        "would delete holding state 'here', idle 300 s",
+        "over the target, would delete holding state 'here', idle 300 s",
     ]
 
 

@@ -112,9 +112,8 @@ def shares_store_main(args: argparse.Namespace) -> None:
     raise SystemExit(0 if refusal is None else 1)
 
 
-def main() -> None:
-    """Top-level CLI entry point: parse args and dispatch to subcommand handlers."""
-    parser = argparse.ArgumentParser(description="pynixd — Nix daemon protocol proxy")
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="pynixd", description="A Nix daemon in Python")
     root_sub = parser.add_subparsers(dest="subcommand", required=True)
 
     daemon_parser = root_sub.add_parser("daemon", help="Start the pynixd daemon server")
@@ -140,8 +139,12 @@ def main() -> None:
     register_roots(root_sub)
     register_state(root_sub)
     register_build_pod(root_sub)
+    return parser
 
-    args = parser.parse_args()
+
+def main() -> None:
+    """Top-level CLI entry point: parse args and dispatch to subcommand handlers."""
+    args = build_parser().parse_args()
     args.func(args)
 
 

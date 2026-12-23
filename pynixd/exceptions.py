@@ -59,7 +59,14 @@ def error_traces(ex: BaseException) -> tuple[str, ...]:
 
 
 class NarGone(BucketObjectGone):
-    """A narinfo names a NAR the cache no longer serves: Nix's ``SubstituteGone``."""
+    """A narinfo names a NAR the cache no longer serves: Nix's ``SubstituteGone``.
+
+    *status* is the HTTP status: a 404 says the object is gone, a 403 may be about the credentials.
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class CacheFault(BucketFault):

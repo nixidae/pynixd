@@ -309,8 +309,9 @@ async def test_each_sample_carries_the_build_cgroup() -> None:
         ("0::/system.slice/pynixd.service/pynixd\n", "/sys/fs/cgroup/system.slice/pynixd.service"),
         ("0::/\n", "/sys/fs/cgroup"),
         ("0::/pynixd\n", "/sys/fs/cgroup"),
+        ("0::/system.slice/pynixd.service/.control\n", "/sys/fs/cgroup/system.slice/pynixd.service"),
     ],
-    ids=["systemd", "systemd-leaf", "pod", "pod-leaf"],
+    ids=["systemd", "systemd-leaf", "pod", "pod-leaf", "hand-over-successor"],
 )
 def test_a_daemonless_pynixd_s_builds_run_below_its_delegation(proc_self_cgroup: str, expected: str) -> None:
     """Under systemd the unit's cgroup; in a pod's cgroup namespace the root, which is the container's cgroup."""

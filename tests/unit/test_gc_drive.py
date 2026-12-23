@@ -9,10 +9,10 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from pynixd.gc import ColdWindow, Collector
+from pynixd.gc import ColdWindow, Collector, store_usage
 from pynixd.instance import Server
 from pynixd.store.abilities import PolicyGcStore
-from pynixd_store.gc import pressure_usage
+from pynixd_store.gc import GarbagePlanner, pressure_usage
 from tests._conftest.policy_gc import planner_over_layout
 
 if TYPE_CHECKING:
@@ -33,7 +33,7 @@ class FakeDrive:
         self.runs = 0
         self.waits = 0
 
-    def _over_gc_target(self) -> bool:
+    async def _over_gc_target(self) -> bool:
         return self._pressured.pop(0)
 
     async def _gc_pass(self, reason: str) -> Any | None:
@@ -103,7 +103,7 @@ async def test_a_window_covered_since_the_last_pass_runs_the_next_at_once(
         return ColdWindow(uncovered=[], covered=covered)
 
     monkeypatch.setattr(Collector, "cold_window", cold_window)
-    monkeypatch.setattr(Collector, "_disk_usage", staticmethod(lambda local: (90, 100)))
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (90, 100))
 
     class Queue:
         def pending(self, paths: set[str]) -> set[str]:
@@ -121,7 +121,7 @@ async def test_a_window_covered_since_the_last_pass_runs_the_next_at_once(
     server = SimpleNamespace(
         ctx=SimpleNamespace(
             settings=SimpleNamespace(gc_high_watermark=0.9, gc_cold_ahead=None),
-            local_store=SimpleNamespace(gc_target_usage=0.5),
+            local_store=_Planned(gc_target_usage=0.5),
         )
     )
     assert await Server._wait_for_cover(cast(Server, server), cast("Any", Uploader())) is expected
@@ -153,7 +153,7 @@ async def test_a_stalled_drive_starts_no_other_until_the_store_changes(monkeypat
         async def _checkpoint_wal(self) -> bool:
             return True
 
-        def _over_watermark(self) -> bool:
+        async def _over_watermark(self) -> bool:
             if self.polls == 0:
                 raise _Polled
             self.polls -= 1
@@ -191,12 +191,13 @@ class _Planned:
 
     garbage_planner = planner_over_layout
 
-    layout: Any
+    layout: Any = None
     db: None = None
+    gc_target_usage: float | None = None
 
 
-def test_disk_usage_reads_the_store_filesystem(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`Collector._disk_usage` gauges the store dir, `bavail`-based. Issue #11."""
+async def test_disk_usage_reads_the_store_filesystem(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`store_usage` gauges the store dir, `bavail`-based. Issue #11."""
     seen: list[str] = []
 
     def fake_statvfs(path: str) -> SimpleNamespace:
@@ -205,29 +206,30 @@ def test_disk_usage_reads_the_store_filesystem(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr("os.statvfs", fake_statvfs)
     local = _Planned(layout=SimpleNamespace(real_store_dir="/store"))
-    assert Collector._disk_usage(cast("Any", local)) == (90, 100)
+    assert await store_usage(cast("Any", local)) == (90, 100)
     assert seen == ["/store"]
 
 
 async def test_drive_reads_the_target_not_the_watermark(monkeypatch: pytest.MonkeyPatch) -> None:
     readings = iter([(88, 100), (74, 100), (70, 100)])
-    monkeypatch.setattr(Collector, "_disk_usage", staticmethod(lambda local: next(readings)))
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: next(readings))
 
     class Drive(FakeDrive):
-        def _over_gc_target(self) -> bool:
-            return Server._over_gc_target(cast(Server, self))
+        async def _over_gc_target(self) -> bool:
+            return await Server._over_gc_target(cast(Server, self))
 
-        def _over_watermark(self) -> bool:
+        async def _over_watermark(self) -> bool:
             raise AssertionError("an active drive must use the target")
 
     fake = Drive(pressured=[], freed=[10, 10], covers=[True])
-    fake.ctx.local_store = SimpleNamespace(gc_target_usage=0.7)
+    fake.ctx.local_store = _Planned(gc_target_usage=0.7)
     await _drive(fake)
     assert (fake.runs, fake.waits) == (2, 1)
 
 
-def test_drive_without_a_target_uses_the_watermark() -> None:
-    fake = SimpleNamespace(
-        ctx=SimpleNamespace(local_store=SimpleNamespace(gc_target_usage=None)), _over_watermark=lambda: True
-    )
-    assert Server._over_gc_target(cast(Server, fake))
+async def test_drive_without_a_target_uses_the_watermark() -> None:
+    async def over() -> bool:
+        return True
+
+    fake = SimpleNamespace(ctx=SimpleNamespace(local_store=SimpleNamespace(gc_target_usage=None)), _over_watermark=over)
+    assert await Server._over_gc_target(cast(Server, fake))

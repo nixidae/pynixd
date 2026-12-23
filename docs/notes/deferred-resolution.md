@@ -1,5 +1,9 @@
 # Deferred Derivation Resolution — Approaches Tried
 
+A record of August 2026. The last approach works, and
+`pynixd/goals/resolution.py` holds it. pynixd parses and hashes with its own
+code now, so the module and method names below are of that time.
+
 ## Problem
 A non-CA derivation depends on a CA derivation. At evaluation time, Nix
 can't compute the output path because the CA output is unknown. The .drv
@@ -40,14 +44,9 @@ store path references. Hashed the full ATerm. But the daemon's
 `hashDerivationModulo` replaces `input_drvs` with modulo hash values
 BEFORE hashing — not raw store paths. Different hash → wrong output path.
 
-### 5. Clear input_drvs, serialize Derivation (CURRENT — SHOULD WORK)
+### 5. Clear input_drvs, serialize Derivation (WORKS)
 Same as approach 3 but uses the actual `Derivation.serialize()` (not
-`_unparse_basic_derivation`) after clearing `input_drvis` and
-`dynamic_input_drvs`. Should produce the same ATerm format as the
-daemon produces AFTER its modulo-replacement step, since:
-- Daemon replaces each `input_drv` entry with a fixed-size modulo hash
-  placeholder
-- These placeholders are not part of the ATerm format — they collapse
-  to the same empty `[]` as clearing them outright
-- Only input_srcs (which are real store paths) remain
-- Output paths, env, args match the resolved derivation
+`_unparse_basic_derivation`) after clearing `input_drvs` and
+`dynamic_input_drvs`. It gives the hash of the derivation that Nix's
+`tryResolve` makes: that one names its inputs in `inputSrcs` alone, as real
+store paths, and has no `inputDrvs`.

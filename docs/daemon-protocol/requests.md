@@ -1,6 +1,6 @@
 # Requests & Responses
 
-All Nix daemon protocol operations, organized by op code. Each operation module defines a `*Request` (subclass of `WireRequest`) and a `*Response` (subclass of `WireResponse`).
+All the operations that pynixd reads, organized by op code. Each operation module defines a `*Request` (subclass of `WireRequest`) and a `*Response` (subclass of `WireResponse`).
 
 The standard operations below live in `nix_daemon_protocol`. Operations in the `pynixd.daemon_extensions` namespace are private pynixd additions beyond the standard Nix daemon protocol. Forwarding and extension fallback are pynixd daemon-dispatch policy, not codec behavior.
 
@@ -110,6 +110,16 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 
 ---
 
+### Op 21 — QuerySubstitutablePathInfo
+
+```{eval-rst}
+.. automodule:: nix_daemon_protocol.query_substitutable_path_info
+   :members:
+   :no-index:
+```
+
+---
+
 ### Op 23 — QueryAllValidPaths
 
 ```{eval-rst}
@@ -134,6 +144,16 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 
 ```{eval-rst}
 .. automodule:: nix_daemon_protocol.query_path_from_hash_part
+   :members:
+   :no-index:
+```
+
+---
+
+### Op 30 — QuerySubstitutablePathInfos
+
+```{eval-rst}
+.. automodule:: nix_daemon_protocol.query_substitutable_path_infos
    :members:
    :no-index:
 ```
@@ -314,6 +334,56 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 
 ---
 
+### Op 48 — QueryActiveBuilds (Determinate Nix)
+
+```{eval-rst}
+.. automodule:: nix_daemon_protocol.query_active_builds
+   :members:
+   :no-index:
+```
+
+---
+
+### Op 49 — AddTempRoots
+
+```{eval-rst}
+.. automodule:: nix_daemon_protocol.add_temp_roots
+   :members:
+   :no-index:
+```
+
+---
+
+### Op 50 — QueryPathInfos (Determinate Nix)
+
+```{eval-rst}
+.. automodule:: nix_daemon_protocol.query_path_infos
+   :members:
+   :no-index:
+```
+
+---
+
+### Op 1000 — SubmitOutput
+
+```{eval-rst}
+.. automodule:: nix_daemon_protocol.submit_output
+   :members:
+   :no-index:
+```
+
+---
+
+### Op 1001 — AddToStoreScanning (streaming request)
+
+```{eval-rst}
+.. automodule:: nix_daemon_protocol.add_to_store_scanning
+   :members:
+   :no-index:
+```
+
+---
+
 ## Pynixd Extensions
 
 ### Op 101 — PynixdCollectGarbage
@@ -380,6 +450,46 @@ The standard operations below live in `nix_daemon_protocol`. Operations in the `
 
 ```{eval-rst}
 .. automodule:: pynixd.daemon_extensions.probe_features
+   :members:
+   :no-index:
+```
+
+---
+
+### Op 110 — PynixdRootsReport
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.pynixd_roots_report
+   :members:
+   :no-index:
+```
+
+---
+
+### Op 111 — PynixdState
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.pynixd_state
+   :members:
+   :no-index:
+```
+
+---
+
+### Ops 112 and 113 — PynixdHostHealth, PynixdHostHealthStream
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.pynixd_host_health
+   :members:
+   :no-index:
+```
+
+---
+
+### Op 114 — PynixdGhaCacheWait
+
+```{eval-rst}
+.. automodule:: pynixd.daemon_extensions.pynixd_gha_cache_wait
    :members:
    :no-index:
 ```

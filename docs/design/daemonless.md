@@ -28,8 +28,8 @@ They are other stores. The goal is a local store with no daemon under it.
 
 ## The operations
 
-"Owned" means pynixd answers with no daemon. "Partly" means pynixd answers
-some cases and sends the rest to the daemon.
+"Owned" means pynixd answers with no daemon. The columns "the daemon's part"
+and "to own it" are of the first inventory: a case that they name fails now.
 
 ### Reads
 
@@ -45,7 +45,7 @@ some cases and sends the rest to the daemon.
 | 41 QueryDerivationOutputMap | owned (SQLite; with `ca-derivations`, the derivation file and each output's realisation) | a drv that is not valid, or whose file or closure hashes pynixd cannot read | — |
 | 43 QueryRealisation | owned (SQLite: `Realisations` by hash, or `BuildTraceV3` by path; both wire shapes). Without `ca-derivations` it answers none, as `Store::queryRealisation` does (`store-api.cc:657`) | none | — |
 | 14 FindRoots | owned (the walk of `liveness.py`, validity from SQLite), censored by the handler | none | — |
-| 32 QuerySubstitutablePaths | owned: the scheduler's race over pynixd's substituter backends (a `NIX-DEVIATION`): HTTP caches, `s3://` caches (`S3BinaryCacheStore`), `unix://` stores, `file://` caches pynixd can read (`LocalBinaryCacheStore`), and `ssh-ng://` stores (`SSHSubprocessStore`), which read OpenSSH's config files as Nix's `ssh` does: `IdentityFile`, the known hosts files, `HostName`, `User` and `Port`. A client's `substituters` replaces the daemon's list, and each one gets a backend on first use (`pynixd/substituters.py`). A backend whose start fails is left out while a cooldown runs, and starts again after it (a `NIX-DEVIATION`). A substituter no backend stands for is left out with a warning, as Nix drops a substituter it cannot open (`store-registration.cc:88`): `ssh://` (Nix's legacy SSH store), an `s3://` URL with `versionId` or a parameter pynixd does not read, a `file://` directory pynixd cannot read, a `unix://` store pynixd does not run | none | — |
+| 32 QuerySubstitutablePaths | owned: the scheduler's race over pynixd's substituter backends (a `NIX-DEVIATION`): HTTP caches, `s3://` caches (`S3BinaryCacheStore`), `unix://` stores, `file://` caches pynixd can read (`LocalBinaryCacheStore`), local stores at another root (`LocalStoreSubstituter`), nixkube's store-request socket (`NixkubeStoreRequest`), and `ssh-ng://` stores (`SSHSubprocessStore`), which read OpenSSH's config files as Nix's `ssh` does: `IdentityFile`, the known hosts files, `HostName`, `User` and `Port`. A client's `substituters` replaces the daemon's list, and each one gets a backend on first use (`pynixd/substituters.py`). A backend whose start fails is left out while a cooldown runs, and starts again after it (a `NIX-DEVIATION`). A substituter no backend stands for is left out with a warning, as Nix drops a substituter it cannot open (`store-registration.cc:88`): `ssh://` (Nix's legacy SSH store), an `s3://` URL with `versionId` or a parameter pynixd does not read, a `file://` directory pynixd cannot read, a `unix://` URL with no path | none | — |
 | 21, 30 QuerySubstitutablePathInfo(s) | owned: pynixd answers what the highest-priority backend holding each path knows (`misc.cc:90`), from the same race | as op 32, and a path named with a content address | — |
 | 40 QueryMissing | owned by the goal engine: validity from SQLite, availability from the race; a content-addressed output's path from the realisation the first substituter holds (`misc.cc:250`, `.doi` files of a binary cache) | none | — |
 
@@ -101,12 +101,10 @@ store directory, as `verifyStore` does. `collect_garbage`
 These are not operations. Every write op above needs them, so they come
 first.
 
-- **Privilege.** The daemon runs as root and pynixd may not. Writing
-  `/nix/store` and `db.sqlite`, and building as `nixbld` users, need the
-  store's owner. The temp-root fallback exists because pynixd can be
-  unprivileged.
-- **Locks Nix honours.** While a daemon still runs beside pynixd, the two
-  write one store. Nix takes the global GC lock and a `.lock` file per path,
+- **Privilege.** Writing `/nix/store` and `db.sqlite`, and building as
+  `nixbld` users, need the store's owner.
+- **Locks Nix honours.** A Nix that runs as root can open the same store
+  without a daemon, and then two programs write one store. Nix takes the global GC lock and a `.lock` file per path,
   and SQLite's own lock. A pynixd writer must take the same ones.
 - **Canonical paths.** mtime 1, no write bits, no setuid, owner root. This
   is `canonicalisePathMetaData` in Nix.

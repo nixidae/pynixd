@@ -265,9 +265,33 @@ class GarbagePlanner:
         self.layout = layout
         self.db = db
 
+    #: Whether :meth:`usage` is a reading of this machine's disk, which builds here share.
+    on_disk = True
+
     @property
     def real_store_dir(self) -> Path | None:
         return None if self.layout is None else self.layout.real_store_dir
+
+    async def usage(self) -> tuple[int, int] | None:
+        """``(used, total)`` bytes of what the store's paths fill; ``None`` when unknown or unbounded."""
+        return await run_sync(self.disk_usage)
+
+    async def settled_usage(self) -> tuple[int, int] | None:
+        """:meth:`usage` once what earlier deletes freed is counted as free."""
+
+        def settle() -> tuple[int, int] | None:
+            self.sync()
+            return self.disk_usage()
+
+        return await run_sync(settle)
+
+    async def take_to_free(self, ordered: Sequence[str], need: int) -> tuple[list[str], int] | None:
+        """The leading paths of *ordered* whose deletes free *need* bytes of :meth:`usage`, and the bytes; or ``None``."""
+        return await run_sync(self.take_until_freed, ordered, need)
+
+    async def space_of(self, paths: Iterable[str]) -> int | None:
+        """The bytes of :meth:`usage` that *paths* hold, or ``None`` when only the delete itself can say."""
+        return await run_sync(physical_batch_total, paths, self.real_store_dir)
 
     def plan_database(self) -> LocalStoreDB | None:
         """The database a :class:`SqlPlan` opens, or ``None`` when the store lacks pynixd's tables."""

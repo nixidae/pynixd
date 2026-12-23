@@ -512,6 +512,10 @@ class BinaryCacheStore(Store):
         """Whether the cache has file *name* now; :exc:`CacheFault` when it cannot say."""
         return await self._has_file(name)
 
+    def listing(self) -> AsyncGenerator[tuple[str, int]]:
+        """The name and size of every file of the cache, for a :class:`BucketMeter`. Raises :exc:`CacheFault`."""
+        raise CacheFault(f"{self.store_id} cannot list its files", status=403)
+
     async def put_log(self, drv: str, log: bytes) -> None:
         """Put *drv*'s build log as ``log/<drv>``, uncompressed: Nix's ``log-compression`` defaults to none."""
         self._refuse_writes()

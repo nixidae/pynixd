@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 
 ROOT = Path("/sys/fs/cgroup")
 LEAF = "pynixd"
+#: systemd's cgroup for the control processes of a unit with ``Delegate=yes`` (``SPECIAL_CONTROL_CGROUP``).
+CONTROL = ".control"
 CONTROLLERS = ("cpu", "memory", "io")
 #: ``cpu.idle`` (Linux 5.15) makes the group SCHED_IDLE; ``cpu.weight`` 1 is the floor where it is absent.
 LOWEST = (("cpu.weight", "1"), ("cpu.idle", "1"), ("io.weight", "default 1"))
@@ -65,8 +67,9 @@ def delegation(proc_self_cgroup: str) -> Path | None:
     if path is None:
         return None
     own = ROOT / path.lstrip("/")
-    # A second pynixd process in the same delegation, such as a test's, finds itself in the leaf already.
-    return own.parent if own.name == LEAF else own
+    # A second pynixd process in the same delegation, such as a test's, finds itself in the leaf already. A
+    # hand-over's successor starts in `.control`, where systemd runs a delegated unit's `ExecReload=`.
+    return own.parent if own.name in (LEAF, CONTROL) else own
 
 
 def quota_cores(cpu_max_texts: list[str]) -> int | None:
@@ -133,7 +136,8 @@ def _base() -> Path | None:
         # `_make` runs in a worker thread, so the pause blocks no event loop.
         deadline = time.monotonic() + SETTLE_SECONDS
         while time.monotonic() < deadline:
-            for pid in (own / "cgroup.procs").read_text().split():
+            # This process first: a successor in `.control` is not among *own*'s processes.
+            for pid in (str(os.getpid()), *(own / "cgroup.procs").read_text().split()):
                 with contextlib.suppress(ProcessLookupError):
                     (leaf / "cgroup.procs").write_text(pid)
             try:

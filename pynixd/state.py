@@ -17,6 +17,8 @@ import tracemalloc
 from collections import Counter
 from typing import TYPE_CHECKING, Final
 
+from nix_daemon_protocol.ids import LOCAL_STORE_ID
+
 from . import metrics
 from .daemon_extensions.pynixd_host_health import PynixdHostHealthStreamRequest
 from .daemon_extensions.pynixd_state import PynixdStateRequest
@@ -26,6 +28,9 @@ from .state_models import (
     BuildRow,
     ClientRow,
     ExperimentRow,
+    GCLastRow,
+    GCRunRow,
+    GCSection,
     LimitRow,
     PoolRow,
     ProvisionedRow,
@@ -61,6 +66,7 @@ KNOWN_SECTIONS: tuple[str, ...] = (
     "totals",
     "benchmark",
     "provisioning",
+    "gc",
 )
 """Section names :func:`collect` answers. New sections extend this tuple."""
 
@@ -80,6 +86,50 @@ def collect(ctx: PynixdContext, wants: list[str] | None = None) -> StateReport:
         totals=_totals_section() if "totals" in wanted else None,
         benchmark=_benchmark_section() if "benchmark" in wanted else None,
         provisioning=_provisioning_section(ctx) if "provisioning" in wanted else None,
+        gc=_gc_section(ctx) if "gc" in wanted else None,
+    )
+
+
+def _gc_section(ctx: PynixdContext) -> GCSection:
+    """What the collector does, how full the store is, and the marks it collects by (nixidae/nixidae#2016)."""
+    now = time.monotonic()
+    activity = ctx.gc_activity
+    usage, last = activity.usage, activity.last
+    local = ctx.local_store if LOCAL_STORE_ID in ctx.stores else None
+    target = None if local is None else local.gc_target_usage
+    watermark = ctx.settings.gc_high_watermark
+    return GCSection(
+        used_bytes=None if usage is None else usage.used,
+        capacity_bytes=None if usage is None else usage.total,
+        usage_age_s=None if usage is None else round(now - usage.at, 1),
+        used_percent=None if usage is None or usage.total <= 0 else round(100 * usage.used / usage.total, 1),
+        high_watermark_percent=None if watermark is None else round(100 * watermark, 1),
+        target_percent=None if target is None else round(100 * target, 1),
+        max_age_s=None if local is None else local.gc_max_age,
+        execute_permitted=local is not None and local.gc_allow_execute,
+        running=[
+            GCRunRow(
+                action=run.action,
+                phase=run.phase,
+                phase_s=round(now - run.phase_since, 1),
+                age_s=round(now - run.started, 1),
+                droppable_paths=run.droppable,
+                batch_paths=run.batch,
+                batch_done=run.batch_done,
+                deleted_paths=run.paths,
+                deleted_bytes=run.bytes,
+            )
+            for run in activity.running
+        ],
+        last=None
+        if last is None
+        else GCLastRow(
+            ended_s=round(now - last.ended, 1),
+            took_s=round(last.seconds, 1),
+            paths=last.paths,
+            bytes=last.bytes,
+            error=last.error,
+        ),
     )
 
 

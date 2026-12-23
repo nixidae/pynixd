@@ -26,21 +26,19 @@ slow side effects are still deduplicated globally at the operation that matters.
 
 `GoalEngine` exposes the request entrypoints:
 
-- `build_paths()` converts the Nix `BuildPaths` success/failure integer into a
-  `BuildPathsWithResults` goal run.
+- `build_paths()` runs the same goals as `BuildPathsWithResults`. It answers 1, or
+  raises when a build failed, as Nix does.
 - `build_paths_with_results()` creates a `BuildPathsWithResultsGoal`.
 - `query_missing()` creates a `QueryMissingPlanGoal`.
 
-**The goal system runs `BuildMode.NORMAL` alone. A check and a repair go
-straight to the local store.** `GoalEngine._straight_to_the_store` sends the
-request on the wire and reads the answer, and no goal runs.
+**A check and a repair run through the goals too.** `nix build --rebuild` sends
+`CHECK` and `--repair` sends `REPAIR`. `GoalEngine._the_store_answers` names the
+requests that go to the local store's daemon whole, through
+`GoalEngine._straight_to_the_store`, with no goal:
 
-`nix build --rebuild` sends `CHECK`, `--repair` sends `REPAIR`, and
-`nix-store --realise --check`, `--repair-path` and `--verify --repair` send
-those two as well. Neither mode is a build that pynixd can schedule: a check
-builds the derivation again in the same store and compares the two outputs, a
-repair reads the closure and rewrites what is corrupt. A second builder
-answers no part of either one.
+- a repair on a relay, because pynixd repairs only a store that it manages;
+- a check or a repair of a derivation that the local store does not hold;
+- a build mode that Nix does not define.
 
 ## Mutating Build Flow
 
@@ -53,8 +51,9 @@ keyed build results.
 
 `EnsureDerivedPathGoal` decides how to realise a path:
 
-- Opaque store path: return success if it is already valid locally, otherwise
-  try substitution, otherwise return an `UNKNOWN` failure.
+- Opaque store path: return success if it is already valid locally or a builder
+  still holds it, otherwise try substitution, otherwise return a
+  `NO_SUBSTITUTERS` failure.
 - Nested derived path: realise the outer path first, then wrap the produced
   inner `.drv` and continue serially.
 - Flat derivation: parse the `.drv`, check requested outputs, try substituting
@@ -68,8 +67,8 @@ returned realisations when appropriate, and converts scheduler output into a
 `GoalResult`.
 
 `SubstitutePathGoal` is the boundary between the goal graph and the substitution
-lane. It asks `SubstitutionQueue.get_substituter(path)` for the selected source,
-recursively substitutes referenced paths through child `SubstitutePathGoal`s,
+lane. It asks `SubstitutionQueue.get_substituters(path)` for the sources and takes
+the first one whose signature a trusted key made, recursively substitutes referenced paths through child `SubstitutePathGoal`s,
 then asks `SubstitutionQueue.substitute(path)` to perform the deduplicated
 import.
 
@@ -85,7 +84,7 @@ It classifies requested roots in parallel:
 - Missing output with substituter availability: `will_substitute`.
 - Missing output without substituter availability: `will_build` for derivation
   outputs, `unknown` for opaque paths.
-- Dynamic or nested derivation: `will_build`, matching current Nix behavior.
+- Nested derived path: no report entry, and a warning, as in Nix.
 - Missing `.drv`: `unknown`.
 
 This separate read-only path intentionally duplicates a little traversal logic
@@ -144,8 +143,8 @@ subscriptions to the scheduler once a `BuildDerivationGoal` has a build id.
 when its scheduler future completes. The scheduler uses its subscriber reference
 counts to cancel client-bound builds when all explicit subscribers are gone.
 
-Passive detection of silent client disconnects while a request is blocked
-waiting for a build is deliberately deferred.
+`pynixd/hangup.py` notices a client that has gone while its request waits. The
+session then cancels the request, and the request releases its builds.
 
 ## Graphviz Sketch
 
@@ -182,7 +181,7 @@ digraph pynixd_goals {
   deps -> ensure [label="child outputs"];
   ensure -> build_drv [label="needs build"];
 
-  substitute -> subq [style=dashed, label="get_substituter / substitute"];
+  substitute -> subq [style=dashed, label="get_substituters / substitute"];
   substitute -> substitute [label="references"];
 
   build_drv -> scheduler [style=dashed, label="build_derivation"];

@@ -1,9 +1,11 @@
 # The store architecture: the final shape
 
-Status: built, steps 1 to 11 (nixidae/nixidae#1855); each step's "As
+Status: built, steps 1 to 11. nixidae/nixidae#1855 is still open. Each step's "As
 built" says where the code differs from the design. Draft 6 of the design,
 after review rounds 1 to 8 (log at the end). Nix 2.35.6 is the reference
-(`nixpkgs` `nix.src`).
+(`nixpkgs` `nix.src`). The sections before "The steps" are the design:
+"today", the line numbers and the counts in them are of 2026-12-05, and step
+11 removed `RoutedStore`, `DaemonSubstitution` and `ManagedDaemon` again.
 
 The question is not how to fit a custom store into the present code. It is
 the best final shape of pynixd's stores, and then the steps to reach it.
@@ -144,7 +146,7 @@ roots and collection, and `addSignatures`, `addBuildLog` and
 `buildDerivation` refused (`:129`, `:145`, `:157`). pynixd declares the
 same.
 
-† new behaviour, User's decision: build logs in a bucket and a cache
+† new behaviour, the maintainer's decision: build logs in a bucket and a cache
 (`log/`, which Nix's binary caches have), and verify on a bucket (each
 path's object hashed against its catalog row). A read-only engine verifies,
 collects and writes marks nowhere: each needs `writable` today
@@ -331,7 +333,7 @@ The `Builder` interface comes from what execution reads today (`Builder`,
 - **Pod provisioning** makes `PodBuilder`s.
 - **Check and repair** build and compare. Today they need the local store as
   builder. With `builds_into`, a check can build anywhere and compare NAR
-  hashes: a `NIX-DEVIATION` candidate, User's decision.
+  hashes: a `NIX-DEVIATION` candidate, the maintainer's decision.
 
 `SandboxBuilder` holds the VMs, the post-build hook, the realisation
 registration and the recursive server. Nix casts to `LocalStore` here;
@@ -531,7 +533,7 @@ method that raises "cannot".
    today. In a pod, `StoreService(pod store, Forward(central))` restricted
    by the job sends a nested BuildPaths to central.
 
-## User's decisions
+## The maintainer's decisions
 
 - **New behaviour on a bucket and a cache**: build logs (`log/`), verify on
   a bucket, and the narinfo republished on `add_signatures`.
@@ -834,7 +836,7 @@ suite prove that.
 8. **Parts.** `StoreEngine` becomes the implementation base over `Content`
    and `Lower`: `DiskContent`, `OverlayContent` and `Lower` from today's
    engine subclasses, `BucketContent` from `BucketEngine`. **Changes
-   answers**, with User's decision: the bucket keeps build logs, verifies,
+   answers**, with the maintainer's decision: the bucket keeps build logs, verifies,
    and republishes the narinfo on `add_signatures`. Functional tests on the
    directory and moto buckets.
    As built:
@@ -894,7 +896,7 @@ suite prove that.
      `test_temp_root_waits_for_collector::test_a_root_waits_while_a_dying_collector_holds_the_lock`,
      each green three times out of three alone. The fake goal of
      `test_keep_going_and_max_jobs::test_the_answer_keeps_the_order_of_the_request`
-     lacks the field a slow goal reads (nixidae/nixidae#1812, open); the
+     lacks the field a slow goal reads (nixidae/nixidae#1812); the
      test and the goal code are the same as on main, and no run alone was
      made. nixidae/nixidae#1865 as in step 7.
    - The Kubernetes provisioning suite fails the same five phases as step
@@ -999,7 +1001,7 @@ suite prove that.
        is its body.
      - **Deviates:** `RoutedStore` holds an `EngineStore` and the daemon
        client, and is no subclass of `LocalEngineStore` or `DaemonStore`.
-       User chose composition in 9a. Its daemon half is eight one-line
+       The maintainer chose composition in 9a. Its daemon half is eight one-line
        forwards to the daemon client.
      - `ManagedDaemon` (`store/managed_daemon.py`) runs the private `nix
        daemon`: the spawn, the socket probe, the output forwarder, the stop
@@ -1111,7 +1113,7 @@ suite prove that.
       writes stay where they were for every deployment: the croshome hosts
       and nixkube were daemonless already, and a spec that wrote through a
       daemon is now a relay, which still sends each write to that daemon.
-      nixkube refuses its old daemon shapes at evaluation (User, 2026-12-09).
+      nixkube refuses its old daemon shapes at evaluation (2026-12-09).
     - The routes, `OpRoute`, `StoreMode`, the shadow, `RoutedStore`,
       `DaemonSubstitution` and the host-daemon builder are gone. The store's
       class says who answers. The route sites ask `isinstance(store,
@@ -1227,7 +1229,7 @@ proposal's.
   `__abstractmethods__`; the daemon's EnsurePath is `DaemonSubstitution`, the
   twin of the host-daemon builder (`goals/ensure.py:1838`); `suppress_last`
   and `keep_logs` belong to the wire, and the context sink keeps the stderr
-  rules (#507); `RestrictedService` gets Nix's row
+  rules (nixidae/nixidae#507); `RestrictedService` gets Nix's row
   (`restricted-store.cc:41`); the steps reordered (the service before the
   builders), step 2 adds the `@final` subclasses, step 9 is three landings
   with the bucket first, each answer change marked, and a table of what each

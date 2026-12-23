@@ -8,20 +8,8 @@ pynixd runs as a NixOS service in front of nix-daemon. The module is
 Import the module and give it the package. Pass your own `pkgs`, so that
 pynixd uses your package set:
 
-```nix
-{ pkgs, ... }:
-let
-  pynixd = import (builtins.fetchTarball "https://github.com/nixidae/pynixd/archive/main.tar.gz") {
-    inherit pkgs;
-  };
-in
-{
-  imports = [ pynixd.nixosModules.default ];
-  services.pynixd = {
-    enable = true;
-    package = pynixd.packages.pynixd;
-  };
-}
+```{literalinclude} getting-started/configuration.nix
+:language: nix
 ```
 
 A flake configuration takes the same two values from
@@ -42,5 +30,8 @@ pynixd then takes the socket of nix-daemon, and nix-daemon runs behind it.
 
 ## Next steps
 
-- {doc}`options` lists every option of the module.
+- {doc}`guides/remote-builders` sends builds to other machines.
+- {doc}`guides/monitoring` shows what pynixd does.
+- {doc}`options` lists every option of the module, and {doc}`settings` everything
+  that goes in `services.pynixd.settings`.
 - {doc}`daemon-protocol/index` describes the protocol that pynixd speaks.

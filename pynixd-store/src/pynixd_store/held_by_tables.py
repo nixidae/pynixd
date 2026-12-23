@@ -34,6 +34,21 @@ class HeldByTables:
             codec = session.sql.codec
             await session.execute(session.sql.held_by.forget, {"store": store, "paths": codec.path_set(sorted(paths))})
 
+    async def recorded_of_hashes(self, store: str, bases: Collection[str], before: int) -> set[str]:
+        """The paths *store* holds by the record whose store path starts with one of *bases*, recorded before *before*.
+
+        A base is a store path cut after its hash part. No transaction: it takes the write lock, and most calls find
+        nothing.
+        """
+        if not bases:
+            return set()
+        async with self._db.connection() as session:
+            rows = await session.fetchall(
+                session.sql.held_by.recorded_of_hashes,
+                {"store": store, "bases": session.sql.codec.path_set(sorted(bases)), "before": before},
+            )
+        return {str(row[0]) for row in rows}
+
     async def held(self, stores: Collection[str], paths: Collection[str]) -> set[str]:
         """The paths of *paths* that any of *stores* holds."""
         if not stores or not paths:

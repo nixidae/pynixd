@@ -1,9 +1,19 @@
 # Builds in Kubernetes pods
 
-Status: design, 2026-11-23. The mechanism works end to end on bookmark
-`spike/pod-build` (not landed). nixidae/nixidae#1560 holds the measurements
-as they were taken. "Open decisions" at the end lists what this page does not
-settle.
+Status: record of the first design, 2026-11-23, and of its spike. The store
+type `kubernetes-build-pods` is built.
+[Build pods: one store per container](build-pod-isolation.md) replaces these
+parts of this page:
+
+- the sandbox, the inputs and the log path;
+- the job, the key and the result: the pod runs `pynixd build-pod`, registers
+  once at central's reverse acceptor, and central runs the build over that
+  connection. Only a `recursive-nix` build gets an SSH key and a grant;
+- `pynixd build-one`, `result_message`, `result_token` and `result_line`, which
+  do not exist.
+
+nixidae/nixidae#1560 holds the measurements as they were taken. "Open
+decisions" at the end holds each question of the first design with its answer.
 
 Each fact is marked **measured** (a named vivarium run) or **read** (source or
 documentation, not run). Numbers come from QEMU guests. UML numbers are
@@ -348,7 +358,7 @@ Answered 2026-11-23. Every item is decided.
    it. The profile must be on each node (nixkube installs it). Ubuntu 23.10
    and later with the AppArmor restriction, or `max_user_namespaces=0`, forbid
    unprivileged user namespaces.
-   Revised (User, 2026-11-23): keep the sandbox where AppArmor is the only
+   Revised (2026-11-23): keep the sandbox where AppArmor is the only
    obstacle. The restriction lifts for a process whose AppArmor profile grants
    `userns`. So nixkube loads such a profile on each node that restricts, and
    the build pod names it. That is Ubuntu's default, so most nodes keep
@@ -366,10 +376,10 @@ Answered 2026-11-23. Every item is decided.
    NRI cannot set the profile either: its container adjustment has no field
    for it. So one template cannot serve both kinds of node. The plan: a label
    per node (`userns`, `apparmor` or `none`), and one template per kind with
-   a node selector on it. Decided (User): one store, not one per kind. The
+   a node selector on it. Decided: one store, not one per kind. The
    store holds the templates by kind, and central picks one for each pod from
    the labels of the Ready nodes. Central then needs to list nodes.
-   Revised again (User, 2026-11-23): no AppArmor profile of nixkube's own.
+   Revised again (2026-11-23): no AppArmor profile of nixkube's own.
    Upstream AppArmor lets a confined process make a user namespace unless its
    profile mediates them (`security/apparmor/task.c`, `aa_profile_ns_perm`).
    containerd's default container profile is written to ABI 3.0, which has no
@@ -388,15 +398,15 @@ Answered 2026-11-23. Every item is decided.
    `buildpods-<system>-unsandboxed` second in each store's list. It selects
    `nixkube/userns=false`, sets `sandbox = false`, and keeps the sandbox
    container with the pod's RuntimeDefault seccomp profile. The build runs
-   there, not beside pynixd (User): it cannot read the job's key, write the
+   there, not beside pynixd: it cannot read the job's key, write the
    termination message or reach pynixd's process. It shares the pod's
    network and host name. The sandbox container runs one build, so the
    runner kills every other process in it once the helper exits. Without
    that, a process the builder leaves holds the terminal open and the build
-   waits for the pod's deadline. Next (User): measure whether NRI can make
+   waits for the pod's deadline. Next: measure whether NRI can make
    the builder container itself Nix's sandbox. The runtime then makes the
    namespaces, and a node labelled `false` keeps the sandbox.
-   Removed (User, 2026-11-25): the template without the sandbox. The runner
+   Removed (2026-11-25): the template without the sandbox. The runner
    template below gives a node labelled `false` Nix's sandbox and Nix's
    store, and fails closed, so the one without the sandbox was strictly weaker.
    Measured (2026-11-23, QEMU node, containerd 2.4.1, NRI v0.12.3, runc;
@@ -424,7 +434,7 @@ Answered 2026-11-23. Every item is decided.
      sets `reject_namespace_adjustment` or `reject_custom_seccomp_adjustment`
      refuses this route, and `required_plugins` can refuse a pod that the
      plugin did not see.
-   Decided (User, 2026-11-23): build this sandbox for nodes labelled
+   Decided (2026-11-23): build this sandbox for nodes labelled
    `false`, in this shape. The pod has two containers. The controller talks
    to central. The runner runs the build, and its own process is the
    builder: no runner process and no chroot. The design:
@@ -469,7 +479,7 @@ Answered 2026-11-23. Every item is decided.
      accepted.
    - The other order works too: a plain controller container whose
      postStart hook waits for its own file holds back the next container.
-   Decided (User, 2026-11-23), from these measurements:
+   Decided (2026-11-23), from these measurements:
    - The environment: nixkube's containerd carries the NRI fix, and the
      plugin removes the `KUBERNETES_*` and `HOSTNAME`. Central writes the
      builder's argv and environment with each `$` escaped. On a containerd
@@ -481,7 +491,7 @@ Answered 2026-11-23. Every item is decided.
      postStart hook waits until it has filled the build directory. It ends
      when its work is done, and it reads the builder's exit code through
      the API.
-   Decided (User, 2026-11-25): the runner's store is as close to Nix's
+   Decided (2026-11-25): the runner's store is as close to Nix's
    sandbox as possible. Nix's chroot store holds the input closure
    (`chroot-derivation-builder.cc:52`), the closure of each `sandbox-paths`
    store path (`derivation-building-goal.cc:951`) and the outputs. The farm
@@ -565,7 +575,7 @@ Answered 2026-11-23. Every item is decided.
    compare; the parts do. In a runner pod the controller's `postStart` hook
    holds the container's start until pynixd prepared the build, so `start`
    includes the pod's own Python and server start.
-9. **Where builds run, by size. Decided (User, 2026-11-25): tiers, and no
+9. **Where builds run, by size. Decided (2026-11-25): tiers, and no
    cluster option.** A build pod never pays for a build under a few seconds.
    Central's own slots take `preferLocalBuild` derivations, long-lived
    builders take short builds, and build pods take long builds or builds that

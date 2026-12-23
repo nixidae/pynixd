@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, final
 
+from pynixd_store.bucket_gc import BucketMeter, BucketPlanner
+
 from .abilities import LogStore, NarHashIndex, PolicyGcStore, SignatureStore, VerifyStore
 from .engine_store import EngineStore
 from .sandbox_builder import PostBuildHook
@@ -36,5 +38,12 @@ class BucketStore(
         if spec.bucket is None:
             raise TypeError(f"store {spec.store_id} names no bucket: `local_store_for` builds its store")
         super().__init__(spec)
+        if self.bucket is None:
+            raise RuntimeError(f"store {spec.store_id} opened no bucket")
+        self.bucket_capacity: int | None = spec.bucket_capacity
+        self.meter = BucketMeter(self.bucket)
         #: Nix's post-build hook, after a build into this store on another one.
         self.post_build_hook: PostBuildHook = PostBuildHook(self, spec)
+
+    def garbage_planner(self) -> BucketPlanner:
+        return BucketPlanner(self.layout, self.db, capacity=self.bucket_capacity, meter=self.meter)

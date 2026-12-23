@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from .local_store_db import LocalStoreDB
 
 
@@ -17,6 +19,15 @@ class BucketNar:
     compression: str
     file_hash: str | None
     file_size: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class HeldObject:
+    """The NAR object of one path, and how many paths name it."""
+
+    url: str
+    file_size: int
+    paths: int
 
 
 class BucketNarTables:
@@ -74,3 +85,19 @@ class BucketNarTables:
         async with self._db.transaction() as session:
             rows = await session.fetchall(session.sql.bucket_nar.unfinished)
         return [(str(row[0]), str(row[1])) for row in rows]
+
+    async def usage(self) -> tuple[int, int]:
+        """``(objects, bytes)`` the stored paths fill in the bucket: each NAR object once, and a narinfo per path.
+
+        No transaction: it takes the write lock, and this reads every row (0.6 s for 300000) at each watermark poll.
+        """
+        async with self._db.connection() as session:
+            row = await session.fetchone(session.sql.bucket_nar.usage)
+        return (0, 0) if row is None else (int(row[0]), int(row[1]))
+
+    async def holders(self, paths: Iterable[str]) -> dict[str, HeldObject]:
+        """The stored object of each of *paths* that has one."""
+        async with self._db.connection() as session:
+            params = {"paths": session.sql.codec.path_set(paths)}
+            rows = await session.fetchall(session.sql.bucket_nar.holders, params)
+        return {str(row[0]): HeldObject(str(row[1]), int(row[2]), int(row[3])) for row in rows}

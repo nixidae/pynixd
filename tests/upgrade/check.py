@@ -24,7 +24,7 @@ BUILD_SECONDS = 30
 
 
 async def alive(vm: Machine, pid: str) -> bool:
-    return (await vm.execute(f"test -d /proc/{pid}")).returncode == 0
+    return any(p["pid"] == int(pid) for p in await vm.processes())
 
 
 async def environ(vm: Machine, pid: str) -> str:
