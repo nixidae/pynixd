@@ -325,6 +325,7 @@ class Server:
         self._lease_wait: anyio.CancelScope | None = None
         self._waiting_stopped = False
         self.http_server: web.AppRunner | None = None
+        self._standby_probes: web.AppRunner | None = None
         self.stall_watchdog = (
             StallWatchdog(
                 self.settings.stall_traceback_threshold,
@@ -1245,32 +1246,36 @@ class Server:
         """Wait for the lease before the store opens, when one is configured: a standby migrates and serves nothing.
 
         Meanwhile the HTTP port answers ``/healthz`` and, with 503, ``/readyz``, so Kubernetes keeps the pod and
-        sends it no client. docs/design/upgrade-handover.md, "The lease".
+        sends it no client. Those probes stay up through the store open, until the HTTP server binds the port: a
+        liveness probe that finds the port closed restarts a pod that migrates. docs/design/upgrade-handover.md,
+        "The lease".
         """
         postgres = local_store.postgres
         lease = None if postgres is None else store_package.open_lease(postgres)
         if lease is None:
             return
         s = self.settings
-        probes = None
         if s.http_port is not None:
-            probes = await _optional.http_server.serve_standby_probes(s.http_host, s.http_port)
-        try:
-            self._lease_wait = anyio.CancelScope()
-            if self._waiting_stopped:
-                self._lease_wait.cancel()
-            with self._lease_wait:
-                await lease.take()
-        finally:
-            if probes is not None:
-                with anyio.CancelScope(shield=True):
-                    await probes.cleanup()
+            # :meth:`close` cleans them up when the start fails.
+            self._standby_probes = await _optional.http_server.serve_standby_probes(
+                s.http_host, s.http_port, held=lambda: self.lease is not None
+            )
+        self._lease_wait = anyio.CancelScope()
+        if self._waiting_stopped:
+            self._lease_wait.cancel()
+        with self._lease_wait:
+            await lease.take()
         if lease.taken is None:
             raise StandbyStopped
         self.lease = local_store.lease = lease
         # Before the store opens: a migration or a `recover` can outlast `ttl`. A lost lease raises here, and the
         # error ends the daemon: `pynixd daemon` exits 75.
         self._spawn(lease.keep)
+
+    async def _stop_standby_probes(self) -> None:
+        if self._standby_probes is not None:
+            probes, self._standby_probes = self._standby_probes, None
+            await probes.cleanup()
 
     def stop_waiting(self) -> None:
         """End the wait for the lease, now or when it starts; nothing else. A start that holds the lease goes on."""
@@ -1573,6 +1578,7 @@ class Server:
                 idle_timeout=s.http_idle_timeout,
             )
             if s.http_port is not None:
+                await self._stop_standby_probes()
                 runner, port = await cache.start(
                     host=s.http_host,
                     port=s.http_port,
@@ -1616,6 +1622,7 @@ class Server:
         if self.stall_watchdog is not None:
             self.stall_watchdog.stop()
 
+        await self._stop_standby_probes()
         if self.http_server:
             await self.http_server.cleanup()
             self.http_server = None

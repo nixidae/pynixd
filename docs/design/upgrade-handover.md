@@ -598,6 +598,12 @@ it comes back as a standby. Its in-memory build queue goes with it, as Question 
 included), starts the listeners, the scheduler and the singleton loops (`_spawn_singleton`), and `/readyz` answers
 200. The reverse acceptor is a listener, so builders dial the active instance only.
 
+The standby's probes stay up through the store open, and stop just before the HTTP server binds the port. A
+migration can take minutes there, and a liveness probe that found the port closed would restart the pod mid-open.
+A `startupProbe` cannot cover that gap: it ends at its first success, which a standby gives at once. `/healthz`
+says `lease: held, opening the store` meanwhile. The `opening` phase of `tests.ha-lease` holds the migration's lock
+and checks both probes.
+
 **Defaults.** `ttl` 15 s, `renew` 5 s, `grace` 10 s, `bucket_seconds` 5 s. A takeover after a hard failure then takes
 up to 25 s plus the store open plus the readiness period. After a clean stop it takes the store open plus the
 readiness period.

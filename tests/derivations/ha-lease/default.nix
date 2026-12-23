@@ -203,4 +203,9 @@ vivariumLib.mkTest {
     after = [ "partition" ];
     description = "a holder frozen inside a write transaction: the take ends that backend and the other takes over";
   };
+  phases.opening = {
+    script = ../../ha_lease/opening.py;
+    after = [ "frozen-writer" ];
+    description = "a new holder's store open waits: its port answers /healthz 200 and /readyz 503 meanwhile";
+  };
 }
