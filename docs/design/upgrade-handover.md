@@ -556,6 +556,9 @@ take ends the backends of the expired epoch with `pg_terminate_backend`, which a
 The take runs with `lock_timeout` = `renew`, so a lock under another name holds it back only that long per try.
 The ended transaction rolls back, as a write after a take must.
 
+A SIGTERM that cancels a take after the server applied it, and before its answer came, leaves the row held by a
+process that exits without a release. The others then wait `ttl` plus `grace`, as after a crash.
+
 A migration runs in a write transaction, so the same read fences its DDL. Two pods that create the lease table at
 once take a transaction advisory lock first. A meta test checks that every table of `postgres_schema` carries the
 trigger. Temporary tables carry none.
@@ -608,15 +611,17 @@ the fence off.
 configuration. The lease runs with `ttl` 6 s, `renew` 2 s, `grace` 4 s, `bucket_seconds` 2 s. Two knobs, for tests
 only, turn a fence off: `local_deadline = false` (the instance writes past its deadline, and a refused renew does not
 stop it) and `fence_database = false` (a transaction reads no lease). `tests.ha-lease-control` turns the fence under
-test off, and its phases assert the outcome the fence prevents. Measured 2026-12-23, UML guests, both runs passed:
+test off, and its phases assert the outcome the fence prevents. Measured 2026-12-23 on the last commit, UML guests,
+both runs passed (an earlier run under host load took 12.7 s for `kill` and 7.0 s for `release`):
 
 | Phase | Failure | `tests.ha-lease` | `tests.ha-lease-control` |
 | --- | --- | --- | --- |
-| `standby` | none | one instance ready; the other answers `/readyz` 503 and opens no store | same |
-| `kill` | SIGKILL of the holder, which stays down | the other takes over in 8.9 s and serves the first one's path from the bucket | same |
+| `standby` | none; then SIGTERM of the standby | one instance ready; the other answers `/readyz` 503 and opens no store; stopped, it exits 0 in 0.3 s | same |
+| `kill` | SIGKILL of the holder, which stays down | the other takes over in 10.2 s and serves the first one's path from the bucket | same |
 | `release` | stop of the holder | the other takes over in 3.1 s | same |
 | `pause` | SIGSTOP past `ttl` + `grace`, a client add queued, then SIGCONT; local deadline off | the add fails, its path is not valid, `lease_write_refused`, exit 75 | database fence off too: the stale add lands |
-| `partition` | the holder cut off from PostgreSQL | it stops serving 4.2 s after the cut, exits 75; the other takes over | local deadline off: two instances are ready at once |
+| `partition` | the holder cut off from PostgreSQL | it stops serving 6.3 s after the cut, exits 75; the other takes over | local deadline off: two instances are ready at once |
+| `frozen-writer` | a table lock holds the holder's add inside its transaction, then SIGSTOP | the take ends that backend (`lease_writers_ended`), takes the lease 3 ms later, the frozen holder exits 75 | not run as a control: `test_postgres_lease.py` holds it |
 
 The unit tests (`test_postgres_lease.py`) hold each ordering on two connections, each with a control.
 

@@ -198,4 +198,9 @@ vivariumLib.mkTest {
     after = [ "pause" ];
     description = "the holder loses PostgreSQL: it stops by its local deadline, and the other takes over";
   };
+  phases.frozen-writer = {
+    script = ../../ha_lease/frozen_writer.py;
+    after = [ "partition" ];
+    description = "a holder frozen inside a write transaction: the take ends that backend and the other takes over";
+  };
 }
