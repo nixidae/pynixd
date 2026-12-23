@@ -1,0 +1,41 @@
+// One build in pynixd's own sandbox on Linux, from the derivation to valid outputs.
+// Solid edges: the next step. Dashed edges: data that a step reads or writes. Red: a failure.
+digraph sandbox {
+  rankdir = TB;
+  nodesep = 0.45;
+  ranksep = 0.36;
+  node [shape = box, style = "rounded,filled"];
+
+  start    [label = "pynixd starts a build\non this machine", fillcolor = "#dcfce7", file = "pynixd/store/sandbox_builder.py", symbol = "SandboxBuilder.build_here"];
+  prepare  [label = "Lock the outputs,\nand make empty directories", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/builder/local.py", symbol = "build"];
+  helper   [label = "A helper process moves\ninto new namespaces", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/builder/child.py", symbol = "run"];
+  mount    [label = "Show the inputs,\nhide the machine", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/builder/child.py", symbol = "_enter_chroot"];
+  builder  [label = "The build program runs\nas a user without rights", fillcolor = "#ede9fe", file = "pynixd-store/src/pynixd_store/builder/child.py", symbol = "_run_child"];
+  collect  [label = "Read the outputs:\nreferences and hash", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/builder/outputs.py", symbol = "collect_outputs"];
+  place    [label = "Move the outputs to\nthe store directory", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/builder/outputs.py", symbol = "place_outputs"];
+  check    [label = "Sign them, and check the\nrules of the derivation", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/builder/outputs.py", symbol = "check_outputs"];
+  register [label = "Write them in the database:\nnow they are valid", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/engine.py", symbol = "StoreEngine.register_valid_paths"];
+
+  failed   [label = "The build fails", fillcolor = "#fee2e2", file = "pynixd-store/src/pynixd_store/builder/local.py", symbol = "builder_failure_message"];
+  inputs   [label = "The store:\nthe inputs", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  log      [label = "The build log", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  outputs  [label = "The store:\nthe outputs", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+
+  start -> prepare [label = "  the derivation\l", weight = 5];
+  prepare -> helper [label = "  the list of what to show\l", weight = 5];
+  helper -> mount [weight = 5];
+  mount -> builder [weight = 5];
+  builder -> collect [label = "  the files it made\l", weight = 5];
+  collect -> place [weight = 5];
+  place -> check [weight = 5];
+  check -> register [weight = 5];
+
+  { rank = same; mount; inputs; }
+  mount -> inputs [dir = back, style = dashed, label = "files"];
+  { rank = same; failed; builder; log; }
+  failed -> builder [dir = back, color = "#b91c1c", label = "it stops\nwith an error"];
+  builder -> log [style = dashed, label = "output"];
+  { rank = same; place; outputs; }
+  place -> outputs [style = dashed, label = "files"];
+
+}

@@ -1,0 +1,41 @@
+// One `nix build` through pynixd: the plan, the build request, and the answer.
+// Solid edges: the next step. Dashed edges: data that a step reads or writes.
+digraph build_paths_request {
+  rankdir = TB;
+  nodesep = 0.45;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  user     [label = "You run nix build:\nnix writes the derivations", fillcolor = "#dbeafe"];
+  plan     [label = "Plan: what to build,\nwhat to download", fillcolor = "#dcfce7", file = "pynixd/goals/query_missing.py", symbol = "QueryMissingPlanGoal"];
+  ask      [label = "nix prints the plan,\nand asks for the build", fillcolor = "#dbeafe"];
+  goal     [label = "A goal for each wanted item,\nand for each missing input", fillcolor = "#dcfce7", file = "pynixd/goals/ensure.py", symbol = "EnsureDerivedPathGoal"];
+  queue    [label = "Build queue: one entry\nfor one derivation", fillcolor = "#dcfce7", file = "pynixd/build_queue.py", symbol = "BuildQueue"];
+  run      [label = "Choose a machine,\nand run the build", fillcolor = "#dcfce7", file = "pynixd/scheduler.py", symbol = "Scheduler"];
+  answer   [label = "Collect the results", fillcolor = "#dcfce7", file = "pynixd/goals/requests.py", symbol = "BuildPathsWithResultsGoal"];
+  done     [label = "nix shows the result,\nor the error", fillcolor = "#dbeafe"];
+
+  fetch    [label = "Download the path\nand its closure", fillcolor = "#dcfce7", file = "pynixd/goals/substitute.py", symbol = "SubstitutePathGoal"];
+  caches   [label = "Caches", fillcolor = "#ede9fe"];
+  store    [label = "The Nix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  other    [label = "Another client\nwants the same build", fillcolor = "#dbeafe"];
+
+  user -> plan [label = "  what is missing?\l", weight = 5];
+  plan -> ask [label = "  the lists, the total size\l", weight = 5];
+  ask -> goal [label = "  the wanted items\l", weight = 5];
+  goal -> queue [label = "  a derivation with\l  all its inputs\l", weight = 5];
+  queue -> run [label = "  the derivation\l", weight = 5];
+  run -> goal [label = "an input is built:\nthe goal that waits\nfor it goes on   ", tailport = w, headport = w];
+  run -> answer [label = "  a wanted item is\l  built, or failed\l", weight = 5];
+  answer -> done [label = "  the results\l", weight = 5];
+
+  { rank = same; ask; caches; }
+  { rank = same; goal; fetch; }
+  { rank = same; queue; other; }
+  { rank = same; run; store; }
+  goal -> fetch [dir = both, label = "a path that\na cache has"];
+  caches -> fetch [style = dashed, label = "  signed paths\l"];
+  fetch -> store [style = dashed, label = "  new paths\l"];
+  run -> store [style = dashed, label = "outputs"];
+  other -> queue;
+}

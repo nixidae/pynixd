@@ -1,0 +1,40 @@
+// One client connection and one operation in it.
+// Solid edges: the next step. Dashed edges: data that a step reads, writes or sends. Dotted: back to the next operation. Red: a refusal or an error.
+digraph operation {
+  rankdir = TB;
+  nodesep = 0.3;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  client   [label = "A nix command connects", fillcolor = "#dbeafe"];
+  who      [label = "Who is it?\nTrusted or not", fillcolor = "#dcfce7", file = "pynixd/trust.py", symbol = "authorise"];
+  refused  [label = "Refused:\nthe connection closes", fillcolor = "#fee2e2", file = "pynixd/trust.py", symbol = "PeerRefusedError"];
+  shake    [label = "Handshake: agree\non a version", fillcolor = "#dcfce7", file = "pynixd/proxy.py", symbol = "DaemonProxy.handshake"];
+  read     [label = "Read one operation", fillcolor = "#dcfce7", file = "pynixd/proxy.py", symbol = "DaemonProxy.op_loop"];
+  handle   [label = "Apply the rules\nfor this client", fillcolor = "#dcfce7", file = "pynixd/proxy.py", symbol = "DaemonProxy.dispatch"];
+  error    [label = "An error instead\nof the answer", fillcolor = "#fee2e2", file = "pynixd/proxy.py", symbol = "DaemonProxy.send_error"];
+  own      [label = "Managed store:\npynixd does it", fillcolor = "#dcfce7", file = "pynixd/store/engine_store.py", symbol = "EngineStore.execute"];
+  relay    [label = "Relay:\npynixd passes it on", fillcolor = "#dcfce7", file = "pynixd/store/daemon.py", symbol = "DaemonStore.call"];
+  store    [label = "The Nix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  daemon   [label = "nix-daemon", fillcolor = "#ede9fe"];
+  answer   [label = "Send the log lines during\nthe work, then the answer", fillcolor = "#dcfce7", file = "pynixd/connection.py", symbol = "ClientConn"];
+
+  client -> who [label = "  user, or SSH key\l", weight = 5];
+  who -> shake [label = "  trusted, or allowed\l", weight = 5];
+  refused -> who [dir = back, color = "#b91c1c"];
+  { rank = same; refused; who; }
+  shake -> read [weight = 5];
+  read -> handle [label = "  its number, its arguments\l", weight = 5];
+  handle -> own;
+  handle -> relay;
+  store -> own [dir = both, style = dashed];
+  relay -> daemon [dir = both, style = dashed];
+  { rank = same; store; own; relay; daemon; }
+  own -> answer;
+  relay -> answer;
+  handle -> error [color = "#b91c1c", label = "not allowed  "];
+  relay -> error [color = "#b91c1c", label = "  it fails\l"];
+  own -> error [color = "#b91c1c"];
+  { rank = same; error; answer; }
+  read -> answer [dir = back, style = dotted, label = "  the next one\l", weight = 0];
+}

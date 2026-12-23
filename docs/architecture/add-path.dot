@@ -1,0 +1,45 @@
+// A client adds one store path to a store that pynixd manages.
+// Solid edges: the next step. Dashed edges: data that a step reads or writes. Red: a refusal.
+digraph add_path {
+  rankdir = TB;
+  nodesep = 0.45;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  client  [label = "A client sends the path's\ninfo, then its NAR", fillcolor = "#dbeafe"];
+  hold    [label = "Hold the path\nfor this client", fillcolor = "#dcfce7", file = "pynixd/proxy.py", symbol = "DaemonProxy.add_temp_root"];
+  sign    [label = "Is it signed\nby a trusted key?", fillcolor = "#dcfce7", file = "pynixd/write_router.py", symbol = "EngineWrites._check_signatures"];
+  have    [label = "Does the store\nhave it already?", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/engine.py", symbol = "StoreEngine.add_to_store"];
+  unpack  [label = "Unpack into a temporary\ndirectory, and hash", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/add.py", symbol = "stage_into_place"];
+  move    [label = "Move the files to\ntheir final name", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/add.py", symbol = "_move_into_place"];
+  record  [label = "Write the database row:\nthe path is valid now", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/register.py", symbol = "register_valid_paths"];
+  done    [label = "Answer: done", fillcolor = "#dbeafe"];
+
+  skip    [label = "Throw the NAR away,\nanswer: done", fillcolor = "#dbeafe"];
+
+  roots   [label = "Temporary roots", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  files   [label = "/nix/store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  db      [label = "Database", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  refuse  [label = "Refuse, and\nkeep nothing", fillcolor = "#fee2e2", file = "pynixd-store/src/pynixd_store/add.py", symbol = "one_unit"];
+
+  client -> hold [weight = 5, label = "  info: hash, size,\l  references, signatures\l"];
+  hold -> sign [weight = 5];
+  sign -> have [weight = 5, label = "  yes\l"];
+  have -> unpack [weight = 5, label = "  no: read the NAR\l"];
+  unpack -> move [weight = 5, label = "  the hash is right\l"];
+  move -> record [weight = 5];
+  record -> done [weight = 5];
+
+  hold -> roots [style = dashed];
+  { rank = same; hold; roots; }
+  move -> files [style = dashed];
+  { rank = same; move; files; }
+  record -> db [style = dashed];
+  { rank = same; record; db; }
+  refuse -> sign [dir = back, color = "#b91c1c", label = "no  "];
+  { rank = same; refuse; sign; }
+  refuse -> unpack [dir = back, color = "#b91c1c", label = "wrong hash "];
+  refuse -> record [dir = back, color = "#b91c1c", label = "  a reference\l  is missing\l"];
+  have -> skip [label = "yes"];
+  { rank = same; have; skip; }
+}

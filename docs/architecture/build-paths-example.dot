@@ -1,0 +1,15 @@
+// The build graph of the example on the page. An arrow goes to what is needed.
+digraph build_paths_example {
+  rankdir = TB;
+  nodesep = 0.9;
+  ranksep = 0.35;
+  node [shape = box, style = "rounded,filled", fillcolor = "#fef3c7"];
+
+  app      [label = "app"];
+  lib      [label = "lib"];
+  compiler [label = "compiler"];
+
+  app -> lib [label = "  needs to run\l"];
+  lib -> compiler [label = "  needs to build\l"];
+  app -> compiler [label = "  needs to build\l"];
+}

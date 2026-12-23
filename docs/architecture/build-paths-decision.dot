@@ -1,0 +1,46 @@
+// The decision for one derivation: is its output there, can it be downloaded, or must it be built?
+// Solid edges: the next step. Red: a failure.
+digraph build_paths_decision {
+  rankdir = TB;
+  nodesep = 0.4;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  read     [label = "Read the derivation", fillcolor = "#dcfce7", file = "pynixd/goals/ensure.py", symbol = "EnsureDerivedPathGoal._ensure_flat_derivation"];
+  valid    [label = "Is the output valid?", fillcolor = "#dcfce7", file = "pynixd/goals/ensure.py", symbol = "_held_and_valid"];
+  cached   [label = "Does a cache have it?", fillcolor = "#dcfce7", file = "pynixd/goals/ensure.py", symbol = "EnsureDerivedPathGoal._try_substitute_known_outputs"];
+  inputs   [label = "Make each missing input valid:\nthis same graph, for each one", fillcolor = "#dcfce7", file = "pynixd/goals/ensure.py", symbol = "EnsureDerivedPathGoal._realise_input_derivations"];
+  resolve  [label = "Write the real input paths\ninto the derivation", fillcolor = "#dcfce7", file = "pynixd/goals/resolution.py", symbol = "resolve_derivation"];
+  again    [label = "Is the output valid,\nor in a cache, now?", fillcolor = "#dcfce7", file = "pynixd/goals/ensure.py", symbol = "EnsureDerivedPathGoal._try_realise_the_resolved_one"];
+  build    [label = "Queue the derivation,\nand wait for the build", fillcolor = "#dcfce7", file = "pynixd/goals/build_derivation.py", symbol = "BuildDerivationGoal"];
+
+  fetch    [label = "Download it", fillcolor = "#dcfce7", file = "pynixd/goals/substitute.py", symbol = "SubstitutePathGoal"];
+  done     [label = "The output is valid", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  there    [label = "The goal is done", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  failed   [label = "The goal fails", fillcolor = "#fee2e2"];
+  broken   [label = "The goal fails", fillcolor = "#fee2e2", file = "pynixd/goals/ensure.py", symbol = "EnsureDerivedPathGoal._substitutes_failed"];
+
+  read -> valid [weight = 5];
+  valid -> cached [label = "  no\l", weight = 5];
+  cached -> inputs [label = "  no\l", weight = 5];
+  inputs -> resolve [label = "  every input is valid\l", weight = 5];
+  resolve -> again [weight = 5];
+  again -> build [label = "  no\l", weight = 5];
+
+  { rank = same; valid; there; }
+  { rank = same; cached; fetch; }
+  { rank = same; inputs; broken; }
+  { rank = same; failed; resolve; done; }
+  failed -> resolve [style = invis];
+  resolve -> done [style = invis];
+  cached -> fetch [label = "yes"];
+  valid -> there [label = "yes"];
+  fetch -> done;
+  fetch -> broken [color = "#b91c1c", label = "  the download failed\l"];
+  again -> done [label = "  yes\l"];
+  build -> done [label = "  built\l"];
+
+  read -> failed [color = "#b91c1c", label = "   nobody\l   has it\l"];
+  inputs -> failed [color = "#b91c1c", label = "an input failed  "];
+  build -> failed [color = "#b91c1c", label = "the build failed  "];
+}

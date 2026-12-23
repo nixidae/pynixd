@@ -1,0 +1,30 @@
+// How a store path arrives, is used and goes away.
+// Solid edges: an action. Dashed edges: data that a step reads. Red: the end of the path.
+digraph path_life {
+  rankdir = TB;
+  nodesep = 0.35;
+  ranksep = 0.5;
+  node [shape = box, style = "rounded,filled"];
+
+  add     [label = "A client\nadds it", fillcolor = "#dbeafe"];
+  subst   [label = "A substituter\nhas it", fillcolor = "#ede9fe"];
+  build   [label = "A build makes it, here\nor on a builder", fillcolor = "#dcfce7", file = "pynixd/execution.py", symbol = "Executor"];
+
+  valid   [label = "A valid store path:\nfiles and a database row", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+
+  nar     [label = "Sent to a client\nas a NAR", fillcolor = "#dcfce7", file = "pynixd/handlers/nar_from_path.py", symbol = "NarFromPathHandler"];
+  http    [label = "Downloaded\nover HTTP", fillcolor = "#dcfce7", file = "pynixd/http_server.py", symbol = "PynixdHttpServer.handle_nar"];
+  gc      [label = "Garbage collection:\ndoes anything keep it?", fillcolor = "#dcfce7", file = "pynixd-store/src/pynixd_store/collector.py", symbol = "Collection"];
+  roots   [label = "GC roots, running programs,\ntemporary roots", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  gone    [label = "Row deleted,\nthen the files", fillcolor = "#fee2e2", file = "pynixd-store/src/pynixd_store/collector.py", symbol = "Collection._delete_closure"];
+
+  add -> valid;
+  subst -> valid;
+  build -> valid;
+  valid -> nar [style = dashed];
+  valid -> http [style = dashed];
+  valid -> gc [style = dashed];
+  roots -> gc [style = dashed, label = "  what to keep\l"];
+  gc -> gone [label = "  nothing keeps it\l"];
+  { rank = same; nar; http; }
+}

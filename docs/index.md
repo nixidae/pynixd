@@ -45,13 +45,15 @@ glossary
 daemon-protocol/index
 ```
 
-How pynixd works. The architecture is the map, and each page after it is the
-design of one part that is built, with the measurements behind its choices.
+How pynixd works. The first entry is for a reader who does not know the Nix
+protocol. The architecture is the contributor's map of the files, and each page
+after it is the design of one part that is built, with the measurements behind its choices.
 
 ```{toctree}
 :maxdepth: 1
 :caption: Explanation
 
+architecture/index
 architecture
 design/store-architecture
 design/store-engine

@@ -1,0 +1,198 @@
+# One build, from the queue to its outputs
+
+pynixd has a derivation to build, that is, a build recipe, and more than one
+machine that can do it. At the end, the files that the build made are in pynixd's
+store, and every client that asked has its answer. This page follows one build
+between the two. It also shows what is different when a client sends the
+derivation itself, as `nix` does to a remote builder.
+
+**The inputs are ready before this page starts.** A build that needs the result
+of another build is not in the queue yet. [A client asks for a build](build-paths.md)
+shows how pynixd gets the inputs in the right order.
+
+## The words
+
+- **Store path**: one entry of the Nix store, such as
+  `/nix/store/…-hello-2.12`. A path is **valid** when the store's database says
+  that it is complete.
+- **Derivation**: a build recipe. It names the program to run, its arguments and
+  environment, its inputs, and its **outputs**, the store paths that it makes.
+- **Closure**: a store path and everything that it needs, directly or not.
+- **Machine**: any computer that can do a build, the one of pynixd included. A
+  **builder** is another machine that builds for pynixd.
+- **System** and **feature**: what a derivation needs from a machine, such as
+  `aarch64-linux`, or `kvm` for virtual machines.
+- **Relay** and **managed store**: the two kinds of store that pynixd can have. On
+  a relay, a `nix-daemon` does the work on the store, and this is the default. A
+  managed store belongs to pynixd alone. [How pynixd works](index.md) compares them.
+- **BuildDerivation**: the request "run this one derivation" of the protocol that
+  a Nix client and a Nix daemon speak. The text of the derivation is in it.
+
+## From the queue to the answer
+
+```{graphviz} build-derivation.dot
+```
+
+Blue asks, green is pynixd, purple is another program, yellow is data on the
+disk, and red is a failure. A dashed arrow is data that moves.
+
+1. **The build goes in the queue.** The queue holds each derivation once. When a
+   second client needs the same build, it joins the first: it reads the log from
+   the start and gets the same answer. Only a check of an old build, or a repair,
+   is an entry of its own.
+2. **pynixd chooses a machine.** It looks at every build that waits, each time
+   something changes: a build arrives or ends, a machine joins, or a busy machine
+   gets room. The next section explains the choice. When every machine is
+   busy, the build stays in the queue.
+3. **This machine builds, or a builder does.** On a managed store, pynixd runs a
+   local build in [its own sandbox](sandbox.md). On a relay, it gives the build to
+   the `nix-daemon`. In both cases the outputs are already in the right store, and
+   the program that built them signs them, if it has a key. For a builder, there are four more steps.
+4. **pynixd protects the inputs there, then sends what is missing.** It tells the
+   builder to keep the closure of the inputs, so that no garbage collection there
+   deletes a part of it. It asks which inputs the builder has, and lets it
+   download others from the caches in its own settings. Only the rest comes from
+   pynixd.
+5. **The builder builds.** pynixd sends it `BuildDerivation`. The log comes back
+   while the build runs, and goes to every client that waits. pynixd also keeps a
+   copy, so `nix log` works here.
+6. **pynixd copies the outputs back.** The builder keeps them until the copy is
+   done. When a copy breaks, pynixd tries it again, three times in all.
+7. **pynixd signs the outputs** with its own keys, if it has any. The signature
+   says that the files come from this pynixd, so a client that trusts its key
+   trusts what its builders made. pynixd does not sign the work of a machine that a
+   client brought.
+8. **Every client gets the answer.** This is last on purpose: a client that reads
+   "built" can ask pynixd for the files at once.
+
+pynixd also writes down how long the build took, and how much memory it used if
+the machine reports it. pynixd's own sandbox does, and a `nix-daemon` does not. The
+next choice for the same package reads that.
+
+A build does not belong to one client. When a client leaves, the build continues
+as long as another one waits for it. When nobody waits, pynixd stops it.
+
+## How pynixd chooses a machine
+
+It asks three questions, in this order.
+
+1. **Which machines can build it?** A machine is out when it has another system,
+   lacks a feature, is nearly out of disk, does not answer, or failed this build
+   too often.
+2. **Which one is best?** An idle processor is good. Pressure on processor and
+   disk, builds that run there, and time to send the inputs are bad. For a small
+   build with large inputs, the time to send them often decides.
+3. **Does it have room now?** Each machine has a limit of builds at once. pynixd
+   raises the limit while the machine is quiet, stops when the processor is busy,
+   and cuts it when memory or disk is under pressure. When pynixd knows how much
+   memory the build needs, it also prefers a machine with that much free.
+
+Some builds have a rule of their own. A tiny build can say that it prefers the
+local machine. A client can forbid builds on pynixd's machine with
+`--max-jobs 0`. A check of an old build (`nix build --rebuild`) runs only here,
+because only this store has the outputs to compare with.
+[Send builds to other machines](../guides/remote-builders.md) has the settings.
+
+## The kinds of machine
+
+After the choice, the steps are the same for each builder. They differ in how the
+builder gets there.
+
+| Machine | How it joins |
+| --- | --- |
+| pynixd's own | It is there from the start. |
+| SSH builder | It is in the settings. pynixd connects to it. |
+| [Reverse builder](../guides/reverse-builder.md) | It connects to pynixd, for example from a home network that pynixd cannot reach. It must finish one test build before it gets work. |
+| A client's own machine | A trusted client names it in Nix's `builders` setting. It gets the builds of such clients only. |
+| Kubernetes pod | pynixd starts one pod for one build. The pod connects to pynixd as a reverse builder, and pynixd deletes it afterwards. The [design of build pods](../design/build-pod-isolation.md) has the details. |
+| Provisioned machine | A build waits and no machine takes it, so pynixd starts one, for example in a cloud. It connects as a reverse builder. |
+
+## When a build fails
+
+pynixd asks whose fault it is. A broken machine must not fail your build, and a
+broken derivation must not go from machine to machine.
+
+| What is wrong | What pynixd does |
+| --- | --- |
+| The connection breaks | The build goes back to the queue. Other machines come first. After three failures of this build on one machine, pynixd does not try it there again. |
+| The machine says nothing for ten minutes, and does not answer a new connection | The build goes to another machine. |
+| The machine has a fault, such as a full disk | The build goes to another machine that can do it. If there is none, the client gets the error. |
+| The build was killed, probably because memory ran out | pynixd tries again with half the processor cores, until one is left. |
+| Kubernetes takes the pod away | The build goes back to the queue. This counts as no failure. |
+| The build itself fails | The client gets the error and the end of the log. pynixd does not try again, unless the error looks like a fault of the machine. A download can also run again, because another machine may reach the server. |
+| The outputs cannot be copied back | The build fails, with "pynixd could not collect the outputs". |
+| No machine can ever build it | The client gets an error that names the system or the feature that is missing. When a machine can still come, such as a pod that starts, the build waits. |
+
+A client reads a line for each attempt that failed, also when a later one works.
+
+When pynixd cannot reach a machine three times in a row, the machine gets no
+builds for a while: 30 seconds first, then longer, up to five minutes. pynixd
+connects again in the background, and a success ends the pause. A build that fails
+does not count here.
+
+## When a client sends BuildDerivation
+
+`nix build` normally names what it wants, and the daemon finds out how to make it.
+That request is `BuildPathsWithResults`, or `BuildPaths` from an older command.
+`BuildDerivation` is the narrow request: "here is the derivation, run it". `nix`
+sends it when pynixd is a remote builder in its `builders` setting. pynixd sends
+the same request to its own builders in step 5 above.
+
+```{graphviz} build-derivation-client.dot
+```
+
+The colours are the same as above.
+
+1. **The client copies the inputs to pynixd.** It has to: pynixd does not search
+   for the inputs of such a request. On a relay, the `nix-daemon` can still
+   download one that is missing.
+2. **The client sends the derivation.**
+3. **pynixd checks that the client may ask.** For most derivations, the name of
+   an output says nothing about its content. So a false derivation could put bad
+   files under a good name. Only a trusted client may send such a derivation. An
+   untrusted client may send only a *content-addressed* one, where the names of the
+   outputs come from their content. For any other derivation, `nix` copies the
+   `.drv` file to pynixd and sends `BuildPathsWithResults`.
+4. **The build goes in the queue**, and the steps at the top of this page follow.
+   pynixd can give it to a builder. If the build comes back to a pynixd that
+   already sent it away, that pynixd refuses it, so no build goes in a circle.
+5. **The client copies the outputs home.** They also stay in pynixd's store.
+
+If the client leaves before the end, pynixd stops the build, unless somebody else
+waits for it.
+
+| | `BuildPaths`, `BuildPathsWithResults` | `BuildDerivation` |
+| --- | --- | --- |
+| The client sends | the names of what it wants | one derivation |
+| The inputs | pynixd downloads or builds them | the client sent them before |
+| Does pynixd look for a download of the outputs? | yes | no. A `nix-daemon` that gets the build from pynixd still can. |
+| From the queue on | the same | the same |
+
+A reverse builder skips the queue for `BuildDerivation` and builds on its own
+store at once, because the pynixd that sent the build has chosen already. The
+setting `schedule_mode` with the value `proxy` does this.
+
+## Where in the code
+
+The [map for contributors](../architecture.md) lists the other parts.
+
+| Step | File | Definition |
+| --- | --- | --- |
+| 1: the queue | `pynixd/build_queue.py` | `BuildQueue.enqueue` |
+| 2: one round over the builds that wait | `pynixd/scheduler.py` | `Scheduler.schedule` |
+| 2: the place of one build | `pynixd/placement.py` | `Placer.assign` |
+| Choice, 1: which machines can | `pynixd/allocator.py` | `incapable_reason`, `BuildAllocator.rank_stores` |
+| Choice, 2: the points | `pynixd/allocator.py`, `pynixd/placement.py` | `score_store`, `TransferEstimator` |
+| Choice, 3: the limit of a machine | `pynixd/pressure.py` | `BuildLimit` |
+| 3: this machine, a pod or another builder | `pynixd/execution.py` | `Executor.run` |
+| 4 to 6, in order | `pynixd/builders.py` | `RemoteBuild.build` |
+| 4 and 6: the copy | `pynixd/store/transfer.py` | `stream_paths_store_to_store` |
+| 7: the signatures | `pynixd/signer.py` | `Signer.sign_pulled` |
+| 8: the answer | `pynixd/build_queue.py` | `BuildQueue.complete` |
+| SSH and reverse builders | `pynixd/store/ssh.py`, `pynixd/store/reverse.py` | `SSHStore`, `ReverseStore` |
+| A client's own machines | `pynixd/session_builders.py` | `SessionBuilders` |
+| Pods | `pynixd/store/build_pods.py` | `BuildPodStore.attempt` |
+| Provisioned machines | `pynixd/provisioning/provisioner.py` | `Provisioner` |
+| Whose fault a failure is | `pynixd/execution.py` | `machine_fault`, `Executor.retryable_elsewhere` |
+| The pause of a machine | `pynixd/store/scheduled.py` | `ScheduledStore.record_failure` |
+| A client's `BuildDerivation` | `pynixd/handlers/build_derivation.py` | `BuildDerivationHandler.handle` |

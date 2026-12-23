@@ -1,0 +1,43 @@
+// pynixd and what is around it.
+// Solid edges: a request. Dashed edges: store paths that move, or that are read and written.
+digraph map {
+  rankdir = TB;
+  nodesep = 0.45;
+  ranksep = 0.45;
+  node [shape = box, style = "rounded,filled"];
+
+  local   [label = "nix on\nthis machine", fillcolor = "#dbeafe"];
+  remote  [label = "nix or pynixd on\nanother machine", fillcolor = "#dbeafe"];
+  http    [label = "A client that\ndownloads paths", fillcolor = "#dbeafe"];
+
+  session [label = "Sessions:\none for each client", fillcolor = "#dcfce7", file = "pynixd/proxy.py", symbol = "DaemonProxy"];
+  cache   [label = "Binary cache\nserver", fillcolor = "#dcfce7", file = "pynixd/http_server.py", symbol = "PynixdHttpServer"];
+  plan    [label = "Plan: what to download,\nwhat to build", fillcolor = "#dcfce7", file = "pynixd/goals/engine.py", symbol = "GoalEngine"];
+  queue   [label = "Build queue: choose\na machine", fillcolor = "#dcfce7", file = "pynixd/scheduler.py", symbol = "Scheduler"];
+  access  [label = "Access to\nthe local store", fillcolor = "#dcfce7", file = "pynixd/store/engine_store.py", symbol = "write_router"];
+
+  subst   [label = "Substituters", fillcolor = "#ede9fe"];
+  builder [label = "Builders", fillcolor = "#ede9fe"];
+  daemon  [label = "nix-daemon", fillcolor = "#ede9fe"];
+  store   [label = "The Nix store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+
+  { rank = same; local; remote; http; }
+  local  -> session [label = "Unix socket   "];
+  remote -> session [label = "  SSH\l"];
+  http   -> cache [label = "  HTTP\l"];
+  session -> plan [label = "build this  "];
+  session -> access [label = "  read or add\l  a path\l"];
+  cache -> access [label = "  read, or\l  upload\l"];
+  subst -> cache [style = dashed];
+  subst -> plan [style = dashed];
+  plan -> queue [label = "what to build  "];
+  plan -> access [style = dashed, label = "  downloads\l"];
+  builder -> queue [dir = both, style = dashed];
+  queue -> access [label = "build here"];
+  access -> store [dir = both, style = dashed, label = "managed store   "];
+  access -> daemon [dir = both, style = dashed, label = "  relay\l"];
+  daemon -> store [dir = both, style = dashed];
+  { rank = same; subst; plan; }
+  { rank = same; builder; queue; access; }
+  { rank = same; store; daemon; }
+}

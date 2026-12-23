@@ -1,0 +1,29 @@
+// What a client does that sends BuildDerivation, and what pynixd does for it.
+// Solid edges: the next step. Dashed edges: data. Red: a refusal.
+digraph build_derivation_client {
+  rankdir = TB;
+  nodesep = 0.5;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  copyin  [label = "Copy the inputs\nto pynixd", fillcolor = "#dbeafe"];
+  ask     [label = "Send BuildDerivation:\nthe derivation itself", fillcolor = "#dbeafe"];
+  copyout [label = "Copy the outputs home", fillcolor = "#dbeafe"];
+
+  check   [label = "May this client\nask for this build?", fillcolor = "#dcfce7", file = "pynixd/handlers/build_derivation.py", symbol = "BuildDerivationHandler.handle"];
+  queue   [label = "Queue it, choose a machine,\nand build", fillcolor = "#dcfce7", file = "pynixd/scheduler.py", symbol = "Scheduler.build_derivation"];
+  refuse  [label = "Refuse", fillcolor = "#fee2e2"];
+  store   [label = "pynixd's store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+
+  copyin -> ask [weight = 5];
+  ask -> check [label = "  one derivation\l", weight = 5];
+  check -> queue [weight = 5];
+  queue -> copyout [label = "  the log, then the result\l", weight = 5];
+
+  { rank = same; refuse; check; }
+  refuse -> check [dir = back, color = "#b91c1c", label = "no"];
+  { rank = same; queue; store; }
+  copyin -> store [style = dashed, label = "  inputs\l"];
+  queue -> store [style = dashed, dir = both, label = "inputs,\noutputs"];
+  store -> copyout [style = dashed, label = "  outputs\l"];
+}

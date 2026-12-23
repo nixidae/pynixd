@@ -1,0 +1,41 @@
+// One build in pynixd, from the queue to the answer.
+// Solid edges: the next step. Dashed edges: data that a step reads or writes. Red: a failure.
+digraph build_derivation {
+  rankdir = TB;
+  nodesep = 0.45;
+  ranksep = 0.4;
+  node [shape = box, style = "rounded,filled"];
+
+  ask     [label = "A client needs a build,\nand its inputs are ready", fillcolor = "#dbeafe"];
+  queue   [label = "The queue holds\neach build once", fillcolor = "#dcfce7", file = "pynixd/build_queue.py", symbol = "BuildQueue.enqueue"];
+  place   [label = "Choose a machine", fillcolor = "#dcfce7", file = "pynixd/placement.py", symbol = "Placer.assign"];
+  refuse  [label = "No machine can ever\nbuild it: refuse", fillcolor = "#fee2e2", file = "pynixd/placement.py", symbol = "Placer._fail_no_compatible_store"];
+  send    [label = "Send the inputs\nthat the builder lacks", fillcolor = "#dcfce7", file = "pynixd/builders.py", symbol = "RemoteBuild.prepare_build"];
+  builder [label = "The builder\nruns the build", fillcolor = "#ede9fe"];
+  pull    [label = "Copy the outputs back,\nand sign them", fillcolor = "#dcfce7", file = "pynixd/builders.py", symbol = "RemoteBuild.build"];
+  here    [label = "Build on\nthis machine", fillcolor = "#dcfce7", file = "pynixd/execution.py", symbol = "Executor.run"];
+  failed  [label = "The builder\nfails", fillcolor = "#fee2e2", file = "pynixd/execution.py", symbol = "Executor.retry_elsewhere"];
+  store   [label = "pynixd's store", shape = cylinder, style = filled, fillcolor = "#fef3c7"];
+  answer  [label = "Answer every client\nthat waits", fillcolor = "#dcfce7", file = "pynixd/build_queue.py", symbol = "BuildQueue.complete"];
+
+  ask -> queue [label = "  the derivation\l", weight = 5];
+  queue -> place [label = "  each build that waits\l", weight = 5];
+  place -> send [label = "  a builder\l", weight = 5];
+  send -> builder [label = "  BuildDerivation\l", weight = 5];
+  builder -> pull [label = "  the result\l", weight = 5];
+  pull -> answer [weight = 5];
+
+  place -> here [label = "  this machine\l"];
+  here -> answer;
+
+  { rank = same; place; refuse; }
+  place -> refuse [color = "#b91c1c"];
+  { rank = same; send; here; }
+  { rank = same; pull; store; }
+  pull -> store [style = dashed];
+  here -> store [style = dashed, label = "  outputs\l"];
+
+  { rank = same; failed; builder; }
+  queue -> failed [dir = back, color = "#b91c1c", label = "   tries\l   another\l"];
+  failed -> builder [dir = back, color = "#b91c1c"];
+}
