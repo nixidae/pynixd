@@ -20,7 +20,7 @@ import anyio.to_thread
 import structlog
 from botocore.auth import S3SigV4Auth
 from botocore.awsrequest import AWSRequest
-from botocore.exceptions import BotoCoreError
+from botocore.exceptions import BotoCoreError, ClientError
 from botocore.session import Session
 from yarl import URL
 
@@ -158,7 +158,10 @@ class S3Bucket:
             S3SigV4Auth(credentials.get_frozen_credentials(), "s3", self.region).add_auth(request)
             return dict(request.headers.items())
 
-        return await anyio.to_thread.run_sync(sign)
+        try:
+            return await anyio.to_thread.run_sync(sign)
+        except (BotoCoreError, ClientError) as e:
+            raise CacheFault(f"{self.label} cannot refresh its AWS credentials: {e}") from e
 
     async def send(
         self, method: str, name: str, body: bytes = b"", *, query: str = "", content_type: str | None = None
