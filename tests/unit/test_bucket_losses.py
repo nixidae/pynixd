@@ -1,0 +1,97 @@
+"""`BucketLossWatch`: what a read that finds an object gone changes in the database. nixidae/nixidae#2042."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import anyio
+import pytest
+from structlog.testing import capture_logs
+
+from pynixd import bucket_losses
+from pynixd.bucket_losses import BucketLossWatch
+from pynixd_store.store_path import StorePath
+from tests.unit.test_bucket_content import HELLO, TWIN, _content, _Failing, _lab, _objects, _two_paths
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from pynixd_store.engine import StoreEngine
+
+
+class _ClosedQueue:
+    """The substitution queue of a server that stops."""
+
+    async def substitute(self, path: StorePath, *, repair: bool) -> object:
+        raise RuntimeError("the substitution queue closed during the import")
+
+
+def _watch(engine: StoreEngine) -> BucketLossWatch:
+    return BucketLossWatch(engine, _content(engine), _ClosedQueue())  # type: ignore[arg-type]  # one method
+
+
+async def test_a_lost_path_goes_with_its_narinfo(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        stored = await _two_paths(engine)
+        (cache.path / stored.url).unlink()  # noqa: ASYNC240 -- test setup
+        assert await _watch(engine)._corrected(HELLO)
+        assert not await engine.is_valid_path_uncached(HELLO)
+        assert await engine.db.bucket_nar.find(HELLO) is None
+        assert await cache.get_narinfo(StorePath(path=HELLO)) is None
+        assert await engine.is_valid_path_uncached(TWIN)
+
+
+async def test_an_object_that_is_there_keeps_its_path(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        await _two_paths(engine)
+        before = _objects(cache)
+        assert await _watch(engine)._corrected(HELLO)
+        assert await engine.is_valid_path_uncached(HELLO)
+        assert _objects(cache) == before
+
+
+async def test_a_bucket_that_lacks_everything_removes_nothing(tmp_path: Path) -> None:
+    """A proxy with no route, or a directory not mounted, says no for every object."""
+    async with _lab(tmp_path) as (engine, cache):
+        await _two_paths(engine)
+        cache.path.rename(tmp_path / "unmounted")  # noqa: ASYNC240 -- test setup
+        assert not await _watch(engine)._corrected(HELLO)
+        assert await engine.is_valid_path_uncached(HELLO)
+        assert await engine.db.bucket_nar.find(HELLO) is not None
+
+
+async def test_the_next_try_finishes_what_a_fault_stopped(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        stored = await _two_paths(engine)
+        (cache.path / stored.url).unlink()  # noqa: ASYNC240 -- test setup
+        _content(engine).bucket = _Failing(cache, "delete_nar")
+        watch = _watch(engine)
+        assert not await watch._corrected(HELLO)
+        assert await engine.db.bucket_nar.find(HELLO) is not None
+        assert await watch._corrected(HELLO)
+        assert await engine.db.bucket_nar.find(HELLO) is None
+
+
+async def test_no_failure_leaves_the_task_and_the_tries_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error that left it ended the daemon: a stop closes the queue under a restore."""
+    monkeypatch.setattr(bucket_losses, "RETRY", 0.0)
+    monkeypatch.setattr(bucket_losses, "TRIES", 3)
+    async with _lab(tmp_path) as (engine, cache):
+        stored = await _two_paths(engine)
+        (cache.path / stored.url).unlink()  # noqa: ASYNC240 -- test setup
+
+        async def referrers(_path: str) -> set[StorePath]:
+            return {StorePath(path=TWIN)}
+
+        monkeypatch.setattr(engine, "query_referrers", referrers)
+        with capture_logs() as logs:
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(_watch(engine).run)
+                _content(engine).lost_nars.add(HELLO)
+                with anyio.fail_after(10):
+                    # Polled: the task tells nobody but the log.
+                    while not any(entry["event"] == "bucket_loss_given_up" for entry in logs):
+                        await anyio.sleep(0.01)
+                tg.cancel_scope.cancel()
+        assert [entry["event"] for entry in logs].count("bucket_loss_unhandled") == 2
+        assert await engine.is_valid_path_uncached(HELLO)

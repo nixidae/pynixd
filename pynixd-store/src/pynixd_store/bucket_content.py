@@ -44,7 +44,7 @@ from .payload import Nar
 from .source import Pieces
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Iterator
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.signature import Signature
@@ -65,6 +65,25 @@ class StoredFile:
 
     file_hash: str
     file_size: int
+
+
+class LostNars:
+    """The paths whose NAR object the bucket said is gone, until a task takes them. A read adds one with no I/O."""
+
+    def __init__(self) -> None:
+        self._paths: set[str] = set()
+        self._some = anyio.Event()
+
+    def add(self, path: str) -> None:
+        self._paths.add(path)
+        self._some.set()
+
+    async def take(self) -> set[str]:
+        """Every path since the last call; waits for the first."""
+        await self._some.wait()
+        self._some = anyio.Event()
+        paths, self._paths = self._paths, set()
+        return paths
 
 
 class NarBucket(Protocol):
@@ -127,6 +146,7 @@ class BucketContent(Attached):
         self._name = name
         #: Path locks and object locks; their keys never collide, as a store path starts with ``/``.
         self.locks = PathLocks()
+        self.lost_nars = LostNars()
 
     async def stored(self, path: str) -> BucketNar | None:
         """The row of *path* when it names a stored object; ``None`` for no row, or for an add not yet stored."""
@@ -138,17 +158,28 @@ class BucketContent(Attached):
         nar = await self.stored(str(path))
         if nar is None:
             raise BucketFault(f"store {self._name} names no NAR object for '{magenta(path)}'")
-        async with contextlib.aclosing(self.bucket.stream_object(nar.url, nar.compression)) as pieces:
-            async for piece in pieces:
-                yield piece
+        with self._noting_loss(str(path)):
+            async with contextlib.aclosing(self.bucket.stream_object(nar.url, nar.compression)) as pieces:
+                async for piece in pieces:
+                    yield piece
+
+    @contextlib.contextmanager
+    def _noting_loss(self, path: str) -> Iterator[None]:
+        """Put *path* in :attr:`lost_nars` when the body finds its object gone. The body's error goes on."""
+        try:
+            yield
+        except BucketObjectGone:
+            self.lost_nars.add(path)
+            raise
 
     async def read_derivation(self, drv_path: str) -> Derivation | None:
         """``Store::readDerivation`` from the NAR object, or ``None`` when the store holds none for *drv_path*."""
         nar = await self.stored(drv_path)
         if nar is None:
             return None
-        async with Pieces(self.bucket.stream_object(nar.url, nar.compression)) as source:
-            raw = await _regular_file(source)
+        with self._noting_loss(drv_path):
+            async with Pieces(self.bucket.stream_object(nar.url, nar.compression)) as source:
+                raw = await _regular_file(source)
         if raw is None:
             return None
         return await parse_store_drv(drv_path, raw, str(self.layout.store_dir))
@@ -249,6 +280,9 @@ class BucketContent(Attached):
             present = None if valid else await db.bucket_nar.stored_at(url)
             reader: CheckedSource | None = None
             try:
+                if present is not None and not await self.bucket.has_file(url):
+                    # The bucket lost the object of the path that names it: this add puts it back for both.
+                    present = None
                 if present is not None and present.file_hash is not None and present.file_size is not None:
                     # Another path holds the object: its stream is still read and checked, as a disk add reads it.
                     checked = await check_source(info, source, positions=positions)
@@ -342,17 +376,38 @@ class BucketContent(Attached):
             ) from ex
         return digest.hex(), size
 
-    async def lost(self, path: str, invalidate: Callable[[], Awaitable[None]]) -> None:
+    async def is_lost(self, path: str) -> bool:
+        """Whether *path*'s row names an object that the bucket does not have now.
+
+        A read's answer alone does not say it: S3 answers 403 for an absent object to credentials that may not list.
+        """
+        nar = await self.stored(path)
+        return nar is not None and not await self._has_object(nar.url)
+
+    async def _has_object(self, url: str) -> bool:
+        """Whether the bucket has object *url*. An answer of no counts only from the store's own bucket.
+
+        A proxy with no route, a bucket made anew and a directory not mounted say no for every object, and to believe
+        that would remove good paths. :exc:`BucketFault` then.
+        """
+        if await self.bucket.has_file(url):
+            return True
+        if not await self.bucket.has_file("nix-cache-info"):
+            raise BucketFault(f"store {self._name}'s bucket has no nix-cache-info either: this is not its bucket")
+        return False
+
+    async def lost(self, path: str, invalidate: Callable[[], Awaitable[None]]) -> bool:
         """The row, then the narinfo, and the object when no other row names it, under the path's lock.
 
         An add that put the object back since the existence pass keeps the path.
         """
         async with self.hold(path):
             nar = await self.stored(path)
-            if nar is not None and await self.bucket.has_file(nar.url):
-                return
+            if nar is not None and await self._has_object(nar.url):
+                return False
             await invalidate()
             await self.remove_locked(path)
+            return True
 
     async def put_log(self, drv: str, log: bytes | Iterable[bytes]) -> None:
         """The log in the bucket, where a client of the cache reads it; no file on this machine.

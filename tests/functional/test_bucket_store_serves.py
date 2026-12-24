@@ -10,12 +10,16 @@ from __future__ import annotations
 import base64
 import json
 import re
+import shutil
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
 import asyncssh
+import pytest
+from structlog.testing import capture_logs
 
 from nix_daemon_protocol.add_temp_root import AddTempRootRequest
 from nix_daemon_protocol.content_address import ContentAddress
@@ -62,6 +66,7 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd.nix_config import NixConfig
+    from pynixd_store.engine import StoreEngine
 
 LEAF = (
     'derivation { name = "bucket-serves-leaf"; system = builtins.currentSystem; builder = "/bin/sh"; '
@@ -227,6 +232,98 @@ async def test_a_bucket_store_substitutes_from_a_local_store(tmp_path: Path) -> 
     assert ensured.value == 1, ensured  # type: ignore[attr-defined]  # a response
     assert (valid, narinfo) == (leaf, True)
     assert not any((tmp_path / "central" / "nix" / "store").glob("*-*"))
+
+
+def _engine(bucket: Bucket) -> StoreEngine:
+    store = bucket.server.ctx.local_store
+    assert isinstance(store, BucketStore)
+    return store.engine
+
+
+async def _lose_object(bucket: Bucket, path: str) -> Path:
+    """Delete *path*'s NAR object behind pynixd's back; where it was."""
+    nar = await _engine(bucket).db.bucket_nar.find(path)
+    assert nar is not None
+    file = bucket.cache / nar.url
+    file.unlink()  # noqa: ASYNC240 -- test setup
+    return file
+
+
+async def _until(what: str, check: Callable[[], Awaitable[bool]]) -> None:
+    with anyio.move_on_after(20):
+        # Polled: pynixd tells no client that it corrected its database.
+        while not await check():
+            await anyio.sleep(0.05)
+        return
+    raise AssertionError(f"not within 20 s: {what}")
+
+
+async def _read_over_http(bucket: Bucket, tmp_path: Path, path: str, name: str) -> int:
+    """The exit code of a client that copies *path*'s NAR."""
+    http = f"http://127.0.0.1:{bucket.server.http_bound_port}"
+    target = f"local?root={tmp_path / name}"
+    # One attempt: Nix tries a broken download again, and pynixd may have the object back by then.
+    once = ("--option", "download-attempts", "1")
+    args = ("copy", *once, "--no-check-sigs", "--from", http, "--to", target, path)
+    rc, *_ = await run_subproc([NIX_BIN, *args], verbose=False, expected_retcode=None)
+    return rc
+
+
+async def test_a_read_of_a_lost_object_makes_its_path_invalid(tmp_path: Path) -> None:
+    """nixidae/nixidae#2042: the path stayed valid, so no client got it again and each read of it failed."""
+    async with _bucket(tmp_path) as bucket:
+        lost = await _text(tmp_path, bucket.uri, "lost")
+        kept = await _text(tmp_path, bucket.uri, "kept")
+        await _lose_object(bucket, lost)
+        assert await _read_over_http(bucket, tmp_path, lost, "first") != 0
+        engine = _engine(bucket)
+
+        async def gone() -> bool:
+            # The row goes last, after the narinfo.
+            return await engine.db.bucket_nar.find(lost) is None
+
+        await _until("the lost path is gone", gone)
+        assert not await engine.is_valid_path_uncached(lost)
+        assert not bucket.narinfo(lost).exists()
+        assert await engine.is_valid_path_uncached(kept)
+        # The same path goes in again, and reads.
+        assert await _text(tmp_path, bucket.uri, "lost") == lost
+        assert await _read_over_http(bucket, tmp_path, lost, "second") == 0
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["a-substituter-has-it", "nothing-has-it"])
+async def test_a_lost_object_that_a_valid_path_refers_to(tmp_path: Path, held: bool) -> None:
+    source = f"local?root={tmp_path / 'source'}"
+    both = f"let leaf = {LEAF}; in " + (
+        'derivation { name = "bucket-serves-top"; system = builtins.currentSystem; builder = "/bin/sh"; '
+        'args = [ "-c" "echo ${leaf} > $out" ]; }'
+    )
+    leaf, top = [
+        await _nix("build", "--store", source, "--impure", "--no-link", "--print-out-paths", "--expr", expr)
+        for expr in (LEAF, both)
+    ]
+    upstream = tmp_path / "upstream"
+    await _nix("copy", "--from", source, "--to", f"file://{upstream}", top)
+    async with _bucket(tmp_path, nix_config=for_test_store(substituters=(f"file://{upstream}",))) as bucket:
+        ensured = await bucket.call(EnsurePathRequest(path=StorePath(path=top)))
+        assert ensured.value == 1, ensured  # type: ignore[attr-defined]  # a response
+        file = await _lose_object(bucket, leaf)
+        if not held:
+            shutil.rmtree(upstream / "nar")
+        with capture_logs() as logs:
+            assert await _read_over_http(bucket, tmp_path, leaf, "first") != 0
+
+            async def answered() -> bool:
+                return any(entry["event"] == "bucket_object_lost" for entry in logs)
+
+            await _until("pynixd handled the loss", answered)
+        engine = _engine(bucket)
+        assert await engine.is_valid_path_uncached(leaf), "a valid path refers to it"
+        assert file.exists() is held
+        said = next(entry for entry in logs if entry["event"] == "bucket_object_lost")
+        assert said["log_level"] == ("warning" if held else "error"), said
+        if held:
+            assert await _read_over_http(bucket, tmp_path, leaf, "second") == 0
 
 
 async def test_a_bucket_store_refuses_active_builds(tmp_path: Path) -> None:

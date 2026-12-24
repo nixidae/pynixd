@@ -24,6 +24,7 @@ from nix_daemon_protocol.experimental_features import set_experimental_features
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from nix_daemon_protocol.store_dir import set_real_store_dir, set_store_dir
 from pynixd_store.background import Background
+from pynixd_store.bucket_content import BucketContent
 from pynixd_store.builder.cgroup import default_cores
 from pynixd_store.database import DatabaseBusy
 from pynixd_store.db_migrations import TARGET_VERSION
@@ -36,6 +37,7 @@ from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
 from . import _optional, metrics, wire
+from .bucket_losses import BucketLossWatch
 from .config import (
     LocalSocketStoreSpec,
     PynixdSettings,
@@ -1306,6 +1308,11 @@ class Server:
         if self.ctx.scheduler:
             await self._background.start(self.ctx.scheduler.substitution_queue.serve)
             self._spawn(self.ctx.scheduler.start)
+
+        local = self.ctx.local_store
+        if isinstance(local, BucketStore) and isinstance(local.engine.content, BucketContent) and self.ctx.scheduler:
+            losses = BucketLossWatch(local.engine, local.engine.content, self.ctx.scheduler.substitution_queue)
+            self._spawn_singleton(losses.run)
 
         if self.ctx.db and self.ctx.settings.gc_enabled:
             self._spawn_singleton(self._gc_tick)

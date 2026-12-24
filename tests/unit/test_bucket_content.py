@@ -291,7 +291,7 @@ async def test_no_files_of_a_bucket_path(tmp_path: Path) -> None:
 
 
 class _Failing:
-    """*cache* as a bucket whose step *fail* raises once: `put_nar`, `publish_narinfo` or `delete_nar`."""
+    """*cache* as a bucket whose step *fail* raises once, such as `put_nar` or `delete_nar`."""
 
     def __init__(self, cache: LocalBinaryCacheStore, fail: str) -> None:
         self._cache = cache
@@ -321,6 +321,7 @@ class _Failing:
         await self._cache.publish_narinfo(info, nar)
 
     def stream_object(self, url: str, compression: str) -> AsyncGenerator[bytes]:
+        self._maybe("stream_object")
         return self._cache.stream_object(url, compression)
 
     async def has_file(self, name: str) -> bool:
@@ -439,6 +440,51 @@ async def test_a_lost_object_is_an_answer_and_not_a_fault(tmp_path: Path) -> Non
         (cache.path / stored.url).unlink()  # noqa: ASYNC240 -- test setup
         with pytest.raises(BucketObjectGone):
             await _content(engine).hash_of(HELLO)
+
+
+async def test_a_read_notes_the_path_whose_object_is_gone(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        stored = await _two_paths(engine)
+        await _read(engine, TWIN)
+        (cache.path / stored.url).unlink()  # noqa: ASYNC240 -- test setup
+        with pytest.raises(BucketObjectGone):
+            await _read(engine, HELLO)
+        with anyio.fail_after(5):
+            assert await _content(engine).lost_nars.take() == {HELLO}
+
+
+async def test_a_bucket_that_does_not_answer_a_read_loses_nothing(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        await _two_paths(engine)
+        _content(engine).bucket = _Failing(cache, "stream_object")
+        with pytest.raises(BucketFault):
+            await _read(engine, HELLO)
+        with anyio.move_on_after(0.1) as scope:
+            await _content(engine).lost_nars.take()
+        assert scope.cancelled_caught
+
+
+async def test_an_add_puts_back_a_shared_object_the_bucket_lost(tmp_path: Path) -> None:
+    """The other path's row says the object is there. Trusted, it made the new path valid with nothing to read."""
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(TWIN, nar), nar)
+        stored = await engine.db.bucket_nar.find(TWIN)
+        assert stored is not None
+        (cache.path / stored.url).unlink()  # noqa: ASYNC240 -- test setup
+        await _add(engine, await _info(HELLO, nar), nar)
+        assert await _read(engine, HELLO) == nar
+        assert await _read(engine, TWIN) == nar
+
+
+async def test_an_add_whose_question_fails_leaves_no_row(tmp_path: Path) -> None:
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        await _add(engine, await _info(TWIN, nar), nar)
+        _content(engine).bucket = _Failing(cache, "has_file")
+        with pytest.raises(BucketFault, match="on purpose"):
+            await _add(engine, await _info(HELLO, nar), nar)
+        assert await engine.db.bucket_nar.find(HELLO) is None
 
 
 async def test_a_shared_object_goes_with_its_last_path(tmp_path: Path) -> None:

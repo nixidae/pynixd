@@ -646,6 +646,13 @@ COLD_UPLOAD_FAULTS = Counter(
     ["kind"],  # transient, permanent
 )
 
+BUCKET_LOST = Counter(
+    "pynixd_bucket_lost_total",
+    "Paths whose object the store's own bucket lost, found by a read: dropped from the database, restored from a "
+    "substituter, or kept unreadable because other paths refer to them",
+    ["result"],
+)
+
 COLD_LOST = Counter(
     "pynixd_cold_lost_total",
     "Paths the record said the cold tier held and its bucket did not have",
