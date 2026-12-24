@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import structlog.testing
 
 from pynixd.gc import ColdWindow, Collector, store_usage
 from pynixd.instance import Server
@@ -132,8 +133,14 @@ class _Polled(Exception):
     """Ends the watch loop after its last poll."""
 
 
-async def test_a_stalled_drive_starts_no_other_until_the_store_changes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each run deletes paths and frees nothing on disk: the watch holds the state the drive left."""
+@pytest.mark.parametrize("target", [0.65, 0.75])
+async def test_a_stalled_drive_starts_no_other_until_the_store_changes(
+    monkeypatch: pytest.MonkeyPatch, target: float
+) -> None:
+    """Each run deletes paths and frees nothing on disk: the watch holds the state the drive left.
+
+    A target that is not under the watermark ends a drive before it starts, so the watch says so once.
+    """
     states = iter([(1, 10, 0), (1, 9, 0), (1, 9, 0), (1, 9, 0), (1, 9, 0), (2, 10, 0), (2, 9, 0)])
 
     async def store_state(_self: Collector) -> tuple[int, ...]:
@@ -146,7 +153,8 @@ async def test_a_stalled_drive_starts_no_other_until_the_store_changes(monkeypat
             self.ctx = SimpleNamespace(
                 settings=SimpleNamespace(
                     gc_interval=10**9, gc_poll_interval=0, gc_high_watermark=0.75, gc_drive_max_runs=20
-                )
+                ),
+                local_store=SimpleNamespace(gc_target_usage=target),
             )
             self.polls = 5
             self.drives = 0
@@ -169,8 +177,9 @@ async def test_a_stalled_drive_starts_no_other_until_the_store_changes(monkeypat
             return False
 
     watch = Watch()
-    with pytest.raises(_Polled):
+    with pytest.raises(_Polled), structlog.testing.capture_logs() as logs:
         await Server._gc_tick(cast(Server, watch))
+    assert sum(entry["event"] == "gc_target_over_watermark" for entry in logs) == int(target >= 0.75)
     # Polls 1 and 5 drive; 2-4 read the state drive 1 left. Poll 5 reads a new path.
     assert watch.drives == 2
 

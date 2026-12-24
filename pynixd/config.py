@@ -435,7 +435,7 @@ class StoreSpecBase(BaseModel):
     """
     gc_enabled: bool = True
     """Whether the garbage collector works on this store."""
-    gc_max_age: int | None = None
+    gc_max_age: int | None = Field(default=None, ge=0)
     """Seconds since last reference after which a dead path may be collected.
 
     ``None`` keeps the substituter rule: nothing leaves unless a :attr:`gc_defer`
@@ -447,7 +447,7 @@ class StoreSpecBase(BaseModel):
     them. The same age deletes the derivation plugins' state when no target
     applies to it (``docs/glossary.md``, Plugin State).
     """
-    gc_target_usage: float | None = None
+    gc_target_usage: float | None = Field(default=None, gt=0)
     """Disk usage fraction at which a collection pass stops early: the low watermark.
 
     On a bucket store the fraction is of :attr:`LocalSocketStoreSpec.bucket_capacity`.
@@ -2608,9 +2608,9 @@ class PynixdSettings(BaseSettings):
 
     gc_enabled: bool = True
     """Run the garbage collector."""
-    gc_interval: float = 3600.0
+    gc_interval: float = Field(default=3600.0, gt=0)
     """Seconds between two full passes."""
-    gc_poll_interval: float = 60.0
+    gc_poll_interval: float = Field(default=60.0, gt=0)
     """Seconds between disk-pressure checks.
 
     The watch reads the disk usage, which costs a ``statvfs`` and no locks,
@@ -2618,7 +2618,7 @@ class PynixdSettings(BaseSettings):
     collector lock. A minute answers an hour of writes; the full pass stays
     the backstop for slow drift on :attr:`gc_interval`.
     """
-    gc_high_watermark: float | None = None
+    gc_high_watermark: float | None = Field(default=None, gt=0)
     """Disk usage fraction that triggers a bounded pass between schedules.
 
     On a bucket store the fraction is of :attr:`LocalSocketStoreSpec.bucket_capacity`, and without one nothing triggers.
@@ -2635,7 +2635,7 @@ class PynixdSettings(BaseSettings):
 
     One request per 1000 objects. Only with :attr:`LocalSocketStoreSpec.bucket_capacity`.
     """
-    gc_drive_max_runs: int = 20
+    gc_drive_max_runs: int = Field(default=20, ge=1)
     """Collector runs per watermark drive before the watch reads the disk again.
 
     A run passes back to back until the store's target or until a pass
@@ -2656,7 +2656,7 @@ class PynixdSettings(BaseSettings):
 
     Zero starts no uploader: the collector then deletes only what something else recorded as covered.
     """
-    gc_liveness_interval: float | None = None
+    gc_liveness_interval: float | None = Field(default=None, gt=0)
     """Seconds between Python liveness refreshes. ``None`` disables the background watch.
 
     Stable-root changes also trigger refreshes. Each collection refreshes liveness

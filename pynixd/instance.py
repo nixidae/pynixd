@@ -848,6 +848,14 @@ class Server:
             poll=settings.gc_poll_interval,
             watermark=settings.gc_high_watermark,
         )
+        target = self.ctx.local_store.gc_target_usage
+        if settings.gc_high_watermark is not None and target is not None and target >= settings.gc_high_watermark:
+            log.warning(
+                "gc_target_over_watermark",
+                watermark=settings.gc_high_watermark,
+                target=target,
+                reason="the watermark starts a drive that the target ends at once: set gc_target_usage below it",
+            )
         last_full = time.monotonic()
         idle_at: tuple[int, ...] | None = None
         # The store opens its database in `start`, after this loop begins, so
