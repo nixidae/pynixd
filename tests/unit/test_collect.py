@@ -8,8 +8,11 @@ collector runs. The walk over the database is the engine's.
 from __future__ import annotations
 
 import os
+import resource
 import socket
+import sys
 from functools import partial
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import anyio
@@ -56,6 +59,75 @@ def test_delete_path_counts_files_with_one_or_two_links(tmp_path: Path) -> None:
     assert not tree.exists()
 
 
+def _nested(top: Path, depth: int) -> None:
+    """*depth* directories in *top*, one in the other, with a file in the last. The whole path passes `PATH_MAX`."""
+    top.mkdir()
+    fd = os.open(top, os.O_RDONLY)
+    for _ in range(depth):
+        os.mkdir("d", dir_fd=fd)
+        inner = os.open("d", os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = inner
+    os.close(os.open("file", os.O_CREAT | os.O_WRONLY, dir_fd=fd))
+    os.close(fd)
+
+
+def test_directories_nested_past_the_recursion_limit_go(tmp_path: Path) -> None:
+    """A builder can make such an output, and one path that no delete can finish stops every collection."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 4096:
+        pytest.skip(f"a descriptor per level needs more than {hard}")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 4096), hard))
+    try:
+        _nested(tmp_path / "deep", 2100)
+        collect.delete_path(tmp_path / "deep")
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    assert not (tmp_path / "deep").exists()
+
+
+def test_a_delete_that_fails_closes_every_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The daemon runs on after a failed delete: a descriptor left open per failure would end it."""
+    (tmp_path / "a" / "b" / "c").mkdir(parents=True)
+    listed = os.listdir
+
+    def refuse(fd: int) -> list[str]:
+        names = listed(fd)
+        if not names:
+            raise PermissionError(1, "Operation not permitted")
+        return names
+
+    before = set(listed("/proc/self/fd")) if sys.platform == "linux" else None
+    monkeypatch.setattr(os, "listdir", refuse)
+    with pytest.raises(PermissionError):
+        collect.delete_path(tmp_path / "a")
+    monkeypatch.undo()
+    if before is not None:
+        assert len(listed("/proc/self/fd")) == len(before)
+
+
+def test_what_cannot_be_unlinked_leaves_the_rest_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first failure is raised once the walk is done, as `deletePath` does."""
+    top = tmp_path / "p"
+    top.mkdir()
+    for name in ("one", "stuck", "two"):
+        (top / name).write_bytes(b"x")
+    unlink = os.unlink
+
+    def refuse(name: str, *, dir_fd: int) -> None:
+        if name == "stuck":
+            raise PermissionError(1, "Operation not permitted")
+        unlink(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", refuse)
+    with pytest.raises(collect.DeleteError, match=r"cannot unlink.*stuck"):
+        collect.delete_path(top)
+    monkeypatch.undo()
+
+    assert [child.name for child in top.iterdir()] == ["stuck"]
+
+
 def test_delete_path_of_nothing_frees_nothing(tmp_path: Path) -> None:
     assert collect.delete_path(tmp_path / "gone") == 0
     assert collect.delete_path(tmp_path / "gone" / "deeper") == 0
@@ -67,6 +139,14 @@ def test_topo_sort_puts_a_referrer_before_its_references() -> None:
     assert collect.topo_sort_paths({a, b, c}, references) == [a, b, c]
     # A reference outside the set does not order anything.
     assert collect.topo_sort_paths({a, c}, references) == [c, a]
+
+
+def test_a_chain_of_references_has_no_longest_length() -> None:
+    """Python's recursion ends at 1000: a deeper chain failed each collection that met it."""
+    chain = [f"/nix/store/{index:032d}-p" for index in range(5000)]
+    references = {referrer: {reference} for referrer, reference in pairwise(chain)}
+
+    assert collect.topo_sort_paths(set(chain), references) == chain
 
 
 def test_topo_sort_names_a_cycle() -> None:

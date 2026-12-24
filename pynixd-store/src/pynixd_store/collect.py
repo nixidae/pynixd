@@ -246,29 +246,66 @@ def delete_path(path: Path, shared: dict[int, int] | None = None) -> int:
         raise sys_error("opening directory", path.parent, exc) from exc
     failures: list[DeleteError] = []
     try:
-        return _delete_at(parent, path.name, path, failures, shared, chmod=not overrides_directory_modes())
+        return _Delete(failures, shared, chmod=not overrides_directory_modes()).run(parent, path)
     finally:
         os.close(parent)
         if failures:
             raise failures[0]
 
 
-def _delete_at(
-    parent: int, name: str, path: Path, failures: list[DeleteError], shared: dict[int, int] | None, *, chmod: bool
-) -> int:
-    try:
-        st = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        return 0
-    freed = 0
-    is_dir = stat.S_ISDIR(st.st_mode)
-    if not is_dir and st.st_nlink in {1, 2}:
-        freed += st.st_size
-    if not is_dir and st.st_nlink > 1 and shared is not None:
-        shared[st.st_ino] = st.st_nlink - 1
-    if is_dir:
+@dataclass(frozen=True, slots=True)
+class _OpenDir:
+    """A directory the delete is in: it goes once *left* is empty."""
+
+    parent: int
+    fd: int
+    path: Path
+    left: list[str]
+
+
+@dataclass
+class _Delete:
+    """The walk of :func:`delete_path`. A stack, not recursion: a path may nest directories past Python's recursion
+    limit, and one that no collection can delete ends every collection that meets it."""
+
+    failures: list[DeleteError]
+    shared: dict[int, int] | None
+    chmod: bool
+    freed: int = 0
+    open: list[_OpenDir] = field(default_factory=list)
+
+    def run(self, parent: int, path: Path) -> int:
+        try:
+            self._enter(parent, path)
+            while self.open:
+                top = self.open[-1]
+                if top.left:
+                    self._enter(top.fd, top.path / top.left.pop())
+                    continue
+                self.open.pop()
+                os.close(top.fd)
+                self._remove(os.rmdir, top.parent, top.path)
+        finally:
+            for one in self.open:
+                os.close(one.fd)
+        return self.freed
+
+    def _enter(self, parent: int, path: Path) -> None:
+        """Unlink a file, or open a directory for :meth:`run` to empty."""
+        name = path.name
+        try:
+            st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(st.st_mode):
+            if st.st_nlink in {1, 2}:
+                self.freed += st.st_size
+            if st.st_nlink > 1 and self.shared is not None:
+                self.shared[st.st_ino] = st.st_nlink - 1
+            self._remove(os.unlink, parent, path)
+            return
         mask = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
-        if chmod and st.st_mode & mask != mask:
+        if self.chmod and st.st_mode & mask != mask:
             try:
                 os.chmod(name, st.st_mode | mask, dir_fd=parent, follow_symlinks=False)
             except OSError as exc:
@@ -279,20 +316,21 @@ def _delete_at(
         except OSError as exc:
             raise sys_error("opening directory", path, exc) from exc
         try:
-            for child in os.listdir(fd):
-                freed += _delete_at(fd, child, path / child, failures, shared, chmod=chmod)
-        finally:
+            left = os.listdir(fd)
+        except BaseException:
             os.close(fd)
-    try:
-        if is_dir:
-            os.rmdir(name, dir_fd=parent)
-        else:
-            os.unlink(name, dir_fd=parent)
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        failures.append(sys_error("cannot unlink", path, exc))
-    return freed
+            raise
+        # `run` takes from the end: the order of `readdir`.
+        left.reverse()
+        self.open.append(_OpenDir(parent, fd, path, left))
+
+    def _remove(self, unlink: Callable[..., None], parent: int, path: Path) -> None:
+        try:
+            unlink(path.name, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            self.failures.append(sys_error("cannot unlink", path, exc))
 
 
 class DeleteError(PynixdError):
@@ -318,22 +356,30 @@ def topo_sort_paths(paths: set[str], references: Mapping[str, set[str]]) -> list
     ordered: list[str] = []
     visited: set[str] = set()
     parents: set[str] = set()
+    # A stack, not recursion: a chain of 1000 references passes Python's recursion limit.
+    walk: list[tuple[str, Iterator[str]]] = []
 
-    def visit(path: str, parent: str | None) -> None:
-        if path in parents:
-            raise CycleError(f"cycle detected in the references of '{parent}' from '{path}'")
-        if path in visited:
-            return
+    def enter(path: str) -> None:
         visited.add(path)
         parents.add(path)
-        for child in sorted(references.get(path, set()), key=_base_name):
-            if child != path and child in paths:
-                visit(child, path)
-        ordered.append(path)
-        parents.discard(path)
+        children = sorted(references.get(path, set()), key=_base_name)
+        walk.append((path, iter([child for child in children if child != path and child in paths])))
 
-    for path in sorted(paths, key=_base_name):
-        visit(path, None)
+    for start in sorted(paths, key=_base_name):
+        if start not in visited:
+            enter(start)
+        while walk:
+            path, children = walk[-1]
+            for child in children:
+                if child in parents:
+                    raise CycleError(f"cycle detected in the references of '{path}' from '{child}'")
+                if child not in visited:
+                    enter(child)
+                    break
+            else:
+                walk.pop()
+                ordered.append(path)
+                parents.discard(path)
     ordered.reverse()
     return ordered
 
