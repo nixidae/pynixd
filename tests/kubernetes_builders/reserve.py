@@ -217,7 +217,11 @@ async def preempted(vms: Machines, api: kr8s.asyncio.Api, app: str, room: int) -
 
     await until(runs, 120)
     took = round(time.monotonic() - began, 2)
-    gone = not await pod.exists() or "deletionTimestamp" in cast("dict[str, Any]", pod.raw)["metadata"]
+    gone = not await pod.exists()
+    if not gone:
+        # A preempted pod exists until its grace period ends, and `exists` does not read it again.
+        await pod.refresh()
+        gone = "deletionTimestamp" in cast("dict[str, Any]", pod.raw)["metadata"]
     await ordinary.delete()
     return {"ordinary_pod_runs_after": took, "resized_pod_lost": gone}
 

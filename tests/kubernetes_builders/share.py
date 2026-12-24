@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     import kr8s.asyncio
     from vivarium_runner import Machine, Machines
 
-KINDS: Final = ("", "ds", "podhost", "pod", "node")
+KINDS: Final = ("", "ds", "mix", "podhost", "pod", "node")
 """No build first. ``node`` last: it has no floor, and what it breaks stays broken."""
 BUILDS: Final = 24
 """Of 1 GiB for 15 s each, on a node of 7 GiB."""
@@ -187,10 +187,13 @@ async def test(vms: Machines) -> None:
         print(f"[test] {json.dumps(row)}")
         await write(vms, "share", rows)
         await anyio.sleep(20)
-    alone, ds = (next(row for row in rows if row["kind"] == kind) for kind in ("no build", "ds"))
-    # Only this kind has its feature, so a build that the floor ended has to pass here.
-    if ds["built"] != ds["wanted"]:
-        raise AssertionError(f"builds failed, or never got the room to run: {ds}")
-    slower = ds["neighbour_grows"]["p50"] / alone["neighbour_grows"]["p50"]
-    if ds["hurt"] or ds["neighbour_killed"] or slower > MOST_SLOWER:
-        raise AssertionError(f"the builds took from the node's other pod, which grew {slower:.1f} times slower: {ds}")
+    by_kind = {row["kind"]: row for row in rows}
+    alone = by_kind["no build"]["neighbour_grows"]["p50"]
+    for kind in ("ds", "mix"):
+        row = by_kind[kind]
+        if row["built"] != row["wanted"]:
+            raise AssertionError(f"builds failed, or never got the room to run: {row}")
+        if row["hurt"] or row["neighbour_killed"] or row["neighbour_grows"]["p50"] > MOST_SLOWER * alone:
+            raise AssertionError(
+                f"the builds took from the node's other pod, whose growth takes {alone} s alone: {row}"
+            )

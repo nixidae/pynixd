@@ -8,6 +8,7 @@
 #   pool      one long-lived privileged pod, which copies its inputs in (a provisioning pool)
 #   warm      single-use pods that wait for a build (`min_instances`)
 #   ds        a DaemonSet pod over a store on the node's disk, with a memory floor
+#   mix       `ds` and `podhost`, whichever central chooses: what nixkube's node builders are
 #   dstmp     the same with its build directory on tmpfs
 #   vm        the same with each build in a krun microVM: needs nested virtualization
 #   node      the same in a `system-node-critical` pod with no floor, as builds in nixkube's node pod would be;
@@ -196,12 +197,20 @@ let
         acceptor_host = address;
         acceptor_port = acceptorPort;
         store_id = kind;
-        system_features = [ kind ];
+        system_features = featuresOf kind;
         max_jobs = slots;
         server_host_key_paths = [ "/keys/builder" ];
         controller_keys = [ "/keys/central.pub" ];
       })
   );
+
+  featuresOf =
+    kind:
+    [ kind ]
+    ++ lib.optional (lib.elem kind [
+      "ds"
+      "podhost"
+    ]) "mix";
 
   env = kind: feature: [
     {
@@ -214,7 +223,7 @@ let
         experimental-features = nix-command
         build-users-group =
         substituters =
-        system-features = ${feature}
+        system-features = ${toString (featuresOf feature)}
       ''
       + lib.optionalString (kind == "pod") ''
         require-drop-supplementary-groups = false
@@ -521,8 +530,8 @@ let
     central_host = address;
     central_port = sshPort;
     systems = [ system ];
-    system_features = [ feature ];
-    mandatory_features = [ feature ];
+    system_features = featuresOf feature;
+    mandatory_features = lib.optional (feature != "podhost") feature;
     max_connections = slots;
   };
   pool =
