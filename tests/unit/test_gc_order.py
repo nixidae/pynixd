@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -52,3 +53,17 @@ async def test_missing_graph_metadata_plans_no_deletion() -> None:
     local = FakeLocal()
     collector = Collector(FakeContext(local=local, cache=None))  # type: ignore[arg-type]  # test store
     assert await collector._order_batch(local, ["/nix/store/00000000000000000000000000000000-path"]) == []  # type: ignore[arg-type]  # test store
+
+
+def test_a_large_batch_orders_in_time_linear_in_its_references() -> None:
+    """dynhetz's controller ordered a batch of 104,073 paths on its event loop for minutes (nixidae/nixidae#2146).
+
+    Each path's children were its references meet every other path of the batch: a copy of the batch per path. The
+    stalled loop lost a builder's session, and the builder with it.
+    """
+    paths = [f"p{i}" for i in range(50_000)]
+    references = {path: {paths[i + 1], path} for i, path in enumerate(paths[:-1])}
+    started = time.monotonic()
+    ordered = referrer_first(paths, references)
+    assert time.monotonic() - started < 5.0
+    assert ordered == paths

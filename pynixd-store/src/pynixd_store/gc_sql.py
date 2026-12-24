@@ -35,7 +35,9 @@ def referrer_first(ordered: Sequence[str], references: Mapping[str, set[str]]) -
     """Order referrers before references, with weight order breaking ties."""
     rank = {path: index for index, path in enumerate(dict.fromkeys(ordered))}
     paths = list(rank)
-    children = {path: references.get(path, set()) & rank.keys() - {path} for path in paths}
+    # Not `refs & rank.keys() - {path}`: `-` binds first and copies the whole batch for each path: minutes on
+    # dynhetz's event loop for a batch of 104,073 paths (nixidae/nixidae#2146).
+    children = {path: {ref for ref in references.get(path, ()) if ref != path and ref in rank} for path in paths}
     waiting = dict.fromkeys(paths, 0)
     for refs in children.values():
         for ref in refs:
