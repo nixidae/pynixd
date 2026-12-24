@@ -25,6 +25,7 @@ getting-started
 
 guides/remote-builders
 guides/reverse-builder
+guides/cloud-builders
 guides/binary-cache
 guides/no-daemon
 guides/garbage-collection

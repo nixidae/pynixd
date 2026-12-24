@@ -1,0 +1,211 @@
+# Start builders in a cloud
+
+pynixd can start a machine when a build waits, and end the machine when it is
+idle. It starts EC2 spot instances, GitHub Actions jobs, Macs at NoMac and
+Kubernetes pods. This is an experiment, and you pay for the machines.
+
+This guide uses EC2. The [last section](#other-providers) has the differences for
+the others.
+
+## What you need
+
+- **An address that the machines can reach.** Each machine connects to pynixd as a
+  [reverse builder](reverse-builder.md). It needs the port of `reverse_acceptor`,
+  2235 by default.
+- **AWS credentials.** pynixd runs as root and looks where the AWS tools look: the
+  profile that you name, the environment, or the role of the instance. The example
+  names the profile `pynixd`, so put it in `/root/.aws/credentials` first. pynixd
+  does not start when the named profile does not exist.
+- **Permissions** for these calls: `RunInstances`, `CreateTags`,
+  `TerminateInstances`, `DescribeInstances` and `DescribeSpotInstanceRequests`. The
+  default image also needs `ssm:GetParameters`, because EC2 looks up its id there.
+- **An account that may use spot.** An account that never used spot has no role for it.
+  Make the role once, as an administrator:
+  `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`. AWS also
+  limits the spot vCPUs of an account in each region. The limit of a new account can be
+  5, and one `c8g.4xlarge` needs 16. Ask for more in Service Quotas.
+- **A subnet with a way out.** A machine downloads pynixd from GitHub and connects to
+  you. Nothing connects to the machine.
+
+You make no keys for the machines. pynixd gives each one a token that works once. An
+empty `authorized_builder_keys` admits only machines with such a token. When you also
+have reverse builders of your own, list their keys there.
+
+## Configure a pool
+
+```{literalinclude} cloud-builders.nix
+:language: nix
+```
+
+- A **template** says what to start. pynixd tries `instance_types` in order, and
+  takes the next one when AWS has no spot capacity. All must have the CPU in `arch`.
+- A **pool** says when to start it. `max_instances` is the most machines at once, and
+  `slots` is how many builds one machine takes at once.
+- `acceptor_host` is the address of pynixd that the machines use. Without it, a
+  machine calls itself and never joins.
+- `features` must name every feature that a build may need, also Nix's own
+  `benchmark` and `big-parallel`. The pool gets no build that needs another one.
+
+These machines cannot build what needs `ca-derivations` or `recursive-nix`, such as a
+planner of pydd. The installer does not turn those features on
+(nixidae/nixidae#2160).
+
+The [settings](../settings.md) have all fields, under `provisioning`.
+
+## Try it
+
+Start a build that no other machine can do. Here that is a build for `aarch64-linux`.
+With the default `mode` of the module, add `--store unix:///run/pynixd/pynixd.sock`.
+Without it, the build goes to nix-daemon and starts no machine.
+
+```bash
+nix build --impure --no-link --print-build-logs --expr '
+    (import <nixpkgs> { system = "aarch64-linux"; }).runCommand "cloud-test" { }
+      "uname -m | tee $out"'
+```
+
+Look at the machine in another terminal:
+
+```console
+$ sudo pynixd state --section provisioning
+```
+
+The state is `pending` until the machine joins, then `running`. Measured EC2 machines
+joined 21 to 34 seconds after the launch. The build then runs there, and its outputs
+come back.
+
+## Which builds get a machine
+
+A build starts a machine when no store can take it now. When a store can do it but
+already runs its limit of builds, the build waits for `pressure_wait` first, 60 seconds
+by default. A build with
+`preferLocalBuild`, and a check with `--rebuild`, start no machine.
+
+- `mandatory_features` keeps other builds off an expensive machine. Only a build that
+  requires these features goes there. They must be in `features` too.
+- `claim_weight` sends long builds to the pool, also when another store is free. With
+  `10`, a build goes there when its last runs took at least ten times the boot of a
+  machine. Many short builds together can start a machine too.
+- A client that Nix trusts can ask for a pool by its name:
+
+  ```console
+  $ nix build --builders pynixd-pool://arm --file . my-package
+  ```
+
+  The build then runs on that pool or in the local store. An unknown name fails the
+  build. Over `ssh-ng://`, the pool goes in the address; the
+  [glossary](../glossary.md) has the form.
+
+## When a machine ends
+
+- **It is idle.** The limit is the time that the machine took to join, but at least
+  `idle_seconds`, 300 by default. `idle_max_seconds` caps it. A machine that holds an
+  output for a request that still runs is not idle. A pool with `min_instances` keeps
+  that many machines up with no build.
+- **pynixd stops or restarts.** It ends all its machines, and the builds on them stop.
+  While a machine runs, an [upgrade](upgrades.md) restarts pynixd too.
+- **AWS takes it back.** AWS says so two minutes before. pynixd sends no more builds
+  there, and starts another machine if builds wait. A build that does not finish in
+  time goes back to the queue.
+- **Another pynixd has the same owner name.** The name is `provisioning.owner`, or else
+  the host name. Each pynixd ends every machine of its owner that it did not start. In
+  one AWS account and region, give each pynixd its own name.
+
+When AWS does not end a machine, pynixd logs `provisioning_terminate_failed` and tries
+again.
+
+Three limits work without pynixd, so a lost pynixd does not cost money for long:
+
+- the machine powers off when its set-up takes longer than `bootstrap_deadline`, 180
+  seconds by default;
+- it powers off when it is quiet for its idle limit and one minute more. Until
+  it joins, the limit is `idle_poweroff`, 600 seconds by default;
+- it powers off after `max_lifetime`, 24 hours by default, also in the middle of a
+  build. Raise it for a build that takes longer.
+
+A power-off ends the instance, and AWS deletes its disk. Every resource of a launch
+has the tag `pynixd-cloud-builder=true`, so you can look for what is left.
+
+## Keep the store between machines
+
+Each EC2 machine starts with an empty `/nix`, so it gets every input again. A store
+volume keeps `/nix` for the next machine:
+
+```nix
+services.pynixd.settings.provisioning.ec2.templates.graviton.store_volume = {
+  size_gib = 300;
+};
+```
+
+Set `max_instances = 1` in the pool, and use the template in no other pool. pynixd
+refuses anything else at its start. The credentials also need `CreateVolume`,
+`AttachVolume` and `DescribeVolumes`, and `DescribeAvailabilityZones`, or
+`DescribeSubnets` when the template has a `subnet_id`.
+
+Know this before you turn it on:
+
+- **You pay for the volume all the time.** pynixd makes it and never deletes it.
+  Delete it in AWS when you no longer want it; its tag is `pynixd-store-volume`.
+- **It fills up.** The `gc_` settings of `store_volume` set limits, but the machine
+  has no permission to delete, so it deletes nothing (nixidae/nixidae#2156). When the
+  volume is full, delete it when no machine uses it. The next launch makes a new one.
+- **It is in one availability zone.** When AWS has no capacity there, pynixd logs
+  `store_volume_skipped` and starts a machine with an empty store in another zone. A
+  template with a `subnet_id` has only the zone of that subnet.
+- **Its tag holds the host name of pynixd and the name of the template.** When one of
+  them changes, pynixd makes a second volume, and you pay for both. Set
+  `provisioning.owner` if the host name can change.
+- **The machine powers off at once when AWS takes it back**, so that the volume stays
+  clean. Its builds do not get the two minutes. This has never been proven with a real
+  notice from AWS.
+
+The volume also keeps [build caches](../design/impure-cache.md). The
+[design](../design/remembered-store.md) has the measurements and an example of the cost.
+
+## When no machine comes
+
+The default log level hides most of these events. Set `log_level = "INFO"`, then:
+
+```console
+$ journalctl --unit pynixd --grep 'provisioning_|store_volume_'
+```
+
+| event | meaning | what to do |
+| --- | --- | --- |
+| `provisioning_no_capacity` | AWS has no machine of any type in the template, or the account is at its limit | for `MaxSpotInstanceCountExceeded` or `VcpuLimitExceeded`, ask AWS for a higher limit; else add types |
+| `provisioning_launch_failed` | AWS refused the call, or pynixd could not make it | read the error: credentials, permission, the spot role, a wrong name |
+| `provisioning_ending`, `launch-timeout` | the machine did not join in `launch_timeout`, 180 seconds by default | check `acceptor_host`, the firewall and the way out |
+| `provisioning_ending`, `gone` | the machine ended by itself, often because its set-up failed | read the console output of the instance in AWS |
+| `provisioning_ending`, `disconnected` | the machine joined, then its connection ended | check the network; AWS can also have taken the machine back |
+| `provisioning_pool_narrowed` | a machine joined without a system or feature that the pool names | correct the pool |
+
+After a launch that failed, pynixd tries again in 30 seconds. After a machine that ended
+too early, it also waits 30 seconds, and that wait doubles each time, up to ten minutes.
+The build waits in the queue, and pynixd starts machines for as long as it waits. You
+pay for each one, so stop the build while you look for the cause.
+
+When the build fails at once with a missing system or feature, no pool matches it.
+Compare its `requiredSystemFeatures` with the `features` of the pool.
+
+## Other providers
+
+`provider` in a pool picks the provider for that pool, so one pynixd can use several.
+Each has its own block beside `ec2`.
+
+- **`gha`** runs a GitHub Actions job as a Linux builder. Copy
+  [the workflow](https://github.com/nixidae/nixidae/blob/main/.github/workflows/pynixd-builder.yml)
+  to the default branch of a repository, and set `ref` when that branch is not `main`.
+  Make a key with `openssl rand -base64 32`, and
+  put it in the repository secret `PYNIXD_TICKET_KEY` and in `ticket_key_file`.
+  `token_file` holds a token that may start and cancel workflow runs. The time that the
+  job waits for a runner counts, so raise `launch_timeout`. The tests use a stand-in for
+  GitHub: this has never been proven on GitHub itself.
+- **`nomac`** starts a Mac for `aarch64-darwin`. `api_key_file` holds the key, and
+  `spend_cap_usd` in the template stops the Mac at a cost, 2 dollars by default.
+  `max_duration_seconds` stops it after 8 hours by default, also in a build. A measured
+  Mac joined 49 seconds after the launch. It has not been measured whether NoMac's own idle limit
+  can stop a Mac in a long build (nixidae/nixidae#1540).
+- **`kubernetes`** starts a pod from your manifest. The manifest must bring pynixd
+  itself, because the installer is not used. The pod also has none of the limits that
+  work without pynixd: set `activeDeadlineSeconds` in the manifest. For one
+  pod per build, use [nixkube](https://nixidae.org/nixkube/build-pods.html).
