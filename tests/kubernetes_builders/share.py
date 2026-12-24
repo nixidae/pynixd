@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     import kr8s.asyncio
     from vivarium_runner import Machine, Machines
 
-KINDS: Final = ("", "ds", "pod", "node")
+KINDS: Final = ("", "ds", "podhost", "pod", "node")
 """No build first. ``node`` last: it has no floor, and what it breaks stays broken."""
 BUILDS: Final = 24
 """Of 1 GiB for 15 s each, on a node of 7 GiB."""
@@ -96,7 +96,7 @@ async def timed(api: kr8s.asyncio.Api, since: float) -> tuple[dict[str, list[flo
     The shell survives the kill of its ``tail``, so no container restarts and only the log says it.
     """
     pod = await Pod.get(NEIGHBOUR, namespace="default", api=api)
-    said = [line async for name in ("wave", "reader") async for line in pod.logs(container=name)]
+    said = [line for name in ("wave", "reader") async for line in pod.logs(container=name)]
     found: dict[str, list[float]] = {"grew": [], "read": []}
     for what, began, ended in TIMED.findall("\n".join(said)):
         if float(began) >= since:
@@ -124,9 +124,7 @@ async def build(cp: Machine, settings: Any, kind: str) -> tuple[int, float]:  # 
         " echo $outs | wc -w; nix-store --check-validity --print-invalid $outs | wc -l"
     )
     began = time.monotonic()
-    said = await cp.succeed(
-        f"su - tester -c {shlex.quote(script)}", timeout=BUILD_SECONDS + 120, label=f"builds on {kind}"
-    )
+    said = await cp.succeed(f"su - tester -c {shlex.quote(script)}", timeout=BUILD_SECONDS + 120)
     wanted, missing = (int(word) for word in said.stdout.split())
     return wanted - missing, time.monotonic() - began
 

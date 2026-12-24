@@ -43,11 +43,10 @@ async def test(vms: Machines) -> None:
     api = await cluster(vms)
     rows: list[dict[str, Any]] = []  # Any: a measurement
     for kind in ("node", "ds"):
-        for old in [
-            pod async for pod in api.get("pods", namespace="default", field_selector="metadata.name=bystander")
-        ]:
-            await old.delete()
-            await old.wait("delete", timeout=60)
+        async for old in api.get("pods", namespace="default", field_selector="metadata.name=bystander"):
+            if isinstance(old, Pod):
+                await old.delete()
+                await old.wait("delete", timeout=60)
         other = bystander(settings)
         other.api = api
         await other.create()
@@ -75,7 +74,9 @@ async def _ready(api: kr8s.asyncio.Api, app: str) -> None:
     with anyio.fail_after(120):
         while True:
             async for pod in api.get("pods", namespace="default", label_selector=f"app={app}"):
+                if not isinstance(pod, Pod):
+                    raise TypeError(pod)
                 status = cast("dict[str, Any]", pod.raw).get("status", {})  # kr8s types `raw` as a Box
-                if isinstance(pod, Pod) and status.get("phase") == "Running":
+                if status.get("phase") == "Running":
                     return
             await anyio.sleep(1)

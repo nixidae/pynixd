@@ -24,8 +24,8 @@ if TYPE_CHECKING:
     import kr8s.asyncio
     from vivarium_runner import Machine, Machines
 
-KINDS: Final = ("ds", "dstmp", "vm", "host", "pod", "pool")
-"""The kinds with a floor first: what the others break stays broken."""
+KINDS: Final = ("ds", "dstmp", "vm", "host", "podhost", "pod", "pool")
+"""The kinds with a floor or a limit first: what the others break stays broken."""
 EATER_SECONDS: Final = 180
 EATER: Final = (
     "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do"
@@ -154,7 +154,7 @@ async def test(vms: Machines) -> None:
         print(f"[test] {json.dumps(row)}")
         await write(vms, "memory", rows)
     for row in rows:
-        if row["kind"] in ("ds", "dstmp", "vm", "host") and (
+        if row["kind"] in ("ds", "dstmp", "vm", "host", "podhost") and (
             row["hurt"] or row["longest_stall"] > 1 or isinstance(row["builds_again"], str)
         ):
-            raise AssertionError(f"a builder with a memory floor let the node suffer: {row}")
+            raise AssertionError(f"a builder with a memory floor or a limit let the node suffer: {row}")

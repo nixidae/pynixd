@@ -15,9 +15,10 @@ if TYPE_CHECKING:
     from vivarium_runner import Machines
 
 ROUNDS: Final = 5
-SINGLE_USE: Final = "warm"
-"""Many new pods probe their sandbox at once under a loaded node. One that proves nothing takes the feature from its
-whole pool, and every build that waits then fails, so this kind gets single builds alone."""
+ONE_AT_A_TIME: Final = ("warm", "vm")
+"""``warm``: many new pods probe their sandbox at once under a loaded node, and one that proves nothing takes the feature
+from its whole pool, so every build that waits fails (nixidae/nixidae#2170). ``vm``: a node of 7 GiB does not hold many
+machines at once, and the floor ends one that no other store can take: 7 of 50 builds were lost."""
 WORKLOADS: Final = (("small", 1, ROUNDS), ("small", 50, 3), ("large", 1, 3), ("compile", 1, 3), ("small", 500, 1))
 
 
@@ -26,7 +27,7 @@ async def test(vms: Machines) -> None:
     for workload, count, rounds in WORKLOADS:
         runs: dict[str, list[Timed]] = {kind: [] for kind in KINDS}
         loads = []
-        kinds = [kind for kind in KINDS if kind != SINGLE_USE or count == 1]
+        kinds = [kind for kind in KINDS if kind not in ONE_AT_A_TIME or count == 1]
         for _ in range(rounds):
             for kind in kinds:
                 loads.append(host_load())

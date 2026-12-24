@@ -4,7 +4,7 @@
 # central that only takes builds with the kind's feature, so one client sends the same workload to each:
 #
 #   pod       a pod per build, unprivileged, its inputs in place on the node (`kubernetes-build-pods`)
-#   podhost   the same with `hostNetwork`: no CNI
+#   podhost   the same with `hostNetwork`: no CNI, and with its memory request as its limit (`limit_memory`)
 #   pool      one long-lived privileged pod, which copies its inputs in (a provisioning pool)
 #   warm      single-use pods that wait for a build (`min_instances`)
 #   ds        a DaemonSet pod over a store on the node's disk, with a memory floor
@@ -254,6 +254,7 @@ let
               "run"
               rendezvous
             ];
+            resources.requests.memory = "256Mi";
             securityContext = unprivileged // {
               seccompProfile = {
                 type = "Localhost";
@@ -543,7 +544,10 @@ vivariumLib.mkTest {
           ssh_port = sshPort;
           stores = {
             pod = podStore "pod";
-            podhost = podStore "podhost";
+            podhost = podStore "podhost" // {
+              limit_memory = true;
+              pod_memory_bytes = 2 * 1024 * 1024 * 1024;
+            };
             host = {
               type = "local-socket";
               store_path = "/var/lib/pynixd-host";
@@ -568,10 +572,16 @@ vivariumLib.mkTest {
               kubeconfig = "/etc/kubernetes/admin.conf";
               namespace = "default";
               templates = {
-                pod.pod = podTemplate;
-                podhost.pod = buildPod image {
-                  feature = "podhost";
-                  hostNetwork = true;
+                pod = {
+                  pod = podTemplate;
+                  build_container = "sandbox";
+                };
+                podhost = {
+                  pod = buildPod image {
+                    feature = "podhost";
+                    hostNetwork = true;
+                  };
+                  build_container = "sandbox";
                 };
                 pool.pod.spec = privilegedPod image "pool" { build.emptyDir = { }; };
                 warm.pod.spec = privilegedPod image "warm" { build.emptyDir = { }; };
