@@ -804,9 +804,18 @@ class Placer[S: PlacedStore]:
         if ranked:
             roomy = [c for c in ranked if has_build_room(c.store, running_builds, assigned_this_pass)]
             notes.roomy = {c.store_id for c in roomy}
+            if any(not c.store.last_resort for c in roomy):
+                build.last_resort_from = None
             if not roomy:
-                notes.end(Outcome.WAITING, "every candidate is at its build limit")
                 self.held_by_pressure.add(build.build_id)
+                if not all(leaves_builds_nothing(c.store) for c in ranked):
+                    notes.end(Outcome.WAITING, "every candidate is at its build limit")
+                    return True
+                if build.last_resort_from is None:
+                    build.last_resort_from = time.monotonic() + ROOM_WAIT
+                text = "waits for memory: other work left builds none on any store that can take this one"
+                notes.end(Outcome.WAITING, text)
+                await build.tell_wait(text)
                 return True
             if build.needs_room_bytes is not None:
                 roomy = [

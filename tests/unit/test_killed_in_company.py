@@ -6,6 +6,7 @@ beside a pod that grew and shrank, 16 of 24 builds of 1 GiB failed when each kil
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 import anyio
@@ -146,6 +147,24 @@ async def test_no_build_starts_where_other_pods_left_builds_nothing(limit: int |
     store = FakeStore(NODE, monitor=FakeMonitor(SystemHealth(build_memory=memory)))
 
     assert await _placed(queue, build, store) == starts
+
+
+async def test_a_build_that_finds_no_memory_anywhere_gets_the_last_resort_after_the_wait() -> None:
+    """The second node of a cluster was full of other pods, so the build waited for ever and got no build pod."""
+    queue = BuildQueue()
+    build = await queued(queue)
+    memory = CgroupMemory(limit_bytes=0, available_bytes=0)
+    full = FakeStore(NODE, monitor=FakeMonitor(SystemHealth(build_memory=memory)))
+
+    before = time.monotonic()
+    assert not await _placed(queue, build, full)
+    first = build.last_resort_from
+    assert first is not None
+    assert first >= before + ROOM_WAIT
+    assert not await _placed(queue, build, full)
+    assert build.last_resort_from == first
+    assert await _placed(queue, build, _node(4 * GIB))
+    assert build.last_resort_from is None
 
 
 async def test_both_builds_of_a_store_have_company() -> None:

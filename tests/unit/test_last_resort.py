@@ -6,6 +6,10 @@ last resort (for capability not offloading)". nixidae/nixidae#1018.
 
 from __future__ import annotations
 
+import time
+
+import pytest
+
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from pynixd.allocator import BuildAllocator, TelemetryStoreRanker
 from pynixd.config import StoreRankingSettings
@@ -31,10 +35,14 @@ class Store(FakeStore):
 
 
 def _rank(platform: str, *, local_free: int = 100 * GIB, failed_on: set[StoreId] | None = None) -> list[StoreId]:
-    local = Store(LOCAL_STORE_ID, {"x86_64-linux"}, free=local_free)
-    darwin = Store(DARWIN, {"aarch64-darwin"}, last_resort=True)
     build = FakeBuild.on(platform)
     build.failed_on = frozenset(failed_on or ())
+    return _ranked(build, local_free=local_free)
+
+
+def _ranked(build: FakeBuild, *, local_free: int = 100 * GIB) -> list[StoreId]:
+    local = Store(LOCAL_STORE_ID, {"x86_64-linux"}, free=local_free)
+    darwin = Store(DARWIN, {"aarch64-darwin"}, last_resort=True)
     ranker = TelemetryStoreRanker(StoreRankingSettings())
     allocator = BuildAllocator({LOCAL_STORE_ID: local, DARWIN: darwin}, local, ranker)
     return [candidate.store_id for candidate in allocator.rank_stores(build, {})]
@@ -55,6 +63,24 @@ def test_a_full_regular_store_means_wait_not_move() -> None:
 
 def test_takes_a_build_every_regular_store_failed() -> None:
     assert _rank("builtin", failed_on={LOCAL_STORE_ID}) == [DARWIN]
+
+
+@pytest.mark.parametrize(
+    ("leaves_machine", "wait_left", "stores"),
+    [
+        (False, None, [LOCAL_STORE_ID]),
+        (False, 60.0, [LOCAL_STORE_ID]),
+        (False, -1.0, [LOCAL_STORE_ID, DARWIN]),
+        (True, None, [LOCAL_STORE_ID, DARWIN]),
+    ],
+)
+def test_takes_a_build_that_memory_keeps_off_the_regular_stores(
+    leaves_machine: bool, wait_left: float | None, stores: list[StoreId]
+) -> None:
+    build = FakeBuild.on("builtin")
+    build.leaves_machine = leaves_machine
+    build.last_resort_from = None if wait_left is None else time.monotonic() + wait_left
+    assert sorted(_ranked(build)) == sorted(stores)
 
 
 AARCH64 = "aarch64-linux"

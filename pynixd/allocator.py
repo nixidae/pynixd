@@ -121,6 +121,10 @@ class Placeable(Protocol):
     def pools(self) -> frozenset[str]: ...
     @property
     def external_systems(self) -> frozenset[str]: ...
+    @property
+    def leaves_machine(self) -> bool: ...
+    @property
+    def last_resort_from(self) -> float | None: ...
     def is_blacklisted(self, store_id: StoreId, /) -> bool: ...
 
 
@@ -642,6 +646,11 @@ async def can_build_locally(
     return can_build_here(platform, features, local, await external_systems())
 
 
+def needs_last_resort(build: Placeable, now: float) -> bool:
+    """Whether a last-resort store may take *build* though a regular one supports it: memory keeps it off those."""
+    return build.leaves_machine or (build.last_resort_from is not None and now >= build.last_resort_from)
+
+
 def incapable_reason(store: Candidate, build: Placeable, features: set[str], *, local: bool = False) -> str | None:
     """Why *store* cannot take *build* at all, or ``None`` when it can. *local*: *store* is the local store."""
     if not store.is_healthy:
@@ -721,19 +730,20 @@ class BuildAllocator[S: Candidate]:
                 excluded.append(ExcludedStore(store.store_id, reason))
         # A last-resort store is a candidate only when no other store can
         # build this at all; load and disk do not count. nixidae/nixidae#1018.
+        # A build that outgrew its machine, or found no memory on any, has no other store.
         platform = build.request.derivation.platform
+        now = time.monotonic()
 
         def last_resort(store: S) -> bool:
             return store.last_resort or platform in store.last_resort_systems
 
-        if any(not last_resort(store) for store in capable):
+        if not needs_last_resort(build, now) and any(not last_resort(store) for store in capable):
             excluded += [
                 ExcludedStore(store.store_id, "last resort, and another store can build it")
                 for store in capable
                 if last_resort(store)
             ]
             capable = [store for store in capable if not last_resort(store)]
-        now = time.monotonic()
         candidates: list[S] = []
         for store in capable:
             if short_of_disk(store, settings, now):

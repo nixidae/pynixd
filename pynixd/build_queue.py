@@ -157,6 +157,9 @@ class QueuedBuild:
         """The last kill for memory: twice what the build held is more than the machine ever had for builds."""
         self.leaves_machine = False
         """The same with no other build beside it, or :data:`MAX_SQUEEZES` kills: more waiting does not help."""
+        self.last_resort_from: float | None = None
+        """When last-resort stores may take the build, since other work left builds no memory on every regular one;
+        ``None``: a regular store has room."""
         self.squeezes = 0
         """The attempts that ended because others took the memory of the machine."""
         self.kills_in_company = 0

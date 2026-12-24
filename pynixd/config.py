@@ -473,7 +473,9 @@ class StoreSpecBase(BaseModel):
     A derivation goes to a last-resort store only when no other healthy
     store that takes builds supports its system and features, or each that does
     already failed it. Load, disk and the ranking do not count: a busy
-    regular store means wait, not move. For borrowed machines, such as the
+    regular store means wait, not move. Memory counts in two cases: the build
+    outgrew its machine, or other work left builds none on every regular store
+    for 10 minutes. For borrowed machines, such as the
     nix-community builders. nixidae/nixidae#1018.
     """
     last_resort_systems: set[str] = Field(default_factory=set)

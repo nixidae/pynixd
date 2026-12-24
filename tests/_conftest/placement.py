@@ -224,6 +224,8 @@ class FakeBuild:
     failed_on: frozenset[StoreId] = frozenset()
     external_systems: frozenset[str] = frozenset()
     pools: frozenset[str] = frozenset()
+    leaves_machine: bool = False
+    last_resort_from: float | None = None
 
     @classmethod
     def on(
