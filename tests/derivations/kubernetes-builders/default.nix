@@ -32,6 +32,12 @@ let
   # Builds a kind runs at once.
   slots = 16;
   floorMb = 1024;
+  # The free memory above the floor under which a builder gets no more builds beside one.
+  spareMb =
+    let
+      asked = builtins.getEnv "PYNIXD_K8S_BUILDERS_SPARE_MB";
+    in
+    if asked == "" then 1024 else lib.toInt asked;
   builderUid = 1000;
   seccompName = "pynixd-builder.json";
   rendezvous = "/build/sibling";
@@ -587,6 +593,7 @@ vivariumLib.mkTest {
           log_level = "INFO";
           ranking.min_schedule_score = -1.0e9;
           ranking.min_free_bytes = 0;
+          pressure.min_available_memory_mb = spareMb;
           ssh_host = address;
           ssh_port = sshPort;
           stores = {
