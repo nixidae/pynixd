@@ -609,6 +609,8 @@ vivariumLib.mkTest {
             pod = podStore "pod";
             podhost = podStore "podhost" // {
               limit_memory = true;
+              # Of `mix`: a build pod takes what the DaemonSet cannot hold, never what waits for it.
+              last_resort = true;
               pod_memory_bytes = 2 * 1024 * 1024 * 1024;
             };
             host = {
