@@ -210,6 +210,13 @@ async def test_disk_usage_reads_the_store_filesystem(monkeypatch: pytest.MonkeyP
     assert seen == ["/store"]
 
 
+async def test_a_file_system_without_a_size_has_no_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Some network and FUSE file systems answer zero blocks: a fraction of them divides by zero."""
+    monkeypatch.setattr("os.statvfs", lambda _path: SimpleNamespace(f_blocks=0, f_bfree=0, f_bavail=0, f_frsize=4096))
+    local = _Planned(layout=SimpleNamespace(real_store_dir="/store"))
+    assert await store_usage(cast("Any", local)) is None
+
+
 async def test_drive_reads_the_target_not_the_watermark(monkeypatch: pytest.MonkeyPatch) -> None:
     readings = iter([(88, 100), (74, 100), (70, 100)])
     monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: next(readings))

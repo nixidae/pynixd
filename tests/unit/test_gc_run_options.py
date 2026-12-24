@@ -509,6 +509,30 @@ async def test_an_execute_pass_under_target_weighs_nothing(tmp_path: Path, monke
 
 
 @pytest.mark.anyio
+async def test_a_target_without_a_reading_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bound is gone, not the target: a pass without one took its whole plan. The dry run says the same."""
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: None)
+    collector, local, _state_dir = _collector(tmp_path, gc_target_usage=0.5, sizes={A: 30, B: 30})
+
+    foretold = await collector.run(PynixdGCAction.DRY_RUN)
+    resp = await collector.run(PynixdGCAction.EXECUTE)
+
+    assert (len(foretold.store_paths), foretold.would_take, foretold.would_free) == (2, 0, 0)
+    assert resp.store_paths == set()
+    assert local.deleted == []
+
+
+@pytest.mark.anyio
+async def test_without_a_target_no_reading_is_needed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: None)
+    collector, local, _state_dir = _collector(tmp_path, sizes={A: 30, B: 30})
+
+    await collector.run(PynixdGCAction.EXECUTE)
+
+    assert set(local.deleted) == {A, B}
+
+
+@pytest.mark.anyio
 async def test_a_dry_run_over_target_foretells_the_execute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """80 of 100 against 0.5: both paths may go, `B` alone reaches the target, and `B` is what goes."""
     _readings(monkeypatch, (80, 100), (80, 100), (80, 100), (50, 100))

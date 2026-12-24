@@ -33,7 +33,8 @@ so it takes them along, and a pass counts their size too.
   holds.
 - `gc_target_usage` ends a pass. Below this share of the disk, a pass deletes
   nothing. Leave it out to delete every old path in each pass. A pass can also end
-  above the target, when too few paths may go.
+  above the target, when too few paths may go. When pynixd cannot read the usage, a
+  pass deletes nothing.
 - `gc_high_watermark` starts a pass between the hourly ones, when the disk is
   fuller than this. Keep it above the target.
 - `gc_allow_execute` is the permission to delete. It is off by default.

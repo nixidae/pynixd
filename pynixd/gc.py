@@ -267,6 +267,12 @@ class Collector:
         local = self.ctx.local_store
         usage = await self._usage(local)
         target = target_usage if target_usage is not None else local.gc_target_usage
+        if action == PynixdGCAction.EXECUTE and target is not None and usage is None:
+            # Without a reading nothing says when to stop, and a pass would take its whole plan.
+            log.warning("gc_no_disk_usage", target=target)
+            await job.say(f"the usage cannot be read, so the target {target} has no bound: nothing to delete")
+            empty = PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
+            return await self._reclaim_plugin_state(action, empty, target, job)
         if (
             action == PynixdGCAction.EXECUTE
             and target is not None
@@ -504,8 +510,8 @@ class Collector:
                     head, freeing = await self._head(plan, rows, bound, now, job)
                 if action != PynixdGCAction.EXECUTE:
                     # A dry-run answers the plan, not the pressure: under its target, a store with
-                    # droppable paths must not read as clean. Issue #73.
-                    under = target is not None and usage is not None and bound is None
+                    # droppable paths must not read as clean. Issue #73. With no reading an execute takes nothing.
+                    under = target is not None and bound is None
                     return await self._planned(plan, rows, now, [] if under else head, 0 if under else freeing), None
                 rows = head
                 if not rows:

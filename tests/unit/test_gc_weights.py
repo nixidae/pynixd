@@ -10,14 +10,11 @@ only decide.
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
 from pynixd_store.gc import by_weight, sync_filesystem, take_until_below_target, take_until_freed
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 GB = 10**9
 DAY = 86_400
@@ -108,6 +105,26 @@ def test_a_file_a_path_holds_twice_counts_once(tmp_path: Path) -> None:
     expected = path.stat().st_blocks * 512 + (path / "one").stat().st_blocks * 512
 
     assert take_until_freed(["/nix/store/eee-twice"], store, need=10**12) == (["/nix/store/eee-twice"], expected)
+
+
+def test_a_path_that_goes_while_it_is_counted_ends_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A collection or a build beside the pass removes a directory between its `lstat` and its listing."""
+    store = tmp_path / "store"
+    for name in ("aaa-going", "bbb-stays"):
+        (store / name).mkdir(parents=True)
+        (store / name / "file").write_bytes(os.urandom(50_000))
+    listdir = os.listdir
+
+    def gone(path: Path) -> list[str]:
+        if Path(path).name == "aaa-going":
+            raise FileNotFoundError(2, "No such file or directory")
+        return listdir(path)
+
+    monkeypatch.setattr(os, "listdir", gone)
+    taken, freed = take_until_freed(["/nix/store/aaa-going", "/nix/store/bbb-stays"], store, need=10**12)
+
+    assert taken == ["/nix/store/aaa-going", "/nix/store/bbb-stays"]
+    assert freed >= 50_000
 
 
 def test_sync_filesystem_commits_a_directory(tmp_path: Path) -> None:

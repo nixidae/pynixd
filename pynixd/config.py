@@ -455,8 +455,8 @@ class StoreSpecBase(BaseModel):
     ``None`` deletes the whole plan at once. A number bounds the pass by
     pressure instead: at or under the fraction it deletes no path, and over it
     the paths with the most bytes times idle time go first, until the usage is
-    at the fraction. The paths that refer to a deleted path go with it, and
-    their bytes count. On a disk, a number at or above one deletes no path. Over the target after the paths, the
+    at the fraction. A pass that cannot read the usage deletes no path. The
+    paths that refer to a deleted path go with it, and their bytes count. On a disk, a number at or above one deletes no path. Over the target after the paths, the
     derivation plugins' state on the same disk goes, oldest first (``docs/glossary.md``,
     Plugin State).
     """

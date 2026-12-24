@@ -196,11 +196,13 @@ def take_until_freed(ordered: Iterable[str], store_dir: Path, need: int) -> tupl
             current = pending.pop()
             try:
                 st = os.lstat(current)
-            except FileNotFoundError:
+                # Another collection or a build moves files meanwhile: what cannot be read counts for nothing.
+                names_in = os.listdir(current) if stat.S_ISDIR(st.st_mode) else None
+            except OSError:
                 continue
-            if stat.S_ISDIR(st.st_mode):
+            if names_in is not None:
                 freed += st.st_blocks * 512
-                pending.extend(current / name for name in os.listdir(current))
+                pending.extend(current / name for name in names_in)
                 continue
             key = (st.st_dev, st.st_ino)
             names[key] = names.get(key, 0) + 1
@@ -349,10 +351,12 @@ class GarbagePlanner:
             directory = getattr(self.layout, "real_store_dir", None)
             if directory is None:
                 return None
-            return pressure_usage(directory)
+            usage = pressure_usage(directory)
         except Exception:
             log.warning("gc_disk_usage_failed", exc_info=True)
             return None
+        # A file system without a size, as some network and FUSE ones report, has no fraction in use.
+        return usage if usage[1] > 0 else None
 
     def device(self) -> int | None:
         """:attr:`st_dev` of the file system :meth:`disk_usage` measures, or ``None`` without a store directory. Blocks."""
