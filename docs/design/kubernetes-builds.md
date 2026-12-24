@@ -70,26 +70,28 @@ unprivileged, and their store starts empty. nixkube's phase `nodebuilders` measu
 ### Speed
 
 Seconds, medians of one run. "Begins" is from the client's request to the first instruction of the build. The other columns are from the
-request to the last output in central's store. The host's load was 19 to 55, so differences below a second say nothing.
+request to the last output in central's store. The host's load was 15 to 88, so differences below a second say nothing.
 
 | | one small build begins (p95) | one small build, done | 50, all done | 500, all done | a large input (the first one) | GNU hello |
 | --- | --- | --- | --- | --- | --- | --- |
-| `host` (F) | 0.34 (0.69) | 0.43 | 4.4 | 55 | 0.52 (18.8) | 25.7 |
-| **`ds` (D)** | **0.32 (0.41)** | **0.49** | **4.4** | **58** | 0.55 (filled before) | 20.5 |
-| `dstmp`, `/build` on tmpfs | 0.20 (0.29) | 0.27 | 4.0 | 53 | 0.43 (filled before) | 21.2 |
-| `pool` (B) | 0.17 (0.33) | 0.25 | 3.4 | 38 | 0.37 (6.7) | 18.5 |
-| `warm` (A) | 0.76 (1.46) | 0.81 | fails, nixidae/nixidae#2170 | - | 10.0 each time | 25.0 |
-| `podhost`, no CNI (A) | 3.41 (4.56) | 4.26 | 43 | 528 | 4.4 | 23.4 |
-| `pod` (A) | 4.04 (5.91) | 4.79 | 54 | 474 | 4.6 | 20.2 |
-| `vm`, on D (G) | not comparable | 6.70 | - | - | 6.7 | 39.9 |
+| `host` (F) | 0.28 (0.35) | 0.37 | 9.5 | 56 | 0.50 (66) | 16.7 |
+| **`ds` (D)** | **0.19 (0.22)** | **0.26** | **5.9** | **56** | 0.45 (filled before) | 16.8 |
+| **`mix`, D with A as the last resort (E)** | **0.21 (0.27)** | **0.29** | **5.6** | **39** | 0.46 (filled before) | 14.4 |
+| `dstmp`, `/build` on tmpfs | 0.22 (0.38) | 0.28 | 5.6 | 52 | 0.34 (filled before) | 14.7 |
+| `pool` (B) | 0.21 (0.56) | 0.33 | 3.6 | 33 | 0.41 (12) | 14.4 |
+| `warm` (A) | 0.71 (1.02) | 0.76 | fails, nixidae/nixidae#2170 | - | 10.2 each time | 19.6 |
+| `podhost`, no CNI (A) | 3.30 (3.87) | 4.10 | 48 | 400 | 4.6 | 19.2 |
+| `pod` (A) | 4.36 (7.07) | 4.98 | 68 | 453 | 5.0 | 17.5 |
+| `vm`, on D (G) | not comparable | 7.13 | - | - | 7.2 | 30.0 |
 
-- A build pod costs 3 to 4 s before each build. 50 builds at once take 12 times as long as in the DaemonSet, and 500 take 8 times as
-  long: one node starts about one pod each second. CNI is a small part of that. An earlier run gave 16 and 12 times.
-- A microVM for each build costs more than a pod for each build, and twice the time for GNU hello. The guest ran the VM in a VM, so
+- A build pod costs 3 to 4 s before each build. 50 builds at once take 8 to 12 times as long as in the DaemonSet, and 500 take 7 to 8
+  times as long: one node starts about one pod each second. CNI is a small part of that. Two earlier runs gave 12 to 16 and 8 to 12 times.
+- `ds` and `mix` build on the same DaemonSet. The 17 s between them for 500 builds are the spread of one round each.
+- A microVM for each build costs more than a pod for each build, and almost twice the time for GNU hello. The guest ran the VM in a VM, so
   hardware is faster. When 50 of them met the memory floor of a 7 GiB node, 7 were killed.
 - For a build of 20 s, all options but the VM are within the noise of each other.
-- **`/build` does not need tmpfs.** It gains 0.1 to 0.2 s for a small build and nothing for a compile. The rounds of one kind differ by more.
-- A builder with an empty store waits once for a large input: 7 s in `pool`, 19 s in `host`. The stores of `ds` and `dstmp` had the
+- **`/build` does not need tmpfs.** It gained nothing in this run, and 0.1 to 0.2 s for a small build in the run before. The rounds of one kind differ by more.
+- A builder with an empty store waits once for a large input: 7 and 12 s in `pool`, 19 and 66 s in `host`. The stores of `ds` and `dstmp` had the
   inputs before the test, so their first build does not show this. In nixkube, the first build on a new builder pod pays it.
 
 ### A build that eats memory
@@ -233,7 +235,7 @@ A build is code that nobody read. The sandbox is the first wall. This table is a
 ## The questions of the brief
 
 - **Where is `/build`?** On the pod's own volume on disk. Kubernetes counts an `emptyDir` as ephemeral storage, by a scan
-  each minute, and never counts a `hostPath`. tmpfs is memory of the build's cgroup and cannot be reclaimed without
+  each minute, and never counts a `hostPath` or a CSI volume. nixkube's builder has its store and `/build` in a CSI volume. tmpfs is memory of the build's cgroup and cannot be reclaimed without
   swap: it takes from the same room as the build. The table has both. pynixd deletes the directory after a kill,
   because it, and not the build, owns it.
 - **A hard limit on disk.** None of the options has one per build. The kubelet evicts a pod that passes its limit, with
@@ -244,7 +246,7 @@ A build is code that nobody read. The sandbox is the first wall. This table is a
   settings of the builder, so a long-lived builder can offer them and a runner pod cannot.
 - **Architectures.** The DaemonSet runs on each node, so each node's architecture is there. Build pods select it.
 - **An update with a build running** (nixidae/nixidae#1519). The new pod starts beside the old one. The old builder says that it
-  leaves, gets no new build, and ends when central has its last output. The kernel kills what is below a pod's cgroup when the pod
+  leaves, gets no new build, and ends when central has its last output. Until then the new pod asks the scheduler for what both hold. The kernel kills what is below a pod's cgroup when the pod
   ends, so no build can outlive its pod without this.
 - **A build that is interrupted** goes back to central's queue. A lost pod counts as no failure of the build.
 - **What an operator sees.** `kubectl top pod` shows the memory of a node's builds, and the placeholder's request shows it to the
@@ -278,7 +280,7 @@ pods stay as the last resort, for a build that outgrew its node or that no node 
 
 Why it wins:
 
-- **Speed.** A small build begins after 0.3 s, against 4 s in a build pod. 500 of them take 58 s, against 474 s. On a production-like
+- **Speed.** A small build begins after 0.2 to 0.3 s, against 3 to 4 s in a build pod. 500 of them take 39 to 58 s, against 400 to 528 s. On a production-like
   cluster half of all builds take less than 4 s, so for them a pod costs as much as the build.
 - **Memory.** Builds use what the node has free, no operator guesses a number, and other pods do not notice. A build that eats memory ends alone.
 - **The inputs stay.** The second build with a large input starts at once on that node.
@@ -354,13 +356,14 @@ gives the hard case of `share`, where the phase can fail because builds still wa
 | Table | Phase | Measured on |
 | --- | --- | --- |
 | The memory of a build | `internal.tests.memory-floor` | bb770379 |
-| Speed | `latency` | bd3bc81f |
+| Speed | `latency` | 4012d358 |
 | Scheduler | `reserve` | bd33a148 |
-| A build that eats memory | `memory` | cee7614b |
+| A build that eats memory | `memory` | cee7614b; the row `vm` with the longer time limit of 9336a6a4 |
 | Sharing a node | `share` | cee7614b; the hard case on bd33a148 |
 | Whom the kubelet evicts | `evict` | cee7614b |
-| nixkube's form of D and E | `nodebuilders` | cee7614b |
+| nixkube's form of D and E | `nodebuilders` | 17f0401a |
 
-The last two runs of `nodebuilders`, on 3a6fdfca and cee7614b, passed (verdict 0). A small build took 0.4 and 1.5 s from the request to central's
-store. The build that eats memory ended after 42 and 74 s, first on the node builder, then in one build pod at its limit. The lowest free memory
-was 907 and 900 MiB, and no pod was hurt. A build whose builder was replaced under it began once and passed.
+Three runs of `nodebuilders`, on 3a6fdfca, cee7614b and 17f0401a, passed (verdict 0). A small build took 0.4 to 1.5 s from the request to central's
+store. The build that eats memory ended after 42 to 74 s, first on the node builder, then in one build pod at its limit. The lowest free memory
+was 900 to 926 MiB, and no pod was hurt. A build whose builder was replaced under it began once and passed, and the placeholder asked for its
+memory all the time (513 MiB). Before 17f0401a that request fell to 1 MiB when the new builder started.

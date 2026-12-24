@@ -108,7 +108,9 @@ The limit of builds is a guess about the next build, and a guess can be wrong. S
 machine can also hold back an amount of memory from all of its builds
 (`pressure.memory_floor_mb`). pynixd then moves one memory limit over the group of
 builds, twice a second. The kernel enforces the limit, so a build that grows faster
-than pynixd looks still meets it. In Kubernetes, pynixd can also tell the scheduler
+than pynixd looks still meets it. When that limit is under 256 MiB, no build starts
+there. When this is so for 10 minutes on each machine that can take a build, the
+build may go to a build pod that is a last resort. In Kubernetes, pynixd can also tell the scheduler
 how much its builds hold: it changes the memory request of a placeholder pod
 (`pressure.pod_request`). [Where Nix builds run in
 Kubernetes](../design/kubernetes-builds.md) has the reasons.
@@ -145,7 +147,7 @@ broken derivation must not go from machine to machine.
 | The machine has a fault, such as a full disk | The build goes to another machine that can do it. If there is none, the client gets the error. |
 | The build was killed, probably because memory ran out | pynixd tries again with half the processor cores, until one is left. |
 | The build was killed at the limit over all builds, while other builds ran beside it | This counts no failure. The build waits for a machine with twice the memory it held. After 10 minutes, any machine may take it. After 10 such kills, the build goes elsewhere or fails. |
-| The build was killed alone at the limit over all builds, and held less than half of what the machine had for builds at its best | Other work on the machine took the memory. The build waits in the same way, and does not go to a build pod before the 10 minutes are over. |
+| The build was killed alone at the limit over all builds, and held less than half of what the machine had for builds at its best | Other work on the machine took the memory. The build waits in the same way. It does not go to a build pod that is a last resort, because the pod would take the same memory. |
 | The build was killed with one core, or alone at that limit with more than half | The build goes to another machine that is there now. pynixd does not wait for one that may come. |
 | A reverse builder says that it leaves | It gets no new build. Its builds end, pynixd copies their outputs, and then closes the connection. Nothing runs twice. |
 | Kubernetes takes the pod away | The build goes back to the queue. This counts as no failure. |
