@@ -1141,6 +1141,13 @@ let
       }
     );
 
+    # Which cgroup mechanism ends a memory-eating build before its machine stalls, in a
+    # QEMU guest: nixidae/nixidae#1544. Not a gate on speed.
+    # `nix run --file . internal.tests.memory-floor.driver -- --out <abs>`.
+    memory-floor = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/memory-floor { inherit vivariumLib; }
+    );
+
     # A large closure substituted from a local HTTP binary cache: curl, nix copy, and
     # pynixd with no daemon. Not a gate on speed.
     # `nix run --file . internal.tests.substitute-throughput.driver -- --out <abs>`.
