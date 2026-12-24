@@ -40,6 +40,53 @@ let
   farmRoot = "/var/lib/pynixd-farm";
   # The store of each DaemonSet, on the node's disk. It holds the inputs already, as nixkube's node store does.
   nodeRoot = kind: "/var/lib/pynixd-node-${kind}";
+  # Each leaves the node a little worse, so they run in this order. By hand, a part of them:
+  # PYNIXD_K8S_BUILDERS_PHASES=share vivarium run internal.tests.kubernetes-builders --out DIR
+  measurements =
+    let
+      asked = builtins.getEnv "PYNIXD_K8S_BUILDERS_PHASES";
+      all = [
+        "latency"
+        "reserve"
+        "memory"
+        "share"
+        "evict"
+      ];
+    in
+    if asked == "" then all else lib.intersectLists all (lib.splitString "," asked);
+  measured = lib.listToAttrs (
+    lib.imap0 (
+      i: name:
+      lib.nameValuePair name (
+        measurement.${name}
+        // {
+          after = [ (if i == 0 then "builders" else lib.elemAt measurements (i - 1)) ];
+        }
+      )
+    ) measurements
+  );
+  measurement = {
+    latency = {
+      script = ../../kubernetes_builders/latency.py;
+      description = "small builds, one and many at once, a compile and large inputs, on every kind";
+    };
+    reserve = {
+      script = ../../kubernetes_builders/reserve.py;
+      description = "how a builder's memory reaches the scheduler: in-place resize and a placeholder pod";
+    };
+    memory = {
+      script = ../../kubernetes_builders/memory.py;
+      description = "a build that eats memory without end, on every kind";
+    };
+    share = {
+      script = ../../kubernetes_builders/share.py;
+      description = "more builds than the node holds, beside a pod that grows and shrinks";
+    };
+    evict = {
+      script = ../../kubernetes_builders/evict.py;
+      description = "a node short of memory because of builds: whom the kubelet evicts, by the builder's class";
+    };
+  };
   daemonSets = [
     "ds"
     "dstmp"
@@ -670,30 +717,6 @@ vivariumLib.mkTest {
       after = [ "cluster" ];
       description = "the DaemonSets, and one build on every kind";
     };
-    latency = {
-      script = ../../kubernetes_builders/latency.py;
-      after = [ "builders" ];
-      description = "small builds, one and many at once, a compile and large inputs, on every kind";
-    };
-    reserve = {
-      script = ../../kubernetes_builders/reserve.py;
-      after = [ "latency" ];
-      description = "how a builder's memory reaches the scheduler: in-place resize and a placeholder pod";
-    };
-    memory = {
-      script = ../../kubernetes_builders/memory.py;
-      after = [ "reserve" ];
-      description = "a build that eats memory without end, on every kind";
-    };
-    share = {
-      script = ../../kubernetes_builders/share.py;
-      after = [ "memory" ];
-      description = "more builds than the node holds, beside a pod that grows and shrinks";
-    };
-    evict = {
-      script = ../../kubernetes_builders/evict.py;
-      after = [ "share" ];
-      description = "a node short of memory because of builds: whom the kubelet evicts, by the builder's class";
-    };
-  };
+  }
+  // measured;
 }
