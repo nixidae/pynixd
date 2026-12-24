@@ -5,6 +5,7 @@ from __future__ import annotations
 from pynixd.pod_size import MIN_CPU_MILLIS, MIN_MEMORY_BYTES, SizeSource, size_pod
 from pynixd_store.memory_model import MemoryModel
 
+MIB = 2**20
 GIB = 2**30
 
 
@@ -33,13 +34,20 @@ def test_the_memory_request_belongs_to_the_cores_the_build_gets() -> None:
     )
 
 
+def test_a_limited_pod_holds_its_runner_beside_a_small_build() -> None:
+    """GNU hello peaked under 128 MiB in a DaemonSet. A pod of 160 MiB for it and the runner thrashed for 160 s."""
+    size = size_pod(cores=8, memory_bytes=None, model=MemoryModel(100 * MIB, 0), cores_used=None, limited=True)
+
+    assert size.memory_bytes == 285 * MIB
+
+
 def test_a_limited_pod_keeps_room_above_the_peak() -> None:
     model = MemoryModel(4 * GIB, 0)
 
     size = size_pod(cores=8, memory_bytes=None, model=model, cores_used=None, limited=True)
 
     assert size.limited
-    assert size.memory_bytes == 5 * GIB
+    assert size.memory_bytes == 5 * GIB + 160 * MIB
 
 
 def test_a_kill_makes_the_next_pod_larger_up_to_the_bound() -> None:

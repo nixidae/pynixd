@@ -21,7 +21,9 @@ MIN_CPU_MILLIS: Final = 100
 MIN_MEMORY_BYTES: Final = 128 * 2**20
 """The sandbox container's runner and helper, which its cgroup counts with the build."""
 LIMIT_HEADROOM: Final = 1.25
-"""A pod with a limit asks for this much of the peak: at the peak itself, a build that holds a little more is killed."""
+"""A pod with a limit asks for this much of what the runner and the build hold. Close to its limit a build does not
+end, it reads its own binaries from disk again and again: GNU hello in 160 MiB took 160 s until the OOM kill,
+and 20 s in 320 MiB."""
 
 
 class SizeSource(StrEnum):
@@ -62,8 +64,9 @@ def size_pod(
     median of what the build's history used, in cores. *ceilings*: the client's cores and the cores after an OOM
     kill. *unplaced*: no node took the last pod of the build, so this one keeps the template's requests.
     *cpu_share*: the part of *cores_used* the pod requests; the cores the build may use do not change.
-    *limited*: the request is the limit too, so it takes :data:`LIMIT_HEADROOM`. *at_least*: what a kill of this
-    build says it needs.
+    *limited*: the request is the limit too, so it adds :data:`MIN_MEMORY_BYTES`, which a peak measured on another
+    kind of builder does not hold, and takes :data:`LIMIT_HEADROOM`. *at_least*: what a kill of this build says it
+    needs.
     """
     top = min((c for c in (cores, *ceilings) if c), default=cores)
     built = top
@@ -71,9 +74,8 @@ def size_pod(
     if model is not None:
         if memory_bytes is not None:
             built = model.most_cores_within(memory_bytes, top) or 1
-        memory = max(MIN_MEMORY_BYTES, model.peak(built))
-        if limited:
-            memory = math.ceil(memory * LIMIT_HEADROOM)
+        peak = model.peak(built)
+        memory = math.ceil((peak + MIN_MEMORY_BYTES) * LIMIT_HEADROOM) if limited else max(MIN_MEMORY_BYTES, peak)
     if at_least is not None:
         memory = max(memory or 0, at_least)
     if memory is not None and memory_bytes is not None:
