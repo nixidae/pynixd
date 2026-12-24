@@ -5,10 +5,25 @@ a real pynixd daemon (SSH, HTTP, Unix socket). Unit tests don't need this,
 and it adds ~30s of startup time.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import pytest
 
+from nix_daemon_protocol.store_dir import reset_store_dir
 from pynixd import _optional, store
 from pynixd.instance import preload
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+
+@pytest.fixture(autouse=True)
+def own_store_dir() -> Iterator[None]:
+    """Forget the store directories a test's `Server` gave the process, or the next test reads a deleted store."""
+    yield
+    reset_store_dir()
 
 
 @pytest.fixture(scope="session", autouse=False)

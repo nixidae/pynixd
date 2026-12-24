@@ -76,9 +76,11 @@ class TestDaemonOperations:
 
         assert _value("pynixd_daemon_op_duration_seconds_count", labels) - before == 1
 
-    def test_the_label_comes_from_the_wire_registry(self) -> None:
+    @pytest.mark.anyio
+    async def test_the_label_comes_from_the_wire_registry(self) -> None:
         """Cardinality. `op` must be a name of the protocol and never a number
         a client chose, or one bad client writes a series per request."""
+        await FakeProxy([_IS_VALID_PATH]).run()
         names = {
             sample.labels["op"]
             for metric in REGISTRY.collect()
