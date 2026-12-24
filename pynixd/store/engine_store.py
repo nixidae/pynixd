@@ -16,7 +16,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
-from nix_daemon_protocol import CollectGarbageRequest, GCAction
+from nix_daemon_protocol import CollectGarbageRequest, CollectGarbageResponse, GCAction
 from nix_daemon_protocol.collect_garbage import GCPaths
 from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.realisation import Realisation
@@ -25,6 +25,7 @@ from pynixd_store import unclean
 from pynixd_store.bucket_content import BucketContent
 from pynixd_store.collect import LinksCleanup
 from pynixd_store.create_store import check_read_only_store, open_local_store
+from pynixd_store.database import DatabaseError
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
 from pynixd_store.errors import PynixdError
@@ -77,6 +78,9 @@ _MAX_FREED = 2**63 - 1
 
 _HASH_PART_LENGTH = 32  # `StorePath::HashLen`
 
+_LEFTOVERS_PER_PASS = 10
+"""The leftovers of stopped collections that a pass deletes: each costs a walk of the roots."""
+
 
 class EngineStore(Store):
     """The engine of one store (:class:`StoreEngine`): its catalog, its content, its lower part, and the writer over them.
@@ -103,6 +107,8 @@ class EngineStore(Store):
         self.gc_max_age = spec.gc_max_age
         self.gc_target_usage = spec.gc_target_usage
         self.gc_allow_execute = spec.gc_allow_execute
+        #: Paths a stopped collection may have left invalid with their files on disk, in the order to try them.
+        self._leftovers: dict[str, None] = {}
         self._postgres = spec.postgres
         #: The binary cache that holds the NARs of a bucket store (:attr:`LocalSocketStoreSpec.bucket`).
         self.bucket = spec.bucket.to_store(f"{self.store_id}-bucket") if spec.bucket is not None else None
@@ -706,9 +712,32 @@ class EngineStore(Store):
 
         Not groups of 100 with a bisect of each refusal, as a Nix daemon needs: one Nix call over a whole batch
         goes silent for minutes (#10). The engine has no daemon to go silent.
+
+        A collection that stops leaves the path it was at invalid, with files on disk that no later plan names. The
+        next one that ends well deletes them (:meth:`_delete_leftovers`).
         """
         if not paths:
             raise ValueError("an empty DELETE_DEAD is the whole store")
+        whole = False
+        try:
+            response = await self._collect_named(paths, on_delete)
+            whole = True
+            result = DeadDeleted(frozenset(str(path) for path in response.paths_deleted), response.bytes_freed, False)
+        except (PynixdError, DatabaseError):
+            # A failed unlink stops the collection with the paths before it gone, as Nix's does.
+            log.warning("gc_engine_collection_failed", paths=len(paths), exc_info=True)
+            valid = {str(path) for path in await self.engine.query_valid_paths(paths)}
+            return DeadDeleted(frozenset(paths) - valid, 0, True)
+        finally:
+            if not whole:
+                self._leftovers.update(dict.fromkeys(paths))
+            for path in paths:
+                self.forget_path_info(path)
+        await self._delete_leftovers()
+        return result
+
+    async def _collect_named(self, paths: list[str], on_delete: OnDelete | None = None) -> CollectGarbageResponse:
+        """One DELETE_DEAD of *paths*, its links pruned as the paths die."""
         request = CollectGarbageRequest(
             action=GCAction.DELETE_DEAD,
             paths_to_delete=set(),
@@ -719,17 +748,39 @@ class EngineStore(Store):
             obsolete2=0,
             obsolete3=0,
         ).with_both_shapes()
+        return await self.router.collect_garbage(request, links=LinksCleanup.DYING, on_delete=on_delete)
+
+    async def _delete_leftovers(self) -> None:
+        """Delete what stopped collections left on disk, at most :data:`_LEFTOVERS_PER_PASS`, one collection each.
+
+        One each, and the refused ones last the next time: a file that never goes must hold back no other. A process
+        that ends forgets them, and a whole-store collection deletes them, as Nix's does.
+        """
+        if not self._leftovers:
+            return
+        if not self.engine.keeps_files:
+            # `BucketContent.remove` keeps its own.
+            self._leftovers.clear()
+            return
+        store_dir = self.engine.layout.real_store_dir
         try:
-            response = await self.router.collect_garbage(request, links=LinksCleanup.DYING, on_delete=on_delete)
-            return DeadDeleted(frozenset(str(path) for path in response.paths_deleted), response.bytes_freed, False)
-        except PynixdError:
-            # A failed unlink stops the collection with the paths before it gone, as Nix's does.
-            log.warning("gc_engine_collection_failed", paths=len(paths), exc_info=True)
-            valid = {str(path) for path in await self.engine.query_valid_paths(paths)}
-            return DeadDeleted(frozenset(paths) - valid, 0, True)
-        finally:
-            for path in paths:
-                self.forget_path_info(path)
+            valid = {str(path) for path in await self.engine.query_valid_paths(list(self._leftovers))}
+            invalid = [path for path in self._leftovers if path not in valid]
+            left = await anyio.to_thread.run_sync(
+                lambda: [path for path in invalid if os.path.lexists(store_dir / StorePath(path).name)]
+            )
+            self._leftovers = dict.fromkeys(left)
+            for path in left[:_LEFTOVERS_PER_PASS]:
+                del self._leftovers[path]
+                try:
+                    await self._collect_named([path])
+                except PynixdError as error:
+                    self._leftovers[path] = None
+                    log.warning("gc_leftover_kept", path=path, error=str(error))
+                else:
+                    log.info("gc_leftover_deleted", path=path)
+        except DatabaseError:
+            log.warning("gc_leftovers_unread", exc_info=True)
 
     async def own_find_roots(self, request: Any, suppress_last: bool = False) -> Any:
         """FindRoots: every root and the links that name it, uncensored (``gc.cc:319``).

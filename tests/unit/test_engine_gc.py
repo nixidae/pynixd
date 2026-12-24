@@ -13,12 +13,14 @@ import os
 import sqlite3
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from functools import partial
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import anyio
 import pytest
 
 from nix_daemon_protocol.protocol import GCAction, Verbosity
+from pynixd.store.engine_store import EngineStore
 from pynixd_store import collect, collector, verify
 from pynixd_store.collect import (
     SYNC_AFTER_LOCK,
@@ -948,3 +950,71 @@ async def test_a_cancelled_operation_releases_the_gc_lock(
             assert try_gc_lock_exclusive(fd), "the cancelled operation still holds the lock"
         finally:
             os.close(fd)
+
+
+class _Policy:
+    """`EngineStore.delete_dead` over a lab engine, with no daemon and no session."""
+
+    delete_dead = EngineStore.delete_dead
+    _collect_named = EngineStore._collect_named
+    _delete_leftovers = EngineStore._delete_leftovers
+
+    def __init__(self, engine: StoreEngine) -> None:
+        self.engine = engine
+        self.router = self
+        self._leftovers: dict[str, None] = {}
+
+    def forget_path_info(self, _path: str) -> None:
+        pass
+
+    async def collect_garbage(self, request: Any, *, links: LinksCleanup, on_delete: Any) -> SimpleNamespace:
+        paths = frozenset(str(path) for path in request.gc_paths.paths)
+        options = GCOptions(GCAction.DELETE_DEAD, paths=paths, links=links, on_delete=on_delete)
+        results = await self.engine.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
+        return SimpleNamespace(paths_deleted=results.paths, bytes_freed=results.bytes_freed)
+
+
+async def test_what_a_failed_delete_leaves_goes_with_a_later_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A path is invalid before its files go, so no later plan names it: its files stayed until a whole-store collection."""
+    store = _Store(tmp_path)
+    for path in (A, B, C):
+        store.add(path)
+    unlink = os.unlink
+    stuck = {A, B}
+
+    def refuse(name: str, *, dir_fd: int | None = None) -> None:
+        held = {store.real(path).stat().st_ino for path in stuck if store.real(path).exists()}
+        if dir_fd is not None and os.fstat(dir_fd).st_ino in held:
+            raise OSError(5, "Input/output error")
+        unlink(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", refuse)
+    async with _engine(store) as engine:
+        policy: Any = _Policy(engine)
+        for path in (A, B):
+            result = await policy.delete_dead([path])
+            assert result.failed
+            assert not store.valid(path)
+            assert store.real(path).exists()
+
+        # A stays refused: it holds back neither B nor the pass.
+        stuck.remove(B)
+        store.add("/nix/store/00000000000000000000000000000009-next")
+        result = await policy.delete_dead(["/nix/store/00000000000000000000000000000009-next"])
+        assert (len(result.deleted), result.failed) == (1, False)
+        assert store.gone(B)
+        assert store.real(A).exists()
+        assert list(policy._leftovers) == [A]
+
+        # A client puts A back before the next pass: it is a path as any other now.
+        stuck.clear()
+        real = store.real(A)
+        real.chmod(0o755)
+        real.rename(tmp_path / "aside")
+        store.add(A)
+        await policy.delete_dead([C])
+        assert store.valid(A)
+        assert real.exists()
+        assert policy._leftovers == {}
