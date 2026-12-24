@@ -29,6 +29,7 @@ from pynixd_store.builder.restriction import RestrictionContext
 if TYPE_CHECKING:
     from pynixd.service import StoreService
     from pynixd_store.engine import StoreEngine
+    from pynixd_store.temp_roots import TempRoots
 
 
 def _build(build_id: int, name: str) -> QueuedBuild:
@@ -94,6 +95,7 @@ async def test_a_local_recursive_session_frees_its_outer_builds_slot() -> None:
         cast("StoreService", None),
         cast("StoreEngine", None),
         str(outer.request.drv_path),
+        cast("TempRoots", None),
     )
 
     nest(nested, [outer, nested], [proxy.client])

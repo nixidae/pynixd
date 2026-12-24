@@ -37,6 +37,7 @@ from pynixd_store.drv_parser import from_basic_derivation
 from pynixd_store.hintfmt import magenta, show_error
 from pynixd_store.nix_config import nix_environment, read_nix_config_text, read_nix_version
 from pynixd_store.signing import hash_keyed_realisation_fingerprint, read_secret_keys, realisation_fingerprint
+from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
 
 from .. import store as store_package
 from ..activity import BuildActivity, PostBuildHookActivity
@@ -371,9 +372,15 @@ class SandboxBuilder:
         """
         drv_path = str(request.drv_path)
         recursive = None
+        # What a recursive-nix builder adds. Closed after the registration and not at the builder's exit: an output
+        # may refer to an added path.
+        added = self.target.engine.temp_roots()
         if self.recursive is not None:
             recursive = self.recursive.server(
-                service if service is not None else self.recursive.instance_service, self.target.engine, drv_path
+                service if service is not None else self.recursive.instance_service,
+                self.target.engine,
+                drv_path,
+                added,
             )
         realised = await self._realised(request)
         checking = request.build_mode == BuildMode.CHECK
@@ -436,7 +443,11 @@ class SandboxBuilder:
         finally:
             self.running -= 1
             with anyio.CancelScope(shield=True):
-                await activity.stop()
+                try:
+                    await activity.stop()
+                finally:
+                    with anyio.move_on_after(ROOTS_CLOSE_SECONDS):
+                        await added.close()
         # `--print-out-paths` prints these; `GoalEngine` keys them by `DrvOutput`, and copies the signatures.
         # `BuildResult.for_the_wire` fills the shape the client reads from the one this store's Nix writes.
         by_path, keys = self._realisation_keys(request)

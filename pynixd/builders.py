@@ -19,6 +19,7 @@ import structlog
 from nix_daemon_protocol.logs import LogNext, LogResult, LogStartActivity, LogStartActivityStringly, LogStopActivity
 from pynixd_store.build_stats import BuildObservation
 from pynixd_store.store_path import StorePath
+from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
 
 from . import metrics
 from .activity import next_activity_id
@@ -27,7 +28,6 @@ from .build_result import result_succeeded
 from .deferred import DeferredPath
 from .exceptions import BackendError, BuilderGone, InfrastructureError, error_text
 from .execution import (
-    ROOTS_CLOSE_SECONDS,
     RemoteOutcome,
     add_temp_roots,
     keeps_build_log,

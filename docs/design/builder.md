@@ -92,7 +92,9 @@ connection is a `RestrictedProxy` (`pynixd/recursive.py`). The proxy answers
 for the input closure and for what the builder added or built since. Each new
 path goes over the helper's control socket, and the helper binds it into the
 sandbox's shared store mount. When the builder exits, the listener closes, and
-the outputs may then refer to the added paths.
+the outputs may then refer to the added paths. Every connection of one build
+puts its temporary roots in one roots file. `build_here` closes that file after
+it registers the outputs, so the collector takes no added path before then.
 
 A `builder-rpc-v0` derivation uses the same socket, with the surface of
 `RecursiveSubmitted`. It builds here when the store names

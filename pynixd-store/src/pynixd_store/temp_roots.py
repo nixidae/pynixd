@@ -96,6 +96,10 @@ WAIT_REPORTED_AFTER = 5.0
 SHUTDOWN_SECONDS: Final = 30.0
 """How long the writer's owner waits for queued jobs at exit; a frozen filesystem can hold them for longer."""
 
+ROOTS_CLOSE_SECONDS: Final = 10.0
+"""The bound on releasing a build's roots, under a shield. The close is queued before the first wait, so a release
+that takes longer still happens."""
+
 _names = itertools.count()
 
 

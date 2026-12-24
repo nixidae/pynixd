@@ -84,6 +84,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
     from pynixd_store.builder.restriction import RecursiveServer, RestrictionContext
     from pynixd_store.engine import StoreEngine
+    from pynixd_store.temp_roots import TempRoots
 
     from .context import PynixdContext
     from .service import StoreService
@@ -139,9 +140,11 @@ class RestrictedProxy(DaemonProxy):
         service: StoreService,
         engine: StoreEngine,
         serves: str,
+        build_roots: TempRoots,
     ):
         self._service = service
         self._target = engine
+        self._build_roots = build_roots
         # `processConnection` watches no hangup in recursive mode (`daemon.cc:1016`).
         super().__init__(reader, writer, ctx, role=Role.USER, username="recursive-nix", transport="recursive")
         # The outer build: a build this session asks for is nested in it, and its slot is free meanwhile (#1616).
@@ -178,8 +181,13 @@ class RestrictedProxy(DaemonProxy):
         """
         return set(honourable)
 
+    def _session_roots(self) -> TempRoots:
+        """The outer build's roots, which the end of this session leaves open: the next client of the builder may name
+        what this one added. In Nix they are the roots of the outer build's worker (nixidae/nixidae#2209)."""
+        return self._build_roots
+
     async def add_temp_root(self, path: str | StorePath) -> None:
-        """Roots *path* for the session, and notes it when an add op is running: the add ops root each path."""
+        """Roots *path* for the outer build, and notes it when an add op is running: the add ops root each path."""
         if self._adding is not None:
             self._adding.append(str(path))
         await super().add_temp_root(path)
@@ -464,9 +472,10 @@ class RecursiveNix:
     def __init__(self, ctx: PynixdContext) -> None:
         self._ctx = ctx
 
-    def server(self, service: StoreService, engine: StoreEngine, serves: str) -> RecursiveServer:
-        """The server of the recursive-nix build of the derivation *serves*."""
-        return restricted_server(self._ctx, service, engine, serves)
+    def server(self, service: StoreService, engine: StoreEngine, serves: str, roots: TempRoots) -> RecursiveServer:
+        """The server of the recursive-nix build of the derivation *serves*. The caller closes *roots* once the
+        build's outputs are registered: they may refer to what the builder added."""
+        return restricted_server(self._ctx, service, engine, serves, roots)
 
     @property
     def instance_service(self) -> StoreService:
@@ -474,9 +483,11 @@ class RecursiveNix:
         return served(self._ctx)
 
 
-def restricted_server(ctx: PynixdContext, service: StoreService, engine: StoreEngine, serves: str) -> RecursiveServer:
+def restricted_server(
+    ctx: PynixdContext, service: StoreService, engine: StoreEngine, serves: str, roots: TempRoots
+) -> RecursiveServer:
     """The :class:`RecursiveServer` for one recursive-nix build into *engine*: its nested builds go through *service*'s
-    :attr:`~StoreService.builds`."""
+    :attr:`~StoreService.builds`, and *roots* hold what its clients add."""
 
     @contextlib.asynccontextmanager
     async def serve(listener: socket.socket, restriction: RestrictionContext) -> AsyncIterator[None]:
@@ -491,6 +502,7 @@ def restricted_server(ctx: PynixdContext, service: StoreService, engine: StoreEn
                     service,
                     engine,
                     serves,
+                    roots,
                 )
                 await proxy.run()
             except Exception:

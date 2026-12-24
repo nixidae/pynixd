@@ -28,6 +28,7 @@ from pynixd_store.builder.usage import UsageSource
 from pynixd_store.drv_parser import from_basic_derivation
 from pynixd_store.memory_model import MemoryModel
 from pynixd_store.store_path import StorePath
+from pynixd_store.temp_roots import ROOTS_CLOSE_SECONDS
 
 from . import metrics
 from ._lazy import ssh_errors
@@ -90,8 +91,6 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-ROOTS_CLOSE_SECONDS = 10.0
-"""The bound on releasing a build's roots on a store with no daemon, under a shield."""
 COMING_BUILDER_WAITS = 2
 """How many stores a build may fail on and still wait for a builder that has not registered yet.
 

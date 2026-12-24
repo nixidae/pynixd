@@ -6,7 +6,10 @@ The builder stands in for `local.build` and records the server it got; `Recursiv
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any, cast
+
+import pytest
 
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
@@ -24,12 +27,11 @@ from tests.conftest import make_test_spec
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
-
     from nix_daemon_protocol.logs import LogMessage
     from pynixd.recursive import RecursiveNix
     from pynixd.service import StoreService
     from pynixd_store.engine import StoreEngine
+    from pynixd_store.temp_roots import TempRoots
 
 NAME = "recursive-service"
 OUT = f"/nix/store/{'1' * 32}-{NAME}"
@@ -42,9 +44,13 @@ class _Servers:
 
     def __init__(self) -> None:
         self.instance_service = INSTANCE
+        self.roots: list[TempRoots] = []
 
-    def server(self, service: StoreService, engine: StoreEngine, serves: str) -> tuple[str, StoreService, StoreEngine]:
+    def server(
+        self, service: StoreService, engine: StoreEngine, serves: str, roots: TempRoots
+    ) -> tuple[str, StoreService, StoreEngine]:
         assert serves == str(_request().drv_path)
+        self.roots.append(roots)
         return ("server", service, engine)
 
 
@@ -106,6 +112,36 @@ async def test_a_recursive_server_serves_the_job_s_service_else_the_instance_s(
         await sandbox.build_here(_request(), sandbox_settings(), _quiet, 3, JOB)
         await sandbox.build_here(_request(), sandbox_settings(), _quiet, 3, None)
     assert servers == [("server", JOB, store.engine), ("server", INSTANCE, store.engine)]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_the_roots_of_a_recursive_build_outlive_the_registration_and_not_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """`local.build` registers the outputs, which may refer to what the builder added (nixidae/nixidae#2209)."""
+    servers = _Servers()
+    held: list[bool] = []
+
+    async def build(*_args: Any, **_kwargs: Any) -> LocalBuildResult:
+        (roots,) = servers.roots
+        assert await roots.add(OUT)
+        held.append(roots.path.exists())  # noqa: ASYNC240 -- one stat
+        if fails:
+            raise RuntimeError("the build raises")
+        return LocalBuildResult(BuildResultStatus.PERMANENT_FAILURE, "the test builds nothing")
+
+    monkeypatch.setattr(local_builder, "build", build)
+    store = _store(tmp_path)
+    stores: dict[StoreId, Store] = {StoreId("local"): store}
+    async with Server(stores=stores, ssh_port=None, http_port=None):
+        sandbox = store.sandbox_builder
+        assert sandbox is not None
+        sandbox.recursive = cast("RecursiveNix", servers)
+        with pytest.raises(RuntimeError, match="the build raises") if fails else contextlib.nullcontext():
+            await sandbox.build_here(_request(), sandbox_settings(), _quiet, 3, JOB)
+        (roots,) = servers.roots
+        assert held == [True]
+        assert not roots.path.exists()  # noqa: ASYNC240 -- one stat
 
 
 async def test_a_build_derivation_with_no_queue_serves_its_session_s_service(
