@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import signal
 import tracemalloc
 
 import anyio
@@ -30,6 +29,7 @@ from .cli.state import register as register_state
 from .handover import Inherited, Offer, hand_over, restart_instead, say_ready, take_ready_fd
 from .instance import Server
 from .pod_build import register as register_build_pod
+from .serving import serving
 from .systemd import notify
 
 log = structlog.get_logger(__name__)
@@ -43,37 +43,18 @@ async def async_daemon_main() -> None:
     ready_fd = take_ready_fd(os.environ)
 
     server = Server(stores=stores, settings=settings, inherited=inherited)
-    shutdown_event = anyio.Event()
-
-    async def _handle_signals() -> None:
-        with anyio.open_signal_receiver(signal.SIGINT, signal.SIGTERM) as signals:
-            async for _sig in signals:
-                if shutdown_event.is_set():
-                    log.info("forced_shutdown")
-                    raise SystemExit(1)
-                log.info("shutdown_signal_received")
-                shutdown_event.set()
-
-    async def _drained() -> None:
-        await server.drained.wait()
-        shutdown_event.set()
-
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(_handle_signals)
-        tg.start_soon(_drained)
-        async with server:
-            # After every listener is bound: in `replace` mode the daemon
-            # socket is one, and `Type=notify` holds back what is ordered
-            # after us. A successor takes the main pid in the same message.
-            notify(f"MAINPID={os.getpid()}\nREADY=1" if inherited is not None else "READY=1")
-            if ready_fd is not None:
-                say_ready(ready_fd)
-            await shutdown_event.wait()
-            # A process that handed over is no longer the unit's main: under `NotifyAccess=all` its
-            # STOPPING=1 would stop the successor's unit.
-            if not server.draining:
-                notify("STOPPING=1")
-        tg.cancel_scope.cancel()
+    async with serving(server) as stop:
+        # After every listener is bound: in `replace` mode the daemon
+        # socket is one, and `Type=notify` holds back what is ordered
+        # after us. A successor takes the main pid in the same message.
+        notify(f"MAINPID={os.getpid()}\nREADY=1" if inherited is not None else "READY=1")
+        if ready_fd is not None:
+            say_ready(ready_fd)
+        await stop.wait()
+        # A process that handed over is no longer the unit's main: under `NotifyAccess=all` its
+        # STOPPING=1 would stop the successor's unit.
+        if not server.draining:
+            notify("STOPPING=1")
 
 
 def daemon_main(_args: argparse.Namespace) -> None:
