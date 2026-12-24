@@ -292,6 +292,9 @@ class PodRequestSettings(BaseModel):
 
     selector: str
     """The label selector of the placeholder pods, one on each node; pynixd takes the one on ``KUBE_NODE_NAME``."""
+    builders: str | None = None
+    """The label selector of the builder pods, pynixd's own (``KUBE_POD_NAME``) among them. With it, a new builder asks
+    also for what the one before it still holds, until that pod is gone."""
     container: str
     """The placeholder's container."""
     base_mb: int = Field(default=1, ge=1)
