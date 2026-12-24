@@ -155,6 +155,13 @@ def first_use(path: Path, host: str, port: int) -> FirstUse:
     return FirstUse(path, host, port, named_keys(read_known_hosts([path]), host, "", port))
 
 
+def _reconnect_delay(last: float, connected: float, settings: ReverseInitiatorSettings) -> float:
+    """The wait after a connection that lasted *connected* seconds, when the wait before it was *last*."""
+    if connected > settings.reconnect_max_delay:
+        return settings.reconnect_min_delay
+    return min(max(last * 2, settings.reconnect_min_delay), settings.reconnect_max_delay)
+
+
 class ReverseInitiator:
     """Builder-side component that connects to a controller's reverse acceptor.
 
@@ -206,31 +213,27 @@ class ReverseInitiator:
     async def run(self) -> None:
         """Connect to the controller and serve daemon sessions forever.
 
-        Retries on disconnect with exponential backoff.  Only exits on
+        Retries on disconnect with exponential backoff, which starts again after a connection that lasted: a
+        controller that refuses this builder closes each connection in order, at once.  Only exits on
         cancellation or when :attr:`~ReverseInitiatorSettings.shutdown_on_connect_failure_seconds` is exceeded.
         """
         await self._declare_capacity()
-        delay = self._settings.reconnect_min_delay
-        max_delay = self._settings.reconnect_max_delay
-
+        shutdown_s = self._settings.shutdown_on_connect_failure_seconds
+        delay = 0.0
         while True:
+            began, failed = anyio.current_time(), False
             try:
                 await self._connect_and_serve()
-                delay = self._settings.reconnect_min_delay
             except anyio.get_cancelled_exc_class():
                 return
             except Exception:
                 log.exception("reverse_initiator_connection_failed")
-                shutdown_s = self._settings.shutdown_on_connect_failure_seconds
-                if shutdown_s is not None and delay >= shutdown_s:
-                    log.critical(
-                        "reverse_initiator_connect_failure_threshold_reached",
-                        delay=delay,
-                        threshold=shutdown_s,
-                    )
-                    return
-                await anyio.sleep(delay)
-                delay = min(delay * 2, max_delay)
+                failed = True
+            delay = _reconnect_delay(delay, anyio.current_time() - began, self._settings)
+            if failed and shutdown_s is not None and delay >= shutdown_s:
+                log.critical("reverse_initiator_connect_failure_threshold_reached", delay=delay, threshold=shutdown_s)
+                return
+            await anyio.sleep(delay)
 
     async def serve_once(self) -> None:
         """Connect, register and serve until the controller closes the connection: a build pod's one build.
