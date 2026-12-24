@@ -150,6 +150,10 @@ class QueuedBuild:
         """Another build ran on the store of the current attempt while it ran."""
         self.room_wanted_since: float | None = None
         """When the memory of a store last ended the build, and it began to wait for more; ``None``: it does not."""
+        self.outgrew = False
+        """The last kill for memory: twice what the build held is more than the machine ever had for builds."""
+        self.outgrew_alone = False
+        """The same, with no other build beside it: the machine is too small, and more room there never comes."""
         self.kills_in_company = 0
         """The attempts that the memory of a store ended while other builds ran there."""
         self.pod_unplaced = False
@@ -403,16 +407,27 @@ class QueuedBuild:
         self.started_at = None
         self.worker = None
 
-    def reset_for_room(self, alone_on: StoreId | None = None) -> None:
-        """Queue the build again after others took the memory it needed: builds beside it, which counts no failure, or
-        with *alone_on* what else runs on that store's machine, which counts one, so it ends."""
-        self.retries += 1
+    def may_wait_for_room(self, killed_on: StoreId) -> bool:
+        """Whether the build has an attempt left on *killed_on*, after the kill that :meth:`reset_for_room` counts."""
+        counts = not self.had_company or self.kills_in_company >= MAX_STORE_RETRIES
+        return self.store_failures.get(killed_on, 0) + counts < MAX_STORE_RETRIES
+
+    def was_killed_for_room(self, held_bytes: int) -> None:
+        self.was_killed_at(held_bytes)
         self.room_wanted_since = time.monotonic()
-        if alone_on is None:
+
+    def reset_for_room(self, killed_on: StoreId, *, alone: bool) -> None:
+        """Queue the build again after others took the memory it needed on *killed_on*.
+
+        Builds beside it did: that counts no failure, up to :data:`MAX_STORE_RETRIES` times. *alone*, the machine's
+        other work did: that counts one. So no build is killed for ever.
+        """
+        self.retries += 1
+        if not alone:
             self.kills_in_company += 1
-        else:
-            self.store_failures[alone_on] = self.store_failures.get(alone_on, 0) + 1
-            self.store_errors[alone_on] = "it ran out of memory, with no other build beside it"
+        if alone or self.kills_in_company > MAX_STORE_RETRIES:
+            self.store_failures[killed_on] = self.store_failures.get(killed_on, 0) + 1
+            self.store_errors[killed_on] = "it ran out of memory"
         self.started_at = None
         self.worker = None
         self.trace.attempt_ended(Ending.RETRIED, "again with more memory, or alone")

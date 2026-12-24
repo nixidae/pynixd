@@ -40,6 +40,8 @@ class Monitor(Protocol):
     def health(self) -> SystemHealth: ...
     @property
     def silent(self) -> bool: ...
+    @property
+    def most_room_bytes(self) -> int: ...
 
 
 class SessionMember(Protocol):
@@ -53,6 +55,11 @@ class SessionMember(Protocol):
     def pool(self) -> str | None: ...
     @property
     def mandatory_features(self) -> frozenset[str]: ...
+
+
+class Monitored(Protocol):
+    @property
+    def monitor(self) -> Monitor | None: ...
 
 
 class Candidate(SessionMember, Protocol):
@@ -483,7 +490,7 @@ def disk_wait(
     return DiskWait(never_fits=False, text=f"waiting for disk space: {details}")
 
 
-def memory_room(store: Candidate, reserved_bytes: int) -> int | None:
+def memory_room(store: Monitored, reserved_bytes: int) -> int | None:
     """The memory the store's builds may use less what its running builds are expected to peak at; ``None`` when
     unmeasured. The builds' cgroup bounds it (:attr:`SystemHealth.room`)."""
     monitor = store.monitor

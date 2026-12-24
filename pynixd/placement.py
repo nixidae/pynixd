@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from pynixd_store.build_stats import BuildEstimateSource
     from pynixd_store.instance_state import InstanceState
 
+    from .allocator import Monitor
     from .build_queue import BuildQueue, QueuedBuild
     from .builders import Builder
     from .config import StoreRankingSettings
@@ -79,7 +80,7 @@ REACH_RECHECK_SECONDS = 5.0
 for. A reconnect that succeeds runs a pass by itself."""
 
 ROOM_WAIT: Final = 600.0
-"""Seconds a build that was killed for memory waits for a machine with more, before it runs alone in what there is."""
+"""Seconds a build that was killed for memory waits for a machine with more, before it takes any."""
 
 
 def slot_wait(queue: BuildQueue, store_id: StoreId) -> float | None:
@@ -399,11 +400,22 @@ class HasRoom(Protocol):
     def has_room(self, running: int, /) -> bool: ...
 
 
+class TakesAfterKill(Protocol):
+    """What :func:`takes_after_kill` reads of a store."""
+
+    @property
+    def monitor(self) -> Monitor | None: ...
+    @property
+    def own_pods(self) -> bool: ...
+
+
 class PlacedStore(Candidate, Protocol):
     """What placing a build reads of a store, beyond what the allocator reads."""
 
     @property
     def build_limit(self) -> HasRoom: ...
+    @property
+    def own_pods(self) -> bool: ...
     # `dict`, as `DaemonStore` declares it: a store's setter must accept the
     # member's type, so `Mapping` here refuses every `DaemonStore`.
     @property
@@ -437,19 +449,24 @@ def has_build_room(
 
 
 def takes_after_kill(
-    store: PlacedStore, build: QueuedBuild, others: int, reserved_bytes: int, now: float | None = None
+    store: TakesAfterKill, build: QueuedBuild, others: int, reserved_bytes: int, now: float | None = None
 ) -> bool:
     """Whether *store*, with *others* running, may take *build* after the memory of a store ended it.
 
-    A store with no other build may after :data:`ROOM_WAIT` whatever its room, so no build waits for ever. So may one
-    with no memory figure at once, as a store of build pods, which sizes the pod by the kill.
+    A store with the room may. A build that others squeezed waits for one. A pod of its own is no way around the wait:
+    the scheduler counts requests, so the pod takes the memory that the node's other pods use. Pods take a build that
+    outgrew its machine, which no wait helps. After :data:`ROOM_WAIT` any store may, so no build waits for ever.
     """
+    since = build.room_wanted_since
+    if since is None or (time.monotonic() if now is None else now) - since >= ROOM_WAIT:
+        return True
+    if store.own_pods:
+        return build.outgrew_alone
     needs = build.needs_room_beside_others if others else build.needs_room_bytes
-    room = None if needs is None else memory_room(store, reserved_bytes)
+    room = memory_room(store, reserved_bytes)
     if needs is None or room is None or room >= needs:
         return True
-    since = build.room_wanted_since
-    return not others and since is not None and (time.monotonic() if now is None else now) - since >= ROOM_WAIT
+    return not others and build.outgrew and not build.outgrew_alone
 
 
 def with_lent_slots(queue: BuildQueue, build: QueuedBuild, running_builds: dict[StoreId, int]) -> dict[StoreId, int]:
@@ -794,7 +811,7 @@ class Placer[S: PlacedStore]:
                 if not roomy:
                     text = (
                         f"ran out of memory: waits for {build.needs_room_bytes // 2**20} MiB free, "
-                        f"at most {ROOM_WAIT / 60:.0f} minutes once no other build runs"
+                        f"at most {ROOM_WAIT / 60:.0f} minutes"
                     )
                     notes.end(Outcome.WAITING, text)
                     await build.tell_wait(text)
@@ -859,8 +876,7 @@ class Placer[S: PlacedStore]:
             # started yet would otherwise carry no store and go uncounted.
             build.assigned_store_id = rs.store_id
             company = [b for b in self.queue.queue if b.is_building and b.assigned_store_id == rs.store_id]
-            # Builds in pods of their own share no limit.
-            company = company if memory_room(rs.store, 0) is not None else []
+            company = [] if rs.store.own_pods else company
             build.had_company = bool(company)
             for other in company:
                 other.had_company = True

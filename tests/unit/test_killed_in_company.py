@@ -26,16 +26,20 @@ if TYPE_CHECKING:
 
 GIB = 2**30
 NODE = StoreId("node")
+PODS = StoreId("pods")
 KILLED = "builder for '/nix/store/x-llvm.drv' failed due to signal 9 (Killed)"
 
 
 def _node(free: int) -> FakeStore:
+    """A machine that had 6 GiB for its builds at its best."""
     meminfo = MemInfo(mem_total=8 * GIB // 1024, mem_available=free // 1024)
-    return FakeStore(NODE, monitor=FakeMonitor(SystemHealth(meminfo=meminfo)))
+    return FakeStore(NODE, monitor=FakeMonitor(SystemHealth(meminfo=meminfo), most_room_bytes=6 * GIB))
 
 
-async def _killed_once(queue: BuildQueue, *, had_company: bool, held: int = GIB) -> QueuedBuild:
-    """A build that held *held* on the node when the OOM killer ended it."""
+async def _killed(
+    queue: BuildQueue, *, had_company: bool, held: int = GIB, pods: bool = False, build: QueuedBuild | None = None
+) -> QueuedBuild:
+    """A build that held *held* on the node when the OOM killer ended it; with *pods*, a pod could take it too."""
     store = _node(GIB)
 
     async def answer(request: WireRequest) -> BuildDerivationResponse:
@@ -46,67 +50,92 @@ async def _killed_once(queue: BuildQueue, *, had_company: bool, held: int = GIB)
         )
 
     store.conn.answer = answer
-    build = await queued(queue)
+    build = build or await queued(queue)
     build.had_company = had_company
-    await fake_executor(queue, {NODE: store}, here=FakeSandbox()).run(build, store)
+    stores = {NODE: store} | ({PODS: FakeStore(PODS, own_pods=True)} if pods else {})
+    await fake_executor(queue, stores, here=FakeSandbox()).run(build, store)
     return build
 
 
-async def _placed(queue: BuildQueue, build: QueuedBuild, free: int, running: int) -> list[StoreId]:
-    store, spawned = _node(free), Spawned()
-    placer = fake_placer(queue, FixedRanking.of(store), spawned, stores={NODE: store}, local_builder=False)
-    await placer.assign([build], {NODE: running})
-    return spawned.stores
+async def _placed(queue: BuildQueue, build: QueuedBuild, store: FakeStore, running: int = 0) -> bool:
+    spawned = Spawned()
+    placer = fake_placer(queue, FixedRanking.of(store), spawned, stores={store.store_id: store}, local_builder=False)
+    await placer.assign([build], {store.store_id: running})
+    return spawned.stores == [store.store_id]
 
 
-async def test_a_kill_beside_other_builds_counts_no_failure() -> None:
-    build = await _killed_once(BuildQueue(), had_company=True)
-
-    assert not build.is_done
-    assert build.store_failures == {}
-
-
-async def test_a_kill_alone_counts_a_failure_and_the_build_waits_for_room() -> None:
-    """Another pod on the node grew: the build held 1 GiB of 8, so the node can hold it later."""
-    build = await _killed_once(BuildQueue(), had_company=False)
+@pytest.mark.parametrize(("had_company", "failures"), [(True, {}), (False, {NODE: 1})])
+async def test_a_squeezed_build_waits_for_twice_what_it_held(had_company: bool, failures: dict[StoreId, int]) -> None:
+    queue = BuildQueue()
+    build = await _killed(queue, had_company=had_company, pods=True)
 
     assert not build.is_done
-    assert build.store_failures == {NODE: 1}
+    assert build.store_failures == failures
+    for running in (0, 1):
+        assert not await _placed(queue, build, _node(GIB), running)
+    assert await _placed(queue, build, _node(3 * GIB), running=1)
 
 
-async def test_a_build_that_held_most_of_the_machine_fails() -> None:
-    build = await _killed_once(BuildQueue(), had_company=False, held=5 * GIB)
+async def test_a_squeezed_build_does_not_go_around_the_wait_in_a_pod() -> None:
+    """The scheduler counts requests: a pod takes the memory that the node's other pods use."""
+    queue = BuildQueue()
+    build = await _killed(queue, had_company=False, pods=True)
+
+    assert not await _placed(queue, build, FakeStore(PODS, own_pods=True))
+
+
+async def test_a_build_that_outgrew_the_machine_goes_to_a_pod_at_once() -> None:
+    queue = BuildQueue()
+    build = await _killed(queue, had_company=False, held=4 * GIB, pods=True)
+
+    assert not build.is_done
+    assert await _placed(queue, build, FakeStore(PODS, own_pods=True))
+
+
+async def test_a_build_that_outgrew_the_only_machine_fails_at_once() -> None:
+    build = await _killed(BuildQueue(), had_company=False, held=4 * GIB)
 
     assert build.is_done
 
 
-@pytest.mark.parametrize("running", [0, 1])
-async def test_the_build_waits_until_there_is_twice_what_it_held(running: int) -> None:
+async def test_a_large_build_killed_beside_others_runs_alone_next() -> None:
     queue = BuildQueue()
-    build = await _killed_once(queue, had_company=True)
+    build = await _killed(queue, had_company=True, held=4 * GIB)
 
-    assert await _placed(queue, build, free=GIB, running=running) == []
-    assert await _placed(queue, build, free=3 * GIB, running=running) == [NODE]
+    assert not build.is_done
+    assert not await _placed(queue, build, _node(5 * GIB), running=1)
+    assert await _placed(queue, build, _node(5 * GIB), running=0)
 
 
 async def test_each_kill_beside_others_asks_for_more_room_beside_others_only() -> None:
     queue = BuildQueue()
-    build = await _killed_once(queue, had_company=True)
-    build.reset_for_room()
+    build = await _killed(queue, had_company=True)
+    await _killed(queue, had_company=True, build=build)
 
-    assert await _placed(queue, build, free=3 * GIB, running=1) == []
-    assert await _placed(queue, build, free=3 * GIB, running=0) == [NODE]
+    assert not await _placed(queue, build, _node(3 * GIB), running=1)
+    assert await _placed(queue, build, _node(3 * GIB), running=0)
 
 
-async def test_after_the_wait_the_build_goes_alone_whatever_the_room() -> None:
-    """No build waits for ever for memory that never comes back."""
-    build = await _killed_once(BuildQueue(), had_company=True)
+@pytest.mark.parametrize(("had_company", "kills"), [(False, 3), (True, 6)])
+async def test_a_build_that_is_always_killed_ends(had_company: bool, kills: int) -> None:
+    queue = BuildQueue()
+    build = await _killed(queue, had_company=had_company)
+    count = 1
+    while not build.is_done and count < 20:
+        await _killed(queue, had_company=had_company, build=build)
+        count += 1
+
+    assert count == kills
+
+
+async def test_after_the_wait_any_store_may_take_the_build() -> None:
+    build = await _killed(BuildQueue(), had_company=True)
     since = build.room_wanted_since
     assert since is not None
 
-    assert not takes_after_kill(_node(GIB), build, 0, 0, now=since + ROOM_WAIT - 1)
-    assert takes_after_kill(_node(GIB), build, 0, 0, now=since + ROOM_WAIT)
-    assert not takes_after_kill(_node(GIB), build, 1, 0, now=since + ROOM_WAIT)
+    for store in (_node(GIB), FakeStore(PODS, own_pods=True)):
+        assert not takes_after_kill(store, build, 1, 0, now=since + ROOM_WAIT - 1)
+        assert takes_after_kill(store, build, 1, 0, now=since + ROOM_WAIT)
 
 
 async def test_both_builds_of_a_store_have_company() -> None:
@@ -114,20 +143,15 @@ async def test_both_builds_of_a_store_have_company() -> None:
     first, second = await queued(queue, "a"), await queued(queue, "b")
     first.worker, first.assigned_store_id = anyio.CancelScope(), NODE
 
-    assert await _placed(queue, second, free=4 * GIB, running=1) == [NODE]
+    assert await _placed(queue, second, _node(4 * GIB), running=1)
     assert first.had_company
     assert second.had_company
 
 
 async def test_builds_in_pods_of_their_own_have_no_company() -> None:
-    """No memory figure: each pod has its own limit, and a kill there is the build's."""
     queue = BuildQueue()
     first, second = await queued(queue, "a"), await queued(queue, "b")
-    first.worker, first.assigned_store_id = anyio.CancelScope(), NODE
-    store, spawned = FakeStore(NODE), Spawned()
-    placer = fake_placer(queue, FixedRanking.of(store), spawned, stores={NODE: store}, local_builder=False)
+    first.worker, first.assigned_store_id = anyio.CancelScope(), PODS
 
-    await placer.assign([second], {NODE: 1})
-
-    assert spawned.stores == [NODE]
+    assert await _placed(queue, second, FakeStore(PODS, own_pods=True), running=1)
     assert not second.had_company

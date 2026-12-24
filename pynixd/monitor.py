@@ -70,6 +70,8 @@ class ResourceMonitor(ABC):
         self.running = False
         self._scope: anyio.CancelScope | None = None
         self.health = SystemHealth()
+        self.most_room_bytes = 0
+        """The most memory that the builds here together could have had, over every sample."""
         self.silent = False
         """The host stopped answering: a sample failed, or a stream sent none in time.
 
@@ -123,6 +125,8 @@ class ResourceMonitor(ABC):
 
     def _publish(self, health: SystemHealth, *, silent: bool = False) -> None:
         self.health = health
+        if (room := health.room) is not None:
+            self.most_room_bytes = max(self.most_room_bytes, room.mem_total * 1024)
         self.silent = silent
         try:
             self.on_sample(health)

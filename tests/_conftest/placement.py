@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 class FakeMonitor:
     health: SystemHealth = field(default_factory=SystemHealth)
     silent: bool = False
+    most_room_bytes: int = 0
 
 
 def cpu(utilization: float) -> CpuUtil:
@@ -111,10 +112,12 @@ class FakeStore:
         last_resort_systems: frozenset[str] = frozenset(),
         monitor: FakeMonitor | None = None,
         pool: str | None = None,
+        own_pods: bool = False,
         mandatory_features: frozenset[str] = frozenset(),
     ) -> None:
         self.store_id = store_id
         self.pool = pool
+        self.own_pods = own_pods
         self.mandatory_features = mandatory_features
         self.systems = systems
         self.cpu_util: CpuUtil | None = None

@@ -43,7 +43,7 @@ from .exceptions import (
     error_text,
     leaves,
 )
-from .placement import client_forbids_local, ms_since
+from .placement import client_forbids_local, ms_since, takes_after_kill
 from .pod_size import GROWTH
 from .serde import (
     AddTempRootRequest,
@@ -84,7 +84,6 @@ if TYPE_CHECKING:
     from .builders import RemoteBuild
     from .config import StoreRankingSettings
     from .placement_trace import PlacementTrace
-    from .psi import SystemHealth
     from .serde import BuildDerivationRequest, BuildResult
     from .service import StoreService
     from .store.build_pods import PodAttempt
@@ -216,6 +215,8 @@ class Builder(Named, Protocol):
     def unreachable_wait(self) -> float: ...
     @property
     def monitor(self) -> Monitor | None: ...
+    @property
+    def own_pods(self) -> bool: ...
 
     disk_full_until: float
 
@@ -573,13 +574,12 @@ def killed_for_memory(resp: BuildDerivationResponse) -> bool:
     )
 
 
-def may_fit_later(resp: BuildDerivationResponse, health: SystemHealth | None) -> bool:
-    """Whether a build that was killed with no other build beside it fits the machine once its other work shrinks.
+def outgrew(resp: BuildDerivationResponse, monitor: Monitor | None) -> bool:
+    """Whether the killed build needs a larger machine: twice what it held is more than this one ever had for builds.
 
-    The machine has twice what the build held. One that eats memory without end held most of it, so it fails.
+    So a build that eats memory without end leaves at once, and one that other work squeezed waits for its room.
     """
-    memory = None if health is None else health.meminfo
-    return memory is not None and GROWTH * held_at_kill(resp.result.resources) <= memory.mem_total * 1024
+    return monitor is not None and GROWTH * held_at_kill(resp.result.resources) > monitor.most_room_bytes
 
 
 def capped(settings: BuildSettings, cores_cap: int | None) -> BuildSettings:
@@ -1340,6 +1340,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             and other.store_id not in build.store_failures
             and not (other.store_id == self.local_id and local_forbidden)
             and other.supports_derivation(platform, features)
+            and takes_after_kill(other, build, 0, 0)
         ]
         killed = any(marker in str(resp.result.error_msg) for marker in KILLED_MARKERS)
         coming = (
@@ -1375,16 +1376,18 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
     async def _queued_again(self, build: QueuedBuild, store: S, resp: BuildDerivationResponse) -> bool:
         """Queue a failed build again when its machine failed it, and answer whether it is.
 
-        Killed for memory beside other builds: when there is more room. Killed alone: on another store, and with
-        none, here again when the machine's other work gives memory back.
+        Killed for memory: when a store has more room. Killed with no other build beside it, and too large for the
+        machine: on another store at once, or not at all.
         """
         killed = killed_for_memory(resp)
-        if killed and build.had_company:
+        if killed:
+            build.outgrew = outgrew(resp, store.monitor)
+            build.outgrew_alone = build.outgrew and not build.had_company
+            build.was_killed_for_room(held_at_kill(resp.result.resources))
+        if killed and not build.outgrew_alone and build.may_wait_for_room(store.store_id):
             await self.retry_with_room(build, store, resp)
         elif (fault := self.retryable_elsewhere(build, store, resp)) is not None:
             await self.retry_elsewhere(build, store, resp, fault)
-        elif killed and may_fit_later(resp, None if store.monitor is None else store.monitor.health):
-            await self.retry_with_room(build, store, resp)
         else:
             return False
         return True
@@ -1396,7 +1399,6 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         builds of 1 GiB failed on a 7 GiB node beside a pod that grew and shrank (nixidae/nixidae#1544).
         """
         held = held_at_kill(resp.result.resources)
-        build.was_killed_at(held)
         log.warning(
             "build_killed_for_room",
             build_id=build.build_id,
@@ -1407,7 +1409,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         await build.post_log_and_fanout(
             LogNext(text=f"pynixd: {store.store_id} ran out of memory; building again when it has more free\n")
         )
-        build.reset_for_room(None if build.had_company else store.store_id)
+        build.reset_for_room(store.store_id, alone=not build.had_company)
         self.trigger()
 
     async def retry_elsewhere(self, build: QueuedBuild, store: S, resp: BuildDerivationResponse, fault: str) -> None:

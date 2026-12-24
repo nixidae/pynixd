@@ -132,6 +132,11 @@ class Builder:
         self.store.reach_soon()
 
     @property
+    def own_pods(self) -> bool:
+        """Each build has a pod of its own, sized for it, so builds here share no memory limit."""
+        return False
+
+    @property
     def runs_daemon(self) -> bool:
         return self.store.runs_daemon
 
@@ -211,6 +216,10 @@ class PodBuilder(Builder):
         self.farm = farm
         """Central's own store, which roots the paths a pod's ``/nix`` is a farm of. A bucket store serves too: it
         builds nothing, and the node realises the farm from central either way."""
+
+    @property
+    def own_pods(self) -> bool:
+        return True
 
     @contextlib.asynccontextmanager
     async def pod_for(self, build: QueuedBuild) -> AsyncIterator[PodAttempt]:
