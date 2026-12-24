@@ -112,12 +112,18 @@ let
   // lib.genAttrs daemonSets (
     kind:
     builderConfig kind
-      (
-        {
-          pressure.memory_floor_mb = floorMb;
+      {
+        pressure = {
+          memory_floor_mb = floorMb;
         }
-        // lib.optionalAttrs (kind == "dstmp") { nix_config.build-dir = "/scratch"; }
-      )
+        // lib.optionalAttrs (kind == "ds") {
+          pod_request = {
+            selector = "app=builder-room";
+            container = "room";
+            lower_after = 5.0;
+          };
+        };
+      }
       (initiator {
         acceptor_host = address;
         acceptor_port = acceptorPort;
@@ -145,6 +151,13 @@ let
       + lib.optionalString (kind == "pod") ''
         require-drop-supplementary-groups = false
         trusted-users = root builder
+      ''
+      + lib.optionalString (kind == "dstmp") ''
+        build-dir = /scratch
+      ''
+      # The store ends with its pod: a crash that loses a file loses the store.
+      + lib.optionalString (kind == "pool" || kind == "warm") ''
+        fsync-metadata = false
       '';
     }
     {
@@ -265,7 +278,12 @@ let
             "${package}/bin/pynixd"
             "daemon"
           ];
-          env = env kind kind;
+          env = env kind kind ++ [
+            {
+              name = "KUBE_NODE_NAME";
+              valueFrom.fieldRef.fieldPath = "spec.nodeName";
+            }
+          ];
           resources.requests = {
             cpu = "100m";
             memory = "128Mi";
@@ -320,14 +338,101 @@ let
             }
             // {
               priorityClassName = "pynixd-builder";
+              serviceAccountName = "pynixd-builder";
             };
+        };
+      };
+    };
+
+  # What lets a builder say what its builds hold (`pod_request`).
+  resizer =
+    let
+      metadata = {
+        name = "pynixd-builder";
+        namespace = "default";
+      };
+    in
+    [
+      {
+        apiVersion = "v1";
+        kind = "ServiceAccount";
+        inherit metadata;
+      }
+      {
+        apiVersion = "rbac.authorization.k8s.io/v1";
+        kind = "Role";
+        inherit metadata;
+        rules = [
+          {
+            apiGroups = [ "" ];
+            resources = [ "pods" ];
+            verbs = [ "list" ];
+          }
+          {
+            apiGroups = [ "" ];
+            resources = [ "pods/resize" ];
+            verbs = [ "patch" ];
+          }
+        ];
+      }
+      {
+        apiVersion = "rbac.authorization.k8s.io/v1";
+        kind = "RoleBinding";
+        inherit metadata;
+        roleRef = {
+          apiGroup = "rbac.authorization.k8s.io";
+          kind = "Role";
+          name = "pynixd-builder";
+        };
+        subjects = [
+          {
+            kind = "ServiceAccount";
+            name = "pynixd-builder";
+            namespace = "default";
+          }
+        ];
+      }
+    ];
+
+  # The placeholder whose memory request is what the builds of `ds` hold.
+  room =
+    let
+      labels.app = "builder-room";
+    in
+    {
+      apiVersion = "apps/v1";
+      kind = "DaemonSet";
+      metadata = {
+        name = "builder-room";
+        namespace = "default";
+      };
+      spec = {
+        selector.matchLabels = labels;
+        template = {
+          metadata = { inherit labels; };
+          spec = {
+            priorityClassName = "pynixd-room";
+            terminationGracePeriodSeconds = 0;
+            containers = [
+              {
+                name = "room";
+                inherit image;
+                imagePullPolicy = "Never";
+                command = [
+                  "sleep"
+                  "infinity"
+                ];
+                resources.requests.memory = "1Mi";
+              }
+            ];
+          };
         };
       };
     };
 
   image = "vivarium.test/busybox:1";
   daemonSetFile = pkgs.writeText "builder-daemonsets.json" (
-    builtins.toJSON (map (daemonSet image) daemonSets)
+    builtins.toJSON (resizer ++ [ room ] ++ map (daemonSet image) daemonSets)
   );
   podTemplate = buildPod image {
     feature = "pod";
@@ -479,6 +584,9 @@ vivariumLib.mkTest {
         acceptorPort
         sshPort
       ];
+      # A node's disk with a write cache that outlives a power cut: an fsync, etcd's too, costs 1 ms. With barriers
+      # each is the host's own: 67 ms at p50 on a busy one, measured, and every kind that copies a store waits for them.
+      fileSystems."/".options = [ "barrier=0" ];
       systemd.tmpfiles.rules = [
         "L+ /var/lib/kubelet/seccomp/${seccompName} - - - - ${
           import ../../../nix/builder-seccomp.nix { inherit pkgs; }

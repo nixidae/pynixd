@@ -15,6 +15,9 @@ if TYPE_CHECKING:
     from vivarium_runner import Machines
 
 ROUNDS: Final = 5
+SINGLE_USE: Final = "warm"
+"""Many new pods probe their sandbox at once under a loaded node. One that proves nothing takes the feature from its
+whole pool, and every build that waits then fails, so this kind gets single builds alone."""
 WORKLOADS: Final = (("small", 1, ROUNDS), ("small", 50, 3), ("large", 1, 3), ("compile", 1, 3), ("small", 500, 1))
 
 
@@ -23,11 +26,12 @@ async def test(vms: Machines) -> None:
     for workload, count, rounds in WORKLOADS:
         runs: dict[str, list[Timed]] = {kind: [] for kind in KINDS}
         loads = []
+        kinds = [kind for kind in KINDS if kind != SINGLE_USE or count == 1]
         for _ in range(rounds):
-            for kind in KINDS:
+            for kind in kinds:
                 loads.append(host_load())
                 runs[kind].append(await client(vms.cp, vms.settings, kind, workload, count))
-        for kind in KINDS:
+        for kind in kinds:
             began = [at for run in runs[kind] for at in run.started]
             row = {
                 "workload": workload,

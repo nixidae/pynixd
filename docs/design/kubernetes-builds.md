@@ -29,8 +29,17 @@ One run, 2026-12-24. The host was loaded (33 to 392), so read the order, not the
 | kill when free memory is under the floor | no / yes | 7.2 / 7.6 s | 966 / 979 MiB | 0.2 s | 0.11 / 0.15 s |
 | kill on a PSI trigger | no / yes | 13.6 / 7.4 s | 805 / 875 MiB | 0.9 / 0.4 s | 0.34 / 0.13 s |
 
-When the node's other work grows beside a steady build (no swap): none 2 MiB, fixed 7 MiB, `memory.high` 0 MiB, moved
-`memory.max` 1002 MiB, watch-kill 1004 MiB, PSI 943 MiB. TODO: the same with swap.
+When the node's other work grows beside a steady 2.4 GiB build, the lowest free memory is:
+
+| bound | no swap | swap |
+| --- | --- | --- |
+| none | 2 MiB | 790 MiB, 2.4 GB swapped out, a stall of 0.76 s |
+| `memory.max` on the build | 1125 MiB | 1157 MiB |
+| `memory.max` on all builds, fixed | 7 MiB | 606 MiB, 2.4 GB swapped out |
+| **`memory.max` on all builds, moved** | 1002 MiB | 955 MiB, the build gone after 3.0 s |
+| `memory.high` on all builds, moved | 0 MiB | 458 MiB, a stall of 1.31 s |
+| kill when free memory is under the floor | 1004 MiB | 1031 MiB |
+| kill on a PSI trigger | 943 MiB | 942 MiB |
 
 - A moved `memory.max` needs no fast sampler: as a build grows, free memory falls by as much, and the limit stays.
 - `memory.high`, as nixidae/nixidae#1544 proposed, throttles a build that has nothing to reclaim for ever.

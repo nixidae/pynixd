@@ -1,6 +1,8 @@
 """A build that eats memory without end, on every kind of builder. nixidae/nixidae#1544.
 
-``tail /dev/zero`` keeps what it reads, at about 1 GiB/s: faster than the 0.6 GB/s of the incident. For each kind:
+Sixteen ``tail`` processes keep 1 GiB each, more than the node has, and faster than the 0.6 GB/s of the incident. Not
+one ``tail /dev/zero``: it doubles one buffer, and the kernel refuses an allocation larger than the memory, so it ends
+itself with gigabytes free. For each kind:
 how low the node's free memory went, how long the node's watcher, API server and kubelet stood still, whether another
 pod on the node was hurt, and whether the builder lives to build again.
 """
@@ -22,9 +24,13 @@ if TYPE_CHECKING:
     import kr8s.asyncio
     from vivarium_runner import Machine, Machines
 
-KINDS: Final = ("ds", "host", "pod", "pool")
+KINDS: Final = ("ds", "dstmp", "host", "pod", "pool")
 """The kinds with a floor first: what the others break stays broken."""
 EATER_SECONDS: Final = 180
+EATER: Final = (
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do"
+    " (head -c 1024m /dev/zero; sleep 60) | tail -c 1024m > /dev/null & done; wait"
+)
 BYSTANDER_MIB: Final = 300
 WATCH: Final = "/run/builders-watch"
 
@@ -75,7 +81,8 @@ async def pods(api: kr8s.asyncio.Api) -> dict[str, tuple[int, str]]:
 async def eat(cp: Machine, settings: Any, kind: str) -> tuple[int, float, str]:  # Any: a test's settings
     expression = (
         f'derivation {{ name = "eater-{kind}-{time.time_ns()}"; system = "{settings["system"]}";'
-        f' builder = "${{builtins.storePath "{settings["busybox"]}"}}/bin/tail"; args = [ "/dev/zero" ];'
+        f' builder = "${{builtins.storePath "{settings["busybox"]}"}}/bin/sh"; args = [ "-c" "{EATER}" ];'
+        f' PATH = "${{builtins.storePath "{settings["busybox"]}"}}/bin";'
         f' requiredSystemFeatures = [ "{kind}" ]; }}'
     )
     command = f"timeout {EATER_SECONDS} nix-build --no-out-link --cores 1 --expr {shlex.quote(expression)}"
@@ -146,7 +153,7 @@ async def test(vms: Machines) -> None:
         print(f"[test] {json.dumps(row)}")
         await write(vms, "memory", rows)
     for row in rows:
-        if row["kind"] in ("ds", "host") and (
+        if row["kind"] in ("ds", "dstmp", "host") and (
             row["hurt"] or row["longest_stall"] > 1 or isinstance(row["builds_again"], str)
         ):
             raise AssertionError(f"a builder with a memory floor let the node suffer: {row}")

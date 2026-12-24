@@ -16,6 +16,11 @@ from pathlib import Path
 from typing import Final
 
 SMALL: Final = "read up _ < /proc/uptime; echo $up > $out"
+HOLD: Final = (
+    "read up _ < /proc/uptime; ($tools/bin/head -c 1024m /dev/zero; $tools/bin/sleep 15)"
+    " | $tools/bin/tail -c 1024m > /dev/null; echo $up > $out"
+)
+"""``tail`` keeps 1 GiB until its input ends."""
 LARGE: Final = "read up _ < /proc/uptime; echo $up $input > $out"
 
 
@@ -57,7 +62,7 @@ def run(command: list[str]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind")
-    parser.add_argument("workload", choices=("small", "large", "compile"))
+    parser.add_argument("workload", choices=("small", "large", "compile", "hold"))
     parser.add_argument("count", type=int)
     parser.add_argument("settings", type=json.loads)
     options = parser.parse_args()
@@ -65,6 +70,8 @@ def main() -> None:
     match options.workload:
         case "small":
             body = shell(options.kind, settings, SMALL)
+        case "hold":
+            body = shell(options.kind, settings, HOLD, f"tools = {store_path(settings['busybox'])};")
         case "large":
             body = shell(options.kind, settings, LARGE, f"input = {store_path(settings['large'])};")
         case _:

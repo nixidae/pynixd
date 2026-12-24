@@ -8,6 +8,28 @@ State:
   Run: `vivarium run internal.tests.kubernetes-builders --out $SCRATCH/kbN --break-on-failure --until-pause -- --offline`. `pod`/`podhost` use one farm.
 - Runs: $SCRATCH=/tmp/claude-1000/s/861246499966/scratchpad; mf1 (memory floor), kb2 (first Kubernetes run).
 
+Measured in kb2/kb3 (2026-12-24, by hand in the live guest):
+- Disk: with write barriers a guest fsync is 67 ms p50 on this host, `barrier=0` 1.1 ms. pynixd syncs every file of each input it receives
+  (`fsync-metadata`, default on), so an empty builder store took 45-60 s for busybox+bash (AddMultipleToStore 45.2 s of 46.7 s). The test now has
+  `barrier=0` (a disk with a protected write cache) and `fsync-metadata = false` for pool/warm (store ends with the pod).
+- Calm host (load 21): began host 0.15 s, ds 0.13, dstmp 0.17, pool 0.75, warm 0.53, podhost 3.97, pod 3.08. Loaded (25-75), 5 rounds, p50/p95: host 1.09/2.29,
+  ds 0.59/0.87, dstmp 0.92/1.63, pool 0.68/2.13, warm 2.95/8.29, podhost 9.42/13.29, pod 11.53/16.09.
+- PREEMPTION: a builder pod (priority -1000) whose own request was resized to 5288Mi was preempted by an ordinary pending pod; all its builds would go.
+  So the request goes on a separate placeholder pod ("room" DaemonSet, lower priority than the builder); losing it costs no build, the floor makes builds yield.
+- warm pool, 50 at once: one pod whose probe proved nothing under load narrows the whole pool (`Provisioner.proved`), and every waiting build
+  fails with "missing system features". pynixd defect; issue filed.
+- Reverse initiator redialled with no wait after an orderly close (1843 dials in 35 s): fixed (commit qolxywqm).
+
+nixkube work (uncommitted until its phase passes): `kubenix/node-builders.nix` (`nixkube.nodeBuilders`), NRI annotation `nixkube.nixidae.org/delegate-cgroup`
+(`pkgs/nixkube/src/nri/cgroup.py`: an unprivileged container gets its own cgroup writable), builder_main leaves on SIGTERM (`Server.leave`), guest phase
+`nix/uml/phases/nodebuilders.py`, cell `internal.umlMatrix.qemu-containerd-nodebuilders` (run with NIXKUBE_UML_PHASES=cluster,deploy,nodebuilders).
+TODO there: the room DaemonSet (pause image, priority below the builder), role `pods` list + `pods/resize` patch.
+
+- kb3 memory phase (load ~55, 7 GiB node): ds min available 1047 MiB, host 1025, 0 s under the floor, stalls 0.17/0.05 s, no pod hurt, builds again after.
+  pod/pool rows of kb3 are INVALID: `tail /dev/zero` doubles one buffer, the kernel refuses it; the eater is now sixteen 1 GiB `tail`s. Rerun as kb4.
+- ds client hung 180 s after 3 kills (waited for a builder that "may come"): fixed in execution.py `retryable_elsewhere`.
+- Resize: call and "given" times, and the placeholder, not measured yet (reserve phase failed on the preemption it found); rerun as kb4.
+
 Left:
 1. Get kubernetes-builders green; take numbers at a calm host load; 3 rounds or more.
 2. Option C (builds in nix-node, `node.storeServer = "pynixd-daemonless"` + `node.pynixd.settings.reverse_initiator`) in nixkube's umlTest: does the kubelet
