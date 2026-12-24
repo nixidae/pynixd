@@ -869,6 +869,40 @@ the controller puts it on the attempt span as `pynixd.outputs.*`
 (nixidae/nixidae#2147). dynhetz runs it since 02:42 on 2026-12-24;
 builders get it with the next installer.
 
+### A pin bump with the fixes
+
+Run 27 (trace `230c4fa94d19ec87737780b3f08b00ad`): salted prepared tree,
+dynhetz and the builder on nixidae b0711a6a, no builder up at the
+start. **1752 s submit to output (29 min 12 s)**, against 1952 s
+(32 min 32 s) for run 25.
+
+| step | run 25 | run 27 |
+| --- | --- | --- |
+| `prepared`, build and output handling | 729 s | 602 s |
+| of which output handling | 611 s | 410 s |
+| engine (`domicile-engine-build-cached`, ninja 843 s) | about 900 s | 901 s |
+| `domicile-engine-native`, `domicile` | 190 s | 177 s |
+
+The prepared tree's output handling, step by step, from its attempt
+span (`pynixd.outputs.*`). The steps add up to the total, so no wait
+between them is left untimed:
+
+| step | seconds |
+| --- | --- |
+| auto-optimise | 174.3 |
+| reference scan | 150.3 |
+| NAR hash | 33.1 |
+| canonicalise | 31.0 |
+| sync | 12.9 |
+| move into the store | 8.2 |
+| total | 410.4 |
+
+The 400 s that #2147 asked about is these steps, and auto-optimise is
+the largest. It is filed with its cost and three options
+(nixidae/nixidae#2153). The reference scan takes 150 s here against
+52 s for the same tree in regbench: a profile of the real path is the
+next step there.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
