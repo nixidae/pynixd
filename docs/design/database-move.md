@@ -93,8 +93,10 @@ insert takes an id that a copied row holds.
   does (`openDB` creates a database only when `schema` is missing), and the error names the moved file.
 - Nix's own CLI reads `db.sqlite` when it opens the store directly: root's Nix does with the default
   `store = auto`. After a move it finds no database and fails: "cannot open SQLite database" (`tests.upgrade`
-  `pg-move`, 2026-12-24). So the NixOS module sets `store = daemon` in nix.conf for a store on PostgreSQL, and
-  root's commands go to pynixd. The maintainer chose nix.conf over `NIX_REMOTE` on 2026-12-24: sudo drops the
+  `pg-move`, 2026-12-24). So the NixOS module sets `store = daemon` in nix.conf when the machine's own store
+  (`store_path` `/`, no `store_dir`) is on PostgreSQL, and root's commands go to pynixd. A store under another
+  root leaves the machine's store to Nix: `tests.ha-build-pods` failed to boot with `daemon` there, as the
+  vivarium agent's `nix-store --load-db` went to pynixd. The maintainer chose nix.conf over `NIX_REMOTE` on 2026-12-24: sudo drops the
   variable. Nix's own daemon gets `NIX_CONFIG="store = local"`, so it never dials itself.
 - With `store = daemon`, every Nix command waits while pynixd refuses to start, `nixos-rebuild --rollback` too:
   its `nix-env --set` needs the daemon. To go back, run an earlier generation's

@@ -16,6 +16,13 @@ let
   configFile = common.configFileFor cfg.settings;
 
   replace = cfg.mode == "replace";
+  # The machine's own store has its database on a PostgreSQL server: no Nix can open it itself. A store under
+  # another root (tests.ha-build-pods: /var/lib/pynixd-ha) leaves the machine's store to Nix.
+  local = cfg.settings.stores.local or { };
+  onServer =
+    (local.postgres or null) != null
+    && (local.store_path or "/") == "/"
+    && (local.store_dir or null) == null;
   nixPackage = config.nix.package.out;
   daemon = config.systemd.services.nix-daemon;
 
@@ -105,8 +112,10 @@ in
         restartTriggers
         stopIfChanged
         ;
-      # PATH is made from `path` again here.
-      environment = removeAttrs daemon.environment [ "PATH" ];
+      # PATH is made from `path` again here. A local store on PostgreSQL settings: never pynixd (`store` below).
+      environment =
+        removeAttrs daemon.environment [ "PATH" ]
+        // lib.optionalAttrs onServer { NIX_CONFIG = "store = local"; };
     };
     /*
       The default socket is bound in `sockets.target`, before any ordinary
@@ -129,6 +138,15 @@ in
     ];
 
     environment.etc."pynixd/pynixd.json".source = configFile;
+
+    /*
+      A store whose database is on PostgreSQL has no `db.sqlite` that Nix can
+      open, so root's Nix (`nix path-info`, `nixos-rebuild` through sudo) goes
+      to pynixd as every other user's does. `store` in nix.conf, not
+      `NIX_REMOTE`: sudo drops the variable. Nix's own daemon keeps a local
+      store, so it never dials itself. docs/design/database-move.md.
+    */
+    nix.settings.store = lib.mkIf onServer "daemon";
 
     specialisation = lib.mkIf cfg.fallback {
       nix-daemon.configuration.services.pynixd.enable = lib.mkForce false;
