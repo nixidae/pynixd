@@ -17,7 +17,7 @@ import aiosqlite
 import anyio
 import structlog
 
-from .database import DatabaseError, Params, Row
+from .database import DatabaseBusy, DatabaseError, Params, Row
 from .db_migrations import SchemaState, apply_migrations
 from .sql import SQLITE, Statements, nix as nix_sql
 
@@ -47,7 +47,10 @@ def translated() -> Iterator[None]:
     try:
         yield
     except sqlite3.Error as exc:
-        raise DatabaseError(str(exc)) from exc
+        # An extended code, such as `SQLITE_BUSY_SNAPSHOT`, holds the primary one in its low byte. An error of the
+        # module itself has no code.
+        busy = getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
+        raise (DatabaseBusy if busy else DatabaseError)(str(exc)) from exc
     except ValueError as exc:
         if str(exc) not in _AIOSQLITE_CLOSED:
             raise

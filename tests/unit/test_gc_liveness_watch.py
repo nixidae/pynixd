@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import sqlite3
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,11 +12,15 @@ from typing import TYPE_CHECKING
 import anyio
 import anyio.to_thread
 import pytest
+from structlog.testing import capture_logs
 
+from pynixd import instance
 from pynixd.instance import Server
 from pynixd.liveness_watch import DirtyFlag
+from pynixd_store.database import DatabaseBusy, DatabaseError
 from pynixd_store.gc import LivenessWatch
 from pynixd_store.local_store_db import LocalStoreDB
+from pynixd_store.sqlite_db import translated
 from pynixd_store.store_layout import StoreLayout
 
 if TYPE_CHECKING:
@@ -114,3 +119,51 @@ async def test_background_tick_uses_python_only(root_change: bool, seconds: floa
         tg.cancel_scope.cancel()
     assert refreshed, "no refresh in 10 s"
     assert tracker.refreshed > 0
+
+
+def test_a_locked_database_is_told_from_a_broken_one(tmp_path: Path) -> None:
+    path = tmp_path / "db.sqlite"
+    with (
+        contextlib.closing(sqlite3.connect(path, isolation_level=None)) as holder,
+        contextlib.closing(sqlite3.connect(path, isolation_level=None, timeout=0)) as waiter,
+    ):
+        holder.execute("BEGIN IMMEDIATE")
+        with pytest.raises(DatabaseBusy), translated():
+            waiter.execute("BEGIN IMMEDIATE")
+        with pytest.raises(DatabaseError) as broken, translated():
+            waiter.execute("SELECT * FROM absent")
+    assert type(broken.value) is DatabaseError
+
+
+@dataclass
+class LockedTracker(StubTracker):
+    """A stub tracker whose database is locked for the first *locked* refreshes."""
+
+    locked: int = 0
+    done: threading.Event = field(default_factory=threading.Event)
+
+    def refresh(self) -> set[str]:
+        live = super().refresh()
+        if self.refreshed <= self.locked:
+            raise DatabaseBusy("database is locked")
+        self.done.set()
+        return live
+
+
+async def test_a_locked_database_postpones_the_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nixidae/nixidae#1814: a lock that a start or an import holds is no fault, until it lasts."""
+    monkeypatch.setattr(instance, "LIVENESS_RETRY", 0.01)
+    monkeypatch.setattr(instance, "LIVENESS_BUSY_LIMIT", 3)
+    tracker = LockedTracker(live={A}, locked=3)
+    dirty = DirtyFlag()
+    dirty.set()
+    # An hour between refreshes: only the retry can reach the fourth one.
+    with capture_logs() as logs:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(Server._liveness_tick, PassesOnly(), LivenessWatch(tracker), 3600.0, dirty)  # type: ignore[arg-type]  # no server state
+            refreshed = await anyio.to_thread.run_sync(tracker.done.wait, 10)
+            tg.cancel_scope.cancel()
+    assert refreshed, "no refresh once the lock was free"
+    said = [(entry["log_level"], entry["attempts"]) for entry in logs if entry["event"] == "gc_liveness_check_locked"]
+    assert said == [("info", 1), ("info", 2), ("error", 3)]
+    assert not [entry for entry in logs if entry["event"] == "gc_liveness_check_failed"]

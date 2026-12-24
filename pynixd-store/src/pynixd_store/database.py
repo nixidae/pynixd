@@ -17,11 +17,15 @@ if TYPE_CHECKING:
     from .sql import Statements
     from .sqlite_db import SyncReader
 
-__all__ = ["Backend", "Database", "DatabaseError", "Params", "Row", "Session", "SyncSession"]
+__all__ = ["Backend", "Database", "DatabaseBusy", "DatabaseError", "Params", "Row", "Session", "SyncSession"]
 
 
 class DatabaseError(Exception):
     """The database refused a statement or a connection. The driver's own error is the :attr:`__cause__`."""
+
+
+class DatabaseBusy(DatabaseError):
+    """Another connection held SQLite's lock for longer than the busy timeout: the same statement can pass later."""
 
 
 type Row = tuple[Any, ...]  # Any: a column's type is the schema's, and each caller unpacks its own statement.

@@ -25,6 +25,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from nix_daemon_protocol.store_dir import set_real_store_dir, set_store_dir
 from pynixd_store.background import Background
 from pynixd_store.builder.cgroup import default_cores
+from pynixd_store.database import DatabaseBusy
 from pynixd_store.db_migrations import TARGET_VERSION
 from pynixd_store.drv_hash import configure_memos, sweep_memos
 from pynixd_store.errors import BucketFault
@@ -103,6 +104,12 @@ class _StoreHost:
 # copies the path into that array, so a longer one cannot be bound at all.
 # `sys.platform` and not a `uname` call, because the value is a property of
 # the C library this process was built against.
+LIVENESS_RETRY = 30.0
+"""The wait after a liveness refresh that found the database locked."""
+
+LIVENESS_BUSY_LIMIT = 10
+"""The locked refreshes in a row that are an error: with :data:`LIVENESS_RETRY`, five minutes without one."""
+
 SILENT_UPSTREAM_WARN = 600.0
 """Seconds of silence after which an upstream operation is logged once."""
 SILENT_UPSTREAM_CHECK = 60.0
@@ -1051,10 +1058,15 @@ class Server:
             warned = live
 
     async def _liveness_tick(self, watch: LivenessWatch, interval: float, dirty: DirtyFlag) -> None:
-        """Refresh Python liveness after root changes and at each interval."""
+        """Refresh Python liveness after root changes and at each interval, and soon after one the database locked out.
+
+        A start's recovery or a large import holds the write lock for longer than the refresh waits for it. Nothing
+        is lost: the next refresh reads the same roots, and a pass refreshes for itself before it plans.
+        """
         log.info("gc_liveness_watch_started", interval=interval)
+        busy = 0
         while True:
-            with anyio.move_on_after(interval):
+            with anyio.move_on_after(min(interval, LIVENESS_RETRY) if busy else interval):
                 await dirty.wait()
             dirty.clear()
             try:
@@ -1062,8 +1074,15 @@ class Server:
                     await watch.refresh()
             except anyio.get_cancelled_exc_class():
                 raise
+            except DatabaseBusy as exc:
+                busy += 1
+                say = log.error if busy >= LIVENESS_BUSY_LIMIT else log.info
+                say("gc_liveness_check_locked", attempts=busy, error=str(exc))
             except Exception:
+                busy = 0
                 log.exception("gc_liveness_check_failed")
+            else:
+                busy = 0
 
     @property
     def host(self) -> str:
