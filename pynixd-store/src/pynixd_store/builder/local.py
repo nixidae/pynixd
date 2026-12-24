@@ -27,6 +27,7 @@ import anyio.to_thread
 import structlog
 
 from nix_daemon_protocol.basic_derivation import bool_attr
+from nix_daemon_protocol.build_resources import OutputTimes
 from nix_daemon_protocol.build_result import BuildResultStatus
 from nix_daemon_protocol.derivation_output import OutputKind
 from nix_daemon_protocol.protocol import Verbosity
@@ -86,7 +87,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from nix_daemon_protocol.basic_derivation import BasicDerivation
-    from nix_daemon_protocol.build_resources import OutputTimes
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
     from ..engine import StoreEngine
