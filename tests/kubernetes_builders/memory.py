@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 KINDS: Final = ("ds", "mix", "dstmp", "vm", "host", "podhost", "pod", "pool")
 """The kinds with a floor or a limit first: what the others break stays broken."""
 EATER_SECONDS: Final = 180
+VM_EATER_SECONDS: Final = 480
+"""The kernel of the virtual machine ends the build, 155 to 180 s after the request with a VM in the test's VM."""
 TIMED_OUT: Final = 124
 """What ``timeout`` exits with."""
 EATER: Final = (
@@ -87,11 +89,10 @@ async def eat(cp: Machine, settings: Any, kind: str) -> tuple[int, float, str]: 
         f' PATH = "${{builtins.storePath "{settings["busybox"]}"}}/bin";'
         f' requiredSystemFeatures = [ "{kind}" ]; }}'
     )
-    command = f"timeout {EATER_SECONDS} nix-build --no-out-link --cores 1 --expr {shlex.quote(expression)}"
+    limit = VM_EATER_SECONDS if kind == "vm" else EATER_SECONDS
+    command = f"timeout {limit} nix-build --no-out-link --cores 1 --expr {shlex.quote(expression)}"
     began = time.monotonic()
-    done = await cp.execute(
-        f"su - tester -c {shlex.quote(command)}", timeout=EATER_SECONDS + 120, label=f"eater on {kind}"
-    )
+    done = await cp.execute(f"su - tester -c {shlex.quote(command)}", timeout=limit + 120, label=f"eater on {kind}")
     return done.returncode, time.monotonic() - began, done.stderr
 
 
