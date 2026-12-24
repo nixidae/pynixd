@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 KINDS: Final = ("", "ds", "mix", "podhost", "pod", "node")
 """No build first. ``node`` last: it has no floor, and what it breaks stays broken."""
 BUILDS: Final = 24
-"""For 15 s each, on a node of 7 GiB. With the pod at its largest, the floor leaves builds 700 to 1040 MiB there."""
+"""For 15 s each, on a node of 7 GiB. With the pod at its largest, the floor leaves builds about 1 GiB there."""
 BUILD_SECONDS: Final = 1800
 ALONE_SECONDS: Final = 90
 MOST_SLOWER: Final = 3

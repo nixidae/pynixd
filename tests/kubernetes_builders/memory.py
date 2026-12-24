@@ -155,6 +155,9 @@ async def test(vms: Machines) -> None:
         rows.append(row)
         print(f"[test] {json.dumps(row)}")
         await write(vms, "memory", rows)
+    # What it holds would be missing in the `share` phase.
+    await other.delete()
+    await other.wait("delete", timeout=60)
     for row in rows:
         if row["kind"] in ("ds", "mix", "dstmp", "vm", "host", "podhost") and (
             row["hurt"] or row["exit"] == TIMED_OUT or row["longest_stall"] > 1 or isinstance(row["builds_again"], str)

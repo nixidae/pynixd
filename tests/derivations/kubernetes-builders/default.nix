@@ -39,13 +39,13 @@ let
       asked = builtins.getEnv "PYNIXD_K8S_BUILDERS_SPARE_MB";
     in
     if asked == "" then 1024 else lib.toInt asked;
-  # The size of a build of the `share` phase. 640 fits beside the phase's other pod. A build of 1024 does not fit on
-  # each run: it runs while that pod is small, or waits.
+  # The size of a build of the `share` phase. 512 fits beside the phase's other pod at its largest. 1024 does not fit
+  # for sure, so such a build waits until that pod is small.
   buildMb =
     let
       asked = builtins.getEnv "PYNIXD_K8S_BUILDERS_BUILD_MB";
     in
-    if asked == "" then 640 else lib.toInt asked;
+    if asked == "" then 512 else lib.toInt asked;
   builderUid = 1000;
   seccompName = "pynixd-builder.json";
   rendezvous = "/build/sibling";
