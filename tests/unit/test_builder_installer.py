@@ -73,9 +73,11 @@ def test_a_remembered_store_collects_by_age_and_pressure() -> None:
     conf = install.pynixd_conf(False, {"join_ticket": "/etc/pynixd/join-ticket.json"}, None, gc)
     local = _local(conf)
     assert (local.gc_max_age, local.gc_target_usage) == (86400, 0.8)
+    assert local.gc_allow_execute, "limits without the permit delete nothing (nixidae/nixidae#2156)"
     assert PynixdSettings.model_validate_json(json.dumps(conf)).gc_high_watermark == 0.9
     plain = install.pynixd_conf(False, {"join_ticket": "/etc/pynixd/join-ticket.json"})
     assert (_local(plain).gc_max_age, _local(plain).gc_target_usage) == (None, None), "a fresh store keeps no age rule"
+    assert not _local(plain).gc_allow_execute
     assert PynixdSettings.model_validate_json(json.dumps(plain)).gc_high_watermark is None
 
 

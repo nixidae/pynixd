@@ -146,9 +146,9 @@ Know this before you turn it on:
 
 - **You pay for the volume all the time.** pynixd makes it and never deletes it.
   Delete it in AWS when you no longer want it; its tag is `pynixd-store-volume`.
-- **It fills up.** The `gc_` settings of `store_volume` set limits, but the machine
-  has no permission to delete, so it deletes nothing (nixidae/nixidae#2156). When the
-  volume is full, delete it when no machine uses it. The next launch makes a new one.
+- **It fills up.** The machine deletes old paths by the `gc_` settings of
+  `store_volume`, while it runs. When those keep too much, lower them, or delete the
+  volume when no machine uses it. The next launch makes a new one.
 - **It is in one availability zone.** When AWS has no capacity there, pynixd logs
   `store_volume_skipped` and starts a machine with an empty store in another zone. A
   template with a `subnet_id` has only the zone of that subnet.

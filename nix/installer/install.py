@@ -170,6 +170,8 @@ def pynixd_conf(
     if gc is not None:
         local["gc_max_age"] = gc.max_age
         local["gc_target_usage"] = gc.target_usage
+        # Without it pynixd plans and refuses every pass, and the volume fills.
+        local["gc_allow_execute"] = True
     stores: dict[str, object] = {"local": local}
     if gha_cache:
         stores["gha-cache"] = {"type": "gha-cache", "credentials_file": str(GHA_CACHE_CREDENTIALS)}

@@ -1,7 +1,6 @@
 # Remembered store: a pool's builders keep `/nix` between launches
 
-Status: built, 2026-12-22, for EC2 templates. Garbage collection on the volume
-does not delete anything yet: see "Growth". "Steps" says what is measured and
+Status: built, 2026-12-22, for EC2 templates. "Steps" says what is measured and
 what is left.
 
 Without a store volume, a provisioned builder starts with an empty store and an empty build tree.
@@ -124,10 +123,8 @@ the limits: `gc_max_age` (14 days), `gc_target_usage` (0.8) and
 rule. The impure cache trees count toward the same target
 (`ImpureCachePluginSpec`).
 
-The limits alone delete nothing: the installer does not write
-`gc_allow_execute`, so the builder's pynixd refuses each pass and logs
-`gc_execute_not_permitted`. The volume grows until it is full
-(nixidae/nixidae#2156).
+The installer writes `gc_allow_execute` with the limits: without it pynixd
+refuses each pass, and the volume grows until it is full.
 
 For the volume, the controller's IAM user needs these permissions beside the
 ones of a launch: `CreateVolume` (request tag `pynixd-cloud-builder=true`),
@@ -165,8 +162,7 @@ the volume too.
    The attach itself is proved live.
 4. Done: a clean stop on the spot notice. The installer test's second
    install passes the bootstrap's flags. There is no record of a run
-   that met a real notice. Not done: the collector has its limits, but no
-   permission to delete ("Growth").
+   that met a real notice.
 5. Measured on `aws-arm-big` (`research/impure-cache.md`): the cold build,
    edits, and a pin bump on a warm volume. An interruption is still to do.
 6. Not built: collect when the builder goes idle. Once its last build and
