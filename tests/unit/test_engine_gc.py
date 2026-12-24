@@ -19,7 +19,7 @@ import anyio
 import pytest
 
 from nix_daemon_protocol.protocol import GCAction, Verbosity
-from pynixd_store import collect, verify
+from pynixd_store import collect, collector, verify
 from pynixd_store.collect import (
     SYNC_AFTER_LOCK,
     SYNC_AFTER_ROOTS,
@@ -291,6 +291,40 @@ async def test_an_indexed_entry_goes_with_no_listing(tmp_path: Path, monkeypatch
     assert not dying.exists()
     assert lines.at(Verbosity.TALKATIVE) == [f'deleting unused link "{dying}"']
     assert _index(store) == {kept.stat().st_ino: kept.name}
+
+
+async def test_the_loop_runs_while_a_collection_reports_its_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """nixidae/nixidae#2151: with no client a report never waits, and hundreds of thousands of them stalled the loop."""
+    store = _Store(tmp_path)
+    names = [chr(ord("a") + index) for index in range(6)]
+    for index, name in enumerate(names):
+        store.add(f"/nix/store/0000000000000000000000000000001{index}-{name}", size=100 + index)
+    paths = [*store.ids]
+    _optimised(store, *paths)
+    monkeypatch.setattr(collector, "_LINES_PER_TURN", 1)
+    turns = 0
+    seen: list[int] = []
+
+    async def count() -> None:
+        nonlocal turns
+        while True:
+            await anyio.lowlevel.checkpoint()
+            turns += 1
+
+    async def report(level: Verbosity, text: str) -> None:
+        if text.startswith("deleting unused link "):
+            seen.append(turns)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(count)
+        options = GCOptions(GCAction.DELETE_SPECIFIC, paths=frozenset(paths), links=LinksCleanup.DYING)
+        async with _engine(store) as engine:
+            await engine.collect_garbage(options, settings=GCSettings(False, False), report=report)
+        tg.cancel_scope.cancel()
+    assert len(seen) == len(paths)
+    assert len(set(seen)) == len(paths), "no other task ran between two reports"
 
 
 async def test_a_stale_row_goes_and_the_listing_frees_the_entry(tmp_path: Path) -> None:

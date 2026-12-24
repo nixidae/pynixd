@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING
 
 import anyio.to_thread
 
+from pynixd_store import links_tables
 from pynixd_store.utils import nix32_encode
 
 if TYPE_CHECKING:
+    import pytest
+
     from pynixd_store.local_store_db import LocalStoreDB
 
 ONE = nix32_encode(bytes([1]) * 32)
@@ -50,3 +54,32 @@ async def test_a_thread_records_a_whole_listing(store_db: LocalStoreDB) -> None:
     await links.record([(5, ONE)])
     await anyio.to_thread.run_sync(links.record_all, iter([(5, TWO), (6, ONE), (7, "unused")]))
     assert await links.named([5, 6, 7]) == {5: TWO, 6: ONE}
+
+
+async def test_a_collection_s_links_convert_off_the_loop(
+    store_db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """nixidae/nixidae#2151: a collection's names and digests, converted on the loop, stalled it 3 s for each call."""
+    on: set[int] = set()
+
+    def spy(name: str) -> None:
+        convert = getattr(links_tables, name)
+
+        def call(rows: object) -> object:
+            on.add(threading.get_ident())
+            return convert(rows)
+
+        monkeypatch.setattr(links_tables, name, call)
+
+    spy("_rows")
+    spy("_names")
+    monkeypatch.setattr(links_tables, "_LOOP_ROWS", 2)
+    monkeypatch.setattr(links_tables, "_TRANSACTION_ROWS", 2)
+    entries = {inode: nix32_encode(bytes([inode]) * 32) for inode in range(1, 6)}
+    links = store_db.links
+    await links.record([*entries.items()])
+    assert await links.named(entries) == entries
+    await links.forget([*entries.items()])
+    assert await links.count() == 0
+    assert on, "nothing was converted"
+    assert threading.get_ident() not in on

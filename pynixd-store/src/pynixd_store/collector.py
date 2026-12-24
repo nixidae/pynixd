@@ -30,12 +30,17 @@ from .liveness import unlink_stale_auto_roots, walk_root_sources
 from .optimise import render_size
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
     from .collect import Report
     from .engine import StoreEngine
     from .liveness import RootWalk
+
+
+_LINES_PER_TURN = 1_000
+"""The report lines between two turns of the event loop: a report no client reads never waits, and a collection reports
+hundreds of thousands of links."""
 
 
 class PathInUse(PynixdError):
@@ -442,8 +447,7 @@ class Collection:
         try:
             with anyio.CancelScope(shield=True):
                 unlinked, entries = await self._unlink_dying(links_dir, dying)
-            for link in unlinked:
-                await self.report(Verbosity.TALKATIVE, f'deleting unused link "{link}"')
+            await self._say_unlinked(unlinked)
             rows = await links.count() if entries else None
             if rows is not None and rows < entries:
                 # The rows Nix's optimiser, or a pynixd that delegated its writes, never wrote.
@@ -452,31 +456,37 @@ class Collection:
         except OSError as exc:
             await self.report(Verbosity.ERROR, f"cannot free the links in {collect.path_fmt(links_dir)}: {exc}")
 
-    async def _unlink_dying(self, links_dir: Path, dying: set[int]) -> tuple[list[Path], int]:
+    async def _unlink_dying(self, links_dir: Path, dying: set[int]) -> tuple[list[str], int]:
         """The entries of *dying* the index names, then one listing for the rest.
 
-        The entries it unlinked, and the count of entries the listing saw: 0 when the index named every one.
+        The names of the entries it unlinked, and the count of entries the listing saw: 0 when the index named every one.
         A listing costs 6.0 s cold for 3.5M entries on dynhetz, and an index lookup a stat per entry.
         """
         links = self.engine.db.links
         names = await links.named(dying)
         found = await anyio.to_thread.run_sync(collect.unlink_named, links_dir, names)
         await links.forget([*found.unlinked, *found.stale])
-        unlinked = [links_dir / name for _, name in found.unlinked]
+        unlinked = [name for _, name in found.unlinked]
         missed = (dying - names.keys()) | {inode for inode, _ in found.stale}
         if not missed:
             return unlinked, 0
         listed = await anyio.to_thread.run_sync(collect.unlink_unshared_links, links_dir, missed)
         await links.record(listed.kept)
-        return unlinked + listed.unlinked, listed.entries
+        return unlinked + [link.name for link in listed.unlinked], listed.entries
+
+    async def _say_unlinked(self, names: Iterable[str]) -> None:
+        links_dir = str(self.engine.layout.links_dir)
+        for count, name in enumerate(names):
+            if count % _LINES_PER_TURN == 0:
+                await checkpoint()
+            await self.report(Verbosity.TALKATIVE, f'deleting unused link "{links_dir}/{name}"')
 
     async def _sweep_links(self) -> None:
         """The ``.links`` sweep (``gc.cc:896``): an entry with one link is no file's any more."""
         await self.report(Verbosity.INFO, "deleting unused links...")
         sweep = await anyio.to_thread.run_sync(collect.sweep_unused_links, self.engine.layout.links_dir)
         await self.engine.db.links.forget(sweep.gone)
-        for link in sweep.unlinked:
-            await self.report(Verbosity.TALKATIVE, f'deleting unused link "{link}"')
+        await self._say_unlinked(name for _, name in sweep.gone)
         await self.report(Verbosity.INFO, f"note: hard linking is currently saving {render_size(sweep.saving)}")
 
 

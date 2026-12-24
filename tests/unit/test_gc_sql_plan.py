@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import random
 import sqlite3
+import threading
 from contextlib import closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 import psycopg
 import pytest
 
+from pynixd_store import gc_sql
 from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE, apply_migrations
 from pynixd_store.gc import SPACE_TIME, by_weight, take_until_below_target
@@ -291,6 +293,27 @@ async def test_a_batch_behind_its_referrers_may_stop_at_any_path(
         assert _up(store.refs, set(ordered[:end])) == set(ordered[:end])
     # The heaviest path waits for its own referrers and for nothing else.
     assert set(ordered[: ordered.index(closed[0]) + 1]) == _up(store.refs, {closed[0]})
+
+
+@pytest.mark.anyio
+async def test_the_batch_is_ordered_off_the_loop(
+    tmp_path: Path, conninfo: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """nixidae/nixidae#2151: to order 120,000 paths on the loop stalled every session for 2 s."""
+    on: list[int] = []
+
+    def spy(ordered: list[str], references: dict[str, set[str]]) -> list[str]:
+        on.append(threading.get_ident())
+        return referrer_first(ordered, references)
+
+    monkeypatch.setattr(gc_sql, "referrer_first", spy)
+    store = await _store(tmp_path, 0, conninfo)
+    async with SqlPlan.open(store.database) as plan:
+        await plan.plan(live=store.live, vetoed=store.vetoed, cutoff=None)
+        batch = sorted(_python_plan(store, None) - store.vetoed)
+        assert await plan.order_batch(batch) == referrer_first(batch, store.refs)
+    assert len(on) == 1
+    assert on != [threading.get_ident()]
 
 
 @pytest.mark.anyio

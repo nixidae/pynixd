@@ -21,18 +21,30 @@ from heapq import heappop, heappush
 from typing import TYPE_CHECKING
 
 import structlog
+from anyio.to_thread import run_sync
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 
-    from .database import Database, Session
+    from .database import Database, Row, Session
     from .gc import DeleteOrder
 
 log = structlog.get_logger(__name__)
 
 
+def _references(edges: Iterable[Row]) -> dict[str, set[str]]:
+    references: dict[str, set[str]] = {}
+    for referrer, reference in edges:
+        references.setdefault(referrer, set()).add(reference)
+    return references
+
+
 def referrer_first(ordered: Sequence[str], references: Mapping[str, set[str]]) -> list[str]:
-    """Order referrers before references, with weight order breaking ties."""
+    """Order referrers before references, with weight order breaking ties.
+
+    Call it in a thread, as :func:`behind_referrers`: a pass orders its whole batch, and 120,000 paths with 840,000
+    references take 1 to 2 s.
+    """
     rank = {path: index for index, path in enumerate(dict.fromkeys(ordered))}
     paths = list(rank)
     # Not `refs & rank.keys() - {path}`: `-` binds first and copies the whole batch for each path: minutes on
@@ -233,7 +245,7 @@ class SqlPlan:
         if row is None or row[0] != len(set(batch)):
             log.warning("gc_delete_order_incomplete", asked=len(set(batch)), answered=0 if row is None else row[0])
             return []
-        return referrer_first(batch, await self._batch_references())
+        return await run_sync(referrer_first, batch, await self._batch_references())
 
     async def references_in(self, batch: list[str]) -> dict[str, set[str]]:
         """What each path of *batch* refers to in *batch*."""
@@ -241,7 +253,4 @@ class SqlPlan:
         return await self._batch_references()
 
     async def _batch_references(self) -> dict[str, set[str]]:
-        edges: dict[str, set[str]] = {}
-        for referrer, reference in await self._session.fetchall(self._sql.batch_edges):
-            edges.setdefault(referrer, set()).add(reference)
-        return edges
+        return await run_sync(_references, await self._session.fetchall(self._sql.batch_edges))

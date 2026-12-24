@@ -539,7 +539,7 @@ class Collector:
         if set(closed) != {path for path, _, _ in head}:
             weights = {path: (size, age) for path, size, age in head}
             weights |= await plan.weights_of([path for path in closed if path not in weights], now)
-            ordered = behind_referrers(closed, await plan.references_in(closed))
+            ordered = await run_sync(behind_referrers, closed, await plan.references_in(closed))
             head, counted = await self._take([(path, *weights[path]) for path in ordered], bound, need)
         nar_bytes = sum(size for _, size, _ in head)
         log.info(
@@ -944,7 +944,7 @@ class Collector:
     async def _order_batch(self, local: Store, batch: list[str]) -> list[str]:
         """Resolve the whole graph in Python before dividing it into delete groups."""
         references = await self._references(local, batch) if batch else None
-        return [] if references is None else referrer_first(batch, references)
+        return [] if references is None else await run_sync(referrer_first, batch, references)
 
     async def _references(self, local: Store, batch: list[str]) -> dict[str, set[str]] | None:
         """What each path of *batch* refers to, or ``None`` when *local* does not answer for all of them."""

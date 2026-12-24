@@ -6,23 +6,30 @@ error of the operation that wrote or read it: the collector lists ``.links`` for
 
 from __future__ import annotations
 
+from functools import partial
 from itertools import batched
 from typing import TYPE_CHECKING
 
 import structlog
+from anyio.to_thread import run_sync
 
 from .database import DatabaseError
 from .utils import NIX32_CHARS, nix32_decode, nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable
+    from collections.abc import Callable, Collection, Iterable
 
+    from .database import Row
     from .local_store_db import LocalStoreDB
 
 log = structlog.get_logger(__name__)
 
-_BACKFILL_ROWS = 50_000
-"""Rows per transaction when a thread writes the whole listing, so the write lock is never held for long."""
+_TRANSACTION_ROWS = 50_000
+"""Rows per transaction, so the write lock is never held for long: a collection frees hundreds of thousands of entries."""
+
+_LOOP_ROWS = 1_000
+"""The rows a call converts on the event loop, a few milliseconds. More go to a thread: a collection on dynhetz stalled
+the loop 3 s in each conversion (nixidae/nixidae#2151)."""
 
 
 _NAME_LEN = 52
@@ -44,6 +51,15 @@ def _rows(links: Iterable[tuple[int, str]]) -> list[dict[str, object]]:
     return [{"inode": inode, "digest": digest} for inode, name in links if (digest := _digest(name)) is not None]
 
 
+def _names(rows: Iterable[Row]) -> dict[int, str]:
+    return {int(inode): nix32_encode(bytes(digest)) for inode, digest in rows}
+
+
+async def _converted[T](count: int, convert: Callable[[], T]) -> T:
+    """*convert*'s answer over *count* rows, from a thread past :data:`_LOOP_ROWS`."""
+    return convert() if count <= _LOOP_ROWS else await run_sync(convert)
+
+
 class LinkTables:
     def __init__(self, db: LocalStoreDB) -> None:
         self._db = db
@@ -57,9 +73,11 @@ class LinkTables:
         """Each ``(inode, name)`` of an entry a placement created."""
         if not links or not self.usable:
             return
+        rows = await _converted(len(links), partial(_rows, links))
         try:
-            async with self._db.transaction() as session:
-                await session.executemany(session.sql.links.record, _rows(links))
+            for start in range(0, len(rows), _TRANSACTION_ROWS):
+                async with self._db.transaction() as session:
+                    await session.executemany(session.sql.links.record, rows[start : start + _TRANSACTION_ROWS])
         except DatabaseError:
             log.warning("links_not_recorded", count=len(links), exc_info=True)
 
@@ -69,21 +87,22 @@ class LinkTables:
             return {}
         try:
             async with self._db.connection() as session:
-                rows = await session.fetchall(
-                    session.sql.links.named, {"inodes": session.sql.codec.integers(sorted(inodes))}
-                )
+                bound = await _converted(len(inodes), lambda: session.sql.codec.integers(sorted(inodes)))
+                rows = await session.fetchall(session.sql.links.named, {"inodes": bound})
         except DatabaseError:
             log.warning("links_not_read", count=len(inodes), exc_info=True)
             return {}
-        return {int(inode): nix32_encode(bytes(digest)) for inode, digest in rows}
+        return await _converted(len(rows), partial(_names, rows))
 
     async def forget(self, links: Collection[tuple[int, str]]) -> None:
         """The rows of entries that are gone, or that another inode holds now."""
         if not links or not self.usable:
             return
+        rows = await _converted(len(links), partial(_rows, links))
         try:
-            async with self._db.transaction() as session:
-                await session.executemany(session.sql.links.forget, _rows(links))
+            for start in range(0, len(rows), _TRANSACTION_ROWS):
+                async with self._db.transaction() as session:
+                    await session.executemany(session.sql.links.forget, rows[start : start + _TRANSACTION_ROWS])
         except DatabaseError:
             log.warning("links_not_forgotten", count=len(links), exc_info=True)
 
@@ -99,12 +118,12 @@ class LinkTables:
         return None if row is None else int(row[0])
 
     def record_all(self, links: Iterable[tuple[int, str]]) -> None:
-        """:meth:`record` from a worker thread, for a whole listing: one transaction per :data:`_BACKFILL_ROWS`."""
+        """:meth:`record` from a worker thread, for a whole listing: one transaction per :data:`_TRANSACTION_ROWS`."""
         if not self.usable:
             return
         try:
             with self._db.sync_session(write=True) as session:
-                for chunk in batched(links, _BACKFILL_ROWS, strict=False):
+                for chunk in batched(links, _TRANSACTION_ROWS, strict=False):
                     with session.transaction():
                         session.executemany(session.sql.links.record, _rows(chunk))
         except DatabaseError:
