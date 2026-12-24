@@ -442,6 +442,9 @@ class Scheduler:
         self.trigger()
 
         with anyio.move_on_after(drain_timeout) as waited:
+            # Builds first: between the end of a build and the pull of its outputs, no connection is out.
+            while running := [b for b in self.queue.queue if b.is_building and b.assigned_store_id == store_id]:
+                await running[0].until_worker_gone()
             await store.until_idle()
         if waited.cancelled_caught:
             log.warning("drain_timeout_reached", store_id=store_id, in_flight=store.in_flight)
@@ -655,6 +658,7 @@ class Scheduler:
             store.draining = True
         scope = anyio.CancelScope()
         build.worker = scope
+        build.assigned_store_id = store.store_id
         workers.start_soon(self._run_worker, build, store, scope)
 
     async def _run_worker(self, build: QueuedBuild, store: Builder, scope: anyio.CancelScope) -> None:

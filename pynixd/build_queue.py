@@ -220,6 +220,7 @@ class QueuedBuild:
         """When each store that no attempt of this build could connect to became unreachable, as
         :func:`time.monotonic`. A store this build reached again since is absent."""
         self._building = building
+        self._worker_gone = anyio.Event()
         self._worker: anyio.CancelScope | None = None
         """The scope of the worker that runs this build, from assignment until it ends.
 
@@ -284,6 +285,10 @@ class QueuedBuild:
     @worker.setter
     def worker(self, scope: anyio.CancelScope | None) -> None:
         self._worker = scope
+        if scope is None:
+            self._worker_gone.set()
+        elif self._worker_gone.is_set():
+            self._worker_gone = anyio.Event()
         if self._building is None:
             return
         if scope is None:
@@ -295,6 +300,11 @@ class QueuedBuild:
     def is_building(self) -> bool:
         """Whether a worker runs this build, or is about to."""
         return self.worker is not None
+
+    async def until_worker_gone(self) -> None:
+        """Return once the worker that runs this build now has ended, or a retry has taken the build from it."""
+        if self._worker is not None:
+            await self._worker_gone.wait()
 
     def cancel_worker(self) -> None:
         if self.worker is not None:

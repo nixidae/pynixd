@@ -1,4 +1,4 @@
-"""A drained store is waited on until its last connection goes back, or until the timeout."""
+"""A drained store is waited on until its last build ends and its last connection goes back, or until the timeout."""
 
 from __future__ import annotations
 
@@ -7,11 +7,12 @@ from typing import TYPE_CHECKING
 import anyio
 import structlog
 
-from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
+from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
 from pynixd.config import PynixdSettings
 from pynixd.context import PynixdContext
 from pynixd.scheduler import Scheduler
 from tests.functional.mock_store import MockStore
+from tests.unit.test_local_build_slots import _options, _request
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -66,6 +67,32 @@ async def test_a_drain_ends_when_the_last_connection_goes_back() -> None:
 
     assert drained_at[0] - released_at < 0.5
     assert _timeouts(logs) == []
+
+
+async def test_a_drain_waits_for_a_build_between_two_connections() -> None:
+    """A build whose builder is done holds no connection until the pull of its outputs opens one."""
+    store = MockStore("drain-between", feature_matrix={"x86_64-linux": set()})
+    scheduler = _scheduler(store)
+    build_id, _ = await scheduler.queue.enqueue(
+        _request("0"), from_goal_path=True, goal_request_id=RequestId(7), options=_options(1)
+    )
+    build = scheduler.queue.by_id[build_id]
+    build.assigned_store_id = StoreId(store.store_id)
+    worker = build.worker = anyio.CancelScope()
+    drained = anyio.Event()
+
+    async def drain() -> None:
+        await scheduler.drain_store(store.store_id, drain_timeout=10)
+        drained.set()
+
+    with anyio.fail_after(5):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(drain)
+            await anyio.wait_all_tasks_blocked()
+            assert not drained.is_set(), "the drain ended with a build that had not copied its outputs"
+            assert not worker.cancel_called
+            build.worker_ended(worker)
+            await drained.wait()
 
 
 async def test_a_drain_past_its_timeout_says_so() -> None:
