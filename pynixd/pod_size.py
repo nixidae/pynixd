@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 MIN_CPU_MILLIS: Final = 100
 MIN_MEMORY_BYTES: Final = 128 * 2**20
 """The sandbox container's runner and helper, which its cgroup counts with the build."""
+LIMIT_HEADROOM: Final = 1.25
+"""A pod with a limit asks for this much of the peak: at the peak itself, a build that holds a little more is killed."""
 
 
 class SizeSource(StrEnum):
@@ -38,6 +40,8 @@ class PodSize:
     """The memory request; ``None`` keeps the template's."""
     cpu_source: SizeSource
     memory_source: SizeSource
+    limited: bool = False
+    """The memory request is the container's limit too."""
 
 
 def size_pod(
@@ -49,6 +53,8 @@ def size_pod(
     ceilings: tuple[int | None, ...] = (),
     unplaced: bool = False,
     cpu_share: float = 1.0,
+    limited: bool = False,
+    at_least: int | None = None,
 ) -> PodSize:
     """The size of a pod whose store gives a build at most *cores* and *memory_bytes*.
 
@@ -56,6 +62,8 @@ def size_pod(
     median of what the build's history used, in cores. *ceilings*: the client's cores and the cores after an OOM
     kill. *unplaced*: no node took the last pod of the build, so this one keeps the template's requests.
     *cpu_share*: the part of *cores_used* the pod requests; the cores the build may use do not change.
+    *limited*: the request is the limit too, so it takes :data:`LIMIT_HEADROOM`. *at_least*: what a kill of this
+    build says it needs.
     """
     top = min((c for c in (cores, *ceilings) if c), default=cores)
     built = top
@@ -64,8 +72,12 @@ def size_pod(
         if memory_bytes is not None:
             built = model.most_cores_within(memory_bytes, top) or 1
         memory = max(MIN_MEMORY_BYTES, model.peak(built))
-        if memory_bytes is not None:
-            memory = min(memory, memory_bytes)
+        if limited:
+            memory = math.ceil(memory * LIMIT_HEADROOM)
+    if at_least is not None:
+        memory = max(memory or 0, at_least)
+    if memory is not None and memory_bytes is not None:
+        memory = min(memory, memory_bytes)
     cpu = None
     if cores_used is not None:
         cpu = max(MIN_CPU_MILLIS, min(built * 1000, math.ceil(cores_used * cpu_share * 10) * 100))
@@ -77,4 +89,5 @@ def size_pod(
         memory_bytes=memory,
         cpu_source=SizeSource.TEMPLATE if cpu is None else SizeSource.HISTORY,
         memory_source=SizeSource.TEMPLATE if memory is None else SizeSource.HISTORY,
+        limited=limited,
     )

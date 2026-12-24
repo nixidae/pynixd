@@ -1396,6 +1396,13 @@ class BuildPodStoreSpec(StoreSpecBase):
     """The most memory a pod requests. A build whose history needs more at :attr:`pod_cores` gets fewer cores, as many
     as fit. Keep it below a node's free memory, or the pod waits :attr:`schedule_seconds` for a node. ``None``: no bound."""
 
+    limit_memory: bool = False
+    """A pod's memory request is its limit too, so build pods never hold more of a node than the scheduler gave them.
+
+    A build that the limit kills gets a pod of twice the size, up to :attr:`pod_memory_bytes`, and fails there. Without
+    a limit, a build that eats memory takes the node's, and the kernel or the kubelet ends other pods for it. ``True``
+    needs a template that requests memory for the container that builds. nixidae/nixidae#1544."""
+
     def priority_class(self, depth: int) -> str | None:
         """The PriorityClass of a build pod at *depth*, or ``None`` for the template's."""
         if not self.priority_classes:

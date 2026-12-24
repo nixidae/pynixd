@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import structlog
@@ -198,6 +198,10 @@ class Builder:
         await self.store.until_idle()
 
 
+GROWTH: Final = 2
+"""The next pod of a killed build has this many times the memory the build was killed at."""
+
+
 class PodBuilder(Builder):
     """A builder whose every build is a Kubernetes pod of its own (``store/build_pods.py``).
 
@@ -228,6 +232,8 @@ class PodBuilder(Builder):
             ceilings=(build.options.build_cores if build.options is not None else None, build.cores_ceiling),
             unplaced=build.pod_unplaced,
             cpu_share=spec.cpu_share,
+            limited=spec.limit_memory,
+            at_least=build.killed_at_bytes and GROWTH * build.killed_at_bytes,
         )
         build.cores_cap, build.expected_peak_bytes = size.cores, size.memory_bytes
         async with contextlib.AsyncExitStack() as held:
@@ -387,7 +393,7 @@ class RemoteBuild[T: Talks, L: Answers]:
         target: T,
         charged: Named,
         options: SetOptionsRequest | None,
-        check: Callable[[BuildDerivationResponse], BuildDerivationResponse] | None,
+        check: Callable[[BuildDerivationResponse], Awaitable[BuildDerivationResponse]] | None,
         *,
         confined: bool,
         staged: Staged | None = None,
@@ -423,7 +429,7 @@ class RemoteBuild[T: Talks, L: Answers]:
                 with build.trace.phase(Phase.BUILD):
                     resp, log_file = await self._execute(build, target, options, conn)
                 if check is not None:
-                    resp = check(resp)
+                    resp = await check(resp)
                 if build.started_at is not None:
                     observation.build_ms = ms_since(build.started_at)
                 # Every success, not `BUILT` alone. A builder that already

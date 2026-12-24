@@ -29,10 +29,8 @@ if TYPE_CHECKING:
 
 MEMINFO: Final = Path("/proc/meminfo")
 SAMPLE_SECONDS: Final = 0.5
-"""Seconds between two moves of the limit while builds run. No kernel event says that ``MemAvailable`` changed, and a
-PSI trigger fires only once tasks stall, so this polls."""
-IDLE_SECONDS: Final = 5.0
-"""The same while no build runs: the limit only has to be about right when the next one starts."""
+"""Seconds between two moves of the limit. No kernel event says that ``MemAvailable`` changed, and a PSI trigger fires
+only once tasks stall, so this polls. Without a build too: the next one starts under the last limit."""
 OWN_ROOM: Final = 256 * 1024 * 1024
 """What a limited ancestor, such as a pod with a memory limit, keeps for pynixd beside its builds. At the ancestor's own
 limit the kernel may take pynixd in place of a build (nixidae/nixidae#1558)."""
@@ -104,8 +102,8 @@ def _ancestors(builds: Path) -> list[tuple[int, Held]]:
     return found
 
 
-def move(builds: Path, floor: int, shared: Path | None = None) -> int:
-    """Write the limit once; the number of builds that run."""
+def move(builds: Path, floor: int, shared: Path | None = None) -> None:
+    """Write the limit once."""
     limit = builds_limit(
         held(builds),
         available_bytes(MEMINFO.read_text()),
@@ -114,7 +112,6 @@ def move(builds: Path, floor: int, shared: Path | None = None) -> int:
         None if shared is None else _limited(shared),
     )
     (builds / "memory.max").write_text(str(limit))
-    return sum(1 for entry in builds.iterdir() if entry.is_dir())
 
 
 async def keep(floor: int, shared: Path | None, *, sample_seconds: float = SAMPLE_SECONDS) -> None:
@@ -135,8 +132,8 @@ async def keep(floor: int, shared: Path | None, *, sample_seconds: float = SAMPL
     try:
         while True:
             # A lowered limit reclaims, and may write dirty pages back, before the write returns.
-            running = await anyio.to_thread.run_sync(move, builds, floor, shared)
-            await anyio.sleep(sample_seconds if running else IDLE_SECONDS)
+            await anyio.to_thread.run_sync(move, builds, floor, shared)
+            await anyio.sleep(sample_seconds)
     finally:
         with contextlib.suppress(OSError):
             (builds / "memory.max").write_text("max")

@@ -9,7 +9,6 @@ phase. nixidae/nixidae#1246.
 from __future__ import annotations
 
 import dataclasses
-import functools
 import json
 import re
 import time
@@ -57,7 +56,7 @@ from .serde import (
 )
 from .staging import InputsUnavailable, Staged, Stager
 from .store.base import get_current_system
-from .store.build_pod_parts import PodDisrupted, PodUnplaced, checked_result
+from .store.build_pod_parts import PodDisrupted, PodOutOfMemory, PodUnplaced, checked_result
 from .system_features import effective_required_features
 from .tracing import Phase
 from .trust import warning_text
@@ -521,10 +520,11 @@ KILLED_MARKERS: Final = (
     "Killed signal terminated program",
     "Error 137",
     "(signal: 9, SIGKILL: kill)",
+    "pynixd-krun exited with 137",
 )
 """What a build's error says when SIGKILL ended one of its processes, which the OOM killer sends. The builder
 itself (``statusToString``, ``processes.cc:387``); more often a compiler under it, and the builder then exits 2 and Nix
-says only that: gcc's driver, make's ``Error 137`` (128 + 9), cargo's rustc. Nix puts the log's tail in the error."""
+says only that: gcc's driver, make's ``Error 137`` (128 + 9), cargo's rustc; a build VM's monitor. Nix puts the log's tail in the error."""
 
 BUILDER_FAILED: Final = frozenset({int(BuildResultStatus.PERMANENT_FAILURE), int(BuildResultStatus.TRANSIENT_FAILURE)})
 """The statuses of a builder that exited badly (``derivation-builder.cc:242-250``), not a timeout or a refusal."""
@@ -798,7 +798,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         build: QueuedBuild,
         target: T,
         charged: S,
-        check: Callable[[BuildDerivationResponse], BuildDerivationResponse] | None = None,
+        check: Callable[[BuildDerivationResponse], Awaitable[BuildDerivationResponse]] | None = None,
         *,
         confined: bool = False,
         before_complete: Callable[[], Awaitable[None]] | None = None,
@@ -1011,6 +1011,13 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         try:
             async with store.pod_for(build) as attempt:
                 times = attempt.times
+                pod = attempt
+
+                async def check(resp: BuildDerivationResponse) -> BuildDerivationResponse:
+                    resp = checked_result(build.request, resp)
+                    if not result_succeeded(resp.result):
+                        await pod.raise_if_out_of_memory()
+                    return resp
 
                 async def report_times() -> None:
                     times.ended = time.monotonic()
@@ -1020,7 +1027,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                     build,
                     cast("T", attempt.store),
                     charged,
-                    check=functools.partial(checked_result, build.request),
+                    check=check,
                     confined=True,
                     before_complete=report_times,
                     staged=staged,
@@ -1028,6 +1035,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         except PodUnplaced:
             build.pod_unplaced = True
             raise
+        except PodOutOfMemory as e:
+            await self._after_out_of_memory(build, e)
+            return None, False
         except PodDisrupted as e:
             # What a Job's `podFailurePolicy` calls Ignore: a low-priority pod gives way, and no store failed.
             log.info("build_pod_disrupted", build_id=build.build_id, error=error_text(e))
@@ -1048,6 +1058,27 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             **{str(part): seconds for part, seconds in attempt.times.parts().items()},
         )
         return result
+
+    async def _after_out_of_memory(self, build: QueuedBuild, killed: PodOutOfMemory) -> None:
+        """Queue the build again for a larger pod, or fail it: at the largest one, or when no node took a larger one."""
+        build.was_killed_at(killed.limit_bytes)
+        largest = killed.most_bytes is not None and killed.limit_bytes >= killed.most_bytes
+        log.warning(
+            "build_pod_out_of_memory",
+            build_id=build.build_id,
+            limit_bytes=killed.limit_bytes,
+            largest=largest,
+            unplaced=build.pod_unplaced,
+        )
+        if largest or build.pod_unplaced:
+            why = "the largest pod that it may have" if largest else "and no node has room for a larger pod"
+            message = f"pynixd: {killed}, {why}"
+            await build.post_log_and_fanout(LogNext(text=f"{message}\n"))
+            await self.queue.fail(build.build_id, message, BuildResultStatus.TRANSIENT_FAILURE)
+        else:
+            await build.post_log_and_fanout(LogNext(text=f"pynixd: {killed}; building again in a larger pod\n"))
+            build.reset_for_disruption()
+        self.trigger()
 
     async def send_inputs(self, build: QueuedBuild, to: H, roots: Roots) -> None:
         """Copy the input closure that *to* lacks, before pynixd builds into it.
@@ -1326,6 +1357,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             "build_failed_on_the_machine", build_id=build.build_id, store_id=store.store_id, fault=fault, error=error
         )
         self.note_disk_full(store, error)
+        used = resp.result.resources
+        if used.oom_kills:
+            build.was_killed_at(max(used.killed_peak_bytes, used.host_peak_memory_bytes, used.peak_memory_bytes))
         why = f":\n{error.rstrip()}" if error.strip() else ""
         await build.post_log_and_fanout(
             LogNext(text=f"pynixd: build failed on {store.store_id} ({fault}), retrying elsewhere{why}\n")

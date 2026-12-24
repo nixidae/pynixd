@@ -33,6 +33,22 @@ def test_the_memory_request_belongs_to_the_cores_the_build_gets() -> None:
     )
 
 
+def test_a_limited_pod_keeps_room_above_the_peak() -> None:
+    model = MemoryModel(4 * GIB, 0)
+
+    size = size_pod(cores=8, memory_bytes=None, model=model, cores_used=None, limited=True)
+
+    assert size.limited
+    assert size.memory_bytes == 5 * GIB
+
+
+def test_a_kill_makes_the_next_pod_larger_up_to_the_bound() -> None:
+    unmeasured = size_pod(cores=8, memory_bytes=16 * GIB, model=None, cores_used=None, limited=True, at_least=6 * GIB)
+    bounded = size_pod(cores=8, memory_bytes=16 * GIB, model=None, cores_used=None, limited=True, at_least=32 * GIB)
+
+    assert (unmeasured.memory_bytes, bounded.memory_bytes) == (6 * GIB, 16 * GIB)
+
+
 def test_the_cpu_request_is_what_the_build_kept_busy() -> None:
     assert size_pod(cores=8, memory_bytes=None, model=None, cores_used=1.16).cpu_millis == 1200
     assert size_pod(cores=8, memory_bytes=None, model=None, cores_used=0.01).cpu_millis == MIN_CPU_MILLIS

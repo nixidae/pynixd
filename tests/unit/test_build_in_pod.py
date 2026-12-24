@@ -15,7 +15,7 @@ from nix_daemon_protocol.logs import ActivityField, LogResult, LogStartActivity
 from nix_daemon_protocol.protocol import ActivityType, FieldType, ResultType, Verbosity
 from pynixd.build_queue import BuildQueue, QueuedBuild
 from pynixd.serde import BuildResultStatus, StorePath
-from pynixd.store.build_pod_parts import PodDisrupted, PodUnplaced
+from pynixd.store.build_pod_parts import PodDisrupted, PodOutOfMemory, PodUnplaced
 from tests._conftest.execution import FakeLocal, FakePods, Logs, Streamed, answering, fake_executor, queued
 from tests._conftest.placement import FakeStore
 from tests.unit.test_untrusted_repair import _info as _repair_info
@@ -76,6 +76,22 @@ async def test_a_disrupted_pod_queues_the_build_again_with_no_failure() -> None:
     assert build.store_failures == {}
     assert not build.pod_unplaced
     assert not build.answer.done()
+
+
+@pytest.mark.anyio
+async def test_a_build_that_its_pod_did_not_hold_gets_a_larger_one() -> None:
+    build = await _run(FakePods(PODS, raises=PodOutOfMemory("x", 1 << 30, 16 << 30)))
+
+    assert build.killed_at_bytes == 1 << 30
+    assert (build.retries, build.store_failures) == (1, {})
+    assert not build.answer.done()
+
+
+@pytest.mark.anyio
+async def test_a_build_that_the_largest_pod_did_not_hold_fails() -> None:
+    build = await _run(FakePods(PODS, raises=PodOutOfMemory("x", 16 << 30, 16 << 30)))
+
+    assert "out of memory at its limit of 16384 MiB, the largest pod" in str(build.answer.result().result.error_msg)
 
 
 @pytest.mark.anyio

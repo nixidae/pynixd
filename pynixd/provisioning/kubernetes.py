@@ -528,6 +528,10 @@ class KubernetesProvider:
                 await self.terminate(name)
             raise
 
+    def build_memory(self, template: str) -> int | None:
+        """:func:`template_memory` of the template by name."""
+        return template_memory(self._template(template))
+
     async def delete_left_build_pods(self, owner: BuildPodOwner) -> list[str]:
         """Delete the build pods of *owner*'s store that another run made, and name them. Their Secrets go
         with them."""
@@ -637,6 +641,8 @@ class BuildPodEnd:
         return self.cause in DISRUPTIONS
 
 
+KILL_REPORT_SECONDS: Final = 3.0
+"""How long the kubelet may take to say why a container ended. It looks once a second."""
 DISRUPTIONS: Final = frozenset(
     {
         "PreemptionByScheduler",
@@ -674,6 +680,8 @@ class BuildPodWatch:
     """The scheduler's last word on why no node takes the pod: its ``PodScheduled`` condition's message."""
     never_placed: bool = False
     """:meth:`unplaced` ended the pod: no node took it in time."""
+    out_of_memory: anyio.Event = field(default_factory=anyio.Event)
+    """The kernel ended a container of the pod at its memory limit."""
 
     def saw(self, pod: Manifest) -> None:
         """One state of the pod. The log ends when the container exits, and the kubelet writes the container's
@@ -682,6 +690,8 @@ class BuildPodWatch:
             return
         if (pod.get("spec") or {}).get("nodeName"):
             self.placed.set()
+        if _out_of_memory(pod):
+            self.out_of_memory.set()
         for condition in (pod.get("status") or {}).get("conditions") or []:
             if condition.get("type") == "PodScheduled" and condition.get("status") == "False":
                 self.unschedulable = str(condition.get("message") or condition.get("reason") or "")
@@ -701,6 +711,12 @@ class BuildPodWatch:
                 cause=ending or str((terminated or {}).get("reason") or "exited"),
             )
         )
+
+    async def killed_for_memory(self) -> bool:
+        """Whether the kernel ended a container at its limit; asked after a failure, which comes before the kubelet's word."""
+        with anyio.move_on_after(KILL_REPORT_SECONDS):
+            await self.out_of_memory.wait()
+        return self.out_of_memory.is_set()
 
     def gone(self) -> None:
         self._end(BuildPodEnd(exit_code=None, message="", cause=self.cause or "deleted"))
@@ -775,6 +791,13 @@ def _container_state(pod: Manifest, container: str) -> Manifest:
             state: Manifest = status.get("state") or {}
             return state
     return {}
+
+
+def _out_of_memory(pod: Manifest) -> bool:
+    statuses: list[Manifest] = (pod.get("status") or {}).get("containerStatuses") or []
+    return any(
+        ((status.get("state") or {}).get("terminated") or {}).get("reason") == "OOMKilled" for status in statuses
+    )
 
 
 def _terminated(pod: Manifest, container: str) -> Manifest | None:
@@ -992,6 +1015,33 @@ class RunnerFill:
     """:attr:`RunnerPod.launched`: the builder runs through :data:`LAUNCHER`."""
 
 
+_QUANTITY: Final = re.compile(r"(\d+(?:\.\d+)?)([KMGT]i?|k)?")
+_UNITS: Final = {None: 1, "k": 1000} | {
+    f"{letter}{binary}": (1024 if binary else 1000) ** power
+    for power, letter in enumerate("KMGT", 1)
+    for binary in ("", "i")
+}
+
+
+def quantity_bytes(quantity: str) -> int:
+    """A Kubernetes memory quantity, such as ``1Gi``."""
+    if (found := _QUANTITY.fullmatch(quantity)) is None:
+        raise ValueError(f"kubernetes: {quantity!r} is no memory quantity")
+    return int(float(found[1]) * _UNITS[found[2]])
+
+
+def template_memory(template: KubernetesTemplateSettings) -> int | None:
+    """The memory in bytes that the template requests for the container that builds."""
+    runner = runner_pod(template)
+    building = runner.container if runner is not None else template.build_container or template.container
+    containers: list[Manifest] = (template.pod.get("spec") or {}).get("containers") or []
+    for container in containers:
+        if building is None or container.get("name") == building:
+            asked = ((container.get("resources") or {}).get("requests") or {}).get("memory")
+            return None if asked is None else quantity_bytes(str(asked))
+    return None
+
+
 def build_pod_manifest(
     template: KubernetesTemplateSettings,
     name: str,
@@ -1078,6 +1128,8 @@ def build_pod_manifest(
             requests["cpu"] = f"{size.cpu_millis}m"
         if size.memory_bytes is not None:
             requests["memory"] = str(size.memory_bytes)
+        if size.limited:
+            builder["resources"].setdefault("limits", {})["memory"] = requests["memory"]
     return pod
 
 

@@ -52,6 +52,16 @@ class PodDisrupted(InfrastructureError):
     """Kubernetes took the pod for another, by preemption or eviction: the build goes back, and no store failed."""
 
 
+class PodOutOfMemory(InfrastructureError):
+    """The kernel ended the build at its pod's memory limit."""
+
+    def __init__(self, pod: str, limit_bytes: int, most_bytes: int | None) -> None:
+        super().__init__(f"build pod {pod}: out of memory at its limit of {limit_bytes >> 20} MiB")
+        self.limit_bytes = limit_bytes
+        self.most_bytes = most_bytes
+        """The largest pod the store makes; ``None``: no bound."""
+
+
 def checked_result(request: BuildDerivationRequest, response: BuildDerivationResponse) -> BuildDerivationResponse:
     """The pod's result, or a failure when it realises what the derivation does not have, or too little.
 

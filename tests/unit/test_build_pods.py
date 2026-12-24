@@ -54,6 +54,7 @@ from pynixd.provisioning.kubernetes import (
     farm_route,
     first_placeable,
     pod_end,
+    quantity_bytes,
     ready_node,
     runner_pod,
     template_store_paths,
@@ -523,6 +524,31 @@ async def test_one_watch_says_when_to_read_the_log_and_how_the_pod_ended() -> No
     watch.saw(_pod({"terminated": {"exitCode": 0, "message": "result"}}))
 
     assert watch.end == BuildPodEnd(exit_code=0, message="result", cause="exited")
+
+
+@pytest.mark.anyio
+async def test_a_kill_in_the_sandbox_container_reads_as_out_of_memory() -> None:
+    """The container that builds dies whole, and the one that pynixd watches lives on."""
+    watch = BuildPodWatch("pynixd")
+    watch.saw(
+        {
+            "status": {
+                "containerStatuses": [
+                    {"name": "pynixd", "state": {"running": {}}},
+                    {"name": "sandbox", "state": {"terminated": {"exitCode": 137, "reason": "OOMKilled"}}},
+                ]
+            }
+        }
+    )
+
+    assert await watch.killed_for_memory()
+
+
+@pytest.mark.parametrize(
+    ("quantity", "expected"), [("1Gi", 1 << 30), ("512Mi", 512 << 20), ("1.5G", 1_500_000_000), ("1024", 1024)]
+)
+def test_a_memory_quantity(quantity: str, expected: int) -> None:
+    assert quantity_bytes(quantity) == expected
 
 
 @pytest.mark.anyio

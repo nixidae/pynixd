@@ -84,6 +84,8 @@ async def test_a_build_the_memory_floor_ended_goes_to_a_store_that_is_here_or_fa
     killed, transient = "Reason: builder failed due to signal 9 (Killed).", BuildResultStatus.TRANSIENT_FAILURE
     assert await _retry({}, SG1, killed, status=transient) == "transient_failure"
     assert await _retry({}, LOCAL_STORE_ID, killed, status=transient, stores=ALONE, coming=True) is None
+    machine = "the build VM of 'x' stopped, with no word (pynixd-krun exited with 137, its VMM used 10.49 s of CPU)"
+    assert await _retry({}, LOCAL_STORE_ID, machine, status=transient, stores=ALONE, coming=True) is None
 
 
 async def test_a_full_disk_is_retried_while_another_remote_has_not_tried() -> None:

@@ -60,6 +60,7 @@ from ..provisioning.provider import ProviderError
 from ..provisioning.ticket import JoinTicket
 from .build_pod_parts import (
     PodDisrupted,
+    PodOutOfMemory,
     PodUnplaced,
     runner_references,
 )
@@ -346,6 +347,14 @@ class BuildPodStore(ScheduledStore):
         if size is None:
             size = size_pod(cores=self.spec.pod_cores, memory_bytes=None, model=None, cores_used=None)
         template = template or self.spec.templates[0]
+        if size.limited and size.memory_bytes is None and self.kubernetes is not None:
+            asked = self.kubernetes.build_memory(template)
+            if asked is None:
+                raise InfrastructureError(
+                    f"{self.store_id}: limit_memory needs a memory request in template {template}"
+                )
+            size = dataclasses.replace(size, memory_bytes=asked)
+        limit = size.memory_bytes if size.limited else None
         runner = self.runners.get(template)
         refused = runner_refusal(request) if runner is not None else plain_pod_refusal(request)
         if refused is not None:
@@ -445,10 +454,12 @@ class BuildPodStore(ScheduledStore):
                     try:
                         # The store's loops (keepalive, health) live in its `async with`, which closes it too.
                         async with store:
-                            yield PodAttempt(name, store, watch, times)
+                            yield PodAttempt(name, store, watch, times, limit, self.spec.pod_memory_bytes)
                     except Exception as error:
                         if isinstance(error, PodDisrupted):
                             raise
+                        if limit is not None and await watch.killed_for_memory():
+                            raise PodOutOfMemory(name, limit, self.spec.pod_memory_bytes) from error
                         # The connection breaks before the pod's status says why.
                         with anyio.move_on_after(_POD_END_SECONDS):
                             await watch.ended.wait()
@@ -509,6 +520,14 @@ class PodAttempt:
     store: ReverseStore
     watch: BuildPodWatch
     times: PodTimes
+    limit_bytes: int | None = None
+    """The memory limit of the container that builds."""
+    most_bytes: int | None = None
+
+    async def raise_if_out_of_memory(self) -> None:
+        """:exc:`PodOutOfMemory` after a failed build, when the limit ended it: the build's own error says less."""
+        if self.limit_bytes is not None and await self.watch.killed_for_memory():
+            raise PodOutOfMemory(self.name, self.limit_bytes, self.most_bytes)
 
     def disrupted(self) -> bool:
         """Kubernetes took the pod for another: a failure on its store is no failure of the build or the store."""

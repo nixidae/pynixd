@@ -66,8 +66,7 @@ def builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_the_limit_follows_the_free_memory(builds: Path) -> None:
-    (builds / "build-1-0").mkdir()
-    assert move(builds, 4 * GIB) == 1
+    move(builds, 4 * GIB)
     assert (builds / "memory.max").read_text() == str(28 * GIB)
 
 

@@ -143,6 +143,8 @@ class QueuedBuild:
         """The derivation's peak memory as a function of its cores, from its history and its kills."""
         self.cores_used: float | None = None
         """The cores the derivation's history kept busy, which a build pod requests."""
+        self.killed_at_bytes: int | None = None
+        """The most memory this build held when its machine or its pod ended it for memory: a pod for it is larger."""
         self.pod_unplaced = False
         """No node took a pod of this build at its history's size: the next pod asks for the template's."""
         self.expected_peak_bytes: int | None = None
@@ -378,10 +380,15 @@ class QueuedBuild:
         self.trace.attempt_ended(Ending.RETRIED, f"again on at most {cores} cores")
 
     def reset_for_disruption(self) -> None:
-        """Queue the build again after Kubernetes took its pod for another pod. No store failed, so it counts none."""
+        """Queue the build again after Kubernetes took its pod for another pod, or its pod was too small. No store
+        failed, so it counts none."""
         self.retries += 1
         self.started_at = None
         self.worker = None
+
+    def was_killed_at(self, held_bytes: int) -> None:
+        if held_bytes > 0:
+            self.killed_at_bytes = max(self.killed_at_bytes or 0, held_bytes)
 
     @property
     def wait_time(self) -> float | None:
