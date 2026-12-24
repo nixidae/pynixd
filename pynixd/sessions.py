@@ -55,6 +55,7 @@ class ClientSessions:
 
     def __init__(self) -> None:
         self._sessions: set[Session] = set()
+        self._closed = False
 
     def __len__(self) -> int:
         return len(self._sessions)
@@ -72,8 +73,16 @@ class ClientSessions:
         return counts
 
     def track(self, proxy: DaemonProxy) -> Session:
-        """Register *proxy*. It runs its operations in the answered scope."""
+        """Register *proxy*. It runs its operations in the answered scope.
+
+        After :meth:`shutdown` starts, the scope is cancelled already: the session ends before its handshake, and
+        its client sees a failed connect. A closed listener stops no new session over an SSH connection that is
+        open already, and such a session ran ops against a closed build queue and stores (``tests.ha-build-pods``
+        ``release``, 2026-12-24).
+        """
         session = Session(proxy)
+        if self._closed:
+            session.scope.cancel()
         self._sessions.add(session)
         return session
 
@@ -97,6 +106,7 @@ class ClientSessions:
         which is what matters -- no outcome leaves it waiting on a dead
         socket.
         """
+        self._closed = True
         sessions = list(self._sessions)
         if not sessions:
             return

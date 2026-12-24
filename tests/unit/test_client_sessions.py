@@ -83,3 +83,23 @@ async def test_shutdown_abandons_a_session_past_the_deadline(monkeypatch: pytest
         await sessions.shutdown()
 
     assert len(sessions) == 1
+
+
+@pytest.mark.anyio
+async def test_a_session_after_shutdown_ends_before_its_first_op() -> None:
+    """An open SSH connection opens a new session after the listeners closed (tests.ha-build-pods ``release``)."""
+    sessions = ClientSessions()
+    await sessions.shutdown()
+    reached = False
+
+    session = sessions.track(cast("Any", _Proxy()))
+    with anyio.fail_after(5):
+        try:
+            with session.scope:
+                await anyio.lowlevel.checkpoint()
+                reached = True
+        finally:
+            sessions.untrack(session)
+
+    assert not reached
+    assert len(sessions) == 0
