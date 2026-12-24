@@ -21,7 +21,7 @@ from .abilities import WritableStore, require
 from .delta_route import DELTA_MIN_NAR_SIZE, delta_route
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+    from collections.abc import AsyncGenerator, Callable, Iterable, Iterator
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
     from pynixd_store.source import Source
@@ -318,9 +318,9 @@ def runs(
 
 
 async def _send_nars(src: Store, dst: Store, run: list[ValidPathInfo], cancel_event: anyio.Event | None) -> None:
-    await require(dst, WritableStore).add_multiple_to_store(
-        len(run), _nars_of(src, run, cancel_event), dont_check_sigs=True
-    )
+    # *dst* leaves the generator where its first error met it, and the read there holds a connection of *src*.
+    async with contextlib.aclosing(_nars_of(src, run, cancel_event)) as nars:
+        await require(dst, WritableStore).add_multiple_to_store(len(run), nars, dont_check_sigs=True)
 
 
 async def _send_delta(
@@ -363,7 +363,7 @@ async def _send_delta(
 
 async def _nars_of(
     src: Store, to_transfer: list[ValidPathInfo], cancel_event: anyio.Event | None
-) -> AsyncIterator[tuple[ValidPathInfo, Source]]:
+) -> AsyncGenerator[tuple[ValidPathInfo, Source]]:
     for info in to_transfer:
         if cancel_event and cancel_event.is_set():
             log.info("stream_paths_transfer_cancelled")
