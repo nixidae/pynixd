@@ -31,6 +31,7 @@ from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 
+from .. import native
 from ..add import (
     AddError,
     InvalidOwnership,
@@ -210,7 +211,9 @@ def _scan(
         ) from None
     times.canonicalise_ms += ms_since(started)
     started = time.monotonic()
-    references = frozenset() if discard else frozenset(scan_for_references(actual, referenceable))
+    references = (
+        frozenset() if discard else frozenset(scan_for_references(actual, referenceable, threads=native.threads()))
+    )
     times.refscan_ms += ms_since(started)
     return Scanned(path, references, st.st_mode)
 

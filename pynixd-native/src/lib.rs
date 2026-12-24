@@ -1,8 +1,12 @@
 //! pynixd's per-file work in Rust, run with the GIL released.
 //!
-//! `pynixd_store.optimise.link_name` in Python spends about 40 us of interpreter time on each file, and the GIL
-//! keeps threads from sharing it: 41 s of auto-optimise-store on a 1.08M-file output (nixidae/nixidae#2153).
+//! In Python each file costs tens of microseconds of interpreter time, and the GIL keeps threads from sharing it:
+//! on a 1.08M-file output, 41 s of auto-optimise-store's hashing and 150 s of the reference scan
+//! (nixidae/nixidae#2153).
 
+mod nar;
+
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -15,16 +19,20 @@ use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use sha2::{Digest, Sha256};
 
+use crate::nar::{Edges, Hash, Piece, Scanner, HASH_LEN};
+
 /// Nix's base-32 alphabet: no `e`, `o`, `t` or `u`.
 const NIX32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
-const CHUNK: usize = 64 * 1024;
-/// Each thread hashes at least this many files, so a small batch starts few threads.
+const CHUNK: usize = 1024 * 1024;
+/// Each thread takes at least this many files, so a small batch starts few threads.
 const PER_THREAD: usize = 64;
 
-enum Failure {
+pub enum Failure {
     Io(PathBuf, io::Error),
     Shrank(PathBuf),
+    Changed(PathBuf),
     Unsupported(PathBuf),
+    Depth(PathBuf, usize),
 }
 
 impl From<Failure> for PyErr {
@@ -38,43 +46,87 @@ impl From<Failure> for PyErr {
                 "file '{}' shrank while it was read",
                 path.display()
             )),
+            Failure::Changed(path) => PyValueError::new_err(format!(
+                "file '{}' changed size while it was read",
+                path.display()
+            )),
             Failure::Unsupported(path) => {
                 PyValueError::new_err(format!("file '{}' has an unsupported type", path.display()))
             }
+            Failure::Depth(path, max) => PyValueError::new_err(format!(
+                "path '{}' exceeds maximum NAR directory depth of {max}",
+                path.display()
+            )),
         }
     }
 }
 
-/// A NAR string: its length as a little-endian u64, the bytes, and zeros to a multiple of 8.
-fn nar_string(digest: &mut Sha256, bytes: &[u8]) {
-    digest.update((bytes.len() as u64).to_le_bytes());
-    digest.update(bytes);
-    digest.update(&[0u8; 8][..(8 - bytes.len() % 8) % 8]);
+/// `work(index, buffer)` for each index below *count*, on up to *threads* threads started for this call, results in
+/// index order. Each thread has its own buffer of [`CHUNK`] bytes.
+fn in_parallel<T: Send>(
+    count: usize,
+    threads: usize,
+    work: impl Fn(usize, &mut [u8]) -> T + Sync,
+) -> Vec<T> {
+    let threads = threads.clamp(1, count.div_ceil(PER_THREAD).max(1));
+    let slots: Vec<Mutex<Option<T>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let run = || {
+        let mut buffer = vec![0u8; CHUNK];
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= count {
+                break;
+            }
+            let result = work(index, &mut buffer);
+            *slots[index].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        }
+    };
+    if threads == 1 {
+        run();
+    } else {
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(run);
+            }
+        });
+    }
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .expect("every index ran")
+        })
+        .collect()
 }
 
 /// The NAR SHA-256 of one regular file or symlink, as `pynixd_store.nar_fs.dump_path` serialises it.
-fn nar_sha256(path: &Path, buffer: &mut [u8]) -> Result<[u8; 32], Failure> {
+fn nar_sha256(path: &Path, buffer: &mut [u8]) -> Result<Hash, Failure> {
     let io = |error| Failure::Io(path.to_path_buf(), error);
     let meta = std::fs::symlink_metadata(path).map_err(io)?;
+    let mut out = Vec::with_capacity(128);
+    nar::push_string(&mut out, b"nix-archive-1");
+    nar::push_string(&mut out, b"(");
+    nar::push_string(&mut out, b"type");
     let mut digest = Sha256::new();
-    for piece in [&b"nix-archive-1"[..], b"(", b"type"] {
-        nar_string(&mut digest, piece);
-    }
     if meta.file_type().is_symlink() {
         let target = std::fs::read_link(path).map_err(io)?;
-        for piece in [&b"symlink"[..], b"target", target.as_os_str().as_bytes()] {
-            nar_string(&mut digest, piece);
-        }
+        nar::push_string(&mut out, b"symlink");
+        nar::push_string(&mut out, b"target");
+        nar::push_string(&mut out, target.as_os_str().as_bytes());
     } else if meta.file_type().is_file() {
-        nar_string(&mut digest, b"regular");
+        nar::push_string(&mut out, b"regular");
         if meta.permissions().mode() & 0o100 != 0 {
-            nar_string(&mut digest, b"executable");
-            nar_string(&mut digest, b"");
+            nar::push_string(&mut out, b"executable");
+            nar::push_string(&mut out, b"");
         }
         let mut file = File::open(path).map_err(io)?;
         let size = file.metadata().map_err(io)?.len();
-        nar_string(&mut digest, b"contents");
-        digest.update(size.to_le_bytes());
+        nar::push_string(&mut out, b"contents");
+        out.extend_from_slice(&size.to_le_bytes());
+        digest.update(&out);
+        out.clear();
         let mut left = size;
         while left > 0 {
             let want = buffer
@@ -89,16 +141,17 @@ fn nar_sha256(path: &Path, buffer: &mut [u8]) -> Result<[u8; 32], Failure> {
             digest.update(&buffer[..got]);
             left -= got as u64;
         }
-        digest.update(&[0u8; 8][..((8 - size % 8) % 8) as usize]);
+        out.extend_from_slice(&[0u8; 8][..((8 - size % 8) % 8) as usize]);
     } else {
         return Err(Failure::Unsupported(path.to_path_buf()));
     }
-    nar_string(&mut digest, b")");
+    nar::push_string(&mut out, b")");
+    digest.update(&out);
     Ok(digest.finalize().into())
 }
 
 /// Nix's `printHash32`: the digest in Nix32, last bit group first.
-fn nix32(hash: &[u8; 32]) -> String {
+fn nix32(hash: &Hash) -> String {
     let len = (hash.len() * 8 - 1) / 5 + 1;
     (0..len)
         .rev()
@@ -112,6 +165,51 @@ fn nix32(hash: &[u8; 32]) -> String {
         .collect()
 }
 
+/// The wanted hashes in *pieces*' stream: each file scanned on its own thread, then the framing between files with the
+/// ends of the files beside it. A window that covers framing reaches at most 31 bytes into a file, and the stitch puts
+/// a byte that is not Nix32 between a long file's ends, so it scans every window of the stream and no other.
+fn scan_pieces(
+    pieces: &[Piece],
+    wanted: &HashSet<Hash>,
+    threads: usize,
+) -> Result<HashSet<Hash>, Failure> {
+    let files: Vec<(&Path, u64)> = pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            Piece::File(path, size) => Some((path.as_path(), *size)),
+            Piece::Bytes(_) => None,
+        })
+        .collect();
+    let scanned = in_parallel(files.len(), threads, |index, buffer| {
+        let (path, size) = files[index];
+        nar::scan_file(path, size, wanted, buffer)
+    });
+    let mut found = HashSet::new();
+    let mut edges = Vec::with_capacity(scanned.len());
+    for result in scanned {
+        let (hits, ends) = result?;
+        found.extend(hits);
+        edges.push(ends);
+    }
+    let mut stitch = Scanner::new(wanted);
+    let mut edges = edges.into_iter();
+    for piece in pieces {
+        match piece {
+            Piece::Bytes(bytes) => stitch.feed(bytes),
+            Piece::File(..) => match edges.next().expect("one edge per file") {
+                Edges::Whole(whole) => stitch.feed(&whole),
+                Edges::Ends(head, tail) => {
+                    stitch.feed(&head);
+                    stitch.feed(b"\0");
+                    stitch.feed(&tail);
+                }
+            },
+        }
+    }
+    found.extend(stitch.found);
+    Ok(found)
+}
+
 #[pymodule]
 mod _native {
     use super::*;
@@ -122,37 +220,49 @@ mod _native {
     /// released. The first failure in *paths*' order raises, as the serial loop would.
     #[pyfunction]
     fn link_names(py: Python<'_>, paths: Vec<PathBuf>, threads: usize) -> PyResult<Vec<String>> {
-        let count = paths.len();
-        let threads = threads.clamp(1, count.div_ceil(PER_THREAD).max(1));
-        let results: Vec<Mutex<Option<Result<String, Failure>>>> =
-            (0..count).map(|_| Mutex::new(None)).collect();
-        let next = AtomicUsize::new(0);
-        py.detach(|| {
-            let work = || {
-                let mut buffer = vec![0u8; CHUNK];
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = paths.get(index) else { break };
-                    let named = nar_sha256(path, &mut buffer).map(|hash| nix32(&hash));
-                    *results[index].lock().unwrap_or_else(|e| e.into_inner()) = Some(named);
-                }
-            };
-            if threads == 1 {
-                work();
-            } else {
-                std::thread::scope(|scope| {
-                    for _ in 0..threads {
-                        scope.spawn(work);
-                    }
-                });
-            }
-        });
-        results
-            .into_iter()
-            .map(|slot| {
-                let named = slot.into_inner().unwrap_or_else(|e| e.into_inner());
-                named.expect("every index is hashed").map_err(PyErr::from)
+        let named = py.detach(|| {
+            in_parallel(paths.len(), threads, |index, buffer| {
+                nar_sha256(&paths[index], buffer).map(|h| nix32(&h))
             })
+        });
+        named
+            .into_iter()
+            .map(|result| result.map_err(PyErr::from))
             .collect()
+    }
+
+    /// Which of *hashes* occur in the NAR of *path*, as ``pynixd_store.builder.refscan.scan_for_references`` scans
+    /// it, on up to *threads* threads with the GIL released. Linux's NAR only: no case hack.
+    #[pyfunction]
+    fn scan_references(
+        py: Python<'_>,
+        path: PathBuf,
+        hashes: Vec<Vec<u8>>,
+        threads: usize,
+        max_depth: usize,
+    ) -> PyResult<Vec<Vec<u8>>> {
+        let wanted: HashSet<Hash> = hashes
+            .iter()
+            .filter_map(|h| Hash::try_from(h.as_slice()).ok())
+            .collect();
+        if hashes.iter().any(|h| h.len() != HASH_LEN) {
+            return Err(PyValueError::new_err("each hash part is 32 bytes"));
+        }
+        let found = py.detach(|| {
+            let pieces = nar::plan(&path, max_depth)?;
+            scan_pieces(&pieces, &wanted, threads)
+        })?;
+        Ok(found.into_iter().map(|hash| hash.to_vec()).collect())
+    }
+
+    /// The SHA-256 of the NAR of *path* and its size, as ``pynixd_store.add._nar_hash`` computes them, with the GIL
+    /// released. Linux's NAR only: no case hack.
+    #[pyfunction]
+    fn nar_hash(py: Python<'_>, path: PathBuf, max_depth: usize) -> PyResult<(Vec<u8>, u64)> {
+        let (digest, size) = py.detach(|| {
+            let pieces = nar::plan(&path, max_depth)?;
+            nar::hash(&pieces, &mut vec![0u8; CHUNK])
+        })?;
+        Ok((digest.to_vec(), size))
     }
 }

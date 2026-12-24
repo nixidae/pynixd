@@ -26,17 +26,12 @@ from typing import TYPE_CHECKING, Final
 
 import structlog
 
+from . import native
 from .nar_fs import nar_sha256
 from .utils import MTIME_STORE, nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
-
-_native_link_names: Callable[[Sequence[Path], int], list[str]] | None
-try:
-    from pynixd_native import link_names as _native_link_names
-except ImportError:  # A build without the extension hashes in Python; `hash_backend` reports which.
-    _native_link_names = None
+    from collections.abc import Iterator, Mapping, Sequence
 
 log = structlog.get_logger(__name__)
 
@@ -178,22 +173,14 @@ def _seen(st: os.stat_result, inode_hash: set[int]) -> bool:
     return st.st_nlink > 1 and st.st_ino in inode_hash
 
 
-HASH_THREADS: Final = 32
-"""The most threads :func:`optimise_tree` hashes on."""
-
 _BATCH: Final = 4096
-
-
-def hash_backend() -> str:
-    """``native`` when :func:`link_names` hashes in ``pynixd_native``, ``python`` when it falls back to :func:`link_name`."""
-    return "python" if _native_link_names is None else "native"
 
 
 def link_names(paths: Sequence[Path], threads: int) -> list[str]:
     """:func:`link_name` of each path, on up to *threads* threads with the GIL released when the extension is built."""
-    if _native_link_names is None:
+    if (built := native.module) is None:
         return [link_name(path) for path in paths]
-    return _native_link_names(paths, threads)
+    return built.link_names(paths, threads)  # type: ignore[no-any-return]  # the stub types it; the module is Any
 
 
 def optimise_tree(path: Path, *, real_store_dir: Path, links_dir: Path, stats: OptimiseStats, threads: int) -> None:

@@ -36,7 +36,7 @@ from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 
-from . import optimise
+from . import native, optimise
 from .builder.refscan import scan_for_references
 from .content_address import ContentAddress, Method, content_addressed_path, new_hash, parse_any_sha256
 from .hintfmt import magenta
@@ -50,7 +50,7 @@ from .nar_check import (
     refuse_ca,
     refuse_nar,
 )
-from .nar_fs import ArchiveError, InlineLinks, copy_path, dump_path, restore_path
+from .nar_fs import MAX_DEPTH, ArchiveError, InlineLinks, archive_settings, copy_path, dump_path, restore_path
 from .payload import Delta, Nar, Tree
 from .register import Registration
 from .signing import check_signatures, key_settings, public_keys
@@ -613,6 +613,11 @@ def _restore_flat(dest: Path, read: Callable[[int], bytes]) -> None:
 
 
 def _nar_hash(path: Path) -> tuple[bytes, int]:
+    if (built := native.module) is not None and not archive_settings.use_case_hack:
+        digest: bytes
+        size: int
+        digest, size = built.nar_hash(path, MAX_DEPTH)
+        return digest, size
     sha256 = hashlib.sha256()
     size = 0
     for piece in dump_path(path):

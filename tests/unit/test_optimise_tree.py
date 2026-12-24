@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pynixd_store import optimise
+from pynixd_store import native, optimise
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -74,13 +74,13 @@ def source(tmp_path: Path) -> Path:
 @pytest.fixture(params=["native", "python"])
 def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     if request.param == "python":
-        monkeypatch.setattr(optimise, "_native_link_names", None)
+        monkeypatch.setattr(native, "module", None)
     return str(request.param)
 
 
 def test_the_native_backend_is_built() -> None:
     """The package carries the extension; a build that lost it would pass every other test on the fallback."""
-    assert optimise.hash_backend() == "native"
+    assert native.backend() == "native"
 
 
 @pytest.mark.parametrize("threads", [1, 3, 32])
@@ -96,7 +96,7 @@ def test_a_missing_file_raises_as_link_name_does(tmp_path: Path, backend: str) -
 
     with pytest.raises(FileNotFoundError):
         optimise.link_names([present, tmp_path / "absent"], 4)
-    assert optimise.hash_backend() == backend
+    assert native.backend() == backend
 
 
 def test_a_fifo_is_refused(tmp_path: Path, backend: str) -> None:
@@ -105,7 +105,7 @@ def test_a_fifo_is_refused(tmp_path: Path, backend: str) -> None:
 
     with pytest.raises(ValueError, match="unsupported type"):
         optimise.link_names([fifo], 1)
-    assert optimise.hash_backend() == backend
+    assert native.backend() == backend
 
 
 @pytest.mark.parametrize("batch", [1, 7, 4096])
@@ -126,7 +126,7 @@ def test_the_pass_matches_the_serial_pass(
     assert batched.files_linked == 40
     assert _same_inode_groups(out) == _same_inode_groups(serial_out)
     assert sorted(os.listdir(links_dir)) == sorted(os.listdir(serial_links))
-    assert optimise.hash_backend() == backend
+    assert native.backend() == backend
 
 
 def test_a_writable_file_is_left_alone(tmp_path: Path, backend: str) -> None:
@@ -144,4 +144,4 @@ def test_a_writable_file_is_left_alone(tmp_path: Path, backend: str) -> None:
 
     assert stats.files_linked == 0
     assert (out / "cache").stat().st_nlink == 1
-    assert optimise.hash_backend() == backend
+    assert native.backend() == backend

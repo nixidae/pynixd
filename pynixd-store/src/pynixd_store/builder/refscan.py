@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..nar_fs import dump_path
+from .. import native
+from ..nar_fs import MAX_DEPTH, archive_settings, dump_path
 from ..utils import NIX32_CHARS
 
 if TYPE_CHECKING:
@@ -64,12 +65,16 @@ class RefScanner:
         self._tail = buf[-(HASH_LEN - 1) :]
 
 
-def scan_for_references(path: Path, candidates: Iterable[StorePath]) -> set[StorePath]:
+def scan_for_references(path: Path, candidates: Iterable[StorePath], *, threads: int = 1) -> set[StorePath]:
     """The store paths of *candidates* whose hash part occurs in the NAR of *path*.
 
-    Blocking: call it from a worker thread.
+    With the extension, its files are scanned on up to *threads* threads, off the GIL: 150 s of a Domicile build in
+    Python (nixidae/nixidae#2153). Blocking: call it from a worker thread.
     """
     by_hash = {c.hash_part(): c for c in candidates}
+    if (built := native.module) is not None and not archive_settings.use_case_hack:
+        found: list[bytes] = built.scan_references(path, [h.encode() for h in by_hash], threads, MAX_DEPTH)
+        return {by_hash[h.decode()] for h in found}
     scanner = RefScanner(by_hash)
     for piece in dump_path(path):
         scanner.feed(piece)

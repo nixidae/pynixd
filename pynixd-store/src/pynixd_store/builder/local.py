@@ -34,7 +34,7 @@ from nix_daemon_protocol.protocol import Verbosity
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_path import StorePath
 
-from .. import optimise
+from .. import native, optimise
 from ..active_builds import ActiveBuild
 from ..add import PathLock, acquire_all, delete_path, one_unit, release_locks, sync_store_path
 from ..content_address import Method, fixed_output_address, output_method
@@ -655,7 +655,7 @@ def _optimise(real_store_dir: Path, links_dir: Path, names: Iterable[str]) -> li
     """``LocalStore::optimisePath`` (``optimise-store.cc:331``): a fresh inode set for each path. The entries it created."""
     links_dir.mkdir(parents=True, exist_ok=True)
     stats = optimise.OptimiseStats()
-    threads = min(optimise.HASH_THREADS, os.process_cpu_count() or 1)
+    threads = native.threads()
     for name in names:
         optimise.optimise_tree(
             real_store_dir / name, real_store_dir=real_store_dir, links_dir=links_dir, stats=stats, threads=threads
@@ -1225,7 +1225,7 @@ async def build(
                         await anyio.to_thread.run_sync(_optimise, layout.real_store_dir, layout.links_dir, fresh)
                     )
                     times.optimise_ms = ms_since(started)
-                    times.optimise_backend = optimise.hash_backend()
+                    times.optimise_backend = native.backend()
                 started = time.monotonic()
                 if settings.fsync_store_paths or (await engine.settings()).fsync_metadata:
                     # NIX-DEFECT (#23): `registerOutputs` (`derivation-builder.cc:1600`) registers an output with no
