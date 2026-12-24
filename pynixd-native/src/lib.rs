@@ -4,6 +4,7 @@
 //! on a 1.08M-file output, 41 s of auto-optimise-store's hashing and 150 s of the reference scan
 //! (nixidae/nixidae#2153).
 
+mod canonicalise;
 mod nar;
 mod sync;
 
@@ -16,11 +17,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use pyo3::exceptions::{PyOSError, PyValueError};
+use pyo3::exceptions::{PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::nar::{Edges, Hash, Piece, Scanner, HASH_LEN};
+
+pyo3::create_exception!(
+    _native,
+    UnsupportedType,
+    PyValueError,
+    "A file that is not a regular file, a directory or a symlink; its path is the first argument."
+);
+pyo3::create_exception!(
+    _native,
+    InvalidOwnership,
+    PyException,
+    "A file of a build's output that its build user does not own; its path is the first argument."
+);
 
 /// Nix's base-32 alphabet: no `e`, `o`, `t` or `u`.
 const NIX32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
@@ -34,6 +48,9 @@ pub enum Failure {
     Changed(PathBuf),
     Unsupported(PathBuf),
     Depth(PathBuf, usize),
+    /// What canonicalise refuses: the caller words it as its own error.
+    UnsupportedInStore(PathBuf),
+    Ownership(PathBuf),
 }
 
 impl From<Failure> for PyErr {
@@ -51,9 +68,12 @@ impl From<Failure> for PyErr {
                 "file '{}' changed size while it was read",
                 path.display()
             )),
-            Failure::Unsupported(path) => {
-                PyValueError::new_err(format!("file '{}' has an unsupported type", path.display()))
-            }
+            Failure::Unsupported(path) => PyValueError::new_err(format!(
+                "file '{}' has an unsupported type",
+                path.display()
+            )),
+            Failure::UnsupportedInStore(path) => UnsupportedType::new_err((path,)),
+            Failure::Ownership(path) => InvalidOwnership::new_err((path,)),
             Failure::Depth(path, max) => PyValueError::new_err(format!(
                 "path '{}' exceeds maximum NAR directory depth of {max}",
                 path.display()
@@ -215,6 +235,9 @@ fn scan_pieces(
 mod _native {
     use super::*;
 
+    #[pymodule_export]
+    use super::{InvalidOwnership, UnsupportedType};
+
     /// The ``.links`` name of each path: its NAR SHA-256 in Nix32, as ``pynixd_store.optimise.link_name``.
     ///
     /// Hashes on up to *threads* threads, started for this call and joined before it returns, with the GIL
@@ -287,5 +310,42 @@ mod _native {
             Ok::<_, Failure>((files.len(), directories.len()))
         })?;
         Ok(counts)
+    }
+
+    /// ``canonicalisePathMetaData`` (``posix-fs-canonicalise.cc:42``) as ``pynixd_store.add.canonicalise`` does it, the
+    /// fixes on up to *threads* threads with the GIL released. Checks every entry before it changes one. Returns the
+    /// (device, inode) of each entry it checked, for *seen*.
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn canonicalise_tree(
+        py: Python<'_>,
+        path: PathBuf,
+        ignored_acls: Vec<Vec<u8>>,
+        uid_range: Option<(u32, u32)>,
+        seen: Vec<(u64, u64)>,
+        euid: u32,
+        egid: u32,
+        mtime: i64,
+        threads: usize,
+    ) -> PyResult<Vec<(u64, u64)>> {
+        let ignored: HashSet<Vec<u8>> = ignored_acls.into_iter().collect();
+        let settings = canonicalise::Settings {
+            ignored_acls: &ignored,
+            uid_range,
+            euid,
+            egid,
+            mtime,
+        };
+        let mut seen: HashSet<(u64, u64)> = seen.into_iter().collect();
+        let seen = py.detach(|| {
+            let entries = canonicalise::walk(&path, &settings, &mut seen)?;
+            for result in in_parallel(entries.len(), threads, |index, _| {
+                canonicalise::fix(&entries[index], &settings)
+            }) {
+                result?;
+            }
+            Ok::<_, Failure>(seen)
+        })?;
+        Ok(seen.into_iter().collect())
     }
 }

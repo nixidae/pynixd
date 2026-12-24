@@ -2,6 +2,22 @@
 
 from __future__ import annotations
 
-from ._native import link_names, nar_hash, scan_references, sync_tree
+from ._native import (
+    InvalidOwnership,
+    UnsupportedType,
+    canonicalise_tree,
+    link_names,
+    nar_hash,
+    scan_references,
+    sync_tree,
+)
 
-__all__ = ["link_names", "nar_hash", "scan_references", "sync_tree"]
+__all__ = [
+    "InvalidOwnership",
+    "UnsupportedType",
+    "canonicalise_tree",
+    "link_names",
+    "nar_hash",
+    "scan_references",
+    "sync_tree",
+]

@@ -60,6 +60,7 @@ from .utils import MTIME_STORE
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
     from pathlib import Path
+    from types import ModuleType
 
     from nix_daemon_protocol.protocol import Verbosity
 
@@ -445,6 +446,9 @@ def canonicalise(
     euid, egid = os.geteuid(), os.getegid()
     if seen is None:
         seen = set()
+    if (built := native.module) is not None and SUPPORTS_ACL:
+        _canonicalise_natively(built, path, ignored_acls, uid_range, seen, euid, egid)
+        return
     for at in _walk(os.fspath(path)):
         st = os.lstat(at)
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)):
@@ -474,6 +478,38 @@ def canonicalise(
             os.utime(at, ns=(st.st_atime_ns, MTIME_STORE * 1_000_000_000), follow_symlinks=False)
         if st.st_uid != euid:
             os.lchown(at, euid, egid)
+
+
+def _canonicalise_natively(  # noqa: PLR0913 -- `canonicalise`'s arguments, and the module and ids it read
+    built: ModuleType,
+    path: Path,
+    ignored_acls: frozenset[str],
+    uid_range: tuple[int, int] | None,
+    seen: set[tuple[int, int]],
+    euid: int,
+    egid: int,
+) -> None:
+    """:func:`canonicalise` in ``pynixd_native``: every entry checked, then the fixes on several threads.
+
+    It refuses a tree before it changes any entry, where the Python walk stops partway; the caller discards a refused
+    output either way. 31 s of a Domicile build's output handling in Python (nixidae/nixidae#2153).
+    """
+    try:
+        checked: list[tuple[int, int]] = built.canonicalise_tree(
+            path,
+            [os.fsencode(name) for name in ignored_acls],
+            uid_range,
+            list(seen),
+            euid,
+            egid,
+            MTIME_STORE,
+            native.threads(),
+        )
+    except built.UnsupportedType as error:
+        raise AddError(f"file '{magenta(os.fsdecode(error.args[0]))}' has an unsupported type") from None
+    except built.InvalidOwnership as error:
+        raise InvalidOwnership(os.fsdecode(error.args[0])) from None
+    seen.update(checked)
 
 
 def check_import_signatures(

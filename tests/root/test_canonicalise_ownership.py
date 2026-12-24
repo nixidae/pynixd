@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from pynixd_store import native
 from pynixd_store.add import InvalidOwnership, canonicalise
 
 if TYPE_CHECKING:
@@ -15,6 +16,14 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
 
 BUILD_UID = 30001
+
+
+@pytest.fixture(autouse=True, params=["native", "python"])
+def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Both: the native walk checks ownership over the whole tree before it changes an entry."""
+    if request.param == "python":
+        monkeypatch.setattr(native, "module", None)
+    return str(request.param)
 
 
 def _output(tmp_path: Path) -> Path:
@@ -44,3 +53,27 @@ def test_a_hard_link_to_a_file_already_chowned_passes(tmp_path: Path) -> None:
 
     assert (out / "zzz-link").stat().st_uid == 0
     assert (out / "made").stat().st_ino == (out / "zzz-link").stat().st_ino
+
+
+def test_a_hard_link_into_an_earlier_output_passes(tmp_path: Path) -> None:
+    """Two outputs of one build share an inode: the second output's name finds it in *seen*."""
+    first = _output(tmp_path)
+    second = tmp_path / "second"
+    second.mkdir()
+    os.chown(second, BUILD_UID, 30000)
+    os.link(first / "made", second / "shared")
+    seen: set[tuple[int, int]] = set()
+
+    canonicalise(first, uid_range=(BUILD_UID, BUILD_UID), seen=seen)
+    canonicalise(second, uid_range=(BUILD_UID, BUILD_UID), seen=seen)
+
+    assert (second / "shared").stat().st_uid == 0
+
+
+def test_a_foreign_directory_is_refused_even_when_seen(tmp_path: Path) -> None:
+    out = _output(tmp_path)
+    (out / "dir").mkdir()
+    st = (out / "dir").lstat()
+
+    with pytest.raises(InvalidOwnership):
+        canonicalise(out, uid_range=(BUILD_UID, BUILD_UID), seen={(st.st_dev, st.st_ino)})
