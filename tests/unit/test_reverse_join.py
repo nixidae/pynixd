@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import socket
+from types import SimpleNamespace
 from typing import Any, cast
 
 import asyncssh
@@ -80,17 +82,15 @@ async def test_an_unpinned_acceptor_admits_a_local_builder_only() -> None:
         (("10.0.0.5", 40000), False),
         (("::ffff:10.0.0.5", 40000, 0, 0), False),
         (("fe80::1%eth0", 40000, 0, 2), False),
-        ("", True),
-        (None, True),
+        # A TCP peer whose address is unknown.
+        ("", False),
+        (None, False),
     ],
 )
 def test_a_peer_is_local_by_its_address(peer: object, local: bool) -> None:
-    """A Unix socket has no address tuple: it is reached from this machine only."""
-
     class _Conn:
         def get_extra_info(self, name: str) -> object:
-            assert name == "peername"
-            return peer
+            return {"peername": peer, "socket": SimpleNamespace(family=socket.AF_INET)}[name]
 
     assert _local_peer(_Conn()) is local  # type: ignore[arg-type]  # the one method `_local_peer` reads
 
