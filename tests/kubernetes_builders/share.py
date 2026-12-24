@@ -30,7 +30,8 @@ KINDS: Final = ("", "ds", "podhost", "pod", "node")
 """No build first. ``node`` last: it has no floor, and what it breaks stays broken."""
 BUILDS: Final = 24
 """Of 1 GiB for 15 s each, on a node of 7 GiB."""
-BUILD_SECONDS: Final = 400
+BUILD_SECONDS: Final = 1800
+"""Beside the pod at its largest, the floor leaves room for one build. One after the other they take about 40 s each."""
 ALONE_SECONDS: Final = 90
 MOST_SLOWER: Final = 3
 """The neighbour's growth beside builds against alone. The builds also use the processors that zero its pages."""
@@ -187,8 +188,9 @@ async def test(vms: Machines) -> None:
         await write(vms, "share", rows)
         await anyio.sleep(20)
     alone, ds = (next(row for row in rows if row["kind"] == kind) for kind in ("no build", "ds"))
-    # A build that the floor ended has no other store here: only this kind has its feature. So `built` is a number to
-    # read, and the neighbour is what must not notice.
+    # Only this kind has its feature, so a build that the floor ended has to pass here.
+    if ds["built"] != ds["wanted"]:
+        raise AssertionError(f"builds failed, or never got the room to run: {ds}")
     slower = ds["neighbour_grows"]["p50"] / alone["neighbour_grows"]["p50"]
     if ds["hurt"] or ds["neighbour_killed"] or slower > MOST_SLOWER:
         raise AssertionError(f"the builds took from the node's other pod, which grew {slower:.1f} times slower: {ds}")
