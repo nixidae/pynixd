@@ -58,6 +58,7 @@ from ..hintfmt import magenta
 from ..nar_fs import copy_path, dump_path, restore_path
 from ..utils import nix32_encode
 from .env import hash_placeholder, is_store_path, parse_structured_attrs
+from .readahead import reading_ahead
 from .refscan import scan_for_references
 
 if TYPE_CHECKING:
@@ -332,21 +333,22 @@ def collect_outputs(
     # One for every output, as Nix's: an output may hard-link a file of another (`derivation-builder.cc:1076`).
     seen: set[tuple[int, int]] = set()
     times = OutputTimes()
-    scanned = {
-        name: _scan(
-            drv_path,
-            name,
-            path,
-            chroot_root / str(path).lstrip("/"),
-            referenceable,
-            discard=name in discard,
-            build_uids=build_uids,
-            seen=seen,
-            times=times,
-        )
-        for name, path in scratch.items()
-        if known.get(name) not in valid
-    }
+    looked_at = {name: path for name, path in scratch.items() if known.get(name) not in valid}
+    with reading_ahead([chroot_root / str(path).lstrip("/") for path in looked_at.values()]):
+        scanned = {
+            name: _scan(
+                drv_path,
+                name,
+                path,
+                chroot_root / str(path).lstrip("/"),
+                referenceable,
+                discard=name in discard,
+                build_uids=build_uids,
+                seen=seen,
+                times=times,
+            )
+            for name, path in looked_at.items()
+        }
     infos: dict[str, ValidPathInfo] = {}
     actuals: dict[str, Path] = {}
     fixed: dict[str, _Fixed] = {}
