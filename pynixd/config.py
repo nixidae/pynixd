@@ -280,6 +280,28 @@ class TracingSettings(BaseModel):
     """A client operation other than a build or a transfer becomes a span when it takes this long, or fails."""
 
 
+class PodRequestSettings(BaseModel):
+    """How a pod's memory request follows the builds here, by ``pods/resize``. nixidae/nixidae#1544.
+
+    The pod is a placeholder on this node, and not pynixd's own: the scheduler preempts a pod of low priority for
+    one that does not fit beside its request, and a preempted builder loses every build it runs. A placeholder of a
+    lower priority goes in its place, and :attr:`PressureSettings.memory_floor_mb` makes the builds give way.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    selector: str
+    """The label selector of the placeholder pods, one on each node; pynixd takes the one on ``KUBE_NODE_NAME``."""
+    container: str
+    """The placeholder's container."""
+    base_mb: int = Field(default=1, ge=1)
+    """MiB the placeholder asks for with no build."""
+    step_mb: int = Field(default=512, ge=1)
+    """The request moves in steps of this many MiB, so a build that grows is a few patches."""
+    lower_after: float = Field(default=30.0, ge=0)
+    """Seconds the builds hold less before the request falls. A rise is written at the next sample."""
+
+
 class PressureSettings(BaseModel):
     """How the pressure of a builder moves its build limit. Issue #98.
 
@@ -332,6 +354,10 @@ class PressureSettings(BaseModel):
     builds no swap. At the limit the kernel ends one whole build, and nothing outside the builds. A build that ends so
     runs again with fewer cores, then on another store. pynixd's own limits, such as a pod's, count too. It needs a
     delegated cgroup, and does nothing for a store whose Nix daemon builds. nixidae/nixidae#1544."""
+
+    pod_request: PodRequestSettings | None = None
+    """In a Kubernetes pod that builds: keep a placeholder pod's memory request at what the builds hold, so the
+    scheduler counts it. ``None``: it counts nothing. It needs :attr:`memory_floor_mb`. nixidae/nixidae#1544."""
 
     build_cgroup: Path | None = None
     """The cgroup v2 directory the local store's builds run in, such as
