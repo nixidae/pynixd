@@ -904,6 +904,8 @@ class Server:
         while True:
             try:
                 strays = await store.meter.measure(store.db)
+                if isinstance(store.engine.content, BucketContent):
+                    await store.engine.content.retry_unfinished()
             except (BucketFault, DatabaseError):
                 log.warning("gc_bucket_listing_failed", store_id=store.store_id, exc_info=True)
             else:

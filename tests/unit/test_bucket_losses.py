@@ -12,6 +12,7 @@ from nix_daemon_protocol.protocol import GCAction
 from pynixd import bucket_losses
 from pynixd.bucket_losses import BucketLossWatch
 from pynixd_store.collect import GCOptions, GCSettings
+from pynixd_store.database import DatabaseError
 from pynixd_store.errors import BucketFault
 from pynixd_store.store_path import StorePath
 from tests.unit.test_bucket_content import (
@@ -82,6 +83,48 @@ async def test_the_next_try_finishes_what_a_fault_stopped(tmp_path: Path) -> Non
         assert await engine.db.bucket_nar.find(HELLO) is not None
         assert await watch._corrected(HELLO)
         assert await engine.db.bucket_nar.find(HELLO) is None
+
+
+async def test_an_object_that_came_back_since_the_question_keeps_its_path(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, _cache):
+        await _two_paths(engine)
+
+        async def invalidate() -> None:
+            raise AssertionError("the path is whole")
+
+        assert not await _content(engine).lost(HELLO, invalidate)
+        assert await engine.is_valid_path_uncached(HELLO)
+
+
+async def test_a_delete_the_database_refused_goes_later(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async with _lab(tmp_path) as (engine, _cache):
+        await _two_paths(engine)
+        await engine.db.nix.invalidate_path(HELLO)
+
+        async def refuse(_path: str) -> None:
+            raise DatabaseError("server closed the connection unexpectedly")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(engine.db.bucket_nar, "forget", refuse)
+            with pytest.raises(DatabaseError):
+                await _content(engine).remove(StorePath(path=HELLO).name)
+        with anyio.fail_after(5):
+            assert await _content(engine).lost_nars.take() == {HELLO}
+        assert await _watch(engine)._corrected(HELLO)
+        assert await engine.db.bucket_nar.unfinished() == []
+
+
+async def test_what_the_task_gave_up_on_is_tried_again_unless_an_add_works_on_it(tmp_path: Path) -> None:
+    """An outage may last longer than the tries. An add in progress has a row whose path is not valid either."""
+    async with _lab(tmp_path) as (engine, _cache):
+        await _two_paths(engine)
+        content = _content(engine)
+        for path in (HELLO, TWIN):
+            await engine.db.nix.invalidate_path(path)
+        async with content.hold(TWIN):
+            await content.retry_unfinished()
+        with anyio.fail_after(5):
+            assert await content.lost_nars.take() == {HELLO}
 
 
 async def test_an_object_a_collection_could_not_delete_goes_later(tmp_path: Path) -> None:

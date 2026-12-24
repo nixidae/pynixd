@@ -42,6 +42,10 @@ class PathLocks:
             if not held.users:
                 del self._held[path]
 
+    def __contains__(self, path: str) -> bool:
+        """Whether a task holds *path* or waits for it."""
+        return path in self._held
+
     def __len__(self) -> int:
         """How many paths a task holds or waits for."""
         return len(self._held)

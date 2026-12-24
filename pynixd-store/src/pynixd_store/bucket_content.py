@@ -34,6 +34,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from . import build_log, optimise as hard_links, register
 from .bucket_nar_tables import BucketNar
 from .content import Attached, Placed
+from .database import DatabaseError
 from .drv_parser import parse_store_drv
 from .errors import BucketFault as BucketFault, BucketObjectDamaged, BucketObjectGone, NoFiles as NoFiles
 from .hintfmt import magenta
@@ -224,12 +225,12 @@ class BucketContent(Attached):
         leaves a row whose path is not valid, which the next collection or :meth:`recover` finishes. A narinfo never
         names a NAR object that is gone. It answers the object's file size when it goes.
 
-        A path the bucket refuses to delete joins :attr:`lost_nars`: no plan names a path that is not valid, so its
+        A path that the bucket or the database refuses to delete joins :attr:`lost_nars`: no plan names a path that is not valid, so its
         object would fill the bucket, and count in the usage, until the next start.
         """
         try:
             return await self.finish(base_name)
-        except BucketFault:
+        except (BucketFault, DatabaseError):
             self.lost_nars.add(f"{self.layout.store_dir}/{base_name}")
             raise
 
@@ -241,6 +242,15 @@ class BucketContent(Attached):
             if await self.engine.is_valid_path_uncached(path):
                 return 0
             return await self.remove_locked(path)
+
+    async def retry_unfinished(self) -> None:
+        """Put each path that an add or a delete left part way in :attr:`lost_nars`, but one that a task works on now.
+
+        The task that takes them gives up after a while. A longer outage of the bucket is over by the next call.
+        """
+        for path, _url in await self.engine.db.bucket_nar.unfinished():
+            if path not in self.locks:
+                self.lost_nars.add(path)
 
     async def remove_locked(self, path: str) -> int:
         """:meth:`remove` of *path*, whose lock the caller holds and which is not valid."""
