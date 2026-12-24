@@ -68,10 +68,9 @@ impl From<Failure> for PyErr {
                 "file '{}' changed size while it was read",
                 path.display()
             )),
-            Failure::Unsupported(path) => PyValueError::new_err(format!(
-                "file '{}' has an unsupported type",
-                path.display()
-            )),
+            Failure::Unsupported(path) => {
+                PyValueError::new_err(format!("file '{}' has an unsupported type", path.display()))
+            }
             Failure::UnsupportedInStore(path) => UnsupportedType::new_err((path,)),
             Failure::Ownership(path) => InvalidOwnership::new_err((path,)),
             Failure::Depth(path, max) => PyValueError::new_err(format!(

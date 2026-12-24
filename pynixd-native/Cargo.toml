@@ -12,7 +12,9 @@ crate-type = ["cdylib"]
 [dependencies]
 libc = "0.2"
 pyo3 = { version = "0.30", features = ["extension-module"] }
-sha2 = "0.10"
+# 0.11: its aarch64 SHA-256 instructions are picked at run time. 0.10 needs `asm` for them, and without it hashed
+# a 16.7 GB NAR on Graviton in 55 s against hashlib's 32 s.
+sha2 = "0.11"
 
 [profile.release]
 lto = true
