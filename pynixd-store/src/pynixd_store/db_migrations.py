@@ -123,6 +123,11 @@ An automatic collection looks up the entries of the files it deleted here, in pl
 (6.0 s cold for 3.5M entries). The key is the inode alone: btrfs gives each subvolume its own device number. A
 row is an index, never the truth: Nix's own collector and optimiser change ``.links`` without it, so each reader
 checks the entry on disk, and a stale or missing row costs one listing."""
+BUILDER_PLATFORM_TABLE = f"{TABLE_PREFIX}BuilderPlatform"
+"""Each system a dialling builder registered, with its features (space-separated, as Nix's ``system-features``).
+
+A new holder of the lease, or a restarted pynixd, seeds its scheduler from the rows seen recently, so a build
+queues until the builder dials again. docs/design/builder-platforms.md."""
 BUILD_ACCESS_TABLE = f"{TABLE_PREFIX}BuildAccess"
 """When each store path was last named as a build input.
 
@@ -479,6 +484,20 @@ MIGRATIONS: tuple[Migration, ...] = (
             f"CREATE TABLE IF NOT EXISTS {LINK_TABLE} (inode INTEGER PRIMARY KEY, digest BLOB NOT NULL CHECK (length(digest) = 32))",
         ),
         creates=(LINK_TABLE,),
+    ),
+    Migration(
+        version=19,
+        name="builder-platforms",
+        statements=(
+            f"CREATE TABLE IF NOT EXISTS {BUILDER_PLATFORM_TABLE} ("
+            "storeId TEXT NOT NULL, "
+            "system TEXT NOT NULL, "
+            "features TEXT NOT NULL, "
+            "seenMs INTEGER NOT NULL, "
+            "PRIMARY KEY (storeId, system)"
+            ")",
+        ),
+        creates=(BUILDER_PLATFORM_TABLE,),
     ),
 )
 

@@ -1,0 +1,69 @@
+"""The platforms of dialling builders, kept in the store database across a restart or a takeover.
+
+docs/design/builder-platforms.md. A failed write is logged and costs only the seed of a later start: the builder
+itself keeps working.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING, Final
+
+import anyio
+import structlog
+
+from pynixd_store.database import DatabaseError
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Set
+
+    from pynixd_store.local_store_db import LocalStoreDB
+
+    from .scheduler import Scheduler
+
+log = structlog.get_logger(__name__)
+
+SEEN_EVERY: Final = 3600.0
+"""Seconds between two marks that a connected builder is still there: well under any useful ``remember_platforms``."""
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+async def remember(db: LocalStoreDB | None, store_id: str, matrix: Mapping[str, Set[str]]) -> None:
+    """Record *matrix*, the systems and features *store_id* registered."""
+    if db is None or not matrix:
+        return
+    try:
+        await db.builder_platforms.record(store_id, matrix, _now_ms())
+    except DatabaseError:
+        log.warning("builder_platforms_not_recorded", store_id=store_id, exc_info=True)
+
+
+async def keep_seen(db: LocalStoreDB | None, store_id: str) -> None:
+    """Mark *store_id* as seen every :data:`SEEN_EVERY` seconds while it stays connected; the caller cancels it."""
+    if db is None:
+        return
+    while True:
+        await anyio.sleep(SEEN_EVERY)
+        try:
+            await db.builder_platforms.seen(store_id, _now_ms())
+        except DatabaseError:
+            log.warning("builder_platforms_not_seen", store_id=store_id, exc_info=True)
+
+
+async def seed(db: LocalStoreDB | None, scheduler: Scheduler, remember_seconds: float) -> None:
+    """Forget the rows older than *remember_seconds*, and give the scheduler the platforms of the rest."""
+    if db is None or remember_seconds <= 0:
+        return
+    since = _now_ms() - int(remember_seconds * 1000)
+    try:
+        await db.builder_platforms.forget(since)
+        matrix = await db.builder_platforms.recent(since)
+    except DatabaseError:
+        log.warning("builder_platforms_not_seeded", exc_info=True)
+        return
+    if matrix:
+        log.info("builder_platforms_seeded", systems=sorted(matrix))
+        scheduler.add_dynamic_features(matrix)

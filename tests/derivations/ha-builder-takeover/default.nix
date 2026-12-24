@@ -196,4 +196,9 @@ vivariumLib.mkTest {
     after = [ "down" ];
     description = "the client starts with no instance ready: a build sent then waits for the pair";
   };
+  phases.builder-late = {
+    script = ../../ha_takeover/builder_late.py;
+    after = [ "cold-start" ];
+    description = "the builder dials the new holder after a build for it came: the seeded platform holds the build";
+  };
 }

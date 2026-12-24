@@ -11,8 +11,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import bucket_nar, codec, gc, held_by, links, liveness, nix, observations, path_access, placement, provisioning
+from . import (
+    bucket_nar,
+    builder_platform,
+    codec,
+    gc,
+    held_by,
+    links,
+    liveness,
+    nix,
+    observations,
+    path_access,
+    placement,
+    provisioning,
+)
 from .bucket_nar import BucketNarSql as BucketNarSql
+from .builder_platform import BuilderPlatformSql as BuilderPlatformSql
 from .codec import Codec as Codec
 from .gc import GcSql as GcSql
 from .held_by import HeldBySql as HeldBySql
@@ -37,6 +51,7 @@ class Statements:
     gc: GcSql
     held_by: HeldBySql
     bucket_nar: BucketNarSql
+    builder_platform: BuilderPlatformSql
     links: LinksSql
     liveness: LivenessSql
     codec: Codec
@@ -51,6 +66,7 @@ SQLITE = Statements(
     gc=gc.SQLITE,
     held_by=held_by.SQLITE,
     bucket_nar=bucket_nar.SQLITE,
+    builder_platform=builder_platform.SQLITE,
     links=links.SQLITE,
     liveness=liveness.SQLITE,
     codec=codec.SQLITE,
@@ -65,6 +81,7 @@ POSTGRES = Statements(
     gc=gc.POSTGRES,
     held_by=held_by.POSTGRES,
     bucket_nar=bucket_nar.POSTGRES,
+    builder_platform=builder_platform.POSTGRES,
     links=links.POSTGRES,
     liveness=liveness.POSTGRES,
     codec=codec.POSTGRES,

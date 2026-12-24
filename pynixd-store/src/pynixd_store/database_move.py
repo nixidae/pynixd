@@ -28,6 +28,7 @@ from .db_migrations import (
     BUCKET_NAR_TABLE,
     BUILD_OBSERVATION_SAMPLE_TABLE,
     BUILD_OBSERVATION_TABLE,
+    BUILDER_PLATFORM_TABLE,
     DERIVATION_SHAPE_TABLE,
     HELD_BY_TABLE,
     LINK_TABLE,
@@ -134,6 +135,7 @@ TABLES: Final[tuple[Table, ...]] = (
     Table(HELD_BY_TABLE),
     Table(BUCKET_NAR_TABLE),
     Table(LINK_TABLE),
+    Table(BUILDER_PLATFORM_TABLE),
 )
 
 NOT_MOVED: Final = frozenset({SCHEMA_TABLE, LEASE_TABLE})

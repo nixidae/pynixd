@@ -23,6 +23,7 @@ import structlog
 
 from nix_daemon_protocol.ids import StoreId
 
+from . import builder_platforms
 from .config import ReverseAcceptorSettings, ReverseStoreSpec
 from .constants import SSH_ENCRYPTION_ALGS, SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL
 from .provisioning.ticket import LEASE_COMMAND
@@ -384,11 +385,18 @@ async def start_reverse_acceptor(
                 return
 
             log.info("reverse_store_added", store_id=store_id)
+            kept = admitted.pool is None and settings.remember_platforms > 0
+            if kept:
+                await builder_platforms.remember(server.ctx.db, store_id, store.feature_matrix)
 
-            try:
-                await conn.wait_closed()
-            except asyncssh.Error:
-                log.debug("reverse_builder_connection_lost", store_id=store_id)
+            async with anyio.create_task_group() as seen:
+                if kept:
+                    seen.start_soon(builder_platforms.keep_seen, server.ctx.db, store_id)
+                try:
+                    await conn.wait_closed()
+                except asyncssh.Error:
+                    log.debug("reverse_builder_connection_lost", store_id=store_id)
+                seen.cancel_scope.cancel()
 
             log.info("reverse_builder_disconnected", store_id=store_id)
 

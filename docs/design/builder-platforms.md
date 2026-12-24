@@ -26,8 +26,8 @@ the store database, and a new holder seeds its matrix from them.
 | --- | --- |
 | `store_id` | the builder's store id, as it registers |
 | `system` | one system |
-| `features` | its features (JSON text on SQLite, array on PostgreSQL) |
-| `seen_ms` | the last registration or check-in, server clock on PostgreSQL |
+| `features` | its features, space-separated as in Nix's `system-features`, on both engines |
+| `seen_ms` | the last registration or check-in, by the writer's clock: a skew of seconds is nothing against `remember` |
 
 Primary key `(store_id, system)`. One row per system keeps a system's features from one builder together.
 

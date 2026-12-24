@@ -31,6 +31,7 @@ from .db_migrations import (
     BUCKET_NAR_TABLE,
     BUILD_OBSERVATION_SAMPLE_TABLE,
     BUILD_OBSERVATION_TABLE,
+    BUILDER_PLATFORM_TABLE,
     DERIVATION_SHAPE_TABLE,
     HELD_BY_TABLE,
     LINK_TABLE,
@@ -298,6 +299,18 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
             f"""CREATE TABLE IF NOT EXISTS {LINK_TABLE} (
     inode BIGINT PRIMARY KEY,
     digest BYTEA NOT NULL CHECK (octet_length(digest) = 32)
+)""",
+        ),
+    ),
+    (
+        19,
+        (
+            f"""CREATE TABLE IF NOT EXISTS {BUILDER_PLATFORM_TABLE} (
+    storeId {_T} NOT NULL,
+    system {_T} NOT NULL,
+    features {_T} NOT NULL,
+    seenMs BIGINT NOT NULL,
+    PRIMARY KEY (storeId, system)
 )""",
         ),
     ),

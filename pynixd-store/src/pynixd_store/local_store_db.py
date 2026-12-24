@@ -39,6 +39,7 @@ import anyio.to_thread
 import structlog
 
 from .bucket_nar_tables import BucketNarTables
+from .builder_platform_tables import BuilderPlatformTables
 from .database import Backend, DatabaseError, Params, Row, Session
 from .db_migrations import SchemaState
 from .held_by_tables import HeldByTables
@@ -207,6 +208,9 @@ class LocalStoreDB:
 
         self.links = LinkTables(self)
         """The ``.links`` entry of each inode."""
+
+        self.builder_platforms = BuilderPlatformTables(self)
+        """The systems and features each dialling builder registered."""
 
     async def __aenter__(self) -> Self:
         return self

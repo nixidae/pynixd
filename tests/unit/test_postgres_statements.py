@@ -20,6 +20,7 @@ from pynixd_store.sql import (
     POSTGRES,
     SQLITE,
     bucket_nar,
+    builder_platform,
     gc,
     held_by,
     links,
@@ -48,6 +49,7 @@ GROUPS: dict[str, tuple[object, object]] = {
     "bucket_nar": (bucket_nar.POSTGRES, bucket_nar.SQLITE),
     "links": (links.POSTGRES, links.SQLITE),
     "liveness": (liveness.POSTGRES, liveness.SQLITE),
+    "builder_platform": (builder_platform.POSTGRES, builder_platform.SQLITE),
 }
 """Each group's PostgreSQL twins and the SQLite statements they mirror."""
 

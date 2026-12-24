@@ -1392,6 +1392,13 @@ class ReverseAcceptorSettings(BaseModel):
     """Builders that may dial in and wait for admission at once; one more is closed (OpenSSH's ``MaxStartups``)."""
     login_timeout: float = 120.0
     """Seconds a builder has for the SSH login, and again for its registration answer."""
+    remember_platforms: float = 7 * 86400.0
+    """Seconds a registered builder's systems and features stay in the store database after it was last seen.
+
+    A start, or a new holder of the lease, seeds its scheduler from them, so a build for such a platform queues
+    until the builder dials again; past this a build for a platform no builder serves fails at once. ``0`` keeps
+    nothing. docs/design/builder-platforms.md.
+    """
 
 
 class ReverseInitiatorSettings(BaseModel):
