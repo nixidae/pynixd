@@ -66,6 +66,12 @@ Each has the label `store_id`, except `pynixd_outputs_deferred_total`:
 No metric counts the inputs that stay in a cache. The log has a line
 `build_inputs_deferred` for each such build, at the level `INFO`.
 
+With [the whole store in a bucket](s3.md#the-whole-store-in-a-bucket),
+`pynixd_bucket_lost_total` counts the paths whose object disappeared from the bucket.
+Its label `result` says what pynixd did: `dropped`, `restored` or `kept`. Make an
+alert for `kept`: each read of such a path fails until you repair it. The log event
+`bucket_object_lost` names the path.
+
 `tracing.endpoint` takes the address of an OpenTelemetry collector that speaks
 OTLP over HTTP. Each build becomes a trace, with a span for the wait, the inputs,
 the build and the outputs. `tracing.bearer_token_file` holds a token.
