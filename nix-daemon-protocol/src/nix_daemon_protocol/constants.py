@@ -153,7 +153,15 @@ so a peer without it still reads the rest of :data:`FEATURE_PYNIXD_BUILD_RESOURC
 fields of :class:`~nix_daemon_protocol.build_resources.OutputTimes`.
 """
 
-PYNIXD_FEATURES: Final[frozenset[str]] = frozenset({FEATURE_PYNIXD_BUILD_RESOURCES, FEATURE_PYNIXD_OUTPUT_TIMES})
+FEATURE_PYNIXD_HASH_BACKEND: Final[str] = "pynixd-hash-backend-1"
+""":attr:`OutputTimes.optimise_backend`, after the other fields of :class:`~nix_daemon_protocol.build_resources.OutputTimes`
+(nixidae/nixidae#2153). Its own feature, so a peer that has only :data:`FEATURE_PYNIXD_OUTPUT_TIMES` still reads the
+times.
+"""
+
+PYNIXD_FEATURES: Final[frozenset[str]] = frozenset(
+    {FEATURE_PYNIXD_BUILD_RESOURCES, FEATURE_PYNIXD_OUTPUT_TIMES, FEATURE_PYNIXD_HASH_BACKEND}
+)
 """pynixd's own features that this package has a codec for. A pynixd names them in both directions, and Nix never does."""
 
 STANDARD_FEATURES: Final[frozenset[str]] = frozenset(

@@ -309,7 +309,7 @@ def output_paths(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePath
     return static_paths | ca_paths
 
 
-def output_time_attributes(times: OutputTimes) -> dict[str, int]:
+def output_time_attributes(times: OutputTimes) -> dict[str, int | str]:
     """*times* as span attributes; none when the builder sent no times."""
     steps = times.model_dump()
     return {f"pynixd.outputs.{step}": ms for step, ms in steps.items()} if any(steps.values()) else {}

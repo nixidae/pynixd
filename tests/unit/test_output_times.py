@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from nix_daemon_protocol.build_resources import BuildResources, OutputTimes
-from nix_daemon_protocol.constants import FEATURE_PYNIXD_BUILD_RESOURCES, FEATURE_PYNIXD_OUTPUT_TIMES
+from nix_daemon_protocol.constants import (
+    FEATURE_PYNIXD_BUILD_RESOURCES,
+    FEATURE_PYNIXD_HASH_BACKEND,
+    FEATURE_PYNIXD_OUTPUT_TIMES,
+)
 from nix_daemon_protocol.context import ReadContext, WriteContext
 from nix_daemon_protocol.derivation_output import DerivationOutput
 from pynixd import wire
@@ -94,3 +98,23 @@ async def test_the_times_travel_only_to_a_peer_that_names_their_feature() -> Non
     assert await _write(BuildResources(measured=1, oom_kills=1, output_times=times), older) == await _write(
         BuildResources(measured=1, oom_kills=1), older
     )
+
+
+@pytest.mark.anyio
+async def test_the_hash_backend_travels_only_to_a_peer_that_names_its_feature() -> None:
+    """nixidae/nixidae#2153: the trace says whether auto-optimise-store hashed in ``pynixd_native`` or in Python."""
+    times = OutputTimes(optimise_ms=2_100, optimise_backend="native")
+    every = frozenset({FEATURE_PYNIXD_BUILD_RESOURCES, FEATURE_PYNIXD_OUTPUT_TIMES, FEATURE_PYNIXD_HASH_BACKEND})
+    raw = await _write(BuildResources(measured=1, output_times=times), every)
+    read = await BuildResources.from_reader(ReadContext(reader=wire.BytesReader(raw), version=0, features=every))
+    assert read.output_times == times
+    older = frozenset({FEATURE_PYNIXD_BUILD_RESOURCES, FEATURE_PYNIXD_OUTPUT_TIMES})
+    assert await _write(BuildResources(measured=1, output_times=times), older) == await _write(
+        BuildResources(measured=1, output_times=OutputTimes(optimise_ms=2_100)), older
+    )
+
+
+def test_the_hash_backend_is_a_span_attribute() -> None:
+    attributes = output_time_attributes(OutputTimes(optimise_ms=2_100, optimise_backend="native"))
+    assert attributes["pynixd.outputs.optimise_backend"] == "native"
+    assert attributes["pynixd.outputs.optimise_ms"] == 2_100

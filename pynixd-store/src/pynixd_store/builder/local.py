@@ -1225,6 +1225,7 @@ async def build(
                         await anyio.to_thread.run_sync(_optimise, layout.real_store_dir, layout.links_dir, fresh)
                     )
                     times.optimise_ms = ms_since(started)
+                    times.optimise_backend = optimise.hash_backend()
                 started = time.monotonic()
                 if settings.fsync_store_paths or (await engine.settings()).fsync_metadata:
                     # NIX-DEFECT (#23): `registerOutputs` (`derivation-builder.cc:1600`) registers an output with no

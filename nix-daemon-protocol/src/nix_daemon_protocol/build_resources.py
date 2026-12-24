@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from .constants import FEATURE_PYNIXD_OUTPUT_TIMES
+from .constants import FEATURE_PYNIXD_HASH_BACKEND, FEATURE_PYNIXD_OUTPUT_TIMES
 from .opt_microseconds import OptMicroseconds
 from .wire_message import WireField, WireModel
 
@@ -45,6 +45,8 @@ class OutputTimes(WireModel):
     """The build directory's removal, and the release of its locks and user."""
     total_ms: int = 0
     """From the builder's end to the build's answer: the steps above, and the waits between them."""
+    optimise_backend: str = WireField(default="", needs_features=[FEATURE_PYNIXD_HASH_BACKEND])
+    """``native`` or ``python``: how auto-optimise-store hashed the files; empty when it did not run."""
 
 
 class BuildResources(WireModel):
