@@ -909,6 +909,48 @@ the largest. It is filed with its cost and three options
 52 s for the same tree in regbench: a profile of the real path is the
 next step there.
 
+## Output handling in Rust (2026-12-24)
+
+The `pynixd-native` extension (pyo3) does each step of run 27's output
+handling with the GIL released, on a thread pool bounded per call
+(`native.threads()`: 32 at most). The pure-Python code stays as the
+fallback, and tests run both backends against each other
+(nixidae/nixidae#2153). What stays serial and why:
+
+- Auto-optimise hashes in Rust in batches of 4096 files. The links into
+  `.links` and the renames stay serial Python: a link into one
+  directory takes its lock, so threads do not make them faster.
+- Canonicalise first checks the ownership of every entry in one serial
+  walk, then fixes them on threads. A refused tree is refused before
+  pynixd changes anything.
+- The reference scan and the NAR hash stay in Python with the case
+  hack (darwin), which the Rust plan does not do.
+
+The installer refuses a tarball that does not load the extension. The
+build span names the backend in `pynixd.outputs.optimise_backend`.
+
+nativebench on aws-arm-big (192 CPUs, XFS), Domicile's prepared tree:
+1,084,939 files, warm. Each optimise and sync pass runs on a new copy
+with no shared hard links, as a fresh build output has:
+
+| step | Python | native |
+| --- | --- | --- |
+| reference scan, 2000 candidates | 53.7 s | 6.1 s |
+| NAR hash | 33.0 s | 20.4 s |
+| auto-optimise, empty `.links` | 88.3 s | 50.1 s |
+| auto-optimise, every file already in `.links` | 128.4 s | 90.1 s |
+| canonicalise | 11.9 s | 3.7 s |
+| sync | 51.4 s | 42.8 s |
+
+Both backends return the same references, hash and link counts.
+`sha2` 0.10 used no SHA-256 instructions on aarch64 without its `asm`
+feature: the native hash took 55.3 s, slower than Python. 0.11 picks
+them at run time.
+
+Sync is bound by the disk, not the CPU: it stays at 43 s with threads.
+Auto-optimise is bound by the serial links: the rest is the step to
+look at next.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
