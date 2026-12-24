@@ -139,7 +139,7 @@ let
     steps = [
       {
         name = "Download the tarballs";
-        uses = "actions/download-artifact@main";
+        uses = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"; # main
         timeout-minutes = 10;
         "with" = {
           inherit pattern;
