@@ -77,4 +77,9 @@ vivariumLib.mkTest {
     after = [ "frozen-writer" ];
     description = "a new holder's store open waits: its port answers /healthz 200 and /readyz 503 meanwhile";
   };
+  phases.handover = {
+    script = ../../ha_lease/handover.py;
+    after = [ "opening" ];
+    description = "a reload of the holder: the hand-over is refused for the lease and a restart runs; never two holders";
+  };
 }

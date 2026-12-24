@@ -797,7 +797,14 @@ Each cell says how it is known: **measured** (a run, with its date), **read** (c
 
 The running process refuses to overlap, and the unit restarts instead, when any of these holds: a provisioned
 machine is live, the reverse initiator is on, the database schema changes, the daemon socket or the local store
-moves, or the new settings turn `handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
+moves, the store database has a lease, or the new settings turn `handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
+
+A lease refuses because a successor says ready only once it holds the lease, and its predecessor gives the lease up
+only when it exits, after the drain that the ready starts. Without the refusal the successor also failed to bind
+the HTTP port for its standby probes, and the reload failed (measured, `tests.ha-lease` `handover`, 2026-12-24). The
+restart releases the lease; the restarted process or the other instance takes it. A node with no lease, PostgreSQL
+or not, hands over as before. Decided (the maintainer, 2026-12-24): refuse, not a successor that says ready before
+it holds the lease.
 
 ### `tests.upgrade`, by how it runs
 

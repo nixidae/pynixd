@@ -152,6 +152,12 @@ def failed_to_connect(exc: BaseException) -> bool:
     return isinstance(exc, (StoreUnreachable, ConnectionError, TimeoutError, socket.gaierror, *ssh_connection_lost()))
 
 
+def _has_lease(settings: PynixdSettings) -> bool:
+    """Whether the local store's PostgreSQL database names a lease: an HA pair, or one instance that holds it."""
+    spec = settings.stores.get(str(LOCAL_STORE_ID))
+    return isinstance(spec, LocalSocketStoreSpec) and spec.postgres is not None and spec.postgres.lease is not None
+
+
 def _adopt_store_dir(local_store: Store) -> None:
     """Take the two store directories from the store that pynixd serves.
 
@@ -715,6 +721,10 @@ class Server:
             return "a reverse initiator would register this builder twice"
         if offer.schema_version != TARGET_VERSION:
             return f"the database schema moves from version {TARGET_VERSION} to {offer.schema_version}"
+        if _has_lease(self.settings):
+            # The successor says ready only once it holds the lease, and this process gives the lease up only
+            # when it exits, after the drain that the ready starts. A restart releases it at once.
+            return "the store database has a lease; restart instead"
         if self.provisioner is not None:
             # The successor's `reconcile` ends every live machine; none passes over yet. With none live, the
             # old process launches none until the hand-over ends.

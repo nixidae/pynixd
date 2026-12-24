@@ -70,6 +70,24 @@ async def test_a_store_pynixd_manages_overlaps(tmp_path: Path) -> None:
     assert await server.handover_refusal(Offer.of(server.settings)) is None
 
 
+def _postgres_settings(lease: dict[str, object] | None) -> PynixdSettings:
+    postgres: dict[str, object] = {"conninfo": "host=/run/postgresql dbname=nix"}
+    if lease is not None:
+        postgres["lease"] = lease
+    return PynixdSettings.model_validate(
+        {"stores": {"local": {"type": "local-socket", "store_path": "/s", "postgres": postgres}}}
+    )
+
+
+@pytest.mark.parametrize(("lease", "refusal"), [({}, "the store database has a lease; restart instead"), (None, None)])
+async def test_a_lease_refuses_the_overlap(lease: dict[str, object] | None, refusal: str | None) -> None:
+    """The successor would wait for the lease before its ready, and the old process keeps it until its drain ends.
+    A database with no lease hands over. tests.ha-lease ``handover`` runs it."""
+    settings = _postgres_settings(lease)
+    server = Server(settings.to_stores(), settings)
+    assert await server.handover_refusal(Offer.of(settings)) == refusal
+
+
 async def test_a_draining_process_refuses_a_second_hand_over() -> None:
     server = Server()
     server.draining = True
