@@ -60,6 +60,10 @@ disk, and red is a failure. A dashed arrow is data that moves.
    it. pynixd then gets the input now, and only if this builder lacks it. So an
    input that nobody needs here is not copied here. A setting also lets a builder
    download large sources itself ([design](../design/fixed-input-fetch.md)).
+
+   A large path can cross as only the files that the other side lacks, here and in
+   step 6. Both sides must be pynixd stores with
+   [the right settings](#send-only-the-files-that-changed).
 5. **The builder builds.** pynixd sends it `BuildDerivation`. The log comes back
    while the build runs, and goes to every client that waits. pynixd also keeps a
    copy, so `nix log` works here.

@@ -2,9 +2,9 @@
 
 The controller ends an idle builder itself. This guard ends one that a dead,
 unreachable or wrong controller never ends. A systemd timer runs it each
-minute. Quiet means no build process runs, pynixd serves no client
-operation (`PYNIXD`) and the store database has not changed. A cloud
-machine launched to terminate on shutdown then costs nothing.
+minute. Quiet means no build process runs, pynixd (`PYNIXD`) serves no client
+operation, no session holds a temporary root and the store database has not
+changed. A cloud machine launched to terminate on shutdown then costs nothing.
 
 A build process is not all of a build: Nix registers the output as root
 after it ends, and for a large tree writes nothing for longer than the limit

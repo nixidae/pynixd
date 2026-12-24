@@ -7,7 +7,8 @@ vivarium UML guest with pynixd in `replace` mode and small toy units
 nix-daemon does. None of them is pynixd. The sections up to "Open questions at
 the time" are the proposal of that date: "today" in them is pynixd before the
 hand-over, and a *managed* pynixd then ran a private nix-daemon. A pynixd that
-manages its store runs none now, and still refuses the hand-over.
+manages its store runs no daemon, and hands over: see "Two processes on a store
+pynixd manages" below.
 
 Run it:
 
@@ -315,8 +316,9 @@ GC and the cold tier across a hand-over:
   half recorded. A pass in flight runs to its end.
 - A drain cancels the cold tier's uploader at once, inside an upload too. A cut upload leaves a NAR without its
   narinfo, which no client sees, and no `PynixdHeldBy` row, so the successor queues the path again.
-- A collector runs only in a pynixd that manages its store, and such a pynixd refuses the hand-over. So no two
-  collectors meet. A successor's uploader starts at once and may upload a path
+- A collector runs only in a pynixd that manages its store. A draining process starts no pass, but its pass in
+  flight can meet the successor's first one. The GC lock orders the two.
+- A successor's uploader starts at once and may upload a path
   the old process is uploading: the bucket keys a NAR by its NAR hash, so a second upload writes the same
   objects.
 - The old process's sessions keep their temporary roots: flock'd files under `temproots`. The successor's veto
@@ -352,7 +354,7 @@ between pods: the input for HA on Kubernetes (nixidae/nixidae#1407).
 | GC lock (`collect.try_gc_lock_exclusive`) | orders two collectors | as Nix | yes |
 | Temporary roots (`temproots/<pid>`, the roots socket) | each process its own file; a collector reads every live file | as Nix; `tests.upgrade` `owned-idle` | yes |
 | Path locks of a disk store (`add.PathLock`) | one writer per path | as Nix | yes |
-| Path locks of a bucket store (`PathLocks`) | in-process only | not reached on NixOS: a bucket store runs in a pod | — (phase 2) |
+| Path locks of a bucket store (`PathLocks`) | in-process only, so two writers do not see each other | open: nothing refuses this hand-over, and the NixOS module sets `handover_path` for a bucket store too. `docs/guides/upgrades.md` says to turn it off | — (phase 2) |
 | Build users (`builder/users.py`) | one build per user | as Nix | yes |
 | Build cgroups (`build-<pid>-<n>`) | names hold the pid | safe; `owned-handover` checks the successor's builds stay out of `.control` | — |
 | Unclean-stop marker (`unclean.MARKER`) | the successor found the old process's heartbeat and checked the store as after a crash; the old process's clean stop removed the marker under the running successor | a successor skips the check (`EngineStore.predecessor_runs`); a draining process keeps the marker (`successor_runs`); each process writes its own temporary file | — |
@@ -395,9 +397,11 @@ refusal does in a guest: a builder with a reverse initiator restarts, and regist
 
 Found while testing, and the rule for each:
 
-- A switch that moves the daemon socket or changes the local store's settings (a `mode` change) restarts. The
+- A switch that moves the daemon socket or the local store (a `mode` change) restarts. The
   reload starts the successor before switch-to-configuration starts the new socket units, so it found no daemon
   (`tests.switch`, beside to replace). The offer carries both, and the old process refuses when they differ.
+  Where the store is means the fields of `LOCATION_FIELDS` (`pynixd/handover.py`), `managed` and the PostgreSQL
+  connection. Every other setting applies in the successor.
 - Settings with `handover_path = null` turn the hand-over off: a reload restarts.
 - During a drain each HTTP response closes its connection, so a keep-alive client (a metrics scraper) reconnects
   to the successor. `RequestHandler.close` does not do it in aiohttp 3.14. An idle connection ends at aiohttp's
@@ -435,8 +439,8 @@ Each cell says how it is known: **measured** (a run, with its date), **read** (c
 | `Server(...)` in a program or a test | No control socket: `handover_path` defaults to none. | read, `config.py` |
 
 The running process refuses to overlap, and the unit restarts instead, when any of these holds: a provisioned
-machine is live, the reverse initiator is on, the database schema changes, the daemon socket or the local store's
-settings change, or the new settings turn `handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
+machine is live, the reverse initiator is on, the database schema changes, the daemon socket or the local store
+moves, or the new settings turn `handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
 
 ### `tests.upgrade`, by how it runs
 

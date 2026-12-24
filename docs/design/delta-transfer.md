@@ -1,7 +1,8 @@
 # Delta transfer: send only the files the receiver lacks
 
-Status: built, 2026-12-21: steps 1 to 5 below. The decisions are at the end.
+Status: built: steps 1 to 5 below, and zstd. The decisions are at the end.
 nixidae/nixidae#1976 is still open, for what may come next.
+[Send builds to other machines](../guides/remote-builders.md) says how to turn it on.
 
 ## The problem
 
@@ -86,12 +87,13 @@ In croshome on 2026-12-21:
 - dynhetz and hetztop: `managed = true` and `auto-optimise-store = true`.
   Both can receive.
 - shitbox: `managed = true`, and no `auto-optimise-store` in its
-  configuration. It can send. It cannot receive until it optimises.
+  configuration. It neither sends nor receives a delta until it optimises.
 - sg1's pynixd and its reverse builders: their configuration is not in
   croshome. A reverse builder runs `nix-daemon --stdio`, which forwards to
   the builder's pynixd, so the ops reach it.
 - Provisioned builders (`nix/installer/install.py`): `managed = true`, and
-  `auto-optimise-store` only through `--extra-conf`.
+  the installer turns on `auto-optimise-store` for a builder with a join
+  ticket.
 
 The Chromium tree goes from dynhetz to provisioned AWS builders, which
 start with a store remembered from earlier instances. That store must
@@ -242,8 +244,9 @@ An untrusted client keeps the NAR route. The peers that move large paths
   `nar_size`, a delta's too. Per peer and direction,
   `pynixd_store_delta_nar_bytes_total` counts the NAR bytes of the paths
   that went by delta, `pynixd_store_delta_crossed_bytes_total` the file
-  bytes that crossed for them, and `pynixd_store_delta_fallbacks_total` the
-  deltas that failed.
+  bytes that crossed for them, `pynixd_store_delta_wire_bytes_total` the
+  manifest and file bytes on the link after the codec, and
+  `pynixd_store_delta_fallbacks_total` the deltas that failed.
 - **Fallback.** `push_delta` and `pull_delta` raise every failure of the
   exchange as `DeltaError` (`delta.failing_as_delta`): a peer or a
   connection that breaks, a refusal, a digest or `narHash` mismatch. The
@@ -330,10 +333,15 @@ compression acts on the manifest (2.1 times, see above) and the few
 missing files. It matters when many files are missing: the first push to
 a new store, and output pulls.
 
-Each delta op carries a codec in its request (`DeltaCodec`), and the one
-codec is `NONE`. Proposed: add zstd, so each transfer chooses. Default zstd
-level 1, threads from the sender's free cores, for the manifest and the file
-stream; a store setting turns it off for a fast local link.
+Each delta op carries a codec in its request (`DeltaCodec`): `NONE` or
+`ZSTD`. pynixd asks for `ZSTD` when the peer names `pynixd-delta-zstd` in the
+handshake, and for `NONE` otherwise. `ZSTD` is level 1 on one thread, for the
+manifest and the file stream. The positions go uncompressed. Each frame
+holds at most 1 MiB, and the receiver refuses a larger one before it
+decompresses it (`pynixd/delta_codec.py`).
+
+Not built: more threads from the sender's free cores, and a store setting
+that turns zstd off for a fast local link.
 
 ## Out of scope
 
@@ -358,12 +366,13 @@ The maintainer, 2026-12-21:
    the open delta and the path between them: the RPC stays one request and
    one answer per op. Names: `QueryDeltaMissing` and `AddDeltaFiles` for a
    push, `QueryDeltaManifest` and `ReadDeltaFiles` for a pull.
+6. Compression: zstd level 1, with each peer that names it.
 
 Open:
 
-6. The threshold: measured on that hop. Start at 64 MiB of NAR.
-7. The Chromium tree's file count, which sets the per-file terms above.
-8. Compression: zstd level 1 on by default, off per store (proposed).
+7. The threshold: measured on that hop. It is 64 MiB of NAR, a constant
+   (`DELTA_MIN_NAR_SIZE`).
+8. The Chromium tree's file count, which sets the per-file terms above.
 
 ## Steps
 

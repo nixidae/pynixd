@@ -1,11 +1,14 @@
 # Deferred inputs
 
+Status: built, and on for every store. `--fallback` turns it off for a request.
+[Send builds to other machines](../guides/remote-builders.md) has the short version.
+
 pynixd realises a derivation's inputs in the local store before it queues the
 build. For a build that runs on another machine, that local copy is often
 waste: the builder holds the input already, or gets it without the local
-store. This page moves the question "is the input present?" from the goal,
-which does not know where the build runs, to the step that does. It changes
-no placement rule. Issue nixidae/nixidae#2022.
+store. So for a derivation that the local store can never build, the step that
+knows where the build runs asks "is the input present?", not the goal. This
+changes no placement rule. Issue nixidae/nixidae#2022.
 
 ## Why
 
@@ -16,11 +19,11 @@ queue entry. In that time dynhetz substituted 34 inputs from R2 and
 held all 34, and no byte crossed. The pool launches only for a queued build,
 so the launch waited too.
 
-## Today
+## Without deferral
 
-Three layers each answer a part of "inputs":
+Three layers each answer a part of "inputs". For a build that defers nothing:
 
-| layer | today |
+| layer | what it does |
 | --- | --- |
 | goal (`goals/ensure.py`) | realises every input output **in the local store**, then queues |
 | placement (`placement.py`) | sizes the input closure from the local store (`_input_closure`), prices transfer per store |
@@ -150,7 +153,7 @@ User, 2026-12-22: deferral must not slow the usual paths. So:
   ticket carries no substituter credentials, so R2 stays dynhetz's.
 - **Deferring a resolved derivation's inputs.** See section 1.
 
-## Open before code (review, 2026-12-22)
+## Questions of the review, answered (2026-12-22)
 
 1. **Scope.** "Available" for every input of every build moves local builds'
    downloads into their build slot, where today they run before the queue.
@@ -200,12 +203,13 @@ User, 2026-12-22: deferral must not slow the usual paths. So:
 2. The builder lacks one deferred input: only that one is imported and pushed.
 3. A deferred build is placed on the local store: the inputs are imported
    before the build starts.
-4. Staging fails: the goal realises the input in valid mode and queues again,
-   under `--fallback` it builds it, and a second failure fails the goal.
+4. Staging fails: the build fails with `TRANSIENT_FAILURE` and names the paths
+   (section 4). Under `--fallback` nothing defers.
 5. A root goal for a path is not answered by an input goal's deferred result.
 
 ## Measure
 
 From the request to the first `build` span (or `provisioning_launched`): 347 s
-before this change. The goal's deferred count is logged at debug and counted
-in a metric, so a live run proves it deferred anything.
+without deferral. The log line `build_inputs_deferred` (`INFO`) gives the paths
+and the NAR bytes that a build deferred, and `staging_imported` the ones that the
+local store then took. No metric counts them.

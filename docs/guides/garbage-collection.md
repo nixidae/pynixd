@@ -29,7 +29,8 @@ so it takes them along, and a pass counts their size too.
 ```
 
 - `gc_max_age` is the age in seconds. Without it, the collector deletes only what
-  a store with `gc_defer = true` also holds.
+  a store with `gc_defer = true`, or the [cold tier](s3.md#a-cold-tier), also
+  holds.
 - `gc_target_usage` ends a pass. Below this share of the disk, a pass deletes
   nothing. Leave it out to delete every old path in each pass. A pass can also end
   above the target, when too few paths may go.
@@ -60,8 +61,28 @@ Set `gc_allow_execute`, and delete a few paths by hand:
 $ sudo pynixd gc --execute --limit 10
 ```
 
+`--limit 10` takes the first ten paths of the plan. The paths that refer to them go
+too, so the pass can delete more than ten. With `gc_target_usage`, it deletes nothing
+while the disk is under the target. Over it, the pass deletes fewer than ten when
+those reach the target.
+
 After that the hourly pass deletes too. `gc_enabled = false` stops the passes and
 keeps the command.
+
+## Follow a pass
+
+A pass over a large store runs for minutes. `pynixd gc` says on stderr how many
+paths it deleted, about every 10 seconds. The result goes to stdout, and `--json`
+prints it as one object.
+
+For a pass that pynixd started itself, ask the daemon:
+
+```console
+$ sudo pynixd state --section gc
+```
+
+It has how full the store is, the limits, the phase of each pass that runs, and the
+result of the last pass.
 
 ## Find out what fills the store
 
@@ -74,6 +95,10 @@ running processes. `EXCLUSIVE` is the size that only that group holds. A large
 number there is a group of roots to delete, not a job for the collector.
 
 - `--group NAME` lists each root of one group, and `--expand` lists every root.
+- `--group processes` names the systemd unit, the command and the age of what runs. A
+  forgotten process can hold many gigabytes until you stop it.
+- `--group 'temporary roots'` names each client that holds paths until it
+  disconnects.
 - `--older-than 14d` says what goes dead without the roots older than 14 days.
   `--without GLOB` says the same for the roots that a pattern matches. Neither
   deletes a root.

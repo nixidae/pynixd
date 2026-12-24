@@ -1,8 +1,12 @@
 # Deferred outputs
 
-pynixd pulls every output of a remote build into the local store when the
+Status: built, and on for every store, except across requests (section 5).
+`--fallback` turns it off for a request.
+[Send builds to other machines](../guides/remote-builders.md) has the short version.
+
+pynixd pulls the outputs of a remote build into the local store when the
 build ends. An output that only feeds another build on the same builder
-crosses the link for nothing. This page lets such an output stay where it
+would cross the link for nothing. Such an output stays where it
 was built, as `deferred-inputs.md` lets an input stay at its substituter.
 It changes no placement rule. Issue nixidae/nixidae#2043.
 
@@ -19,9 +23,9 @@ Measured on `aws-arm-big`, 2026-12-22 (`research/impure-cache.md`):
   dynhetz: more than 11 minutes of registration on the builder and 24 GB on
   the link, per bump.
 
-## Today
+## Without deferral
 
-| step | today |
+| step | what it does |
 | --- | --- |
 | input goal (`goals/ensure.py`) | asks for the input's outputs; a built one is valid here when its build goal ends |
 | remote run (`builders.py`, `_build_remote`) | holds the outputs on the builder (`_hold_outputs`), then pulls them (`_pull_with_retries`) before the build's answer |

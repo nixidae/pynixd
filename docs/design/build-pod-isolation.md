@@ -349,10 +349,10 @@ probe runs only from `add_store` (`reverse_server.py:344-353`).
    usage, the outputs and their signatures all take the path every remote build takes. `checked_result` stays
    on the response: the pod runs untrusted build code. The `ReverseStore` keeps an id of its own, so a pull
    retry never swaps in `BuildPodStore`, whose `execute` raises.
-   The pull is bounded (`stream_paths_store_to_store(only=...)`): from a pod, central takes the build's
-   outputs and nothing it lacks besides. A sandboxed build refers only to its inputs and outputs, but a pod
-   whose pynixd a build took over could name a forged path; the 2234 grant refused that when pods pushed
-   (`kubernetes_pod_refused.py`), and the review missed it on the pull (found in implementation, 2026-12-04).
+   The pull is bounded: from a pod, central takes the build's outputs, and a path whose content address names
+   it. A recursive build adds such paths, and its outputs refer to them. Any other path that central lacks fails
+   the pull, because a pod whose pynixd a build took over could name a forged path. The 2234 grant has the same
+   rule, `admitted` in `pynixd/build_grant.py` (`kubernetes_pod_refused.py`, `kubernetes_pod_planner.py`).
 5. **Pod failures.** The pod watch stays. Unplaced: `PodUnplaced`. Running but no registration within a
    deadline: `InfrastructureError`, retried. A connection that drops while the watch says disrupted:
    `PodDisrupted`, which counts no failure.

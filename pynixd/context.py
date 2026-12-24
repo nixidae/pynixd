@@ -110,10 +110,10 @@ class PynixdContext:
     grants: Grants = field(default_factory=Grants)
     """The SSH keys of central's build pods, each granted one derivation (nixidae/nixidae#1560, spike)."""
     output_locations: dict[str, StoreId] = field(default_factory=OutputLocations)
-    """Where each output a backend built now lives.
+    """The backend that built each output pynixd pulled.
 
-    A fleet build leaves its outputs on the backend that ran it, and pynixd
-    serves reads of those paths from there. Every part of pynixd that asks
+    The local store can lose the path to a collection while the backend still
+    holds it, and pynixd then serves reads from there. Every part of pynixd that asks
     "does this path exist" must consult this map as well as the local store,
     or it reports a path that pynixd can serve as missing.
     """

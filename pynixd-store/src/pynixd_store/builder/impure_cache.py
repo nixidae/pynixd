@@ -1,6 +1,6 @@
 """The `impure-cache` derivation plugin: a named directory that outlives the build, one build at a time.
 
-Research prototype. A derivation that requires the feature names a cache with `impureCacheKey`. The plugin binds
+An experiment, described in `docs/design/impure-cache.md`. A derivation that requires the feature names a cache with `impureCacheKey`. The plugin binds
 `<cache_root>/<key>/tree` at `/build/impure-cache` (`IN_SANDBOX`), writable, and holds `<key>.lock` for the whole build, so builds of one
 key queue and builds of different keys run side by side.
 

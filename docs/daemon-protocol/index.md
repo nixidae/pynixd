@@ -139,6 +139,24 @@ info: UnkeyedValidPathInfo | None = WireField(
 
 During deserialization, `valid` is read first. If it's `False`, `info` is skipped — the field stays at its default `None`.
 
+## Fields and operations behind a feature
+
+Since protocol 1.38 both peers name features in the handshake. A field with
+`needs_features` is on the wire only when both peers name the feature. An operation
+that only pynixd has is named by its own name, such as `PynixdState`. Nix names none
+of the features below, so a Nix peer never sees what they add:
+
+| feature | adds | a pynixd names it |
+|---|---|---|
+| `pynixd-build-resources-4` | `BuildResult.resources`: what the build used | always, except to a build's own session |
+| `pynixd-output-times-1` | `BuildResources.output_times`: the time of each step after the build | always, except to a build's own session |
+| `QueryDeltaMissing`, `AddDeltaFiles` | the push of a delta | to an administrator, when its store takes deltas |
+| `QueryDeltaManifest`, `ReadDeltaFiles` | the pull of a delta | to an administrator, when its store gives deltas |
+| `pynixd-delta-zstd` | the zstd codec of those four operations | with any of the four |
+
+The number in a name changes with the fields of the record, so two versions that
+differ leave the record out.
+
 ## Custom serialization
 
 Some types override `from_reader`/`to_writer` entirely, bypassing field-by-field serialization:

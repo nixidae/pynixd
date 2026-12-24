@@ -32,7 +32,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--limit",
         type=int,
         default=None,
-        help="Delete at most N paths, weight order first (default: the whole plan)",
+        help="Take the first N paths in weight order, and the paths that refer to them (default: the whole plan)",
     )
     parser.add_argument(
         "--show-paths",

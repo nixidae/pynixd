@@ -3,6 +3,11 @@
 Not a decision. Input for an RFC: incremental Chromium builds for domicile, cached by pynixd, on local hosts and
 on AWS spot builders.
 
+What is built is in [Impure caches](../design/impure-cache.md): the plugin, the pool that gives it to its builders,
+and the [store volume](../design/remembered-store.md) that keeps the trees between EC2 builders. No code follows the
+sections on EFS, S3 packs, a volume or snapshot per key, the lease and the manifest sync. The sections with "live" or
+a run's name measure what is built.
+
 ## What domicile does today
 
 `Lillecarl/domicile` (workspace `domicile-reapi`, `nix/local-build.nix`, `nix/build-runner/`):
@@ -30,10 +35,10 @@ pynixd has derivation plugins (`pynixd-store/src/pynixd_store/builder/plugin.py`
 owns one system feature, may add writable binds and environment variables, and holds state for the build's
 lifetime. The `containerfile` plugin already keeps a flock-held cache per build slot, which the GC reclaims.
 
-Prototype: `pynixd-store/src/pynixd_store/builder/impure_cache.py`.
+The plugin: `pynixd-store/src/pynixd_store/builder/impure_cache.py`.
 
 - The derivation sets `requiredSystemFeatures = [ "impure-cache" ]` and `impureCacheKey = "domicile-chromium-x64"`.
-- `prepare` takes `<root>/<key>.lock` (`flock`, in a thread), then binds `<root>/<key>/tree` at `/impure-cache`.
+- `prepare` takes `<root>/<key>.lock` (`flock`, in a thread), then binds `<root>/<key>/tree` at `/build/impure-cache`.
   Builds of one key queue. Builds of other keys run side by side.
 - **Ownership: an idmapped mount.** Files are root's on disk. `mount_setattr(MOUNT_ATTR_IDMAP)` shows disk ids
   `0..count` as the build user's ids, so every build user owns the tree, with no chown and no copy. A `uid-range`
@@ -50,7 +55,8 @@ Measured (`docs/research/plugin_probe.py`, Linux 7.3.8, tmpfs, unprivileged user
 - Two builds of one key run one after the other. A build of another key runs while the first one holds its lock.
 - No mount is left after the builds.
 
-Not tested: a real pynixd build through the plugin (needs the root guest suite), ext4/xfs/btrfs (tmpfs only).
+Not covered by the probe: a real pynixd build through the plugin, and a disk file system. Domicile's builds below use
+both: the tree is on the builder's root disk first, and on XFS on a store volume from 2026-12-22.
 
 Open points:
 

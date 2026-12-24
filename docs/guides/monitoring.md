@@ -51,9 +51,38 @@ Start with these:
 `/healthz` on the same port answers 200 while pynixd works, and names the part that
 fails.
 
+These metrics show [what pynixd copies](remote-builders.md) to and from its builders.
+Each has the label `store_id`, except `pynixd_outputs_deferred_total`:
+
+| metric | tells you |
+| --- | --- |
+| `pynixd_store_transfer_nar_bytes_total` | the size of the paths that moved, in each `direction` |
+| `pynixd_store_delta_nar_bytes_total` | the part of that size that went as deltas |
+| `pynixd_store_delta_wire_bytes_total` | the bytes that the link carried for those deltas |
+| `pynixd_store_delta_fallbacks_total` | deltas that failed, so pynixd sent the whole path |
+| `pynixd_outputs_deferred_total` | outputs that stayed on their builder |
+| `pynixd_fixed_input_fetches_total` | large sources that builders tried to download themselves; `result` is `fetched`, `failed` or `dropped` |
+
+No metric counts the inputs that stay in a cache. The log has a line
+`build_inputs_deferred` for each such build, at the level `INFO`.
+
 `tracing.endpoint` takes the address of an OpenTelemetry collector that speaks
 OTLP over HTTP. Each build becomes a trace, with a span for the wait, the inputs,
 the build and the outputs. `tracing.bearer_token_file` holds a token.
+
+## Time after the build
+
+A builder still has work when the build program ends: it scans the outputs for
+references, hashes them and registers them. For a large output this can take
+minutes. The time of each step is in two places:
+
+- the trace: attributes of the `attempt` span, such as
+  `pynixd.outputs.refscan_ms`. `pynixd.outputs.total_ms` is the whole time;
+- the log: a line `output_times` for each build, at the level `INFO`.
+
+{class}`OutputTimes <nix_daemon_protocol.build_resources.OutputTimes>` lists the
+steps. There is no setting. The times come only from a machine where pynixd
+[manages the store](no-daemon.md): a `nix-daemon` does not report them.
 
 ## The log
 
@@ -62,4 +91,5 @@ $ journalctl --unit pynixd
 ```
 
 Each line is one event with its fields. The default level is `WARNING`. `INFO`
-shows each build and each connection.
+shows each build and each connection. To drop some of the events, name a filter in
+Python with [`plugins`](../settings.md).

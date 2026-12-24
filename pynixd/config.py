@@ -439,10 +439,11 @@ class StoreSpecBase(BaseModel):
     """Seconds since last reference after which a dead path may be collected.
 
     ``None`` keeps the substituter rule: nothing leaves unless a :attr:`gc_defer`
-    store holds it. A number picks the age rule instead, which needs no
+    store or the cold tier holds it. A number picks the age rule instead, which needs no
     substituter: dead and unreferenced for that long goes, live and fresh
-    stays. Setting it is the operator taking ownership of the store's old
-    paths, on a store whose losses do not matter or whose caches can replace
+    stays. Over :attr:`gc_target_usage` the age does not protect a path: every
+    dead path may go, until the target. Setting it is the operator taking
+    ownership of the store's old paths, on a store whose losses do not matter or whose caches can replace
     them. The same age deletes the derivation plugins' state when no target
     applies to it (``docs/glossary.md``, Plugin State).
     """
@@ -452,22 +453,18 @@ class StoreSpecBase(BaseModel):
     On a bucket store the fraction is of :attr:`LocalSocketStoreSpec.bucket_capacity`.
 
     ``None`` deletes the whole plan at once. A number bounds the pass by
-    pressure instead: heaviest first, stopping once the freed bytes project
-    usage under the fraction. The hourly loop then relieves a full disk over
-    several passes rather than emptying the plan in one. A number at or above
-    one deletes nothing until the disk is fuller than full, which is a way
-    of saying dry-run on a schedule. Over the target after the paths, the
+    pressure instead: at or under the fraction it deletes no path, and over it
+    the paths with the most bytes times idle time go first, until the usage is
+    at the fraction. The paths that refer to a deleted path go with it, and
+    their bytes count. On a disk, a number at or above one deletes no path. Over the target after the paths, the
     derivation plugins' state on the same disk goes, oldest first (``docs/glossary.md``,
     Plugin State).
     """
     gc_allow_execute: bool = False
-    """Whether the collector may delete: the operator's signature, nothing else.
+    """Whether the collector may delete.
 
-    Off everywhere, so planning stays free and deleting stays refused. The
-    liveness mirror must show sustained zero-divergence against what Nix
-    reports alive before this flips on, and flipping it is the cutover
-    decision, recorded in the config that carries it. :meth:`Collector.run`
-    raises :exc:`GCNotPermittedError` on EXECUTE while this is off.
+    Off, the hourly pass and the watermark delete nothing, and ``pynixd gc --execute``
+    is refused. ``pynixd gc`` still says what a pass would delete.
     """
     gc_defer: bool = False
     """Whether a path this store holds may leave the local store.
@@ -569,13 +566,13 @@ class BuildVmSpec(BaseModel):
     """A sandboxed build in a libkrun microVM, around the namespace helper (nixidae/nixidae#1186).
 
     The guest sees only the build's input closure, through a read-only DAX share, so it keeps no copy of the
-    store in its own memory. A build without the sandbox, a fixed-output or impure build, a build for another
-    system, and a build as a build user stay on the host (:func:`pynixd_store.builder.site.choose_site`), and so do a
-    fixed-output and an impure build unless :attr:`network` is on.
+    store in its own memory. A build without the sandbox, a build for another system, and a ``uid-range`` or
+    ``reapi`` build stay on the host (:func:`pynixd_store.builder.site.choose_site`), and so do a fixed-output and
+    an impure build unless :attr:`network` is on.
 
     On a Mac the guest builds aarch64-linux and, through Rosetta, x86_64-linux, and nothing for darwin
-    (nixidae/nixidae#1149). :attr:`network` is Linux's alone there: pynixd leaves a fixed-output or impure Linux build
-    to the store's daemon.
+    (nixidae/nixidae#1149). :attr:`network` is an error there. The Mac refuses a fixed-output or impure Linux
+    build, so a remote builder must take it.
     """
 
     memory_mib: int = Field(default=2048, gt=0)
@@ -1255,7 +1252,9 @@ class BuildPodStoreSpec(StoreSpecBase):
 
     The pod registers at central's reverse acceptor at :attr:`central_host`, so :attr:`reverse_acceptor` must be on, and
     central builds there as on any reverse builder (pynixd/docs/design/build-pod-isolation.md). A
-    ``recursive-nix`` build also reaches central's SSH listener, so :attr:`ssh_port` must be set. nixidae/nixidae#1560.
+    ``recursive-nix`` build also reaches central's SSH listener, so :attr:`ssh_port` must be set. A fixed-output
+    build, such as a download, needs a template with a runner container: a pod without one has no network, and
+    central refuses the build there. nixidae/nixidae#1560.
     """
 
     type: Literal["kubernetes-build-pods"] = "kubernetes-build-pods"
@@ -1335,11 +1334,11 @@ class ReverseAcceptorSettings(BaseModel):
     builder with a provisioner's join token registers.
 
     This field has no default, so a configuration has to answer it.
-    ``None`` accepts any builder key: reachable only for loopback tests
-    and tunnels that authenticate elsewhere, never for a port the
-    internet reaches. A builder the acceptor cannot name registers
-    with an arbitrary store_id and receives real builds, so a
-    reachable acceptor pins every builder. Each path holds OpenSSH
+    ``None`` accepts any builder key, but only from this machine: loopback,
+    a Unix socket, or a tunnel that ends here and authenticates elsewhere.
+    A builder that dials in from another address then needs a join token.
+    Whatever reaches the loopback port registers under a store_id of its
+    choice and receives real builds. Each path holds OpenSSH
     public keys, several per file; a missing file fails the acceptor
     at startup, never silently. Issue #75.
     """
@@ -1377,12 +1376,14 @@ class ReverseInitiatorSettings(BaseModel):
     systems: list[str] | None = None
     """The systems offered. ``None`` offers what the local store builds."""
     system_features: list[str] = Field(default_factory=list)
-    """The features offered."""
+    """The features offered. The store's derivation plugins add theirs."""
     nix_bin: str = "nix"
     """The ``nix`` program, a name or a path."""
     max_jobs: int | None = Field(default=None, ge=1)
     """How many builds this builder takes at once; the controller sizes its
-    build pool to it. ``None`` takes the CPUs this process may use."""
+    build pool to it. ``None`` takes ``max-jobs`` of the builder's Nix, and its ``cores`` as the most cores of
+    one build. With ``max-jobs = 0``, or with a :attr:`schedule_mode` other than ``proxy``, it takes the CPUs
+    this process may use."""
     server_host_key_paths: list[Path] = Field(default_factory=list)
     """The SSH host keys this builder answers with. Without one it makes a key for each start."""
     controller_keys: list[Path] | None = None
@@ -1436,17 +1437,21 @@ class ProvisioningPoolSettings(BaseModel):
     systems: list[str] = Field(min_length=1)
     """The systems a machine of the pool builds."""
     features: list[str] = Field(default_factory=list)
-    """The features a machine of the pool has."""
+    """The features a machine of the pool has. Name every feature that a build may require, also the ones Nix
+    has by default, such as ``big-parallel``: pynixd gives the pool no build that requires another one. The
+    installer does not turn on Nix's experimental features ``ca-derivations`` and ``recursive-nix``, so a machine
+    that it sets up builds nothing that needs them (nixidae/nixidae#2160)."""
     derivation_plugins: list[BuiltinPluginSpec] = Field(default_factory=list)
     """Plugins each machine's store loads: the join ticket carries them, and the installer configures them
-    (`--derivation-plugins`). Their features join `features`. Built-in kinds only: the controller places builds
-    by a plugin's feature before any machine exists, so it must know the feature without loading the plugin.
-    A template's installer must know `--derivation-plugins`."""
+    (``--derivation-plugins``). Their features join :attr:`features`. Built-in kinds only: the controller places
+    builds by a plugin's feature before any machine exists, so it must know the feature without loading the plugin.
+    A template's installer must know ``--derivation-plugins``."""
     mandatory_features: list[str] = Field(default_factory=list)
     """Features a build must need to launch a machine of this pool or to run on one (``Machine::mandatoryMet``).
     Empty: any build its systems and features cover."""
     fetch_fixed_inputs_from: int | None = Field(default=None, ge=0)
-    """`StoreSpecBase.fetch_fixed_inputs_from` of each machine's store."""
+    """NAR bytes from which a machine of the pool downloads a fixed-output input itself, not from pynixd; ``None``:
+    never. It becomes :attr:`StoreSpecBase.fetch_fixed_inputs_from` of each machine's store."""
     pressure_wait: float = Field(default=60.0, ge=0)
     """Seconds a build that a busy store holds must wait before it counts as demand. A build that no
     store can take counts at once."""
@@ -1457,8 +1462,9 @@ class ProvisioningPoolSettings(BaseModel):
     slots: int = Field(default=1, ge=1)
     """Builds one machine takes at once; its builder declares the same :attr:`max_jobs`."""
     idle_seconds: float = Field(default=300.0, ge=0)
-    """The shortest idle spell that ends a machine. A machine is idle for as long as it took to boot,
-    between this and :attr:`idle_max_seconds`: a second launch would cost that boot again."""
+    """The shortest idle spell that ends a machine. A machine may idle for as long as it took to boot,
+    between this and :attr:`idle_max_seconds`: a second launch would cost that boot again. A machine that holds
+    an output for a request that still runs is not idle (``docs/design/deferred-outputs.md``)."""
     idle_max_seconds: float | None = Field(default=None, ge=0)
     """The longest idle spell; ``None``: no cap but :attr:`launch_timeout`, which bounds the boot."""
     launch_timeout: float = Field(default=180.0, gt=0)
@@ -1514,7 +1520,13 @@ class ProvisioningPoolSettings(BaseModel):
 class Ec2StoreVolumeSettings(BaseModel):
     """A gp3 volume that holds a template's whole ``/nix`` and outlives its instances.
 
-    ``docs/design/remembered-store.md``. Defaults are gp3's baseline.
+    pynixd makes the volume at the template's first launch, and finds it again by its tag ``pynixd-store-volume``,
+    which holds :attr:`ProvisioningSettings.owner` and the template's name. pynixd never changes or deletes it: it
+    costs money until someone deletes it, and the next launch then makes a new one. It is in one availability zone,
+    and each builder starts there. With no capacity in that zone, pynixd logs ``store_volume_skipped`` and starts a
+    builder with an empty store in any zone, or in the zone of :attr:`Ec2TemplateSettings.subnet_id`. A builder on the volume powers off at the spot interruption notice, so
+    that ``/nix`` unmounts cleanly. The defaults of :attr:`iops` and :attr:`throughput` are gp3's baseline.
+    ``docs/design/remembered-store.md``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1522,9 +1534,9 @@ class Ec2StoreVolumeSettings(BaseModel):
     size_gib: int = Field(ge=16)
     """The volume's size in GiB, set when pynixd creates it."""
     iops: int = Field(default=3000, ge=3000, le=80000)
-    """The volume's provisioned IOPS."""
+    """The volume's provisioned IOPS, set when pynixd creates it."""
     throughput: int = Field(default=125, ge=125, le=2000)
-    """The volume's provisioned throughput, in MiB/s."""
+    """The volume's provisioned throughput, in MiB/s, set when pynixd creates it."""
     gc_max_age: int = Field(default=14 * 24 * 3600, gt=0)
     """The builder's :attr:`StoreSpecBase.gc_max_age`: a store that outlives its instances needs the age rule."""
     gc_target_usage: float = Field(default=0.8, gt=0, lt=1)
@@ -1561,17 +1573,19 @@ class Ec2TemplateSettings(BaseModel):
     installer_url: str | None = None
     """``None``: the ``pynixd-installer`` release's tarball for :attr:`arch`."""
     idle_poweroff: float = Field(default=600.0, gt=0)
-    """The builder's own guard: it powers off, and so terminates, after this long with no build, until
-    the controller sends its idle limit at registration (:class:`Lease`). Then the guard uses that limit."""
+    """The builder's own guard: it powers off, and so terminates, after this many quiet seconds, until the
+    controller sends its idle limit at registration (:class:`Lease`). Then the guard uses that limit and one minute
+    more. A builder is quiet when it runs no build, its pynixd serves no operation, no client holds a path there,
+    and its store database does not change."""
     bootstrap_deadline: float = Field(default=180.0, gt=0)
-    """The builder powers off if setting itself up takes longer."""
+    """The builder powers off if setting itself up takes longer, the wait for a :attr:`store_volume` included."""
     max_lifetime: float = Field(default=86400.0, gt=0)
     """The builder powers off this long after boot, whatever runs: the backstop when no controller ends it and its
     idle guard cannot. A build still running then fails on it, and goes to another store."""
     store_volume: Ec2StoreVolumeSettings | None = None
     """A volume that holds the builder's ``/nix`` from one launch to the next. ``None``: each builder starts with
     an empty store on its root disk. One builder at a time: the pool that uses the template has ``max_instances``
-    1, and no other pool uses it."""
+    1, and no other pool uses it. A template's installer must know ``--spot-notice`` and the ``--gc-*`` flags."""
 
     @property
     def image_id(self) -> str:
@@ -1620,8 +1634,9 @@ class GhaTemplateSettings(BaseModel):
     installer_url: str | None = None
     """``None``: the ``pynixd-installer`` release's tarball for :attr:`arch`."""
     idle_seconds: float = Field(default=600.0, gt=0)
-    """The job's own guard ends it after this long with no build, until the controller sends its idle
-    limit at registration (:class:`Lease`). Then the guard uses that limit."""
+    """The job's own guard ends it after this many quiet seconds, until the controller sends its idle
+    limit at registration (:class:`Lease`). Then the guard uses that limit and one minute more. Quiet is as for
+    :attr:`Ec2TemplateSettings.idle_poweroff`."""
     bootstrap_minutes: int = Field(default=10, ge=1)
     """The install step's ``timeout-minutes``. A runner's queue time comes before it; the pool's
     :attr:`launch_timeout` must cover both."""
@@ -2707,7 +2722,12 @@ class PynixdSettings(BaseSettings):
 
     # Plugins
     plugins: list[Path] = Field(default_factory=list)
-    """Python files that filter log events."""
+    """Python files that filter log events.
+
+    pynixd takes the first file that defines ``filter(logger, level, event)`` and calls it for each event that
+    :attr:`log_level` lets through. *event* is a dictionary, with the name of the event in ``event``. Return the
+    dictionary to keep the event, or ``None`` to drop it.
+    """
 
     # Logging (the log-level threshold; filtering is handled by plugins)
     log_level: str = "WARNING"

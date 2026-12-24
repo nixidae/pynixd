@@ -12,6 +12,8 @@ you start.
 - [Garbage collection by last use](garbage-collection.md), and the
   [cold tier](s3.md).
 - Signatures on the outputs of remote builders, with `secret-key-files`.
+- [Copies of only the files that changed](#send-only-the-files-that-changed), to
+  and from other pynixd stores.
 - [Derivation plugins](../design/containerfile.md), builds in a virtual machine
   and the other [experiments](../architecture.md).
 
@@ -44,6 +46,23 @@ After the switch, a build must work, and `pynixd state` must show the experiment
 $ nix build --no-link nixpkgs#hello --rebuild
 $ sudo pynixd state --section experiments
 ```
+
+## Get paths from nixkube in a pod
+
+pynixd in a pod can use nixkube's store-request socket as a substituter. nixkube
+puts each path into the pod's `/nix/store`, and pynixd only registers it, so the pod
+stores no second copy. It is off until `nix.conf` names the socket:
+
+```
+extra-substituters = nixkube-store-request:///run/nixkube-store/sock?trusted=1
+```
+
+- The store must be `managed`. With nix-daemon, pynixd refuses such a path.
+- `?trusted=1` is necessary when `require-sigs` is on: the paths come without
+  signatures.
+- nixkube must give the container the socket. That needs an annotation, a volume for
+  the store and a namespace that may ask. nixkube's
+  [NRI guide](https://nixidae.org/nixkube/guides/nri.html) shows a whole pod.
 
 ## Go back
 

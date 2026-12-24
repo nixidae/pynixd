@@ -8,6 +8,19 @@ what it touches. `research/impure-cache.md` holds the measurements behind the
 storage choices; this page says how it works, how a cloud builder gets it, and
 what it costs.
 
+| part | state |
+| --- | --- |
+| the plugin: one tree per key, the lock, the idmapped mount, the collector | built, an experiment |
+| a pool gives the plugin to its builders | built |
+| an EC2 builder keeps its trees for the next one, with a [store volume](remembered-store.md) | built |
+| a volume or snapshot for each key, trees on EFS or in S3 | research only |
+| the scheduler knows which machine holds a key's tree | research only |
+| keys with a name, a system and a variant; a source manifest; a lease in the database | research only |
+
+"Research only" means that no code follows it. The unit tests cover the plugin's
+key, its configuration, and that a cache in use stays. No test in the repository makes the mount in a
+real build: Domicile's engine builds are the evidence for it.
+
 ## Use
 
 The store loads the plugin:
@@ -161,19 +174,21 @@ Domicile's `nix/native.nix` builds the engine with `--arg cached true`
   feature, not the builder. A derivation can corrupt a tree that another
   user's build of the same key reads next. Only trusted clients may build
   with a plugin's feature (nixidae/nixidae#1945).
-- **The tree lives on one machine.** A spot builder that ends takes its trees
-  with it, and the next builder starts cold.
+- **The tree lives on one machine.** A builder that ends takes its trees with
+  it, and the next builder starts cold. An EC2 template with a `store_volume`
+  keeps them (`remembered-store.md`), for one builder at a time.
 
 ## Where it can improve
 
-- **Trees outlive their machine.** Today a tree is on the builder's root
-  disk. The research page measured the candidates: one gp3 EBS volume per
-  key, pinned to an availability zone, with a snapshot after each build,
-  restores a Chromium tree in seconds and lazy-loads the rest. The plugin
-  would attach the key's volume before step 2, and snapshot it after step 4.
+- **A tree for more than one builder.** A store volume holds every tree of its
+  template, serves one builder at a time and stays in one availability zone.
+  The research page measured one gp3 volume per key with a snapshot after each
+  build: it restores a Chromium tree in seconds, in any zone, and lazy-loads
+  the rest. The plugin would attach the key's volume before step 2, and
+  snapshot it after step 4.
 - **Placement knows no tree.** A build goes to any machine of the pool, not
   to the one that holds its key's tree. A placement hint by key, or the
-  volume above, removes that.
+  volume per key above, removes that.
 - **The idle limit is the pool's.** A development session wants the builder
   kept for its tree; `idle_seconds` serves every build of the pool alike.
 - **The front instance's trust check.** As for `containerfile`, a front
@@ -185,6 +200,6 @@ Domicile's `nix/native.nix` builds the engine with `--arg cached true`
   the whole tree into the cache instead.
 - **A pool predicts only the features it lists.** Nix grants `big-parallel`
   and the other default features on every builder, but the controller reads
-  a pool's features from its settings alone. A pool must list each default
-  feature a build may require, or the build fails while no builder is up.
-  The pool could add Nix's defaults itself.
+  a pool's features from its settings alone, and a builder registers only
+  those. A pool must list each default feature a build may require, or no
+  machine of the pool gets the build. The pool could add Nix's defaults itself.

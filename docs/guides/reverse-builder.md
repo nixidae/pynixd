@@ -30,8 +30,9 @@ $ sudo ssh-keygen -y -f /var/lib/pynixd/reverse_acceptor_key
 ```
 
 `authorized_builder_keys` holds the public keys of the builders. It has no
-default. The value `null` accepts any machine that dials in, and such a machine
-then gets real builds. Use `null` only where nobody else can reach the port.
+default. The value `null` accepts any key, but only from the controller itself:
+for a tunnel that ends there and checks the builder in its own way. pynixd then
+refuses a builder at another address, and logs `reverse_builder_unpinned_remote`.
 
 ## The builder
 
@@ -42,7 +43,13 @@ then gets real builds. Use `null` only where nobody else can reach the port.
 - `store_id` is the name of the builder in the state and the metrics of the
   controller.
 - `system_features` offers a feature. The Nix of the builder must have it too, in
-  `nix.settings.system-features`, or it refuses the build.
+  `nix.settings.system-features`, or it refuses the build. Nix has
+  `recursive-nix` and `ca-derivations` when the experimental feature of that name
+  is on. A build of a content-addressed output needs `ca-derivations` here, also
+  when the derivation does not name it. A fixed output, such as the result of
+  `fetchurl`, does not.
+- `max_jobs` is how many builds the builder takes at once. Without it, the
+  builder takes `max-jobs` of its Nix.
 - Without `controller_keys`, the builder records the first controller that logs
   in and refuses another one later.
 

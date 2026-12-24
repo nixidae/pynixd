@@ -23,7 +23,11 @@ The builder needs Nix and an SSH login. It does not need pynixd.
   instead. With neither, pynixd records the first key it sees and refuses any
   other key later.
 - `systems` and `system_features` say what the builder can build. Without
-  `systems`, pynixd finds out with small test builds when it starts.
+  `systems`, pynixd finds out with small test builds when it starts. With it, name
+  every feature: pynixd sends the builder no build that needs another one. Nix code
+  that runs Nix in a build, such as a planner of pydd, needs `recursive-nix`. A
+  content-addressed output needs `ca-derivations`, except a fixed one such as the
+  result of `fetchurl`.
 - `last_resort` keeps a borrowed machine free: it gets only the builds that no
   other store can do.
 
@@ -59,6 +63,80 @@ machine is quiet, and halves it when memory or I/O stalls. It reads the pressure
 of a builder over the same SSH connection.
 
 `settings.ranking` holds the weights, and `settings.pressure` the limits.
+
+## What pynixd copies
+
+A builder first downloads the inputs that it lacks from its own substituters.
+pynixd then sends the rest, and brings the outputs back. Four features make these
+copies smaller:
+
+| feature | on by default | how to change it |
+| --- | --- | --- |
+| Inputs stay in a cache until a builder needs them | yes | `--fallback` turns it off for one command |
+| Outputs that only the next build reads stay on the builder | yes | `--fallback` turns it off for one command |
+| A large path crosses as the files that the other side lacks | no | `managed` and `auto-optimise-store` on both machines |
+| The builder downloads large sources itself | no | `fetch_fixed_inputs_from` in the builder's entry of `stores` |
+
+[Watch pynixd](monitoring.md) has the metrics and the log line that show each one at
+work. Nix does not send `--fallback` over `ssh-ng://`, so there it changes nothing.
+
+### Paths that stay where they are
+
+This applies when pynixd's own machine can never do the build: it has another
+system, or it lacks a feature.
+
+- **Inputs.** pynixd does not download such a build's inputs before the build
+  starts. It then gets only the ones that the builder lacks.
+- **Outputs.** When only another such build needs an output, the output stays on
+  the builder until the request ends. The result that you ask for always comes
+  back. With a `post-build-hook`, every output comes back, because the hook needs it.
+
+A content-addressed derivation has no output path before its build. Its inputs always
+come to pynixd's machine first.
+
+If the cache or the builder loses such a path, the build fails with `some
+substitutes for the inputs of derivation … failed`. Run the command again: pynixd
+then looks for the path again.
+
+(send-only-the-files-that-changed)=
+
+### Send only the files that changed
+
+A small change to a large package gives a new store path, and Nix sends all of it.
+Between two pynixd stores, a path of 64 MiB or more can cross as a *delta*: only
+the files that the other store lacks. Both machines need this:
+
+```nix
+services.pynixd.settings.stores.local.managed = true;
+nix.settings.auto-optimise-store = true;
+```
+
+- `managed` is an experiment: read [Run without nix-daemon](no-daemon.md) first.
+- pynixd must log in to the builder as a user that the builder trusts. A
+  [reverse builder](reverse-builder.md) works too.
+- Run `nix store optimise` once on each machine. It indexes the files that are in
+  the store already. Without it, pynixd sends those files again.
+
+pynixd compresses a delta with zstd. There is no setting for that or for the
+64 MiB. When a delta fails, pynixd logs `delta_fell_back_to_nar` and sends the
+whole path, so the build does not fail.
+
+A builder with a plain `nix-daemon` gets whole paths. So does a store without
+`auto-optimise-store`, and pynixd gives no warning (nixidae/nixidae#2159).
+
+### Let the builder download large sources
+
+A builder in a data centre can often download a source faster than pynixd can send
+it. This setting gives the size, in bytes, from which it does so:
+
+```nix
+services.pynixd.settings.stores.big.fetch_fixed_inputs_from = 67108864; # 64 MiB
+```
+
+It applies to fixed-output inputs, such as the result of `fetchurl`. The builder
+checks the hash. When a download fails, pynixd sends the path. The build log says
+`fetched N fixed-output inputs`. For machines that pynixd starts itself, set the
+same field on the pool. The [design](../design/fixed-input-fetch.md) has the limits.
 
 ## When a build does not start
 
@@ -99,3 +177,8 @@ decision in the database of pynixd.
 A client that Nix trusts can name its own machines with the Nix setting
 `builders`. pynixd then places the builds of that client on those machines and
 the local store only.
+
+## Machines that pynixd starts
+
+pynixd can also start machines when builds wait, and end them when they are idle:
+[Start builders in a cloud](cloud-builders.md).

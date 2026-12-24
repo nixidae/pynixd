@@ -100,6 +100,14 @@ Single length-prefixed strings on the wire.
    :no-index:
 ```
 
+### BuildResources
+
+```{eval-rst}
+.. automodule:: nix_daemon_protocol.build_resources
+   :members:
+   :no-index:
+```
+
 ### KeyedBuildResult
 
 ```{eval-rst}
