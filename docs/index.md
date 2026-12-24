@@ -67,6 +67,7 @@ design/containerfile
 design/build-pod-isolation
 design/delta-transfer
 design/upgrade-handover
+design/database-move
 design/deferred-inputs
 design/deferred-outputs
 design/fixed-input-fetch
