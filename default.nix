@@ -41,6 +41,21 @@ let
     patches = (old.patches or [ ]) ++ uvloopPatches;
   });
 
+  # aiohttp 3.14.5 has the change; the patch says what it does.
+  aiohttpFor =
+    python:
+    let
+      inherit (python.pkgs) aiohttp;
+    in
+    if lib.versionAtLeast aiohttp.version "3.14.5" then
+      aiohttp
+    else
+      aiohttp.overridePythonAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ./nix/aiohttp-idle-timer-from-connection.patch ];
+        doCheck = false;
+      });
+  aiohttp = aiohttpFor pkgs.python3;
+
   # Until libfuse/pyfuse3 takes `enable_parallel_dirops`: the patch says why.
   pyfuse3Patches = [ ./nix/pyfuse3-parallel-dirops.patch ];
   pyfuse3 = pkgs.python3Packages.pyfuse3.overridePythonAttrs (old: {
@@ -273,6 +288,7 @@ let
     nix-daemon-protocol = daemon-protocol;
     pynixd-store = store;
     inherit
+      aiohttp
       anyio
       asyncssh
       kr8s
@@ -488,6 +504,7 @@ let
         ./nix/reapi/python
       ];
       overlay = pySelf: _pyPrev: {
+        aiohttp = ps.liftNixpkgsPackage devPython (aiohttpFor devPython);
         uvloop = ps.liftNixpkgsPackage devPython (
           devPython.pkgs.uvloop.overridePythonAttrs (old: {
             patches = (old.patches or [ ]) ++ uvloopPatches;

@@ -1,0 +1,31 @@
+aiohttp 3.14.3 starts its idle timer (`keepalive_timeout`) after the first
+response, so a peer that never completes a first request keeps its connection
+for ever (nixidae/security#56). This is 3.14.5's own change to
+`web_protocol.py`, and nothing else of that release: 3.14.5 also needs a yarl
+that nixpkgs does not have yet.
+
+--- a/aiohttp/web_protocol.py
++++ b/aiohttp/web_protocol.py
+@@ -216,7 +216,7 @@
+ 
+         # _request_count is the number of requests processed with the same connection.
+         self._request_count = 0
+-        self._keepalive = False
++        self._keepalive = True
+         self._current_request: BaseRequest | None = None
+         self._manager: Server | None = manager
+         self._request_handler: _RequestHandler | None = manager.request_handler
+@@ -367,6 +367,13 @@
+         self._manager.connection_made(self, real_transport)
+ 
+         loop = self._loop
++        # Need to enable keepalive timeout at start of connection, as there's no other
++        # protection against a dead connection that doesn't send a request at all.
++        if self._keepalive_timeout > 0:
++            close_time = loop.time() + self._keepalive_timeout
++            self._next_keepalive_close_time = close_time
++            self._keepalive_handle = loop.call_at(close_time, self._process_keepalive)
++
+         if sys.version_info >= (3, 12):
+             task = asyncio.Task(self.start(), loop=loop, eager_start=True)
+         else:
