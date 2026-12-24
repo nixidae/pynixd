@@ -29,9 +29,8 @@ if TYPE_CHECKING:
 KINDS: Final = ("", "ds", "mix", "podhost", "pod", "node")
 """No build first. ``node`` last: it has no floor, and what it breaks stays broken."""
 BUILDS: Final = 24
-"""Of 1 GiB for 15 s each, on a node of 7 GiB."""
+"""For 15 s each, on a node of 7 GiB. With the pod at its largest, the floor leaves builds 700 to 1040 MiB there."""
 BUILD_SECONDS: Final = 1800
-"""Beside the pod at its largest, the floor leaves room for one build. One after the other they take about 40 s each."""
 ALONE_SECONDS: Final = 90
 MOST_SLOWER: Final = 3
 """The neighbour's growth beside builds against alone. The builds also use the processors that zero its pages."""
@@ -78,12 +77,16 @@ def neighbour(image: str) -> Pod:
     )
 
 
-async def fresh(api: kr8s.asyncio.Api, image: str) -> None:
-    """A new neighbour: the kubelet or the kernel may have ended the last one."""
+async def remove(api: kr8s.asyncio.Api) -> None:
     async for old in api.get("pods", namespace="default", field_selector=f"metadata.name={NEIGHBOUR}"):
         if isinstance(old, Pod):
             await old.delete()
             await old.wait("delete", timeout=60)
+
+
+async def fresh(api: kr8s.asyncio.Api, image: str) -> None:
+    """A new neighbour: the kubelet or the kernel may have ended the last one."""
+    await remove(api)
     pod = neighbour(image)
     pod.api = api
     await pod.create()
@@ -112,7 +115,8 @@ async def uptime(cp: Machine) -> float:
 async def build(cp: Machine, settings: Any, kind: str) -> tuple[int, float]:  # Any: a test's settings
     """How many of the builds made their output, and the seconds they all took."""
     tools = f'${{builtins.storePath "{settings["busybox"]}"}}/bin'
-    hold = "(head -c 1024m /dev/zero; sleep 15) | tail -c 1024m > /dev/null; echo done > $out"
+    size = f"{settings['buildMb']}m"
+    hold = f"(head -c {size} /dev/zero; sleep 15) | tail -c {size} > /dev/null; echo done > $out"
     expression = (
         f'builtins.genList (i: derivation {{ name = "share-{time.time_ns()}-${{toString i}}";'
         f' system = "{settings["system"]}"; builder = "{tools}/sh"; PATH = "{tools}";'
@@ -169,6 +173,7 @@ async def test(vms: Machines) -> None:
         )
         row = {
             "kind": kind or "no build",
+            "build_mib": settings["buildMb"],
             "built": built,
             "wanted": BUILDS if kind else 0,
             "seconds": round(took, 1),
@@ -187,6 +192,8 @@ async def test(vms: Machines) -> None:
         print(f"[test] {json.dumps(row)}")
         await write(vms, "share", rows)
         await anyio.sleep(20)
+    # Its memory alone is over the threshold that the `evict` phase sets.
+    await remove(api)
     by_kind = {row["kind"]: row for row in rows}
     alone = by_kind["no build"]["neighbour_grows"]["p50"]
     for kind in ("ds", "mix"):

@@ -39,6 +39,13 @@ let
       asked = builtins.getEnv "PYNIXD_K8S_BUILDERS_SPARE_MB";
     in
     if asked == "" then 1024 else lib.toInt asked;
+  # The size of a build of the `share` phase. 640 fits beside the phase's other pod. A build of 1024 does not fit on
+  # each run: it runs while that pod is small, or waits.
+  buildMb =
+    let
+      asked = builtins.getEnv "PYNIXD_K8S_BUILDERS_BUILD_MB";
+    in
+    if asked == "" then 640 else lib.toInt asked;
   builderUid = 1000;
   seccompName = "pynixd-builder.json";
   rendezvous = "/build/sibling";
@@ -564,7 +571,7 @@ vivariumLib.mkTest {
   defaults = vivariumLib.settingsClosure;
   settings = inputs // {
     inherit system slots daemonSets;
-    inherit floorMb;
+    inherit buildMb floorMb;
     daemonSetFile = "${daemonSetFile}";
     client = "${../../kubernetes_builders/builders_client.py}";
     watch = "${../../kubernetes_builders/builders_watch.py}";
