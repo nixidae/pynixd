@@ -200,6 +200,11 @@ class StoreLayout:
         return self.state_dir / "db" / "db.sqlite"
 
     @property
+    def moved_db_path(self) -> Path:
+        """``db.sqlite`` after ``pynixd store move-to-postgres`` (docs/design/database-move.md)."""
+        return self.db_path.with_name(f"{self.db_path.name}.moved-to-postgres")
+
+    @property
     def links_dir(self) -> Path:
         """Where ``optimiseStore`` keeps one hard link per unique file content.
 

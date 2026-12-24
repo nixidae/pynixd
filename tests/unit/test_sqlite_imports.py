@@ -21,11 +21,13 @@ ALLOWED = {
     "pynixd-store/src/pynixd_store/db_migrations.py": "the schema of pynixd's own tables",
     "pynixd-store/src/pynixd_store/create_store.py": "a new store's database, with Nix's schema",
     "pynixd-store/src/pynixd_store/sqlite_db.py": "the SQLite engine: its pool, its sessions and the session reader",
+    "pynixd-store/src/pynixd_store/database_move.py": "the move reads db.sqlite row by row, with no engine open on it",
 }
 
 POSTGRES_ALLOWED = {
     "pynixd-store/src/pynixd_store/postgres_db.py": "the PostgreSQL engine: its pool and its sessions",
     "pynixd-store/src/pynixd_store/lease.py": "the lease on a PostgreSQL store database: a connection outside the pool",
+    "pynixd-store/src/pynixd_store/database_move.py": "the move fills the server with COPY in one transaction",
 }
 
 

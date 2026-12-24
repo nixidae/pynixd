@@ -24,8 +24,9 @@ generation. So the settings change first:
 1. Set `stores.local.postgres.conninfo` and switch. The reload restarts pynixd, because the store's database
    moves (`handover.LOCATION_FIELDS`). The new pynixd refuses to start, and its error names the command.
 2. Stop pynixd: `systemctl stop pynixd`.
-3. Run `pynixd store move-to-postgres`. It reads the conninfo from the same settings as the daemon, so the
-   database it fills is the one pynixd opens. It has no `--conninfo`.
+3. Run `PYNIXD_CONFIG=/etc/pynixd/pynixd.json pynixd store move-to-postgres`. It reads the conninfo from the
+   same settings file as the daemon, so the database it fills is the one pynixd opens. It has no `--conninfo`.
+   The NixOS module sets `PYNIXD_CONFIG` for the unit only, so the command needs it.
 4. Start pynixd.
 
 The store has no daemon from step 1 to step 4. The command prints a JSON report on stdout: the rows it copied per
@@ -90,9 +91,20 @@ insert takes an id that a copied row holds.
   store on PostgreSQL.
 - A rollback to settings with no `postgres` finds `schema` and no `db.sqlite`. pynixd refuses to open it, as Nix
   does (`openDB` creates a database only when `schema` is missing), and the error names the moved file.
-- Nix's own CLI reads `db.sqlite` when it opens the store directly (`--store local`, or as root with no daemon).
-  After a move it finds no database. If it then creates an empty `db.sqlite` and registers paths there, pynixd does
-  not see them. This is true of every store on PostgreSQL (nixidae/nixidae#2093).
+- Nix's own CLI reads `db.sqlite` when it opens the store directly: root's Nix does with the default
+  `store = auto`. After a move it finds no database and fails: "cannot open SQLite database" (`tests.upgrade`
+  `pg-move`, 2026-12-24). So the NixOS module sets `store = daemon` in nix.conf for a store on PostgreSQL, and
+  root's commands go to pynixd. The maintainer chose nix.conf over `NIX_REMOTE` on 2026-12-24: sudo drops the
+  variable. Nix's own daemon gets `NIX_CONFIG="store = local"`, so it never dials itself.
+- With `store = daemon`, every Nix command waits while pynixd refuses to start, `nixos-rebuild --rollback` too:
+  its `nix-env --set` needs the daemon. To go back, run an earlier generation's
+  `/nix/var/nix/profiles/system-N-link/bin/switch-to-configuration switch`, which runs no Nix (`pg-move`'s
+  control does).
+- `store` in nix.conf overrides `NIX_REMOTE`, which only gives the setting its default. A build that runs Nix
+  (recursive Nix) and reads `/etc/nix/nix.conf` outside a sandbox reaches pynixd's main socket, not the socket
+  pynixd gives the build (`builder/local.py`).
+- `nix --store local` by hand still finds no database. If it creates an empty `db.sqlite` and registers paths
+  there, pynixd does not see them. This is true of every store on PostgreSQL (nixidae/nixidae#2093).
 - `db.sqlite.moved-to-postgres` is the state before the move. It does not follow later writes. There is no command
   that moves a store back.
 - A hand-over works on the moved store as on any store on PostgreSQL with no lease (`tests.upgrade`,

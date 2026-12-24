@@ -26,6 +26,7 @@ from .cli.gha_cache import register as register_gha_cache
 from .cli.reapi_runner import register as register_reapi_runner
 from .cli.roots import register as register_roots
 from .cli.state import register as register_state
+from .cli.store import register as register_store
 from .handover import Inherited, Offer, hand_over, restart_instead, say_ready, take_ready_fd
 from .instance import Server
 from .pod_build import register as register_build_pod
@@ -119,6 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_reapi_runner(root_sub)
     register_roots(root_sub)
     register_state(root_sub)
+    register_store(root_sub)
     register_build_pod(root_sub)
     return parser
 

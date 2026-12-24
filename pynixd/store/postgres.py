@@ -44,7 +44,8 @@ async def open_postgres_db(spec: PostgresSpec, layout: StoreLayout, fence: Lease
     """Open the store database on the server that *spec* names, or raise :exc:`DatabaseError`.
 
     A server database with no valid path beside a ``db.sqlite`` that holds some is refused: a collection would
-    find every path in the store dead and delete it. A store under a *fence* writes only while it holds the lease.
+    find every path in the store dead and delete it. So is one beside the ``db.sqlite`` that a move renamed
+    (docs/design/database-move.md). A store under a *fence* writes only while it holds the lease.
     """
     backend = PostgresBackend(
         spec.conninfo.get_secret_value(),
@@ -55,13 +56,18 @@ async def open_postgres_db(spec: PostgresSpec, layout: StoreLayout, fence: Lease
     )
     db = await LocalStoreDB.open_backend(backend, layout)
     try:
-        if await db.fetchone(db.sql.nix.any_valid_path, ()) is None and await anyio.to_thread.run_sync(
-            holds_valid_paths, layout.db_path
-        ):
-            raise DatabaseError(
-                f"{layout.db_path} holds valid paths and the PostgreSQL database holds none: pynixd does not "
-                "move a store's paths to the server, and with an empty database it would collect them all"
-            )
+        if await db.fetchone(db.sql.nix.any_valid_path, ()) is None:
+            if await anyio.to_thread.run_sync(holds_valid_paths, layout.db_path):
+                raise DatabaseError(
+                    f"{layout.db_path} holds valid paths and the PostgreSQL database holds none: stop pynixd and "
+                    "run `pynixd store move-to-postgres`; with an empty database pynixd would collect every path"
+                )
+            # After a move, settings that name another, empty database would collect the moved store.
+            if await anyio.to_thread.run_sync(holds_valid_paths, layout.moved_db_path):
+                raise DatabaseError(
+                    f"the store moved to PostgreSQL ({layout.moved_db_path} holds its paths), and the PostgreSQL "
+                    "database holds none: the settings name another database"
+                )
     except BaseException:
         await db.close()
         raise

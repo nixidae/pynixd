@@ -312,6 +312,10 @@ def open_local_store(layout: StoreLayout, config: Mapping[str, Any], nix_version
         if 0 < current < SCHEMA_VERSION:
             # Nix upgrades such a store under the big lock; only a Nix older than 2.4 leaves one.
             raise PynixdError(f"pynixd opens no store of schema version {current}; open it once with Nix")
+        if current and not layout.db_path.exists() and layout.moved_db_path.exists():
+            raise PynixdError(
+                f"the store's database moved to PostgreSQL ({layout.moved_db_path}): set stores.local.postgres"
+            )
         db = _open_db(layout, config, nix_version, create=current == 0)
         try:
             if current == 0:
