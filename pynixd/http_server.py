@@ -178,7 +178,7 @@ class PynixdHttpServer:
             substitution_queue: Races the HTTP substituters on a local
                 cache miss. ``None`` keeps every miss a 404. Issue #85.
             upstream_race: Whether a local miss may ask the substituters.
-            idle_timeout: Seconds a connection may wait for its next complete request.
+            idle_timeout: Seconds a connection may take to send a request's complete headers.
         """
         self._health_check = health_check
         self.idle_timeout = idle_timeout

@@ -2447,7 +2447,9 @@ class PynixdSettings(BaseSettings):
     http_priority: int = 30
     """The ``Priority`` of the cache's ``nix-cache-info``. Nix asks a lower number first; cache.nixos.org is 40."""
     http_idle_timeout: float = 75.0
-    """Seconds an HTTP connection may wait for its next complete request; nginx's ``keepalive_timeout``."""
+    """Seconds an HTTP connection may take to send the complete headers of a request, its first or its next.
+
+    pynixd then closes the connection. The time that a request's body takes does not count."""
     http_upstream_race: bool = True
     """Answer HTTP cache misses from a race of the HTTP substituters.
 
