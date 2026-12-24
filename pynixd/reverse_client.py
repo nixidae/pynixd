@@ -199,6 +199,8 @@ class ReverseInitiator:
             "max_jobs": settings.max_jobs or os.process_cpu_count() or 1,
             "cores": None,
         }
+        self.ended = anyio.Event()
+        """Set when :meth:`run` returned: no controller has a connection to this builder, and none gets one."""
         self._registration = json.dumps(self._registration_info).encode()
         """What ``pynixd-register`` answers: the info, with the ticket's token once a dial read one."""
 
@@ -213,10 +215,17 @@ class ReverseInitiator:
     async def run(self) -> None:
         """Connect to the controller and serve daemon sessions forever.
 
+        Returns once :attr:`PynixdContext.leaving` is set and the controller closed the connection.
         Retries on disconnect with exponential backoff, which starts again after a connection that lasted: a
         controller that refuses this builder closes each connection in order, at once.  Only exits on
         cancellation or when :attr:`~ReverseInitiatorSettings.shutdown_on_connect_failure_seconds` is exceeded.
         """
+        try:
+            await self._serve()
+        finally:
+            self.ended.set()
+
+    async def _serve(self) -> None:
         await self._declare_capacity()
         shutdown_s = self._settings.shutdown_on_connect_failure_seconds
         delay = 0.0
@@ -233,7 +242,10 @@ class ReverseInitiator:
             if failed and shutdown_s is not None and delay >= shutdown_s:
                 log.critical("reverse_initiator_connect_failure_threshold_reached", delay=delay, threshold=shutdown_s)
                 return
-            await anyio.sleep(delay)
+            with anyio.move_on_after(delay):
+                await self._ctx.leaving.wait()
+            if self._ctx.leaving.is_set():
+                return
 
     async def serve_once(self) -> None:
         """Connect, register and serve until the controller closes the connection: a build pod's one build.

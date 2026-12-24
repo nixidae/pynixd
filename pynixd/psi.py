@@ -204,6 +204,8 @@ class SystemHealth:
     """The store's filesystem, when the monitor can see it. nixidae/nixidae#1013."""
     build_memory: CgroupMemory | None = None
     """The cgroup the store's builds run in, when the monitor knows it."""
+    leaving: bool = False
+    """The host's pynixd stops once its builds end: a pynixd controller gives it no new one (:meth:`Server.leave`)."""
     timestamp: float = field(default_factory=time.monotonic)
 
     @property

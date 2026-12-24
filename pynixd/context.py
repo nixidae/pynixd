@@ -8,6 +8,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import anyio
 import structlog
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
@@ -105,6 +106,8 @@ class PynixdContext:
     exit; :meth:`Server.close` answers and closes them after closing the
     listeners. Issue #64.
     """
+    leaving: anyio.Event = field(default_factory=anyio.Event)
+    """Set by :meth:`Server.leave`: this process takes no new work and ends."""
     gc_activity: GCActivity = field(default_factory=GCActivity)
     """What the collector does now and did last, for ``pynixd state``."""
     grants: Grants = field(default_factory=Grants)

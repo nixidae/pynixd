@@ -50,6 +50,7 @@ async def _ctx(local: Any, client: Client, interval_ms: int) -> Any:
     request = PynixdHostHealthStreamRequest(interval_ms=interval_ms)
     await request.to_writer(WriteContext(writer=writer, version=PROTOCOL_VERSION))
     proxy = SimpleNamespace(
+        ctx=SimpleNamespace(leaving=anyio.Event()),
         r=BytesReader(writer.get_bytes()[8:], "test"),
         version=PROTOCOL_VERSION,
         standard_features=frozenset(),
@@ -96,9 +97,25 @@ async def test_the_peer_forwards_each_sample_of_its_monitor(tmp_path: Path) -> N
             await client.done.wait()
         tg.cancel_scope.cancel()
 
+    assert not any(sample.leaving for sample in client.samples)
     assert [sample.load1 for sample in client.samples] == [0.1, 0.7]
     assert client.samples[1].disk == DiskSpace(free_bytes=5, total_bytes=9)
     assert local.daemon_client.sample_listeners == set(), "a closed session must stop listening"
+
+
+@pytest.mark.anyio
+async def test_a_builder_that_leaves_says_so(tmp_path: Path) -> None:
+    """Its controller then gives it no new build (`reverse_server.py`), so a pod that is replaced ends its builds."""
+    local = _local(SimpleNamespace(interval=1.0, health=SystemHealth(load1=0.1)), tmp_path)
+    client = Client(wanted=1)
+    ctx = await _ctx(local, client, interval_ms=2000)
+    ctx.proxy.ctx.leaving.set()
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(PynixdHostHealthStreamHandler().handle, ctx)
+        with anyio.fail_after(5):
+            await client.done.wait()
+        tg.cancel_scope.cancel()
+    assert client.samples[0].leaving
 
 
 @pytest.mark.anyio

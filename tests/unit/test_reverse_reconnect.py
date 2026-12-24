@@ -34,11 +34,32 @@ def test_a_connection_that_lasted_starts_the_wait_again() -> None:
     assert _waits([0.02, 0.02, 3600, 0.02]) == [1.0, 2.0, 1.0, 2.0]
 
 
-async def test_a_connection_closed_in_order_waits_too(monkeypatch: pytest.MonkeyPatch) -> None:
+def _initiator() -> ReverseInitiator:
     settings = ReverseInitiatorSettings(
         systems=["x86_64-linux"], max_jobs=1, reconnect_min_delay=60.0, reconnect_max_delay=60.0
     )
-    initiator = ReverseInitiator(PynixdContext(settings=PynixdSettings(), _stores={}), settings)
+    return ReverseInitiator(PynixdContext(settings=PynixdSettings(), _stores={}), settings)
+
+
+async def test_a_builder_that_leaves_dials_no_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    initiator = _initiator()
+    dialled = anyio.Event()
+
+    async def serve() -> None:
+        dialled.set()
+
+    monkeypatch.setattr(initiator, "_connect_and_serve", serve)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(initiator.run)
+        await dialled.wait()
+        assert not initiator.ended.is_set()
+        initiator._ctx.leaving.set()
+        with anyio.fail_after(1):
+            await initiator.ended.wait()
+
+
+async def test_a_connection_closed_in_order_waits_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    initiator = _initiator()
     dials = 0
 
     async def serve() -> None:

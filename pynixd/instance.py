@@ -94,6 +94,7 @@ if TYPE_CHECKING:
     from .http_server import PynixdHttpServer
     from .provisioning.provider import Provider
     from .provisioning.provisioner import Provisioner
+    from .reverse_client import ReverseInitiator
     from .reverse_server import Joiner
     from .serde import BuildDerivationResponse
     from .tracing import Tracing
@@ -393,6 +394,7 @@ class Server:
         self._inherited = inherited
         self.handover: HandoverControl | None = None
         self.draining = False
+        self._initiators: list[ReverseInitiator] = []
         self.drained = anyio.Event()
         """Set when a drain ends: no session and no build left, or the drain limit passed."""
         self._singletons: list[anyio.CancelScope] = []
@@ -1608,6 +1610,7 @@ class Server:
 
         for initiator_settings in s.reverse_initiators:
             initiator = _optional.reverse_client.ReverseInitiator(self.ctx, initiator_settings)
+            self._initiators.append(initiator)
             self._spawn(initiator.run)
 
         if s.reapi is not None:
@@ -1685,6 +1688,17 @@ class Server:
         integrations that need to block until pynixd is fully stopped.
         """
         await self._done_event.wait()
+
+    async def leave(self) -> None:
+        """Tell each controller that this builder leaves, and return once each has closed its connection.
+
+        A controller closes it when the builds it has here are done and their outputs copied. One that does not read
+        the builder's health stream never does: the caller bounds the wait, as a pod's grace period does.
+        """
+        log.info("server_leaving", controllers=len(self._initiators))
+        self.ctx.leaving.set()
+        for initiator in self._initiators:
+            await initiator.ended.wait()
 
     async def close(self) -> None:
         """Gracefully shut down the server."""
