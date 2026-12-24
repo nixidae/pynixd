@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
     from vivarium_runner import Machine, Machines
 
-KINDS: Final = ("host", "ds", "dstmp", "pool", "warm", "podhost", "pod")
+KINDS: Final = ("host", "ds", "dstmp", "vm", "pool", "warm", "podhost", "pod")
 """Each a feature that only one store of central builds (`tests/derivations/kubernetes-builders`)."""
 
 

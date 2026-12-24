@@ -9,6 +9,9 @@
 #   warm      single-use pods that wait for a build (`min_instances`)
 #   ds        a DaemonSet pod over a store on the node's disk, with a memory floor
 #   dstmp     the same with its build directory on tmpfs
+#   vm        the same with each build in a krun microVM: needs nested virtualization
+#   node      the same in a `system-node-critical` pod with no floor, as builds in nixkube's node pod would be;
+#             `evict.py` alone uses it
 #   host      pynixd's sandbox in a systemd unit of the node, with a memory floor
 #
 # `nix run --file . internal.tests.kubernetes-builders.driver -- --out <abs> --offline`.
@@ -40,6 +43,8 @@ let
   daemonSets = [
     "ds"
     "dstmp"
+    "vm"
+    "node"
   ];
 
   bash = pkgs.bash;
@@ -112,18 +117,27 @@ let
   // lib.genAttrs daemonSets (
     kind:
     builderConfig kind
-      {
-        pressure = {
-          memory_floor_mb = floorMb;
+      (
+        {
+          pressure =
+            lib.optionalAttrs (kind != "node") {
+              memory_floor_mb = floorMb;
+            }
+            // lib.optionalAttrs (kind == "ds") {
+              pod_request = {
+                selector = "app=builder-room";
+                container = "room";
+                lower_after = 5.0;
+              };
+            };
         }
-        // lib.optionalAttrs (kind == "ds") {
-          pod_request = {
-            selector = "app=builder-room";
-            container = "room";
-            lower_after = 5.0;
+        // lib.optionalAttrs (kind == "vm") {
+          build_vm = {
+            memory_mib = 2048;
+            cpus = 2;
           };
-        };
-      }
+        }
+      )
       (initiator {
         acceptor_host = address;
         acceptor_port = acceptorPort;
@@ -337,7 +351,7 @@ let
               };
             }
             // {
-              priorityClassName = "pynixd-builder";
+              priorityClassName = if kind == "node" then "system-node-critical" else "pynixd-builder";
               serviceAccountName = "pynixd-builder";
             };
         };
@@ -508,6 +522,7 @@ vivariumLib.mkTest {
       vivarium = {
         memory = "7168M";
         cpus = 8;
+        nestedVirtualization = true;
         diskSize = 20480;
         lan = {
           network = "pynixd-k8s";
@@ -658,6 +673,11 @@ vivariumLib.mkTest {
       script = ../../kubernetes_builders/memory.py;
       after = [ "reserve" ];
       description = "a build that eats memory without end, on every kind";
+    };
+    evict = {
+      script = ../../kubernetes_builders/evict.py;
+      after = [ "memory" ];
+      description = "a node short of memory because of builds: whom the kubelet evicts, by the builder's class";
     };
   };
 }

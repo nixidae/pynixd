@@ -20,10 +20,23 @@ Measured in kb2/kb3 (2026-12-24, by hand in the live guest):
   fails with "missing system features". pynixd defect; issue filed.
 - Reverse initiator redialled with no wait after an orderly close (1843 dials in 35 s): fixed (commit qolxywqm).
 
-nixkube work (uncommitted until its phase passes): `kubenix/node-builders.nix` (`nixkube.nodeBuilders`), NRI annotation `nixkube.nixidae.org/delegate-cgroup`
+kb4 (running 12:46-, `$SCRATCH/kb4`; numbers in kb4/run.log lines `[test] {` and kb4/artifacts/*.json): single small build began p50/p95:
+host 0.19/0.21, ds 0.18/0.21, dstmp 0.15/0.52, pool 0.14/0.20, warm 0.54/0.94, podhost 3.11/3.75, pod 3.20/4.43 s; 50 at once on `pod` about 65 s. It then runs
+latency (50, large, compile, 500), reserve, memory with the true eater. kb4 has NOT the kinds below.
+kb5 (to run after kb4): kinds `vm` (option G: `build_vm`, nestedVirtualization) and `node` (option C: system-node-critical, no floor) and phase `evict`
+(whom the kubelet evicts). Written, never run: expect fixes. Farm copies grew by two stores: watch the disk (20 GiB) and memory.
+nb1 (`$SCRATCH/nb1`): first run of the nixkube cell; fix, then `vivarium reload` / `ctl run nodebuilders`. Vivarium exit codes: read `ctl state`, never the task's.
+Issue filed: #2170 (one pool machine that proves nothing fails all waiting builds).
+
+nixkube work (committed as "a builder that stays on every node", phase not yet green): `kubenix/node-builders.nix` (`nixkube.nodeBuilders`), NRI annotation `nixkube.nixidae.org/delegate-cgroup`
 (`pkgs/nixkube/src/nri/cgroup.py`: an unprivileged container gets its own cgroup writable), builder_main leaves on SIGTERM (`Server.leave`), guest phase
 `nix/uml/phases/nodebuilders.py`, cell `internal.umlMatrix.qemu-containerd-nodebuilders` (run with NIXKUBE_UML_PHASES=cluster,deploy,nodebuilders).
-TODO there: the room DaemonSet (pause image, priority below the builder), role `pods` list + `pods/resize` patch.
+The room DaemonSet (`nixkube-node-builder-room`, class -3) is there; builder class -1, build pods -2.
+Still to do there: docs page (nixkube/docs/build-pods.md section + options), eval test in default.nix `checks`, changelog, `docs/architecture` of pynixd for the floor,
+the leave and the room (checks.docGraphs), glossary terms.
+Recommendation so far (D + pods, option E): an unprivileged builder DaemonSet for all builds, floor = moved memory.max, room = placeholder resized to what builds hold,
+killed or oversized builds go to a build pod. Why C loses: critical class (evict phase), shared blast radius with CSI/NRI, upgrade coupling. Why B/pool loses: empty store,
+inputs copied (large input workload). Why A alone loses: 3.2 s before each build, CNI/PID 1 churn. F: same speed as D, no kubectl/RBAC/upgrade story, needs host access.
 
 - kb3 memory phase (load ~55, 7 GiB node): ds min available 1047 MiB, host 1025, 0 s under the floor, stalls 0.17/0.05 s, no pod hurt, builds again after.
   pod/pool rows of kb3 are INVALID: `tail /dev/zero` doubles one buffer, the kernel refuses it; the eater is now sixteen 1 GiB `tail`s. Rerun as kb4.
