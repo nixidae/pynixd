@@ -8,6 +8,7 @@ The containerfile plugin's own reclaim is `test_containerfile_plugin.py`.
 from __future__ import annotations
 
 import contextlib
+import re
 import time
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -158,6 +159,11 @@ def _texts(resp: Any) -> list[str]:
     return [str(msg.text) for msg in resp.logs.messages]
 
 
+def _timeless(resp: Any) -> list[str]:
+    """`_texts` without the idle seconds: the pass reads its own clock, later than the test's (nixidae/nixidae#2174)."""
+    return [re.sub(r"idle \d+ s", "idle N s", text) for text in _texts(resp)]
+
+
 @pytest.mark.anyio
 async def test_an_idle_piece_goes_by_age_and_its_bytes_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     collector, plugin, local = _pass(
@@ -169,7 +175,7 @@ async def test_an_idle_piece_goes_by_age_and_its_bytes_count(tmp_path: Path, mon
     assert [piece.name for piece in plugin.pieces] == ["fresh"]
     assert plugin.needs == [("idle", None)]
     assert resp.bytes == sum(local.sizes[path] for path in local.deleted) + PIECE_BYTES
-    assert "deleted holding state 'idle', idle 600 s: 30 bytes freed" in _texts(resp)
+    assert "deleted holding state 'idle', idle N s: 30 bytes freed" in _timeless(resp)
 
 
 @pytest.mark.anyio
@@ -226,9 +232,9 @@ async def test_a_dry_run_lists_the_whole_plan_and_deletes_nothing(
 
     assert plugin.needs == []
     # An execute deletes the piece on the store's disk only over the target, so the line says so.
-    assert [text for text in _texts(resp) if "would delete holding" in text] == [
-        "would delete holding state 'elsewhere', idle 600 s",
-        "over the target, would delete holding state 'here', idle 300 s",
+    assert [text for text in _timeless(resp) if "would delete holding" in text] == [
+        "would delete holding state 'elsewhere', idle N s",
+        "over the target, would delete holding state 'here', idle N s",
     ]
 
 
