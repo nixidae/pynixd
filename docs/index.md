@@ -68,6 +68,9 @@ design/build-pod-isolation
 design/delta-transfer
 design/upgrade-handover
 design/database-move
+design/bucket-path-locks
+design/kubernetes-ha-routing
+design/builder-platforms
 design/deferred-inputs
 design/deferred-outputs
 design/fixed-input-fetch
