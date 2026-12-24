@@ -290,9 +290,15 @@ async def test_a_plugin_that_fails_to_list_keeps_the_pass_response(
 
 
 @pytest.mark.anyio
-async def test_a_limited_pass_leaves_plugin_state_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`limit` counts paths: a pass bounded by it is about the store alone."""
-    collector, plugin, _local = _pass(tmp_path, monkeypatch, [_piece("idle", 600)], used=50, gc_max_age=60)
+@pytest.mark.parametrize(("target", "readable"), [(None, True), (0.8, True), (0.8, False)])
+async def test_a_limited_pass_leaves_plugin_state_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: float | None, *, readable: bool
+) -> None:
+    """`limit` counts paths: a pass bounded by it is about the store alone, also under the target or with no usage."""
+    pieces = [_piece("idle", 600, OTHER_DEVICE)]
+    collector, plugin, _local = _pass(tmp_path, monkeypatch, pieces, used=50, gc_max_age=60, gc_target_usage=target)
+    if not readable:
+        monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: None)
 
     await collector.run(PynixdGCAction.EXECUTE, limit=1)
 

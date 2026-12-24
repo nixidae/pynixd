@@ -272,7 +272,7 @@ class Collector:
             log.warning("gc_no_disk_usage", target=target)
             await job.say(f"the usage cannot be read, so the target {target} has no bound: nothing to delete")
             empty = PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
-            return await self._reclaim_plugin_state(action, empty, target, job)
+            return empty if limit is not None else await self._reclaim_plugin_state(action, empty, target, job)
         if (
             action == PynixdGCAction.EXECUTE
             and target is not None
@@ -286,7 +286,7 @@ class Collector:
             await job.say(f"usage {usage[0] / usage[1]:.3f} is at or under the target {target}: nothing to delete")
             # Plugin state on another file system ages out even when this disk is under its target.
             empty = PynixdCollectGarbageResponse(store_paths=set(), bytes=0)
-            return await self._reclaim_plugin_state(action, empty, target, job)
+            return empty if limit is not None else await self._reclaim_plugin_state(action, empty, target, job)
         tier = cold_tier_of(self.ctx)
         response, before = await self._pass(action, limit, target, usage, job, tier)
         if action != PynixdGCAction.EXECUTE:
