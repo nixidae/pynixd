@@ -88,6 +88,20 @@ def _readlink(path: Path) -> Path | None:
         raise
 
 
+def _mode(path: Path) -> int | None:
+    """``pathExists`` (``unix/file-system.cc:94``): the mode of *path* itself, or ``None`` when nothing is there.
+
+    Any other failure is raised. ``os.path.lexists`` and ``Path.is_symlink`` answer False for each: a home on a dead
+    NFS mount then read as gone, and its roots and their closures went.
+    """
+    try:
+        return os.lstat(path).st_mode
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            return None
+        raise
+
+
 def _store_path_of(target: str, store_dir: str) -> str | None:
     """The store path a root target lies in, as ``toStorePath(target).first``.
 
@@ -167,7 +181,8 @@ def _walk_link(
         return
     resolved = Path(os.path.normpath(target if target.is_absolute() else link.parent / target))
     read_at = on_host(resolved, host_root)
-    if not read_at.is_symlink():
+    mode = _mode(read_at)
+    if mode is None or not stat.S_ISLNK(mode):
         return
     second = _readlink(read_at)
     if second is not None and second.is_absolute() and (store_path := _store_path_of(str(second), store_dir)):
@@ -187,30 +202,35 @@ def _walk_tree(
     *unreadable* gets each entry a permanent failure skipped, for Nix's
     ``cannot read potential root`` line (``gc.cc:291``).
     """
-    try:
-        entries = list(os.scandir(tree))
-    except OSError as exc:
-        if _suppressed(exc):
-            if unreadable is not None:
-                unreadable.append(str(tree))
-            return
-        raise
-    for entry in entries:
+    # A stack, not recursion: each user owns a directory under `gcroots/per-user`, and one nested past Python's
+    # recursion limit would fail every collection.
+    todo = [str(tree)]
+    while todo:
+        directory = todo.pop()
         try:
-            if entry.is_symlink():
-                target = _readlink(Path(entry.path))
-                if target is not None:
-                    _walk_link(Path(entry.path), target, found, kind, store_dir, host_root)
-            elif entry.is_dir(follow_symlinks=False):
-                _walk_tree(Path(entry.path), found, kind, store_dir, host_root, unreadable)
-            elif entry.is_file(follow_symlinks=False):
-                if _STORE_BASENAME.match(entry.name):
-                    found[entry.path] = (f"{store_dir}/{entry.name}", kind)
+            entries = list(os.scandir(directory))
         except OSError as exc:
             if not _suppressed(exc):
                 raise
             if unreadable is not None:
-                unreadable.append(entry.path)
+                unreadable.append(directory)
+            continue
+        for entry in entries:
+            try:
+                if entry.is_symlink():
+                    target = _readlink(Path(entry.path))
+                    if target is not None:
+                        _walk_link(Path(entry.path), target, found, kind, store_dir, host_root)
+                elif entry.is_dir(follow_symlinks=False):
+                    todo.append(entry.path)
+                elif entry.is_file(follow_symlinks=False):
+                    if _STORE_BASENAME.match(entry.name):
+                        found[entry.path] = (f"{store_dir}/{entry.name}", kind)
+            except OSError as exc:
+                if not _suppressed(exc):
+                    raise
+                if unreadable is not None:
+                    unreadable.append(entry.path)
 
 
 type Labeled = dict[str, set[str]]
@@ -488,39 +508,47 @@ def unlink_stale_auto_roots(
 
     A link into the store stays whatever it names. Any other target is made
     absolute against the link, and the link goes when nothing is there:
-    ``pathExists`` is an ``lstat``, so a dangling intermediate still counts.
+    ``pathExists`` is an ``lstat``, so a dangling intermediate still counts. A target that may not be read keeps its
+    link, and any other failure to read one is raised.
     Returns each ``(link, target)`` it removed, for Nix's ``removing stale link`` line.
     With *host_root*, the target is looked for under it, as :func:`_walk_link` reads it.
     """
     check_host_root(host_root, store_dir)
-    tree = tree if tree is not None else state_dir / "gcroots" / "auto"
     removed: list[tuple[str, str]] = []
-    try:
-        entries = list(os.scandir(tree))
-    except OSError as exc:
-        if _suppressed(exc):
-            return removed
-        raise
-    for entry in entries:
-        link = Path(entry.path)
-        if entry.is_dir(follow_symlinks=False):
-            removed += unlink_stale_auto_roots(state_dir, store_dir, link, host_root=host_root)
-            continue
-        if not entry.is_symlink():
-            continue
-        target = _readlink(link)
-        if target is None or str(target).startswith(store_dir + "/"):
-            continue
-        resolved = os.path.normpath(link.parent / target)
-        if os.path.lexists(on_host(Path(resolved), host_root)):
-            continue
-        log.info("removing_stale_gc_root", link=str(link), target=resolved)
+    todo = [str(tree if tree is not None else state_dir / "gcroots" / "auto")]
+    while todo:
         try:
-            link.unlink()
+            entries = list(os.scandir(todo.pop()))
         except OSError as exc:
-            if not _suppressed(exc):
-                raise
-        removed.append((str(link), resolved))
+            if _suppressed(exc):
+                continue
+            raise
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                todo.append(entry.path)
+                continue
+            if not entry.is_symlink():
+                continue
+            link = Path(entry.path)
+            target = _readlink(link)
+            if target is None or str(target).startswith(store_dir + "/"):
+                continue
+            resolved = os.path.normpath(link.parent / target)
+            try:
+                stale = _mode(on_host(Path(resolved), host_root)) is None
+            except OSError as exc:
+                if not _suppressed(exc):
+                    raise
+                stale = False
+            if not stale:
+                continue
+            log.info("removing_stale_gc_root", link=str(link), target=resolved)
+            try:
+                link.unlink()
+            except OSError as exc:
+                if not _suppressed(exc):
+                    raise
+            removed.append((str(link), resolved))
     return removed
 
 

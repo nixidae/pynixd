@@ -13,11 +13,13 @@ fixtures small enough to read. Production agreement with Nix is
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
+import re
 import sqlite3
 from contextlib import closing
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from pydantic import ValidationError
@@ -643,3 +645,96 @@ def test_roots_host_root_takes_only_the_store_at_root(fields: dict[str, str]) ->
         LocalSocketStoreSpec.model_validate({"roots_host_root": "/host", "managed": True, **fields})
     spec = LocalSocketStoreSpec.model_validate({"roots_host_root": "/host", "managed": True})
     assert spec.layout().host_root is not None
+
+
+def _outside_root(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """`gcroots/auto/x` points to `home/result`, a link into the store: the state directory, the link, `home/result`."""
+    state = tmp_path / "state"
+    (state / "gcroots" / "auto").mkdir(parents=True)
+    (state / "profiles").mkdir()
+    (tmp_path / "home").mkdir()
+    result = tmp_path / "home" / "result"
+    result.symlink_to(f"/nix/store/{'0' * 32}-hello")
+    link = state / "gcroots" / "auto" / "x"
+    link.symlink_to(result)
+    return state, link, result
+
+
+@pytest.mark.parametrize("code", [errno.ESTALE, errno.EIO, errno.ENOTCONN, errno.ELOOP])
+def test_a_root_on_a_mount_that_fails_ends_the_walk_and_keeps_its_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """A home on a dead NFS or FUSE mount read as gone: its link went, and its closure was deleted. Nix raises."""
+    state, link, result = _outside_root(tmp_path)
+    assert walk_stable(state, "/nix/store", host_root=None) == {str(result): (f"/nix/store/{'0' * 32}-hello", "gcroot")}
+    lstat = os.lstat
+
+    def fails(path: str | Path, **kwargs: Any) -> os.stat_result:
+        if str(path) == str(result):
+            raise OSError(code, os.strerror(code))
+        return lstat(path, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", fails)
+    for walk in (walk_stable, unlink_stale_auto_roots):
+        with pytest.raises(OSError, match=re.escape(os.strerror(code))):
+            walk(state, "/nix/store", host_root=None)
+    monkeypatch.undo()
+    assert link.is_symlink()
+
+
+def test_a_root_that_may_not_be_read_keeps_its_link_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`gc.cc:291`: a root-squashed home answers EACCES. Nix says so and walks on."""
+    state, link, result = _outside_root(tmp_path)
+    lstat = os.lstat
+
+    def fails(path: str | Path, **kwargs: Any) -> os.stat_result:
+        if str(path) == str(result):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return lstat(path, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", fails)
+    unreadable: list[str] = []
+    assert walk_stable(state, "/nix/store", unreadable, host_root=None) == {}
+    assert unreadable == [str(link)]
+    assert unlink_stale_auto_roots(state, "/nix/store", host_root=None) == []
+    monkeypatch.undo()
+    assert link.is_symlink()
+
+
+@pytest.mark.parametrize("gone", ["result", "home"])
+def test_a_root_whose_target_is_gone_goes_without_a_word(tmp_path: Path, gone: str) -> None:
+    """ENOENT, and ENOTDIR once a file stands where the directory was."""
+    state, link, result = _outside_root(tmp_path)
+    result.unlink()
+    if gone == "home":
+        result.parent.rmdir()
+        result.parent.write_text("a file")
+    unreadable: list[str] = []
+    assert walk_stable(state, "/nix/store", unreadable, host_root=None) == {}
+    assert unreadable == []
+    assert unlink_stale_auto_roots(state, "/nix/store", host_root=None) == [(str(link), str(result))]
+    assert not link.is_symlink()
+
+
+def test_roots_nested_past_the_recursion_limit_are_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each user owns a directory under `per-user`: one nested deep enough failed every collection."""
+    state = tmp_path / "s"
+    deep = state / "gcroots" / "auto"
+    deep.mkdir(parents=True)
+    (state / "profiles").mkdir()
+    monkeypatch.chdir(deep)
+    for _ in range(1100):
+        os.mkdir("d")
+        os.chdir("d")
+    os.symlink(f"/nix/store/{'0' * 32}-hello", "root")
+    os.symlink("/nowhere/at/all", "stale")
+    os.chdir(tmp_path)
+
+    assert [target for target, _kind in walk_stable(state, "/nix/store", host_root=None).values()] == [
+        f"/nix/store/{'0' * 32}-hello"
+    ]
+    assert [target for _link, target in unlink_stale_auto_roots(state, "/nix/store", host_root=None)] == [
+        "/nowhere/at/all"
+    ]
