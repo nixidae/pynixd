@@ -22,12 +22,14 @@ from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import structlog
 from pydantic import ValidationError
 
 from pynixd.config import LocalSocketStoreSpec
 from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, LIVENESS_TABLE
 from pynixd_store.liveness import (
     HostRootError,
+    RootsTracker,
     _seed_or_reap_temp_file,
     _walk_temp_roots,
     query_live_set,
@@ -701,6 +703,32 @@ def test_a_root_that_may_not_be_read_keeps_its_link_and_is_named(
     assert unlink_stale_auto_roots(state, "/nix/store", host_root=None) == []
     monkeypatch.undo()
     assert link.is_symlink()
+
+
+def test_the_mirror_names_a_root_it_may_not_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hourly pass plans from the mirror, and the root holds nothing there: the log is the only word of it.
+
+    The state directory has no `profiles`, which is no root to name.
+    """
+    state, link, result = _outside_root(tmp_path)
+    (state / "profiles").rmdir()
+    db = tmp_path / "db.sqlite"
+    _tiny_db(db)
+    lstat = os.lstat
+
+    def fails(path: str | Path, **kwargs: Any) -> os.stat_result:
+        if str(path) == str(result):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return lstat(path, **kwargs)
+
+    tracker = RootsTracker(state, "/nix/store", SqliteDatabase(db), tmp_path / "proc", host_root=None)
+    with structlog.testing.capture_logs() as logs:
+        tracker.refresh()
+        assert logs == []
+        monkeypatch.setattr(os, "lstat", fails)
+        tracker.refresh()
+        tracker.refresh()
+    assert [(entry["event"], entry["roots"]) for entry in logs] == [("gc_root_unreadable", [str(link)])]
 
 
 @pytest.mark.parametrize("gone", ["result", "home"])

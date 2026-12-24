@@ -742,10 +742,22 @@ class RootsTracker:
         self.last_volatile: set[str] = set()
         self.live: set[str] = set()
         self.epoch = 0
+        self._unreadable: set[str] = set()
+
+    def _name_unreadable(self, unreadable: list[str]) -> None:
+        """Warn of each root the walk may not read, once: it holds no path, so what it names can go, as with Nix."""
+        # What went away under the walk, and a state directory with no `profiles`, are in the list too.
+        there = {path for path in unreadable if os.path.lexists(path)}
+        if new := sorted(there - self._unreadable):
+            log.warning("gc_root_unreadable", roots=new)
+        self._unreadable = there
 
     def refresh(self) -> set[str]:
         """A liveness pass: sync roots, recompute on change, snapshot."""
-        dirty = refresh_roots(self.db, walk_stable(self.state_dir, self.store_dir, host_root=self.host_root))
+        unreadable: list[str] = []
+        stable = walk_stable(self.state_dir, self.store_dir, unreadable, host_root=self.host_root)
+        self._name_unreadable(unreadable)
+        dirty = refresh_roots(self.db, stable)
         volatile = walk_volatile(self.state_dir, self.store_dir, self.proc_dir)
         fingerprint = db_fingerprint(self.db)
         if not dirty and volatile == self.last_volatile and fingerprint == self.fingerprint and self.live:

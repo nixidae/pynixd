@@ -103,6 +103,7 @@ files that were left, ten paths at most. A restart of pynixd forgets them. Then
 
 A root that pynixd has no permission to read is different. The pass goes on, and the link in
 `gcroots/auto` stays, but it does not hold its path. The path can go, as with Nix.
+pynixd names such a link in the log event `gc_root_unreadable`.
 Give root access to the directory, or put the link in a directory that root can
 read.
 
