@@ -816,6 +816,59 @@ A pin bump on a warm volume, with the source already fetched:
 With #2147 closed, a pin bump is about 25 min, and ninja is then a
 third of it.
 
+## The lost builder, and the output-handling fixes (2026-12-24)
+
+### The idle guard did not end the builder
+
+The builder lost in the middle of the prepared tree's output handling
+(trace `f72966da0851b4ce2d975ffd408a25d0`) was not powered off by its
+idle guard. dynhetz's own pynixd stalled:
+
+- 21:00:33: a stall report names `Server._gc_tick`, in
+  `gc_sql.referrer_first`, on a batch of 104,073 paths.
+  `refs & rank.keys() - {path}` copies the whole batch for each path,
+  because `-` binds before `&`: quadratic, on the event loop.
+- 21:09:24: the builder's reverse session ends, and the controller
+  terminates the instance. EC2 reports `Client.UserInitiatedShutdown`
+  for a shutdown through its API.
+- The attempt lost 770 s, then waited 42 s for a new builder.
+
+The fix orders the same batch in 0.11 s (nixidae/nixidae#2146, closed).
+Three runs on a builder cleared the guard:
+
+| run | output handling | what it showed |
+| --- | --- | --- |
+| 6 GB of nix32 text, no build process | 883 s | the builder survived past the guard's 660 s |
+| 1.1 M nix32 files | 1115 s | a fresh `pynixd state` starts in 0.86 to 0.88 s |
+| 1.1 M files, 17 GB, warm | short | the daemon answers in at most 3.4 s |
+
+Two leftovers are filed: the GC tick still blocks the loop for about
+3 s at a time (nixidae/nixidae#2151), and a builder whose session drops
+is ended with no grace for a reconnect (nixidae/nixidae#2152).
+
+### Read-ahead of a cold output
+
+The first pass now reads a cold output ahead with 32 threads of
+`POSIX_FADV_WILLNEED`, when at least an eighth of its first 64 files
+miss the page cache (nixidae/nixidae#2145). regbench on aws-arm-big,
+reference scan of 550 k files, 8.25 GB of source-like text:
+
+| tree | without | with |
+| --- | --- | --- |
+| cold, a reflink copy | 354.5 s | 97.8 s |
+| warm | 16.6 s | 46.3 s with no cache check; skipped since |
+
+Domicile's prepared tree is warm since it is unpacked in `$out`, so a
+pin bump does not use the read-ahead.
+
+### Output handling is timed
+
+The builder sends each step's time to the controller
+(`BuildResources.output_times`, feature `pynixd-output-times-1`), and
+the controller puts it on the attempt span as `pynixd.outputs.*`
+(nixidae/nixidae#2147). dynhetz runs it since 02:42 on 2026-12-24;
+builders get it with the next installer.
+
 ## Suggested order
 
 1. The plugin, with a root-suite test that builds twice under two build users. Port domicile's `engineBuild`
