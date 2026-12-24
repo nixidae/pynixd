@@ -31,6 +31,8 @@ MEMINFO: Final = Path("/proc/meminfo")
 SAMPLE_SECONDS: Final = 0.5
 """Seconds between two moves of the limit. No kernel event says that ``MemAvailable`` changed, and a PSI trigger fires
 only once tasks stall, so this polls. Without a build too: the next one starts under the last limit."""
+STOP_SECONDS: Final = 5.0
+"""The bound on lifting the limit when the floor ends."""
 OWN_ROOM: Final = 256 * 1024 * 1024
 """What a limited ancestor, such as a pod with a memory limit, keeps for pynixd beside its builds. At the ancestor's own
 limit the kernel may take pynixd in place of a build (nixidae/nixidae#1558)."""
@@ -135,8 +137,13 @@ async def keep(floor: int, shared: Path | None, *, sample_seconds: float = SAMPL
             await anyio.to_thread.run_sync(move, builds, floor, shared)
             await anyio.sleep(sample_seconds)
     finally:
-        with contextlib.suppress(OSError):
-            (builds / "memory.max").write_text("max")
+        with anyio.move_on_after(STOP_SECONDS, shield=True):
+            await anyio.to_thread.run_sync(_lift, builds)
+
+
+def _lift(builds: Path) -> None:
+    with contextlib.suppress(OSError):
+        (builds / "memory.max").write_text("max")
 
 
 def _no_swap(builds: Path) -> None:
