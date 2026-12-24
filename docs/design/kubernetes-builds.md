@@ -75,11 +75,14 @@ request to the last output in central's store. The host's load was 18 to 353, so
 | `dstmp`, `/build` on tmpfs | 0.15 (0.52) | 3.9 | 35.9 | 0.38 (filled before) | 18.2 |
 | `pool` (B) | 0.14 (0.20) | 5.1 | 38.8 | 0.47 (12.2) | 20.1 |
 | `warm` (A) | 0.54 (0.94) | fails, nixidae/nixidae#2170 | - | 11.0 each time | 24.8 |
+| `vm`, on D (G) | not comparable | - | - | TODO | TODO |
 | `podhost`, no CNI (A) | 3.11 (3.75) | 48.0 | 449 | 3.7 | 22.6 |
 | `pod` (A) | 3.20 (4.43) | 55.7 | 511 | 3.8 | 24.5 |
 
 - A build pod costs 3 s before each build. 50 builds at once take 16 times as long as in the DaemonSet, and 500 take 12 times
   as long: one node starts about one pod each second. CNI is a small part of that.
+- A microVM for each build costs more than a pod for each build: 5.5 s from the request to the output of one small build, against
+  3.6 s in a pod and 0.2 s in the DaemonSet. The guest ran the VM in a VM, so hardware is faster. When 50 of them met the memory floor of a 7 GiB node, 7 were killed.
 - For a build of 20 s, all options are within the noise of each other.
 - **`/build` does not need tmpfs.** It gains nothing for small builds, and 2 s of 20 for a compile, which is inside the spread of the
   rounds (17.4 to 20.2 against 16.9 to 21.2).
@@ -106,6 +109,18 @@ this, from the slowest to the fastest:
 - **Free means free or page cache.** Builds can push the page cache of other pods out. The maintainer accepts this.
 - **CPU.** Builds use every idle core. When cores are short, the kernel shares them by CPU request, and all builds of a node
   together count as the builder pod's one request, 250m.
+
+Three limits have to hold together. Each was missing in a run, and the node paid for it:
+
+- **The node's memory.** Builds keep `memory_floor_mb` of it free.
+- **The limit of all pods.** The kubelet gives pods the node's memory less what it reserves for the system. A container without
+  privilege does not see that limit. On a node that reserves 10 GiB, the host still has memory free when the pods meet their limit, and
+  there the kernel takes the builder's whole container. nixkube's NRI plugin shows the builder three files with these numbers
+  (`shared_cgroup`), and the floor stays free below this limit too.
+- **The build pods.** Central gives a build that the DaemonSet ended to a build pod. Without a limit, that pod did what the DaemonSet
+  had prevented: the limit of all pods killed containers of other pods, and the kubelet evicted one. With `limit_memory` a
+  build pod's request is its limit, so it holds what the scheduler gave it. A killed build gets a pod of twice the size, and at the
+  largest size it fails.
 
 TODO: the numbers of phase `share`.
 
