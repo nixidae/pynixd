@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 import structlog.testing
 
+from pynixd.cold_queue import UploadQueue
 from pynixd.gc import ColdWindow, Collector, store_usage
 from pynixd.instance import Server
 from pynixd.store.abilities import PolicyGcStore
@@ -108,8 +109,11 @@ async def test_a_window_covered_since_the_last_pass_runs_the_next_at_once(
     monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (90, 100))
 
     class Queue:
-        def pending(self, paths: set[str]) -> set[str]:
+        def awaited(self, paths: set[str]) -> set[str]:
             return set(paths)
+
+        def seen_covered(self, _paths: set[str]) -> int:
+            return 0
 
     class Uploader:
         tier = object()
@@ -127,6 +131,61 @@ async def test_a_window_covered_since_the_last_pass_runs_the_next_at_once(
         )
     )
     assert await Server._wait_for_cover(cast(Server, server), cast("Any", Uploader())) is expected
+
+
+@pytest.mark.parametrize("covers", [True, False])
+async def test_a_drive_does_not_wait_for_a_path_the_bucket_keeps_refusing(
+    monkeypatch: pytest.MonkeyPatch, *, covers: bool
+) -> None:
+    """One path that gets 429 each time held the drive, and with it every scheduled pass, while the disk filled."""
+
+    async def cold_window(_self: Collector, _tier: object, _budget: int) -> ColdWindow:
+        return ColdWindow(uncovered=["stuck", "fine"], covered=0)
+
+    monkeypatch.setattr(Collector, "cold_window", cold_window)
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (90, 100))
+
+    class Uploader:
+        tier = object()
+        stopped = False
+
+        def __init__(self) -> None:
+            self.queue = UploadQueue()
+
+        async def urge(self, paths: list[str]) -> set[str]:
+            self.queue.add(paths)
+            return self.queue.pending(paths)
+
+        async def progress(self) -> None:
+            work = self.queue.take()
+            assert work is not None, "the drive waits for work that does not come"
+            if work.path == "fine" and covers:
+                self.queue.covered(work.path)
+            else:
+                self.queue.defer(work)
+
+    assert await _wait(Uploader()) is covers
+
+
+async def test_an_error_in_the_cold_window_ends_the_drive_and_not_the_daemon(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window walks `/proc` and the temporary roots, outside of any pass."""
+
+    async def cold_window(_self: Collector, _tier: object, _budget: int) -> ColdWindow:
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(Collector, "cold_window", cold_window)
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (90, 100))
+    assert not await _wait(SimpleNamespace(tier=object()))
+
+
+async def _wait(uploader: object) -> bool:
+    server = SimpleNamespace(
+        ctx=SimpleNamespace(
+            settings=SimpleNamespace(gc_high_watermark=0.9, gc_cold_ahead=None),
+            local_store=_Planned(gc_target_usage=0.5),
+        )
+    )
+    return await Server._wait_for_cover(cast(Server, server), cast("Any", uploader))
 
 
 class _Polled(Exception):

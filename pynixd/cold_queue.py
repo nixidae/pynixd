@@ -73,6 +73,21 @@ class UploadQueue:
         """The paths of *paths* the queue holds and has not parked: what a wait on coverage can still get."""
         return {path for path in paths if path in self._lane and path not in self._parked}
 
+    def awaited(self, paths: Iterable[str]) -> set[str]:
+        """:meth:`pending`, without the paths that wait out a backoff and the paths gated on one: they may never go up."""
+        stuck = set(self._deferred)
+        todo = list(stuck)
+        while todo:
+            for waiter in self._waiters.get(todo.pop(), ()):
+                if waiter not in stuck:
+                    stuck.add(waiter)
+                    todo.append(waiter)
+        return self.pending(paths) - stuck
+
+    def seen_covered(self, paths: Iterable[str]) -> int:
+        """How many of *paths* this process saw covered."""
+        return sum(path in self._covered for path in paths)
+
     def add(self, paths: Iterable[str], lane: Lane = Lane.BACKGROUND) -> int:
         """Queue *paths* for their NAR stage at the end of *lane*; a path the queue holds moves up to *lane*.
 

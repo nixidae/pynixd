@@ -185,6 +185,30 @@ def test_deferred_work_whose_path_left_does_not_come_back() -> None:
     assert queue.depth()["deferred"] == 0
 
 
+def test_nobody_waits_for_a_path_the_bucket_keeps_refusing() -> None:
+    """Nor for what is gated on it, through any number of references."""
+    queue = UploadQueue()
+    queue.add(["top"])
+    assert queue.take() is not None
+    queue.staged("top", {"mid"})
+    assert queue.take() is not None
+    queue.staged("mid", {"base", "fine"})
+    paths = {"top", "mid", "base", "fine"}
+    assert queue.awaited(paths) == paths
+
+    work = queue.take()
+    assert work is not None
+    queue.defer(work)
+    other = "fine" if work.path == "base" else "base"
+    assert queue.awaited(paths) == {other}
+    assert queue.pending(paths) == paths
+    queue.covered(other)
+    assert (queue.awaited(paths), queue.seen_covered(paths)) == (set(), 1)
+
+    queue.resume(work.path)
+    assert queue.awaited(paths) == {"top", "mid", work.path}
+
+
 def test_raising_deferred_work_resumes_it_in_the_urgent_lane() -> None:
     queue = UploadQueue()
     queue.add(["slow", "other"])

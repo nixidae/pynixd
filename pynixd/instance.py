@@ -949,7 +949,8 @@ class Server:
 
         Each pass plans the whole store, so the drive waits for half the window rather than pass after each
         path. Answers whether the next pass has covered paths to take: ``False`` when the window is empty or
-        the tier stopped. A window the uploader covered after the last pass planned answers ``True`` at once:
+        the tier stopped, and when nothing of the window went up. A path the bucket keeps refusing is not waited
+        for: the drive would hold back every pass, the scheduled one too. A window the uploader covered after the last pass planned answers ``True`` at once:
         no later upload changes the store's state, so no later drive would take it. nixidae/nixidae#1680.
         """
         settings = self.ctx.settings
@@ -968,14 +969,15 @@ class Server:
             budget = max(int(total * ahead), used - int(total * (target or 0.0)))
             window = await Collector(self.ctx).cold_window(uploader.tier, budget)
             pending = await uploader.urge(window.uncovered)
-        except DatabaseError:
+        except Exception:
+            # The window reads `/proc`, the roots and the store: raised here, an error of any would end the daemon.
             log.warning("gc_cold_window_failed", exc_info=True)
             return False
-        goal = len(pending) // 2
+        goal = len(pending) - len(pending) // 2
         log.info("gc_waits_for_cover", window=len(window.uncovered), covered=window.covered, pending=len(pending))
-        while len(uploader.queue.pending(pending)) > goal and not uploader.stopped:
+        while uploader.queue.seen_covered(pending) < goal and uploader.queue.awaited(pending) and not uploader.stopped:
             await uploader.progress()
-        return bool(pending or window.covered) and not uploader.stopped
+        return bool(window.covered or uploader.queue.seen_covered(pending)) and not uploader.stopped
 
     async def _over_gc_target(self) -> bool:
         """Continue an active drive until the local store reaches its target."""

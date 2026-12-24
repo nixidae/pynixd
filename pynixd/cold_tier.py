@@ -110,16 +110,26 @@ class ColdTier:
         stable = await db.held_by.held({store.held_key for store in self.stable}, paths)
         ask = sorted(await db.held_by.held({self.cold.held_key}, paths) - stable)
         gone: set[str] = set()
+        faults: list[CacheFault] = []
         limiter = anyio.CapacityLimiter(VERIFY_CONCURRENCY)
 
         async def one(path: str) -> None:
             async with limiter:
-                if not await self.cold.holds(StorePath(path)):
+                try:
+                    held = await self.cold.holds(StorePath(path))
+                except CacheFault as fault:
+                    # Raised in the group, it would reach the caller in an exception group.
+                    faults.append(fault)
+                    tg.cancel_scope.cancel()
+                    return
+                if not held:
                     gone.add(path)
 
         async with anyio.create_task_group() as tg:
             for path in ask:
                 tg.start_soon(one, path)
+        if faults:
+            raise faults[0]
         await db.held_by.forget(self.cold.held_key, gone)
         metrics.COLD_LOST.inc(len(gone))
         if self.cold.losses is not None:
