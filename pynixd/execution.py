@@ -67,6 +67,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.aliases import StorePathSet
+    from nix_daemon_protocol.build_resources import BuildResources
     from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
@@ -553,6 +554,20 @@ def fewer_cores_on_a_daemon(resp: BuildDerivationResponse, ran_with: int | None)
     return cores // 2 if any(marker in message for marker in KILLED_MARKERS) else None
 
 
+def held_at_kill(used: BuildResources) -> int:
+    """The most memory that a killed build held, by any of its counts."""
+    return max(used.killed_peak_bytes, used.host_peak_memory_bytes, used.peak_memory_bytes)
+
+
+def killed_in_company(build: QueuedBuild, resp: BuildDerivationResponse) -> bool:
+    """Whether the OOM killer ended the build on a store where other builds ran beside it."""
+    return (
+        build.had_company
+        and resp.result.resources.oom_kills > 0
+        and any(marker in str(resp.result.error_msg) for marker in KILLED_MARKERS)
+    )
+
+
 def capped(settings: BuildSettings, cores_cap: int | None) -> BuildSettings:
     """*settings* with at most *cores_cap* cores."""
     if cores_cap is None or settings.build_cores <= cores_cap:
@@ -835,6 +850,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             if (cores := fewer_cores_on_a_daemon(resp, ran_with(build, target))) is not None:
                 await self.retry_with_fewer_cores(build, charged, resp, cores)
                 return None, False
+            if killed_in_company(build, resp):
+                await self.retry_with_room(build, charged, resp)
+                return None, False
             if (fault := self.retryable_elsewhere(build, charged, resp)) is not None:
                 await self.retry_elsewhere(build, charged, resp, fault)
                 return None, False
@@ -988,6 +1006,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             for path in output_paths(build, resp):
                 self.output_locations[str(path)] = store.store_id
             await self.record_the_build_trace(build, resp)
+        elif killed_in_company(build, resp):
+            await self.retry_with_room(build, store, resp)
+            return
         elif (fault := self.retryable_elsewhere(build, store, resp)) is not None:
             await self.retry_elsewhere(build, store, resp, fault)
             return
@@ -1345,6 +1366,24 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         build.reset_for_fewer_cores(cores)
         self.trigger()
 
+    async def retry_with_room(self, build: QueuedBuild, store: S, resp: BuildDerivationResponse) -> None:
+        """The builds on *store* together held all of its memory, and this one ended: queue it for a store with room.
+
+        A share of the node says nothing about the build, so the kill counts as no failure. With the kill counted,
+        16 of 24 builds of 1 GiB failed on a 7 GiB node beside a pod that grew and shrank (nixidae/nixidae#1544).
+        """
+        held = held_at_kill(resp.result.resources)
+        build.was_killed_at(held)
+        log.warning("build_killed_in_company", build_id=build.build_id, store_id=store.store_id, held_bytes=held)
+        await build.post_log_and_fanout(
+            LogNext(
+                text=f"pynixd: {store.store_id} ran out of memory with other builds beside this one; building again "
+                "when there is more room\n"
+            )
+        )
+        build.reset_for_room()
+        self.trigger()
+
     async def retry_elsewhere(self, build: QueuedBuild, store: S, resp: BuildDerivationResponse, fault: str) -> None:
         """The builder's machine failed, not the derivation: try another store.
 
@@ -1359,7 +1398,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         self.note_disk_full(store, error)
         used = resp.result.resources
         if used.oom_kills:
-            build.was_killed_at(max(used.killed_peak_bytes, used.host_peak_memory_bytes, used.peak_memory_bytes))
+            build.was_killed_at(held_at_kill(used))
         why = f":\n{error.rstrip()}" if error.strip() else ""
         await build.post_log_and_fanout(
             LogNext(text=f"pynixd: build failed on {store.store_id} ({fault}), retrying elsewhere{why}\n")

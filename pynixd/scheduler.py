@@ -658,7 +658,6 @@ class Scheduler:
             store.draining = True
         scope = anyio.CancelScope()
         build.worker = scope
-        build.assigned_store_id = store.store_id
         workers.start_soon(self._run_worker, build, store, scope)
 
     async def _run_worker(self, build: QueuedBuild, store: Builder, scope: anyio.CancelScope) -> None:

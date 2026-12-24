@@ -145,6 +145,10 @@ class QueuedBuild:
         """The cores the derivation's history kept busy, which a build pod requests."""
         self.killed_at_bytes: int | None = None
         """The most memory this build held when its machine or its pod ended it for memory: a pod for it is larger."""
+        self.had_company = False
+        """Another build ran on the store of the current attempt while it ran."""
+        self.kills_in_company = 0
+        """The attempts that the memory of a store ended while other builds ran there."""
         self.pod_unplaced = False
         """No node took a pod of this build at its history's size: the next pod asks for the template's."""
         self.expected_peak_bytes: int | None = None
@@ -395,6 +399,22 @@ class QueuedBuild:
         self.retries += 1
         self.started_at = None
         self.worker = None
+
+    def reset_for_room(self) -> None:
+        """Queue the build again after builds beside it took the memory it needed. No store failed, so it counts
+        none; the next store has to have :attr:`needs_room_bytes`, or no other build."""
+        self.retries += 1
+        self.kills_in_company += 1
+        self.started_at = None
+        self.worker = None
+        self.trace.attempt_ended(Ending.RETRIED, "again with more memory, or alone")
+
+    @property
+    def needs_room_bytes(self) -> int | None:
+        """The free memory a store needs to take this build beside others: twice as much after each kill there."""
+        if not self.kills_in_company:
+            return None
+        return int((self.killed_at_bytes or 0) * 2**self.kills_in_company)
 
     def was_killed_at(self, held_bytes: int) -> None:
         if held_bytes > 0:

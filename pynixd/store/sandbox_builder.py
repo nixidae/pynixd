@@ -81,6 +81,8 @@ class SandboxBuilder:
         self.hook = hook
         self._nix_version_command = (spec.nix_bin, spec.environment)
         self._nix_version: str | None = None
+        #: The builds that run here now, for whoever asked.
+        self.running = 0
         #: Serves a recursive-nix build's builder over its job's service; the instance sets it at start, and without
         #: it the sandbox refuses those. It holds the instance's context, which each server's session needs.
         self.recursive: RecursiveNix | None = None
@@ -380,6 +382,7 @@ class SandboxBuilder:
         used: list[BuildUsage] = []
         killed: BuildUsage | None = None
         await activity.start()
+        self.running += 1
         try:
             while True:
                 used.clear()
@@ -401,7 +404,9 @@ class SandboxBuilder:
                     helpers=self.target.daemon_client.helpers,
                     plugin=self.plugins.for_derivation(request.derivation),
                 )
-                if (cores := fewer_cores_here(built.status, used, settings.build_cores)) is None:
+                # Under a floor the builds share one limit: again at once beside the others, it would meet the same.
+                shared = self.target.daemon_client.memory_floor is not None and self.running > 1
+                if shared or (cores := fewer_cores_here(built.status, used, settings.build_cores)) is None:
                     break
                 killed = used[-1]
                 log.warning("build_out_of_memory", drv=drv_path, cores=settings.build_cores, retry_cores=cores)
@@ -429,6 +434,7 @@ class SandboxBuilder:
                 if failure is not None:
                     built = dataclasses.replace(built, status=BuildResultStatus.MISC_FAILURE, error_msg=failure)
         finally:
+            self.running -= 1
             with anyio.CancelScope(shield=True):
                 await activity.stop()
         # `--print-out-paths` prints these; `GoalEngine` keys them by `DrvOutput`, and copies the signatures.

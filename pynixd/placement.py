@@ -433,6 +433,18 @@ def has_build_room(
     return store.build_limit.has_room(running)
 
 
+def takes_after_kill(store: PlacedStore, needs_bytes: int | None, others: int, reserved_bytes: int) -> bool:
+    """Whether *store*, with *others* running, may take a build that needs *needs_bytes* after a kill in company.
+
+    A store with no other build always may: a kill there says that the build is too large, so it cannot wait for ever.
+    So may one with no memory figure, as a store of build pods, which sizes the pod by the kill.
+    """
+    if needs_bytes is None or not others:
+        return True
+    room = memory_room(store, reserved_bytes)
+    return room is None or room >= needs_bytes
+
+
 def with_lent_slots(queue: BuildQueue, build: QueuedBuild, running_builds: dict[StoreId, int]) -> dict[StoreId, int]:
     """*running_builds*, where a build and the first of those it waits for (:attr:`QueuedBuild.slot_of`) count as one.
 
@@ -761,6 +773,24 @@ class Placer[S: PlacedStore]:
                 notes.end(Outcome.WAITING, "every candidate is at its build limit")
                 self.held_by_pressure.add(build.build_id)
                 return True
+            if (needs := build.needs_room_bytes) is not None:
+                roomy = [
+                    c
+                    for c in roomy
+                    if takes_after_kill(
+                        c.store,
+                        needs,
+                        running_builds.get(c.store_id, 0) + assigned_this_pass.get(c.store_id, 0),
+                        reserved.get(c.store_id, 0),
+                    )
+                ]
+                if not roomy:
+                    text = (
+                        f"killed for memory beside other builds: waits for {needs // 2**20} MiB free, or to run alone"
+                    )
+                    notes.end(Outcome.WAITING, text)
+                    await build.tell_wait(text)
+                    return True
             fit = fit_memory(roomy, build.memory_model.peak(1) if build.memory_model else None, reserved)
             roomy = fit.stores
             notes.short_of_memory = fit.short
@@ -820,6 +850,10 @@ class Placer[S: PlacedStore]:
             # running builds reads this field, and a task that has not
             # started yet would otherwise carry no store and go uncounted.
             build.assigned_store_id = rs.store_id
+            company = [b for b in self.queue.queue if b.is_building and b.assigned_store_id == rs.store_id]
+            build.had_company = bool(company)
+            for other in company:
+                other.had_company = True
             room = memory_room(rs.store, reserved.get(rs.store_id, 0))
             choice = choose_cores(
                 build.memory_model,
