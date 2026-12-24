@@ -22,7 +22,7 @@ import contextlib
 import hashlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 import anyio
 import anyio.to_thread
@@ -66,6 +66,15 @@ class StoredFile:
 
     file_hash: str
     file_size: int
+
+
+class Listed(NamedTuple):
+    """One object of a bucket, as a listing names it."""
+
+    name: str
+    size: int
+    modified: float
+    """When it was last written, in seconds since the epoch; infinity when the bucket does not say."""
 
 
 class LostNars:
@@ -125,8 +134,8 @@ class NarBucket(Protocol):
         """Whether object *name* is there now; :exc:`BucketFault` when the bucket cannot say."""
         ...
 
-    def listing(self) -> AsyncGenerator[tuple[str, int]]:
-        """The name and size of every object in the bucket."""
+    def listing(self) -> AsyncGenerator[Listed]:
+        """Every object in the bucket."""
         ...
 
     async def put_log(self, drv: str, log: bytes) -> None:

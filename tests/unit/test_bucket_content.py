@@ -23,7 +23,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.nar import NarRegular, write_nar
 from pynixd_store.add import AddError
-from pynixd_store.bucket_content import BucketContent, NoFiles, StoredFile
+from pynixd_store.bucket_content import BucketContent, Listed, NoFiles, StoredFile
 from pynixd_store.build_log import BuildLogError, log_path
 from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.content import PutOptions
@@ -328,7 +328,7 @@ class _Failing:
         self._maybe("has_file")
         return await self._cache.has_file(name)
 
-    def listing(self) -> AsyncGenerator[tuple[str, int]]:
+    def listing(self) -> AsyncGenerator[Listed]:
         return self._cache.listing()
 
     async def put_log(self, drv: str, log: bytes) -> None:

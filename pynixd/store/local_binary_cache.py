@@ -19,6 +19,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from pynixd_store.bucket_content import Listed
 from pynixd_store.source import CHUNK
 
 from ..exceptions import CacheFault, NarGone
@@ -123,7 +124,7 @@ class LocalBinaryCacheStore(BinaryCacheStore):
             raise CacheFault(f"binary cache '{self.path}': {ex}") from ex
         return True
 
-    async def listing(self) -> AsyncGenerator[tuple[str, int]]:
+    async def listing(self) -> AsyncGenerator[Listed]:
         for found in await self._io(_files_of, self.path):
             yield found
 
@@ -170,14 +171,14 @@ class LocalBinaryCacheStore(BinaryCacheStore):
             raise CacheFault(f"binary cache '{self.path}': {ex}") from ex
 
 
-def _files_of(directory: Path) -> list[tuple[str, int]]:
-    """The name under *directory* and the size of each file; one that goes meanwhile is left out."""
-    found: list[tuple[str, int]] = []
+def _files_of(directory: Path) -> list[Listed]:
+    """Each file under *directory*; one that goes meanwhile is left out."""
+    found: list[Listed] = []
     for path in directory.rglob("*"):
         with contextlib.suppress(FileNotFoundError):
             info = path.lstat()
             if stat.S_ISREG(info.st_mode):
-                found.append((str(path.relative_to(directory)), info.st_size))
+                found.append(Listed(str(path.relative_to(directory)), info.st_size, info.st_mtime))
     return found
 
 

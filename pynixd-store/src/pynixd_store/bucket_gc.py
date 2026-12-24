@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 from collections import Counter
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
@@ -19,11 +19,15 @@ from .sql.bucket_nar import OBJECT_BLOCK
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
-    from .bucket_content import NarBucket
+    from .bucket_content import Listed, NarBucket
     from .bucket_nar_tables import HeldObject
     from .store_layout import StoreLayout
 
 log = structlog.get_logger(__name__)
+
+
+LOG_PREFIX: Final = "log/"
+"""Where a binary cache keeps build logs, each named by its derivation."""
 
 
 def footprint(size: int) -> int:
@@ -63,6 +67,8 @@ class BucketMeter:
     def __init__(self, bucket: NarBucket) -> None:
         self._bucket = bucket
         self.strays = 0
+        self.logs: list[Listed] = []
+        """The build logs the last listing named."""
 
     async def measure(self, db: LocalStoreDB) -> int:
         """List the bucket and set :attr:`strays`. Raises :exc:`BucketFault`, and :attr:`strays` stands.
@@ -72,12 +78,20 @@ class BucketMeter:
         """
         _objects, before = await db.bucket_nar.usage()
         total = 0
+        logs: list[Listed] = []
         async with contextlib.aclosing(self._bucket.listing()) as listing:
-            async for _name, size in listing:
-                total += footprint(size)
+            async for found in listing:
+                total += footprint(found.size)
+                if found.name.startswith(LOG_PREFIX):
+                    logs.append(found)
         _objects, after = await db.bucket_nar.usage()
         self.strays = max(0, total - max(before, after))
+        self.logs = logs
         return self.strays
+
+    def deleted(self, found: Listed) -> None:
+        """Count *found*, a stray, out: it left the bucket after the listing."""
+        self.strays = max(0, self.strays - footprint(found.size))
 
 
 class BucketPlanner(GarbagePlanner):

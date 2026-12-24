@@ -141,6 +141,10 @@ bucket reports no size. `bucket_capacity` says how much the bucket may hold.
 - Without `bucket_capacity`, only `gc_max_age` bounds the bucket.
 - pynixd adds up the sizes of the objects that it knows. It lists the bucket every
   six hours to count the others, such as build logs.
+- pynixd deletes a build log once its `.drv`, and every path built from it, is gone from
+  the store. With a [cold tier](s3.md#a-cold-tier), it copies the log there first. It does
+  so at each listing, so never without `bucket_capacity`, and only with
+  `gc_allow_execute`. A log stays for at least one day.
 - When the bucket refuses a delete, pynixd tries again: soon after, and at each
   listing. The object counts as used until it goes.
 

@@ -31,6 +31,8 @@ class BucketNarSql:
     """``(objects, bytes)`` of every stored NAR object, each counted once, and of a narinfo per row."""
     holders: str
     """A path set: ``(path, url, fileSize, rows)`` of each stored row in it; ``rows`` is how many paths name the object."""
+    used_logs: str
+    """A set of ``.drv`` paths: each one that is valid, or that a valid path has as its deriver."""
 
 
 SQLITE = BucketNarSql(
@@ -60,6 +62,11 @@ FROM (SELECT max(fileSize) AS size, count(*) AS paths FROM {T} WHERE fileSize IS
 SELECT b.path, b.url, b.fileSize, (SELECT count(*) FROM {T} o WHERE o.url = b.url) FROM {T} b
 WHERE b.fileSize IS NOT NULL AND b.path IN (SELECT value FROM json_each(:paths))
 """,
+    # One scan for the set: `deriver` has no index.
+    used_logs="""
+SELECT path FROM ValidPaths WHERE path IN (SELECT value FROM json_each(:drvs))
+UNION SELECT deriver FROM ValidPaths WHERE deriver IN (SELECT value FROM json_each(:drvs))
+""",
 )
 
 POSTGRES = BucketNarSql(
@@ -88,5 +95,9 @@ FROM (SELECT max(fileSize) AS size, count(*) AS paths FROM {T} WHERE fileSize IS
     holders=f"""
 SELECT b.path, b.url, b.fileSize, (SELECT count(*) FROM {T} o WHERE o.url = b.url) FROM {T} b
 WHERE b.fileSize IS NOT NULL AND b.path IN (SELECT unnest(%(paths)s::text[]))
+""",
+    used_logs="""
+SELECT path FROM ValidPaths WHERE path IN (SELECT unnest(%(drvs)s::text[]))
+UNION SELECT deriver FROM ValidPaths WHERE deriver IN (SELECT unnest(%(drvs)s::text[]))
 """,
 )

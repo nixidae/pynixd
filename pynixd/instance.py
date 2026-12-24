@@ -25,6 +25,7 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID, StoreId
 from nix_daemon_protocol.store_dir import set_real_store_dir, set_store_dir
 from pynixd_store.background import Background
 from pynixd_store.bucket_content import BucketContent
+from pynixd_store.bucket_gc import footprint
 from pynixd_store.builder.cgroup import default_cores
 from pynixd_store.database import DatabaseBusy
 from pynixd_store.db_migrations import TARGET_VERSION
@@ -37,6 +38,7 @@ from pynixd_store.local_store_db import DatabaseError
 from pynixd_store.store_layout import DEFAULT_STORE_DIR
 
 from . import _optional, metrics, wire
+from .bucket_logs import BuildLogSweep
 from .bucket_losses import BucketLossWatch
 from .config import (
     LocalSocketStoreSpec,
@@ -912,8 +914,23 @@ class Server:
             else:
                 metrics.GC_BUCKET_STRAY_BYTES.set(strays)
                 log.info("gc_bucket_listed", store_id=store.store_id, stray_bytes=strays)
+                await self._sweep_build_logs(store)
             # Polled: a bucket tells nobody what another writer, or a crash, left in it.
             await anyio.sleep(self.ctx.settings.gc_bucket_list_interval)
+
+    async def _sweep_build_logs(self, store: BucketStore) -> None:
+        """Delete the build logs the last listing named that no path needs, each copied to the cold tier first."""
+        logs, store.meter.logs = store.meter.logs, []
+        if store.gc_allow_execute and store.bucket is not None:
+            await self._stores_opened()
+            tier = cold_tier_of(self.ctx)
+            sweep = BuildLogSweep(store.bucket, store.db, store.meter, None if tier is None else tier.cold)
+            try:
+                logs = await sweep.run(logs)
+            except DatabaseError:
+                log.warning("gc_build_logs_unread", store_id=store.store_id, exc_info=True)
+        metrics.GC_BUCKET_LOG_BYTES.set(sum(footprint(found.size) for found in logs))
+        metrics.GC_BUCKET_STRAY_BYTES.set(store.meter.strays)
 
     async def _stores_opened(self) -> None:
         """Wait for the stores that open in the background: the bucket among them."""

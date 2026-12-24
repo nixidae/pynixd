@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from yarl import URL
 
+    from pynixd_store.bucket_content import Listed
     from pynixd_store.builder.spec import AwsCredentials
     from pynixd_store.source import Source
 
@@ -158,7 +159,7 @@ class S3BinaryCacheStore(HTTPBinaryCacheStore):
     async def _delete_file(self, name: str) -> None:
         await self.bucket.delete(name)
 
-    def listing(self) -> AsyncGenerator[tuple[str, int]]:
+    def listing(self) -> AsyncGenerator[Listed]:
         return self.bucket.listing()
 
     async def _has_file(self, name: str) -> bool:

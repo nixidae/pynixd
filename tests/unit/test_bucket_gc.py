@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from nix_daemon_protocol.protocol import GCAction, Verbosity
+from pynixd_store.bucket_content import Listed
 from pynixd_store.bucket_gc import BucketMeter, BucketPlanner, footprint, take_objects
 from pynixd_store.bucket_nar_tables import HeldObject
 from pynixd_store.collect import GCOptions, GCSettings
@@ -122,10 +123,10 @@ def test_a_path_without_an_object_frees_nothing_and_goes_along() -> None:
 async def test_an_add_during_the_listing_is_no_stray() -> None:
     """The listing may see an object that the catalog named only after it began. Counted as a stray, it would cost paths."""
 
-    class Listed:
-        async def listing(self) -> AsyncGenerator[tuple[str, int]]:
-            yield "nar/a", BLOCK
-            yield "nar/new", 2 * BLOCK
+    class Bucket:
+        async def listing(self) -> AsyncGenerator[Listed]:
+            yield Listed("nar/a", BLOCK, 0.0)
+            yield Listed("nar/new", 2 * BLOCK, 0.0)
 
     sums = iter([(1, BLOCK), (2, 3 * BLOCK), (2, 3 * BLOCK), (1, BLOCK)])
 
@@ -133,7 +134,7 @@ async def test_an_add_during_the_listing_is_no_stray() -> None:
         async def usage(self) -> tuple[int, int]:
             return next(sums)
 
-    meter = BucketMeter(Listed())  # type: ignore[arg-type]  # only the listing is asked
+    meter = BucketMeter(Bucket())  # type: ignore[arg-type]  # only the listing is asked
     db = SimpleNamespace(bucket_nar=Catalog())
     # An add, then a delete, between the two readings of the catalog.
     assert [await meter.measure(db) for _ in range(2)] == [0, 0]  # type: ignore[arg-type]  # one query
@@ -141,8 +142,8 @@ async def test_an_add_during_the_listing_is_no_stray() -> None:
 
 async def test_a_listing_that_fails_keeps_the_last_answer(tmp_path: Path) -> None:
     class Broken:
-        async def listing(self) -> AsyncGenerator[tuple[str, int]]:
-            yield "log/a", BLOCK
+        async def listing(self) -> AsyncGenerator[Listed]:
+            yield Listed("log/a", BLOCK, 0.0)
             raise BucketFault("the second page failed")
 
     async with _lab(tmp_path) as (engine, _cache):

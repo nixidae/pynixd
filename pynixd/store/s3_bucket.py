@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
     from botocore.credentials import Credentials
 
+    from pynixd_store.bucket_content import Listed
     from pynixd_store.source import Source
 
     from ..config import NarCompression
@@ -239,11 +240,11 @@ class S3Bucket:
     async def names(self, prefix: str = "", *, page_size: int | None = None) -> AsyncIterator[str]:
         """The name of every object whose name starts with *prefix*, in key order (:meth:`listing`)."""
         async with contextlib.aclosing(self.listing(prefix, page_size=page_size)) as objects:
-            async for name, _size in objects:
-                yield name
+            async for found in objects:
+                yield found.name
 
-    async def listing(self, prefix: str = "", *, page_size: int | None = None) -> AsyncGenerator[tuple[str, int]]:
-        """The name and size of every object whose name starts with *prefix*, a ``ListObjectsV2`` page at a time.
+    async def listing(self, prefix: str = "", *, page_size: int | None = None) -> AsyncGenerator[Listed]:
+        """Every object whose name starts with *prefix*, a ``ListObjectsV2`` page at a time.
 
         *page_size* is ``max-keys``; ``None`` is the bucket's own, 1000 on S3 and R2.
         """
@@ -260,8 +261,8 @@ class S3Bucket:
                 keys, token = list_page(page)
             except (ValueError, ElementTree.ParseError) as e:
                 raise CacheFault(f"'{self.label}' answered no listing: {page[:200]!r}") from e
-            for key, size in keys:
-                yield key.removeprefix(self.prefix), size
+            for found in keys:
+                yield found._replace(name=found.name.removeprefix(self.prefix))
             if token is None:
                 return
 

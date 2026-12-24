@@ -685,7 +685,17 @@ GC_STORE_CAPACITY_BYTES = Gauge(
 
 GC_BUCKET_STRAY_BYTES = Gauge(
     "pynixd_gc_bucket_stray_bytes",
-    "Bytes in the store's bucket that no path names, such as build logs; the collector cannot free them",
+    "Bytes in the store's bucket that no path names, such as build logs",
+)
+
+GC_BUCKET_LOG_BYTES = Gauge(
+    "pynixd_gc_bucket_log_bytes",
+    "Bytes of build logs in the store's bucket, a part of pynixd_gc_bucket_stray_bytes",
+)
+
+GC_BUCKET_LOGS_DELETED = Counter(
+    "pynixd_gc_bucket_logs_deleted_total",
+    "Build logs deleted from the store's bucket after their derivation and all it built left the store",
 )
 
 

@@ -37,7 +37,7 @@ from compression import zstd as stdlib_zstd
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.store_dir import store_dir, store_dir as default_store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
-from pynixd_store.bucket_content import StoredFile
+from pynixd_store.bucket_content import Listed, StoredFile
 from pynixd_store.build_trace import parse_build_trace_value
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.errors import BucketObjectDamaged
@@ -512,8 +512,8 @@ class BinaryCacheStore(Store):
         """Whether the cache has file *name* now; :exc:`CacheFault` when it cannot say."""
         return await self._has_file(name)
 
-    def listing(self) -> AsyncGenerator[tuple[str, int]]:
-        """The name and size of every file of the cache, for a :class:`BucketMeter`. Raises :exc:`CacheFault`."""
+    def listing(self) -> AsyncGenerator[Listed]:
+        """Every file of the cache, for a :class:`BucketMeter`. Raises :exc:`CacheFault`."""
         raise CacheFault(f"{self.store_id} cannot list its files", status=403)
 
     async def put_log(self, drv: str, log: bytes) -> None:

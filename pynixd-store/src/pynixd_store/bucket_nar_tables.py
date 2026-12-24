@@ -101,3 +101,10 @@ class BucketNarTables:
             params = {"paths": session.sql.codec.path_set(paths)}
             rows = await session.fetchall(session.sql.bucket_nar.holders, params)
         return {str(row[0]): HeldObject(str(row[1]), int(row[2]), int(row[3])) for row in rows}
+
+    async def used_logs(self, drvs: Iterable[str]) -> set[str]:
+        """The derivations of *drvs* whose build log the store has a use for: valid, or the deriver of a valid path."""
+        async with self._db.connection() as session:
+            params = {"drvs": session.sql.codec.path_set(drvs)}
+            rows = await session.fetchall(session.sql.bucket_nar.used_logs, params)
+        return {str(row[0]) for row in rows}

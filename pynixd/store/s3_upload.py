@@ -12,12 +12,14 @@ import hashlib
 import lzma
 import math
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Protocol
 from xml.etree import ElementTree
 
 import zstandard as zstd
 
+from pynixd_store.bucket_content import Listed
 from pynixd_store.signing import nar_hash_for_a_fingerprint
 from pynixd_store.utils import nix32_encode
 
@@ -185,11 +187,16 @@ def upload_id(body: bytes) -> str:
     return found
 
 
-def list_page(body: bytes) -> tuple[list[tuple[str, int]], str | None]:
-    """Each key and its size in one ``ListObjectsV2`` answer, and the token of the next page; ``None`` on the last page."""
+def _timestamp(text: str | None) -> float:
+    """An S3 ``LastModified`` in seconds; infinity for none, so that nothing reads the object as old."""
+    return datetime.fromisoformat(text).timestamp() if text else math.inf
+
+
+def list_page(body: bytes) -> tuple[list[Listed], str | None]:
+    """Each object in one ``ListObjectsV2`` answer, named by its key, and the token of the next page; ``None`` on the last page."""
     root = ElementTree.fromstring(body)
     keys = [
-        (key, int(_child_text(child, "Size") or 0))
+        Listed(key, int(_child_text(child, "Size") or 0), _timestamp(_child_text(child, "LastModified")))
         for child in root
         if _local(child.tag) == "Contents" and (key := _child_text(child, "Key"))
     ]

@@ -39,7 +39,7 @@ async def _nix(*args: str) -> str:
 
 async def _held(bucket: S3Bucket) -> int:
     """The bytes the bucket itself lists, as a quota counts them."""
-    return sum([footprint(size) async for _name, size in bucket.listing()])
+    return sum([footprint(found.size) async for found in bucket.listing()])
 
 
 async def test_a_bucket_over_the_high_watermark_is_collected_to_the_low_one(

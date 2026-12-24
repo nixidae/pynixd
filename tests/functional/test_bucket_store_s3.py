@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
 import anyio.to_thread
 import pytest
 
@@ -18,7 +19,7 @@ from nix_daemon_protocol.nar_hash import NARHash
 from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.store_path import StorePath
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
-from pynixd import Server
+from pynixd import Server, bucket_logs
 from pynixd.config import S3BinaryCacheSpec
 from pynixd.store import S3BinaryCacheStore
 from pynixd.store.bucket_store import BucketStore
@@ -143,3 +144,69 @@ async def test_a_build_log_goes_to_the_s3_bucket(tmp_path: Path, monkeypatch: py
     assert (first, second) == ("building\ndone\n", "again\n")
     assert names == {"nix-cache-info", f"log/{drv}"}
     assert not any((tmp_path / "central").rglob("*.bz2"))
+
+
+async def _logs(cache: S3BinaryCacheStore) -> set[str]:
+    # Not `names("log/")`: moto decodes the `%2F` of a query before it checks the signature, and answers 403.
+    return {name async for name in cache.bucket.names() if name.startswith("log/")}
+
+
+async def test_a_log_no_path_needs_moves_to_the_cold_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The daemon's own listing deletes the log of a derivation the store lacks, and `nix log` reads the copy."""
+    monkeypatch.setattr(bucket_logs, "LOG_GRACE", -60.0)
+    src = tmp_path / "src"
+    expression = 'name: derivation { inherit name; system = "none"; builder = "none"; }'
+    kept, gone = [
+        await _nix("eval", "--store", str(src), "--raw", "--expr", f'(({expression}) "{name}").drvPath')
+        for name in ("kept", "gone")
+    ]
+    key = tmp_path / "bucket.sec"
+    key.write_text(await _nix("key", "generate-secret", "--key-name", "bucket-s3"))  # noqa: ASYNC240 -- test setup
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache", buckets=("cache", "cold")) as server:
+
+        def spec(bucket: str, *, gc_cold: bool = False) -> S3BinaryCacheSpec:
+            return S3BinaryCacheSpec(
+                bucket=bucket,
+                endpoint=server.endpoint,
+                region="us-east-1",
+                addressing_style="path",
+                secret_key=key,
+                key_write_interval=0,
+                gc_cold=gc_cold,
+            )
+
+        store = BucketStore(
+            make_test_spec(
+                store_id="local",
+                store_path=tmp_path / "central",
+                no_probe=True,
+                managed=True,
+                gc_allow_execute=True,
+                bucket_capacity=10**9,
+                bucket=spec("cache"),
+            )
+        )
+        cold = spec("cold", gc_cold=True).to_store("cold")
+        cache = store.bucket
+        assert isinstance(cache, S3BinaryCacheStore)
+        assert isinstance(cold, S3BinaryCacheStore)
+        with tempfile.TemporaryDirectory(prefix="pynixd-bucket-") as directory:
+            sock = Path(directory) / "sock"
+            async with Server(
+                stores={StoreId("local"): store, StoreId("cold"): cold},
+                unix_path=sock,
+                ssh_port=None,
+                http_port=None,
+                gc_bucket_list_interval=0.2,
+            ):
+                await _nix("copy", "--no-check-sigs", "--from", str(src), "--to", f"unix://{sock}", kept)
+                for drv in (kept, gone):
+                    await store.engine.add_build_log(StorePath(path=drv).name, f"built {drv}\n".encode())
+                with anyio.fail_after(60):
+                    # Polled: the listing is the daemon's own, and it tells no client.
+                    while await cache.has_file(f"log/{StorePath(path=gone).name}"):
+                        await anyio.sleep(0.1)
+                assert await _logs(cache) == {f"log/{StorePath(path=kept).name}"}
+                assert await _logs(cold) == {f"log/{StorePath(path=gone).name}"}
+        uri = f"s3://cold?endpoint={server.endpoint}&region=us-east-1&addressing-style=path"
+        assert await _nix("log", "--store", uri, gone) == f"built {gone}"
