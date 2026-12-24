@@ -20,6 +20,7 @@ import math
 import os
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Final
 
 import anyio
@@ -126,21 +127,24 @@ class AutoGC:
         self._last_check = -math.inf
         self._avail_after_gc: float = math.inf
         self._running: anyio.Event | None = None
+        # The reading of the free space yields: two checks at once would each start a collection, and free twice.
+        self._deciding = anyio.Lock()
 
     async def check(self, settings: AutoGCSettings, overrides: Mapping[str, str], *, wait: bool) -> None:
         """``autoGC(sync)``: start a collection when one is due, and with *wait* wait for a running one."""
-        running = self._running
-        if running is None:
-            now = self._clock()
-            if now < self._last_check + settings.check_interval:
-                return
-            avail = await self._free()
-            self._last_check = now
-            to_free = bytes_to_free(settings, avail, self._avail_after_gc)
-            if to_free is None:
-                return
-            running = self._running = anyio.Event()
-            self._spawn(lambda: self._run(to_free, overrides, running))
+        async with self._deciding:
+            running = self._running
+            if running is None:
+                now = self._clock()
+                if now < self._last_check + settings.check_interval:
+                    return
+                avail = await self._free()
+                self._last_check = now
+                to_free = bytes_to_free(settings, avail, self._avail_after_gc)
+                if to_free is None:
+                    return
+                running = self._running = anyio.Event()
+                self._spawn(partial(self._run, to_free, overrides, running))
         if wait:
             await running.wait()
 

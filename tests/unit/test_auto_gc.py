@@ -8,6 +8,7 @@ left. These tests hold the same numbers.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 import anyio
@@ -191,6 +192,31 @@ async def test_one_collection_runs_and_an_import_waits_for_it() -> None:
             assert not waited.is_set()
             release.set()
             await waited.wait()
+
+    assert started == [1948]
+
+
+async def test_two_checks_at_once_start_one_collection() -> None:
+    """A build's own check and the import of its output meet in the reading of the free space: Nix holds a lock."""
+    started: list[int] = []
+
+    async def read() -> int:
+        await anyio.lowlevel.checkpoint()
+        return 100
+
+    async def collect(max_freed: int, overrides: Mapping[str, str]) -> None:
+        started.append(max_freed)
+
+    async with anyio.create_task_group() as tg:
+
+        def spawn(fn: Callable[[], Awaitable[None]]) -> None:
+            tg.start_soon(_awaited, fn)
+
+        auto = AutoGC(free=read, collect=collect, spawn=spawn, clock=_Clock())
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as checks:
+                for wait in (False, True, True):
+                    checks.start_soon(partial(auto.check, GC_AUTO, {}, wait=wait))
 
     assert started == [1948]
 
