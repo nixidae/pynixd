@@ -1058,6 +1058,7 @@ class EngineStore(Store):
         self.engine.hashes_self_reference_positions = hashes_self_reference_positions(self.host.nix_version)
         self._optimises = (await self.engine.settings()).auto_optimise_store
         if self.engine.writes and self.engine.writable and self.engine.db.active and not self.storage.read_only:
+            self._share_bucket_locks()
             await self._check_unclean_stop()
             self._marker_lock = anyio.Lock()
             self._background.spawn(self._heartbeat)
@@ -1065,6 +1066,18 @@ class EngineStore(Store):
         sandbox = self.sandbox_builder
         if sandbox is not None and self._probes_own_builder():
             self.host.feature_matrix = await sandbox.probe()
+
+    def _share_bucket_locks(self) -> None:
+        """A second pynixd on this bucket, during a hand-over, waits for the path locks of this one (nixidae/nixidae#2154)."""
+        content = self.engine.content
+        if not isinstance(content, BucketContent):
+            return
+        shared = self.engine.db.backend.shared_locks()
+        if shared is None:
+            log.warning("bucket_path_locks_not_shared", store_id=str(self.store_id))
+            return
+        shared.start(self._background)
+        content.share_locks(shared)
 
     async def _check_unclean_stop(self) -> None:
         """After a run with no clean stop, the paths it registered last are hashed again (:mod:`pynixd_store.unclean`)."""

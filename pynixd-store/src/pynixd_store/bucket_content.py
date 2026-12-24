@@ -13,7 +13,8 @@ An add goes in this order, each step before the commit that a refusal must not f
 5. the rows of Nix's tables, which make the path valid.
 
 Two paths with one NAR hash share one object. A path lock comes first, then the object's lock, so an add and a
-delete of the same object take turns. Both locks are in the process: one writer per bucket.
+delete of the same object take turns. During a hand-over two processes write one bucket, so each lock is also one
+that the store database gives every process (:meth:`BucketContent.share_locks`, docs/design/bucket-path-locks.md).
 
 Several instances on one store hold a lease (:attr:`BucketContent.lease`, docs/design/upgrade-handover.md, "The
 lease"). The epoch is then in each new NAR key, so a stale delete names no key a later holder wrote, and two paths
@@ -39,7 +40,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from . import build_log, optimise as hard_links, register
 from .bucket_nar_tables import BucketNar
 from .content import Attached, Placed
-from .database import DatabaseError
+from .database import DatabaseError, SharedLockLost
 from .drv_parser import parse_store_drv
 from .errors import BucketFault as BucketFault, BucketObjectDamaged, BucketObjectGone, NoFiles as NoFiles
 from .hintfmt import magenta
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
     from .drv_parser import Derivation
     from .engine import Report
     from .payload import Payload
+    from .shared_locks import SharedLocks
     from .source import Source
     from .store_layout import StoreLayout
 
@@ -187,9 +189,23 @@ class BucketContent(Attached):
         #: The instance's lease when several share the store; ``None`` for one instance alone.
         self.lease: BucketLease | None = None
 
+    async def _still_held(self, what: str, *keys: str) -> None:
+        """Raise :exc:`SharedLockLost` when this process lost a lock of *keys*: the write would race another process.
+
+        Asked just before the write. A request already sent when the lock goes is not covered: only an epoch in the
+        key covers that (docs/design/bucket-path-locks.md, "A lost lock").
+        """
+        for key in keys:
+            if not await self.locks.holds(key):
+                raise SharedLockLost(f"store {self._name}: {what} of {key}: this process lost the shared lock")
+
     @asynccontextmanager
-    async def _fenced(self, what: str) -> AsyncIterator[None]:
-        """A delete or a narinfo put: only with time left on the lease, and no longer than that."""
+    async def _fenced(self, what: str, *held: str) -> AsyncIterator[None]:
+        """A delete or a narinfo put: only with time left on the lease, and no longer than that.
+
+        A delete also only while this process still holds the locks of *held*.
+        """
+        await self._still_held(what, *held)
         lease = self.lease
         if lease is None:
             yield
@@ -317,20 +333,29 @@ class BucketContent(Attached):
         nar = await db.bucket_nar.find(path)
         if nar is None:
             return 0
-        async with self._fenced("a narinfo delete"):
+        async with self._fenced("a narinfo delete", path):
             await self.bucket.delete_file(f"{path.rsplit('/', 1)[-1][:32]}.narinfo")
         async with self.locks.hold(nar.url):
             freed = 0
             if not await db.bucket_nar.sharers(nar.url, path):
-                async with self._fenced("an object delete"):
+                async with self._fenced("an object delete", path, nar.url):
                     await self.bucket.delete_file(nar.url)
                 freed = nar.file_size or 0
+            await self._still_held("a row removal", path, nar.url)
             await db.bucket_nar.forget(path)
         return freed
 
     def hold(self, path: str) -> AbstractAsyncContextManager[None]:
-        """*path*'s lock in this process: one pynixd writes a bucket."""
+        """*path*'s lock, in this process and, once :meth:`share_locks` ran, in every process on the database."""
         return self.locks.hold(path)
+
+    def share_locks(self, shared: SharedLocks) -> None:
+        """Take *shared* after each lock of this process, so a second process on the same bucket waits for it."""
+        self.locks.shared = shared
+
+    @property
+    def shares_locks(self) -> bool:
+        return self.locks.shared is not None
 
     @asynccontextmanager
     async def put(
@@ -382,9 +407,11 @@ class BucketContent(Attached):
             except BaseException:
                 # A stream refused before its last byte committed no object, so the row goes. Past that byte the
                 # object may be in the bucket: the row stays for the sweep, which counts the object's sharers.
+                # With the lock lost, the row may be another process's add now: the sweep takes it later.
                 if not valid and (reader is None or reader.checked is None):
                     with anyio.CancelScope(shield=True):
-                        await db.bucket_nar.forget(path)
+                        if await self.locks.holds(path) and await self.locks.holds(url):
+                            await db.bucket_nar.forget(path)
                 raise
             await db.bucket_nar.stored(path, nar)
             added = {path: checked.drv} if checked.drv is not None else {}
@@ -392,8 +419,12 @@ class BucketContent(Attached):
         if old is not None and old.url != url:
             async with self.locks.hold(old.url):
                 if not await db.bucket_nar.sharers(old.url, path):
-                    async with self._fenced("an object delete"):
-                        await self.bucket.delete_file(old.url)
+                    try:
+                        async with self._fenced("an object delete", old.url):
+                            await self.bucket.delete_file(old.url)
+                    except SharedLockLost:
+                        # The path is registered: the add stands, and the old object stays as a stray.
+                        log.warning("bucket_old_object_kept", store_id=self._name, url=old.url, exc_info=True)
 
     async def _check_references(self, info: ValidPathInfo) -> None:
         """Each reference but the path itself is valid. Registration refuses it in the same words, but later."""
@@ -411,6 +442,8 @@ class BucketContent(Attached):
             raise BucketFault(f"store {self._name} names no NAR object for '{magenta(info.path)}'")
         async with self._fenced("a narinfo put"):
             await self.bucket.publish_narinfo(info, nar)
+        # The registration comes next: with the lock lost, the other process's sweep may remove the row and the object.
+        await self._still_held("a registration", str(info.path))
 
     async def signed(self, path: str, sigs: Iterable[Signature], merge: Callable[[], Awaitable[bool]]) -> bool:
         """The narinfo with the merged signatures, then the merge, under the path's lock.

@@ -1,8 +1,8 @@
-"""Path locks held in this process, for a store with no files on disk to ``flock`` (nixidae/nixidae#1843).
+"""Path locks for a store with no files on disk to ``flock`` (nixidae/nixidae#1843).
 
 ``add.PathLock`` locks ``<path>.lock`` with ``flock``, which every Nix on the machine honours. A store kept in a bucket
-has no such file. With one writer per bucket, the writer's own process is the only one that adds, so a lock in
-the process is enough. A second writer needs a lock in the database instead.
+has no such file. A lock in the process queues its own tasks; during a hand-over a second process writes the same
+bucket, so :attr:`PathLocks.shared` then adds a lock that the store database gives (:mod:`pynixd_store.shared_locks`).
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ import anyio
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from .shared_locks import SharedLocks
+
 
 @dataclass(slots=True)
 class _Held:
@@ -28,6 +30,8 @@ class PathLocks:
 
     def __init__(self) -> None:
         self._held: dict[str, _Held] = {}
+        #: The lock other processes see, taken after this process's own and let go before it; ``None`` for none.
+        self.shared: SharedLocks | None = None
 
     @asynccontextmanager
     async def hold(self, path: str) -> AsyncIterator[None]:
@@ -36,14 +40,22 @@ class PathLocks:
         held.users += 1
         try:
             async with held.lock:
-                yield
+                if self.shared is None:
+                    yield
+                else:
+                    async with self.shared.hold(path):
+                        yield
         finally:
             held.users -= 1
             if not held.users:
                 del self._held[path]
 
+    async def holds(self, path: str) -> bool:
+        """Whether this process still holds *path*'s shared lock; always with none to lose."""
+        return self.shared is None or await self.shared.holds(path)
+
     def __contains__(self, path: str) -> bool:
-        """Whether a task holds *path* or waits for it."""
+        """Whether a task of this process holds *path* or waits for it."""
         return path in self._held
 
     def __len__(self) -> int:

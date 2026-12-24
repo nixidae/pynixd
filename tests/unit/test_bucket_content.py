@@ -24,12 +24,13 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.nar import NarRegular, write_nar
 from pynixd_store.add import AddError
-from pynixd_store.bucket_content import BucketContent, Listed, NoFiles, StoredFile, epoch_key
+from pynixd_store.bucket_content import BucketContent, Listed, NarBucket, NoFiles, StoredFile, epoch_key
 from pynixd_store.build_log import BuildLogError, log_path
 from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.content import PutOptions
 from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
+from pynixd_store.database import DatabaseError, SharedLockLost
 from pynixd_store.engine import StoreEngine
 from pynixd_store.errors import BucketFault, BucketObjectGone
 from pynixd_store.hintfmt import magenta
@@ -37,6 +38,7 @@ from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.payload import Nar
 from pynixd_store.register import RegistrationError
+from pynixd_store.shared_locks import FileSharedLocks
 from pynixd_store.signing import SecretKey, sign_path_info
 from pynixd_store.source import Pieces
 from pynixd_store.store_layout import StoreLayout
@@ -52,6 +54,7 @@ if TYPE_CHECKING:
     from pynixd_store.bucket_nar_tables import BucketNar
     from pynixd_store.source import Source
 
+ENTERS = 5.0
 HELLO = "/nix/store/" + "1" * 32 + "-hello"
 TWIN = "/nix/store/" + "2" * 32 + "-twin"
 CONFIG: dict[str, Any] = {
@@ -805,3 +808,200 @@ async def test_a_delete_with_too_little_lease_left_touches_nothing(tmp_path: Pat
         content.lease = _Lease(taken=1, left=6.0)
         assert await engine.delete_store_path(StorePath(path=HELLO).name) > 0
         assert _objects(cache) == []
+
+
+@asynccontextmanager
+async def _two_processes(tmp_path: Path, *, shared: bool) -> AsyncIterator[tuple[StoreEngine, StoreEngine]]:
+    """Two engines on one bucket and one database, as the old and the new process of a hand-over.
+
+    With *shared* each takes the database's shared path locks, as :meth:`EngineStore.start` sets them up.
+    """
+    async with _lab(tmp_path) as (first, cache):
+        second = StoreEngine(
+            first.layout,
+            writes=True,
+            read_config=_config,
+            on_change=lambda _: None,
+            name="bucket",
+            content=BucketContent(first.layout, cache, name="bucket"),
+        )
+        async with await LocalStoreDB.open(first.layout) as second.db:
+            if shared:
+                for engine in (first, second):
+                    locks = engine.db.backend.shared_locks()
+                    assert locks is not None
+                    _content(engine).share_locks(locks)
+            yield first, second
+
+
+@pytest.mark.parametrize(("shared", "removed"), [(True, []), (False, [HELLO])], ids=["shared", "control"])
+async def test_a_second_process_s_add_waits_for_the_first_s_upload(
+    tmp_path: Path, *, shared: bool, removed: list[str]
+) -> None:
+    """nixidae/nixidae#2154: the second add took the first one's ``intended`` row for one that stopped, and removed it.
+
+    Control: with in-process locks only, the second add removes the row while the first still uploads.
+    """
+    nar = _nar(b"uploaded by one process while the other adds it\n")
+    async with _two_processes(tmp_path, shared=shared) as (first, second):
+        info = await _info(HELLO, nar)
+        uploading, finish = anyio.Event(), anyio.Event()
+        errors: list[Exception] = []
+
+        async def stalled() -> AsyncIterator[bytes]:
+            yield nar[:8]
+            uploading.set()
+            await finish.wait()
+            yield nar[8:]
+
+        async def add(engine: StoreEngine, source: AsyncIterator[bytes]) -> None:
+            try:
+                await engine.add_to_store(info, Nar(Pieces(source)), repair=False)
+            except Exception as ex:  # noqa: BLE001 -- the control's adds may fail; the test reads what they did
+                errors.append(ex)
+
+        seen: list[str] = []
+        remove_locked = _content(second).remove_locked
+
+        async def spied(path: str) -> int:
+            seen.append(path)
+            return await remove_locked(path)
+
+        _content(second).remove_locked = spied  # type: ignore[method-assign]  # the test records the removal
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(add, first, stalled())
+            await uploading.wait()
+            tg.start_soon(add, second, _pieces(nar))
+            # The second add waits on a lock the other process holds: no event says it reached the wait.
+            await anyio.sleep(0.5)
+            removed_while_uploading = list(seen)
+            finish.set()
+        assert removed_while_uploading == removed
+        if shared:
+            assert errors == []
+            assert await second.is_valid_path_uncached(HELLO)
+            assert await _read(second, HELLO) == nar
+
+
+class _Losable(FileSharedLocks):
+    """A lost PostgreSQL session, modelled on a file: :meth:`lose` frees the locks at once, :meth:`notice` cancels
+    the holders later, as the ping does. Found by review (nixidae/nixidae#2154)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.scopes: list[anyio.CancelScope] = []
+
+    @asynccontextmanager
+    async def hold(self, key: str) -> AsyncIterator[None]:
+        scope = anyio.CancelScope()
+        async with super().hold(key):
+            self.scopes.append(scope)
+            with scope:
+                yield
+        if scope.cancel_called:
+            raise SharedLockLost(key)
+
+    async def lose(self) -> None:
+        await self.close()
+
+    def notice(self) -> None:
+        for scope in self.scopes:
+            scope.cancel()
+
+
+@asynccontextmanager
+async def _losing(tmp_path: Path) -> AsyncIterator[tuple[StoreEngine, StoreEngine, _Losable]]:
+    async with _two_processes(tmp_path, shared=False) as (first, second):
+        losable = _Losable(tmp_path / "bucket.locks")
+        _content(first).share_locks(losable)
+        _content(second).share_locks(FileSharedLocks(tmp_path / "bucket.locks"))
+        yield first, second, losable
+
+
+async def test_an_add_that_lost_its_lock_removes_no_row_of_the_next_holder(tmp_path: Path) -> None:
+    """The cancelled add's cleanup removed the row the other process's add had written since."""
+    nar = _nar(b"uploaded by one process while the other adds it\n")
+    async with _losing(tmp_path) as (first, second, losable):
+        info = await _info(HELLO, nar)
+        first_up, second_up, second_go = anyio.Event(), anyio.Event(), anyio.Event()
+
+        async def stalled(up: anyio.Event, go: anyio.Event) -> AsyncIterator[bytes]:
+            yield nar[:8]
+            up.set()
+            await go.wait()
+            yield nar[8:]
+
+        async def first_add() -> None:
+            with pytest.raises(SharedLockLost):
+                await first.add_to_store(info, Nar(Pieces(stalled(first_up, anyio.Event()))), repair=False)
+
+        async def second_add() -> None:
+            await second.add_to_store(info, Nar(Pieces(stalled(second_up, second_go))), repair=False)
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(first_add)
+            await first_up.wait()
+            await losable.lose()
+            tg.start_soon(second_add)
+            await second_up.wait()
+            losable.notice()
+            # The first add's cleanup runs at its next step: no event says when.
+            await anyio.sleep(0.3)
+            row = await second.db.bucket_nar.find(HELLO)
+            second_go.set()
+        assert row is not None
+        assert await _read(second, HELLO) == nar
+
+
+class _StallsAfter:
+    """A bucket that stops after a narinfo delete until *go*: the lock goes before the next request starts."""
+
+    def __init__(self, bucket: NarBucket, at: anyio.Event, go: anyio.Event) -> None:
+        self._bucket, self._at, self._go = bucket, at, go
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401 -- every other call goes to the bucket as it is
+        return getattr(self._bucket, name)
+
+    async def delete_file(self, name: str) -> None:
+        await self._bucket.delete_file(name)
+        if name.endswith(".narinfo") and not self._at.is_set():
+            self._at.set()
+            await self._go.wait()
+
+
+@pytest.mark.parametrize("lost", [True, False], ids=["lost", "control"])
+async def test_a_delete_that_lost_its_lock_removes_no_object_of_a_valid_path(tmp_path: Path, *, lost: bool) -> None:
+    """The delete went on after its lock went, and removed the object and the row of the other process's add.
+
+    Control: with the lock kept, the add waits for the delete.
+    """
+    nar = _nar(b"deleted by one process while the other adds it\n")
+    async with _losing(tmp_path) as (first, second, losable):
+        info = await _info(HELLO, nar)
+        await _add(first, info, nar)
+        await first.db.nix.invalidate_path(HELLO)
+        at, go = anyio.Event(), anyio.Event()
+        content = _content(first)
+        content.bucket = _StallsAfter(content.bucket, at, go)  # type: ignore[assignment]  # a stand-in bucket
+
+        async def delete() -> None:
+            # A lost PostgreSQL session grants the next hold on a new connection, and `holds` refuses the delete
+            # (SharedLockLost); the closed file of this model refuses the hold itself (DatabaseError).
+            try:
+                await first.delete_store_path(StorePath(path=HELLO).name)
+            except DatabaseError:
+                assert lost
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(delete)
+            await at.wait()
+            if lost:
+                await losable.lose()
+                with anyio.fail_after(ENTERS):
+                    await _add(second, info, nar)
+            else:
+                tg.start_soon(_add, second, info, nar)
+            go.set()
+        await _add(second, info, nar)
+        assert await second.is_valid_path_uncached(HELLO)
+        assert await _read(second, HELLO) == nar

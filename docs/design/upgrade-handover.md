@@ -355,7 +355,7 @@ between pods: the input for HA on Kubernetes (nixidae/nixidae#1407).
 | GC lock (`collect.try_gc_lock_exclusive`) | orders two collectors | as Nix | yes |
 | Temporary roots (`temproots/<pid>`, the roots socket) | each process its own file; a collector reads every live file; a moved session's file goes to the successor with its lock | as Nix; `tests.upgrade` `owned-idle` | yes |
 | Path locks of a disk store (`add.PathLock`) | one writer per path | as Nix | yes |
-| Path locks of a bucket store (`PathLocks`) | in-process only, so two writers do not see each other | open: nothing refuses this hand-over, and the NixOS module sets `handover_path` for a bucket store too. `docs/guides/upgrades.md` says to turn it off | — (phase 2) |
+| Path locks of a bucket store (`PathLocks`) | each lock in the process, then one the store database gives both (`SharedLocks`: an advisory lock on PostgreSQL, an OFD lock on `db/bucket.locks` beside SQLite) | `bucket-path-locks.md`; an old main that says no `shared_locks` gets a restart instead | OFD lock |
 | Build users (`builder/users.py`) | one build per user | as Nix | yes |
 | Build cgroups (`build-<pid>-<n>`) | names hold the pid | safe; `owned-handover` checks the successor's builds stay out of `.control` | — |
 | Unclean-stop marker (`unclean.MARKER`) | the successor found the old process's heartbeat and checked the store as after a crash; the old process's clean stop removed the marker under the running successor | a successor skips the check (`EngineStore.predecessor_runs`); a draining process keeps the marker (`successor_runs`); each process writes its own temporary file | — |

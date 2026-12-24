@@ -799,7 +799,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
 
     The store database stays the authority: it names each path's NAR object (:mod:`pynixd_store.bucket_content`).
     The cache must write, so it names a :attr:`secret_key`, and pynixd signs each narinfo with it. pynixd manages the
-    store, and it builds nothing itself: a build runs on a remote builder. One pynixd writes a bucket.
+    store, and it builds nothing itself: a build runs on a remote builder. During a hand-over two pynixd write it,
+    and each path lock is one the store database gives both (docs/design/bucket-path-locks.md).
     """
 
     bucket_capacity: ByteSize | None = Field(default=None, gt=0)

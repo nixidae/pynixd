@@ -21,6 +21,8 @@ from psycopg_pool import AsyncConnectionPool
 
 from . import postgres_schema
 from .database import DatabaseError, LeaseLost, Params, Row
+from .postgres_errors import translated
+from .postgres_locks import PostgresSharedLocks
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Iterator
@@ -73,20 +75,6 @@ def _fenced(fence: Fence | None) -> Iterator[None]:
         if fence is not None:
             fence.lost(str(exc))
         raise
-
-
-@contextmanager
-def translated() -> Iterator[None]:
-    """psycopg's errors as :exc:`DatabaseError`; the pool's own (:exc:`PoolTimeout`, :exc:`PoolClosed`) are psycopg's too.
-
-    The fence trigger's refusal is :exc:`LeaseLost`.
-    """
-    try:
-        yield
-    except psycopg.Error as exc:
-        if exc.sqlstate == postgres_schema.LEASE_LOST_SQLSTATE:
-            raise LeaseLost(str(exc)) from exc
-        raise DatabaseError(str(exc)) from exc
 
 
 def _fenced_epoch(fence: Fence) -> int:
@@ -274,6 +262,7 @@ class PostgresBackend:
             name="pynixd-store",
             reset=_discard_temporary_tables,
         )
+        self._shared_locks: PostgresSharedLocks | None = None
 
     async def open(self) -> None:
         with translated():
@@ -281,7 +270,15 @@ class PostgresBackend:
 
     async def close(self) -> None:
         with anyio.CancelScope(shield=True):
+            if self._shared_locks is not None:
+                await self._shared_locks.close()
             await self._pool.close(timeout=_POOL_CLOSE_SECONDS)
+
+    def shared_locks(self) -> PostgresSharedLocks:
+        """Session advisory locks on a connection of their own (:mod:`pynixd_store.postgres_locks`)."""
+        if self._shared_locks is None:
+            self._shared_locks = PostgresSharedLocks(self.conninfo)
+        return self._shared_locks
 
     @asynccontextmanager
     async def connection(self) -> AsyncIterator[Session]:

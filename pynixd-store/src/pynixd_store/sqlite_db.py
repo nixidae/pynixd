@@ -19,6 +19,7 @@ import structlog
 
 from .database import DatabaseBusy, DatabaseError, Params, Row
 from .db_migrations import SchemaState, apply_migrations
+from .shared_locks import OFD_LOCKS, FileSharedLocks
 from .sql import SQLITE, Statements, nix as nix_sql
 
 if TYPE_CHECKING:
@@ -360,6 +361,7 @@ class SqliteBackend:
         self._idle_conns: list[aiosqlite.Connection] = []
         self._pool_lock = anyio.Lock()
         self._sem = anyio.Semaphore(max_conns)
+        self._shared_locks: FileSharedLocks | None = None
 
     @asynccontextmanager
     async def acquire_conn(self) -> AsyncIterator[aiosqlite.Connection]:
@@ -541,7 +543,17 @@ class SqliteBackend:
         )
         return True
 
+    def shared_locks(self) -> FileSharedLocks | None:
+        """OFD locks on ``bucket.locks`` beside the database file."""
+        if self.read_only or not OFD_LOCKS:
+            return None
+        if self._shared_locks is None:
+            self._shared_locks = FileSharedLocks(self.db_path.parent / "bucket.locks")
+        return self._shared_locks
+
     async def close(self) -> None:
+        if self._shared_locks is not None:
+            await self._shared_locks.close()
         async with self._pool_lock:
             for db in self._all_conns:
                 with suppress(Exception):

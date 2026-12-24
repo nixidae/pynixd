@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from .db_migrations import SchemaState
+    from .shared_locks import SharedLocks
     from .sql import Statements
     from .sqlite_db import SyncReader
 
@@ -30,6 +31,10 @@ class DatabaseBusy(DatabaseError):
 
 class LeaseLost(DatabaseError):
     """Another instance holds the lease now, or this one could not renew it before its local deadline."""
+
+
+class SharedLockLost(DatabaseError):
+    """The connection that held a shared path lock broke, so the body that held it was cancelled."""
 
 
 type Row = tuple[Any, ...]  # Any: a column's type is the schema's, and each caller unpacks its own statement.
@@ -132,6 +137,13 @@ class Backend(Protocol):
 
     async def checkpoint_wal(self) -> bool:
         """``True`` when a checkpoint ran; ``False`` when the engine or the database has none to run."""
+        ...
+
+    def shared_locks(self) -> SharedLocks | None:
+        """The path locks every process on this database sees, made at the first call and closed with the backend.
+
+        ``None`` when the engine has none here: a read-only database, or a platform without the lock it needs.
+        """
         ...
 
     async def close(self) -> None: ...

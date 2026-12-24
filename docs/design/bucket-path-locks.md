@@ -19,7 +19,8 @@ The maintainer chose a lock that both processes see, over a refused hand-over (2
 
 ## Design
 
-`BucketContent.locks` gets a second implementation of the same interface: `SharedPathLocks`.
+`PathLocks` takes a second lock after its own, `PathLocks.shared`: a `SharedLocks` (`shared_locks.py`) that the
+store database's backend makes (`Backend.shared_locks`), and `EngineStore` sets on a bucket store as it starts.
 
 - `hold(key)` takes the process-local lock first (the queue inside one process stays as it is), then the shared
   lock. Release is in the reverse order.
@@ -39,8 +40,8 @@ One mechanism per database engine, because the database is the one thing both pr
 
 | Engine | Lock | Crash | Wait |
 | --- | --- | --- | --- |
-| PostgreSQL | session advisory lock on one dedicated connection per process, key `hashtextextended(key, 0)` | the server ends the session, which frees its locks | `LISTEN pynixd_path_locks` first, then `pg_try_advisory_lock`, then wait for a `NOTIFY` (each release sends one) or a slow retry, as a dead session sends none |
-| SQLite | an OFD byte-range lock (`F_OFD_SETLK`) on `<state>/db/bucket.locks`, one byte at offset hash(key) mod 2^31 | the kernel frees an OFD lock when its file closes | `F_OFD_SETLK` again every 50 ms under `fail_after`: `fcntl` has no wait that a task can cancel |
+| PostgreSQL | session advisory lock on one dedicated connection per process, key `hashtextextended(key, 0)` | the server ends the session, which frees its locks | a second connection `LISTEN`s on `pynixd_path_locks` from the start; a waiter takes the wake event, then tries `pg_try_advisory_lock`, then waits for the event (each release sends a `NOTIFY`) or 5 s, as a dead session sends none |
+| SQLite | an OFD byte-range lock (`F_OFD_SETLK`) on `<state>/db/bucket.locks`, one byte at offset hash(key) mod 2^31 | the kernel frees an OFD lock when its file closes | `F_OFD_SETLK` again every 50 ms until the lock is free or the task is cancelled: `fcntl` has no wait that a task can cancel |
 
 - A hash collision makes two keys share one lock, and that only serializes work if the process counts. An OFD lock
   belongs to the open file, so a second key on the same byte in the same process gets it at once, and the release
@@ -52,22 +53,40 @@ One mechanism per database engine, because the database is the one thing both pr
 - The lock connection is outside the pool, as the lease's is. On PostgreSQL with a lease (no hand-over) the shared
   lock still runs: one round trip per add and delete, beside a NAR upload. A setting could turn it off there; not
   proposed until a measurement says it costs.
-- A lost lock connection (PostgreSQL restarts) cancels every body that holds a shared lock, and the connection
-  opens again. The adds fail, as they do anyway while the database is gone, and the GC loops live through it
+- A lost lock connection (PostgreSQL restarts) cancels every body that holds a shared lock, which raises
+  `SharedLockLost`, and the next lock opens the connection again. A loop of its own asks each connection that holds
+  a lock every 5 s, so a lost connection is seen within about 5 s plus a 10 s answer timeout. The adds fail, as they do anyway while the database is gone, and the GC loops live through it
   (bf2f3589). With a lease the process ends anyway, as the lease is lost too.
 
-## Open: the first hand-over from a release without shared locks
+## A lost lock
 
-The old binary holds in-process locks only, so the first hand-over to a binary with shared locks has the race of
-nixidae/nixidae#2154 once more. The old binary cannot learn to refuse. Two ways:
+The server frees a dead session's locks at once, and the process learns of it at its next ping. Between the two,
+a body went on without its lock (found by review, 2026-12-24): a delete removed the object and the row of the
+other process's add, and a cancelled add's cleanup removed the other process's row. So:
 
-- `pynixd handover` of the new binary refuses when the old process's answer does not say it takes shared locks (a
-  new field in the offer answer), and the unit restarts once. Every later hand-over overlaps.
-- Accept the race for that one upgrade, and say so in the release note.
+- `BucketContent` asks `holds` of each lock just before a narinfo delete, an object delete, a row removal and an
+  add's registration, on the lock connection, and raises `SharedLockLost` when the lock is gone. The sweep finishes
+  the work later. That is one more round trip per add and per delete step.
+- A cancelled add removes its row only while it still holds the path's and the object's locks.
+- A repair that lost the lock after its registration keeps the old object as a stray, and the add stands.
+- A request already sent when the lock goes is not covered: one bucket request, one row removal, or the
+  registration after its check. An epoch in
+  the key closes that gap for a store with a lease; a store without one accepts it.
+- The lock connection's statements run shielded, read to their answer: a cancelled try left the connection busy,
+  so the next statement lost every holder of the process, and a try the server had granted kept its lock.
+- The ping runs in a loop of its own, and both connections connect with a 10 s limit.
+
+## The first hand-over from a release without shared locks
+
+The old binary holds in-process locks only, so the first hand-over to a binary with shared locks would have the race
+of nixidae/nixidae#2154 once more. The old binary cannot learn to refuse, so the new one does (maintainer,
+2026-12-24): `Answer.shared_locks` says that the old main's bucket store shares its locks, and `pynixd handover` of
+a bucket store restarts the unit when the answer lacks it. That is one restart, at the first upgrade; every later
+hand-over overlaps. A store whose backend gives no shared lock (a platform without OFD locks) answers ``false`` too.
 
 ## Tests
 
-- Unit, both engines: two `SharedPathLocks` on one database exclude each other; a cancelled wait takes nothing; a
+- Unit, both engines: two `SharedLocks` on one database exclude each other; a cancelled wait takes nothing; a
   closed holder (connection or file) frees the lock; two keys on one SQLite byte stay exclusive across processes;
   a release between LISTEN and the try wakes the waiter.
 - Unit: the race itself. Process A starts an add (row `intended`, upload held on an event); process B's `put` of
