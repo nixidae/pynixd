@@ -406,3 +406,30 @@ async def test_the_answer_waits_for_the_deletion_of_that_path(tmp_path: Path) ->
                 await anyio.sleep(0.01)
         tg.cancel_scope.cancel()
     assert answered == [COLLECTOR_ACK]
+
+
+async def test_a_client_that_ends_with_its_answer_unread_ends_nothing(tmp_path: Path) -> None:
+    """The reset reached the task group of the collection: any local user could end each one."""
+    server = collect.RootsServer(STORE, _Lines().report)
+    path = tmp_path / "socket"
+    async with anyio.create_task_group() as tg:
+        await tg.start(server.serve, path)
+
+        def rude() -> None:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(5)
+                client.connect(str(path))
+                client.sendall(f"{STORE}/{HASH}-a\n".encode())
+                # The answer is in the buffer, and a close with unread bytes resets the connection.
+                client.recv(1, socket.MSG_PEEK)
+
+        with anyio.fail_after(10):
+            for _ in range(5):
+                await anyio.to_thread.run_sync(rude)
+            async with await anyio.connect_unix(path) as polite:
+                await polite.send(f"{STORE}/{'1' * 32}-b\n".encode())
+                assert await polite.receive(1) == COLLECTOR_ACK
+            # A cancel in the turn that brings the end of the stream fails in anyio's reader callback (nixidae/nixidae#1718).
+            await anyio.wait_all_tasks_blocked()
+        tg.cancel_scope.cancel()
+    assert server.temp_roots == {HASH, "1" * 32}

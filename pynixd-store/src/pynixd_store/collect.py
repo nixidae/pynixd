@@ -554,7 +554,15 @@ class RootsServer:
             while True:
                 try:
                     line = await lines.receive_until(b"\n", 65536)
-                except (anyio.EndOfStream, anyio.IncompleteRead, anyio.DelimiterNotFound, OSError):
+                except (
+                    anyio.EndOfStream,
+                    anyio.IncompleteRead,
+                    anyio.DelimiterNotFound,
+                    # A client that ends with its answer unread resets the connection. Raised, it would end the collection.
+                    anyio.BrokenResourceError,
+                    anyio.ClosedResourceError,
+                    OSError,
+                ):
                     return
                 base = store_base_name(line.decode(errors="replace"), self.store_dir)
                 if base is None:
