@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import pytest
 
+from pynixd_store import native
 from pynixd_store.add import add_dump
 from pynixd_store.content_address import Method
 from pynixd_store.payload import Nar
@@ -40,6 +41,33 @@ def _record_fsyncs(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> None:
         real_fsync(fd)
 
     monkeypatch.setattr(os, "fsync", fsync)
+    if (found := native.module) is None:
+        return
+    built = found
+
+    class Recorder:
+        """The extension, with each ``sync_tree`` noted: its fsyncs happen in Rust, past ``os.fsync``."""
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(built, name)
+
+        def sync_tree(self, path: Path, threads: int) -> tuple[int, int]:
+            events.append(f"sync_tree {path}")
+            counts: tuple[int, int] = built.sync_tree(path, threads)
+            return counts
+
+    monkeypatch.setattr(native, "module", Recorder())
+
+
+def _synced(events: list[str], wanted: Path) -> bool:
+    """Whether *wanted* had its own fsync, or sits under a tree ``sync_tree`` synced."""
+    for event in events:
+        kind, _, path = event.partition(" ")
+        if kind == "fsync" and path == str(wanted):
+            return True
+        if kind == "sync_tree" and (str(wanted) == path or str(wanted).startswith(path + "/")):
+            return True
+    return False
 
 
 def _wrap_commit(engine: StoreEngine, before: Callable[[], Awaitable[None]]) -> None:
@@ -69,9 +97,9 @@ async def test_a_durable_store_syncs_every_file_and_the_store_dir_before_the_row
         real = engine.layout.real_path(PATH)
 
     assert "commit" in events
-    synced = {event.removeprefix("fsync ") for event in events[: events.index("commit")]}
+    before = events[: events.index("commit")]
     for wanted in (real / "data", real / "bin" / "tool", real / "bin", real, real.parent):
-        assert str(wanted) in synced, f"{wanted} was not synced before the commit"
+        assert _synced(before, wanted), f"{wanted} was not synced before the commit"
 
 
 async def test_a_store_without_fsync_metadata_syncs_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

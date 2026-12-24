@@ -892,17 +892,25 @@ async def placement_for(
     )
 
 
-def recursive_sync(path: Path) -> None:
+def recursive_sync(path: Path) -> tuple[int, int]:
     """``recursiveSync`` (``file-system.cc:336``): each regular file under *path*, then each directory, the last visited
-    first. A symlink is not synced."""
+    first. A symlink is not synced. Returns how many files and directories it synced.
+
+    With the extension the files sync on several threads, then the directories: each ``fsync`` stands alone, and all
+    of them end before the path registers.
+    """
+    if (built := native.module) is not None:
+        counts: tuple[int, int] = built.sync_tree(path, native.threads())
+        return counts
     mode = os.lstat(path).st_mode
     if stat.S_ISREG(mode):
         _fsync(path, os.O_RDONLY)
-        return
+        return 1, 0
     if not stat.S_ISDIR(mode):
-        return
+        return 0, 0
     pending = [path]
     directories: list[Path] = []
+    files = 0
     while pending:
         current = pending.pop()
         with os.scandir(current) as entries:
@@ -911,9 +919,11 @@ def recursive_sync(path: Path) -> None:
                     pending.append(current / entry.name)
                 elif entry.is_file(follow_symlinks=False):
                     _fsync(current / entry.name, os.O_RDONLY)
+                    files += 1
         directories.append(current)
     for directory in reversed(directories):
         _fsync(directory, os.O_RDONLY | os.O_DIRECTORY)
+    return files, len(directories)
 
 
 def sync_store_path(path: Path) -> None:

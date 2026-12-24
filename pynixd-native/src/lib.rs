@@ -5,6 +5,7 @@
 //! (nixidae/nixidae#2153).
 
 mod nar;
+mod sync;
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -264,5 +265,27 @@ mod _native {
             nar::hash(&pieces, &mut vec![0u8; CHUNK])
         })?;
         Ok((digest.to_vec(), size))
+    }
+
+    /// ``recursiveSync`` (``file-system.cc:336``) as ``pynixd_store.add.recursive_sync`` does it: each regular file
+    /// under *path*, then each directory, on up to *threads* threads with the GIL released. A symlink is not
+    /// opened. Returns how many files and directories it synced.
+    #[pyfunction]
+    fn sync_tree(py: Python<'_>, path: PathBuf, threads: usize) -> PyResult<(usize, usize)> {
+        let counts = py.detach(|| {
+            let (files, directories) = sync::walk(&path)?;
+            for result in in_parallel(files.len(), threads, |index, _| {
+                sync::fsync(&files[index], false)
+            }) {
+                result?;
+            }
+            for result in in_parallel(directories.len(), threads, |index, _| {
+                sync::fsync(&directories[index], true)
+            }) {
+                result?;
+            }
+            Ok::<_, Failure>((files.len(), directories.len()))
+        })?;
+        Ok(counts)
     }
 }

@@ -2,6 +2,6 @@
 
 from __future__ import annotations
 
-from ._native import link_names, nar_hash, scan_references
+from ._native import link_names, nar_hash, scan_references, sync_tree
 
-__all__ = ["link_names", "nar_hash", "scan_references"]
+__all__ = ["link_names", "nar_hash", "scan_references", "sync_tree"]

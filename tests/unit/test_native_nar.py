@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pynixd_store import native
-from pynixd_store.add import _nar_hash
+from pynixd_store.add import _nar_hash, recursive_sync
 from pynixd_store.builder.refscan import HASH_LEN, RefScanner, runs, scan_for_references
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.store_path import StorePath
@@ -107,3 +107,27 @@ def test_a_fifo_is_refused_by_both(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             scan_for_references(root, _candidates({"0" * HASH_LEN}), threads=2)
         with pytest.raises(ValueError, match="has an unsupported type"):
             _nar_hash(root)
+
+
+@pytest.mark.parametrize("backend", ["native", "python"])
+def test_the_sync_reaches_every_file_and_directory(
+    tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``recursiveSync``: each regular file, then each directory; a symlink is not opened."""
+    if backend == "python":
+        monkeypatch.setattr(native, "module", None)
+    root = tmp_path / "out"
+    _tree(root, 0)
+    files = sum(1 for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+    directories = 1 + sum(1 for p in root.rglob("*") if p.is_dir() and not p.is_symlink())
+
+    assert recursive_sync(root) == (files, directories)
+
+
+@pytest.mark.parametrize("backend", ["native", "python"])
+def test_the_sync_raises_on_a_missing_path(tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if backend == "python":
+        monkeypatch.setattr(native, "module", None)
+
+    with pytest.raises(FileNotFoundError):
+        recursive_sync(tmp_path / "absent")

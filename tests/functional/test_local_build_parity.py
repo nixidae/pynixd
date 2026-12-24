@@ -29,6 +29,7 @@ from prometheus_client import REGISTRY
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.store import local_store_for
+from pynixd_store import native
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
 from tests._conftest import planner
@@ -1196,13 +1197,15 @@ async def _synced_writes(tmp_path: Path, route: Side) -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize("backend", ["python", "native"])
 async def test_fsync_store_paths_syncs_each_path_before_pynixd_registers_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
 ) -> None:
     """`recursiveSync` and `syncParent` before `registerValidPath` (`local-store.cc:1136`, `:1298`).
 
     Nix does not sync a build output (Lillecarl/nix#402); pynixd does. Each write stays in pynixd, its result is
-    the daemon's, and every file and directory of each new path is synced, its symlink not.
+    the daemon's, and every file and directory of each new path is synced, its symlink not. The extension syncs a
+    tree in Rust, past `os.fsync`, so with it the tree's `sync_tree` call stands for its files and directories.
     """
     synced: list[str] = []
     fsync = os.fsync
@@ -1212,6 +1215,23 @@ async def test_fsync_store_paths_syncs_each_path_before_pynixd_registers_it(
         fsync(fd)
 
     monkeypatch.setattr(os, "fsync", record)
+    if backend == "python":
+        monkeypatch.setattr(native, "module", None)
+    else:
+        found = native.module
+        assert found is not None, "the extension is not built"
+        built = found
+
+        class Recorder:
+            def __getattr__(self, name: str) -> object:
+                return getattr(built, name)
+
+            def sync_tree(self, path: Path, threads: int) -> tuple[int, int]:
+                counts: tuple[int, int] = built.sync_tree(path, threads)
+                synced.append(os.path.realpath(path))
+                return counts
+
+        monkeypatch.setattr(native, "module", Recorder())
     before = _all_fallthroughs()
     here = await _synced_writes(tmp_path, Side.pynixd)
     assert _all_fallthroughs() == before, "the daemon took a write of the pynixd route"
@@ -1223,7 +1243,10 @@ async def test_fsync_store_paths_syncs_each_path_before_pynixd_registers_it(
     for key in ("paths", "errors", "valid", "refs"):
         assert here[key] == there[key], (key, here[key], there[key])
     tree = str(real / here["paths"]["added"].rsplit("/", 1)[-1])
-    expected = [f"{tree}/top", f"{tree}/a/middle", f"{tree}/a/b/deep", f"{tree}/a/b", f"{tree}/a", tree, str(real)]
+    if backend == "python":
+        expected = [f"{tree}/top", f"{tree}/a/middle", f"{tree}/a/b/deep", f"{tree}/a/b", f"{tree}/a", tree, str(real)]
+    else:
+        expected = [tree, str(real)]
     assert [path for path in mine if path.startswith(tree) or path == str(real)][: len(expected)] == expected, mine
     assert f"{tree}/link" not in mine, mine
     for key in ("copied", "built"):
