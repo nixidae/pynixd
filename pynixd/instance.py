@@ -854,7 +854,8 @@ class Server:
                 "gc_target_over_watermark",
                 watermark=settings.gc_high_watermark,
                 target=target,
-                reason="the watermark starts a drive that the target ends at once: set gc_target_usage below it",
+                reason="a drive frees the gap from the watermark down to the target, and there is none: "
+                "set gc_target_usage below gc_high_watermark",
             )
         last_full = time.monotonic()
         idle_at: tuple[int, ...] | None = None
