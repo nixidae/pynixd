@@ -112,6 +112,7 @@ class Lease:
         self._taken: int | None = None
         self._deadline = -float("inf")
         self._refused: str | None = None
+        self._renewed: anyio.Event | None = None
 
     def remaining(self) -> float:
         """The seconds until the local deadline: negative when this instance holds no lease."""
@@ -254,6 +255,9 @@ class Lease:
                             raise LeaseLost(f"another instance took the lease of epoch {epoch}")
                         self._deadline = sent + self.timing.ttl
                         renewed = True
+                if renewed and self._renewed is not None:
+                    self._renewed.set()
+                    self._renewed = None
                 if not renewed:
                     self._lose()
                     raise LeaseLost(f"no renew of epoch {epoch} succeeded before the local deadline")
@@ -261,6 +265,12 @@ class Lease:
             if conn is not None:
                 with anyio.CancelScope(shield=True):
                     await conn.close()
+
+    async def renewed(self) -> None:
+        """Wait for the next renew that succeeds. A lost lease never wakes it: the daemon ends instead."""
+        if self._renewed is None:
+            self._renewed = anyio.Event()
+        await self._renewed.wait()
 
     def lost(self, reason: str) -> None:
         """The database refused a write: :meth:`keep` raises at its next wake. Safe from a worker thread."""

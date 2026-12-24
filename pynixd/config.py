@@ -656,6 +656,23 @@ class OverlaySpec(BaseModel):
     """``remount-hook``: run with the store directory after a delete under the upper layer."""
 
 
+class KubernetesRouteSpec(BaseModel):
+    """The holder steers selector-less Services to its pod: ``docs/design/kubernetes-ha-routing.md``.
+
+    The pod needs :attr:`PynixdSettings.pod_name`, :attr:`PynixdSettings.pod_ip` and
+    :attr:`PynixdSettings.pod_namespace` from the downward API, and a Role with ``endpointslices`` and ``leases``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    services: list[str] = Field(min_length=1)
+    """The Services the holder writes an EndpointSlice ``<service>-holder`` for."""
+    ports: dict[str, int] = Field(min_length=1)
+    """The ports of this pod, by the name each Service gives its port: a slice matches a Service's ports by name."""
+    lease_name: str | None = "pynixd"
+    """The Kubernetes Lease that mirrors the PostgreSQL lease, for ``kubectl get lease``. ``None`` writes none."""
+
+
 class LeaseSpec(BaseModel):
     """The lease of the active instance on a store database. Each instance of one store names the same periods."""
 
@@ -675,6 +692,8 @@ class LeaseSpec(BaseModel):
     """``False`` is a test's control: a write transaction sets the epoch and reads no lease."""
     local_deadline: bool = True
     """``False`` is a test's control: the instance writes and renews past its local deadline."""
+    kubernetes: KubernetesRouteSpec | None = None
+    """The holder points these Services at its own pod. ``None``: something else routes clients to the holder."""
 
     @model_validator(mode="after")
     def _check_the_periods(self) -> LeaseSpec:
@@ -2632,6 +2651,9 @@ class PynixdSettings(BaseSettings):
     pod_namespace: str | None = None
     """Must be the build pods' namespace: Kubernetes counts an owner in another namespace as absent, and
     deletes the pods it owns."""
+    pod_ip: str | None = None
+    """The address of :attr:`pod_name`: the lease holder writes it into its Services' EndpointSlices
+    (:class:`KubernetesRouteSpec`)."""
 
     admin_users: set[str] = Field(default_factory=set)
     """Deprecated: list the key in :attr:`ssh_admin_keys` instead.
@@ -2858,6 +2880,18 @@ class PynixdSettings(BaseSettings):
             raise ValueError(
                 f"pod_namespace {self.pod_namespace} is not provisioning.kubernetes.namespace {kubernetes.namespace}:"
                 " a build pod's owner in another namespace counts as absent, and Kubernetes deletes the pod"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _holder_route_pod(self) -> Self:
+        spec = self.stores.get(str(LOCAL_STORE_ID))
+        postgres = spec.postgres if isinstance(spec, LocalSocketStoreSpec) else None
+        if postgres is None or postgres.lease is None or postgres.lease.kubernetes is None:
+            return self
+        if missing := [name for name in ("pod_name", "pod_ip", "pod_namespace") if not getattr(self, name)]:
+            raise ValueError(
+                f"lease.kubernetes needs {', '.join(missing)} from the downward API: the holder writes its own address"
             )
         return self
 

@@ -43,6 +43,7 @@ from ._lazy import ssh_connection_lost
 from .bucket_logs import BuildLogSweep
 from .bucket_losses import BucketLossWatch
 from .config import (
+    LeaseSpec,
     LocalSocketStoreSpec,
     PynixdSettings,
 )
@@ -89,6 +90,7 @@ if TYPE_CHECKING:
     from .cold_tier import ColdUploader
     from .daemon_extensions.pynixd_collect_garbage import PynixdCollectGarbageResponse
     from .handover import Inherited, Offer, SessionState
+    from .holder_route import HolderRoute
     from .http_server import PynixdHttpServer
     from .provisioning.provider import Provider
     from .provisioning.provisioner import Provisioner
@@ -152,10 +154,14 @@ def failed_to_connect(exc: BaseException) -> bool:
     return isinstance(exc, (StoreUnreachable, ConnectionError, TimeoutError, socket.gaierror, *ssh_connection_lost()))
 
 
+def _lease_spec(settings: PynixdSettings) -> LeaseSpec | None:
+    spec = settings.stores.get(str(LOCAL_STORE_ID))
+    return spec.postgres.lease if isinstance(spec, LocalSocketStoreSpec) and spec.postgres is not None else None
+
+
 def _has_lease(settings: PynixdSettings) -> bool:
     """Whether the local store's PostgreSQL database names a lease: an HA pair, or one instance that holds it."""
-    spec = settings.stores.get(str(LOCAL_STORE_ID))
-    return isinstance(spec, LocalSocketStoreSpec) and spec.postgres is not None and spec.postgres.lease is not None
+    return _lease_spec(settings) is not None
 
 
 def _adopt_store_dir(local_store: Store) -> None:
@@ -259,6 +265,7 @@ def optional_modules(settings: PynixdSettings, stores: Iterable[Store]) -> froze
         "reverse_server": settings.reverse_acceptor.enabled,
         "reverse_client": bool(settings.reverse_initiators),
         "tracing_otel": settings.tracing.endpoint is not None,
+        "holder_route": (lease := _lease_spec(settings)) is not None and lease.kubernetes is not None,
         "cold_tier": settings.gc_enabled and any(is_s3_binary_cache(store) and store.gc_cold for store in stores),
     }
     return frozenset(name for name, used in wanted.items() if used)
@@ -348,6 +355,8 @@ class Server:
         self.lease: Lease | None = None
         """The lease this instance holds on its store database, when several instances share it (HA)."""
         self._lease_wait: anyio.CancelScope | None = None
+        self._route: HolderRoute | None = None
+        """The holder's EndpointSlices, when the lease names Kubernetes Services (``lease.kubernetes``)."""
         self._waiting_stopped = False
         self.http_server: web.AppRunner | None = None
         self._standby_probes: web.AppRunner | None = None
@@ -1302,6 +1311,12 @@ class Server:
         lease = None if postgres is None else store_package.open_lease(postgres)
         if lease is None:
             return
+        route_spec = None if postgres is None or postgres.lease is None else postgres.lease.kubernetes
+        route = (
+            None
+            if route_spec is None
+            else _optional.holder_route.HolderRoute(route_spec, lease, _optional.holder_route.Pod.of(self.settings))
+        )
         s = self.settings
         if s.http_port is not None:
             # :meth:`close` cleans them up when the start fails.
@@ -1319,6 +1334,7 @@ class Server:
         # Before the store opens: a migration or a `recover` can outlast `ttl`. A lost lease raises here, and the
         # error ends the daemon: `pynixd daemon` exits 75.
         self._spawn(lease.keep)
+        self._route = route
 
     async def _stop_standby_probes(self) -> None:
         if self._standby_probes is not None:
@@ -1656,6 +1672,11 @@ class Server:
         if not (self.reverse_acceptor or self.ssh_server or self.unix_server or self.http_server or self.https_server):
             log.warning("no_servers_started")
 
+        if self._route is not None:
+            # Once every listener is bound: a ready endpoint must serve, and the store open can outlast a minute.
+            # Its own task, so a slow API server never delays a renew.
+            self._spawn(self._route.run)
+
     async def wait_finished(self) -> None:
         """Wait for the server to shut down.
 
@@ -1671,6 +1692,9 @@ class Server:
             return
         self._started = False
         log.info("server_shutting_down")
+        if self._route is not None:
+            # First: kube-proxy stops sending clients here while the drain runs.
+            await self._route.withdraw()
 
         if self.stall_watchdog is not None:
             self.stall_watchdog.stop()

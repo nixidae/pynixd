@@ -241,6 +241,24 @@ async def test_a_holder_that_cannot_renew_loses_the_lease(postgres_conninfo: str
     assert a.epoch is None
 
 
+async def test_a_renew_wakes_a_waiter_and_a_failed_one_does_not(postgres_conninfo: str) -> None:
+    """``renewed`` is what the holder's EndpointSlice writer waits on (``pynixd/holder_route.py``)."""
+    a = await _holder(postgres_conninfo)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(a.keep)
+        with anyio.fail_after(FAST.renew * 4):
+            await a.renewed()
+        tg.cancel_scope.cancel()
+    with psycopg.connect(postgres_conninfo, autocommit=True) as blocker, blocker.transaction():
+        blocker.execute(f"SELECT 1 FROM {LEASE_TABLE} FOR UPDATE")
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(a.keep)
+            with anyio.move_on_after(FAST.renew * 4) as waited:
+                await a.renewed()
+            tg.cancel_scope.cancel()
+    assert waited.cancelled_caught
+
+
 async def test_a_release_hands_over_at_once(postgres_conninfo: str) -> None:
     slow = LeaseTiming(ttl=30.0, renew=10.0, grace=10.0)
     a = Lease(postgres_conninfo, "a", slow)

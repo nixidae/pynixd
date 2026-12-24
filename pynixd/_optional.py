@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
     from . import (
         cold_tier as cold_tier,
+        holder_route as holder_route,
         http_server as http_server,
         reapi_runner as reapi_runner,
         reverse_client as reverse_client,
@@ -36,7 +37,16 @@ if TYPE_CHECKING:
     )
 
 MODULES = frozenset(
-    {"cold_tier", "http_server", "reapi_runner", "reverse_client", "reverse_server", "ssh_server", "tracing_otel"}
+    {
+        "cold_tier",
+        "holder_route",
+        "http_server",
+        "reapi_runner",
+        "reverse_client",
+        "reverse_server",
+        "ssh_server",
+        "tracing_otel",
+    }
 )
 """The submodules of :mod:`pynixd` that this module resolves. Nothing else."""
 
