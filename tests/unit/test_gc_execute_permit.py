@@ -2,8 +2,7 @@
 
 Planning is free: a dry-run deletes nothing, so it never needs the
 permit. EXECUTE without `gc_allow_execute` raises `GCNotPermittedError`
-before any store traffic, which is the fail-closed posture until the
-liveness mirror shows sustained zero-divergence. The functional suites
+before any store traffic. The functional suites
 prove what a permitted pass deletes; this file proves the gate in front
 of it.
 """

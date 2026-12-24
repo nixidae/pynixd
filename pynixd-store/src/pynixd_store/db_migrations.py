@@ -213,12 +213,8 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=4,
         name="liveness-streak",
         statements=(
-            # One row, `id = 1`: consecutive agreements, total divergences,
-            # total checks, and the live-set size and time of the last one.
-            # "Sustained" is this row, not a feeling about the logs: the
-            # cutover decision reads `agreements` against the check
-            # interval. The live size beside it discounts agreement on an
-            # empty set, which a fresh store reaches trivially.
+            # Nothing reads or writes this table. Dropping it takes a migration, and a new schema version refuses
+            # the hand-over of a running pynixd.
             f"CREATE TABLE IF NOT EXISTS {LIVENESS_STREAK_TABLE} ("
             "id INTEGER PRIMARY KEY CHECK (id = 1), "
             "agreements INTEGER NOT NULL, "

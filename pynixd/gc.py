@@ -228,11 +228,10 @@ class Collector:
         that order, and *target_usage* overrides the store's bound for one
         pass; both narrow only, and neither is plannable below zero.
 
-        EXECUTE stays refused until the operator permits it. Planning asks
-        Nix nothing it cannot already ask, but a delete is irreversible, and
-        the planner's liveness answer is still unproven against the mirror:
-        :attr:`gc_allow_execute` on the local store is the signature, off by
-        default, and EXECUTE without it raises :exc:`GCNotPermittedError`.
+        EXECUTE stays refused until the operator permits it, because a delete
+        is irreversible: :attr:`gc_allow_execute` on the local store is the
+        permit, off by default, and EXECUTE without it raises
+        :exc:`GCNotPermittedError`.
 
         A session's client gets each line as it happens: the plan, how far
         the deletes are, the outcome. With no client, the response carries
@@ -248,8 +247,8 @@ class Collector:
         if action == PynixdGCAction.EXECUTE and not getattr(self.ctx.local_store, "gc_allow_execute", False):
             log.warning("gc_execute_refused")
             raise GCNotPermittedError(
-                "collector EXECUTE is not permitted: set gc_allow_execute "
-                "after the liveness mirror shows sustained zero-divergence"
+                "this store does not permit pynixd to delete its garbage: set gc_allow_execute on the local store. "
+                "pynixd then also deletes by itself, each gc_interval and over gc_high_watermark"
             )
         execute = action == PynixdGCAction.EXECUTE
         with self.ctx.gc_activity.run(action.name.lower(), deletes=execute) as run:

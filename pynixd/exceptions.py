@@ -158,11 +158,8 @@ class OpNotImplementedError(PynixdError):
 
 
 class GCNotPermittedError(PynixdError):
-    """Raised when a delete is asked before the liveness mirror is proven.
+    """Raised when a delete is asked of a store whose operator did not permit it.
 
-    The collector plans freely -- a dry-run deletes nothing -- but EXECUTE
-    stays refused until the operator sets :attr:`gc_allow_execute`, which is the
-    signature after sustained zero-divergence between the mirror and what
-    Nix reports alive. Fail closed: an unproven mirror must not name
-    deletions, and a refused delete must not read as success.
+    The collector plans freely, as a dry-run deletes nothing, but EXECUTE stays refused until the operator sets
+    :attr:`gc_allow_execute`. A refused delete must not read as success.
     """

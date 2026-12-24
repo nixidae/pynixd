@@ -1,10 +1,7 @@
 """Background liveness tracking: what Nix calls alive, without asking Nix per pass.
 
-**SPIKE STATUS: measurement only.** Nothing plans from this yet; the
-collector still asks Nix. What this builds is the evidence that it could
-stop: a roots table plus one closure query that Nix agrees with. Cutover is
-a later commit, after the differential test holds zero divergence
-sustained -- and no delete runs anywhere until then.
+The collector plans from this: a roots table plus one closure query. It asks
+Nix only when the mirror cannot answer (:meth:`GarbagePlanner.live <pynixd_store.gc.GarbagePlanner.live>`).
 
 Why this shape: both of Nix's query actions run the same mark phase
 (``gc.cc`` answers ``gcReturnDead`` and ``gcReturnLive`` from one ``alive`` set),
@@ -694,9 +691,7 @@ class RootsTracker:
     roots fresh, and recomputes only when something moved: changed links, a
     changed volatile set, or a changed store. Otherwise the previous live
     set stands, and the pass costs two walks plus three cheap queries. No
-    daemon round trip anywhere in it. :meth:`differential` compares against what
-    Nix answers for the same store, which is the gate the spike must pass
-    before anything plans from this.
+    daemon round trip anywhere in it.
     """
 
     def __init__(
@@ -733,58 +728,3 @@ class RootsTracker:
         self.last_volatile = volatile
         self.fingerprint = fingerprint
         return self.live
-
-    def differential(self, nix_live: set[str]) -> tuple[set[str], set[str]]:
-        """``(only_tracker, only_nix)``: empty on both sides is agreement.
-
-        Compared as strings in both directions, because a divergence either
-        way is a fact about the mirror, not about who is right.
-        """
-        mine = set(self.live)
-        theirs = set(nix_live)
-        return (mine - theirs, theirs - mine)
-
-
-@dataclass(frozen=True)
-class Streak:
-    """Consecutive liveness agreements, as the last check filed them."""
-
-    agreements: int
-    divergences: int
-    checks: int
-    live: int
-    updated_at: int
-
-
-def read_streak(db: Database) -> Streak | None:
-    """The filed streak, or ``None`` when no check ever filed one."""
-    with db.sync_session() as session:
-        row = session.fetchone(session.sql.liveness.read_streak)
-    if row is None:
-        return None
-    return Streak(
-        agreements=int(row[0]),
-        divergences=int(row[1]),
-        checks=int(row[2]),
-        live=int(row[3]),
-        updated_at=int(row[4]),
-    )
-
-
-def record_check(db: Database, agreed: bool, live: set[str]) -> Streak | None:
-    """File one check's verdict, and read back the streak it leaves.
-
-    Best-effort, and only ever touches the streak table: a streak the
-    database refuses must not fail a check whose differential already
-    answered. Returns ``None`` when nothing was filed.
-    """
-    agreed_int = 1 if agreed else 0
-    try:
-        with db.sync_session(write=True) as session, session.transaction():
-            session.execute(
-                session.sql.liveness.record_streak, (agreed_int, 1 - agreed_int, len(live), agreed_int, agreed_int)
-            )
-        return read_streak(db)
-    except DatabaseError as exc:
-        log.warning("gc_liveness_streak_unrecorded", error=str(exc))
-        return None

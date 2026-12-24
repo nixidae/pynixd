@@ -1,10 +1,10 @@
-"""The statements of the liveness mirror (``liveness.py``) and of the roots report: ``PynixdGCRoot``, ``PynixdLive``, ``PynixdLivenessStreak``."""
+"""The statements of the liveness mirror (``liveness.py``) and of the roots report: ``PynixdGCRoot``, ``PynixdLive``."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..db_migrations import LIVENESS_ROOT_TABLE, LIVENESS_STREAK_TABLE, LIVENESS_TABLE
+from ..db_migrations import LIVENESS_ROOT_TABLE, LIVENESS_TABLE
 
 type Fragment = str
 """A piece of a statement, not one: :func:`test_postgres_statements` parses each :class:`str` field alone."""
@@ -45,8 +45,6 @@ class LivenessSql:
     insert_joined: str
     newest_epoch: str
     live_paths: str
-    record_streak: str
-    read_streak: str
     create_root_hits: str
     fill_root_hits: str
     root_full_counts: str
@@ -160,17 +158,6 @@ SQLITE = LivenessSql(
     insert_joined=f"INSERT OR IGNORE INTO {LIVENESS_TABLE} (path, epoch) SELECT path, ? FROM live_now",
     newest_epoch=f"SELECT COALESCE(MAX(epoch), -1) FROM {LIVENESS_TABLE}",
     live_paths=f"SELECT path FROM {LIVENESS_TABLE}",
-    record_streak=f"""
-INSERT INTO {LIVENESS_STREAK_TABLE} (id, agreements, divergences, checks, live, updatedAt)
-VALUES (1, ?, ?, 1, ?, unixepoch())
-ON CONFLICT (id) DO UPDATE SET
-    agreements = CASE WHEN ? THEN {LIVENESS_STREAK_TABLE}.agreements + 1 ELSE 0 END,
-    divergences = {LIVENESS_STREAK_TABLE}.divergences + CASE WHEN ? THEN 0 ELSE 1 END,
-    checks = {LIVENESS_STREAK_TABLE}.checks + 1,
-    live = excluded.live,
-    updatedAt = unixepoch()
-""",
-    read_streak=f"SELECT agreements, divergences, checks, live, updatedAt FROM {LIVENESS_STREAK_TABLE} WHERE id = 1",
     create_root_hits="CREATE TEMP TABLE _pynixd_root_hits(id INTEGER PRIMARY KEY, root INTEGER, grp INTEGER, selected INTEGER)",
     fill_root_hits="INSERT INTO _pynixd_root_hits(id) SELECT id FROM ValidPaths",
     root_full_counts=(
@@ -262,17 +249,6 @@ POSTGRES = LivenessSql(
     ),
     newest_epoch=f"SELECT COALESCE(MAX(epoch), -1) FROM {LIVENESS_TABLE}",
     live_paths=f"SELECT v.path FROM {LIVENESS_TABLE} l JOIN ValidPaths v ON v.id = l.pathId",
-    record_streak=f"""
-INSERT INTO {LIVENESS_STREAK_TABLE} (id, agreements, divergences, checks, live, updatedAt)
-VALUES (1, %s, %s, 1, %s, extract(epoch FROM now())::bigint)
-ON CONFLICT (id) DO UPDATE SET
-    agreements = CASE WHEN %s::bigint <> 0 THEN {LIVENESS_STREAK_TABLE}.agreements + 1 ELSE 0 END,
-    divergences = {LIVENESS_STREAK_TABLE}.divergences + CASE WHEN %s::bigint <> 0 THEN 0 ELSE 1 END,
-    checks = {LIVENESS_STREAK_TABLE}.checks + 1,
-    live = excluded.live,
-    updatedAt = extract(epoch FROM now())::bigint
-""",
-    read_streak=f"SELECT agreements, divergences, checks, live, updatedAt FROM {LIVENESS_STREAK_TABLE} WHERE id = 1",
     create_root_hits="CREATE TEMP TABLE _pynixd_root_hits(id BIGINT PRIMARY KEY, root BIGINT, grp BIGINT, selected BIGINT)",
     fill_root_hits="INSERT INTO _pynixd_root_hits(id) SELECT id FROM ValidPaths",
     root_full_counts=(

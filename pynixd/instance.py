@@ -1009,9 +1009,8 @@ class Server:
         except anyio.get_cancelled_exc_class():
             raise
         except GCNotPermittedError:
-            # Not a failure: the loop is on and the permit is off, which is
-            # the posture until the liveness mirror is proven. Info, not
-            # error, and no cycle metric either way.
+            # Not a failure: the loop is on and the permit is off, as the operator left it. Info, not error, and no
+            # cycle metric either way.
             log.info("gc_execute_not_permitted", reason=reason)
             return None
         except Exception:

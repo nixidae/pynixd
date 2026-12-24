@@ -681,14 +681,6 @@ GC_BUCKET_STRAY_BYTES = Gauge(
     "Bytes in the store's bucket that no path names, such as build logs; the collector cannot free them",
 )
 
-# Consecutive liveness agreements the mirror filed. A divergence resets it
-# to zero, so the cutover gate reads one number: how many hourly checks in
-# a row agreed with Nix.
-GC_LIVENESS_STREAK = Gauge(
-    "pynixd_gc_liveness_streak_agreements",
-    "Consecutive liveness checks where the mirror agreed with Nix",
-)
-
 
 # Stale temporary-roots files the mirror unlinked. Nix removes these on
 # its own traces (`gc.cc:193`); the mirror does the same on every wake, so

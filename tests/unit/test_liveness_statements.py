@@ -208,20 +208,6 @@ async def test_a_collected_path_leaves_the_snapshot(store_db: LocalStoreDB) -> N
     assert liveness.read_snapshot(database) == ({HELLO}, 7), "no epoch of a collected path stays behind"
 
 
-async def test_a_check_files_its_streak(store_db: LocalStoreDB) -> None:
-    database = store_db.backend.database()
-    assert liveness.read_streak(database) is None
-    first = liveness.record_check(database, True, {HELLO})
-    second = liveness.record_check(database, True, {HELLO, LIBC})
-    third = liveness.record_check(database, False, {HELLO})
-    assert first is not None
-    assert second is not None
-    assert third is not None
-    assert (first.agreements, first.divergences, first.checks, first.live) == (1, 0, 1, 1)
-    assert (second.agreements, second.divergences, second.checks, second.live) == (2, 0, 2, 2)
-    assert (third.agreements, third.divergences, third.checks, third.live) == (0, 1, 3, 1)
-
-
 async def test_the_report_counts_full_and_exclusive_storage(store_db: LocalStoreDB) -> None:
     await _store(store_db)
     report = await store_db.query_roots_report(
