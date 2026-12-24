@@ -192,6 +192,11 @@ class Store(ABC):
         return None
 
     @property
+    def builds_itself(self) -> bool:
+        """Whether op 36 sent to this store builds, with no scheduler: a daemon behind the store builds it."""
+        return True
+
+    @property
     def features(self) -> AbstractSet[str]:
         """The worker-protocol features this store advertises.
 

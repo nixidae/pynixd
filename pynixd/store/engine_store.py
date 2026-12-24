@@ -211,6 +211,12 @@ class EngineStore(Store):
             return self.host.feature_matrix
         return None
 
+    @property
+    def builds_itself(self) -> bool:
+        """With pynixd's sandbox, or with no active database and a daemon under the host, which then takes op 36
+        (:meth:`own_answer`). :meth:`own_build_derivation` refuses every build otherwise."""
+        return self.sandbox_builder is not None or (not self.db.active and self.host.runs_daemon)
+
     def _probes_own_builder(self) -> bool:
         return self.host.probes_own_builder and self.sandbox_builder is not None
 

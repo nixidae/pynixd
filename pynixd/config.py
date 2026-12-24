@@ -2710,8 +2710,8 @@ class PynixdSettings(BaseSettings):
 
     # Scheduling & Telemetry
     schedule_mode: ScheduleMode = ScheduleMode.auto
-    """``auto`` schedules builds when a store other than the local one can build. ``proxy`` sends each build to the
-    local store, and ``scheduler`` always queues."""
+    """``auto`` schedules builds when a store other than the local one can build, or when the local store cannot
+    build itself (a bucket store). ``proxy`` sends each build to the local store, and ``scheduler`` always queues."""
     ranking: StoreRankingSettings = Field(default_factory=StoreRankingSettings)
     """The weights by which pynixd picks a store for a build."""
     placement_trace: PlacementTraceSettings = Field(default_factory=PlacementTraceSettings)

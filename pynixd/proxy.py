@@ -312,7 +312,10 @@ class DaemonProxy:
     def use_scheduler_for_builds(self) -> bool:
         """Whether builds should go through the scheduler queue.
 
-        In 'auto' mode, uses scheduler when builder stores are configured.
+        In 'auto' mode, uses scheduler when builder stores are configured, or when the local store cannot build
+        itself: a bucket store's build then waits in the queue for a builder that registers later, as a
+        reverse builder does after a takeover (tests.ha-builder-takeover ``cold-start``). Op 36 on such a store
+        refuses the build for good.
         In 'scheduler' mode, always uses scheduler (builds queue even with
         no builders). In 'proxy' mode, never uses scheduler.
         """
@@ -320,8 +323,7 @@ class DaemonProxy:
             return False
         if self.schedule_mode == ScheduleMode.scheduler:
             return True
-        # auto: scheduler if there are builder stores
-        return self.scheduler is not None and bool(self.scheduler.stores)
+        return self.scheduler is not None and (bool(self.scheduler.stores) or not self.local_store.builds_itself)
 
     async def run(self) -> None:
         """Run the full session lifecycle."""

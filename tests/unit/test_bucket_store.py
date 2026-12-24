@@ -80,6 +80,7 @@ async def test_a_bucket_store_answers_for_its_host_and_its_spec(monkeypatch: pyt
     assert store.daemon_client is host
     assert store.local_builder is None
     assert store.sandbox_builder is None
+    assert not store.builds_itself
     assert store.features == host.features
     host.feature_matrix = {"x86_64-linux": {"kvm"}}
     host.version = 1234
