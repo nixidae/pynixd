@@ -189,6 +189,9 @@ let
         };
       }
       ''
+        # A venv without `pynixd_native` still works, on the fallback that took 41 s to hash a Chromium tree
+        # (nixidae/nixidae#2153), so nothing else would notice it.
+        ${python} -c 'import sys; from pynixd_store import optimise; sys.exit(optimise.hash_backend() != "native")'
         mkdir -p top/nix/.pynixd
         cp ${closure}/registration top/nix/.pynixd/reginfo
         cp "$manifestPath" top/nix/.pynixd/manifest.json

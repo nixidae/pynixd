@@ -655,9 +655,10 @@ def _optimise(real_store_dir: Path, links_dir: Path, names: Iterable[str]) -> li
     """``LocalStore::optimisePath`` (``optimise-store.cc:331``): a fresh inode set for each path. The entries it created."""
     links_dir.mkdir(parents=True, exist_ok=True)
     stats = optimise.OptimiseStats()
+    threads = min(optimise.HASH_THREADS, os.process_cpu_count() or 1)
     for name in names:
-        optimise.optimise_path(
-            real_store_dir / name, set(), real_store_dir=real_store_dir, links_dir=links_dir, stats=stats
+        optimise.optimise_tree(
+            real_store_dir / name, real_store_dir=real_store_dir, links_dir=links_dir, stats=stats, threads=threads
         )
     return stats.created
 

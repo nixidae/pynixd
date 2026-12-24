@@ -1,0 +1,17 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "pynixd-native"
+version = "0.1.0"
+description = "pynixd's per-file work in Rust, off the GIL"
+readme = "README.md"
+requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = [ "LICENSE" ]
+
+[tool.maturin]
+python-source = "python"
+module-name = "pynixd_native._native"
+features = ["pyo3/extension-module"]

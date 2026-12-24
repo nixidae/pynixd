@@ -50,9 +50,11 @@ let
   daemon-protocol = pkgs.python3Packages.callPackage ./nix/nix-daemon-protocol.nix {
     pythonBuilder = pkgs.python3Packages.buildPythonPackage;
   };
+  native = pkgs.python3Packages.callPackage ./nix/pynixd-native.nix { };
   store = pkgs.python3Packages.callPackage ./nix/pynixd-store.nix {
     pythonBuilder = pkgs.python3Packages.buildPythonPackage;
     nix-daemon-protocol = daemon-protocol;
+    pynixd-native = native;
     inherit anyio;
   };
 
@@ -373,6 +375,7 @@ let
     ./nix-daemon-protocol
     ./pynixd-store
     ./pynixd-fuse
+    ./pynixd-native
     ./pynixd-containerfile
     ./loadtest
   ];
@@ -470,6 +473,7 @@ let
       # `source` or `python`, so no directory name excludes them.
       exclude = [
         "pynixd"
+        "pynixd-native"
         "reapi-proto"
       ];
       projectRoots = [
@@ -494,6 +498,8 @@ let
             patches = (old.patches or [ ]) ++ pyfuse3Patches;
           })
         );
+        # Built by nixpkgs' Rust hooks, as the product's is, against this set's interpreter.
+        pynixd-native = ps.liftNixpkgsPackage devPython (devPython.pkgs.callPackage ./nix/pynixd-native.nix { });
         pynixd = pySelf.callPackage (own "pynixd" ./.) { };
         nix-daemon-protocol = pySelf.callPackage (own "nix-daemon-protocol" ./nix-daemon-protocol) { };
         pynixd-store = pySelf.callPackage (own "pynixd-store" ./pynixd-store) { };

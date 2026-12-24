@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import itertools
 import os
 import random
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 
@@ -29,7 +30,13 @@ from .nar_fs import nar_sha256
 from .utils import MTIME_STORE, nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Iterator, Mapping, Sequence
+
+_native_link_names: Callable[[Sequence[Path], int], list[str]] | None
+try:
+    from pynixd_native import link_names as _native_link_names
+except ImportError:  # A build without the extension hashes in Python; `hash_backend` reports which.
+    _native_link_names = None
 
 log = structlog.get_logger(__name__)
 
@@ -141,16 +148,7 @@ def optimise_path(
             )
         return
 
-    # Regular files and symlinks link; anything else is left alone.
-    if not stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):
-        return
-
-    # A writable regular file may be mutated in place (`$fontconfig/var/cache`), so skip it.
-    if stat.S_ISREG(st.st_mode) and st.st_mode & stat.S_IWUSR:
-        log.warning("optimise_skip_writable", path=str(path))
-        return
-
-    if st.st_nlink > 1 and st.st_ino in inode_hash:
+    if not _linkable(path, st) or _seen(st, inode_hash):
         return
 
     _share(
@@ -163,6 +161,65 @@ def optimise_path(
         stats=stats,
         repair=repair,
     )
+
+
+def _linkable(path: Path, st: os.stat_result) -> bool:
+    """Whether *path* is a file the pass links: a regular file or a symlink, and not writable."""
+    if not stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+        return False
+    # A writable regular file may be mutated in place (`$fontconfig/var/cache`), so skip it.
+    if stat.S_ISREG(st.st_mode) and st.st_mode & stat.S_IWUSR:
+        log.warning("optimise_skip_writable", path=str(path))
+        return False
+    return True
+
+
+def _seen(st: os.stat_result, inode_hash: set[int]) -> bool:
+    return st.st_nlink > 1 and st.st_ino in inode_hash
+
+
+HASH_THREADS: Final = 32
+"""The most threads :func:`optimise_tree` hashes on."""
+
+_BATCH: Final = 4096
+
+
+def hash_backend() -> str:
+    """``native`` when :func:`link_names` hashes in ``pynixd_native``, ``python`` when it falls back to :func:`link_name`."""
+    return "python" if _native_link_names is None else "native"
+
+
+def link_names(paths: Sequence[Path], threads: int) -> list[str]:
+    """:func:`link_name` of each path, on up to *threads* threads with the GIL released when the extension is built."""
+    if _native_link_names is None:
+        return [link_name(path) for path in paths]
+    return _native_link_names(paths, threads)
+
+
+def optimise_tree(path: Path, *, real_store_dir: Path, links_dir: Path, stats: OptimiseStats, threads: int) -> None:
+    """:func:`optimise_path` for a fresh output, with a fresh inode set, its files hashed in batches by :func:`link_names`.
+
+    The linking stays serial, in the order :func:`optimise_path` takes, so the result is the serial pass's. On the
+    1.08M-file Chromium tree (aarch64, XFS) the serial pass took 84 s, 41 s of it hashing (nixidae/nixidae#2153).
+    Threads made the whole pass slower (139 to 153 s): the per-file Python work holds the GIL, and each link into
+    ``.links`` takes that directory's lock.
+    """
+    inode_hash: set[int] = set()
+    for batch in itertools.batched(_candidates(path, inode_hash), _BATCH, strict=False):
+        names = link_names([file for file, _st in batch], threads)
+        for (file, st), name in zip(batch, names, strict=True):
+            # Checked here, not in the walk: the walk runs a batch ahead of the links this loop makes.
+            if not _seen(st, inode_hash):
+                _share(file, st, name, inode_hash, real_store_dir=real_store_dir, links_dir=links_dir, stats=stats)
+
+
+def _candidates(path: Path, inode_hash: set[int]) -> Iterator[tuple[Path, os.stat_result]]:
+    st = os.lstat(path)
+    if stat.S_ISDIR(st.st_mode):
+        for name in _read_directory_ignoring_inodes(path, inode_hash):
+            yield from _candidates(path / name, inode_hash)
+    elif _linkable(path, st):
+        yield path, st
 
 
 def link_named(

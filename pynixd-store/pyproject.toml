@@ -26,6 +26,8 @@ dependencies = [
     "psycopg",
     "psycopg-pool",
     "pycurl",
+    # auto-optimise-store's hashing in Rust, off the GIL (nixidae/nixidae#2153). `optimise` falls back to Python.
+    "pynixd-native>=0.1.0",
     "pynacl",
     "seccomp; sys_platform == 'linux'",
     "structlog",

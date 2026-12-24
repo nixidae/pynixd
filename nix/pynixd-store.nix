@@ -12,6 +12,7 @@
   psycopg-pool,
   pycurl,
   pynacl,
+  pynixd-native,
   seccomp,
   structlog,
   nix-daemon-protocol,
@@ -42,6 +43,7 @@ pythonBuilder (finalAttrs: {
     psycopg-pool
     pycurl
     pynacl
+    pynixd-native
     structlog
     nix-daemon-protocol
   ]
