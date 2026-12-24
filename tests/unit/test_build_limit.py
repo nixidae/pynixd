@@ -52,6 +52,26 @@ def test_no_signal_leaves_the_ceiling() -> None:
     assert (limit.limit, limit.reason) == (64, LimitReason.unmonitored)
 
 
+def test_a_short_silence_keeps_the_limit() -> None:
+    """A pause of central silences every builder at once: the ceiling would fill each one with builds."""
+    limit = _limit()
+    limit.observe(_health(cores=8.0), running=0, now=0.0)
+    limit.observe(_health(available_gib=0.5), running=8, now=1.0)
+    fallen = limit.limit
+
+    limit.observe(SystemHealth(), running=1, now=7.0)
+    assert limit.limit == fallen
+    limit.observe(_health(), running=1, now=9.0)
+    assert limit.limit == fallen
+
+
+def test_a_long_silence_leaves_the_ceiling() -> None:
+    limit = _limit()
+    limit.observe(_health(cores=8.0), running=0, now=0.0)
+    limit.observe(SystemHealth(), running=0, now=61.0)
+    assert (limit.limit, limit.reason) == (64, LimitReason.unmonitored)
+
+
 def test_disabled_leaves_the_ceiling_under_pressure() -> None:
     limit = BuildLimit("builder", 64, PressureSettings(enabled=False))
     limit.observe(_health(memory_full=50.0), running=10, now=0.0)

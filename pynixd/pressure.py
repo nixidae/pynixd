@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 
@@ -25,6 +25,11 @@ if TYPE_CHECKING:
     from .psi import SystemHealth
 
 log = structlog.get_logger(__name__)
+
+
+SILENCE_KEEPS_LIMIT: Final = 60.0
+"""Seconds without a sample that a limit outlives. A pause of 5.6 s in central silenced every builder at once, and with
+the ceiling back each got a dozen builds in the memory that held one (nixidae/nixidae#1544)."""
 
 
 class LimitReason(StrEnum):
@@ -64,6 +69,9 @@ class BuildLimit:
 
     def observe(self, health: SystemHealth | None, running: int, now: float) -> bool:
         """Move the limit for one sample. Answers whether it rose."""
+        lately = self.sampled_at is not None and now - self.sampled_at < SILENCE_KEEPS_LIMIT
+        if lately and self.settings.enabled and (health is None or not health.has_signal):
+            return False
         if not self.settings.enabled or health is None or not health.has_signal:
             rose = self.limit < self.ceiling
             self._set(self.ceiling, LimitReason.unmonitored)
