@@ -76,8 +76,8 @@ class BucketLossWatch:
 
     async def _correct(self, path: str) -> None:
         if not await self.engine.is_valid_path_uncached(path):
-            # A try that stopped after it made the path invalid left the narinfo and the row.
-            await self.content.remove(StorePath(path).name)
+            # A collection or a try that stopped after it made the path invalid left the narinfo and the row.
+            await self.content.finish(StorePath(path).name)
             return
         if not await self.content.is_lost(path):
             return

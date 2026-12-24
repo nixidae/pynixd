@@ -8,10 +8,22 @@ import anyio
 import pytest
 from structlog.testing import capture_logs
 
+from nix_daemon_protocol.protocol import GCAction
 from pynixd import bucket_losses
 from pynixd.bucket_losses import BucketLossWatch
+from pynixd_store.collect import GCOptions, GCSettings
+from pynixd_store.errors import BucketFault
 from pynixd_store.store_path import StorePath
-from tests.unit.test_bucket_content import HELLO, TWIN, _content, _Failing, _lab, _objects, _two_paths
+from tests.unit.test_bucket_content import (
+    HELLO,
+    TWIN,
+    _content,
+    _Failing,
+    _lab,
+    _objects,
+    _say_nothing,
+    _two_paths,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -70,6 +82,29 @@ async def test_the_next_try_finishes_what_a_fault_stopped(tmp_path: Path) -> Non
         assert await engine.db.bucket_nar.find(HELLO) is not None
         assert await watch._corrected(HELLO)
         assert await engine.db.bucket_nar.find(HELLO) is None
+
+
+async def test_an_object_a_collection_could_not_delete_goes_later(tmp_path: Path) -> None:
+    """The path is not valid any more, so no later plan names it: its object filled the bucket until a restart."""
+    async with _lab(tmp_path) as (engine, cache):
+        await _two_paths(engine)
+        _content(engine).bucket = _Failing(cache, "delete_nar")
+        with pytest.raises(BucketFault, match="on purpose"):
+            await engine.collect_garbage(
+                GCOptions(GCAction.DELETE_DEAD, paths=frozenset({HELLO, TWIN})),
+                settings=GCSettings(),
+                report=_say_nothing,
+            )
+        left = {path for path, _url in await engine.db.bucket_nar.unfinished()}
+        assert left
+        assert (await engine.db.bucket_nar.usage())[1] > 0
+
+        with anyio.fail_after(5):
+            lost = await _content(engine).lost_nars.take()
+        assert lost == left
+        for path in lost:
+            assert await _watch(engine)._corrected(path)
+        assert await engine.db.bucket_nar.unfinished() == []
 
 
 async def test_no_failure_leaves_the_task_and_the_tries_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

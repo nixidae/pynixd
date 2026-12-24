@@ -68,7 +68,9 @@ class StoredFile:
 
 
 class LostNars:
-    """The paths whose NAR object the bucket said is gone, until a task takes them. A read adds one with no I/O."""
+    """The paths whose NAR object the bucket said is gone, or whose delete it refused, until a task takes them.
+
+    A read adds one with no I/O."""
 
     def __init__(self) -> None:
         self._paths: set[str] = set()
@@ -221,7 +223,18 @@ class BucketContent(Attached):
         The object goes only when no other row names it. The row goes last, so a delete that stops part way
         leaves a row whose path is not valid, which the next collection or :meth:`recover` finishes. A narinfo never
         names a NAR object that is gone. It answers the object's file size when it goes.
+
+        A path the bucket refuses to delete joins :attr:`lost_nars`: no plan names a path that is not valid, so its
+        object would fill the bucket, and count in the usage, until the next start.
         """
+        try:
+            return await self.finish(base_name)
+        except BucketFault:
+            self.lost_nars.add(f"{self.layout.store_dir}/{base_name}")
+            raise
+
+    async def finish(self, base_name: str) -> int:
+        """:meth:`remove`, for a caller that tries again itself."""
         path = f"{self.layout.store_dir}/{base_name}"
         async with self.locks.hold(path):
             # The collector may name the row of an add that held the lock, and that made the path valid since.
