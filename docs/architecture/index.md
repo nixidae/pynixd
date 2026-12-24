@@ -138,6 +138,7 @@ uses.
 | Part | File | Definition |
 | --- | --- | --- |
 | Start of the server and its listeners | `pynixd/instance.py` | `Server` |
+| A program that runs a server until a signal, and then closes it | `pynixd/serving.py` | `serving` |
 | A session | `pynixd/proxy.py` | `DaemonProxy` |
 | Relay or managed store | `pynixd/config.py` | `LocalSocketStoreSpec.owned` |
 | The relay | `pynixd/store/local_daemon.py` | `LocalStore` |
