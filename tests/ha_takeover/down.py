@@ -9,7 +9,7 @@ import time
 
 import anyio
 from cloud_helpers import feature_drv, until
-from daemon_helpers import attempt
+from daemon_helpers import PYNIXD, attempt, kill_and_keep_down
 from ha_helpers import NODES, takeover_bound
 from takeover_ha import BUILD_SECONDS, build_pids, up
 from vivarium_runner import Machines
@@ -40,10 +40,10 @@ async def test(vms: Machines) -> None:
         await until(running, 120)
         started = time.monotonic()
         for name in NODES:
-            await vms[name].succeed("systemctl kill --signal=KILL pynixd.service && systemctl stop pynixd.service")
+            await kill_and_keep_down(vms[name])
     took = time.monotonic() - started
     for name in NODES:
-        await vms[name].succeed("systemctl start --no-block pynixd.service")
+        await vms[name].start_unit(PYNIXD)
     assert result is not None
     status, stderr = result
     assert status != 0, "the build succeeded with both instances down"

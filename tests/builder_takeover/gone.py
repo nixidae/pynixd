@@ -12,7 +12,7 @@ import time
 
 import anyio
 from cloud_helpers import feature_drv, until
-from daemon_helpers import attempt
+from daemon_helpers import attempt, start_and_wait, stop_and_wait
 from takeover_helpers import BUILD_SECONDS, kill_pynixd, running
 from vivarium_runner import Machines
 
@@ -24,7 +24,7 @@ BOUND = UNREACHABLE_WAIT + 60
 
 async def test(vms: Machines) -> None:
     client, builder = vms.client, vms.builder
-    await builder.succeed("systemctl start pynixd.service")
+    await start_and_wait(builder)
     await builder.wait_for_unit("pynixd.service")
     name = "gone"
     drv, _ = await feature_drv(
@@ -40,7 +40,7 @@ async def test(vms: Machines) -> None:
             tg.start_soon(build)
             await until(lambda: running(builder, name), 120)
             await kill_pynixd(builder)
-            await builder.succeed("systemctl stop pynixd.service")
+            await stop_and_wait(builder)
             gone_at = time.monotonic()
         waited = time.monotonic() - gone_at
         status, stderr = result["build"]
@@ -49,4 +49,4 @@ async def test(vms: Machines) -> None:
         assert waited < BOUND, f"the client waited {waited:.0f} s for a builder that never returned"
         print(f"[test] the client failed the build {waited:.0f} s after its only builder died for good")
     finally:
-        await builder.succeed("systemctl start pynixd.service")
+        await start_and_wait(builder)

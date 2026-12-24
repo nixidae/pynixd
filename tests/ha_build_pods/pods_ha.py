@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import anyio
+from daemon_helpers import PYNIXD
 from ha_helpers import NODES, holder
 from k8s_api import BUILD_PODS, cluster
 from kr8s.asyncio.objects import Pod
@@ -24,7 +25,7 @@ POD_GONE_SECONDS = 60
 async def up(vms: Machines, timeout: float) -> tuple[Machine, Machine]:
     """Both instances and the client running, and the client's store for the pair started."""
     for name in NODES:
-        await vms[name].succeed("systemctl start --no-block pynixd.service")
+        await vms[name].start_unit(PYNIXD)
     await vms.cp.wait_for_unit("pynixd.service")
     active, standby = await holder(vms, timeout)
     # STORE_START_BACKOFF's ceiling, past the time the pair took to come up.

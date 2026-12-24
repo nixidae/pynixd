@@ -7,6 +7,7 @@ must wait for it rather than fail.
 from __future__ import annotations
 
 import anyio
+from daemon_helpers import start_and_wait, stop_and_wait
 from takeover_helpers import kill_pynixd, survives
 from vivarium_runner import Machines
 
@@ -17,9 +18,9 @@ async def outage(vms: Machines) -> None:
     builder = vms.builder
     await kill_pynixd(builder)
     # Stopping the unit cancels the restart systemd has queued.
-    await builder.succeed("systemctl stop pynixd.service")
+    await stop_and_wait(builder)
     await anyio.sleep(GONE_SECONDS)
-    await builder.succeed("systemctl start pynixd.service")
+    await start_and_wait(builder)
 
 
 async def test(vms: Machines) -> None:

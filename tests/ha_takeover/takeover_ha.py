@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 from cloud_helpers import feature_drv, until
-from daemon_helpers import as_tester
+from daemon_helpers import PYNIXD, as_tester, kill_and_keep_down, stop_and_wait
 from ha_helpers import NODES, holder
 
 if TYPE_CHECKING:
@@ -40,13 +40,16 @@ class Takeover:
         )
 
 
+async def running_log(vm: Machine) -> list[str]:
+    """The journal lines of the pynixd process that runs on *vm* now, not of the ones before it."""
+    invocation = (await vm.unit_info(PYNIXD))["InvocationID"]
+    done = await vm.execute(f"journalctl -o cat -u {PYNIXD} _SYSTEMD_INVOCATION_ID={invocation}")
+    return done.stdout.splitlines()
+
+
 async def registrations(vm: Machine) -> int:
     """How many times the running pynixd on *vm* registered the builder through its reverse acceptor."""
-    done = await vm.execute(
-        "journalctl -o cat -u pynixd _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value pynixd) "
-        "| grep -F reverse_store_added | grep -cF '\"builder\"'"
-    )
-    return int(done.stdout.strip() or 0)
+    return sum("reverse_store_added" in line and '"builder"' in line for line in await running_log(vm))
 
 
 async def has_builder(vm: Machine, timeout: float) -> None:
@@ -58,11 +61,14 @@ async def has_builder(vm: Machine, timeout: float) -> None:
 
 async def last_start_event(client: Machine) -> str:
     """The last start event of the client's store ``ha`` in the running pynixd, or ``""``."""
-    done = await client.execute(
-        "journalctl -o cat -u pynixd _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value pynixd) "
-        "| grep -F '\"ha\"' | grep -oE 'store_start_failed|store_start_recovered' | tail -1"
-    )
-    return done.stdout.strip()
+    events = [
+        event
+        for line in await running_log(client)
+        if '"ha"' in line
+        for event in ("store_start_failed", "store_start_recovered")
+        if event in line
+    ]
+    return events[-1] if events else ""
 
 
 async def client_store_started(client: Machine, timeout: float) -> None:
@@ -82,9 +88,9 @@ async def up(vms: Machines, timeout: float) -> tuple[Machine, Machine]:
     """Both instances, the builder and the client running, the builder registered with the holder, and the
     client's store for the pair started."""
     for name in NODES:
-        await vms[name].succeed("systemctl start --no-block pynixd.service")
+        await vms[name].start_unit(PYNIXD)
     for vm in (vms.builder, vms.client):
-        await vm.wait_for_unit("pynixd.service")
+        await vm.wait_for_unit(PYNIXD)
     active, standby = await holder(vms, timeout)
     await has_builder(active, timeout)
     # STORE_START_BACKOFF's ceiling, past the time the pair took to come up.
@@ -155,7 +161,7 @@ async def survives(
             await failure(active)
             new, _old = await holder(vms, timeout)
             ready_at = time.monotonic()
-            await active.succeed("systemctl start --no-block pynixd.service")
+            await active.start_unit(PYNIXD)
         sampling.cancel_scope.cancel()
     assert new is standby, f"{new.name} took over, not the standby {standby.name}"
     assert (await client.execute(f"nix-store --check-validity {shlex.quote(out)}")).returncode == 0, (
@@ -166,9 +172,9 @@ async def survives(
 
 async def stop(vm: Machine) -> None:
     """A clean stop of *vm*'s pynixd, as a rollout ends a pod."""
-    await vm.succeed("systemctl stop pynixd.service", timeout=120)
+    await stop_and_wait(vm)
 
 
 async def kill(vm: Machine) -> None:
     """SIGKILL of *vm*'s pynixd, which stays down, as a lost node does."""
-    await vm.succeed("systemctl kill --signal=KILL pynixd.service && systemctl stop pynixd.service")
+    await kill_and_keep_down(vm)

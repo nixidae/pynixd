@@ -7,6 +7,7 @@ find the connection dead, and a new connection waits for the link. The client's 
 from __future__ import annotations
 
 import anyio
+from daemon_helpers import start_and_wait, stop_and_wait
 from takeover_helpers import kill_pynixd, survives
 from vivarium_runner import Machines
 
@@ -18,9 +19,9 @@ async def vanish(vms: Machines) -> None:
     await fleet.cut("builder")
     try:
         await kill_pynixd(builder)
-        await builder.succeed("systemctl stop pynixd.service")
+        await stop_and_wait(builder)
         await anyio.sleep(SILENT_SECONDS)
-        await builder.succeed("systemctl start pynixd.service")
+        await start_and_wait(builder)
         await builder.wait_for_unit("pynixd.service")
     finally:
         await fleet.restore("builder")

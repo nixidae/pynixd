@@ -11,7 +11,7 @@ import time
 
 import anyio
 from cloud_helpers import feature_drv, until
-from daemon_helpers import as_tester
+from daemon_helpers import PYNIXD, as_tester, restart_and_wait, stop_and_wait
 from ha_helpers import NODES, takeover_bound
 from takeover_ha import last_start_event, up
 from vivarium_runner import Machines
@@ -24,8 +24,8 @@ async def test(vms: Machines) -> None:
     client = vms.client
     await up(vms, takeover_bound(vms))
     for name in NODES:
-        await vms[name].succeed("systemctl stop pynixd.service", timeout=120)
-    await client.succeed("systemctl restart pynixd.service", timeout=120)
+        await stop_and_wait(vms[name])
+    await restart_and_wait(client)
 
     async def failed() -> bool:
         return await last_start_event(client) == "store_start_failed"
@@ -42,7 +42,7 @@ async def test(vms: Machines) -> None:
         sent = time.monotonic()
         await anyio.sleep(DOWN)
         for name in NODES:
-            await vms[name].succeed("systemctl start --no-block pynixd.service")
+            await vms[name].start_unit(PYNIXD)
     took = time.monotonic() - sent
     assert (await client.execute(f"nix-store --check-validity {out}")).returncode == 0, f"the client lacks {out}"
     print(f"[test] a build sent while the client's store failed its start returned {took:.1f} s later")

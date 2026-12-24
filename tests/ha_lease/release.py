@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+from daemon_helpers import PYNIXD, stop_and_wait
 from ha_helpers import holder, lease_settings, takeover_bound
 from vivarium_runner import Machines
 
@@ -11,10 +12,10 @@ from vivarium_runner import Machines
 async def test(vms: Machines) -> None:
     active, standby = await holder(vms, takeover_bound(vms))
     started = time.monotonic()
-    await active.succeed("systemctl stop pynixd.service", timeout=60)
+    await stop_and_wait(active, timeout=60)
     new, _old = await holder(vms, takeover_bound(vms))
     took = time.monotonic() - started
-    await active.succeed("systemctl start --no-block pynixd.service")
+    await active.start_unit(PYNIXD)
     assert new is standby
     ttl = lease_settings(vms)["ttl"]
     assert took < ttl + 10, f"the takeover after a release took {took:.1f} s, as long as an expiry (ttl {ttl} s)"

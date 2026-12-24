@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import signal
 from typing import TYPE_CHECKING
 
 import anyio
 from cloud_helpers import feature_drv, until
-from daemon_helpers import as_tester
+from daemon_helpers import PYNIXD, as_tester, start_and_wait
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -28,7 +29,7 @@ async def valid(vm: Machine, path: str) -> bool:
 
 async def kill_pynixd(builder: Machine) -> None:
     """End the builder's pynixd and every build in its cgroup at once, as a pod's death does."""
-    await builder.succeed("systemctl kill --signal=KILL pynixd.service")
+    await builder.kill_unit(PYNIXD, signal.SIGKILL)
 
 
 async def survives(vms: Machines, name: str, failure: Callable[[Machines], Awaitable[None]]) -> None:
@@ -38,7 +39,7 @@ async def survives(vms: Machines, name: str, failure: Callable[[Machines], Await
     """
     client, builder = vms.client, vms.builder
     # A phase that failed before its failure ended may have left the builder stopped.
-    await builder.succeed("systemctl start pynixd.service")
+    await start_and_wait(builder)
     await builder.wait_for_unit("pynixd.service")
     drv, out = await feature_drv(
         client, vms.settings, name, f": takeover-{name}; ${{bb}}/bin/sleep {BUILD_SECONDS}; echo {name} > $out"

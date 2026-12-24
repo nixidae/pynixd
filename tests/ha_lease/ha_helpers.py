@@ -7,6 +7,7 @@ import shlex
 from typing import TYPE_CHECKING
 
 from cloud_helpers import until
+from daemon_helpers import PYNIXD
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -95,13 +96,11 @@ async def exited_with(vm: Machine, status: int) -> bool:
 async def set_lease(vm: Machine, edit: Callable[[dict[str, object]], None]) -> None:
     """The pynixd of *vm* runs at its next start with its lease settings changed by *edit*."""
     # dict[str, object]: the lease block of pynixd's own JSON, read and written back whole.
-    config = json.loads((await vm.succeed("cat /etc/pynixd/pynixd.json")).stdout)
+    config = json.loads(await vm.read_bytes("/etc/pynixd/pynixd.json"))
     edit(config["stores"]["local"]["postgres"]["lease"])
-    await vm.succeed(f"cat > {KNOB_CONFIG} <<'EOF'\n{json.dumps(config)}\nEOF")
-    await vm.succeed(
-        f"mkdir -p {KNOB_DROPIN.rsplit('/', 1)[0]} && "
-        f"printf '[Service]\\nEnvironment=PYNIXD_CONFIG={KNOB_CONFIG}\\n' > {KNOB_DROPIN} && systemctl daemon-reload"
-    )
+    await vm.write_bytes(KNOB_CONFIG, json.dumps(config).encode())
+    await vm.write_bytes(KNOB_DROPIN, f"[Service]\nEnvironment=PYNIXD_CONFIG={KNOB_CONFIG}\n".encode())
+    await vm.daemon_reload()
 
 
 async def set_knobs(vm: Machine, **lease: bool) -> None:
@@ -120,12 +119,13 @@ async def default_periods(vm: Machine) -> None:
 
 
 async def clear_knobs(vm: Machine) -> None:
-    await vm.succeed(f"rm -f {KNOB_DROPIN} {KNOB_CONFIG} && systemctl daemon-reload")
+    await vm.succeed(f"rm -f {KNOB_DROPIN} {KNOB_CONFIG}")
+    await vm.daemon_reload()
 
 
 async def reset(vms: Machines) -> None:
     """Both instances without knobs again, one holder: a phase that set knobs leaves no instance that runs them."""
     for name in NODES:
         await clear_knobs(vms[name])
-        await vms[name].succeed("systemctl restart --no-block pynixd.service")
+        await vms[name].restart_unit(PYNIXD)
     await holder(vms, takeover_bound(vms))

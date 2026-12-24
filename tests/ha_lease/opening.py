@@ -10,6 +10,7 @@ from __future__ import annotations
 import shlex
 
 from cloud_helpers import until
+from daemon_helpers import stop_and_wait
 from ha_helpers import holder, port, probe, reset, takeover_bound
 from vivarium_runner import Machine, Machines
 
@@ -49,7 +50,7 @@ async def test(vms: Machines) -> None:
         f"systemd-run --unit=hold-migrate --collect {_psql(f'SELECT pg_advisory_lock({MIGRATE_LOCK}), pg_sleep({HOLD})')}"
     )
     await until(lambda: _lock_held(db), 30)
-    await active.succeed("systemctl stop pynixd.service")
+    await stop_and_wait(active)
     await until(lambda: _migrate_waits(db), takeover_bound(vms))
     print(f"[test] {standby.name} holds the lease and waits in its store open")
     for _ in range(10):

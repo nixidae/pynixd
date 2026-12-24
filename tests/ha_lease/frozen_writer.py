@@ -12,10 +12,12 @@ import shlex
 
 import anyio
 from cloud_helpers import until
+from daemon_helpers import PYNIXD
 from ha_helpers import exited_with, holder, lease_settings, reset, takeover_bound
 from vivarium_runner import Machine, Machines
 
 NAME = "frozen-writer"
+HOLD_UNIT = "hold-validpaths.service"
 WAITING_WRITER = (
     "SELECT application_name FROM pg_stat_activity"
     " WHERE application_name LIKE 'pynixd epoch %' AND wait_event_type = 'Lock'"
@@ -50,7 +52,7 @@ async def test(vms: Machines) -> None:
     hold = lease["ttl"] + lease["grace"] + 10
     active, standby = await holder(vms, takeover_bound(vms))
     statement = f"BEGIN; LOCK TABLE validpaths IN SHARE MODE; SELECT pg_sleep({hold}); COMMIT"
-    await db.succeed(f"systemd-run --unit=hold-validpaths --collect {_psql(statement)}")
+    await db.succeed(f"systemd-run --unit={HOLD_UNIT} --collect {_psql(statement)}")
     await until(lambda: _table_locked(db), 30)
     result: list[int] = []
 
@@ -64,7 +66,7 @@ async def test(vms: Machines) -> None:
         tg.start_soon(add)
         await until(lambda: _writer_waits(db), 30)
         writer = await _waiting_writer(db)
-        pid = (await active.succeed("systemctl show -p MainPID --value pynixd.service")).stdout.strip()
+        pid = await active.main_pid(PYNIXD)
         await active.succeed(f"kill -STOP {pid}")
         print(f"[test] {active.name} froze with its write transaction ({writer}) open")
         new, _old = await holder(vms, takeover_bound(vms) + hold)
@@ -76,5 +78,7 @@ async def test(vms: Machines) -> None:
     assert result and result[0] != 0, "the frozen holder's add succeeded after another instance took the lease"
     await until(lambda: exited_with(active, 75), 60)
     print(f"[test] {standby.name} ended the frozen transaction and took over; {active.name} exited 75")
-    await db.execute("systemctl stop hold-validpaths.service")
+    # --collect: the unit is gone once its psql ended, and a stop of no unit is refused.
+    if await db.unit_state(HOLD_UNIT) != "inactive":
+        await db.stop_unit(HOLD_UNIT)
     await reset(vms)

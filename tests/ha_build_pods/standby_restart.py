@@ -9,7 +9,7 @@ import shlex
 
 import anyio
 from cloud_helpers import feature_drv, until
-from daemon_helpers import as_tester
+from daemon_helpers import PYNIXD, as_tester
 from ha_helpers import holder, probe, takeover_bound
 from k8s_api import cluster
 from pods_ha import build_pods, none_left, up
@@ -54,10 +54,12 @@ async def test(vms: Machines) -> None:
                 return bool(await build_pids(cp, NAME))
 
             await until(running, 300)
-            await standby.succeed("systemctl restart pynixd.service", timeout=120)
+            before = await standby.main_pid(PYNIXD)
+            # Not restart_and_wait: the unit stays activating until its process holds the lease.
+            await standby.restart_unit(PYNIXD)
 
             async def back() -> bool:
-                return await standby_again(standby, vms)
+                return await standby.main_pid(PYNIXD) not in (before, 0) and await standby_again(standby, vms)
 
             await until(back, bound)
             print(f"[test] the standby {standby.name} restarted while the build ran")
