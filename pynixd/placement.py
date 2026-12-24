@@ -62,7 +62,7 @@ if TYPE_CHECKING:
     from pynixd_store.build_stats import BuildEstimateSource
     from pynixd_store.instance_state import InstanceState
 
-    from .allocator import Monitor
+    from .allocator import Monitor, Monitored
     from .build_queue import BuildQueue, QueuedBuild
     from .builders import Builder
     from .config import StoreRankingSettings
@@ -79,6 +79,8 @@ REACH_RECHECK_SECONDS = 5.0
 """Seconds after a build's wait for an unhealthy store ends until the next pass looks for the reconnect it asked
 for. A reconnect that succeeds runs a pass by itself."""
 
+LEAST_ROOM: Final = 256 * 2**20
+"""Under this many bytes for all builds of a store, none starts there."""
 ROOM_WAIT: Final = 600.0
 """Seconds a build that was killed for memory waits for a machine with more, before it takes any."""
 
@@ -445,7 +447,16 @@ def has_build_room(
 ) -> bool:
     """Whether the build limit of *store* lets one more build start. Issue #98."""
     running = running_builds.get(store.store_id, 0) + assigned_this_pass.get(store.store_id, 0)
-    return store.build_limit.has_room(running)
+    return store.build_limit.has_room(running) and not leaves_builds_nothing(store)
+
+
+def leaves_builds_nothing(store: Monitored) -> bool:
+    """Whether the limit over the builds of *store* is under :data:`LEAST_ROOM`, as when other pods use the node up.
+
+    A build limit is at least 1, so without this each waiting build started in turn and was killed within a second.
+    """
+    memory = None if store.monitor is None else store.monitor.health.build_memory
+    return memory is not None and memory.limit_bytes is not None and memory.limit_bytes < LEAST_ROOM
 
 
 def takes_after_kill(
@@ -461,12 +472,12 @@ def takes_after_kill(
     if since is None or (time.monotonic() if now is None else now) - since >= ROOM_WAIT:
         return True
     if store.own_pods:
-        return build.outgrew_alone
+        return build.leaves_machine
     needs = build.needs_room_beside_others if others else build.needs_room_bytes
     room = memory_room(store, reserved_bytes)
     if needs is None or room is None or room >= needs:
         return True
-    return not others and build.outgrew and not build.outgrew_alone
+    return not others and build.outgrew and not build.leaves_machine
 
 
 def with_lent_slots(queue: BuildQueue, build: QueuedBuild, running_builds: dict[StoreId, int]) -> dict[StoreId, int]:

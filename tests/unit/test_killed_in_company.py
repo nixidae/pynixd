@@ -15,7 +15,7 @@ from nix_daemon_protocol.build_resources import BuildResources
 from nix_daemon_protocol.ids import StoreId
 from pynixd.build_queue import BuildQueue
 from pynixd.placement import ROOM_WAIT, takes_after_kill
-from pynixd.psi import MemInfo, SystemHealth
+from pynixd.psi import CgroupMemory, MemInfo, SystemHealth
 from pynixd.serde import BuildDerivationResponse, BuildResult, BuildResultStatus
 from tests._conftest.execution import FakeSandbox, fake_executor, queued
 from tests._conftest.placement import FakeMonitor, FakeStore, FixedRanking, Spawned, fake_placer
@@ -64,7 +64,7 @@ async def _placed(queue: BuildQueue, build: QueuedBuild, store: FakeStore, runni
     return spawned.stores == [store.store_id]
 
 
-@pytest.mark.parametrize(("had_company", "failures"), [(True, {}), (False, {NODE: 1})])
+@pytest.mark.parametrize(("had_company", "failures"), [(True, {}), (False, {})])
 async def test_a_squeezed_build_waits_for_twice_what_it_held(had_company: bool, failures: dict[StoreId, int]) -> None:
     queue = BuildQueue()
     build = await _killed(queue, had_company=had_company, pods=True)
@@ -116,7 +116,7 @@ async def test_each_kill_beside_others_asks_for_more_room_beside_others_only() -
     assert await _placed(queue, build, _node(3 * GIB), running=0)
 
 
-@pytest.mark.parametrize(("had_company", "kills"), [(False, 3), (True, 6)])
+@pytest.mark.parametrize(("had_company", "kills"), [(False, 11), (True, 11)])
 async def test_a_build_that_is_always_killed_ends(had_company: bool, kills: int) -> None:
     queue = BuildQueue()
     build = await _killed(queue, had_company=had_company)
@@ -136,6 +136,16 @@ async def test_after_the_wait_any_store_may_take_the_build() -> None:
     for store in (_node(GIB), FakeStore(PODS, own_pods=True)):
         assert not takes_after_kill(store, build, 1, 0, now=since + ROOM_WAIT - 1)
         assert takes_after_kill(store, build, 1, 0, now=since + ROOM_WAIT)
+
+
+@pytest.mark.parametrize(("limit", "starts"), [(100 * 2**20, False), (GIB, True), (None, True)])
+async def test_no_build_starts_where_other_pods_left_builds_nothing(limit: int | None, starts: bool) -> None:
+    queue = BuildQueue()
+    build = await queued(queue)
+    memory = CgroupMemory(limit_bytes=limit, available_bytes=limit)
+    store = FakeStore(NODE, monitor=FakeMonitor(SystemHealth(build_memory=memory)))
+
+    assert await _placed(queue, build, store) == starts
 
 
 async def test_both_builds_of_a_store_have_company() -> None:

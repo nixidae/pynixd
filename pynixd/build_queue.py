@@ -45,6 +45,9 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 MAX_STORE_RETRIES = 3
+MAX_SQUEEZES = 10
+"""Attempts that others may squeeze out of a machine's memory. With 3, one of 24 builds failed beside a pod that grew every
+40 s: each attempt has an even chance there."""
 
 
 @dataclass
@@ -152,8 +155,10 @@ class QueuedBuild:
         """When the memory of a store last ended the build, and it began to wait for more; ``None``: it does not."""
         self.outgrew = False
         """The last kill for memory: twice what the build held is more than the machine ever had for builds."""
-        self.outgrew_alone = False
-        """The same, with no other build beside it: the machine is too small, and more room there never comes."""
+        self.leaves_machine = False
+        """The same with no other build beside it, or :data:`MAX_SQUEEZES` kills: more waiting does not help."""
+        self.squeezes = 0
+        """The attempts that ended because others took the memory of the machine."""
         self.kills_in_company = 0
         """The attempts that the memory of a store ended while other builds ran there."""
         self.pod_unplaced = False
@@ -407,30 +412,24 @@ class QueuedBuild:
         self.started_at = None
         self.worker = None
 
-    def may_wait_for_room(self, killed_on: StoreId) -> bool:
-        """Whether the build has an attempt left on *killed_on*, after the kill that :meth:`reset_for_room` counts."""
-        counts = not self.had_company or self.kills_in_company >= MAX_STORE_RETRIES
-        return self.store_failures.get(killed_on, 0) + counts < MAX_STORE_RETRIES
+    def may_wait_for_room(self) -> bool:
+        """Whether the build may be squeezed out of a store's memory once more: no build is killed for ever."""
+        return self.squeezes < MAX_SQUEEZES
 
     def was_killed_for_room(self, held_bytes: int) -> None:
         self.was_killed_at(held_bytes)
         self.room_wanted_since = time.monotonic()
 
-    def reset_for_room(self, killed_on: StoreId, *, alone: bool) -> None:
-        """Queue the build again after others took the memory it needed on *killed_on*.
-
-        Builds beside it did: that counts no failure, up to :data:`MAX_STORE_RETRIES` times. *alone*, the machine's
-        other work did: that counts one. So no build is killed for ever.
-        """
+    def reset_for_room(self) -> None:
+        """Queue the build again after others took the memory it needed: builds beside it, or the machine's other work.
+        That says nothing about the build or the store, so neither failed."""
         self.retries += 1
-        if not alone:
+        self.squeezes += 1
+        if self.had_company:
             self.kills_in_company += 1
-        if alone or self.kills_in_company > MAX_STORE_RETRIES:
-            self.store_failures[killed_on] = self.store_failures.get(killed_on, 0) + 1
-            self.store_errors[killed_on] = "it ran out of memory"
         self.started_at = None
         self.worker = None
-        self.trace.attempt_ended(Ending.RETRIED, "again with more memory, or alone")
+        self.trace.attempt_ended(Ending.RETRIED, "again with more memory")
 
     @property
     def needs_room_bytes(self) -> int | None:

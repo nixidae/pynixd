@@ -1382,9 +1382,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         killed = killed_for_memory(resp)
         if killed:
             build.outgrew = outgrew(resp, store.monitor)
-            build.outgrew_alone = build.outgrew and not build.had_company
+            build.leaves_machine = (build.outgrew and not build.had_company) or not build.may_wait_for_room()
             build.was_killed_for_room(held_at_kill(resp.result.resources))
-        if killed and not build.outgrew_alone and build.may_wait_for_room(store.store_id):
+        if killed and not build.leaves_machine:
             await self.retry_with_room(build, store, resp)
         elif (fault := self.retryable_elsewhere(build, store, resp)) is not None:
             await self.retry_elsewhere(build, store, resp, fault)
@@ -1409,7 +1409,7 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         await build.post_log_and_fanout(
             LogNext(text=f"pynixd: {store.store_id} ran out of memory; building again when it has more free\n")
         )
-        build.reset_for_room(store.store_id, alone=not build.had_company)
+        build.reset_for_room()
         self.trigger()
 
     async def retry_elsewhere(self, build: QueuedBuild, store: S, resp: BuildDerivationResponse, fault: str) -> None:
