@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from .constants import FEATURE_PYNIXD_OUTPUT_TIMES
 from .opt_microseconds import OptMicroseconds
 from .wire_message import WireField, WireModel
 
@@ -40,6 +41,10 @@ class OutputTimes(WireModel):
     sign_ms: int = 0
     check_ms: int = 0
     register_ms: int = 0
+    cleanup_ms: int = 0
+    """The build directory's removal, and the release of its locks and user."""
+    total_ms: int = 0
+    """From the builder's end to the build's answer: the steps above, and the waits between them."""
 
 
 class BuildResources(WireModel):
@@ -91,6 +96,6 @@ class BuildResources(WireModel):
     built again with fewer, and the fields above are the last attempt's. nixidae/nixidae#1558."""
     killed_peak_bytes: int = WireField(default=0, wire_depends_on=lambda self: self.measured == 1)
     """That attempt's peak memory: a lower bound on what its cores need."""
-    output_times: OutputTimes = WireField(default_factory=OutputTimes)
+    output_times: OutputTimes = WireField(default_factory=OutputTimes, needs_features=[FEATURE_PYNIXD_OUTPUT_TIMES])
     """Measured or not: a build with no usage record still handled its outputs. All zero for a build that failed
     before."""

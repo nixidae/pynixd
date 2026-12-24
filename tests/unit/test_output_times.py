@@ -9,8 +9,13 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
-from nix_daemon_protocol.build_resources import OutputTimes
+import pytest
+
+from nix_daemon_protocol.build_resources import BuildResources, OutputTimes
+from nix_daemon_protocol.constants import FEATURE_PYNIXD_BUILD_RESOURCES, FEATURE_PYNIXD_OUTPUT_TIMES
+from nix_daemon_protocol.context import ReadContext, WriteContext
 from nix_daemon_protocol.derivation_output import DerivationOutput
+from pynixd import wire
 from pynixd.execution import output_time_attributes
 from pynixd_store.builder import outputs
 from pynixd_store.store_path import StorePath
@@ -18,8 +23,6 @@ from pynixd_store.store_path import StorePath
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
-
-    import pytest
 
 OUT = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-x"
 STEP = 0.05
@@ -70,3 +73,24 @@ def test_the_controller_names_each_step_on_the_attempt() -> None:
 def test_a_builder_that_sent_no_times_adds_nothing() -> None:
     """An older builder, a Nix one, or a build that failed before its outputs: zeros, which are not a measurement."""
     assert output_time_attributes(OutputTimes()) == {}
+
+
+async def _write(resources: BuildResources, features: frozenset[str]) -> bytes:
+    writer = wire.BytesWriter("test")
+    await resources.to_writer(WriteContext(writer=writer, version=0, features=features))
+    return writer.get_bytes()
+
+
+@pytest.mark.anyio
+async def test_the_times_travel_only_to_a_peer_that_names_their_feature() -> None:
+    """A controller without :data:`FEATURE_PYNIXD_OUTPUT_TIMES` still reads the rest of the record, OOM kills too."""
+    times = OutputTimes(refscan_ms=52_400, total_ms=611_000)
+    both = frozenset({FEATURE_PYNIXD_BUILD_RESOURCES, FEATURE_PYNIXD_OUTPUT_TIMES})
+    raw = await _write(BuildResources(measured=1, oom_kills=1, output_times=times), both)
+    read = await BuildResources.from_reader(ReadContext(reader=wire.BytesReader(raw), version=0, features=both))
+    assert read.output_times == times
+    assert read.oom_kills == 1
+    older = frozenset({FEATURE_PYNIXD_BUILD_RESOURCES})
+    assert await _write(BuildResources(measured=1, oom_kills=1, output_times=times), older) == await _write(
+        BuildResources(measured=1, oom_kills=1), older
+    )

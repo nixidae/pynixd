@@ -134,7 +134,7 @@ with none (Determinate Nix, ``daemon.cc:552`` and ``remote-store.cc:589`` of v3.
 provenance.
 """
 
-FEATURE_PYNIXD_BUILD_RESOURCES: Final[str] = "pynixd-build-resources-5"
+FEATURE_PYNIXD_BUILD_RESOURCES: Final[str] = "pynixd-build-resources-4"
 """:attr:`BuildResult.resources`: what the build used (``build_resources.py``), after Nix's fields.
 
 pynixd's own feature, not Nix's, so it is not in :data:`STANDARD_FEATURES`. Two pynixd peers name it. The number
@@ -147,7 +147,13 @@ client sends ``SetOptions`` at all (``nix-set-options-by-name.patch``). Only a c
 a client and never to a backend, because its own ``SetOptions`` carries the header alone. nixidae/nixidae#1198.
 """
 
-PYNIXD_FEATURES: Final[frozenset[str]] = frozenset({FEATURE_PYNIXD_BUILD_RESOURCES})
+FEATURE_PYNIXD_OUTPUT_TIMES: Final[str] = "pynixd-output-times-1"
+""":attr:`BuildResources.output_times`, after every other field of the record (nixidae/nixidae#2147). Its own feature,
+so a peer without it still reads the rest of :data:`FEATURE_PYNIXD_BUILD_RESOURCES`. The number changes with the
+fields of :class:`~nix_daemon_protocol.build_resources.OutputTimes`.
+"""
+
+PYNIXD_FEATURES: Final[frozenset[str]] = frozenset({FEATURE_PYNIXD_BUILD_RESOURCES, FEATURE_PYNIXD_OUTPUT_TIMES})
 """pynixd's own features that this package has a codec for. A pynixd names them in both directions, and Nix never does."""
 
 STANDARD_FEATURES: Final[frozenset[str]] = frozenset(

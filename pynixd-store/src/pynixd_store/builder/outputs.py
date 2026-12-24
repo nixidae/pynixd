@@ -314,6 +314,7 @@ def collect_outputs(
     build_uids: tuple[int, int] | None = None,
     fresh: bool = False,
     positions: bool = True,
+    times: OutputTimes | None = None,
 ) -> Collected:
     """Each output the build made at its *scratch* path, described, with where it goes; nothing moves or registers yet.
 
@@ -327,12 +328,12 @@ def collect_outputs(
     on the event loop (nixidae/nixidae#1903). *build_uids* are the first and last of the build user's ids, whose files alone an output may hold.
     With *fresh*, a fixed or impure output is copied before it is hashed: outside a PID namespace, a process
     of the builder may still hold one of its files open for writing (``moveOutputToTempDir``, ``derivation-builder.cc:1419``).
-    *positions* is :attr:`StoreEngine.hashes_self_reference_positions`.
+    *positions* is :attr:`StoreEngine.hashes_self_reference_positions`. *times* gathers how long each step took.
     """
     referenceable = input_paths | set(scratch.values())
     # One for every output, as Nix's: an output may hard-link a file of another (`derivation-builder.cc:1076`).
     seen: set[tuple[int, int]] = set()
-    times = OutputTimes()
+    times = OutputTimes() if times is None else times
     looked_at = {name: path for name, path in scratch.items() if known.get(name) not in valid}
     with reading_ahead([chroot_root / str(path).lstrip("/") for path in looked_at.values()]):
         scanned = {

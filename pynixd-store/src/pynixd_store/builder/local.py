@@ -746,6 +746,8 @@ async def build(
     # `derivation-building-goal.cc:496`, `:854`: the output locks' files go only once each output is valid.
     settled = False
     redirected: dict[StorePath, StorePath] = {}
+    times = OutputTimes()
+    ended: float | None = None
     try:
         if build_users.use_build_users(settings.build_users_group, settings.auto_allocate_uids):
             auto = settings.auto_allocate_uids
@@ -1130,6 +1132,7 @@ async def build(
             # The paths the builder added may be referenced (`derivation-builder.cc:1434`).
             inputs |= restriction.added
         stop = int(time.time())
+        ended = time.monotonic()
         # Nix flushes at the builder's end of file, which a timeout never reaches.
         if not (isinstance(failure, BuildFailure) and failure.status is BuildResultStatus.TIMED_OUT):
             await on_lines(lines.flush())
@@ -1174,6 +1177,7 @@ async def build(
                     build_uids=None if user is None else (user.uid, user.last_uid),
                     fresh=not chroot,
                     positions=engine.hashes_self_reference_positions,
+                    times=times,
                 )
             )
         except BuildFailure as e:
@@ -1213,7 +1217,6 @@ async def build(
                 for info in collected.infos.values()
                 if not await engine.is_valid_path_uncached(str(info.path))
             ]
-            times = collected.times
             async with one_unit(engine, {f"{store_dir}/{name}": layout.real_store_dir / name for name in fresh}):
                 if settings.auto_optimise_store:
                     started = time.monotonic()
@@ -1260,10 +1263,11 @@ async def build(
             stop,
             collected.infos,
             {name: out for name in drv.outputs if (out := made.get(name) or known.get(name)) is not None},
-            output_times=collected.times,
+            output_times=times,
         )
     finally:
         with anyio.CancelScope(shield=True):
+            started = time.monotonic()
             if paths is not None:
                 # A builtin's directory may hold privileged files, such as a copy of netrc (`:1695`).
                 if settings.keep_failed and not built and not drv.builder.startswith("builtin:"):
@@ -1282,6 +1286,10 @@ async def build(
             await release_locks(locks, delete=built or settled)
             if user is not None:
                 await anyio.to_thread.run_sync(user.release)
+            times.cleanup_ms = ms_since(started)
+            if ended is not None:
+                # A result in flight holds this record, and the caller reads it after this block.
+                times.total_ms = ms_since(ended)
 
 
 def _write_external_job(
