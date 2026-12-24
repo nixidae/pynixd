@@ -1,6 +1,6 @@
 # Where Nix builds run in Kubernetes
 
-Status: DRAFT, 2026-12-24. nixidae/nixidae#1544. Numbers marked TODO are not measured yet.
+Status: measured on 2026-12-24, for nixidae/nixidae#1544. The branch `n-1544` holds the recommended way.
 
 ## The question
 
@@ -52,6 +52,9 @@ pynixd has it as `pressure.memory_floor_mb` (`pynixd_store/builder/memory_floor.
 `internal.tests.kubernetes-builders` runs them side by side on one kubeadm node, a QEMU guest of 7 GiB. Central is a
 pynixd on that node. Each kind takes the same workloads from the same client.
 
+The test's DaemonSet pods are privileged, and their store is a `hostPath` that holds the inputs before the test. nixkube's pods are
+unprivileged, and their store starts empty. nixkube's phase `nodebuilders` measures that form.
+
 | | Option | In the test | Verdict |
 | --- | --- | --- | --- |
 | A | One pod for each build | `pod`; `podhost` is the same without CNI | Keep, for builds that do not fit elsewhere |
@@ -59,35 +62,72 @@ pynixd on that node. Each kind takes the same workloads from the same client.
 | B | One long-lived pod that a pool starts | `pool` | No: as fast as D, but one place for all builds, and its size is a guess |
 | C | Builds in nixkube's node pod | `node` | No: the kubelet evicts other pods for its builds |
 | **D** | **A DaemonSet of its own** | `ds`; `dstmp` has `/build` on tmpfs | **Yes** |
-| **E** | **D for all builds, A for those that D cannot hold** | nixkube's phase `nodebuilders` | **The recommendation** |
+| **E** | **D for all builds, A as the last resort** | `mix`, and nixkube's phase `nodebuilders` | **The recommendation** |
+| E | D and A side by side, as central likes | `mix` without `last_resort` | No: builds that find D busy go to pods, and those hurt other pods |
 | F | pynixd in a systemd unit of the node | `host` | No: as fast as D, but Kubernetes does not know it |
 | G | A microVM for each build | `vm` | An addition to D, for builds that nobody trusts |
 
 ### Speed
 
-Seconds, medians. "Begins" is from the client's request to the first instruction of the build. The other columns are from the
-request to the last output in central's store. The host's load was 18 to 353, so differences below a second say nothing.
+Seconds, medians of one run. "Begins" is from the client's request to the first instruction of the build. The other columns are from the
+request to the last output in central's store. The host's load was 19 to 55, so differences below a second say nothing.
 
-| | one small build begins (p95) | 50 small builds, all done | 500 small builds, all done | a build with a large input (the first one) | GNU hello |
-| --- | --- | --- | --- | --- | --- |
-| `host` (F) | 0.19 (0.21) | 4.1 | 71.3 | 0.57 (25.1) | 18.3 |
-| **`ds` (D)** | **0.18 (0.21)** | **3.5** | **41.2** | 0.34 (filled before) | 20.1 |
-| `dstmp`, `/build` on tmpfs | 0.15 (0.52) | 3.9 | 35.9 | 0.38 (filled before) | 18.2 |
-| `pool` (B) | 0.14 (0.20) | 5.1 | 38.8 | 0.47 (12.2) | 20.1 |
-| `warm` (A) | 0.54 (0.94) | fails, nixidae/nixidae#2170 | - | 11.0 each time | 24.8 |
-| `vm`, on D (G) | not comparable | - | - | TODO | TODO |
-| `podhost`, no CNI (A) | 3.11 (3.75) | 48.0 | 449 | 3.7 | 22.6 |
-| `pod` (A) | 3.20 (4.43) | 55.7 | 511 | 3.8 | 24.5 |
+| | one small build begins (p95) | one small build, done | 50, all done | 500, all done | a large input (the first one) | GNU hello |
+| --- | --- | --- | --- | --- | --- | --- |
+| `host` (F) | 0.34 (0.69) | 0.43 | 4.4 | 55 | 0.52 (18.8) | 25.7 |
+| **`ds` (D)** | **0.32 (0.41)** | **0.49** | **4.4** | **58** | 0.55 (filled before) | 20.5 |
+| `dstmp`, `/build` on tmpfs | 0.20 (0.29) | 0.27 | 4.0 | 53 | 0.43 (filled before) | 21.2 |
+| `pool` (B) | 0.17 (0.33) | 0.25 | 3.4 | 38 | 0.37 (6.7) | 18.5 |
+| `warm` (A) | 0.76 (1.46) | 0.81 | fails, nixidae/nixidae#2170 | - | 10.0 each time | 25.0 |
+| `podhost`, no CNI (A) | 3.41 (4.56) | 4.26 | 43 | 528 | 4.4 | 23.4 |
+| `pod` (A) | 4.04 (5.91) | 4.79 | 54 | 474 | 4.6 | 20.2 |
+| `vm`, on D (G) | not comparable | 6.70 | - | - | 6.7 | 39.9 |
 
-- A build pod costs 3 s before each build. 50 builds at once take 16 times as long as in the DaemonSet, and 500 take 12 times
-  as long: one node starts about one pod each second. CNI is a small part of that.
-- A microVM for each build costs more than a pod for each build: 5.5 s from the request to the output of one small build, against
-  3.6 s in a pod and 0.2 s in the DaemonSet. The guest ran the VM in a VM, so hardware is faster. When 50 of them met the memory floor of a 7 GiB node, 7 were killed.
-- For a build of 20 s, all options are within the noise of each other.
-- **`/build` does not need tmpfs.** It gains nothing for small builds, and 2 s of 20 for a compile, which is inside the spread of the
-  rounds (17.4 to 20.2 against 16.9 to 21.2).
-- A builder with an empty store waits once for a large input: 12 s in `pool`, 25 s in `host`. The stores of `ds` and `dstmp` had the
+- A build pod costs 3 to 4 s before each build. 50 builds at once take 12 times as long as in the DaemonSet, and 500 take 8 times as
+  long: one node starts about one pod each second. CNI is a small part of that. An earlier run gave 16 and 12 times.
+- A microVM for each build costs more than a pod for each build, and twice the time for GNU hello. The guest ran the VM in a VM, so
+  hardware is faster. When 50 of them met the memory floor of a 7 GiB node, 7 were killed.
+- For a build of 20 s, all options but the VM are within the noise of each other.
+- **`/build` does not need tmpfs.** It gains 0.1 to 0.2 s for a small build and nothing for a compile. The rounds of one kind differ by more.
+- A builder with an empty store waits once for a large input: 7 s in `pool`, 19 s in `host`. The stores of `ds` and `dstmp` had the
   inputs before the test, so their first build does not show this. In nixkube, the first build on a new builder pod pays it.
+
+### A build that eats memory
+
+One build takes memory without end, on the same node of 7 GiB. The floor of `ds`, `dstmp`, `vm`, `host` is 1024 MiB. "Hurt" counts the
+other pods that lost a container.
+
+| | the build ends after | lowest free memory | under the floor | longest stall | slowest API answer | pods hurt | next small build |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **`ds` (D)** | **3.1 s** | **1074 MiB** | **0 s** | **0.01 s** | **0.04 s** | **0** | 0.30 s |
+| **`mix`, D with A as the last resort (E)** | **10.6 s** | **1055 MiB** | **0 s** | **0.01 s** | **0.03 s** | **0** | 0.22 s |
+| `dstmp`, `/build` on tmpfs | 3.0 s | 1099 MiB | 0 s | 0.01 s | 0.02 s | 0 | 0.39 s |
+| `host` (F) | 3.2 s | 1066 MiB | 0 s | 0.01 s | 0.02 s | 0 | 0.23 s |
+| `vm`, on D (G) | 155 s | 1641 MiB | 0 s | 0.01 s | 0.03 s | 0 | 5.41 s |
+| `podhost`, with a limit (A) | 18.4 s | 1580 MiB | 0 s | 0.01 s | 0.03 s | 0 | 4.63 s |
+| `pod`, no limit (A) | 26.9 s | 23 MiB | 6.5 s | 1.41 s | 2.38 s | 1, 2 restarts | 3.29 s |
+| `pool`, no limit (B) | never (180 s) | 25 MiB | 8.0 s | 0.78 s | 1.77 s | 1, 3 restarts | 89 s |
+
+- A builder with a floor, and a pod with a limit, both hold. A pod without a limit does not, whether it holds one build or many.
+- A virtual machine holds too. The guest's own kernel ends the build, 100 s after the guest started. Why it takes that long is not examined.
+
+### The scheduler and the kubelet
+
+| Question | Measured |
+| --- | --- |
+| The builder's pod asks for what its builds hold (resize of its own request) | An ordinary pod that needed the room preempted the builder, with all of its builds. |
+| A placeholder pod asks for it instead | The ordinary pod took the placeholder's place, and ran after 1.3 s. No build ended. |
+| How fast is a resize? | The API call takes 0.09 s, and the kubelet gives it after 0.13 s. |
+| How fast does the placeholder follow? | 4.4 s up, 5.2 s down in this test. 1 to 2 s up in nixkube's. |
+| A resize over what the node has | It stays `Deferred`, and the pod keeps its old request. It is given 0.05 s after the room is there. |
+
+When the node crosses the kubelet's eviction threshold because of builds, the kubelet takes pods in this order. The test raises the
+threshold above the floor, to 2560 MiB:
+
+| Builds run in | Evicted, the first one first |
+| --- | --- |
+| a `system-node-critical` pod, as nixkube's node pod is (C) | the other builders, then ordinary pods. **Never the pod that holds the memory** |
+| a DaemonSet of low priority (D) | the builder itself, at 2.2 GiB |
 
 ## Why the DaemonSet does not starve the node
 
@@ -101,6 +141,16 @@ this, from the slowest to the fastest:
 | The build limit | 2 s | Under 2 GiB of room no new build starts, and under 1 GiB the limit falls. |
 | The placeholder pod | 1 s | It asks the scheduler for what the builds hold. An ordinary pod that needs the room takes the placeholder's place. |
 | The moved `memory.max` | at once | The kernel ends one build when the builds reach the floor. No other process is a candidate. |
+
+What happens to that build depends on what it held:
+
+- **Squeezed**: twice what it held is less than the node had for builds at its best. Other work took the memory, so the build waits for
+  a store with twice what it held free. It does not go to a build pod: that pod would take the memory which the wait leaves
+  to others. After 10 minutes any node builder may take it, and after 10 kills it may go to a build pod.
+- **Outgrown**: it held more than that, with no other build beside it. No wait helps, so it goes to a build pod at once. With none, it fails.
+
+A builder with less than 256 MiB for builds gets none. When that is so on every node for 10 minutes, the waiting builds may
+go to build pods. Without this rule, a build waited for ever: it had outgrown one node, and the other node was full.
 
 - **As much as possible.** No number says how much memory builds get. An empty node gives them everything above the floor,
   and a full node nothing.
@@ -122,7 +172,40 @@ Three limits have to hold together. Each was missing in a run, and the node paid
   build pod's request is its limit, so it holds what the scheduler gave it. A killed build gets a pod of twice the size, and at the
   largest size it fails.
 
-TODO: the numbers of phase `share`.
+### Sharing a node, measured
+
+An ordinary pod asks for 64 MiB and uses up to 2 GiB in waves. Beside it, 24 builds want 640 MiB each for 15 s, on the node
+of 7 GiB. With the pod at its largest, the floor leaves builds about 1030 MiB. Good is: every build passes, and the pod notices
+nothing. Alone, each growth takes the pod 6.1 s (median).
+
+| | built | after | lowest free memory | longest stall | a growth of the pod | pods hurt |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`ds` (D)** | **24 of 24** | 394 s | **944 MiB** | **0.01 s** | **5.7 s** | **0** |
+| **`mix`, A as the last resort (E)** | **24 of 24** | 468 s | **891 MiB** | **0.02 s** | **5.9 s** | **0** |
+| `podhost`, with a limit (A) | 24 of 24 | 182 s | 12 MiB | 1.63 s | killed | 1, 4 restarts |
+| `pod`, no limit (A) | 23 of 24 | 156 s | 11 MiB | 5.58 s, and the API server gave no answer | killed | 1, 4 restarts |
+| `node` (C) | 24 of 24 | 225 s | 150 MiB | 0.05 s | 6.7 s | 0 |
+
+The hard case is a build that does not fit beside the pod. The builds want 1 GiB each, and the floor leaves them 764 MiB when the
+pod is at its largest. They run while the pod is small, or they wait. The test ends each row after 30 minutes.
+
+| | built | after | lowest free memory | longest stall | a growth of the pod | pods hurt |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`ds` (D)** | 24 of 24 | 1322 s | **900 MiB** | **0.06 s** | **7.9 s** | **0** |
+| **`mix`, A as the last resort (E)** | 20 of 24, the others not yet | 1806 s | **860 MiB** | **0.13 s** | **7.0 s** | **0** |
+| `podhost`, with a limit (A) | 24 of 24 | 199 s | 1 MiB | 1.88 s | killed | 2, 7 restarts |
+| `pod`, no limit (A) | 22 of 24 | 211 s | 0 MiB | 4.30 s, and the API server gave no answer | killed | 2, 7 restarts |
+| `node` (C) | 24 of 24 | 282 s | 0 MiB | 1.04 s | killed | 2, 5 restarts |
+| `mix` without `last_resort`, an earlier run | stopped | - | - | - | killed | 2, the pod 4 restarts; 13 builds had gone to pods |
+
+- **Only a builder with the floor leaves the pod alone in both cases.** The scheduler counts requests, so it puts build pods beside a pod
+  that uses thirty times what it asked for. Their limits hold each of them, and nothing holds all of them. The node pod (C) has no
+  floor: it hurt nobody while the builds were small, with 150 MiB left, and two pods when they were large.
+- **It costs time.** Beside the pod at its largest, the node has room for one build. The others finish faster because they take the pod's memory.
+- **A build that does not fit beside the node's pods can wait long.** That is the price of the rule that other work comes first. In the
+  hard case two earlier runs built 24 in 709 s, when 280 MiB more were free, and 23 in 1203 s. More nodes should help, because central gives
+  the build to a node with the room. That is not measured. A cluster where builds must not wait needs nodes for builds, or pods that ask for what they use.
+- **A kill is work that is lost.** With builds that fit, the kernel ended 14 of 62 attempts, and each ran again. pynixd does not know what a build needs before it has run once.
 
 ## What an escape reaches
 
@@ -186,9 +269,29 @@ one. Systems with builds of seconds use long-lived workers. Nobody we read uses 
 ## Recommendation
 
 **One unprivileged builder on every node, as a DaemonSet of its own, with a moved memory limit and a placeholder pod. Build
-pods stay for what does not fit.** nixkube has it as `nixkube.nodeBuilders`.
+pods stay as the last resort, for a build that outgrew its node or that no node builder can build.** nixkube has it as
+`nixkube.nodeBuilders`.
 
-TODO: reasons with numbers.
+Why it wins:
+
+- **Speed.** A small build begins after 0.3 s, against 4 s in a build pod. 500 of them take 58 s, against 474 s. On a production-like
+  cluster half of all builds take less than 4 s, so for them a pod costs as much as the build.
+- **Memory.** Builds use what the node has free, no operator guesses a number, and other pods do not notice. A build that eats memory ends alone.
+- **The inputs stay.** The second build with a large input starts at once on that node.
+- **No privilege**, and an update that waits for running builds.
+
+Why the others lose:
+
+- **Build pods for everything (A)** cost 3 to 4 s for each build, and a node starts about one each second. Without a limit, one of them starves the
+  node. With a limit, somebody has to guess it. A guess that is too low does not end the build at once: GNU hello in a pod of
+  160 MiB read its compiler from disk for 160 s before the kernel ended it. In 320 MiB it took 20 s.
+- **Waiting pods (`warm`)** save most of the 3 s, once. Then the pool is empty, and it fills at the same one pod each second.
+- **One long-lived pod (B)** is D without the nodes: one place for all builds, a size that somebody guesses, and an empty store after each start.
+- **Builds in the node pod (C)** share a pod with the CSI driver and NRI. The kubelet does not evict that pod, so other pods pay for its builds. An
+  update of nixkube waits for builds, or ends them.
+- **The eviction order** speaks against C too: with builds in a critical pod, the kubelet evicts every other pod first (the table above).
+- **The host (F)** measures the same as D. It needs a service on each node, and Kubernetes neither updates it nor sees what it uses.
+- **A virtual machine for each build (G)** costs 5 to 9 s. It is worth that only for a build that nobody trusts.
 
 ## The way there
 
@@ -196,9 +299,10 @@ Each step works alone, and each can be the last one.
 
 1. **Set `pressure.memory_floor_mb` where builds run today**: a node's pynixd, or the builder Jobs. One build then ends in
    place of the node. It needs a delegated cgroup.
-2. **Turn on `nixkube.nodeBuilders` for some nodes.** Build pods stay on. Central prefers the store where a build costs less, so
-   small builds move by themselves.
-3. **Turn it on for all nodes.** The builder Jobs go away (`builder-max` is 0).
+2. **Turn on `nixkube.nodeBuilders` for some nodes, with `nixkube.buildPods.lastResort = false`.** Build pods stay on. Central prefers
+   the store where a build costs less, so small builds move by themselves. Builds that find the builders busy still go to pods.
+3. **Turn it on for all nodes, and leave `lastResort` at its default.** The builder Jobs go away (`builder-max` is 0). Build pods now
+   get only what outgrew a node, or found no memory on any.
 4. **Offer big features on build pods alone**, with `nixkube.buildPods.mandatoryFeatures`, for example `big-parallel`.
 5. **Give untrusted builds a VM** (`build_vm`) on the nodes that have `/dev/kvm`.
 
@@ -207,8 +311,16 @@ To go back, turn the option off. Central then starts build pods, as before.
 ## Unknowns
 
 - **More than one node.** The tests have one or two nodes. How central spreads 500 builds over ten builders is not measured.
+- **The kubelet's threshold.** The floor must be above `evictionHard`'s `memory.available`, or the kubelet evicts the builder before the floor ends
+  a build. The default is 100 MiB. The kubelet also counts active page cache as used, so leave a gap.
+- **A build just under its pod's limit.** It reads its own files from disk again and again, and the kernel does not end it for minutes. The
+  headroom of 25 % avoids that for builds with a history. pynixd does not watch for it.
 - **Large nodes.** The floor is a fixed amount. 2 GiB covers a pod that grows by 4 GiB/s between two samples. A node with
   faster work needs more.
+- **How much of the free memory builds reach.** Beside the pod that grows and shrinks, they held 42 % of it. No second build starts with less than
+  2 GiB to spare (twice `pressure.min_available_memory_mb`), and on a small node that is most of it. On a large node it is little.
+- **Build pods beside pods that use more than they asked for.** A build pod that Kubernetes admits can still take memory that another pod
+  uses. That is so for every pod, and the reason why few builds should go there.
 - **Which build ends.** The kernel takes the largest one, and that can be the one that ran for an hour. pynixd could end the
   youngest one first.
 - **A new pod starts with an empty store.** After an update, the first build on each node waits for its inputs. A store that
@@ -229,11 +341,19 @@ NIXKUBE_UML_PHASES=cluster,deploy,nodebuilders \
 
 Each phase writes its rows to `artifacts/` below the `--out` directory, and prints them as `[test] {...}`.
 
-| Table | Phase |
-| --- | --- |
-| The memory of a build | `internal.tests.memory-floor` |
-| Speed | `latency` |
-| Scheduler | `reserve` |
-| A build that eats memory | `memory` |
-| Sharing a node | `share` |
-| Whom the kubelet evicts | `evict` |
+`PYNIXD_K8S_BUILDERS_PHASES=share` runs one phase of the second test. `PYNIXD_K8S_BUILDERS_BUILD_MB=1024` gives the hard case, where the
+phase can fail because builds still wait.
+
+| Table | Phase | Measured on |
+| --- | --- | --- |
+| The memory of a build | `internal.tests.memory-floor` | bb770379 |
+| Speed | `latency` | bd3bc81f |
+| Scheduler | `reserve` | bd33a148 |
+| A build that eats memory | `memory` | bd33a148 |
+| Sharing a node | `share` | 3a6fdfca; the hard case on bd33a148 |
+| Whom the kubelet evicts | `evict` | bd33a148 |
+| nixkube's form of D and E | `nodebuilders` | 3a6fdfca |
+
+The last run of `nodebuilders`, on 3a6fdfca, passed (verdict 0). A small build took 0.4 s from the request to central's store. The build that
+eats memory ended after 42 s, first on the node builder, then in one build pod at its limit. The lowest free memory was 907 MiB, and no pod was
+hurt. A build whose builder was replaced under it began once and passed.
