@@ -20,21 +20,41 @@ from pynixd_store.builder.cgroup import (
 from pynixd_store.builder.usage import BuildUsage, UsageSource, read_usage, write_usage
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from pynixd_store.builder.usage import UsageSample
 
 
-def test_a_build_cgroup_gets_the_least_cpu_and_io(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Beside pynixd's own leaf, a build waits for CPU and I/O: a local Chromium build starved pynixd's loop."""
+@pytest.fixture
+def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A directory in the place of pynixd's delegated cgroup."""
     monkeypatch.setattr(cgroup, "_base", lambda: tmp_path)
+    (tmp_path / cgroup.BUILDS).mkdir()
+    (tmp_path / cgroup.BUILDS / "cgroup.controllers").write_text("cpu io memory pids\n")
+    cgroup.builds.cache_clear()
+    yield tmp_path
+    cgroup.builds.cache_clear()
+
+
+def test_the_builds_get_the_least_cpu_and_io(base: Path) -> None:
+    """Beside pynixd's own leaf, builds wait for CPU and I/O: a local Chromium build starved pynixd's loop."""
     made = cgroup._make()
     assert made is not None
-    assert {name: (made / name).read_text() for name, _ in cgroup.LOWEST} == {
+    assert made.parent == base / cgroup.BUILDS
+    assert (made.parent / "cgroup.subtree_control").read_text() == "+cpu +memory +io"
+    assert {name: (made.parent / name).read_text() for name, _ in cgroup.LOWEST} == {
         "cpu.weight": "1",
         "cpu.idle": "1",
         "io.weight": "default 1",
     }
+
+
+def test_the_oom_killer_takes_a_whole_build(base: Path) -> None:
+    """A `configure` that lost one test program would go on, and build something else."""
+    made = cgroup._make()
+    assert made is not None
+    assert (made / "memory.oom.group").read_text() == "1"
 
 
 @pytest.mark.parametrize(("populated", "sampled"), [(0, False), (1, True)])

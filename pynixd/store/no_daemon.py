@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
-from pynixd_store.builder.cgroup import delegation
+from pynixd_store.builder.cgroup import BUILDS, delegation
+from pynixd_store.builder.memory_floor import keep
 from pynixd_store.nix_config import nix_at_least, nix_environment, read_nix_version
 
 from ..exceptions import NoDaemonError
@@ -61,9 +62,22 @@ class NoDaemonStore(LocalHost):
         if configured is not None:
             return configured
         try:
-            return delegation(Path("/proc/self/cgroup").read_text())
+            own = delegation(Path("/proc/self/cgroup").read_text())
         except OSError:
             return None
+        # The floor's limit is on the builds alone, and it is the room placement may fill.
+        return own / BUILDS if own is not None and self.memory_floor is not None else own
+
+    @property
+    def memory_floor(self) -> int | None:
+        """:attr:`PressureSettings.memory_floor_mb` in bytes."""
+        floor = self.pressure_settings.memory_floor_mb
+        return None if floor is None else floor * 1024 * 1024
+
+    async def start(self, sync_paths: bool = True) -> None:
+        if (floor := self.memory_floor) is not None:
+            self._background.spawn(keep, floor)
+        await super().start(sync_paths=sync_paths)
 
     @property
     def probes_own_builder(self) -> bool:

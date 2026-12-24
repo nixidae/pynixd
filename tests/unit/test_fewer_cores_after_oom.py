@@ -17,8 +17,9 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd.build_queue import BuildQueue
 from pynixd.execution import builder_options, fewer_cores_on_a_daemon, ran_with
 from pynixd.serde import BuildDerivationResponse, BuildResult, BuildResultStatus
-from pynixd.store.sandbox_builder import fewer_cores_here
+from pynixd.store.sandbox_builder import fewer_cores_here, out_of_room
 from pynixd_store.builder.cgroup import read
+from pynixd_store.builder.local import LocalBuildResult
 from pynixd_store.builder.usage import BuildUsage, UsageSource
 from tests._conftest.execution import FakeSandbox, Triggers, fake_executor, queued, sandbox_settings
 from tests._conftest.placement import FakeStore, options
@@ -114,6 +115,22 @@ def test_a_pynixd_build_that_the_oom_killer_ended_builds_again_with_half(
     status: BuildResultStatus, used: list[BuildUsage], cores: int, fewer: int | None
 ) -> None:
     assert fewer_cores_here(status, used, cores) == fewer
+
+
+@pytest.mark.parametrize(
+    ("status", "oom_kills", "becomes"),
+    [
+        pytest.param(BuildResultStatus.PERMANENT_FAILURE, 1, BuildResultStatus.TRANSIENT_FAILURE, id="oom"),
+        pytest.param(BuildResultStatus.PERMANENT_FAILURE, 0, BuildResultStatus.PERMANENT_FAILURE, id="no-oom"),
+        pytest.param(BuildResultStatus.BUILT, 1, BuildResultStatus.BUILT, id="built-anyway"),
+        pytest.param(BuildResultStatus.TIMED_OUT, 1, BuildResultStatus.TIMED_OUT, id="timed-out"),
+    ],
+)
+def test_a_build_the_memory_floor_ended_may_go_to_another_store(
+    status: BuildResultStatus, oom_kills: int, becomes: BuildResultStatus
+) -> None:
+    """The scheduler moves a machine's fault, and only that, to another store (nixidae/nixidae#1544)."""
+    assert out_of_room(LocalBuildResult(status, "killed"), [_usage(oom_kills)]).status is becomes
 
 
 def test_the_cgroup_counts_the_oom_kills(tmp_path: Path) -> None:

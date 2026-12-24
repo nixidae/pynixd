@@ -1,0 +1,78 @@
+"""The limit that keeps memory free of builds (`builder/memory_floor.py`, nixidae/nixidae#1544)."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import anyio
+import pytest
+
+from pynixd_store.builder import cgroup, memory_floor
+from pynixd_store.builder.memory_floor import OWN_ROOM, Held, builds_limit, keep, move
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+GIB = 1024**3
+
+
+def test_a_growing_build_does_not_move_its_limit() -> None:
+    """What the builds take, the machine loses: the limit holds between two samples, however fast the build eats."""
+    before = builds_limit(Held(2 * GIB, 0), 30 * GIB, 4 * GIB)
+    after = builds_limit(Held(27 * GIB, 0), 5 * GIB, 4 * GIB)
+    assert before == after == 28 * GIB
+
+
+def test_other_work_that_grows_takes_from_the_builds() -> None:
+    assert builds_limit(Held(10 * GIB, 0), 12 * GIB, 4 * GIB) == 18 * GIB
+    assert builds_limit(Held(10 * GIB, 0), 1 * GIB, 4 * GIB) == 7 * GIB
+
+
+def test_the_builds_own_page_cache_is_not_counted_twice() -> None:
+    """`MemAvailable` counts it as free already."""
+    assert builds_limit(Held(10 * GIB, 6 * GIB), 12 * GIB, 4 * GIB) == 12 * GIB
+
+
+def test_a_limited_pod_keeps_room_for_pynixd() -> None:
+    """At the pod's own limit the kernel may take pynixd (nixidae/nixidae#1558)."""
+    pod = (8 * GIB, Held(3 * GIB, GIB))
+    assert builds_limit(Held(GIB, 0), 100 * GIB, 4 * GIB, [pod]) == 7 * GIB - OWN_ROOM
+
+
+def test_no_room_is_no_negative_limit() -> None:
+    assert builds_limit(Held(GIB, 0), 0, 4 * GIB) == 0
+
+
+@pytest.fixture
+def builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The ``builds`` cgroup of a machine with 30 GiB free, whose builds hold 2 GiB."""
+    path = tmp_path / "unit" / "builds"
+    path.mkdir(parents=True)
+    (path / "memory.current").write_text(f"{2 * GIB}\n")
+    (path / "memory.stat").write_text("anon 1\nactive_file 0\ninactive_file 0\n")
+    (path / "memory.swap.max").write_text("max\n")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {64 * 1024**2} kB\nMemAvailable: {30 * 1024**2} kB\n")
+    monkeypatch.setattr(memory_floor, "MEMINFO", meminfo)
+    monkeypatch.setattr(cgroup, "ROOT", tmp_path)
+    monkeypatch.setattr(cgroup, "builds", lambda: path)
+    return path
+
+
+def test_the_limit_follows_the_free_memory(builds: Path) -> None:
+    (builds / "build-1-0").mkdir()
+    assert move(builds, 4 * GIB) == 1
+    assert (builds / "memory.max").read_text() == str(28 * GIB)
+
+
+async def test_the_floor_goes_with_its_store(builds: Path) -> None:
+    """A stopped pynixd's `KillMode=mixed` children, and a successor in the same unit, get no stale limit."""
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(keep, 4 * GIB)
+        with anyio.fail_after(5):
+            # A file has no event to wait on.
+            while not (builds / "memory.max").exists():
+                await anyio.sleep(0.01)
+        tg.cancel_scope.cancel()
+    assert (builds / "memory.max").read_text() == "max"
+    assert (builds / "memory.swap.max").read_text() == "0"

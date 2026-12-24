@@ -31,6 +31,8 @@ ROOT = Path("/sys/fs/cgroup")
 LEAF = "pynixd"
 #: systemd's cgroup for the control processes of a unit with ``Delegate=yes`` (``SPECIAL_CONTROL_CGROUP``).
 CONTROL = ".control"
+BUILDS = "builds"
+"""The cgroup of every build of the delegation, beside :data:`LEAF`: one limit there holds all of them."""
 CONTROLLERS = ("cpu", "memory", "io")
 #: ``cpu.idle`` (Linux 5.15) makes the group SCHED_IDLE; ``cpu.weight`` 1 is the floor where it is absent.
 LOWEST = (("cpu.weight", "1"), ("cpu.idle", "1"), ("io.weight", "default 1"))
@@ -155,15 +157,20 @@ def _base() -> Path | None:
     return None
 
 
-def _make() -> Path | None:
+@functools.cache
+def builds() -> Path | None:
+    """The parent of every build cgroup, made once per process; ``None`` where builds get no cgroup."""
     base = _base()
     if base is None:
         return None
-    path = base / f"build-{os.getpid()}-{next(_serial)}"
+    path = base / BUILDS
     try:
-        path.mkdir()
+        path.mkdir(exist_ok=True)
+        available = (path / "cgroup.controllers").read_text().split()
+        enable = " ".join(f"+{name}" for name in CONTROLLERS if name in available)
+        (path / "cgroup.subtree_control").write_text(enable)
     except OSError as e:
-        _log.warning("build_cgroup_failed", cgroup=str(path), error=str(e))
+        _log.warning("build_cgroups_off", cgroup=str(path), error=str(e))
         return None
     # The least CPU and I/O beside pynixd's own leaf. A kernel or a delegation without a file builds at the rest.
     for name, value in LOWEST:
@@ -172,7 +179,26 @@ def _make() -> Path | None:
     return path
 
 
-def _fields(text: str) -> dict[str, int]:
+def _make() -> Path | None:
+    parent = builds()
+    if parent is None:
+        return None
+    path = parent / f"build-{os.getpid()}-{next(_serial)}"
+    try:
+        path.mkdir()
+    except OSError as e:
+        _log.warning("build_cgroup_failed", cgroup=str(path), error=str(e))
+        return None
+    # NIX-DEVIATION (#27): Nix sets no `memory.oom.group` on its `nix-build-uid-*` cgroup
+    # (`linux-derivation-builder.cc:449`), so the OOM killer takes one process of a build. A `configure` whose test
+    # program it took then builds on with the feature off, and the output is valid and wrong. pynixd ends the whole
+    # build. To reverse this, show that no build system reads a killed child as an answer.
+    with contextlib.suppress(OSError):
+        (path / "memory.oom.group").write_text("1")
+    return path
+
+
+def fields(text: str) -> dict[str, int]:
     """``key value`` lines, as ``cpu.stat`` holds them."""
     return {key: int(value) for key, value in (line.split() for line in text.splitlines() if line)}
 
@@ -217,7 +243,7 @@ def sample(path: Path, at_ms: int) -> UsageSample:
     io_read, io_written = _io(path)
     return UsageSample(
         at_ms=at_ms,
-        cpu_us=_fields((path / "cpu.stat").read_text())["usage_usec"],
+        cpu_us=fields((path / "cpu.stat").read_text())["usage_usec"],
         memory_bytes=int((path / "memory.current").read_text()),
         io_read_bytes=io_read,
         io_write_bytes=io_written,
@@ -251,7 +277,7 @@ def _sample_populated(path: Path, at_ms: int) -> UsageSample | None:
 
 
 def read(path: Path) -> BuildUsage:
-    cpu = _fields((path / "cpu.stat").read_text())
+    cpu = fields((path / "cpu.stat").read_text())
     io_read, io_written = _io(path)
     return BuildUsage(
         source=UsageSource.CGROUP,
@@ -263,7 +289,7 @@ def read(path: Path) -> BuildUsage:
         cpu_stall_us=_stall(path / "cpu.pressure"),
         memory_stall_us=_stall(path / "memory.pressure"),
         io_stall_us=_stall(path / "io.pressure"),
-        oom_kills=_fields((path / "memory.events").read_text()).get("oom_kill", 0),
+        oom_kills=fields((path / "memory.events").read_text()).get("oom_kill", 0),
     )
 
 

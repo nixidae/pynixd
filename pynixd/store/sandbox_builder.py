@@ -412,6 +412,8 @@ class SandboxBuilder:
                     )
                 )
                 settings = dataclasses.replace(settings, build_cores=cores)
+            if self.target.daemon_client.memory_floor is not None:
+                built = out_of_room(built, used)
             signed: dict[str, set[Signature]] = {}
             if (
                 built.status is BuildResultStatus.BUILT
@@ -622,6 +624,16 @@ def fewer_cores_here(status: BuildResultStatus, used: list[BuildUsage], cores: i
     if status not in (BuildResultStatus.PERMANENT_FAILURE, BuildResultStatus.TRANSIENT_FAILURE) or cores <= 1:
         return None
     return cores // 2 if used and used[-1].oom_kills > 0 else None
+
+
+def out_of_room(built: local_builder.LocalBuildResult, used: list[BuildUsage]) -> local_builder.LocalBuildResult:
+    """*built*, as a fault of the machine when the memory floor ended the last attempt: another store may have room.
+
+    Without a floor the kernel takes a build when the machine has nothing left, and the failure stays the build's.
+    """
+    if built.status is BuildResultStatus.PERMANENT_FAILURE and used and used[-1].oom_kills > 0:
+        return dataclasses.replace(built, status=BuildResultStatus.TRANSIENT_FAILURE)
+    return built
 
 
 def _resources(usage: BuildUsage, killed: BuildUsage | None) -> BuildResources:

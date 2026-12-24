@@ -325,6 +325,14 @@ class PressureSettings(BaseModel):
     min_available_memory_mb: int = 1024
     """``MemAvailable`` under this lowers the limit, and twice this holds it."""
 
+    memory_floor_mb: int | None = Field(default=None, ge=0)
+    """MiB of the machine's memory that builds in pynixd's own sandbox leave free; ``None``: no limit.
+
+    pynixd moves ``memory.max`` of the cgroup that holds its builds as the machine's free memory moves, and gives the
+    builds no swap. At the limit the kernel ends one whole build, and nothing outside the builds. A build that ends so
+    runs again with fewer cores, then on another store. pynixd's own limits, such as a pod's, count too. It needs a
+    delegated cgroup, and does nothing for a store whose Nix daemon builds. nixidae/nixidae#1544."""
+
     build_cgroup: Path | None = None
     """The cgroup v2 directory the local store's builds run in, such as
     ``/sys/fs/cgroup/system.slice/nix-daemon.service``. Its memory limits, and its ancestors', bound the room, and its
