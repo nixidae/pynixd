@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 import anyio
 import structlog
@@ -77,6 +77,9 @@ _MISSING_BYTES_TIMEOUT = 5.0
 REACH_RECHECK_SECONDS = 5.0
 """Seconds after a build's wait for an unhealthy store ends until the next pass looks for the reconnect it asked
 for. A reconnect that succeeds runs a pass by itself."""
+
+ROOM_WAIT: Final = 600.0
+"""Seconds a build that was killed for memory waits for a machine with more, before it runs alone in what there is."""
 
 
 def slot_wait(queue: BuildQueue, store_id: StoreId) -> float | None:
@@ -433,16 +436,20 @@ def has_build_room(
     return store.build_limit.has_room(running)
 
 
-def takes_after_kill(store: PlacedStore, needs_bytes: int | None, others: int, reserved_bytes: int) -> bool:
-    """Whether *store*, with *others* running, may take a build that needs *needs_bytes* after a kill in company.
+def takes_after_kill(
+    store: PlacedStore, build: QueuedBuild, others: int, reserved_bytes: int, now: float | None = None
+) -> bool:
+    """Whether *store*, with *others* running, may take *build* after the memory of a store ended it.
 
-    A store with no other build always may: a kill there says that the build is too large, so it cannot wait for ever.
-    So may one with no memory figure, as a store of build pods, which sizes the pod by the kill.
+    A store with no other build may after :data:`ROOM_WAIT` whatever its room, so no build waits for ever. So may one
+    with no memory figure at once, as a store of build pods, which sizes the pod by the kill.
     """
-    if needs_bytes is None or not others:
+    needs = build.needs_room_beside_others if others else build.needs_room_bytes
+    room = None if needs is None else memory_room(store, reserved_bytes)
+    if needs is None or room is None or room >= needs:
         return True
-    room = memory_room(store, reserved_bytes)
-    return room is None or room >= needs_bytes
+    since = build.room_wanted_since
+    return not others and since is not None and (time.monotonic() if now is None else now) - since >= ROOM_WAIT
 
 
 def with_lent_slots(queue: BuildQueue, build: QueuedBuild, running_builds: dict[StoreId, int]) -> dict[StoreId, int]:
@@ -773,20 +780,21 @@ class Placer[S: PlacedStore]:
                 notes.end(Outcome.WAITING, "every candidate is at its build limit")
                 self.held_by_pressure.add(build.build_id)
                 return True
-            if (needs := build.needs_room_bytes) is not None:
+            if build.needs_room_bytes is not None:
                 roomy = [
                     c
                     for c in roomy
                     if takes_after_kill(
                         c.store,
-                        needs,
+                        build,
                         running_builds.get(c.store_id, 0) + assigned_this_pass.get(c.store_id, 0),
                         reserved.get(c.store_id, 0),
                     )
                 ]
                 if not roomy:
                     text = (
-                        f"killed for memory beside other builds: waits for {needs // 2**20} MiB free, or to run alone"
+                        f"ran out of memory: waits for {build.needs_room_bytes // 2**20} MiB free, "
+                        f"at most {ROOM_WAIT / 60:.0f} minutes once no other build runs"
                     )
                     notes.end(Outcome.WAITING, text)
                     await build.tell_wait(text)
@@ -851,6 +859,8 @@ class Placer[S: PlacedStore]:
             # started yet would otherwise carry no store and go uncounted.
             build.assigned_store_id = rs.store_id
             company = [b for b in self.queue.queue if b.is_building and b.assigned_store_id == rs.store_id]
+            # Builds in pods of their own share no limit.
+            company = company if memory_room(rs.store, 0) is not None else []
             build.had_company = bool(company)
             for other in company:
                 other.had_company = True

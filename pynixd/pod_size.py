@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 MIN_CPU_MILLIS: Final = 100
 MIN_MEMORY_BYTES: Final = 128 * 2**20
 """The sandbox container's runner and helper, which its cgroup counts with the build."""
+GROWTH: Final = 2
+"""What takes a build that was killed for memory next has this many times what it was killed at: a larger pod, or a
+machine with that much free."""
 LIMIT_HEADROOM: Final = 1.25
 """A pod with a limit asks for this much of what the runner and the build hold. Close to its limit a build does not
 end, it reads its own binaries from disk again and again: GNU hello in 160 MiB took 160 s until the OOM kill,

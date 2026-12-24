@@ -21,6 +21,7 @@ from .activity import next_activity_id
 from .answer import Answer
 from .exceptions import DelegationLoopError
 from .output_holds import OutputHolds
+from .pod_size import GROWTH
 from .serde import BuildDerivationResponse, BuildMode, BuildResult, BuildResultStatus, LogNext
 from .serde.context import WriteContext
 from .session import NO_SESSION, SharedGroup
@@ -147,6 +148,8 @@ class QueuedBuild:
         """The most memory this build held when its machine or its pod ended it for memory: a pod for it is larger."""
         self.had_company = False
         """Another build ran on the store of the current attempt while it ran."""
+        self.room_wanted_since: float | None = None
+        """When the memory of a store last ended the build, and it began to wait for more; ``None``: it does not."""
         self.kills_in_company = 0
         """The attempts that the memory of a store ended while other builds ran there."""
         self.pod_unplaced = False
@@ -400,21 +403,30 @@ class QueuedBuild:
         self.started_at = None
         self.worker = None
 
-    def reset_for_room(self) -> None:
-        """Queue the build again after builds beside it took the memory it needed. No store failed, so it counts
-        none; the next store has to have :attr:`needs_room_bytes`, or no other build."""
+    def reset_for_room(self, alone_on: StoreId | None = None) -> None:
+        """Queue the build again after others took the memory it needed: builds beside it, which counts no failure, or
+        with *alone_on* what else runs on that store's machine, which counts one, so it ends."""
         self.retries += 1
-        self.kills_in_company += 1
+        self.room_wanted_since = time.monotonic()
+        if alone_on is None:
+            self.kills_in_company += 1
+        else:
+            self.store_failures[alone_on] = self.store_failures.get(alone_on, 0) + 1
+            self.store_errors[alone_on] = "it ran out of memory, with no other build beside it"
         self.started_at = None
         self.worker = None
         self.trace.attempt_ended(Ending.RETRIED, "again with more memory, or alone")
 
     @property
     def needs_room_bytes(self) -> int | None:
-        """The free memory a store needs to take this build beside others: twice as much after each kill there."""
-        if not self.kills_in_company:
-            return None
-        return int((self.killed_at_bytes or 0) * 2**self.kills_in_company)
+        """The free memory a store needs to take this build after a kill, with no other build there."""
+        return None if self.room_wanted_since is None else GROWTH * (self.killed_at_bytes or 0)
+
+    @property
+    def needs_room_beside_others(self) -> int | None:
+        """The same with other builds there, which grow too: twice as much again after each kill beside them."""
+        needs = self.needs_room_bytes
+        return None if needs is None else int(needs * 2 ** max(0, self.kills_in_company - 1))
 
     def was_killed_at(self, held_bytes: int) -> None:
         if held_bytes > 0:

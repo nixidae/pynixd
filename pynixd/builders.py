@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import time
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 import anyio
 import structlog
@@ -41,7 +41,7 @@ from .execution import (
 )
 from .input_fetch import FixedInputFetch
 from .placement import ms_since
-from .pod_size import size_pod
+from .pod_size import GROWTH, size_pod
 from .store.build_pod_parts import FARM_ROOT_NAME, RUNNER_ROOT_NAME, farm_references, farm_text, runner_references
 from .tracing import Phase
 
@@ -196,10 +196,6 @@ class Builder:
 
     async def until_idle(self) -> None:
         await self.store.until_idle()
-
-
-GROWTH: Final = 2
-"""The next pod of a killed build has this many times the memory the build was killed at."""
 
 
 class PodBuilder(Builder):

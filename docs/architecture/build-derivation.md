@@ -144,8 +144,8 @@ broken derivation must not go from machine to machine.
 | The machine says nothing for ten minutes, and does not answer a new connection | The build goes to another machine. |
 | The machine has a fault, such as a full disk | The build goes to another machine that can do it. If there is none, the client gets the error. |
 | The build was killed, probably because memory ran out | pynixd tries again with half the processor cores, until one is left. |
-| The build was killed at the limit over all builds, while other builds ran beside it | This counts no failure. The build waits for a machine with twice the memory it held, or for one with no other build. |
-| The build was killed with one core, or alone at the limit over all builds | The build goes to another machine that is there now. pynixd does not wait for one that may come. |
+| The build was killed at the limit over all builds, while other builds ran beside it | This counts no failure. The build waits for a machine with twice the memory it held. After 10 minutes, a machine with no other build is enough. |
+| The build was killed with one core, or alone at the limit over all builds | The build goes to another machine that is there now. pynixd does not wait for one that may come. If there is none, the build waits here for twice the memory it held, unless the machine is too small for that. Three such kills are a failure. |
 | A reverse builder says that it leaves | It gets no new build. Its builds end, pynixd copies their outputs, and then closes the connection. Nothing runs twice. |
 | Kubernetes takes the pod away | The build goes back to the queue. This counts as no failure. |
 | The build itself fails | The client gets the error and the end of the log. pynixd does not try again, unless the error looks like a fault of the machine. A download can also run again, because another machine may reach the server. |
