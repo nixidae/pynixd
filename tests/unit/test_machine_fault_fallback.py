@@ -46,6 +46,7 @@ async def _retry(
     forbids_local: bool = False,
     stores: dict[StoreId, FakeStore] = STORES,
     coming: bool = False,
+    status: BuildResultStatus = BuildResultStatus.PERMANENT_FAILURE,
 ) -> str | None:
     """Whether a build that failed with *message* on *on* moves on, after failing on each store in *failed*.
 
@@ -54,9 +55,7 @@ async def _retry(
     queue = BuildQueue()
     build = await queued(queue, options=options(0) if forbids_local else None)
     build.store_failures = {StoreId(k): v for k, v in failed.items()}
-    resp = BuildDerivationResponse(
-        result=BuildResult(status=int(BuildResultStatus.PERMANENT_FAILURE), error_msg=message)
-    )
+    resp = BuildDerivationResponse(result=BuildResult(status=int(status), error_msg=message))
     executor = fake_executor(queue, stores, builder_may_come=lambda _build, _features: coming)
     return executor.retryable_elsewhere(build, stores[on], resp)
 
@@ -78,6 +77,13 @@ async def test_a_build_waits_for_a_coming_builder_only_so_often() -> None:
     """Each builder pod is a new store, so a build failed on every machine would move from pod to pod forever."""
     failed = {"pod-a": 1, "pod-b": 1}
     assert await _retry(failed, LOCAL_STORE_ID, FULL, stores=ALONE, coming=True) is None
+
+
+async def test_a_build_the_memory_floor_ended_goes_to_a_store_that_is_here_or_fails() -> None:
+    """With one builder of its feature, a build that eats memory waited for another for ever (nixidae/nixidae#1544)."""
+    killed, transient = "Reason: builder failed due to signal 9 (Killed).", BuildResultStatus.TRANSIENT_FAILURE
+    assert await _retry({}, SG1, killed, status=transient) == "transient_failure"
+    assert await _retry({}, LOCAL_STORE_ID, killed, status=transient, stores=ALONE, coming=True) is None
 
 
 async def test_a_full_disk_is_retried_while_another_remote_has_not_tried() -> None:

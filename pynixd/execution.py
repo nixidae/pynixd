@@ -1264,6 +1264,9 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
         for a build that has failed on fewer than :data:`COMING_BUILDER_WAITS`
         stores: placement waits for it. sg1's pynixd-0 failed a build to the
         client 48 s before its first builder pod registered. nixidae/nixidae#1542.
+
+        A build that the memory of its machine did not hold waits for none: it ran, and a builder that comes says
+        nothing about its room. Only a store that is here may try it (nixidae/nixidae#1544).
         """
         fault = machine_fault(resp.result)
         if fault is None:
@@ -1280,7 +1283,10 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
             and not (other.store_id == self.local_id and local_forbidden)
             and other.supports_derivation(platform, features)
         ]
-        coming = len(build.store_failures) < COMING_BUILDER_WAITS and self.builder_may_come(build, features)
+        killed = any(marker in str(resp.result.error_msg) for marker in KILLED_MARKERS)
+        coming = (
+            not killed and len(build.store_failures) < COMING_BUILDER_WAITS and self.builder_may_come(build, features)
+        )
         return fault if untried or coming else None
 
     async def retry_with_fewer_cores(
