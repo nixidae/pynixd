@@ -67,6 +67,25 @@ unprivileged, and their store starts empty. nixkube's phase `nodebuilders` measu
 | F | pynixd in a systemd unit of the node | `host` | No: as fast as D, but Kubernetes does not know it |
 | G | A microVM for each build | `vm` | An addition to D, for builds that nobody trusts |
 
+### All measured options in one table
+
+The same workloads for each option, on one node of 7 GiB. The sections below have the details and the conditions. The eater is one build that takes
+memory without end. "Shared" is 24 builds of 512 MiB beside an ordinary pod that grows and shrinks. "Hurt" means that another pod lost
+a container.
+
+| | `/build` is on | a small build begins after | 500 small builds | the eater ends after | lowest free memory then | hurt by the eater | shared: built, after | shared: lowest free memory | hurt by the shared builds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **`mix`, D with A as the last resort (E)** | disk | **0.21 s** | **39 s** | **11.3 s** | **1061 MiB** | **no** | 24 of 24, 343 s | **895 MiB** | **no** |
+| `ds` (D) | disk | 0.19 s | 56 s | 4.2 s | 1011 MiB | no | 24 of 24, 354 s | 976 MiB | no |
+| `dstmp` (D) | tmpfs | 0.22 s | 52 s | 7.2 s | 1054 MiB | no | not measured | - | - |
+| `host` (F) | disk | 0.28 s | 56 s | 6.5 s | 1017 MiB | no | not measured | - | - |
+| `vm`, on D (G) | disk | not comparable; done after 7.1 s | not measured | 169 s | 1748 MiB | no | not measured | - | - |
+| `node` (C) | disk | not measured, the same builder as `ds` | not measured | not measured, it has no floor | - | - | 24 of 24, 208 s | 491 MiB | no; with builds of 1 GiB yes |
+| `pool`, no limit (B) | disk | 0.21 s | 33 s | never (180 s) | 17 MiB | yes | not measured | - | - |
+| `podhost`, with a limit (A) | disk | 3.30 s | 400 s | 26.0 s | 1586 MiB | no | 24 of 24, 151 s | 4 MiB | yes |
+| `pod`, no limit (A) | disk | 4.36 s | 453 s | 50.8 s | 34 MiB | yes | 24 of 24, 154 s | 0 MiB | yes |
+| `warm` (A) | disk | 0.71 s | fails with many, nixidae/nixidae#2170 | not measured, a pod as `pod` | - | - | not measured | - | - |
+
 ### Speed
 
 Seconds, medians of one run. "Begins" is from the client's request to the first instruction of the build. The other columns are from the
@@ -331,6 +350,8 @@ To go back, turn the option off. Central then starts build pods, as before.
   youngest one first.
 - **A new pod starts with an empty store.** After an update, the first build on each node waits for its inputs. A store that
   stays on the node would avoid this, and would need a `hostPath`.
+- **A build that grows during an update.** The new builder asks for what the old one asked when it took over. When a build on the old one
+  grows after that, the request misses the growth until the old pod is gone. The memory floor still holds.
 - **The API server.** The placeholder costs one write per 512 MiB step on each node. That is not measured on a large cluster.
 - **Disk.** No option bounds the disk of one build.
 
