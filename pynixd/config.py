@@ -355,6 +355,14 @@ class PressureSettings(BaseModel):
     runs again with fewer cores, then on another store. pynixd's own limits, such as a pod's, count too. It needs a
     delegated cgroup, and does nothing for a store whose Nix daemon builds. nixidae/nixidae#1544."""
 
+    shared_cgroup: Path | None = None
+    """A directory with the ``memory.max``, ``memory.current`` and ``memory.stat`` of a cgroup that holds the builds and
+    other work, and that pynixd cannot see. :attr:`memory_floor_mb` stays free below its limit too.
+
+    The kubelet limits all pods together to the node's memory less what it reserves for the system. A container with no
+    privilege does not see that limit, and at it the kernel takes the builder's whole container, every build included.
+    nixkube's NRI plugin mounts the three files at ``/run/nixkube/kubepods``. nixidae/nixidae#1544."""
+
     pod_request: PodRequestSettings | None = None
     """In a Kubernetes pod that builds: keep a placeholder pod's memory request at what the builds hold, so the
     scheduler counts it. ``None``: it counts nothing. It needs :attr:`memory_floor_mb`. nixidae/nixidae#1544."""

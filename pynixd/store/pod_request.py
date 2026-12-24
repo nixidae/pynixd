@@ -38,12 +38,15 @@ RECHECK_SECONDS: Final = 10.0
 """How often to look, while builds hold memory, whether the placeholder is still the same pod."""
 MIB: Final = 1024 * 1024
 
+IGNORED_BYTES: Final = 32 * MIB
+"""With no build, the cgroup still held 160 KiB of kernel memory, and that alone asked for a whole step."""
+
 _log = structlog.get_logger(__name__)
 
 
 def wanted_mib(held_bytes: int, base_mib: int, step_mib: int) -> int:
-    """The base, and what the builds hold rounded up to whole steps."""
-    return base_mib + -(-held_bytes // (step_mib * MIB)) * step_mib
+    """The base, and what the builds hold rounded up to whole steps, after :data:`IGNORED_BYTES`."""
+    return base_mib + -(-max(0, held_bytes - IGNORED_BYTES) // (step_mib * MIB)) * step_mib
 
 
 @dataclass(slots=True)

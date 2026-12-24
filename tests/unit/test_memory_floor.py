@@ -39,6 +39,12 @@ def test_a_limited_pod_keeps_room_for_pynixd() -> None:
     assert builds_limit(Held(GIB, 0), 100 * GIB, 4 * GIB, [pod]) == 7 * GIB - OWN_ROOM
 
 
+def test_the_limit_of_all_pods_counts_before_the_machines_memory() -> None:
+    """A node keeps 10 of its 64 GiB for the system: 14 GiB are free, and the pods have 4 left."""
+    pods = (54 * GIB, Held(60 * GIB, 10 * GIB))
+    assert builds_limit(Held(10 * GIB, 0), 14 * GIB, 2 * GIB, shared=pods) == 12 * GIB
+
+
 def test_no_room_is_no_negative_limit() -> None:
     assert builds_limit(Held(GIB, 0), 0, 4 * GIB) == 0
 
@@ -65,10 +71,23 @@ def test_the_limit_follows_the_free_memory(builds: Path) -> None:
     assert (builds / "memory.max").read_text() == str(28 * GIB)
 
 
+def test_a_hidden_cgroup_is_read_from_its_mount(builds: Path, tmp_path: Path) -> None:
+    pods = tmp_path / "kubepods"
+    pods.mkdir()
+    (pods / "memory.current").write_text(f"{20 * GIB}\n")
+    (pods / "memory.stat").write_text(f"anon 1\nactive_file {GIB}\ninactive_file {GIB}\n")
+    (pods / "memory.max").write_text(f"{24 * GIB}\n")
+    move(builds, 4 * GIB, pods)
+    assert (builds / "memory.max").read_text() == str(4 * GIB)
+    (pods / "memory.max").write_text("max\n")
+    move(builds, 4 * GIB, pods)
+    assert (builds / "memory.max").read_text() == str(28 * GIB)
+
+
 async def test_the_floor_goes_with_its_store(builds: Path) -> None:
     """A stopped pynixd's `KillMode=mixed` children, and a successor in the same unit, get no stale limit."""
     async with anyio.create_task_group() as tg:
-        tg.start_soon(keep, 4 * GIB)
+        tg.start_soon(keep, 4 * GIB, None)
         with anyio.fail_after(5):
             # A file has no event to wait on.
             while not (builds / "memory.max").exists():

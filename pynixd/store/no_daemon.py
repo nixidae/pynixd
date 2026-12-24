@@ -76,7 +76,7 @@ class NoDaemonStore(LocalHost):
 
     async def start(self, sync_paths: bool = True) -> None:
         if (floor := self.memory_floor) is not None:
-            self._background.spawn(keep, floor)
+            self._background.spawn(keep, floor, self.pressure_settings.shared_cgroup)
             if (request := self.pressure_settings.pod_request) is not None:
                 from .pod_request import follow  # noqa: PLC0415 -- kr8s, for a builder pod only
 

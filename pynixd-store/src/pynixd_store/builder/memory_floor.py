@@ -53,12 +53,22 @@ class Held:
         return max(0, self.current - self.cache)
 
 
-def builds_limit(builds: Held, available: int, floor: int, ancestors: Iterable[tuple[int, Held]] = ()) -> int:
+def builds_limit(
+    builds: Held,
+    available: int,
+    floor: int,
+    ancestors: Iterable[tuple[int, Held]] = (),
+    shared: tuple[int, Held] | None = None,
+) -> int:
     """The ``memory.max`` of ``builds`` that keeps *floor* bytes of the machine's *available* memory free.
 
     *available* counts the page cache as free, the builds' own too, so the limit counts only what they keep.
-    Each of *ancestors* is a limit above ``builds`` and what that cgroup holds.
+    Each of *ancestors* is a limit above ``builds`` and what that cgroup holds. *shared* is one that other work is
+    below too, such as the limit on all pods of a node, so its last *floor* bytes stay free as the machine's do.
     """
+    if shared is not None:
+        limit, held = shared
+        available = min(available, limit - held.kept)
     room = available - floor
     for limit, held in ancestors:
         room = min(room, limit - held.kept - OWN_ROOM)
@@ -77,6 +87,11 @@ def available_bytes(meminfo: str) -> int:
     raise ValueError("no MemAvailable in /proc/meminfo")
 
 
+def _limited(path: Path) -> tuple[int, Held] | None:
+    limit = (path / "memory.max").read_text().strip()
+    return None if limit == "max" else (int(limit), held(path))
+
+
 def _ancestors(builds: Path) -> list[tuple[int, Held]]:
     found = []
     for path in builds.parents:
@@ -84,31 +99,43 @@ def _ancestors(builds: Path) -> list[tuple[int, Held]]:
             break
         # The root cgroup has no `memory.max`.
         with contextlib.suppress(OSError):
-            limit = (path / "memory.max").read_text().strip()
-            if limit != "max":
-                found.append((int(limit), held(path)))
+            if (limited := _limited(path)) is not None:
+                found.append(limited)
     return found
 
 
-def move(builds: Path, floor: int) -> int:
+def move(builds: Path, floor: int, shared: Path | None = None) -> int:
     """Write the limit once; the number of builds that run."""
-    limit = builds_limit(held(builds), available_bytes(MEMINFO.read_text()), floor, _ancestors(builds))
+    limit = builds_limit(
+        held(builds),
+        available_bytes(MEMINFO.read_text()),
+        floor,
+        _ancestors(builds),
+        None if shared is None else _limited(shared),
+    )
     (builds / "memory.max").write_text(str(limit))
     return sum(1 for entry in builds.iterdir() if entry.is_dir())
 
 
-async def keep(floor: int, *, sample_seconds: float = SAMPLE_SECONDS) -> None:
-    """Move the limit of every build of this process until cancelled; return at once where builds get no cgroup."""
+async def keep(floor: int, shared: Path | None, *, sample_seconds: float = SAMPLE_SECONDS) -> None:
+    """Move the limit of every build of this process until cancelled; return at once where builds get no cgroup.
+
+    *shared* is a directory with the ``memory.max``, ``memory.current`` and ``memory.stat`` of a cgroup above this
+    process that its cgroup namespace hides.
+    """
     builds = await anyio.to_thread.run_sync(cgroup.builds)
     if builds is None:
         _log.warning("memory_floor_off", reason="no delegated cgroup with a memory controller")
         return
     await anyio.to_thread.run_sync(_no_swap, builds)
-    _log.info("memory_floor_on", cgroup=str(builds), floor_bytes=floor)
+    if shared is not None and not await anyio.Path(shared / "memory.max").exists():
+        _log.warning("memory_floor_shared_limit_missing", path=str(shared))
+        shared = None
+    _log.info("memory_floor_on", cgroup=str(builds), floor_bytes=floor, shared=str(shared) if shared else None)
     try:
         while True:
             # A lowered limit reclaims, and may write dirty pages back, before the write returns.
-            running = await anyio.to_thread.run_sync(move, builds, floor)
+            running = await anyio.to_thread.run_sync(move, builds, floor, shared)
             await anyio.sleep(sample_seconds if running else IDLE_SECONDS)
     finally:
         with contextlib.suppress(OSError):
