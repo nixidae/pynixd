@@ -163,6 +163,55 @@ let
   # The process that keeps its idle clients, as one that predates the move does: the `stay` phases.
   stays.services.pynixd.settings.drain_moves_sessions = false;
 
+  bucketKey = pkgs.runCommand "upgrade-bucket-key" { nativeBuildInputs = [ pkgs.nix ]; } ''
+    export NIX_STATE_DIR=$TMPDIR/state NIX_CONF_DIR=$TMPDIR
+    nix --extra-experimental-features nix-command key generate-secret --key-name upgrade-bucket > $out
+  '';
+
+  # A bucket store with no lease, whose two processes share path locks during the hand-over (nixidae/nixidae#2154):
+  # on SQLite, or with `postgres` on a local server.
+  bucketNode = postgres: {
+    imports = [ upgrade ];
+    vivarium.memory = "1536M";
+    services.pynixd.settings = {
+      # The phase reads `gc_bucket_listed`.
+      log_level = "INFO";
+      reverse_acceptor.enabled = lib.mkForce false;
+      stores.local = lib.mkForce (
+        {
+          type = "local-socket";
+          store_path = "/var/lib/pynixd-bucket";
+          managed = true;
+          no_schedule = true;
+          # The successor lists the bucket as it starts, only with a capacity.
+          bucket_capacity = "1G";
+          bucket = {
+            type = "local-binary-cache";
+            path = "/var/lib/pynixd-bucket-cache";
+            secret_key = "${bucketKey}";
+          };
+        }
+        // lib.optionalAttrs postgres {
+          postgres.conninfo = "host=/run/postgresql dbname=store user=postgres";
+        }
+      );
+    };
+    systemd.tmpfiles.rules = [ "d /var/lib/pynixd-bucket-cache 0755 root root -" ];
+    environment.systemPackages = [
+      pkgs.procps
+      pkgs.sqlite
+    ];
+    nix.settings = {
+      experimental-features = [ "nix-command" ];
+      substituters = lib.mkForce [ ];
+    };
+    networking.hosts."127.0.0.1" = [ "cache.nixos.org" ];
+    vivarium.configurations.b = {
+      upgrade.tag = "B";
+      upgrade.pynixd = pynixdB;
+    };
+  };
+
   chain =
     {
       names,
@@ -217,6 +266,16 @@ vivariumLib.mkTest {
       names = ownedPgPhases;
       script = ../../upgrade/owned.py;
       nodes = [ "ownedPg" ];
+    }
+    // chain {
+      names = [ "bucket-handover" ];
+      script = ../../upgrade/bucket.py;
+      nodes = [ "bucket" ];
+    }
+    // chain {
+      names = [ "pg-bucket-handover" ];
+      script = ../../upgrade/bucket.py;
+      nodes = [ "bucketPg" ];
     };
 
   # A reverse builder: the only store with `remoteFeature`, so a build that needs it runs here.
@@ -357,5 +416,22 @@ vivariumLib.mkTest {
   };
 
   nodes.owned = ownedNode;
+
+  nodes.bucket = bucketNode false;
+
+  nodes.bucketPg = {
+    imports = [ (bucketNode true) ];
+    services.postgresql = {
+      enable = true;
+      ensureDatabases = [ "store" ];
+      authentication = lib.mkForce ''
+        local all all trust
+      '';
+    };
+    systemd.services.pynixd = {
+      after = [ "postgresql.service" ];
+      requires = [ "postgresql.service" ];
+    };
+  };
 
 }
