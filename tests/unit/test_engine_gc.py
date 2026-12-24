@@ -728,6 +728,69 @@ async def test_the_collector_waits_at_nix_s_two_synchronisation_points(
     assert store.valid(A)
 
 
+async def test_a_root_that_comes_in_the_middle_of_a_closure_keeps_what_it_needs(
+    tmp_path: Path, roots_of: RootsOf
+) -> None:
+    """`gc.cc:715`: the walk found A, B and C dead, and A is gone when a client roots B: B and its reference C stay."""
+    store = _Store(tmp_path)
+    store.add(C)
+    store.add(B, refs=(C,))
+    store.add(A, refs=(B,))
+    roots = await roots_of(store.layout.state_dir)
+    lines = _Lines()
+
+    async def report(level: Verbosity, text: str) -> None:
+        await lines.report(level, text)
+        if text == f"deleting '{A}'":
+            with anyio.fail_after(5):
+                assert await roots.add(B)
+
+    try:
+        async with _engine(store) as engine:
+            results = await engine.collect_garbage(
+                GCOptions(GCAction.DELETE_DEAD), settings=GCSettings(), report=report
+            )
+    finally:
+        await roots.close()
+
+    assert results.paths == {A}
+    for path in (B, C):
+        assert store.valid(path)
+        assert store.real(path).exists()
+
+
+async def test_a_dead_named_path_with_an_unnamed_referrer_stays(tmp_path: Path) -> None:
+    """What a policy pass sends: `DELETE_DEAD` of named paths. The referrer is dead too, and nobody named it."""
+    store = _Store(tmp_path)
+    store.add(B)
+    store.add(A, refs=(B,))
+    store.add(C)
+    lines = _Lines()
+
+    paths, _ = await _collect(store, GCOptions(GCAction.DELETE_DEAD, paths=frozenset({B, C})), lines)
+
+    assert paths == {C}
+    assert store.valid(A)
+    assert store.valid(B)
+    assert f"cannot delete '{B}' because '{A}' is not in the specified paths to delete" in lines.at(Verbosity.DEBUG)
+
+
+async def test_keep_outputs_keeps_the_output_of_a_live_derivation(tmp_path: Path) -> None:
+    """`gc.cc:598`: a rooted derivation keeps its output, and a dead pair goes together."""
+    store = _Store(tmp_path)
+    store.add(DRV)
+    store.add(C, deriver=DRV)
+    store.output(DRV, "out", C)
+    store.root(DRV)
+
+    keep = GCSettings(keep_outputs=True)
+    assert (await _collect(store, GCOptions(GCAction.DELETE_DEAD), _Lines(), keep))[0] == set()
+    assert store.valid(C)
+
+    (store.layout.state_dir / "gcroots" / "root").unlink()
+    assert (await _collect(store, GCOptions(GCAction.DELETE_DEAD), _Lines(), keep))[0] == {DRV, C}
+
+
 async def test_keep_derivations_keeps_the_deriver_of_a_live_output(tmp_path: Path) -> None:
     """`keep-derivations` widens the walk of the whole store, and only that walk in 2.35 (`gc.cc:604`)."""
     store = _Store(tmp_path)

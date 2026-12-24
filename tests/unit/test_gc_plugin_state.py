@@ -222,6 +222,27 @@ async def test_a_piece_a_build_uses_stays_and_the_next_one_goes(
 
 
 @pytest.mark.anyio
+async def test_a_piece_that_fails_to_go_costs_only_its_own_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    collector, plugin, _local = _pass(
+        tmp_path, monkeypatch, [_piece("stuck", 300), _piece("idle", 200)], used=90, gc_target_usage=0.5
+    )
+    reclaim = plugin.reclaim
+
+    async def fails(piece: Reclaimable, need: int | None) -> int | None:
+        if piece.name == "stuck":
+            raise PermissionError(1, "Operation not permitted")
+        return await reclaim(piece, need)
+
+    monkeypatch.setattr(plugin, "reclaim", fails)
+    resp = await collector.run(PynixdGCAction.EXECUTE)
+
+    assert plugin.needs == [("idle", 40)]
+    assert "failed to delete holding state 'stuck'" in _texts(resp)
+
+
+@pytest.mark.anyio
 async def test_a_dry_run_lists_the_whole_plan_and_deletes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -348,6 +348,17 @@ async def test_a_refused_plan_raises_database_error(tmp_path: Path, conninfo: st
             await plan.plan(live=set(), vetoed=set(), cutoff=None)
 
 
+@pytest.mark.anyio
+async def test_a_batch_with_a_path_that_is_not_valid_orders_no_delete(tmp_path: Path, conninfo: str | None) -> None:
+    store = await _store(tmp_path, 3, conninfo)
+    async with SqlPlan.open(store.database) as plan:
+        await plan.plan(live=store.live, vetoed=store.vetoed, cutoff=None)
+        batch = sorted(_python_plan(store, None) - store.vetoed)
+        assert await plan.order_batch([*batch, "/nix/store/00000000000000000000000000000000-gone"]) == []
+        assert await plan.close_batch([]) == []
+        assert await plan.weights_of([], NOW) == {}
+
+
 COLD = "https://cold.example/bucket"
 
 

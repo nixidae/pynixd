@@ -10,6 +10,7 @@ from nix_daemon_protocol.protocol import GCAction, Verbosity
 from pynixd_store.bucket_gc import BucketMeter, BucketPlanner, footprint, take_objects
 from pynixd_store.bucket_nar_tables import HeldObject
 from pynixd_store.collect import GCOptions, GCSettings
+from pynixd_store.database import DatabaseError
 from pynixd_store.errors import BucketFault
 from pynixd_store.sql.bucket_nar import OBJECT_BLOCK
 from tests.unit.test_bucket_content import HELLO, TWIN, _add, _info, _lab, _nar
@@ -97,6 +98,24 @@ async def test_what_no_path_names_counts_toward_the_usage(tmp_path: Path) -> Non
         # `nix-cache-info` is one block, the log four, the orphan one.
         assert await meter.measure(engine.db) == 6 * BLOCK
         assert await planner.usage() == (named + 6 * BLOCK, 10**9)
+
+
+async def test_a_catalog_that_does_not_answer_has_no_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A usage of zero would end a drive as reached; none makes a pass with a target delete nothing."""
+    async with _lab(tmp_path) as (engine, cache):
+        planner = BucketPlanner(engine.layout, engine.db, capacity=10**9, meter=BucketMeter(cache))
+
+        async def refuse() -> tuple[int, int]:
+            raise DatabaseError("server closed the connection unexpectedly")
+
+        monkeypatch.setattr(engine.db.bucket_nar, "usage", refuse)
+        assert await planner.usage() is None
+        assert await planner.settled_usage() is None
+
+
+def test_a_path_without_an_object_frees_nothing_and_goes_along() -> None:
+    held = {TWIN: HeldObject("nar/a", BLOCK, 1)}
+    assert take_objects([HELLO, TWIN], held, 1) == ([HELLO, TWIN], 2 * BLOCK)
 
 
 async def test_a_listing_that_fails_keeps_the_last_answer(tmp_path: Path) -> None:

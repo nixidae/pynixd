@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import anyio.to_thread
 
 from pynixd_store import links_tables
+from pynixd_store.db_migrations import LINK_TABLE
 from pynixd_store.utils import nix32_encode
 
 if TYPE_CHECKING:
@@ -54,6 +55,18 @@ async def test_a_thread_records_a_whole_listing(store_db: LocalStoreDB) -> None:
     await links.record([(5, ONE)])
     await anyio.to_thread.run_sync(links.record_all, iter([(5, TWO), (6, ONE), (7, "unused")]))
     assert await links.named([5, 6, 7]) == {5: TWO, 6: ONE}
+
+
+async def test_a_database_that_refuses_costs_rows_and_no_collection(store_db: LocalStoreDB) -> None:
+    """The index only saves a listing of `.links`: an error here ended the collection that asked."""
+    async with store_db.transaction() as session:
+        await session.execute(f"DROP TABLE {LINK_TABLE}")
+    links = store_db.links
+    await links.record([(5, ONE)])
+    await links.forget([(5, ONE)])
+    await anyio.to_thread.run_sync(links.record_all, iter([(5, ONE)]))
+    assert await links.named([5]) == {}
+    assert await links.count() is None
 
 
 async def test_a_collection_s_links_convert_off_the_loop(

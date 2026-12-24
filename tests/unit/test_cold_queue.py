@@ -158,6 +158,59 @@ def test_a_publish_retry_stays_a_publish() -> None:
     assert queue.take() == Work("a", Stage.PUBLISH)
 
 
+def test_deferred_work_leaves_the_lanes_until_it_resumes() -> None:
+    queue = UploadQueue()
+    queue.add(["a", "b"])
+    work = queue.take()
+    assert work is not None
+    queue.defer(work)
+    assert (queue.depth()["deferred"], queue.pending(["a"])) == (1, {"a"})
+    assert queue.take() == Work("b", Stage.NAR)
+    assert queue.take() is None
+    queue.resume("a")
+    assert queue.take() == work
+
+
+def test_deferred_work_whose_path_left_does_not_come_back() -> None:
+    """The backoff ends after a collection or another store took the path: resuming it uploaded a path that is gone."""
+    queue = UploadQueue()
+    queue.add(["gone", "held"])
+    for name, leave in (("gone", queue.drop), ("held", queue.covered)):
+        work = queue.take()
+        assert work == Work(name, Stage.NAR)
+        queue.defer(work)
+        leave(name)
+        queue.resume(name)
+    assert queue.take() is None
+    assert queue.depth()["deferred"] == 0
+
+
+def test_raising_deferred_work_resumes_it_in_the_urgent_lane() -> None:
+    queue = UploadQueue()
+    queue.add(["slow", "other"])
+    work = queue.take()
+    assert work is not None
+    queue.defer(work)
+    queue.add(["slow"], Lane.URGENT)
+    assert queue.take() == Work("other", Stage.NAR)
+    queue.add(["last"])
+    queue.resume("slow")
+    assert queue.depth()["urgent"] == 1
+    assert queue.take() == work
+
+
+def test_a_path_that_waits_on_two_references_leaves_both_when_it_goes() -> None:
+    queue = UploadQueue()
+    queue.add(["top"])
+    assert queue.take() is not None
+    queue.staged("top", {"one", "two"})
+    queue.drop("top")
+    queue.covered("one")
+    queue.covered("two")
+    assert "top" not in queue
+    assert queue.depth()["publishable"] == 0
+
+
 def test_pending_leaves_out_covered_and_parked() -> None:
     queue = UploadQueue()
     queue.add(["a", "b", "c"])
