@@ -91,6 +91,8 @@ class Candidate(SessionMember, Protocol):
     @property
     def last_resort_systems(self) -> frozenset[str]: ...
     @property
+    def own_pods(self) -> bool: ...
+    @property
     def disk_full_until(self) -> float: ...
     @property
     def cores(self) -> int | None: ...
@@ -646,8 +648,8 @@ async def can_build_locally(
     return can_build_here(platform, features, local, await external_systems())
 
 
-def needs_last_resort(build: Placeable, now: float) -> bool:
-    """Whether a last-resort store may take *build* though a regular one supports it: memory keeps it off those."""
+def lacks_memory(build: Placeable, now: float) -> bool:
+    """Whether memory keeps *build* off the regular stores: it outgrew one, or waited too long for room on any."""
     return build.leaves_machine or (build.last_resort_from is not None and now >= build.last_resort_from)
 
 
@@ -730,20 +732,23 @@ class BuildAllocator[S: Candidate]:
                 excluded.append(ExcludedStore(store.store_id, reason))
         # A last-resort store is a candidate only when no other store can
         # build this at all; load and disk do not count. nixidae/nixidae#1018.
-        # A build that outgrew its machine, or found no memory on any, has no other store.
+        # Build pods also take a build that memory keeps off the others. A borrowed machine does not: that is offload.
         platform = build.request.derivation.platform
         now = time.monotonic()
 
         def last_resort(store: S) -> bool:
             return store.last_resort or platform in store.last_resort_systems
 
-        if not needs_last_resort(build, now) and any(not last_resort(store) for store in capable):
+        def waits(store: S) -> bool:
+            return last_resort(store) and not (store.own_pods and lacks_memory(build, now))
+
+        if any(not last_resort(store) for store in capable):
             excluded += [
                 ExcludedStore(store.store_id, "last resort, and another store can build it")
                 for store in capable
-                if last_resort(store)
+                if waits(store)
             ]
-            capable = [store for store in capable if not last_resort(store)]
+            capable = [store for store in capable if not waits(store)]
         candidates: list[S] = []
         for store in capable:
             if short_of_disk(store, settings, now):

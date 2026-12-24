@@ -40,9 +40,10 @@ def _rank(platform: str, *, local_free: int = 100 * GIB, failed_on: set[StoreId]
     return _ranked(build, local_free=local_free)
 
 
-def _ranked(build: FakeBuild, *, local_free: int = 100 * GIB) -> list[StoreId]:
+def _ranked(build: FakeBuild, *, local_free: int = 100 * GIB, own_pods: bool = False) -> list[StoreId]:
     local = Store(LOCAL_STORE_ID, {"x86_64-linux"}, free=local_free)
     darwin = Store(DARWIN, {"aarch64-darwin"}, last_resort=True)
+    darwin.own_pods = own_pods
     ranker = TelemetryStoreRanker(StoreRankingSettings())
     allocator = BuildAllocator({LOCAL_STORE_ID: local, DARWIN: darwin}, local, ranker)
     return [candidate.store_id for candidate in allocator.rank_stores(build, {})]
@@ -66,21 +67,23 @@ def test_takes_a_build_every_regular_store_failed() -> None:
 
 
 @pytest.mark.parametrize(
-    ("leaves_machine", "wait_left", "stores"),
+    ("leaves_machine", "wait_left", "own_pods", "stores"),
     [
-        (False, None, [LOCAL_STORE_ID]),
-        (False, 60.0, [LOCAL_STORE_ID]),
-        (False, -1.0, [LOCAL_STORE_ID, DARWIN]),
-        (True, None, [LOCAL_STORE_ID, DARWIN]),
+        (False, None, True, [LOCAL_STORE_ID]),
+        (False, 60.0, True, [LOCAL_STORE_ID]),
+        (False, -1.0, True, [LOCAL_STORE_ID, DARWIN]),
+        (True, None, True, [LOCAL_STORE_ID, DARWIN]),
+        (False, -1.0, False, [LOCAL_STORE_ID]),
+        (True, None, False, [LOCAL_STORE_ID]),
     ],
 )
-def test_takes_a_build_that_memory_keeps_off_the_regular_stores(
-    leaves_machine: bool, wait_left: float | None, stores: list[StoreId]
+def test_only_build_pods_take_a_build_that_memory_keeps_off_the_regular_stores(
+    leaves_machine: bool, wait_left: float | None, own_pods: bool, stores: list[StoreId]
 ) -> None:
     build = FakeBuild.on("builtin")
     build.leaves_machine = leaves_machine
     build.last_resort_from = None if wait_left is None else time.monotonic() + wait_left
-    assert sorted(_ranked(build)) == sorted(stores)
+    assert sorted(_ranked(build, own_pods=own_pods)) == sorted(stores)
 
 
 AARCH64 = "aarch64-linux"
