@@ -92,6 +92,7 @@ POSIX_SPAWN_SETEXEC = 0x40
 #: ``CPU_TYPE_ARM64`` and ``CPU_TYPE_X86_64`` of ``<mach/machine.h>``.
 CPU_TYPES = {"aarch64-darwin": 0x0100000C, "x86_64-darwin": 0x01000007}
 LINUX = sys.platform == "linux"
+BUILD_OOM_SCORE_ADJ = 900
 
 _libc = ctypes.CDLL(None, use_errno=True)
 #: Where the open descriptors are listed: darwin's fdesc file system holds only the process's own.
@@ -100,6 +101,18 @@ FD_DIR = "/proc/self/fd" if LINUX else "/dev/fd"
 
 class SetupError(Exception):
     pass
+
+
+def _raise_oom_score() -> None:
+    """Offer the build to the OOM killer ahead of pynixd and the machine's other work.
+
+    NIX-DEVIATION (#27): a build of nix-daemon keeps the daemon's score. A pod of the class ``system-node-critical`` has
+    -997, so the kernel takes the machine's other work before a build in it. To reverse this, measure a machine that
+    runs out of memory in a build and keeps its services with the inherited score.
+    """
+    score = Path("/proc/self/oom_score_adj")
+    if int(score.read_text()) < BUILD_OOM_SCORE_ADJ:
+        score.write_text(str(BUILD_OOM_SCORE_ADJ))
 
 
 def _check(result: int, what: str) -> None:
@@ -819,6 +832,7 @@ def run(spec_path: str, status_fd: int, control: socket.socket | None, *, parent
         # Before the fork, so that the builder starts in it. The interpreter's own pages stay charged to pynixd.
         if spec["cgroup"] is not None:
             Path(spec["cgroup"], "cgroup.procs").write_text(str(os.getpid()))
+            _raise_oom_score()
         uid, gid = os.getuid(), os.getgid()
         if spec["build_user"] is not None:
             _kill_sandbox(spec, spec["build_user"][0])

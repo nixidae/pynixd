@@ -1324,6 +1324,14 @@ let
         krun = true;
       }
     );
+    # The ways to run builds on a Kubernetes node, side by side on the same workloads: nixidae/nixidae#1544.
+    # Measurements, by hand. `nix run --file . internal.tests.kubernetes-builders.driver -- --out <abs> --offline`.
+    kubernetes-builders = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/kubernetes-builders {
+        inherit package vivariumLib phaseKr8s;
+        k8sModule = vivarium.nixosModules.k8s;
+      }
+    );
     # Central's local store pynixd's own, every build on a build pod: sg1's mode. nixidae/nixidae#1907.
     provisioning-kubernetes-managed = withDefaultNix (
       pkgs.callPackage ./tests/derivations/provisioning-kubernetes {
