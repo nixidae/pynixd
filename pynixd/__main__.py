@@ -27,7 +27,7 @@ from .cli.reapi_runner import register as register_reapi_runner
 from .cli.roots import register as register_roots
 from .cli.state import register as register_state
 from .cli.store import register as register_store
-from .handover import Inherited, Offer, hand_over, restart_instead, say_ready, take_ready_fd
+from .handover import Inherited, Offer, hand_over, keeps_bucket, restart_instead, say_ready, take_ready_fd
 from .instance import Server
 from .pod_build import register as register_build_pod
 from .serving import serving
@@ -83,7 +83,11 @@ def handover_main(args: argparse.Namespace) -> None:
         command = command[1:]
     if not command:
         raise SystemExit("pynixd handover: name the successor's command after --")
-    raise SystemExit(anyio.run(lambda: hand_over(settings.handover_path, command, Offer.of(settings), unit=args.unit)))
+    offer = Offer.of(settings)
+    bucket = keeps_bucket(settings)
+    raise SystemExit(
+        anyio.run(lambda: hand_over(settings.handover_path, command, offer, unit=args.unit, bucket=bucket))
+    )
 
 
 def shares_store_main(args: argparse.Namespace) -> None:

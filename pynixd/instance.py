@@ -795,6 +795,14 @@ class Server:
     def unix_owns_path(self) -> bool:
         return self.unix_server is not None and self.unix_server.owns_path
 
+    def shares_path_locks(self) -> bool:
+        store = self.local_store
+        return (
+            isinstance(store, BucketStore)
+            and isinstance(content := store.engine.content, BucketContent)
+            and content.shares_locks
+        )
+
     async def drain(self) -> None:
         """Stop accepting, stop the singleton loops, and set :attr:`drained` once no session and no build is left.
 

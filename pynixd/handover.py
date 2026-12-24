@@ -190,6 +190,11 @@ class Answer(_Message):
     refused: str | None = None
     listeners: dict[str, int] = {}
     unix_owns_path: bool = False
+    shared_locks: bool = False
+    """Whether the old main's bucket store takes the path locks a second process sees (nixidae/nixidae#2154).
+
+    A release before this field says nothing, and its locks are in its process only: a successor on a bucket store
+    restarts it instead (docs/design/bucket-path-locks.md, "The first hand-over")."""
 
 
 class Command(_Message):
@@ -260,6 +265,8 @@ class Handing(Protocol):
     def listener_sockets(self) -> Mapping[ListenerName, Sequence[socket.socket]]: ...
 
     def unix_owns_path(self) -> bool: ...
+
+    def shares_path_locks(self) -> bool: ...
 
     async def drain(self) -> None: ...
 
@@ -356,7 +363,14 @@ class HandoverControl:
         log.info("handover_offered", listeners=listeners)
         try:
             await _send(
-                stream, Answer(pid=os.getpid(), listeners=listeners, unix_owns_path=server.unix_owns_path()), fds
+                stream,
+                Answer(
+                    pid=os.getpid(),
+                    listeners=listeners,
+                    unix_owns_path=server.unix_owns_path(),
+                    shared_locks=server.shares_path_locks(),
+                ),
+                fds,
             )
             command = Command.model_validate_json(await _read_line(reader))
         except BaseException:
@@ -533,14 +547,35 @@ async def _stop(process: subprocess.Popen[bytes]) -> None:
             await anyio.to_thread.run_sync(lambda: process.wait())
 
 
+def keeps_bucket(settings: PynixdSettings) -> bool:
+    """Whether the local store keeps its NARs in a bucket, which two processes write during a hand-over."""
+    spec = settings.stores.get(str(LOCAL_STORE_ID))
+    return isinstance(spec, LocalSocketStoreSpec) and spec.bucket is not None
+
+
 async def hand_over(
-    path: Path, command: Sequence[str], offer: Offer, *, unit: str | None, timeout: float = READY_TIMEOUT
+    path: Path,
+    command: Sequence[str],
+    offer: Offer,
+    *,
+    unit: str | None,
+    bucket: bool = False,
+    timeout: float = READY_TIMEOUT,
 ) -> int:
-    """Start *command* with the old main's listeners, then drain the old main. The exit status for ``ExecReload=``."""
+    """Start *command* with the old main's listeners, then drain the old main. The exit status for ``ExecReload=``.
+
+    With *bucket* the old main must take shared path locks (:attr:`Answer.shared_locks`), or the unit restarts.
+    """
     try:
         stream, reader, answer, fds = await _offer(path, offer)
     except Refused as ex:
         return await restart_instead(unit, str(ex))
+    if bucket and not answer.shared_locks:
+        for fd in fds:
+            os.close(fd)
+        async with stream:
+            await _send(stream, Command(drain=False))
+        return await restart_instead(unit, f"pynixd {answer.pid} locks bucket paths in its own process only")
     async with stream:
         ours, theirs = socket.socketpair()
         env = dict(os.environ)

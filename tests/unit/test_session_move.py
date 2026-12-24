@@ -85,6 +85,9 @@ class _Successor:
     def unix_owns_path(self) -> bool:
         raise AssertionError
 
+    def shares_path_locks(self) -> bool:
+        raise AssertionError
+
     async def drain(self) -> None:
         raise AssertionError
 

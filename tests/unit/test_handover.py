@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -13,15 +14,19 @@ from pathlib import Path
 import anyio
 import anyio.lowlevel
 import pytest
+from anyio.abc import SocketStream
+from anyio.streams.buffered import BufferedByteReceiveStream
 
 from pynixd.config import LocalSocketStoreSpec, PynixdSettings
 from pynixd.handover import (
     LOCATION_FIELDS,
     Answer,
+    Command,
     Inherited,
     ListenerName,
     Offer,
     _inherited,
+    hand_over,
     local_store_key,
 )
 from pynixd.instance import Server
@@ -286,3 +291,44 @@ def test_each_location_field_is_a_field_of_the_local_store() -> None:
 
 def test_listener_names_are_the_wire_names() -> None:
     assert {name.value for name in ListenerName} == {"unix", "ssh", "reverse", "http", "https", "handover"}
+
+
+@pytest.mark.parametrize(
+    ("shared_locks", "reason"),
+    [(False, "locks bucket paths in its own process only"), (True, "the successor exited before it was ready")],
+    ids=["old-release", "shares-locks"],
+)
+async def test_a_bucket_store_restarts_when_the_old_main_locks_in_its_process_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], *, shared_locks: bool, reason: str
+) -> None:
+    """nixidae/nixidae#2154: an old main whose :class:`Answer` lacks ``shared_locks`` overlaps with no shared lock.
+
+    Control: past an old main that shares its locks the successor starts, and this one (``false``) exits. Either way
+    the old main keeps serving.
+    """
+    path = tmp_path / "handover.sock"
+    commands: list[bool] = []
+    answered = anyio.Event()
+    listener = await anyio.create_unix_listener(path)
+
+    async def old_main(stream: SocketStream) -> None:
+        async with stream:
+            reader = BufferedByteReceiveStream(stream)
+            Offer.model_validate_json(await reader.receive_until(b"\n", 65536))
+            answer = Answer(pid=os.getpid(), shared_locks=shared_locks)
+            await stream.send(answer.model_dump_json().encode() + b"\n")
+            with contextlib.suppress(anyio.EndOfStream, anyio.IncompleteRead):
+                commands.append(Command.model_validate_json(await reader.receive_until(b"\n", 65536)).drain)
+        answered.set()
+
+    async def serve() -> None:
+        await listener.serve(old_main)
+
+    async with anyio.create_task_group() as tg, listener:
+        tg.start_soon(serve)
+        status = await hand_over(path, ["false"], Offer(schema_version=TARGET_VERSION), unit=None, bucket=True)
+        await answered.wait()
+        tg.cancel_scope.cancel()
+    assert status == 1
+    assert commands == [False]
+    assert reason in capsys.readouterr().err
