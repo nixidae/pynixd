@@ -59,7 +59,7 @@ let
         "evict"
       ];
     in
-    if asked == "" then all else lib.intersectLists all (lib.splitString "," asked);
+    if asked == "" then all else lib.intersectLists (lib.splitString "," asked) all;
   measured = lib.listToAttrs (
     lib.imap0 (
       i: name:
