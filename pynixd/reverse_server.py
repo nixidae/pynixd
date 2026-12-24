@@ -177,7 +177,11 @@ def _local_peer(conn: asyncssh.SSHClientConnection) -> bool:
     """Whether the builder reached the acceptor from this machine: loopback, or a Unix socket."""
     peer = conn.get_extra_info("peername")
     if not isinstance(peer, tuple) or not peer:
-        return True
+        # No TCP peer tuple: local only for a Unix-domain socket, the local
+        # tunnel front. A TCP peer whose address is unavailable is refused, not
+        # admitted (nixidae/security#72): fail closed, not open.
+        sock = conn.get_extra_info("socket")
+        return getattr(sock, "family", None) == socket.AF_UNIX
     try:
         address = ipaddress.ip_address(str(peer[0]).split("%", 1)[0])
     except ValueError:
