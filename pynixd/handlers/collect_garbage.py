@@ -9,7 +9,7 @@ from pynixd_store.collect import CENSORED, in_nix_test
 from pynixd_store.hintfmt import ANSI_MAGENTA, ANSI_NORMAL
 
 from ..constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS
-from ..exceptions import ClosingError
+from ..exceptions import BackendError, ClosingError
 from ..serde import CollectGarbageRequest, CollectGarbageResponse, LogError
 from ..serde.auth import Role
 from ..store.abilities import GcStore, require
@@ -47,6 +47,20 @@ def censor_refusals(response: CollectGarbageResponse) -> CollectGarbageResponse:
     return response
 
 
+def censor_raised(error: BackendError) -> BackendError:
+    """:func:`censored_refusal` on a raised refusal's message and traces, in place.
+
+    A relay's daemon raises its refusal (the daemon sends ``STDERR_ERROR``, which
+    pynixd raises as a :exc:`BackendError`) rather than returning it in the
+    response, so :func:`censor_refusals` never sees it. The message is the
+    exception's own argument; its traces are the daemon's ``addTrace`` lines.
+    Mutating in place keeps the ``reply_error`` marking and the exception type.
+    """
+    error.args = tuple(censored_refusal(arg) if isinstance(arg, str) else arg for arg in error.args)
+    error.traces = tuple(censored_refusal(trace) for trace in error.traces)
+    return error
+
+
 class CollectGarbageHandler(Handler):
     """Server handler for CollectGarbage. Nix allows it to every client, ``daemon.cc:735``."""
 
@@ -79,5 +93,13 @@ class CollectGarbageHandler(Handler):
             return None
         require(ctx.proxy.local_store, GcStore)
         untrusted = ctx.role < Role.ADMIN
-        response = await write_router(ctx.proxy.local_store).collect_garbage(req, censor=untrusted)
+        try:
+            response = await write_router(ctx.proxy.local_store).collect_garbage(req, censor=untrusted)
+        except BackendError as error:
+            # A relay's daemon raises its refusal; censor its names for an
+            # untrusted client, as the returned-response path does below.
+            # nixidae/security#63.
+            if untrusted:
+                censor_raised(error)
+            raise
         return censor_refusals(response) if untrusted else response
