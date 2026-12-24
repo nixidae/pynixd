@@ -917,9 +917,11 @@ handling with the GIL released, on a thread pool bounded per call
 fallback, and tests run both backends against each other
 (nixidae/nixidae#2153). What stays serial and why:
 
-- Auto-optimise hashes in Rust in batches of 4096 files. The links into
-  `.links` and the renames stay serial Python: a link into one
-  directory takes its lock, so threads do not make them faster.
+- Auto-optimise hashes in Rust in batches of 4096 files. The links and
+  renames stay serial Python. A new file in `.links` takes that one
+  directory's lock, so threads do not help there. A file already in
+  `.links` is linked into its own directory, which threads per
+  directory could do at once: not measured yet.
 - Canonicalise first checks the ownership of every entry in one serial
   walk, then fixes them on threads. A refused tree is refused before
   pynixd changes anything.
@@ -950,6 +952,35 @@ them at run time.
 Sync is bound by the disk, not the CPU: it stays at 43 s with threads.
 Auto-optimise is bound by the serial links: the rest is the step to
 look at next.
+
+### A pin bump with the extension
+
+Run 28 (trace `e51ebfa95a2d5a3300295411be44d851`): salted prepared tree,
+the builder on the installer from nixidae f9591d68, no builder up at the
+start. **1572 s submit to output (26 min 12 s)**, against 1752 s
+(29 min 12 s) for run 27. The prepared tree's attempt took 440 s, against
+602 s.
+
+| step | run 27 | run 28 |
+| --- | --- | --- |
+| auto-optimise | 174.3 s | 126.1 s |
+| reference scan | 150.3 s | 68.8 s |
+| canonicalise | 31.0 s | 29.2 s |
+| NAR hash | 33.1 s | 20.0 s |
+| move into the store | 8.2 s | 3.1 s |
+| sync | 12.9 s | 1.5 s |
+| total | 410.4 s | 249.0 s |
+
+dynhetz still ran the controller from before the extension, so this
+span has no `optimise_backend`. The installer refuses a tarball that
+cannot load the extension, so the builder had it.
+
+The real path is slower than nativebench for the same tree: reference
+scan 68.8 s against 6.1 s, canonicalise 29.2 s against 3.7 s,
+auto-optimise 126.1 s against 50.1 s. Two differences are known and
+not measured: pynixd runs as root there, so canonicalise also changes
+the owner of each file, and the read-ahead threads may run beside the
+scan. A profile of the real path is filed (nixidae/nixidae#2186).
 
 ## Suggested order
 
