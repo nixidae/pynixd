@@ -108,6 +108,58 @@ let
     "owned-stay"
   ];
 
+  # The same phases on a managed store whose database is on PostgreSQL, with no lease: one node, as dynhetz may run.
+  # `pg-move` first moves the store NixOS filled from SQLite (docs/design/database-move.md).
+  ownedPgPhases = [ "pg-move" ] ++ map (name: "pg-${name}") ownedPhases;
+
+  # dynhetz's cell: `replace`, and pynixd serves the store itself with no daemon.
+  ownedNode = {
+    imports = [ upgrade ];
+    vivarium.memory = "1024M";
+    services.pynixd.settings = {
+      stores.local.managed = true;
+      # As on dynhetz: `owned-policy` runs pynixd's own collection.
+      stores.local.gc_allow_execute = true;
+      pressure.build_cgroup = "/sys/fs/cgroup/system.slice/pynixd.service";
+      # Off: the reverse acceptor is the relay guest's subject. No builder dials this guest.
+      reverse_acceptor.enabled = lib.mkForce false;
+    };
+    users.users.tester = {
+      isNormalUser = true;
+      uid = 1000;
+    };
+    environment.systemPackages = [
+      pkgs.iproute2
+      pkgs.procps
+      # Rooted by the system: the phases collect garbage, and every build here runs busybox.
+      pkgs.busybox
+    ];
+    nix.settings = {
+      experimental-features = [ "nix-command" ];
+      substituters = lib.mkForce [ ];
+    };
+    networking.hosts."127.0.0.1" = [ "cache.nixos.org" ];
+    vivarium.configurations = {
+      b = {
+        upgrade.tag = "B";
+        upgrade.pynixd = pynixdB;
+      };
+      c.upgrade.tag = "C";
+      # pynixd's own pass plans a dead path by age only with `gc_max_age` (dynhetz: 86400). A store setting the switch
+      # changes: the hand-over must not refuse it as a moved store.
+      d = {
+        upgrade.tag = "D";
+        services.pynixd.settings.stores.local.gc_max_age = 1;
+      };
+      # `owned-idle` moves its clients a second time.
+      c2.upgrade.tag = "C2";
+      stay = stays // {
+        upgrade.tag = "stay";
+      };
+      e.upgrade.tag = "E";
+    };
+  };
+
   # The process that keeps its idle clients, as one that predates the move does: the `stay` phases.
   stays.services.pynixd.settings.drain_moves_sessions = false;
 
@@ -160,6 +212,11 @@ vivariumLib.mkTest {
       names = ownedPhases;
       script = ../../upgrade/owned.py;
       nodes = [ "owned" ];
+    }
+    // chain {
+      names = ownedPgPhases;
+      script = ../../upgrade/owned.py;
+      nodes = [ "ownedPg" ];
     };
 
   # A reverse builder: the only store with `remoteFeature`, so a build that needs it runs here.
@@ -258,51 +315,47 @@ vivariumLib.mkTest {
     };
   };
 
-  # dynhetz's cell: `replace`, and pynixd serves the store itself with no daemon.
-  nodes.owned = {
-    imports = [ upgrade ];
-    vivarium.memory = "1024M";
-    services.pynixd.settings = {
-      stores.local.managed = true;
-      # As on dynhetz: `owned-policy` runs pynixd's own collection.
-      stores.local.gc_allow_execute = true;
-      pressure.build_cgroup = "/sys/fs/cgroup/system.slice/pynixd.service";
-      # Off: the reverse acceptor is the relay guest's subject. No builder dials this guest.
-      reverse_acceptor.enabled = lib.mkForce false;
+  # dynhetz's cell on PostgreSQL: the store database in a local server, with no lease. It boots on SQLite, as a host
+  # that moves does; `pg-move` switches to `pg`, and every later configuration keeps the database.
+  nodes.ownedPg = {
+    imports = [ ownedNode ];
+    vivarium.memory = lib.mkForce "1536M";
+    services.postgresql = {
+      enable = true;
+      ensureDatabases = [
+        "store"
+        "other"
+      ];
+      authentication = lib.mkForce ''
+        local all all trust
+      '';
     };
-    users.users.tester = {
-      isNormalUser = true;
-      uid = 1000;
-    };
-    environment.systemPackages = [
-      pkgs.iproute2
-      pkgs.procps
-      # Rooted by the system: the phases collect garbage, and every build here runs busybox.
-      pkgs.busybox
-    ];
-    nix.settings = {
-      experimental-features = [ "nix-command" ];
-      substituters = lib.mkForce [ ];
-    };
-    networking.hosts."127.0.0.1" = [ "cache.nixos.org" ];
-    vivarium.configurations = {
-      b = {
-        upgrade.tag = "B";
-        upgrade.pynixd = pynixdB;
+    vivarium.configurations =
+      lib.genAttrs
+        [
+          "pg"
+          "b"
+          "c"
+          "d"
+          "c2"
+          "stay"
+          "e"
+        ]
+        (_: {
+          services.pynixd.settings.stores.local.postgres.conninfo =
+            "host=/run/postgresql dbname=store user=postgres";
+        })
+      // {
+        # The control: settings that name an empty database after the move.
+        pgother.services.pynixd.settings.stores.local.postgres.conninfo =
+          "host=/run/postgresql dbname=other user=postgres";
       };
-      c.upgrade.tag = "C";
-      # pynixd's own pass plans a dead path by age only with `gc_max_age` (dynhetz: 86400). A store setting the switch
-      # changes: the hand-over must not refuse it as a moved store.
-      d = {
-        upgrade.tag = "D";
-        services.pynixd.settings.stores.local.gc_max_age = 1;
-      };
-      # `owned-idle` moves its clients a second time.
-      c2.upgrade.tag = "C2";
-      stay = stays // {
-        upgrade.tag = "stay";
-      };
-      e.upgrade.tag = "E";
+    systemd.services.pynixd = {
+      after = [ "postgresql.service" ];
+      requires = [ "postgresql.service" ];
     };
   };
+
+  nodes.owned = ownedNode;
+
 }

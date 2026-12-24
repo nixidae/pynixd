@@ -6,6 +6,7 @@ manages", lists what each phase proves.
 
 from __future__ import annotations
 
+import json
 import shlex
 from collections.abc import Mapping
 
@@ -21,8 +22,8 @@ from build_helpers import (
     until,
     valid,
 )
-from daemon_helpers import as_tester, store_path
-from session_move import root_configurations, sessions_move, sessions_stay
+from daemon_helpers import as_tester, restart_and_wait, start_and_wait, stop_and_wait, store_path
+from session_move import collect, root_configurations, sessions_move, sessions_stay
 from vivarium_runner import Machine, Machines
 
 BUILD_SECONDS = 30
@@ -188,7 +189,70 @@ async def input_drv(vm: Machine, settings: Mapping[str, str], held: str) -> tupl
     return drv, out
 
 
+SETTINGS = "PYNIXD_CONFIG=/etc/pynixd/pynixd.json"
+"""The CLI reads the settings the unit reads only through this variable."""
+
+
+async def all_paths(vm: Machine) -> set[str]:
+    return set((await vm.succeed("nix path-info --all")).stdout.split())
+
+
+async def rooted(vm: Machine, name: str) -> str:
+    """A new path, held by a root in ``gcroots``."""
+    path = (await vm.succeed(f"echo {name} > /tmp/{name} && nix-store --add /tmp/{name}")).stdout.strip()
+    await vm.succeed(f"ln -sfn {path} /nix/var/nix/gcroots/{name}")
+    return path
+
+
+async def says(vm: Machine, text: str, since: int) -> bool:
+    return text in (await journal(vm))[since:]
+
+
+async def move(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -> None:
+    """The operator's steps of docs/design/database-move.md on a store that NixOS filled: switch, the new pynixd
+    refuses, stop, move, start. Then a path from before and one from after survive a collection and a restart, and
+    settings that name an empty database make pynixd refuse (the control of the guard)."""
+    held = await rooted(vm, "held-before-move")
+    before = await all_paths(vm)
+    mark = len(await journal(vm))
+    done = await vm.switch_to("pg", check=False)
+    print(f"[test] switch to pg: exit {done.returncode}")
+    if await until(lambda: says(vm, "pynixd store move-to-postgres", mark), 120) is None:
+        problems.append("pynixd on the PostgreSQL settings did not refuse the filled db.sqlite")
+        return
+    await stop_and_wait(vm)
+    moved = await vm.execute(f"{SETTINGS} pynixd store move-to-postgres")
+    print(f"[test] move: exit {moved.returncode}\n{moved.stdout}\n{moved.stderr}")
+    if moved.returncode != 0:
+        problems.append(f"the move failed: {moved.stderr}")
+        return
+    report = json.loads(moved.stdout)
+    if report["tables"]["ValidPaths"]["copied"] != len(before):
+        problems.append(f"the move copied {report['tables']['ValidPaths']} paths of {len(before)}")
+    await start_and_wait(vm)
+    # A start adds its `probe-system-*` derivations, so the store may gain paths; it loses none.
+    if lost := before - await all_paths(vm):
+        problems.append(f"the move lost {len(lost)} valid paths: {sorted(lost)[:5]}")
+    added = await rooted(vm, "held-after-move")
+    await collect(vm, problems)
+    await restart_and_wait(vm)
+    for path in (held, added):
+        if not await valid(vm, path):
+            problems.append(f"{path}, held by a root, is gone after a collection and a restart")
+    mark = len(await journal(vm))
+    await vm.switch_to("pgother", check=False)
+    if await until(lambda: says(vm, "the settings name another database", mark), 120) is None:
+        problems.append("pynixd opened the moved store on an empty database")
+    # Back as an operator must: every Nix command, `nix-env --set` of a switch included, waits for the daemon that
+    # refuses to start. `test` runs the earlier system's `switch-to-configuration` alone, with no Nix.
+    await vm.switch_to("pg", "test", check=False)
+    await vm.wait_for_unit("pynixd.service", 120)
+    if not await valid(vm, held):
+        problems.append(f"{held} is not valid after the control")
+
+
 PHASES = {
+    "move": move,
     "owned-handover": handover,
     "owned-idle": idle,
     "owned-policy": policy,
@@ -197,7 +261,10 @@ PHASES = {
 
 
 async def test(vms: Machines) -> None:
+    """One phase on the phase's one guest: ``owned`` (SQLite) or ``ownedPg`` (PostgreSQL), whose phases are named
+    ``pg-owned-*``."""
     problems: list[str] = []
-    await PHASES[vms.phase or ""](vms.owned, vms.settings, problems)
+    [vm] = vms.values()
+    await PHASES[(vms.phase or "").removeprefix("pg-")](vm, vms.settings, problems)
     if problems:
         raise AssertionError("\n".join(problems))
