@@ -11,16 +11,19 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from nix_daemon_protocol.build_resources import BuildResources, OutputTimes
+from nix_daemon_protocol.build_resources import BuildResources, OutputTimes, StepUsage
 from nix_daemon_protocol.constants import (
     FEATURE_PYNIXD_BUILD_RESOURCES,
     FEATURE_PYNIXD_HASH_BACKEND,
+    FEATURE_PYNIXD_OUTPUT_CPU,
     FEATURE_PYNIXD_OUTPUT_TIMES,
+    PYNIXD_FEATURES,
 )
 from nix_daemon_protocol.context import ReadContext, WriteContext
 from nix_daemon_protocol.derivation_output import DerivationOutput
 from pynixd import wire
 from pynixd.execution import output_time_attributes
+from pynixd_store import native
 from pynixd_store.builder import outputs
 from pynixd_store.store_path import StorePath
 
@@ -118,3 +121,68 @@ def test_the_hash_backend_is_a_span_attribute() -> None:
     attributes = output_time_attributes(OutputTimes(optimise_ms=2_100, optimise_backend="native"))
     assert attributes["pynixd.outputs.optimise_backend"] == "native"
     assert attributes["pynixd.outputs.optimise_ms"] == 2_100
+
+
+def _busy[T](call: Callable[..., T]) -> Callable[..., T]:
+    def busy(*args: Any, **kwargs: Any) -> T:
+        until = time.process_time() + STEP
+        while time.process_time() < until:
+            pass
+        return call(*args, **kwargs)
+
+    return busy
+
+
+def test_collect_outputs_measures_the_cpu_of_each_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """nixidae/nixidae#2186: CPU time beside wall time says whether a slow step computes, or waits."""
+    out = tmp_path / OUT.lstrip("/")
+    out.mkdir(parents=True)
+    (out / "file").write_text("text\n")
+    (tmp_path / "real").mkdir()
+    for name in ("canonicalise", "scan_for_references", "_nar_hash"):
+        monkeypatch.setattr(outputs, name, _busy(getattr(outputs, name)))
+    collected = outputs.collect_outputs(
+        StorePath("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-x.drv"),
+        {"out": DerivationOutput(path=OUT)},
+        scratch={"out": StorePath(OUT)},
+        known={"out": StorePath(OUT)},
+        drv_name="x",
+        chroot_root=tmp_path,
+        real_store_dir=tmp_path / "real",
+        store_dir="/nix/store",
+        input_paths=set(),
+        valid=set(),
+        discard=set(),
+    )
+    times = collected.times
+    least = int(STEP * 1000) // 2
+    for usage in (times.canonicalise_cpu, times.refscan_cpu, times.nar_hash_cpu):
+        assert usage.user_ms + usage.system_ms >= least
+    assert times.threads == native.threads()
+
+
+@pytest.mark.anyio
+async def test_the_cpu_travels_only_to_a_peer_that_names_its_feature() -> None:
+    times = OutputTimes(
+        refscan_ms=68_800,
+        threads=32,
+        optimise_walk_ms=90_000,
+        refscan_cpu=StepUsage(user_ms=1_200, system_ms=300, read_blocks=40),
+    )
+    every = frozenset(PYNIXD_FEATURES)
+    raw = await _write(BuildResources(measured=1, output_times=times), every)
+    read = await BuildResources.from_reader(ReadContext(reader=wire.BytesReader(raw), version=0, features=every))
+    assert read.output_times == times
+    older = every - {FEATURE_PYNIXD_OUTPUT_CPU}
+    assert await _write(BuildResources(measured=1, output_times=times), older) == await _write(
+        BuildResources(measured=1, output_times=OutputTimes(refscan_ms=68_800)), older
+    )
+
+
+def test_each_cpu_counter_is_a_span_attribute() -> None:
+    attributes = output_time_attributes(
+        OutputTimes(refscan_ms=68_800, threads=32, refscan_cpu=StepUsage(user_ms=1_200, system_ms=300))
+    )
+    assert attributes["pynixd.outputs.refscan_cpu.user_ms"] == 1_200
+    assert attributes["pynixd.outputs.refscan_cpu.system_ms"] == 300
+    assert attributes["pynixd.outputs.threads"] == 32

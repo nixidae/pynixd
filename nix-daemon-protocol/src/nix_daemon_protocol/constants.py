@@ -159,8 +159,19 @@ FEATURE_PYNIXD_HASH_BACKEND: Final[str] = "pynixd-hash-backend-1"
 times.
 """
 
+FEATURE_PYNIXD_OUTPUT_CPU: Final[str] = "pynixd-output-cpu-1"
+""":attr:`OutputTimes.threads`, :attr:`OutputTimes.optimise_walk_ms` and each step's
+:class:`~nix_daemon_protocol.build_resources.StepUsage`, after :attr:`OutputTimes.optimise_backend`
+(nixidae/nixidae#2186). Its own feature, so a peer without it still reads the times and the backend.
+"""
+
 PYNIXD_FEATURES: Final[frozenset[str]] = frozenset(
-    {FEATURE_PYNIXD_BUILD_RESOURCES, FEATURE_PYNIXD_OUTPUT_TIMES, FEATURE_PYNIXD_HASH_BACKEND}
+    {
+        FEATURE_PYNIXD_BUILD_RESOURCES,
+        FEATURE_PYNIXD_OUTPUT_TIMES,
+        FEATURE_PYNIXD_HASH_BACKEND,
+        FEATURE_PYNIXD_OUTPUT_CPU,
+    }
 )
 """pynixd's own features that this package has a codec for. A pynixd names them in both directions, and Nix never does."""
 

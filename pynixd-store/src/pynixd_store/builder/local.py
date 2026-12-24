@@ -67,6 +67,7 @@ from .outputs import (
     compare_outputs,
     discarded_references,
     known_paths,
+    measured,
     ms_since,
     output_checks,
     output_rewrites,
@@ -1221,9 +1222,12 @@ async def build(
             async with one_unit(engine, {f"{store_dir}/{name}": layout.real_store_dir / name for name in fresh}):
                 if settings.auto_optimise_store:
                     started = time.monotonic()
-                    await engine.db.links.record(
-                        await anyio.to_thread.run_sync(_optimise, layout.real_store_dir, layout.links_dir, fresh)
-                    )
+                    with measured(times.optimise_cpu):
+                        linked = await anyio.to_thread.run_sync(
+                            _optimise, layout.real_store_dir, layout.links_dir, fresh
+                        )
+                    times.optimise_walk_ms = ms_since(started)
+                    await engine.db.links.record(linked)
                     times.optimise_ms = ms_since(started)
                     times.optimise_backend = native.backend()
                 started = time.monotonic()
@@ -1232,7 +1236,8 @@ async def build(
                     # `recursiveSync`, so a crash after the build can leave a valid output with lost contents; only a
                     # fixed output's copy starts its writeback (`:1417`). pynixd syncs each new output, as `add`
                     # syncs any path, before its row commits (nixidae/nixidae#1699); Lillecarl/nix#402.
-                    await anyio.to_thread.run_sync(_sync, layout.real_store_dir, fresh)
+                    with measured(times.sync_cpu):
+                        await anyio.to_thread.run_sync(_sync, layout.real_store_dir, fresh)
                 times.sync_ms = ms_since(started)
                 started = time.monotonic()
                 await anyio.to_thread.run_sync(_sign, collected.infos.values(), settings.secret_key_files)

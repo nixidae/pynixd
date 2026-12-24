@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from .constants import FEATURE_PYNIXD_HASH_BACKEND, FEATURE_PYNIXD_OUTPUT_TIMES
+from .constants import FEATURE_PYNIXD_HASH_BACKEND, FEATURE_PYNIXD_OUTPUT_CPU, FEATURE_PYNIXD_OUTPUT_TIMES
 from .opt_microseconds import OptMicroseconds
 from .wire_message import WireField, WireModel
 
@@ -20,6 +20,20 @@ class ResourceSample(WireModel):
     """``memory.current``: what the build holds now, page cache included."""
     io_read_bytes: int = 0
     io_write_bytes: int = 0
+
+
+class StepUsage(WireModel):
+    """The builder process's ``getrusage`` over one step of output handling (nixidae/nixidae#2186).
+
+    The whole process, so every thread counts: the native extension's workers, and also any other build that
+    handled its outputs at the same time. CPU near the wall time means one busy thread, far above it means
+    threads, and far below it means waiting.
+    """
+
+    user_ms: int = 0
+    system_ms: int = 0
+    read_blocks: int = 0
+    """``ru_inblock``: 512-byte blocks read from a disk, not from the page cache."""
 
 
 class OutputTimes(WireModel):
@@ -47,6 +61,16 @@ class OutputTimes(WireModel):
     """From the builder's end to the build's answer: the steps above, and the waits between them."""
     optimise_backend: str = WireField(default="", needs_features=[FEATURE_PYNIXD_HASH_BACKEND])
     """``native`` or ``python``: how auto-optimise-store hashed the files; empty when it did not run."""
+    threads: int = WireField(default=0, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
+    """What :func:`pynixd_store.native.threads` gave the parallel steps."""
+    optimise_walk_ms: int = WireField(default=0, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
+    """The part of :attr:`optimise_ms` that links the files; the rest records the links in the database."""
+    canonicalise_cpu: StepUsage = WireField(default_factory=StepUsage, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
+    refscan_cpu: StepUsage = WireField(default_factory=StepUsage, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
+    nar_hash_cpu: StepUsage = WireField(default_factory=StepUsage, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
+    optimise_cpu: StepUsage = WireField(default_factory=StepUsage, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
+    """Over :attr:`optimise_walk_ms`."""
+    sync_cpu: StepUsage = WireField(default_factory=StepUsage, needs_features=[FEATURE_PYNIXD_OUTPUT_CPU])
 
 
 class BuildResources(WireModel):

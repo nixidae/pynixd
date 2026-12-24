@@ -12,16 +12,18 @@ import base64
 import errno
 import os
 import re
+import resource
 import stat
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.to_thread
 
-from nix_daemon_protocol.build_resources import OutputTimes
+from nix_daemon_protocol.build_resources import OutputTimes, StepUsage
 from nix_daemon_protocol.build_result import BuildResultStatus
 from nix_daemon_protocol.content_address import ContentAddress as WireContentAddress
 from nix_daemon_protocol.derivation_output import OutputKind
@@ -89,6 +91,19 @@ class PlainError(Exception):
 def ms_since(started: float) -> int:
     """Whole milliseconds since *started*, a :func:`time.monotonic` reading."""
     return int((time.monotonic() - started) * 1000)
+
+
+@contextmanager
+def measured(usage: StepUsage) -> Iterator[None]:
+    """Add the process's CPU time and disk reads over the block to *usage* (nixidae/nixidae#2186)."""
+    before = resource.getrusage(resource.RUSAGE_SELF)
+    try:
+        yield
+    finally:
+        after = resource.getrusage(resource.RUSAGE_SELF)
+        usage.user_ms += int((after.ru_utime - before.ru_utime) * 1000)
+        usage.system_ms += int((after.ru_stime - before.ru_stime) * 1000)
+        usage.read_blocks += after.ru_inblock - before.ru_inblock
 
 
 @dataclass(frozen=True)
@@ -204,16 +219,18 @@ def _scan(
         )
     started = time.monotonic()
     try:
-        canonicalise(actual, uid_range=build_uids, seen=seen)
+        with measured(times.canonicalise_cpu):
+            canonicalise(actual, uid_range=build_uids, seen=seen)
     except InvalidOwnership as e:
         raise BuildFailure(
             BuildResultStatus.OUTPUT_REJECTED, f"invalid ownership on file {_quoted(Path(e.path))}"
         ) from None
     times.canonicalise_ms += ms_since(started)
     started = time.monotonic()
-    references = (
-        frozenset() if discard else frozenset(scan_for_references(actual, referenceable, threads=native.threads()))
-    )
+    with measured(times.refscan_cpu):
+        references = (
+            frozenset() if discard else frozenset(scan_for_references(actual, referenceable, threads=times.threads))
+        )
     times.refscan_ms += ms_since(started)
     return Scanned(path, references, st.st_mode)
 
@@ -337,6 +354,7 @@ def collect_outputs(
     # One for every output, as Nix's: an output may hard-link a file of another (`derivation-builder.cc:1076`).
     seen: set[tuple[int, int]] = set()
     times = OutputTimes() if times is None else times
+    times.threads = native.threads()
     looked_at = {name: path for name, path in scratch.items() if known.get(name) not in valid}
     with reading_ahead([chroot_root / str(path).lstrip("/") for path in looked_at.values()]):
         scanned = {
@@ -402,7 +420,8 @@ def collect_outputs(
             dest = real_store_dir / path.name
             times.rewrite_ms += ms_since(started)
             started = time.monotonic()
-            nar_hash, nar_size = _nar_hash(actual)
+            with measured(times.nar_hash_cpu):
+                nar_hash, nar_size = _nar_hash(actual)
             times.nar_hash_ms += ms_since(started)
             actuals[name] = actual
             if not check:

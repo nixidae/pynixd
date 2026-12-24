@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 import anyio
 import structlog
 
+from nix_daemon_protocol.build_resources import OutputTimes
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 from nix_daemon_protocol.logs import LogResult
 from nix_daemon_protocol.protocol import ResultType, Verbosity
@@ -59,7 +60,6 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from nix_daemon_protocol.aliases import StorePathSet
-    from nix_daemon_protocol.build_resources import OutputTimes
     from nix_daemon_protocol.context import LogSink
     from nix_daemon_protocol.ids import StoreId
     from nix_daemon_protocol.logs import LogMessage
@@ -311,8 +311,17 @@ def output_paths(build: QueuedBuild, resp: BuildDerivationResponse) -> StorePath
 
 def output_time_attributes(times: OutputTimes) -> dict[str, int | str]:
     """*times* as span attributes; none when the builder sent no times."""
+    if times == OutputTimes():
+        return {}
     steps = times.model_dump()
-    return {f"pynixd.outputs.{step}": ms for step, ms in steps.items()} if any(steps.values()) else {}
+    attributes: dict[str, int | str] = {}
+    for step, value in steps.items():
+        if isinstance(value, dict):
+            # A StepUsage: one attribute per counter, because a span attribute holds no mapping.
+            attributes |= {f"pynixd.outputs.{step}.{counter}": count for counter, count in value.items()}
+        else:
+            attributes[f"pynixd.outputs.{step}"] = value
+    return attributes
 
 
 def note_output_times(build: QueuedBuild, resp: BuildDerivationResponse) -> None:
