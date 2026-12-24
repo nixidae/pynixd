@@ -102,6 +102,7 @@ def summary(rows: list[dict[str, Any]], floor: int) -> dict[str, Any]:  # Any: t
     }
     return {
         "min_available_mib": min(row["available"] for row in rows),
+        "min_kubelet_available_mib": min(row["evictable"] for row in rows),
         "under_floor_seconds": round(sum(0.1 for row in rows if row["available"] < floor), 1),
         "longest_stall": round(max(gaps, default=0.0), 2),
         "memory_full_seconds": round((rows[-1]["full_us"] - rows[0]["full_us"]) / 1e6, 2),

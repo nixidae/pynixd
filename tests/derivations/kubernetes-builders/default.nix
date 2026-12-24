@@ -47,7 +47,7 @@ let
     "node"
   ];
 
-  bash = pkgs.bash;
+  inherit (pkgs) bash;
   # What the workloads read. `builders_client.py` names them by these settings.
   inputs = {
     busybox = "${pkgs.busybox}";
@@ -122,6 +122,7 @@ let
           pressure =
             lib.optionalAttrs (kind != "node") {
               memory_floor_mb = floorMb;
+              shared_cgroup = "/sys/fs/cgroup/kubepods.slice";
             }
             // lib.optionalAttrs (kind == "ds") {
               pod_request = {
@@ -500,7 +501,7 @@ vivariumLib.mkTest {
   defaults = vivariumLib.settingsClosure;
   settings = inputs // {
     inherit system slots daemonSets;
-    floorMb = floorMb;
+    inherit floorMb;
     daemonSetFile = "${daemonSetFile}";
     client = "${../../kubernetes_builders/builders_client.py}";
     watch = "${../../kubernetes_builders/builders_watch.py}";
@@ -674,9 +675,14 @@ vivariumLib.mkTest {
       after = [ "reserve" ];
       description = "a build that eats memory without end, on every kind";
     };
+    share = {
+      script = ../../kubernetes_builders/share.py;
+      after = [ "memory" ];
+      description = "more builds than the node holds, beside a pod that grows and shrinks";
+    };
     evict = {
       script = ../../kubernetes_builders/evict.py;
-      after = [ "memory" ];
+      after = [ "share" ];
       description = "a node short of memory because of builds: whom the kubelet evicts, by the builder's class";
     };
   };

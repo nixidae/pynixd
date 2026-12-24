@@ -29,6 +29,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from itertools import pairwise
 from pathlib import Path
 from typing import Final
 
@@ -269,7 +270,7 @@ def measure_exec(report: Report, stop: threading.Event) -> None:
 def gaps(beats: Path, since: float, until: float) -> list[float]:
     times = [float(line) for line in beats.read_text().splitlines()[:-1]]
     inside = [since, *(at for at in times if since <= at <= until), until]
-    return [b - a for a, b in zip(inside, inside[1:], strict=False)]
+    return [b - a for a, b in pairwise(inside)]
 
 
 def clear(path: Path) -> None:
