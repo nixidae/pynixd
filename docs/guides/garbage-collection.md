@@ -86,6 +86,26 @@ $ sudo pynixd state --section gc
 It has how full the store is, the limits, the phase of each pass that runs, and the
 result of the last pass.
 
+## When a pass deletes too little
+
+A pass that pynixd started writes the reason to the [log](monitoring.md#the-log):
+
+| Event | What it means |
+| --- | --- |
+| `gc_no_disk_usage` | pynixd cannot read how full the store is, so a pass with a target deletes nothing. |
+| `gc_target_over_watermark` | `gc_target_usage` is not below `gc_high_watermark`, so the watermark frees nothing. pynixd says so when it starts. |
+| `gc_pass_failed` | The pass stopped, and the error follows. One cause is a root on a mount that does not answer, such as a home on NFS. Repair the mount: until then, no pass deletes anything. |
+| `gc_leftover_kept` | An earlier pass could not delete the files of this path, and neither could this one. A later pass tries again. |
+
+After a pass that stopped early, the next pass that deletes something also deletes the
+files that were left, ten paths at most. A restart of pynixd forgets them. Then
+`nix store gc` deletes them, with everything else that is dead.
+
+A root that pynixd has no permission to read is different. The pass goes on, and the link in
+`gcroots/auto` stays, but it does not hold its path. The path can go, as with Nix.
+Give root access to the directory, or put the link in a directory that root can
+read.
+
 ## Find out what fills the store
 
 ```console
@@ -120,6 +140,8 @@ bucket reports no size. `bucket_capacity` says how much the bucket may hold.
 - Without `bucket_capacity`, only `gc_max_age` bounds the bucket.
 - pynixd adds up the sizes of the objects that it knows. It lists the bucket every
   six hours to count the others, such as build logs.
+- When the bucket refuses a delete, pynixd tries again: soon after, and at each
+  listing. The object counts as used until it goes.
 
 ## Keep a copy in a bucket
 

@@ -60,7 +60,7 @@ download takes the same steps.
    path never comes in before the paths that it needs.
 
 **The path is valid only after step 7.** A crash before that leaves files that the
-database does not list. Nobody uses them, and the garbage collector deletes them.
+database does not list. Nobody uses them, and `nix store gc` deletes them.
 
 *A source file or a derivation* is simpler. The client sends a name and the bytes.
 pynixd computes the store path from them, and there is no signature to check.
@@ -103,6 +103,8 @@ The garbage collector deletes a path only when nothing needs it. It does this:
 3. **It looks for a path that no root needs**, directly or through other paths.
 4. **It deletes the path from the database, and then the files.** A path goes before
    the paths that it refers to. So each path that is left still has its closure.
+   A collection that stops between the two leaves files that nobody uses, and a later
+   collection deletes them.
 
 A client can ask for a new temporary root while the collector runs. pynixd then
 tells the collector directly, and waits for its answer. So a path is either held or
