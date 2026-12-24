@@ -681,6 +681,26 @@ async def test_a_repair_puts_the_object_again_and_a_refused_one_keeps_the_path(t
         assert await _read(engine, HELLO) == nar
 
 
+async def test_a_repair_under_another_name_keeps_the_object_that_others_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cache compresses another way now, so the repair puts a new object: the old one is still TWIN's."""
+    nar = _nar(b"the same bytes\n")
+    async with _lab(tmp_path) as (engine, cache):
+        for path in (HELLO, TWIN):
+            await _add(engine, await _info(path, nar), nar)
+        old = await engine.db.bucket_nar.find(HELLO)
+        monkeypatch.setattr(cache, "compression", "none")
+        for path in (HELLO, TWIN):
+            await engine.add_to_store(await _info(path, nar), Nar(Pieces(_pieces(nar))), repair=True)
+            assert await _read(engine, HELLO) == await _read(engine, TWIN) == nar
+        new = await engine.db.bucket_nar.find(HELLO)
+        assert old is not None
+        assert new is not None
+        assert new.url != old.url
+        assert [name for name in _objects(cache) if name.startswith("nar/")] == [new.url]
+
+
 async def test_a_delete_that_waited_on_an_add_leaves_the_path_it_made_valid(tmp_path: Path) -> None:
     nar = _nar(b"made valid while the delete waited\n")
     async with _lab(tmp_path) as (engine, cache):
