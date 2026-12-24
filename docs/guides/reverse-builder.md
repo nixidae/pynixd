@@ -59,6 +59,10 @@ days, also when it restarts. Until then, a build that needs them waits for the b
 After that, it fails at once. `reverse_acceptor.remember_platforms` changes the time,
 in seconds.
 
+A program that runs pynixd as a library can stop a builder without a lost build.
+`Server.leave` tells each controller that the builder leaves. The controller then sends
+no new build, collects the outputs of the builds that run, and closes the connection.
+
 ## Check it
 
 The controller shows the builder as a store:

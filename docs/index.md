@@ -66,6 +66,7 @@ design/daemonless
 design/builder
 design/containerfile
 design/build-pod-isolation
+design/kubernetes-builds
 design/delta-transfer
 design/upgrade-handover
 design/database-move
@@ -97,5 +98,6 @@ of these.
 
 design/build-pods
 research/impure-cache
+research/kubernetes-builds-prior-art
 Working notes <notes/index>
 ```

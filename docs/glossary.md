@@ -239,6 +239,12 @@ The store that built each output pynixd pulled (`PynixdContext.output_locations`
 *   **Ranker**: Scores the available stores: idle CPU, CPU and I/O pressure, running builds, and the seconds that the inputs take to send.
 *   **Allocator**: Matches a pending build task to the most appropriate store based on ranks and requirements.
 
+### Memory Floor
+The memory of a machine that its builds leave free (`pressure.memory_floor_mb`, `pynixd_store/builder/memory_floor.py`). pynixd moves `memory.max` of the one cgroup over all builds: what they hold, plus what the machine has free above the floor. At the limit the kernel ends one whole build and nothing else.
+
+### Placeholder Pod
+A Kubernetes pod that does nothing and requests the memory that the builds on its node hold (`pressure.pod_request`, `pynixd/store/pod_request.py`). The scheduler counts the request. An ordinary pod that needs the room preempts the placeholder, not the builder.
+
 ### Store Priority (Float Multiplier)
 A per-store multiplier (`priority`, default `1.0`) applied to the telemetry score during ranking. On a positive score, a value > 1.0 makes a store more likely to be picked, and < 1.0 less likely. On a negative score the effect is the opposite (nixidae/nixidae#2107). A store without telemetry, or with a long transfer, can have a negative score. The `min_schedule_score` threshold is checked against the *raw* score before multiplication, so priority only reorders stores that are already capable. Set in store config:
 ```nix

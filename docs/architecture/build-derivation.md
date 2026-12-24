@@ -104,6 +104,15 @@ It asks three questions, in this order.
    and cuts it when memory or disk is under pressure. When pynixd knows how much
    memory the build needs, it also prefers a machine with that much free.
 
+The limit of builds is a guess about the next build, and a guess can be wrong. So a
+machine can also hold back an amount of memory from all of its builds
+(`pressure.memory_floor_mb`). pynixd then moves one memory limit over the group of
+builds, twice a second. The kernel enforces the limit, so a build that grows faster
+than pynixd looks still meets it. In Kubernetes, pynixd can also tell the scheduler
+how much its builds hold: it changes the memory request of a placeholder pod
+(`pressure.pod_request`). [Where Nix builds run in
+Kubernetes](../design/kubernetes-builds.md) has the reasons.
+
 Some builds have a rule of their own. A tiny build can say that it prefers the
 local machine. A client can forbid builds on pynixd's machine with
 `--max-jobs 0`. A check of an old build (`nix build --rebuild`) runs only here,
@@ -135,6 +144,8 @@ broken derivation must not go from machine to machine.
 | The machine says nothing for ten minutes, and does not answer a new connection | The build goes to another machine. |
 | The machine has a fault, such as a full disk | The build goes to another machine that can do it. If there is none, the client gets the error. |
 | The build was killed, probably because memory ran out | pynixd tries again with half the processor cores, until one is left. |
+| The build was killed with one core, or it met the limit over all builds | The build goes to another machine that is there now. pynixd does not wait for one that may come. |
+| A reverse builder says that it leaves | It gets no new build. Its builds end, pynixd copies their outputs, and then closes the connection. Nothing runs twice. |
 | Kubernetes takes the pod away | The build goes back to the queue. This counts as no failure. |
 | The build itself fails | The client gets the error and the end of the log. pynixd does not try again, unless the error looks like a fault of the machine. A download can also run again, because another machine may reach the server. |
 | The outputs cannot be copied back | The build fails, with "pynixd could not collect the outputs". |
@@ -202,6 +213,8 @@ The [map for contributors](../architecture.md) lists the other parts.
 | Choice, 1: which machines can | `pynixd/allocator.py` | `incapable_reason`, `BuildAllocator.rank_stores` |
 | Choice, 2: the points | `pynixd/allocator.py`, `pynixd/placement.py` | `score_store`, `TransferEstimator` |
 | Choice, 3: the limit of a machine | `pynixd/pressure.py` | `BuildLimit` |
+| Choice, 3: the memory that builds leave free | `pynixd-store/src/pynixd_store/builder/memory_floor.py` | `keep` |
+| Choice, 3: the request of the placeholder pod | `pynixd/store/pod_request.py` | `follow` |
 | 3: this machine, a pod or another builder | `pynixd/execution.py` | `Executor.run` |
 | 4 to 6, in order | `pynixd/builders.py` | `RemoteBuild.build` |
 | 4 and 6: the copy | `pynixd/store/transfer.py` | `stream_paths_store_to_store` |
@@ -214,5 +227,6 @@ The [map for contributors](../architecture.md) lists the other parts.
 | Pods | `pynixd/store/build_pods.py` | `BuildPodStore.attempt` |
 | Provisioned machines | `pynixd/provisioning/provisioner.py` | `Provisioner` |
 | Whose fault a failure is | `pynixd/execution.py` | `machine_fault`, `Executor.retryable_elsewhere` |
+| A builder that leaves | `pynixd/instance.py` | `Server.leave` |
 | The pause of a machine | `pynixd/store/scheduled.py` | `ScheduledStore.record_failure` |
 | A client's `BuildDerivation` | `pynixd/handlers/build_derivation.py` | `BuildDerivationHandler.handle` |
