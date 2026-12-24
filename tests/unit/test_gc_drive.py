@@ -13,6 +13,7 @@ from pynixd.gc import ColdWindow, Collector, store_usage
 from pynixd.instance import Server
 from pynixd.store.abilities import PolicyGcStore
 from pynixd_store.gc import GarbagePlanner, pressure_usage
+from pynixd_store.local_store_db import DatabaseError
 from tests._conftest.policy_gc import planner_over_layout
 
 if TYPE_CHECKING:
@@ -215,6 +216,18 @@ async def test_a_file_system_without_a_size_has_no_usage(monkeypatch: pytest.Mon
     monkeypatch.setattr("os.statvfs", lambda _path: SimpleNamespace(f_blocks=0, f_bfree=0, f_bavail=0, f_frsize=4096))
     local = _Planned(layout=SimpleNamespace(real_store_dir="/store"))
     assert await store_usage(cast("Any", local)) is None
+
+
+async def test_a_database_that_does_not_answer_the_watch_ends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The watch asks for the store's state outside every pass: an error there left the loop and ended the daemon."""
+
+    class Database:
+        async def fetchone(self, _sql: str) -> None:
+            raise DatabaseError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(GarbagePlanner, "plan_database", lambda _self: Database())
+    ctx = SimpleNamespace(local_store=_Planned())
+    assert await Collector(cast("Any", ctx)).store_state() is None
 
 
 async def test_drive_reads_the_target_not_the_watermark(monkeypatch: pytest.MonkeyPatch) -> None:

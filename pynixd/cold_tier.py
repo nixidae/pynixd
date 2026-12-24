@@ -233,7 +233,7 @@ class ColdUploader:
         async with anyio.create_task_group() as tg:
             self._scope = tg.cancel_scope
             self._tg = tg
-            await self.refill()
+            await self._refilled()
             tg.start_soon(self._follow)
             for _ in range(self._workers):
                 tg.start_soon(self._work)
@@ -278,7 +278,15 @@ class ColdUploader:
             # Polled: a nix-daemon, or the other process of a hand-over, registers paths this process never
             # hears of. The query reads only the rows above the last one it saw.
             await anyio.sleep(self._poll)
+            await self._refilled()
+
+    async def _refilled(self) -> None:
+        """:meth:`refill`; a database that does not answer leaves the rows to the next poll. Raised, it would end the daemon."""
+        try:
             await self.refill()
+        except DatabaseError as e:
+            metrics.COLD_UPLOAD_FAULTS.labels(kind="transient").inc()
+            log.warning("cold_refill_failed", retry=self._poll, error=str(e))
 
     def _changed(self) -> None:
         for state, count in self.queue.depth().items():

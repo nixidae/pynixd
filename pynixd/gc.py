@@ -676,12 +676,17 @@ class Collector:
         """What a pressed plan reads that one cheap query sees change: the newest valid row, the valid count,
         and the record's size. ``None`` without pynixd's tables.
 
-        A root that goes away changes none of them: the scheduled pass takes what it frees.
+        A root that goes away changes none of them: the scheduled pass takes what it frees. ``None`` too when the
+        database does not answer: the watch calls this, and an error there would end the daemon.
         """
         db = self.planner().plan_database()
         if db is None:
             return None
-        row = await db.fetchone(f"SELECT max(id), count(*), (SELECT count(*) FROM {HELD_BY_TABLE}) FROM ValidPaths")
+        try:
+            row = await db.fetchone(f"SELECT max(id), count(*), (SELECT count(*) FROM {HELD_BY_TABLE}) FROM ValidPaths")
+        except DatabaseError:
+            log.warning("gc_store_state_unread", exc_info=True)
+            return None
         return None if row is None else tuple(int(value or 0) for value in row)
 
     @asynccontextmanager
