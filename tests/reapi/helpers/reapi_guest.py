@@ -133,7 +133,8 @@ class Pynixd:
             f"nix build --store '{self.url}' --impure --no-link --print-out-paths --print-build-logs --file {at} "
             f"2> /artifacts/{self.name}-{name}.log; "
             f"rc=$?; tail -c 200000 /artifacts/{self.name}-{name}.log >&2; exit $rc",
-            timeout=300,
+            # A first build of curl ends 12 to 14 actions a minute on a busy 16-core host.
+            timeout=1200,
             label=name,
         )
 
