@@ -16,21 +16,19 @@ from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import DatabaseError, LocalStoreDB
 from pynixd_store.nar_fs import dump_path
 
-from ..exceptions import BackendError, CacheFault, OpNotImplementedError
+from ..exceptions import BackendError, CacheFault
 from ..serde import Realisation, StorePath
-from . import wire_adapter
 from .abilities import LocalFSStore
+from .wire_adapter import NativeStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterable, Mapping
     from pathlib import Path
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
-    from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.drv_parser import Derivation
 
     from ..config import LocalStoreSubstituterSpec
-    from ..connection import Connection
     from ..serde import DrvOutput
 
 
@@ -43,7 +41,7 @@ def _nothing_cached(_path: StorePath) -> None:
     """The store never changes under this engine, so nothing above it is stale."""
 
 
-class LocalStoreSubstituter(LocalFSStore):
+class LocalStoreSubstituter(NativeStore, LocalFSStore):
     """A local store at a chroot root that pynixd reads and never changes."""
 
     def __init__(self, spec: LocalStoreSubstituterSpec) -> None:
@@ -69,26 +67,6 @@ class LocalStoreSubstituter(LocalFSStore):
     async def close(self) -> None:
         await self.engine.db.close()
         self._started = False
-
-    async def create_conn(self) -> Connection:
-        raise OpNotImplementedError(f"{type(self).__name__} does not use daemon wire connections")
-
-    async def call(
-        self,
-        request: WireRequest,
-        suppress_last: bool = False,
-        raise_on_error: bool = False,
-        skip_probe: bool = False,
-    ) -> Any:
-        raise OpNotImplementedError(f"{type(self).__name__} cannot call {type(request).__name__}")
-
-    async def execute(
-        self,
-        request: WireRequest,
-        suppress_last: bool = False,
-        skip_probe: bool = False,
-    ) -> Any:
-        return await wire_adapter.execute(self, request)
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
         return await self.engine.read_derivation(str(drv_store_path))

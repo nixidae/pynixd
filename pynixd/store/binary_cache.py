@@ -25,7 +25,7 @@ from abc import abstractmethod
 from collections import deque
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, Final, NoReturn, Protocol
+from typing import TYPE_CHECKING, Final, NoReturn, Protocol
 
 import anyio
 import anyio.to_thread
@@ -49,26 +49,23 @@ from pynixd_store.text_add import text_path
 from pynixd_store.utils import nix32_encode
 
 from .. import metrics
-from ..exceptions import BackendError, CacheFault, NarGone, OpNotImplementedError, PathGone, StoreDirMismatch
+from ..exceptions import BackendError, CacheFault, NarGone, PathGone, StoreDirMismatch
 from ..serde import DrvOutput, Realisation
-from . import wire_adapter
 from .abilities import WritableStore
 from .base import Store, unmarked
 from .s3_upload import NARINFO_TYPE, Uploaded, nar_object, narinfo_text
+from .wire_adapter import NativeStore
 
 if TYPE_CHECKING:
     import io
     from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Set as AbstractSet
     from pathlib import Path
 
-    from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.background import Background
     from pynixd_store.bucket_nar_tables import BucketNar
-    from pynixd_store.drv_parser import Derivation
     from pynixd_store.source import Source
 
     from ..config import GhaCacheSpec, HTTPBinaryCacheSpec, LocalBinaryCacheSpec, NarCompression, S3BinaryCacheSpec
-    from ..connection import Connection
     from .s3_upload import FileDigest
 
 log = structlog.get_logger(__name__)
@@ -155,7 +152,7 @@ class _NarCheck:
         raise BackendError(f"{self._store_id} refuses {self._info.path}: {why}")
 
 
-class BinaryCacheStore(Store):
+class BinaryCacheStore(NativeStore):
     """A store that answers from ``.narinfo`` files and streams NARs; it takes writes when :attr:`writable`."""
 
     def __init__(self, spec: HTTPBinaryCacheSpec | LocalBinaryCacheSpec | S3BinaryCacheSpec | GhaCacheSpec) -> None:
@@ -263,29 +260,6 @@ class BinaryCacheStore(Store):
         """The decompressed NAR in the cache's file *url*, with no narinfo; :exc:`NarGone` when the cache lost it."""
         del compression
         raise CacheFault(f"{self.store_id} cannot read {url} without its narinfo")
-
-    async def create_conn(self) -> Connection:
-        raise OpNotImplementedError(f"{type(self).__name__} does not use daemon wire connections")
-
-    async def call(
-        self,
-        request: WireRequest,
-        suppress_last: bool = False,
-        raise_on_error: bool = False,
-        skip_probe: bool = False,
-    ) -> Any:
-        raise OpNotImplementedError(f"{type(self).__name__} cannot call {type(request).__name__}")
-
-    async def execute(
-        self,
-        request: WireRequest,
-        suppress_last: bool = False,
-        skip_probe: bool = False,
-    ) -> Any:
-        return await wire_adapter.execute(self, request)
-
-    async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
-        return None
 
     @property
     def is_healthy(self) -> bool:

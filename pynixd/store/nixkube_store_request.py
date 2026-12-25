@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 import anyio
 import structlog
@@ -31,19 +31,15 @@ from nix_daemon_protocol.path_info import UnkeyedValidPathInfo
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 
-from ..exceptions import BackendError, OpNotImplementedError
+from ..exceptions import BackendError
 from ..serde import StorePath
-from . import wire_adapter
 from .abilities import InPlaceStore
+from .wire_adapter import NativeStore
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from nix_daemon_protocol.wire_ops import WireRequest
-    from pynixd_store.drv_parser import Derivation
-
     from ..config import NixkubeStoreRequestSpec
-    from ..connection import Connection
 
 log = structlog.get_logger(__name__)
 
@@ -101,7 +97,7 @@ def parse_registration(text: str, registered: int) -> list[ValidPathInfo]:
     return infos
 
 
-class NixkubeStoreRequest(InPlaceStore):
+class NixkubeStoreRequest(NativeStore, InPlaceStore):
     """A substituter that asks nixkube for each path, and whose files nixkube puts in place."""
 
     def __init__(self, spec: NixkubeStoreRequestSpec) -> None:
@@ -118,29 +114,6 @@ class NixkubeStoreRequest(InPlaceStore):
 
     async def close(self) -> None:
         self._started = False
-
-    async def create_conn(self) -> Connection:
-        raise OpNotImplementedError(f"{type(self).__name__} does not use daemon wire connections")
-
-    async def call(
-        self,
-        request: WireRequest,
-        suppress_last: bool = False,
-        raise_on_error: bool = False,
-        skip_probe: bool = False,
-    ) -> Any:  # noqa: ANN401 -- Store.call's signature
-        raise OpNotImplementedError(f"{type(self).__name__} cannot call {type(request).__name__}")
-
-    async def execute(
-        self,
-        request: WireRequest,
-        suppress_last: bool = False,
-        skip_probe: bool = False,
-    ) -> Any:  # noqa: ANN401 -- Store.execute's signature
-        return await wire_adapter.execute(self, request)
-
-    async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
-        return None
 
     async def request(self, paths: Iterable[StorePath]) -> list[ValidPathInfo]:
         """Ask nixkube for *paths*; the infos of their closure, which nixkube has put in place."""
