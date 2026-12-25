@@ -28,7 +28,7 @@ epoch stays the only fence: a Kubernetes object fences no database write.
 - A PodDisruptionBudget with `minAvailable: 1`.
 - The pod gets `PYNIXD_POD_IP` from the downward API, beside the `PYNIXD_POD_NAME`, `PYNIXD_POD_UID` and
   `PYNIXD_POD_NAMESPACE` it has for its build pods.
-- RBAC on the namespace's Role: `endpointslices` (get, create, update, delete) and `leases` (get, create, update),
+- RBAC on the namespace's Role: `endpointslices` (get, create, update) and `leases` (get, create, update),
   each restricted by `resourceNames` where Kubernetes allows it.
 
 **pynixd** (`pynixd/holder_route.py`; the setting `lease.kubernetes` on the local store's PostgreSQL database: the

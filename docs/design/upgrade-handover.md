@@ -750,8 +750,7 @@ run. The other two kinds lose more than that, and each fix is a change to what c
 
 1. **A builder that dials in on its own.** The fix chosen on 2026-12-23: central writes what each such builder
    offered to the store database, with the time it last saw it, and a new holder holds a build for those
-   platforms until the builder dials, or until an expiry. It adds a table and a timer, and a seeded platform needs
-   a deadline that the in-memory dynamic platforms do not have (they never expire). Not designed in detail yet.
+   platforms until the builder dials, or until an expiry. Built: [](builder-platforms.md).
 2. **A pool machine.** The fix chosen on 2026-12-23, on the wrong premise that sg1 runs pool machines: a clean stop
    leaves the machines, a new holder adopts the live rows, and a machine that does not register again within a set
    time is ended. It changes the provisioner's ownership model: one owner tag for the pair, a join that accepts a
@@ -761,17 +760,8 @@ run. The other two kinds lose more than that, and each fix is a change to what c
    claim in the database, the pod owned by something that outlives one central pod, and a way to match the
    client's retried request to the running pod. Not proposed.
 
-nixkube's central does not run the HA shape yet. Read from `nixkube/kubenix/pynixd.nix`, three changes are needed:
-
-- `replicas = 1` becomes 2.
-- The `readinessProbe` reads `/healthz`, which a standby answers with 200, so the Service would send clients to
-  the standby. HA needs `/readyz`.
-- The `startupProbe` also reads `/healthz`. A standby passes it at once, which is right: a startup probe ends at its
-  first success, so it cannot cover a standby's store open (see "Start" above).
-
-Its probes run every 10 s with a failure threshold of 6. So a client sees a takeover later than the test's haproxy
-does, which checks each second: up to 10 s after the new holder's `/readyz` answers 200, and up to 60 s more while
-the Service still lists an old holder whose node went away. The default `unreachable_wait` of 600 s covers both.
+nixkube's central runs the pair with `nixkube.pynixd.replicas = 2`. All its probes read `/healthz`, so both pods are
+Ready and a rollout goes past its first pod. The holder steers the Services itself: [](kubernetes-ha-routing.md).
 
 One change from this work stays inside the present design: a configured store whose start failed to connect (the
 client of `cold-start`) holds a build up to its `unreachable_wait`, by the rules that already hold for an unhealthy
