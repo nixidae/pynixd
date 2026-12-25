@@ -1043,6 +1043,15 @@ class EngineStore(Store):
                     self.engine.content.lease = self.lease
             else:
                 self.engine.db = await LocalStoreDB.open(self.layout)
+            schema = self.engine.db.schema
+            if schema.newer and not self.storage.read_only:
+                await self.engine.db.close()
+                self.engine.db = LocalStoreDB.inactive(self.layout)
+                raise PynixdError(
+                    f"store {self.store_id}: {schema.reason} This pynixd does not start on it, because its collector"
+                    " would free nothing: run the newer pynixd, or roll the schema back as that release's upgrade"
+                    " notes say (nixidae/nixidae#2195)"
+                )
             lower = self.engine.lower
             if lower is not None and self.engine.db.active:
                 if await lower.open():

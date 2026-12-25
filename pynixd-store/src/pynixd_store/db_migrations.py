@@ -523,10 +523,13 @@ class SchemaState:
     usable: bool
     reason: str | None = None
     applied: tuple[str, ...] = field(default_factory=tuple)
+    newer: bool = False
+    """A newer pynixd wrote the tables. A store pynixd manages does not start on them: its collector reads these
+    tables, and without them it frees nothing (nixidae/nixidae#2195)."""
 
 
 def _unusable(version: int, reason: str) -> SchemaState:
-    return SchemaState(version=version, usable=False, reason=reason)
+    return SchemaState(version=version, usable=False, reason=reason, newer=version > TARGET_VERSION)
 
 
 async def _table_names(conn: aiosqlite.Connection) -> frozenset[str]:

@@ -162,6 +162,7 @@ class TestMigratingAStoreDatabase:
         assert not state.usable
         assert state.version == TARGET_VERSION + 5
         assert "newer pynixd" in (state.reason or "")
+        assert state.newer
         assert await _recorded_version(db_path) == TARGET_VERSION + 5
 
     async def test_a_database_that_is_not_there_is_not_fatal(self, tmp_path: Path) -> None:
@@ -191,6 +192,18 @@ class TestAStoreDatabasePynixdMayNotWrite:
         assert not state.usable
         assert state.version == 0
         assert "read-only" in (state.reason or "")
+        assert not state.newer
+
+    async def test_a_newer_read_only_database_is_newer(self, tmp_path: Path) -> None:
+        db_path = _nix_database(tmp_path)
+        await apply_migrations(db_path, read_only=False)
+        async with aiosqlite.connect(db_path) as conn:
+            await conn.execute(f"UPDATE {SCHEMA_TABLE} SET version = ?", (TARGET_VERSION + 1,))
+            await conn.commit()
+
+        state = await apply_migrations(db_path, read_only=True)
+
+        assert (state.usable, state.newer) == (False, True)
 
     async def test_a_read_only_database_gains_no_table(self, tmp_path: Path) -> None:
         db_path = _nix_database(tmp_path)

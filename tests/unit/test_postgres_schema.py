@@ -235,6 +235,7 @@ async def test_another_version_is_unusable_and_untouched(backend: PostgresBacken
         state = await migrate(session)
         assert await session.fetchone("SELECT version FROM PynixdSchema") == (TARGET_VERSION + 1,)
     assert not state.usable
+    assert state.newer
     assert state.reason is not None
     assert str(TARGET_VERSION + 1) in state.reason
 

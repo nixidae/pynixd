@@ -345,6 +345,7 @@ async def migrate(session: Session) -> SchemaState:
                     usable=False,
                     reason=f"the store database holds pynixd schema version {version}, and this pynixd knows"
                     f" {BASE_VERSION} to {TARGET_VERSION}",
+                    newer=version > TARGET_VERSION,
                 )
             applied = await _steps(session, version)
             await _fence_every_table(session)
