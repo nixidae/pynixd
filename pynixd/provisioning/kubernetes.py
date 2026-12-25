@@ -55,7 +55,7 @@ from .provider import Machine, MachineState, NoCapacity, ProviderError
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
-    from ..config import KubernetesSettings, KubernetesTemplateSettings
+    from ..config import BuilderNode, KubernetesSettings, KubernetesTemplateSettings
     from ..pod_size import PodSize
 
 log = structlog.get_logger(__name__)
@@ -325,6 +325,9 @@ def _name(manifest: Manifest) -> str:
     return str((manifest.get("metadata") or {}).get("name") or "")
 
 
+_BUILDER_NODE_REFUSES: Final = "the node of each builder that can build it is cordoned, not Ready, or has a taint that the builder does not tolerate"
+
+
 @dataclass(slots=True)
 class NodeCache:
     """The cluster's nodes, as :func:`list_and_watch` keeps them."""
@@ -359,6 +362,14 @@ class NodeCache:
     def ready(self) -> list[ReadyNode]:
         """Each node that takes new pods."""
         return [node.now for node in self.nodes.values() if node.now is not None]
+
+    def refusal(self, builder: BuilderNode) -> str | None:
+        """Why *builder* gets no new build: its node takes no pods now, or repels the builder's own. ``None`` too for a
+        node the watch has not seen yet."""
+        node = self.nodes.get(builder.name)
+        if node is None or (node.now is not None and takes(PodPlacement("", {}, builder.tolerations), node.now)):
+            return None
+        return _BUILDER_NODE_REFUSES
 
     def expected(self) -> list[ReadyNode]:
         """Every node, as it is when it takes pods."""

@@ -21,11 +21,12 @@ from typing import TYPE_CHECKING, Protocol, cast
 import anyio
 import asyncssh
 import structlog
+from pydantic import ValidationError
 
 from nix_daemon_protocol.ids import StoreId
 
 from . import builder_platforms
-from .config import ReverseAcceptorSettings, ReverseStoreSpec
+from .config import BuilderNode, ReverseAcceptorSettings, ReverseStoreSpec
 from .constants import SSH_ENCRYPTION_ALGS, SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL
 from .provisioning.ticket import LEASE_COMMAND
 from .ssh_auth import load_pinned_keys
@@ -61,6 +62,17 @@ def build_slots(declared: object, store_id: str) -> int:
     if declared is not None:
         log.warning("reverse_builder_max_jobs_invalid", store_id=store_id, max_jobs=declared)
     return UNDECLARED_MAX_JOBS
+
+
+def builder_node(declared: object, store_id: str) -> BuilderNode | None:
+    """The node a registration names, or ``None`` for none and for what is no node: such a builder gets builds always."""
+    if declared is None:
+        return None
+    try:
+        return BuilderNode.model_validate(declared)
+    except ValidationError as error:
+        log.warning("reverse_builder_node_invalid", store_id=store_id, error=str(error))
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +185,7 @@ def reverse_spec(
         mandatory_features=set(mandatory_features),
         fetch_fixed_inputs_from=fetch_fixed_inputs_from,
         pool=pool,
+        node=builder_node(reg.get("node"), store_id),
     )
 
 
@@ -363,11 +376,12 @@ async def start_reverse_acceptor(
                 reg, store_id, admitted.mandatory_features, admitted.pool, admitted.fetch_fixed_inputs_from
             )
             systems = spec.systems or set()
-            store = ReverseStore(spec, conn)
+            store = ReverseStore(spec, conn, server.node_cache)
 
             log.info(
                 "reverse_builder_registration",
                 store_id=store_id,
+                node=spec.node.name if spec.node is not None else None,
                 systems=sorted(systems),
                 nix_version=reg.get("nix_version", ""),
                 build_slots=store.build_pool.max_connections,

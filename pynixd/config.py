@@ -1323,6 +1323,18 @@ class NixkubeStoreRequestSpec(StoreSpecBase):
         return NixkubeStoreRequest(self.model_copy(update={"store_id": StoreId(store_id)}))
 
 
+type Toleration = dict[str, Any]  # Kubernetes' own object, which only `tolerates` reads
+
+
+class BuilderNode(BaseModel):
+    """The Kubernetes node a builder runs on, as the builder names it when it registers."""
+
+    name: str
+    """The name of the ``Node`` object."""
+    tolerations: list[Toleration] = Field(default_factory=list)
+    """:attr:`ReverseInitiatorSettings.node_tolerations`."""
+
+
 class ReverseStoreSpec(StoreSpecBase):
     """Configuration for a reverse store (builder connects to controller).
 
@@ -1334,6 +1346,8 @@ class ReverseStoreSpec(StoreSpecBase):
     type: Literal["reverse"] = "reverse"
     build_cores: int | None = Field(default=None, ge=1)
     """The most cores one build gets: the builder's own Nix ``cores``. ``None``: every core its host has."""
+    node: BuilderNode | None = None
+    """The builder's Kubernetes node. While that node takes no pods, the builder gets no new build."""
 
     def to_store(self, store_id: str) -> DaemonStore:
         raise NotImplementedError("Reverse stores are created dynamically, not from config")
@@ -1532,6 +1546,13 @@ class ReverseInitiatorSettings(BaseModel):
 
     Its token goes in the registration, and its host, port and controller key
     replace the settings here. nixidae/nixidae#1198."""
+    node_tolerations: list[Toleration] | None = None
+    """For a builder that is a pod of a DaemonSet: the ``tolerations`` its own configuration gives the pod.
+
+    The builder then names its node (``KUBE_NODE_NAME``) to the controller, which gives it no new build while the node is
+    cordoned, is not Ready, or has a taint that this list does not tolerate. Not the tolerations in the pod: the
+    DaemonSet controller adds one for each cordoned node there. ``None`` names no node.
+    docs/design/node-drain.md."""
     idle_lease: Path | None = None
     """Where the :class:`Lease` a controller sends at registration goes, for the idle guard. ``None``: nowhere."""
     reconnect_min_delay: float = 1.0

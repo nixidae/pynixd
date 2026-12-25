@@ -27,7 +27,7 @@ log = structlog.get_logger(__name__)
 
 SHORT_OF_DISK = "short of disk"
 SILENT = "its health samples stopped"
-NO_NODE_NOW = "no node takes its pods now"
+NO_NODE_NOW = "its node takes no pods now"
 UNDER_MIN_SCORE = "score under min_schedule_score"
 MIB = 1024 * 1024
 

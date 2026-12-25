@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     import asyncssh
 
     from ..config import ReverseStoreSpec
+    from ..provisioning.kubernetes import NodeCache
 
 log = structlog.get_logger(__name__)
 
@@ -43,9 +44,16 @@ class ReverseStore(SSHStore):
     reconnects_on_close = True
     adopts_proof = True
 
-    def __init__(self, spec: ReverseStoreSpec, ssh_conn: asyncssh.SSHClientConnection) -> None:
-        """Wrap an existing reverse SSH connection for daemon operations on the builder."""
+    def __init__(
+        self, spec: ReverseStoreSpec, ssh_conn: asyncssh.SSHClientConnection, nodes: NodeCache | None = None
+    ) -> None:
+        """Wrap an existing reverse SSH connection for daemon operations on the builder.
+
+        *nodes* is the controller's watch of its cluster, for a builder that names its node.
+        """
         super().__init__(spec)
+        self._node = spec.node
+        self._nodes = nodes
         #: The registration's labels: a pool's ticket names them, and the builder's nix.conf may not.
         self.declared_labels = frozenset(f for f in spec.system_features if kind_of(f) is FeatureKind.LABEL)
         self._ssh_conn: asyncssh.SSHClientConnection = ssh_conn
@@ -54,6 +62,10 @@ class ReverseStore(SSHStore):
         # Persistent, so `_on_pool_empty` never closes the builder's own
         # connection: this store did not open it and cannot reopen it.
         self.init_ssh_state(monitor_enabled=False, persistent_connection=True)
+
+    @property
+    def node_wait(self) -> str | None:
+        return None if self._node is None or self._nodes is None else self._nodes.refusal(self._node)
 
     async def start(self, sync_paths: bool = True) -> None:
         """Start the store over the connection the builder already opened.

@@ -1,6 +1,6 @@
 # Builds on a node that is cordoned or drained (design)
 
-Status: a proposal for nixidae/nixidae#2199. The code has step 1 of "Order of the work", and nothing more.
+Status: a proposal for nixidae/nixidae#2199. The code has steps 1 and 2 of "Order of the work", and nothing more.
 
 ## Goals
 
@@ -15,7 +15,7 @@ Measured on 2026-12-25 in a guest cluster of two nodes, on `main` 024a7d16.
 
 | Case | Result |
 | --- | --- |
-| Every node is cordoned, and a build is asked for | It starts on a node builder, and ends after 0.9 s. |
+| Every node is cordoned, and a build is asked for | It started on a node builder, and ended after 0.9 s. Now it waits. |
 | `kubectl drain` with no flag | Refused, for the pods of each DaemonSet: `kube-proxy` and nixkube's. |
 | `kubectl drain --ignore-daemonsets`, while a node builder builds | "drained" after 0.3 s. The build still runs. |
 | The same, while a build pod builds | Refused. It also needs `--delete-emptydir-data` and `--force` (nixidae/nixidae#2200). |
@@ -45,7 +45,8 @@ A node *takes builds* when it is Ready, is not cordoned, and has no taint that t
 its own configuration. That is the test that build pods have today (`ready_node`, `takes`). The tolerations that the
 DaemonSet controller adds do not count: with them each cordoned node would pass.
 
-- The node builder names its node when it registers. It has the name already (`KUBE_NODE_NAME`).
+- The node builder names its node when it registers, with the tolerations of its own configuration
+  (`reverse_initiator.node_tolerations`). It has the name already (`KUBE_NODE_NAME`).
 - Central compares it with its watch of the nodes (`NodeCache`). It needs no new right.
 - A builder on a node that takes no builds gets none. This state is not `draining`, which is final: after an uncordon
   the builder gets builds again at once. A change of the node runs a pass of the scheduler.
@@ -115,7 +116,7 @@ no builds. It removes the annotation when the node takes builds again.
 Each step is of use alone.
 
 1. Done: no node for a build pod is a wait (nixidae/nixidae#2202).
-2. No new build on a node that takes none.
+2. Done: no new build on a node that takes none (`ReverseStore.node_wait`).
 3. The limit for an evicted node builder.
 4. The annotation, and the wait of `NixOSRollout`.
 5. nixidae/nixidae#2200: build pods that `kubectl drain` evicts without `--force`.

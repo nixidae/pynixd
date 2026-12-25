@@ -1,11 +1,17 @@
-"""A build waits while each node that fits its pod takes no pods, and one that no node fits still fails.
+"""No build starts on a node that takes no pods: not in a new build pod, and not on the builder that stays there.
+
+A build waits while each node that fits its pod takes no pods, and one that no node fits still fails.
 
 With both nodes of a guest cluster cordoned, a build used its three attempts on the build pods within one second. It
 stayed stuck when the nodes were back. nixidae/nixidae#2202.
+
+A node builder is a DaemonSet pod, which a cordon never removes: a build started there 0.9 s after it was asked for,
+with every node cordoned. nixidae/nixidae#2199.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
 import pytest
@@ -13,16 +19,26 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd.allocator import BuildAllocator, TelemetryStoreRanker
 from pynixd.build_queue import BuildQueue
-from pynixd.builders import PodBuilder
-from pynixd.config import BuildPodStoreSpec, KubernetesSettings, KubernetesTemplateSettings, StoreRankingSettings
+from pynixd.builders import Builder, PodBuilder
+from pynixd.config import (
+    BuildPodStoreSpec,
+    KubernetesSettings,
+    KubernetesTemplateSettings,
+    ReverseInitiatorSettings,
+    StoreRankingSettings,
+)
 from pynixd.exceptions import InfrastructureError
 from pynixd.provisioning.kubernetes import KubernetesProvider, NodeCache
+from pynixd.reverse_client import ReverseInitiator
+from pynixd.reverse_server import reverse_spec
 from pynixd.store.build_pod_parts import NoNodeNow
+from pynixd.store.reverse import ReverseStore
 from tests._conftest.execution import queued
 from tests._conftest.placement import FakeStore, Spawned, fake_placer
 
 if TYPE_CHECKING:
     from pynixd.build_queue import QueuedBuild
+    from pynixd.context import PynixdContext
 
 type Manifest = dict[str, Any]  # the API server's JSON
 
@@ -70,10 +86,9 @@ def _builder(*nodes: Manifest) -> tuple[PodBuilder, NodeCache]:
     return PodBuilder(store, store, None), store.kubernetes.node_cache
 
 
-async def _pass(builder: PodBuilder, queue: BuildQueue, build: QueuedBuild, *others: FakeStore) -> list[StoreId]:
+async def _pass(builder: Builder, queue: BuildQueue, build: QueuedBuild, *others: FakeStore) -> list[StoreId]:
     """The stores one placement pass starts *build* on."""
-    pods = cast("FakeStore", builder)
-    stores = {PODS: pods, **{other.store_id: other for other in others}}
+    stores = {builder.store_id: cast("FakeStore", builder), **{other.store_id: other for other in others}}
     local = FakeStore(StoreId("local"), systems=set())
     spawned = Spawned()
     ranking = BuildAllocator(stores, local, TelemetryStoreRanker(StoreRankingSettings()))
@@ -147,6 +162,83 @@ async def test_a_node_cordoned_after_the_placement_is_no_failure_of_the_store() 
 
     with pytest.raises(NoNodeNow):
         await builder.pods.pick_template()
+
+
+def _node_builder(cache: NodeCache | None, tolerations: list[Manifest] | None = None, **reg: object) -> Builder:
+    """The builder that central makes for a registration from node ``n1``."""
+    node = {"node": {"name": "n1", "tolerations": tolerations or []}, **reg}
+    spec = reverse_spec({"systems": ["x86_64-linux"], **node}, "builder-n1")
+    store = ReverseStore(spec, cast("Any", object()), cache)
+    return Builder(store, store)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("away", AWAY)
+async def test_a_node_builder_gets_no_build_while_its_node_takes_no_pods(away: Manifest) -> None:
+    _, nodes = _builder(away)
+    builder = _node_builder(nodes)
+    queue = BuildQueue()
+    build = await queued(queue)
+
+    assert await _pass(builder, queue, build) == []
+    assert not build.answer.done()
+    assert build.told_wait is not None
+    assert "cordoned" in build.told_wait
+    assert not builder.draining, "a drain is final, and a cordon is not"
+
+    nodes.apply("MODIFIED", READY)
+    assert await _pass(builder, queue, build) == [builder.store_id]
+
+
+@pytest.mark.anyio
+async def test_the_builder_of_another_node_takes_the_build() -> None:
+    _, nodes = _builder(CORDONED)
+    queue = BuildQueue()
+    other = FakeStore(StoreId("builder-n2"))
+
+    assert await _pass(_node_builder(nodes), queue, await queued(queue), other) == [other.store_id]
+
+
+@pytest.mark.parametrize(
+    ("node", "tolerations", "gets"),
+    [
+        pytest.param(_node(GPU), [{"key": GPU["key"], "operator": "Exists"}], True, id="a taint it tolerates"),
+        pytest.param(_node(GPU), [], False, id="a taint it does not"),
+        pytest.param(CORDONED, [{"operator": "Exists"}], False, id="cordoned, and it tolerates all"),
+        pytest.param(_node(name="n2"), [], True, id="a node the watch has not seen"),
+    ],
+)
+def test_the_builders_own_tolerations_count(node: Manifest, tolerations: list[Manifest], gets: bool) -> None:
+    _, nodes = _builder(node)
+
+    assert (_node_builder(nodes, tolerations).node_wait is None) is gets
+
+
+@pytest.mark.parametrize("declared", [None, "n1", {"tolerations": []}, {"name": "n1", "tolerations": "all"}])
+def test_a_builder_that_names_no_node_gets_builds(declared: object) -> None:
+    """An older builder, or one outside the cluster, or one that sends something else."""
+    _, nodes = _builder(CORDONED)
+
+    assert _node_builder(nodes, node=declared).node_wait is None
+
+
+def test_central_without_a_cluster_gives_each_builder_builds() -> None:
+    assert _node_builder(None).node_wait is None
+
+
+def test_a_builder_names_its_node_when_it_has_tolerations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The setting is what turns it on: a pod of another kind may have the variable too."""
+    monkeypatch.setenv("KUBE_NODE_NAME", "n1")
+    ctx = SimpleNamespace(stores={}, local_store=SimpleNamespace(daemon_client=SimpleNamespace(systems=())))
+
+    def named(settings: ReverseInitiatorSettings) -> object:
+        initiator = ReverseInitiator(cast("PynixdContext", ctx), settings)
+        return initiator._registration_info.get("node")  # noqa: SLF001 -- the registration is the unit
+
+    assert named(ReverseInitiatorSettings()) is None
+    assert named(ReverseInitiatorSettings(node_tolerations=[GPU])) == {"name": "n1", "tolerations": [GPU]}
+    monkeypatch.delenv("KUBE_NODE_NAME")
+    assert named(ReverseInitiatorSettings(node_tolerations=[])) is None
 
 
 def test_only_a_change_that_placement_reads_runs_a_pass() -> None:

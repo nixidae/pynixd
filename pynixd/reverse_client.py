@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from nix_daemon_protocol.ids import LOCAL_STORE_ID
 
 from . import wire
-from .config import ReverseInitiatorSettings, ScheduleMode
+from .config import BuilderNode, ReverseInitiatorSettings, ScheduleMode
 from .constants import SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL
 from .hangup import ssh_hangup
 from .provisioning.ticket import LEASE_COMMAND, JoinTicket, Lease
@@ -199,6 +199,12 @@ class ReverseInitiator:
             "max_jobs": settings.max_jobs or os.process_cpu_count() or 1,
             "cores": None,
         }
+        if settings.node_tolerations is not None:
+            if node := os.environ.get("KUBE_NODE_NAME"):
+                named = BuilderNode(name=node, tolerations=settings.node_tolerations)
+                self._registration_info["node"] = named.model_dump()
+            else:
+                log.warning("reverse_initiator_names_no_node", reason="KUBE_NODE_NAME is not set")
         self.ended = anyio.Event()
         """Set when :meth:`run` returned: no controller has a connection to this builder, and none gets one."""
         self._registration = json.dumps(self._registration_info).encode()

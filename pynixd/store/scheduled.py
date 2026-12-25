@@ -173,6 +173,12 @@ class ScheduledStore(Store):
     # ── What the store builds ─────────────────────────────────────────────
 
     @property
+    def node_wait(self) -> str | None:
+        """Why no build can start here until a node of the cluster takes pods again, in words for the client; else
+        ``None``. Unlike a drain, it ends."""
+        return None
+
+    @property
     def features(self) -> AbstractSet[str]:
         """Set of daemon-advertised protocol features."""
         return self._features

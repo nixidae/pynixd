@@ -92,6 +92,7 @@ if TYPE_CHECKING:
     from .handover import Inherited, Offer, SessionState
     from .holder_route import HolderRoute
     from .http_server import PynixdHttpServer
+    from .provisioning.kubernetes import NodeCache
     from .provisioning.provider import Provider
     from .provisioning.provisioner import Provisioner
     from .reverse_client import ReverseInitiator
@@ -352,6 +353,8 @@ class Server:
         self.unix_server: UnixServer | None = None
         self.reverse_acceptor: asyncssh.SSHAcceptor | None = None
         self.provisioner: Provisioner | None = None
+        self.node_cache: NodeCache | None = None
+        """The nodes of the cluster this instance starts build pods in; ``None`` when it starts none."""
         self._instance_db: InstanceDB | None = None
         self.lease: Lease | None = None
         """The lease this instance holds on its store database, when several instances share it (HA)."""
@@ -632,6 +635,7 @@ class Server:
             return
         # One for every store: one watch of the nodes and one of the build pods (nixidae/nixidae#1827).
         provider = KubernetesProvider(kubernetes)
+        self.node_cache = provider.node_cache
         if self.ctx.scheduler is not None:
             # In any state of the scheduler: a change during a pass that read the nodes before it needs one more.
             provider.node_cache.on_change = self.ctx.scheduler.trigger
