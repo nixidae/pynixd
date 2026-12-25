@@ -53,6 +53,7 @@ from .placement_trace import PlacementTrace
 from .serde import (
     BuildDerivationRequest,
     BuildDerivationResponse,
+    LogNext,
 )
 from .service import served
 from .session import detached
@@ -461,6 +462,20 @@ class Scheduler:
                     build.cancel_worker()
                 build.reset_for_retry(store_id, f"{store_id} was removed while the build ran")
 
+        self.trigger()
+
+    async def take_back(self, store_id: StoreId, reason: str) -> None:
+        """Queue each build that runs on *store_id* again, and tell its clients *reason*. The machine goes, and neither
+        the store nor the build failed, so none counts a failure."""
+        running = [b for b in self.queue.queue if b.is_building and not b.is_done and b.assigned_store_id == store_id]
+        for build in running:
+            log.info("build_taken_back", build_id=build.build_id, store_id=store_id, reason=reason)
+            build.cancel_worker()
+            build.reset_for_disruption()
+            # Else the end of a drain counts it as a build that ran there to its timeout.
+            build.assigned_store_id = None
+        for build in running:
+            await build.post_log_and_fanout(LogNext(text=f"pynixd: {reason}; queued again\n"))
         self.trigger()
 
     @contextlib.asynccontextmanager

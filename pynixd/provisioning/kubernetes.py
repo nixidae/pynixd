@@ -341,6 +341,8 @@ class NodeCache:
     minutes is no change."""
     version: int = 0
     """Counts the changes, so a reader can keep what it computed from :attr:`nodes`."""
+    changed: anyio.Event = field(default_factory=anyio.Event)
+    """Set at the next change, and then replaced: read it anew for each wait."""
 
     def replace(self, nodes: Sequence[Manifest], asked: float) -> None:
         del asked
@@ -357,6 +359,8 @@ class NodeCache:
             return
         self.nodes = nodes
         self.version += 1
+        self.changed.set()
+        self.changed = anyio.Event()
         self.on_change()
 
     def ready(self) -> list[ReadyNode]:

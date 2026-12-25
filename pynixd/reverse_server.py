@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from .instance import Server
     from .provisioning.ticket import Lease
     from .psi import SystemHealth
+    from .scheduler import Scheduler
     from .store import Store
     from .store.pod_tokens import PodClaim
 
@@ -187,6 +188,26 @@ def reverse_spec(
         pool=pool,
         node=builder_node(reg.get("node"), store_id),
     )
+
+
+async def let_go(scheduler: Scheduler, store: ReverseStore, node_drain_seconds: float) -> None:
+    """Return once no build runs on the builder of *store*, which leaves and gets no new one.
+
+    The builder bounds the wait: its connection ends with its own grace period. When its node goes too, the builds have
+    *node_drain_seconds*, and then go back to the queue.
+    """
+
+    async def limit() -> None:
+        await store.node_gone_for(node_drain_seconds)
+        await scheduler.take_back(
+            store.store_id,
+            f"{store.store_id} leaves with its node, which waited {node_drain_seconds:g} s for the build",
+        )
+
+    async with anyio.create_task_group() as leaving:
+        leaving.start_soon(limit)
+        await scheduler.drain_store(store.store_id, drain_timeout=math.inf)
+        leaving.cancel_scope.cancel()
 
 
 def _local_peer(conn: asyncssh.SSHClientConnection) -> bool:
@@ -438,9 +459,8 @@ async def start_reverse_acceptor(
             store.sample_listeners.add(listen)
             await leaving.wait()
             log.info("reverse_builder_leaves", store_id=store.store_id)
-            # The builder bounds it: its connection ends with its own grace period.
             if server.scheduler is not None:
-                await server.scheduler.drain_store(store.store_id, drain_timeout=math.inf)
+                await let_go(server.scheduler, store, settings.node_drain_seconds)
             conn.close()
 
         async def _guarded() -> None:

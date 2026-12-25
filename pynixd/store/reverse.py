@@ -67,6 +67,22 @@ class ReverseStore(SSHStore):
     def node_wait(self) -> str | None:
         return None if self._node is None or self._nodes is None else self._nodes.refusal(self._node)
 
+    async def node_gone_for(self, seconds: float) -> None:
+        """Return once the builder's node took no pods for *seconds* without a break; for a builder that names no node,
+        never."""
+        nodes = self._nodes
+        if self._node is None or nodes is None:
+            await anyio.sleep_forever()
+            return
+        while True:
+            while self.node_wait is None:
+                await nodes.changed.wait()
+            with anyio.move_on_after(seconds) as waited:
+                while self.node_wait is not None:
+                    await nodes.changed.wait()
+            if waited.cancelled_caught:
+                return
+
     async def start(self, sync_paths: bool = True) -> None:
         """Start the store over the connection the builder already opened.
 

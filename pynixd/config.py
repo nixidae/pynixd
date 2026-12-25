@@ -1495,6 +1495,13 @@ class ReverseAcceptorSettings(BaseModel):
     """Builders that may dial in and wait for admission at once; one more is closed (OpenSSH's ``MaxStartups``)."""
     login_timeout: float = 120.0
     """Seconds a builder has for the SSH login, and again for its registration answer."""
+    node_drain_seconds: float = Field(default=600.0, ge=0)
+    """Seconds that builds may still run on a builder that leaves, while its Kubernetes node takes no pods.
+
+    An eviction from a node that somebody drains, or that an autoscaler removes, waits for the builder. After this
+    time its builds go back to the queue, with no failure counted, and the builder may end. ``0`` waits for none. A
+    builder that leaves a node that takes pods, as in an update of its DaemonSet, has its own grace period.
+    docs/design/node-drain.md."""
     remember_platforms: float = 7 * 86400.0
     """Seconds a registered builder's systems and features stay in the store database after it was last seen.
 
