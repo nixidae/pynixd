@@ -157,17 +157,39 @@ bucket store. That keeps "one pynixd writes a bucket" and removes its weakness, 
   marks, because EFS never updates atime and S3 has none.
 - aarch64 and x86_64 builders share only fixed-output paths (the 305 s source download).
 
-## Decisions for User
+## Decisions (User, 2026-12-25)
 
-1. The writer of the shared store. Recommended: the managed remote store (W1 with the HA pair in eu-north-1).
-   W3, many writers with locks in Postgres, reverses "one pynixd writes a bucket" and needs the work below.
-2. EFS or S3 under the managed store. The study recommends S3 for cost and reach; EFS only if pack reads prove
-   to be on the critical path.
-3. The per-derivation cache key: drop the prepared path from the engine's key, so a pin bump builds
-   incrementally on the key's EBS volume.
-4. Deferred optimise and serial Rust linking first: they win 94 s on today's layout, with no layout change.
+1. **Deferred optimise first.** The links come after the build answers, off its critical path. No Rust linking:
+   a deferred pass only has to keep up and not block other work.
+2. **The cache key** is not an issue here: a custom Domicile build path is under way. What matters for it is
+   right-sizing the per-key EBS volumes, and collecting a volume that no builder mounted for N days.
+3. **The writer.** Each builder runs a member of the managed HA store, against S3 with a low-durability storage
+   class (it is a cache: a lost object costs a fetch or a rebuild), with the lease and locks in a managed
+   PostgreSQL. One builder at a time is the usual case today.
+4. **S3, not EFS**, while nothing needs unpacked NARs.
 
-Multi-writer work, if W3: idempotent registration (`ON CONFLICT` with a NAR hash compare); intent rows and
+Consequences to design for:
+
+- Aurora Serverless v2 pauses only with no connections. With the HA members on the builders only, the database
+  has no client while no builder runs, so it can pause; the first builder then waits about 15 s, or 30 s and more
+  after a day paused. RDS db.t4g.small (about $27 a month) never pauses. Measure resume time against pynixd's
+  30 s open timeout before choosing.
+- With no builder running, the store has no holder. dynhetz then reads the bucket directly or joins as a
+  member; the design has to say which.
+- **EBS performance only while attached.** gp3 bills IOPS and throughput per provisioned hour, so a volume can be
+  raised at attach and lowered at detach. Since January 2026 a volume takes up to four modifications in any
+  rolling 24 hours, each after the last one completes
+  ([AWS](https://aws.amazon.com/about-aws/whats-new/2026/01/amazon-ebs-up-to-four-volume-modifications)). Up and
+  down per launch is two of them: at most two launches a day per volume, and a third must attach at the resting
+  performance, not fail.
+- **Small volumes that grow.** A volume grows online (`ModifyVolume`, then `xfs_growfs`) and never shrinks. A
+  growth costs one of the four modifications, so grow by a large factor (1.5x or more), and fold growth into the
+  modification at attach when the last build's free space says it will be needed. Shrinking is a new volume and a
+  copy: right-size at creation from the key's last measured size.
+- **Collect idle volumes.** A per-key volume not attached for N days is deleted (after a snapshot, if restoring
+  is cheaper than rebuilding). "Last attached" comes from the provisioner's records, not from the volume.
+
+Multi-writer work, only if many writers are ever needed: idempotent registration (`ON CONFLICT` with a NAR hash compare); intent rows and
 heartbeated builder sessions tied to the provisioned-instance rows; shared root rows and one collector under an
 advisory lock; a cold-tier cursor in commit order; `recover()` limited to the writer's own rows.
 
