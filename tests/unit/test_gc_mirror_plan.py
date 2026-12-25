@@ -27,6 +27,7 @@ from nix_daemon_protocol.store_path import StorePath
 from pynixd.gc import Collector
 from pynixd.gc_activity import GCActivity
 from pynixd.store.abilities import IndexedStore, PolicyGcStore
+from pynixd_store import sqlite_db
 from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, apply_migrations
 from pynixd_store.gc import over_target
 from pynixd_store.local_store_db import LocalStoreDB
@@ -317,6 +318,31 @@ async def test_a_stale_roots_table_is_repaired_before_planning(tmp_path: Path) -
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
         rows = conn.execute(f"SELECT link, target FROM {LIVENESS_ROOT_TABLE}").fetchall()
     assert rows == [(str(state / "gcroots" / "auto" / "root"), a)]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("recorded", [False, True], ids=["roots-not-recorded", "roots-recorded"])
+async def test_a_locked_database_does_not_stop_the_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    """Another writer holds the lock for the whole plan: the pass plans from what it walked, and never asks Nix.
+
+    Measured on dynhetz: the lock was held for more than 5 s, and the pass went to a daemon that the store does not
+    have. Without *recorded*, only the walk knows that `a` has a root.
+    """
+    monkeypatch.setattr(sqlite_db, "_THREAD_BUSY_MS", 10)
+    state, store, a, b = _lab(tmp_path)
+    db_path = await _database(state, a, b)
+    collector, local = _collector(state, store, LabDB(db_path, FakeDB(stale={a, b})))
+    if recorded:
+        await collector.plan()
+
+    with closing(sqlite3.connect(db_path, isolation_level=None)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        planned = await collector.plan()
+
+    assert {str(path) for path in planned} == {b}
+    assert local.calls == []
 
 
 @pytest.mark.anyio

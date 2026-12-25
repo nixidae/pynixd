@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from anyio.to_thread import run_sync
 
+from .database import DatabaseBusy
 from .liveness import RootsTracker, walk_volatile
 from .local_store_db import LocalStoreDB
 
@@ -318,7 +319,16 @@ class GarbagePlanner:
 
         The tracker reads roots and SQLite in a worker thread.
         Missing state or a failed refresh returns ``None``; callers then ask Nix.
+        A locked database is no failure: the tables only record the answer, so the pass reads it without them.
         """
+
+        def answer(tracker: RootsTracker) -> set[str]:
+            try:
+                return tracker.refresh()
+            except DatabaseBusy as exc:
+                log.info("gc_mirror_locked", error=str(exc))
+                return tracker.read_only()
+
         try:
             db = self.db
             if self.layout is None or not isinstance(db, LocalStoreDB) or not db.active:
@@ -330,7 +340,7 @@ class GarbagePlanner:
                 settings=settings,
                 host_root=self.layout.host_root,
             )
-            return await run_sync(tracker.refresh)
+            return await run_sync(answer, tracker)
         except Exception:
             log.warning("gc_mirror_refresh_failed", exc_info=True)
             return None

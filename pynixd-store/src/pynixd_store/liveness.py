@@ -768,3 +768,13 @@ class RootsTracker:
         self.last_volatile = volatile
         self.fingerprint = fingerprint
         return self.live
+
+    def read_only(self) -> set[str]:
+        """The live set of the roots as they are now, with nothing written: for a pass that the write lock keeps out.
+
+        The walked links join the closure beside the table, which can be behind them. A link that is gone but
+        still in the table keeps its paths until the next :meth:`refresh`.
+        """
+        stable = walk_stable(self.state_dir, self.store_dir, host_root=self.host_root)
+        volatile = walk_volatile(self.state_dir, self.store_dir, self.proc_dir)
+        return query_live_set(self.db, volatile | {target for target, _kind in stable.values()}, self.settings)
