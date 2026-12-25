@@ -26,6 +26,7 @@ from pynixd_store.bucket_content import BucketContent
 from pynixd_store.collect import LinksCleanup
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.database import DatabaseError
+from pynixd_store.deferred_optimise import DeferredOptimiser
 from pynixd_store.drv_parser import drv_bytes
 from pynixd_store.engine import StoreEngine, hashes_self_reference_positions, lower_store
 from pynixd_store.errors import PynixdError
@@ -108,6 +109,7 @@ class EngineStore(Store):
         self.gc_max_age = spec.gc_max_age
         self.gc_target_usage = spec.gc_target_usage
         self.gc_allow_execute = spec.gc_allow_execute
+        self._deferred_optimise = spec.deferred_optimise
         #: Paths a stopped collection may have left invalid with their files on disk, in the order to try them.
         self._leftovers: dict[str, None] = {}
         self._postgres = spec.postgres
@@ -1071,6 +1073,14 @@ class EngineStore(Store):
             await self._check_unclean_stop()
             self._marker_lock = anyio.Lock()
             self._background.spawn(self._heartbeat)
+            if (
+                self._deferred_optimise
+                and self._optimises
+                and self.engine.keeps_files
+                and self.engine.db.optimise_queue.usable
+            ):
+                self.engine.optimiser = DeferredOptimiser(self.engine)
+                self._background.spawn(self.engine.optimiser.run)
         self.db.start(self._background)
         sandbox = self.sandbox_builder
         if sandbox is not None and self._probes_own_builder():

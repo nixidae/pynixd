@@ -41,12 +41,13 @@ from .temp_roots import GC_SOCKET_PATH, RootWriter, TempRoots
 from .utils import nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
     from pathlib import Path
     from typing import Any
 
     from .content import Content
     from .content_address import Method
+    from .deferred_optimise import DeferredOptimiser
     from .drv_parser import Derivation
     from .local_store_db import SyncReader
     from .payload import Payload
@@ -112,6 +113,8 @@ class StoreEngine:
         self._settings: add.ImportSettings | None = None
         #: Whether the store's Nix hashes the offset of each self-reference (:class:`add.HashModulo`); not Nix 2.34.
         self.hashes_self_reference_positions = True
+        #: The pass that links a built output after its build answers; ``None`` links it before (:mod:`deferred_optimise`).
+        self.optimiser: DeferredOptimiser | None = None
         #: The builds of pynixd's own builder that run now (``QueryActiveBuilds``, op 48).
         self.active_builds = ActiveBuilds()
 
@@ -627,7 +630,12 @@ class StoreEngine:
         )
 
     async def register_valid_paths(
-        self, infos: Iterable[ValidPathInfo], report: Report | None = None, read: register.DrvReader | None = None
+        self,
+        infos: Iterable[ValidPathInfo],
+        report: Report | None = None,
+        read: register.DrvReader | None = None,
+        *,
+        optimise: Sequence[str] = (),
     ) -> None:
         """Make *infos* valid in Nix's own tables, as ``LocalStore::registerValidPaths`` does.
 
@@ -637,10 +645,12 @@ class StoreEngine:
 
         Over a lower store (``local-overlay-store.cc:189``), a path the lower store holds and this one does not
         takes the lower info first, so the request updates that row.
+
+        *optimise* names the paths that :attr:`optimiser` links later, queued in the same transaction.
         """
         infos = list(infos)
         await self._register_lower_first(infos)
-        await self._register(await self.prepare_registrations(infos, report, read))
+        await self._register(await self.prepare_registrations(infos, report, read), optimise)
 
     async def _register_lower_first(self, infos: list[ValidPathInfo]) -> None:
         """Copy up the lower store's info of each of *infos* it holds and this store does not, shielded."""
@@ -680,11 +690,11 @@ class StoreEngine:
             raise NoFiles(f"store {self._name} keeps no files on this machine, so it takes no placed files: only a NAR")
         await add.add_placed(self, files, self._register)
 
-    async def _register(self, registrations: list[register.Registration]) -> None:
+    async def _register(self, registrations: list[register.Registration], optimise: Sequence[str] = ()) -> None:
         if (await self.settings()).sync_before_registering:
             # `registerValidPaths` (`local-store.cc:964`): the files reach the disk before SQLite says they are valid.
             await anyio.to_thread.run_sync(os.sync)
-        await self.db.nix.register_valid_paths(registrations)
+        await self.db.nix.register_valid_paths(registrations, optimise)
         for registration in registrations:
             self._on_change(StorePath(path=registration.path))
 

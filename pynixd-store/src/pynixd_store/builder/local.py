@@ -1219,8 +1219,10 @@ async def build(
                 for info in collected.infos.values()
                 if not await engine.is_valid_path_uncached(str(info.path))
             ]
+            deferred = [f"{store_dir}/{name}" for name in fresh] if settings.auto_optimise_store else []
+            optimiser = engine.optimiser if deferred else None
             async with one_unit(engine, {f"{store_dir}/{name}": layout.real_store_dir / name for name in fresh}):
-                if settings.auto_optimise_store:
+                if settings.auto_optimise_store and optimiser is None:
                     started = time.monotonic()
                     with measured(times.optimise_cpu):
                         linked = await anyio.to_thread.run_sync(
@@ -1257,7 +1259,11 @@ async def build(
                     return LocalBuildResult(failure.status, failure.message, start, stop, output_times=times)
                 started = time.monotonic()
                 with anyio.CancelScope(shield=True):
-                    await engine.register_valid_paths(collected.infos.values())
+                    if optimiser is None:
+                        await engine.register_valid_paths(collected.infos.values())
+                    else:
+                        await engine.register_valid_paths(collected.infos.values(), optimise=deferred)
+                        optimiser.wake()
                 times.register_ms = ms_since(started)
         finally:
             await release_locks(collected.locks, delete=True)

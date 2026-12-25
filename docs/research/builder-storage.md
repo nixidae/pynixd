@@ -78,10 +78,12 @@ So a new layout wins at most the cold reads: about 88 s of canonicalise and refs
 
 ### Optimise
 
-- Defer only the links. Keep the hashing on the critical path and store the link names: `link_named` already
-  links from stored names. The deferred pass needs a durable queue written in the registration's transaction, a
-  temp root or the path lock while it runs (otherwise GC leaves `.links` entries that an automatic collection
-  never sweeps), recovery of directories left writable, and ENOENT treated as done.
+- Defer the hashing and the links together. Names stored at the build go stale when a path is deleted and built
+  again before the pass, and `_share` checks only the size, so the pass would link files to other content. The
+  pass reads the files a second time, mostly from the page cache right after the build. The deferred pass needs a
+  durable queue written in the registration's transaction, a temp root and the path lock while it runs
+  (otherwise GC leaves `.links` entries that an automatic collection never sweeps), and recovery of directories
+  left writable. Built as `deferred_optimise` (nixidae/nixidae#2203).
 - Parallel linking keeps the serial result if files are grouped by digest, first in walk order. Every temporary
   link goes into the store root and each rename crosses directories, which the kernel may serialise (not
   measured). Serial Rust first (estimate 25-35 s), then threads.

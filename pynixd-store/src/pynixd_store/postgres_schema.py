@@ -38,6 +38,7 @@ from .db_migrations import (
     LIVENESS_ROOT_TABLE,
     LIVENESS_STREAK_TABLE,
     LIVENESS_TABLE,
+    OPTIMISE_QUEUE_TABLE,
     PATH_ACCESS_TABLE,
     PLACEMENT_CANDIDATE_TABLE,
     PLACEMENT_DECISION_TABLE,
@@ -313,6 +314,10 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
     PRIMARY KEY (storeId, system)
 )""",
         ),
+    ),
+    (
+        20,
+        (f"CREATE TABLE IF NOT EXISTS {OPTIMISE_QUEUE_TABLE} (path {_T} PRIMARY KEY, queuedAt BIGINT NOT NULL)",),
     ),
 )
 """The twin of each SQLite migration after :data:`BASE_VERSION`, by version, applied in order."""

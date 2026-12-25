@@ -55,6 +55,7 @@ def test_the_store_spec_declares_its_experiments() -> None:
         "lower_store",
         "bucket",
         "seed",
+        "deferred_optimise",
         "managed",
         "read_only",
         "build_vm",

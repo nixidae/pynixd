@@ -45,6 +45,7 @@ from .db_migrations import SchemaState
 from .held_by_tables import HeldByTables
 from .links_tables import LinkTables
 from .nix_tables import NixTables
+from .optimise_queue_tables import OptimiseQueueTables
 from .sql import SQLITE
 from .sqlite_db import SqliteBackend, SyncReader as SyncReader
 from .store_layout import StoreLayout
@@ -208,6 +209,9 @@ class LocalStoreDB:
 
         self.links = LinkTables(self)
         """The ``.links`` entry of each inode."""
+
+        self.optimise_queue = OptimiseQueueTables(self)
+        """The valid paths the deferred optimise pass has still to link."""
 
         self.builder_platforms = BuilderPlatformTables(self)
         """The systems and features each dialling builder registered."""

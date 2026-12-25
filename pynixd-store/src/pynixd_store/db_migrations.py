@@ -128,6 +128,11 @@ BUILDER_PLATFORM_TABLE = f"{TABLE_PREFIX}BuilderPlatform"
 
 A new holder of the lease, or a restarted pynixd, seeds its scheduler from the rows seen recently, so a build
 queues until the builder dials again. docs/design/builder-platforms.md."""
+OPTIMISE_QUEUE_TABLE = f"{TABLE_PREFIX}OptimiseQueue"
+"""Each valid path whose files the deferred ``auto-optimise-store`` pass has still to link (:mod:`deferred_optimise`).
+
+The build's registration writes the row in its own transaction, so a crash keeps it. The pass deletes it when the
+path is linked, or no longer valid. The files are on this machine, so the queue is this machine's."""
 BUILD_ACCESS_TABLE = f"{TABLE_PREFIX}BuildAccess"
 """When each store path was last named as a build input.
 
@@ -498,6 +503,14 @@ MIGRATIONS: tuple[Migration, ...] = (
             ")",
         ),
         creates=(BUILDER_PLATFORM_TABLE,),
+    ),
+    Migration(
+        version=20,
+        name="optimise-queue",
+        statements=(
+            f"CREATE TABLE IF NOT EXISTS {OPTIMISE_QUEUE_TABLE} (path TEXT PRIMARY KEY, queuedAt INTEGER NOT NULL)",
+        ),
+        creates=(OPTIMISE_QUEUE_TABLE,),
     ),
 )
 

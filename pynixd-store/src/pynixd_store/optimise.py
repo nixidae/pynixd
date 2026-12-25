@@ -31,7 +31,7 @@ from .nar_fs import nar_sha256
 from .utils import MTIME_STORE, nix32_encode
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
 log = structlog.get_logger(__name__)
 
@@ -183,8 +183,18 @@ def link_names(paths: Sequence[Path], threads: int) -> list[str]:
     return built.link_names(paths, threads)  # type: ignore[no-any-return]  # the stub types it; the module is Any
 
 
-def optimise_tree(path: Path, *, real_store_dir: Path, links_dir: Path, stats: OptimiseStats, threads: int) -> None:
+def optimise_tree(  # noqa: PLR0913 -- `optimise_path`'s state, and the caller's cancellation
+    path: Path,
+    *,
+    real_store_dir: Path,
+    links_dir: Path,
+    stats: OptimiseStats,
+    threads: int,
+    checkpoint: Callable[[], None] | None = None,
+) -> None:
     """:func:`optimise_path` for a fresh output, with a fresh inode set, its files hashed in batches by :func:`link_names`.
+
+    *checkpoint* runs before each batch, and may raise to stop the pass there: between two files, never inside one.
 
     The linking stays serial, in the order :func:`optimise_path` takes, so the result is the serial pass's. On the
     1.08M-file Chromium tree (aarch64, XFS) the serial pass took 84 s, 41 s of it hashing (nixidae/nixidae#2153).
@@ -193,11 +203,28 @@ def optimise_tree(path: Path, *, real_store_dir: Path, links_dir: Path, stats: O
     """
     inode_hash: set[int] = set()
     for batch in itertools.batched(_candidates(path, inode_hash), _BATCH, strict=False):
+        if checkpoint is not None:
+            checkpoint()
         names = link_names([file for file, _st in batch], threads)
         for (file, st), name in zip(batch, names, strict=True):
             # Checked here, not in the walk: the walk runs a batch ahead of the links this loop makes.
             if not _seen(st, inode_hash):
                 _share(file, st, name, inode_hash, real_store_dir=real_store_dir, links_dir=links_dir, stats=stats)
+
+
+def restore_directories(path: Path) -> int:
+    """Each directory under *path* that a link cut short left writable, read-only again at the store's mtime.
+
+    :func:`_share` toggles a file's directory writable for the rename. A crash in between leaves it so, and under a
+    deferred pass the path is valid by then. Returns how many directories it changed.
+    """
+    changed = 0
+    for directory, _dirs, _files in os.walk(path):
+        st = os.lstat(directory)
+        if st.st_mode & stat.S_IWUSR or int(st.st_mtime) != MTIME_STORE:
+            _make_read_only(Path(directory))
+            changed += 1
+    return changed
 
 
 def _candidates(path: Path, inode_hash: set[int]) -> Iterator[tuple[Path, os.stat_result]]:

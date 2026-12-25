@@ -7,6 +7,7 @@ are :class:`LocalStoreDB`'s.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 from nix_daemon_protocol.content_address import ContentAddress
@@ -20,7 +21,7 @@ from nix_daemon_protocol.wire_time import Time
 from . import register
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
 
     from .database import Params, Row
     from .local_store_db import LocalStoreDB
@@ -142,9 +143,17 @@ class NixTables:
 
     # Each write is one transaction of its own, in `register.py`. A caller never holds a connection.
 
-    async def register_valid_paths(self, registrations: list[register.Registration]) -> None:
+    async def register_valid_paths(
+        self, registrations: list[register.Registration], optimise: Collection[str] = ()
+    ) -> None:
+        """*optimise* names the paths the deferred optimise pass links later: a crash keeps them queued."""
         async with self._db.transaction() as session:
             await register.register_valid_paths(session, registrations)
+            if optimise:
+                at = int(time.time())
+                await session.executemany(
+                    session.sql.optimise_queue.enqueue, [{"path": path, "at": at} for path in optimise]
+                )
 
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> bool:
         """Merge *sigs* into the path's signatures; ``False`` when the path is not valid."""

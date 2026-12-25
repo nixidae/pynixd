@@ -27,6 +27,7 @@ from pynixd_store.sql import (
     liveness,
     nix,
     observations,
+    optimise_queue,
     path_access,
     placement,
     provisioning,
@@ -50,6 +51,7 @@ GROUPS: dict[str, tuple[object, object]] = {
     "links": (links.POSTGRES, links.SQLITE),
     "liveness": (liveness.POSTGRES, liveness.SQLITE),
     "builder_platform": (builder_platform.POSTGRES, builder_platform.SQLITE),
+    "optimise_queue": (optimise_queue.POSTGRES, optimise_queue.SQLITE),
 }
 """Each group's PostgreSQL twins and the SQLite statements they mirror."""
 

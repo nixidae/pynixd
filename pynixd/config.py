@@ -893,6 +893,20 @@ class LocalSocketStoreSpec(StoreSpecBase):
     a bucket names its old store here, and drops it once the old store is no longer needed.
     """
 
+    deferred_optimise: Annotated[
+        bool,
+        Experiment(
+            replaces="auto-optimise-store links a built output before its build answers",
+            issue=2203,
+            tests=("tests/unit/test_deferred_optimise.py", "tests/functional/test_local_build_parity.py"),
+        ),
+    ] = False
+    """With ``auto-optimise-store``, link each built output after its build answers (:mod:`pynixd_store.deferred_optimise`).
+
+    The build queues its outputs in the registration's transaction, and one pass links them later. Until then
+    the files take their full size on disk. Paths that other operations add are linked at once, as before.
+    """
+
     store_dir: Path | None = None
     """The directory in a store path, for a relocated store.
 

@@ -21,6 +21,7 @@ from . import (
     liveness,
     nix,
     observations,
+    optimise_queue,
     path_access,
     placement,
     provisioning,
@@ -34,6 +35,7 @@ from .links import LinksSql as LinksSql
 from .liveness import LivenessSql as LivenessSql
 from .nix import NixSql as NixSql
 from .observations import ObservationSql as ObservationSql
+from .optimise_queue import OptimiseQueueSql as OptimiseQueueSql
 from .path_access import PathAccessSql as PathAccessSql
 from .placement import PlacementSql as PlacementSql
 from .provisioning import ProvisioningSql as ProvisioningSql
@@ -53,6 +55,7 @@ class Statements:
     bucket_nar: BucketNarSql
     builder_platform: BuilderPlatformSql
     links: LinksSql
+    optimise_queue: OptimiseQueueSql
     liveness: LivenessSql
     codec: Codec
 
@@ -68,6 +71,7 @@ SQLITE = Statements(
     bucket_nar=bucket_nar.SQLITE,
     builder_platform=builder_platform.SQLITE,
     links=links.SQLITE,
+    optimise_queue=optimise_queue.SQLITE,
     liveness=liveness.SQLITE,
     codec=codec.SQLITE,
 )
@@ -83,6 +87,7 @@ POSTGRES = Statements(
     bucket_nar=bucket_nar.POSTGRES,
     builder_platform=builder_platform.POSTGRES,
     links=links.POSTGRES,
+    optimise_queue=optimise_queue.POSTGRES,
     liveness=liveness.POSTGRES,
     codec=codec.POSTGRES,
 )

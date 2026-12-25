@@ -30,8 +30,12 @@ from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.store import local_store_for
 from pynixd_store import native
+from pynixd_store.create_store import open_local_store
+from pynixd_store.deferred_optimise import DeferredOptimiser
+from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
+from pynixd_store.store_layout import StoreLayout
 from tests._conftest import planner
 from tests._conftest.census import descendants
 from tests._conftest.config import NIX_FLOOR_BIN, NIX_GIT_BIN
@@ -559,6 +563,42 @@ async def test_auto_optimise_store_links_the_outputs_of_a_build(tmp_path: Path) 
         assert here == there, optimise
         expected = (3, True) if optimise else (1, False)
         assert here == {"parity-twins": expected, "parity-twins-dev": expected}, here
+
+
+async def test_deferred_optimise_links_the_outputs_after_the_build_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """nixidae/nixidae#2203: the build queues its outputs in its registration, and the pass links them later."""
+    # The worker never wakes, so the test sees the queue as the build left it.
+    monkeypatch.setattr(DeferredOptimiser, "wake", lambda _self: None)
+    async with _serve(tmp_path, Side.pynixd, settings={"auto_optimise_store": True}, deferred_optimise=True) as (
+        url,
+        root,
+    ):
+        _rc, out, _err, _both = await run_subproc(
+            [NIX_BIN, "build", "--store", url, "--impure", "--no-link", "--print-out-paths", "--expr", TWINS]
+        )
+    built = sorted(out.split())
+    store = root / "nix/store"
+    files = [store / path.rsplit("/", 1)[-1] for path in built]
+    queued = store_rows(root / "nix/var/nix/db/db.sqlite", "SELECT path FROM PynixdOptimiseQueue ORDER BY path")
+    assert [row[0] for row in queued] == built
+    assert [file.lstat().st_nlink for file in files] == [1, 1]
+
+    layout = StoreLayout.chroot(root)
+    big_lock = await anyio.to_thread.run_sync(open_local_store, layout, {}, "2.34.0")
+    try:
+        engine = StoreEngine(layout, writes=True, read_config=_no_config, on_change=lambda _: None, name="test")
+        async with await LocalStoreDB.open(layout) as engine.db, engine.roots:
+            await DeferredOptimiser(engine).drain()
+    finally:
+        os.close(big_lock)
+    assert [file.lstat().st_nlink for file in files] == [3, 3]
+    assert store_rows(root / "nix/var/nix/db/db.sqlite", "SELECT path FROM PynixdOptimiseQueue") == []
+
+
+async def _no_config() -> dict[str, Any]:
+    raise AssertionError("the deferred pass reads no Nix setting")
 
 
 PLACEHOLDERS = (

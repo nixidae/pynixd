@@ -1,0 +1,140 @@
+"""``auto-optimise-store`` for built outputs after the build answers: one pass at a time, off the build's path.
+
+Linking the 1.18M files of a Domicile output took 94 s before its build answered (nixidae/nixidae#2186). With
+:attr:`StoreEngine.optimiser <pynixd_store.engine.StoreEngine.optimiser>` set, the build registers its outputs
+with a row each in ``PynixdOptimiseQueue``, in the registration's transaction, and this pass links them later.
+
+The pass hashes each file when it links it. A name stored at the build would go stale when the path is deleted
+and built again before the pass, and :func:`optimise._share <pynixd_store.optimise._share>` checks only the size.
+
+For each queued path it holds a temporary root and the path's lock, then checks the path is still valid. The root
+keeps a collection from deleting files the pass is linking: a ``.links`` entry made for a deleted file keeps one
+name, and an automatic collection, which looks up only the entries of the files it deletes, never frees it.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING, Final
+
+import anyio
+import anyio.from_thread
+import anyio.to_thread
+import structlog
+
+from . import native, optimise
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from .engine import StoreEngine
+
+log = structlog.get_logger(__name__)
+
+_BATCH: Final = 100
+"""Queued paths read at once. A row is a whole store path, so a batch is minutes of linking."""
+
+_RECOVERED: Final = 100_000
+"""Queued paths a start reads as left by the last run: more than any store holds."""
+
+
+def _link(real: Path, real_store_dir: Path, links_dir: Path, *, recovered: bool) -> tuple[optimise.OptimiseStats, int]:
+    restored = optimise.restore_directories(real) if recovered else 0
+    links_dir.mkdir(parents=True, exist_ok=True)
+    stats = optimise.OptimiseStats()
+    optimise.optimise_tree(
+        real,
+        real_store_dir=real_store_dir,
+        links_dir=links_dir,
+        stats=stats,
+        threads=native.threads(),
+        checkpoint=anyio.from_thread.check_cancelled,
+    )
+    return stats, restored
+
+
+class DeferredOptimiser:
+    """The queue's one worker. :meth:`run` is the engine owner's task; :meth:`drain` links what is queued now."""
+
+    def __init__(self, engine: StoreEngine) -> None:
+        self._engine = engine
+        self._woken = anyio.Event()
+        self._settled = anyio.Event()
+        self._lock = anyio.Lock()
+        self._recovered: set[str] = set()
+
+    def wake(self) -> None:
+        """New rows are queued: the worker drains them."""
+        if self._settled.is_set():
+            self._settled = anyio.Event()
+        self._woken.set()
+
+    async def settled(self) -> None:
+        """Return once a drain after the last :meth:`wake` found the queue empty."""
+        await self._settled.wait()
+
+    async def recover(self) -> None:
+        """Note the rows a previous run left: a crash may have left a directory of theirs writable."""
+        self._recovered = set(await self._engine.db.optimise_queue.pending(_RECOVERED))
+        if self._recovered:
+            log.info("deferred_optimise_recovered", paths=len(self._recovered))
+
+    async def run(self) -> None:
+        await self.recover()
+        while True:
+            try:
+                await self.drain()
+            except Exception:
+                # The rows stay queued; the next wake, or the next start, tries them again.
+                log.exception("deferred_optimise_failed")
+            await self._woken.wait()
+            self._woken = anyio.Event()
+
+    async def drain(self) -> None:
+        """Link every queued path, oldest first, until the queue is empty."""
+        queue = self._engine.db.optimise_queue
+        async with self._lock:
+            while paths := await queue.pending(_BATCH):
+                for path in paths:
+                    await self._one(path)
+                    await queue.done([path])
+            self._settled.set()
+
+    async def _one(self, path: str) -> None:
+        engine = self._engine
+        roots = engine.temp_roots()
+        try:
+            if not await roots.add(path):
+                log.warning("deferred_optimise_no_temp_root", path=path)
+                return
+            async with engine.content.hold(path):
+                if not await engine.is_valid_path_uncached(path):
+                    return
+                started = time.monotonic()
+                layout = engine.layout
+                try:
+                    stats, restored = await anyio.to_thread.run_sync(
+                        lambda: _link(
+                            layout.real_path(path),
+                            layout.real_store_dir,
+                            layout.links_dir,
+                            recovered=path in self._recovered,
+                        )
+                    )
+                except OSError:
+                    # Under the root and the lock nothing removes the files. The row goes: linking is only a saving.
+                    log.exception("deferred_optimise_path_failed", path=path)
+                    return
+                await engine.db.links.record(stats.created)
+                self._recovered.discard(path)
+                log.info(
+                    "deferred_optimise_linked",
+                    path=path,
+                    files_linked=stats.files_linked,
+                    bytes_freed=stats.bytes_freed,
+                    directories_restored=restored,
+                    seconds=round(time.monotonic() - started, 3),
+                )
+        finally:
+            with anyio.CancelScope(shield=True):
+                await roots.close()
