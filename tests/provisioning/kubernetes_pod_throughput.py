@@ -151,7 +151,7 @@ def summary(values: list[float]) -> str:
 
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     config = json.loads((await cp.succeed("cat /etc/pynixd/pynixd.json")).stdout)
     image = config["provisioning"]["kubernetes"]["templates"]["buildpod"]["pod"]["spec"]["containers"][0]["image"]
     run = (await cp.succeed("cat /proc/sys/kernel/random/uuid")).stdout.strip()

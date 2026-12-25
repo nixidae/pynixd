@@ -131,9 +131,9 @@ def differences(reference: Probe, probe: Probe) -> dict[str, tuple[str, str]]:
 
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     # The user-namespaced pod's store, a copy the node makes at boot.
-    await cp.wait_for_unit("pynixd-podstore.service")
+    await cp.units.wait("pynixd-podstore.service")
     run = (await cp.succeed("cat /proc/sys/kernel/random/uuid")).stdout.strip()
     probes = {arm: await built(cp, settings, arm, f"{arm}-{run}") for arm in ARMS}
 

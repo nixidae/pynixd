@@ -35,9 +35,9 @@ async def _prepare(vms: Machines, name: str, vm: Machine) -> None:
     # The dump goes first, so a unit that never came up leaves the state
     # of every other one behind it.
     (vms.artifacts / name / "units.txt").write_text(
-        "\n".join(f"{u['name']:48} {u['load']:10} {u['active']:10} {u['sub']}" for u in await vm.list_units("*")) + "\n"
+        "\n".join(f"{u['name']:48} {u['load']:10} {u['active']:10} {u['sub']}" for u in await vm.units.find("*")) + "\n"
     )
-    await vm.wait_for_unit("nix-daemon.socket", timeout=30)
+    await vm.units.wait("nix-daemon.socket", timeout=30)
 
     src = vms.settings["src"]
     await vm.succeed(f"cp -r {src} /work && chmod -R u+w /work && chown -R tester /work")

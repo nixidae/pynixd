@@ -89,14 +89,14 @@ async def fallback(cp: Machine, settings: Mapping[str, str], out: str, large: st
         print("[test] with central down, the bucket served both paths")
     finally:
         await cp.succeed("systemctl start pynixd.service")
-        await cp.wait_for_unit("pynixd.service")
+        await cp.units.wait("pynixd.service")
 
 
 async def test(vms: Machines) -> None:
     cp = vms.cp
     settings = vms.settings
     api = await cluster(vms)
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
 
     # Root's `auto` store is the guest's own, so `--to daemon` names pynixd.
     await cp.succeed(f"nix copy --no-check-sigs --from local --to daemon {settings['busybox']}", timeout=300)

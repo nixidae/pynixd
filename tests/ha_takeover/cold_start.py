@@ -42,7 +42,7 @@ async def test(vms: Machines) -> None:
         sent = time.monotonic()
         await anyio.sleep(DOWN)
         for name in NODES:
-            await vms[name].start_unit(PYNIXD)
+            await vms[name].units.start(PYNIXD)
     took = time.monotonic() - sent
     assert (await client.execute(f"nix-store --check-validity {out}")).returncode == 0, f"the client lacks {out}"
     print(f"[test] a build sent while the client's store failed its start returned {took:.1f} s later")

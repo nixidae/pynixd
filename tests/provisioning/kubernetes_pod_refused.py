@@ -21,7 +21,7 @@ FOREIGN = "not an output of the granted derivation\n"
 async def test(vms: Machines) -> None:
     cp = vms.cp
     settings = vms.settings
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     drv, out = await feature_drv(cp, settings, "rogue", SCRIPT, settings["rogueFeature"])
     code, stderr = await attempt(cp, f"nix-store --realise {drv}", timeout=600)
     print(f"[test] nix-store --realise exited {code}:\n{stderr}")

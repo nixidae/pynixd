@@ -37,8 +37,8 @@ async def test(vms: Machines) -> None:
         tg.start_soon(build)
         sent = time.monotonic()
         await anyio.sleep(LATE)
-        await vms.builder.start_unit(PYNIXD)
+        await vms.builder.units.start(PYNIXD)
     took = time.monotonic() - sent
-    await active.start_unit(PYNIXD)
+    await active.units.start(PYNIXD)
     assert (await vms.client.execute(f"nix-store --check-validity {out}")).returncode == 0, f"the client lacks {out}"
     print(f"[test] a build sent {LATE} s before its builder dialled the new holder returned {took:.1f} s later")

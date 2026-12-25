@@ -54,12 +54,12 @@ async def test(vms: Machines) -> None:
                 return bool(await build_pids(cp, NAME))
 
             await until(running, 300)
-            before = await standby.main_pid(PYNIXD)
+            before = await standby.units.main_pid(PYNIXD)
             # Not restart_and_wait: the unit stays activating until its process holds the lease.
-            await standby.restart_unit(PYNIXD)
+            await standby.units.restart(PYNIXD)
 
             async def back() -> bool:
-                return await standby.main_pid(PYNIXD) not in (before, 0) and await standby_again(standby, vms)
+                return await standby.units.main_pid(PYNIXD) not in (before, 0) and await standby_again(standby, vms)
 
             await until(back, bound)
             print(f"[test] the standby {standby.name} restarted while the build ran")

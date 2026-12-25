@@ -18,7 +18,7 @@ SCRIPT = "${bb}/bin/wc -c < $bigPath > $out"
 async def test(vms: Machines) -> None:
     cp = vms.cp
     settings = vms.settings
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     # Doubling, as a list of two million elements takes the evaluator seconds.
     big = f'big = let twice = s: s + s; in builtins.substring 0 {BIG} (builtins.foldl\' (s: _: twice s) "x" (builtins.genList (i: i) 21)); passAsFile = [ "big" ];'
     drv, out = await feature_drv(cp, settings, "podbig", SCRIPT, settings["podBuildFeature"], extra=big)

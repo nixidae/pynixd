@@ -19,10 +19,10 @@ async def test(vms: Machines) -> None:
     active, standby = await holder(vms, takeover_bound(vms))
     if control:
         await set_knobs(active, local_deadline=False)
-        await active.restart_unit(PYNIXD)
+        await active.units.restart(PYNIXD)
         active, standby = await holder(vms, takeover_bound(vms))
         await set_knobs(active, local_deadline=False)
-        await active.restart_unit(PYNIXD)
+        await active.units.restart(PYNIXD)
         active, standby = await holder(vms, takeover_bound(vms))
     fleet = vms.segment("fleet")
     # The holder still answers its own probes: the cut is between it and PostgreSQL, not the agent channel.

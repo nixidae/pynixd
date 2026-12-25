@@ -20,12 +20,12 @@ async def holder(vms: Machines, name: str) -> str:
 
 
 async def test(vms: Machines) -> None:
-    await vms.daemon.wait_for_unit("pynixd.service")
+    await vms.daemon.units.wait("pynixd.service")
     for name in SERVERS:
-        await vms[name].wait_for_unit("sshd.service")
+        await vms[name].units.wait("sshd.service")
     # `replace` masks nix-daemon.socket; see nix/nixos/default.nix.
-    await vms.daemon.wait_for_unit("nix-daemon-upstream.socket")
-    await vms.control.wait_for_unit("nix-daemon.socket")
+    await vms.daemon.units.wait("nix-daemon-upstream.socket")
+    await vms.control.units.wait("nix-daemon.socket")
 
     daemon = await holder(vms, "daemon")
     control = await holder(vms, "control")

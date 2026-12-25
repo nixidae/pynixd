@@ -29,7 +29,7 @@ async def valid(vm: Machine, path: str) -> bool:
 
 async def kill_pynixd(builder: Machine) -> None:
     """End the builder's pynixd and every build in its cgroup at once, as a pod's death does."""
-    await builder.kill_unit(PYNIXD, signal.SIGKILL)
+    await builder.units.kill(PYNIXD, signal.SIGKILL)
 
 
 async def survives(vms: Machines, name: str, failure: Callable[[Machines], Awaitable[None]]) -> None:
@@ -40,7 +40,7 @@ async def survives(vms: Machines, name: str, failure: Callable[[Machines], Await
     client, builder = vms.client, vms.builder
     # A phase that failed before its failure ended may have left the builder stopped.
     await start_and_wait(builder)
-    await builder.wait_for_unit("pynixd.service")
+    await builder.units.wait("pynixd.service")
     drv, out = await feature_drv(
         client, vms.settings, name, f": takeover-{name}; ${{bb}}/bin/sleep {BUILD_SECONDS}; echo {name} > $out"
     )

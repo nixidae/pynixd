@@ -38,6 +38,6 @@ async def test(vms: Machines) -> None:
             raise AssertionError(f"a request over ssh-ng succeeded with pynixd stopped: {done}")
     finally:
         await vm.succeed("systemctl start pynixd.socket pynixd.service")
-    await vm.wait_for_unit("pynixd.service")
+    await vm.units.wait("pynixd.service")
     print(f"[test] pynixd started again: {(await as_tester(vm, probe)).strip()}")
     print(f"[test] and over ssh-ng: {(await as_tester(vms.client, far)).strip()}")

@@ -43,7 +43,7 @@ async def test(vms: Machines) -> None:
             await kill_and_keep_down(vms[name])
     took = time.monotonic() - started
     for name in NODES:
-        await vms[name].start_unit(PYNIXD)
+        await vms[name].units.start(PYNIXD)
     assert result is not None
     status, stderr = result
     assert status != 0, "the build succeeded with both instances down"

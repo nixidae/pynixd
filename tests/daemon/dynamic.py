@@ -66,7 +66,7 @@ async def produced(vm: Machine, drv: str) -> str:
 
 
 async def test(vms: Machines) -> None:
-    await vms.delegator.wait_for_unit("pynixd.service")
+    await vms.delegator.units.wait("pynixd.service")
     expression = shlex.quote(producer(vms.settings))
     drvs = {
         name: store_path(await as_tester(vms[name], f"nix-instantiate --expr {expression}"))

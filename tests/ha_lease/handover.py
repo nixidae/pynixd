@@ -21,7 +21,7 @@ from vivarium_runner import Machines
 async def test(vms: Machines) -> None:
     active, standby = await holder(vms, takeover_bound(vms))
     path = await add_text(active, "before-handover")
-    before = await active.main_pid(PYNIXD)
+    before = await active.units.main_pid(PYNIXD)
     both: list[float] = []
     started = time.monotonic()
 
@@ -32,11 +32,11 @@ async def test(vms: Machines) -> None:
             await anyio.sleep(0.2)
 
     async def replaced() -> bool:
-        return await active.main_pid(PYNIXD) not in (0, before)
+        return await active.units.main_pid(PYNIXD) not in (0, before)
 
     async with anyio.create_task_group() as sampling:
         sampling.start_soon(sample)
-        await active.reload_unit(PYNIXD)
+        await active.units.reload(PYNIXD)
         await until(replaced, takeover_bound(vms))
         new, _other = await holder(vms, takeover_bound(vms))
         took = time.monotonic() - started

@@ -44,7 +44,7 @@ def _stray(template: dict[str, Any], name: str, store: str) -> dict[str, Any]:
 async def test(vms: Machines) -> None:
     cp = vms.cp
     api = await cluster(vms)
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     config = json.loads((await cp.succeed("cat /etc/pynixd/pynixd.json")).stdout)
     template = config["provisioning"]["kubernetes"]["templates"]["buildpod"]["pod"]
     left = Pod(_stray(template, LEFT, STORE), api=api)
@@ -53,7 +53,7 @@ async def test(vms: Machines) -> None:
     await others.create()
 
     await cp.succeed("systemctl restart pynixd.service")
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     with anyio.fail_after(60):
         await left.wait("delete")
     print(f"[test] central deleted {LEFT}, which its store's label marks, at start")

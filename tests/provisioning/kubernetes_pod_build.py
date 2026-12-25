@@ -33,7 +33,7 @@ async def test(vms: Machines) -> None:
     cp = vms.cp
     settings = vms.settings
     api = await cluster(vms)
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     drv, out = await feature_drv(cp, settings, "podbuild", SCRIPT, settings["podBuildFeature"])
     await as_tester(cp, f"nix-store --realise {drv}", timeout=300)
     cmdline, uid_map, filters = (await cp.succeed(f"cat {out}")).stdout.strip().splitlines()

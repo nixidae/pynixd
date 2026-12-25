@@ -37,7 +37,7 @@ async def test(vms: Machines) -> None:
     # placeholder is below the builder: an ordinary pod that does not fit takes its place.
     for name, value in (("pynixd-builder", -1000), ("pynixd-room", -1001)):
         await PriorityClass({"metadata": {"name": name}, "value": value, "preemptionPolicy": "Never"}, api=api).create()
-    await cp.wait_for_unit("pynixd-node-stores.service", timeout=600)
+    await cp.units.wait("pynixd-node-stores.service", timeout=600)
     for manifest in json.loads(await anyio.Path(settings["daemonSetFile"]).read_text()):
         applied = await apply(api, manifest)
         if isinstance(applied, DaemonSet):

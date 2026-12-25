@@ -34,14 +34,14 @@ async def valid(vm: Machine, path: str) -> bool:
 async def test(vms: Machines) -> None:
     hub, builder, worker = vms.hub, vms.builder, vms.worker
     cc = vms.settings["cc"]
-    await hub.wait_for_unit("buildbarn-storage.service")
-    await hub.wait_for_unit("buildbarn-scheduler.service")
-    await builder.wait_for_unit("pynixd.service")
-    await builder.wait_for_unit("buildbarn-frontend.service")
+    await hub.units.wait("buildbarn-storage.service")
+    await hub.units.wait("buildbarn-scheduler.service")
+    await builder.units.wait("pynixd.service")
+    await builder.units.wait("buildbarn-frontend.service")
     await builder.wait_until_succeeds(f"test -S {FRONTEND_SOCKET}", poll=0.1)
-    await builder.wait_for_unit("nix-serve.service")
-    await worker.wait_for_unit("buildbarn-closures.service")
-    await worker.wait_for_unit("buildbarn-worker.service")
+    await builder.units.wait("nix-serve.service")
+    await worker.units.wait("buildbarn-closures.service")
+    await worker.units.wait("buildbarn-worker.service")
 
     if await valid(worker, cc):
         raise AssertionError(f"{cc} is valid on worker before any build: the test proves nothing")
@@ -55,7 +55,7 @@ async def test(vms: Machines) -> None:
     print(f"[test] with nix-serve stopped, the build fails on the closure:\n{err[-1500:]}")
 
     await builder.succeed("systemctl start nix-serve.service")
-    await builder.wait_for_port(NIX_SERVE_PORT)
+    await builder.net.wait_listening(NIX_SERVE_PORT)
     rc, out, err = await build(builder, vms.settings, "split")
     if rc != 0:
         raise AssertionError(f"the build failed:\n{err}")

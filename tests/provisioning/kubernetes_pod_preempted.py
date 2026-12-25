@@ -84,7 +84,7 @@ async def test(vms: Machines) -> None:
     cp = vms.cp
     settings = vms.settings
     api = await cluster(vms)
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     drv, out = await feature_drv(cp, settings, "preempted", SCRIPT, settings["podBuildFeature"])
     realised: list[tuple[int, str]] = []
 

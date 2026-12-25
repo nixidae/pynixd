@@ -99,9 +99,9 @@ async def counts(vm: Machine, out: str) -> tuple[int, int, int]:
 
 async def test(vms: Machines) -> None:
     vm = vms.builder
-    await vm.wait_for_unit("pynixd.service")
-    await vm.wait_for_unit("buildbarn-worker.service")
-    await vm.wait_for_unit("buildbarn-frontend.service")
+    await vm.units.wait("pynixd.service")
+    await vm.units.wait("buildbarn-worker.service")
+    await vm.units.wait("buildbarn-frontend.service")
     await vm.wait_until_succeeds(f"test -S {FRONTEND_SOCKET}", poll=0.1)
 
     rc, out, err = await build(vm, vms.settings, "first")

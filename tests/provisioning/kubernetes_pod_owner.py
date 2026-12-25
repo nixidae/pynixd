@@ -62,7 +62,7 @@ async def _restart(cp: Machine, environment: str | None) -> None:
     else:
         await cp.succeed(f"mkdir -p {DROP_IN.rsplit('/', 1)[0]} && printf '[Service]\\n{environment}\\n' > {DROP_IN}")
     await cp.succeed("systemctl daemon-reload && systemctl restart pynixd.service")
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
 
 
 async def _build_pod(api: kr8s.asyncio.Api) -> APIObject:
@@ -78,7 +78,7 @@ async def _build_pod(api: kr8s.asyncio.Api) -> APIObject:
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
     api = await cluster(vms)
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     stand_in = await _stand_in(cp, settings["busybox"], api)
     uid = str(stand_in.raw["metadata"]["uid"])
     await _restart(

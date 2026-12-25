@@ -66,7 +66,7 @@ async def test(vms: Machines) -> None:
         tg.start_soon(add)
         await until(lambda: _writer_waits(db), 30)
         writer = await _waiting_writer(db)
-        pid = await active.main_pid(PYNIXD)
+        pid = await active.units.main_pid(PYNIXD)
         await active.succeed(f"kill -STOP {pid}")
         print(f"[test] {active.name} froze with its write transaction ({writer}) open")
         new, _old = await holder(vms, takeover_bound(vms) + hold)
@@ -79,6 +79,6 @@ async def test(vms: Machines) -> None:
     await until(lambda: exited_with(active, 75), 60)
     print(f"[test] {standby.name} ended the frozen transaction and took over; {active.name} exited 75")
     # --collect: the unit is gone once its psql ended, and a stop of no unit is refused.
-    if await db.unit_state(HOLD_UNIT) != "inactive":
-        await db.stop_unit(HOLD_UNIT)
+    if await db.units.state(HOLD_UNIT) != "inactive":
+        await db.units.stop(HOLD_UNIT)
     await reset(vms)

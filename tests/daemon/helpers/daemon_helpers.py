@@ -32,35 +32,35 @@ PYNIXD = "pynixd.service"
 
 async def stop_and_wait(vm: Machine, unit: str = PYNIXD, *, timeout: float = 120) -> None:
     """Stop *unit* and wait until it is down, as a blocking ``systemctl stop``."""
-    await vm.stop_unit(unit)
+    await vm.units.stop(unit)
 
     async def down() -> bool | None:
-        return True if await vm.unit_state(unit) in ("inactive", "failed") else None
+        return True if await vm.units.state(unit) in ("inactive", "failed") else None
 
     await vm.until(f"{unit} to stop", down, timeout)
 
 
 async def start_and_wait(vm: Machine, unit: str = PYNIXD, *, timeout: float = 120) -> None:
     """Start *unit* and wait until it is active, as a blocking ``systemctl start``."""
-    await vm.start_unit(unit)
-    await vm.wait_for_unit(unit, timeout)
+    await vm.units.start(unit)
+    await vm.units.wait(unit, timeout)
 
 
 async def restart_and_wait(vm: Machine, unit: str = PYNIXD, *, timeout: float = 120) -> None:
     """Restart *unit* and wait until a new process is active, as a blocking ``systemctl restart``."""
-    before = await vm.main_pid(unit)
-    await vm.restart_unit(unit)
+    before = await vm.units.main_pid(unit)
+    await vm.units.restart(unit)
 
     async def new() -> bool | None:
-        return True if await vm.main_pid(unit) not in (0, before) else None
+        return True if await vm.units.main_pid(unit) not in (0, before) else None
 
     await vm.until(f"a new process of {unit}", new, timeout)
-    await vm.wait_for_unit(unit, timeout)
+    await vm.units.wait(unit, timeout)
 
 
 async def kill_and_keep_down(vm: Machine, unit: str = PYNIXD) -> None:
     """SIGKILL every process of *unit*, then keep it down: a crash that ``Restart=`` does not undo."""
-    await vm.kill_unit(unit, signal.SIGKILL)
+    await vm.units.kill(unit, signal.SIGKILL)
     await stop_and_wait(vm, unit)
 
 

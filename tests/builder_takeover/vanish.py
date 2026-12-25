@@ -22,7 +22,7 @@ async def vanish(vms: Machines) -> None:
         await stop_and_wait(builder)
         await anyio.sleep(SILENT_SECONDS)
         await start_and_wait(builder)
-        await builder.wait_for_unit("pynixd.service")
+        await builder.units.wait("pynixd.service")
     finally:
         await fleet.restore("builder")
 

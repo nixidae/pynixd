@@ -214,13 +214,13 @@ async def overlap_start(vm: Machine, settings: Mapping[str, str], unit: str, job
 
 async def overlap_outcome(vm: Machine, settings: Mapping[str, str], unit: str, before: str, label: str) -> None:
     after = await main_pid(vm, f"{unit}.service")
-    state = await vm.unit_state(f"{unit}.service")
+    state = await vm.units.state(f"{unit}.service")
     measure(f"{label} {unit}: main pid {before} -> {after}; old alive: {await pid_alive(vm, before)}; unit {state}")
     result = f"/var/lib/toy/client-{unit}.result"
     took = await until(lambda: exists(vm, result), BUILD_SECONDS + 20)
     measure(f"{label} {unit}: in-flight client answered after {took}: {await read(vm, result)}")
     await anyio.sleep(1)
-    state = await vm.unit_state(f"{unit}.service")
+    state = await vm.units.state(f"{unit}.service")
     after = await main_pid(vm, f"{unit}.service")
     measure(f"{label} {unit}: old alive after its client: {await pid_alive(vm, before)}; unit {state}; main {after}")
     drv, _ = await long_drv(vm, settings, f"{unit}-{label}-after", 2)
@@ -297,7 +297,7 @@ async def overlap_crash(vm: Machine, settings: Mapping[str, str]) -> None:
     await vm.succeed(f"kill -9 {new}")
     for wait in (1, 3, 6):
         await anyio.sleep(wait)
-        state = await vm.unit_state(f"{unit}.service")
+        state = await vm.units.state(f"{unit}.service")
         pid = await main_pid(vm, f"{unit}.service")
         restarts = (await vm.succeed(f"systemctl show -P NRestarts {unit}.service")).stdout.strip()
         measure(f"overlap-crash: +{wait}s after kill -9 of {new}: unit {state}, main {pid}, NRestarts {restarts}")
@@ -311,7 +311,7 @@ async def test(vms: Machines) -> None:
     settings = vms.settings
     name = vms.phase or ""
     if name == "boot":
-        await vm.wait_for_unit("multi-user.target")
+        await vm.units.wait("multi-user.target")
         return
     await vm.succeed("mkdir -p /run/toy /var/lib/toy")
     if name == "restart":

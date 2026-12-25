@@ -66,7 +66,7 @@ async def _realise(
 
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     # The farm pod has no Nix daemon, and reads its inputs from a lower store: the socket and the
     # restriction's binds run on pynixd's engine alone there (`kubernetes_pod_farm.py`).
     for arm, feature in (("pod", settings["podBuildFeature"]), ("farm", settings["podFarmFeature"])):

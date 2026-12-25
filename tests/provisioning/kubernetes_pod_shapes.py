@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     builder = f'"${{builtins.storePath "{settings["busybox"]}"}}/bin/sh"'
     for arm, feature in (("pod", settings["podBuildFeature"]), ("farm", settings["podFarmFeature"])):
         for shape in Shape:

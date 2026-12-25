@@ -15,7 +15,7 @@ async def test(vms: Machines) -> None:
     await stop_and_wait(active, timeout=60)
     new, _old = await holder(vms, takeover_bound(vms))
     took = time.monotonic() - started
-    await active.start_unit(PYNIXD)
+    await active.units.start(PYNIXD)
     assert new is standby
     ttl = lease_settings(vms)["ttl"]
     assert took < ttl + 10, f"the takeover after a release took {took:.1f} s, as long as an expiry (ttl {ttl} s)"

@@ -18,7 +18,7 @@ from vivarium_runner import Machines
 async def test(vms: Machines) -> None:
     cp = vms.cp
     settings = vms.settings
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     node = (await cp.succeed("uname -r")).stdout.strip()
 
     drv, out = await feature_drv(

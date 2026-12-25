@@ -149,8 +149,8 @@ def report_lines(where: str, found: Seconds | str, sizes: Mapping[str, tuple[int
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
     api = await cluster(vms)
-    await cp.wait_for_unit("pynixd.service")
-    await cp.wait_for_unit("pynixd-podstore.service")
+    await cp.units.wait("pynixd.service")
+    await cp.units.wait("pynixd-podstore.service")
     labels = {"busybox": settings["busybox"], "python3": settings["probePython"], "pynixd": settings["benchLarge"]}
     closures = {label: await closure(cp, path) for label, path in labels.items()}
     sizes = {label: (len(paths), await closure_bytes(cp, labels[label])) for label, paths in closures.items()}

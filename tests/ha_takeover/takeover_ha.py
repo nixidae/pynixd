@@ -42,7 +42,7 @@ class Takeover:
 
 async def running_log(vm: Machine) -> list[str]:
     """The journal lines of the pynixd process that runs on *vm* now, not of the ones before it."""
-    invocation = (await vm.unit_info(PYNIXD))["InvocationID"]
+    invocation = (await vm.units.info(PYNIXD))["InvocationID"]
     done = await vm.execute(f"journalctl -o cat -u {PYNIXD} _SYSTEMD_INVOCATION_ID={invocation}")
     return done.stdout.splitlines()
 
@@ -88,9 +88,9 @@ async def up(vms: Machines, timeout: float) -> tuple[Machine, Machine]:
     """Both instances, the builder and the client running, the builder registered with the holder, and the
     client's store for the pair started."""
     for name in NODES:
-        await vms[name].start_unit(PYNIXD)
+        await vms[name].units.start(PYNIXD)
     for vm in (vms.builder, vms.client):
-        await vm.wait_for_unit(PYNIXD)
+        await vm.units.wait(PYNIXD)
     active, standby = await holder(vms, timeout)
     await has_builder(active, timeout)
     # STORE_START_BACKOFF's ceiling, past the time the pair took to come up.
@@ -161,7 +161,7 @@ async def survives(
             await failure(active)
             new, _old = await holder(vms, timeout)
             ready_at = time.monotonic()
-            await active.start_unit(PYNIXD)
+            await active.units.start(PYNIXD)
         sampling.cancel_scope.cancel()
     assert new is standby, f"{new.name} took over, not the standby {standby.name}"
     assert (await client.execute(f"nix-store --check-validity {shlex.quote(out)}")).returncode == 0, (

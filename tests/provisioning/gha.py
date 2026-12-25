@@ -30,8 +30,8 @@ async def test(vms: Machines) -> None:
     cloud, controller = vms.cloud, vms.controller
     assert cloud is not None
     settings = vms.settings
-    await controller.wait_for_unit("fake-gha.service")
-    await controller.wait_for_unit("pynixd.service")
+    await controller.units.wait("fake-gha.service")
+    await controller.units.wait("pynixd.service")
 
     drv, out = await stdenv_drv(controller, settings, NOTE)
     started = time.monotonic()

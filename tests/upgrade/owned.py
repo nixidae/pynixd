@@ -246,7 +246,7 @@ async def move(vm: Machine, _settings: Mapping[str, str], problems: list[str]) -
     # Back as an operator must: every Nix command, `nix-env --set` of a switch included, waits for the daemon that
     # refuses to start. `test` runs the earlier system's `switch-to-configuration` alone, with no Nix.
     await vm.switch_to("pg", "test", check=False)
-    await vm.wait_for_unit("pynixd.service", 120)
+    await vm.units.wait("pynixd.service", 120)
     if not await valid(vm, held):
         problems.append(f"{held} is not valid after the control")
 

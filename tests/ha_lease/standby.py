@@ -14,22 +14,22 @@ STOP_BOUND = 10.0
 
 async def test(vms: Machines) -> None:
     for name in ("a", "b"):
-        await vms[name].start_unit(PYNIXD)
+        await vms[name].units.start(PYNIXD)
     active, standby = await holder(vms, takeover_bound(vms) + 60)
     assert await probe(standby, vms, "/healthz") == 200, "a standby answers its liveness probe"
     assert await probe(standby, vms, "/readyz") == 503
     # The standby's store is not open: it migrated nothing and answers no client.
-    assert await standby.unit_state(PYNIXD) == "activating"
+    assert await standby.units.state(PYNIXD) == "activating"
     print(f"[test] {active.name} holds the lease; {standby.name} waits as a standby")
 
     started = time.monotonic()
     await stop_and_wait(standby, timeout=STOP_BOUND + 30)
     stopped = time.monotonic() - started
-    show = await standby.unit_info(PYNIXD)
+    show = await standby.units.info(PYNIXD)
     assert (show["ExecMainStatus"], show["Result"]) == ("0", "success"), show
     assert stopped < STOP_BOUND, f"the standby took {stopped:.1f} s to stop"
     await standby.succeed("journalctl -u pynixd.service --no-pager -o cat | grep -q standby_stopped")
     print(f"[test] {standby.name} stopped as a standby in {stopped:.1f} s, exit 0")
 
-    await standby.start_unit(PYNIXD)
+    await standby.units.start(PYNIXD)
     assert await holder(vms, takeover_bound(vms) + 60) == (active, standby), "the holder keeps the lease"

@@ -58,7 +58,7 @@ async def _classes(api: kr8s.asyncio.Api, seen: dict[str, str]) -> None:
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
     api = await cluster(vms)
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     seen: dict[str, str] = {}
     async with anyio.create_task_group() as watching:
         watching.start_soon(_classes, api, seen)

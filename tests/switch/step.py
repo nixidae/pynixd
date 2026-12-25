@@ -72,7 +72,7 @@ async def test(vms: Machines) -> None:
             problems.append("root can write /nix/store, so the step proves no remount")
 
     if step["to"] is False:
-        await vm.wait_for_unit("multi-user.target")
+        await vm.units.wait("multi-user.target")
     elif step["to"] == FALLBACK:
         # As an operator would with a broken pynixd: no build, and the boot entry stays.
         target = (await vm.succeed(f"readlink -f /run/current-system/specialisation/{FALLBACK_NAME}")).stdout.strip()
@@ -117,7 +117,7 @@ async def test(vms: Machines) -> None:
         else:
             print(f"[test] nix-daemon-upstream runs {running.strip()}")
 
-    pynixd = await vm.unit_state("pynixd.service")
+    pynixd = await vm.units.state("pynixd.service")
     want = "inactive" if mode == "stock" else "active"
     if pynixd != want:
         problems.append(f"pynixd.service is {pynixd}, not {want}")
@@ -153,7 +153,7 @@ async def test(vms: Machines) -> None:
 
     if mode == "daemonless":
         # No client came to the upstream socket, so pynixd built alone.
-        upstream_daemon = await vm.unit_state("nix-daemon-upstream.service")
+        upstream_daemon = await vm.units.state("nix-daemon-upstream.service")
         if upstream_daemon != "inactive":
             problems.append(f"nix-daemon-upstream.service is {upstream_daemon} under a daemonless pynixd")
 
@@ -179,7 +179,7 @@ async def test(vms: Machines) -> None:
             print(f"[test] with pynixd.service stopped, tester built {out}")
         except Exception as error:
             problems.append(f"a build while pynixd was stopped failed: {error}")
-        state = await vm.unit_state("pynixd.service")
+        state = await vm.units.state("pynixd.service")
         if state != "active":
             problems.append(f"the socket did not start pynixd.service: {state}")
 

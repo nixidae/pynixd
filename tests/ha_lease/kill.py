@@ -20,7 +20,7 @@ async def test(vms: Machines) -> None:
     started = time.monotonic()
     new, _old = await holder(vms, takeover_bound(vms))
     took = time.monotonic() - started
-    await active.start_unit(PYNIXD)
+    await active.units.start(PYNIXD)
     assert new is standby, f"{new.name} took over, not the standby {standby.name}"
     assert await reads(new, vms, path, "before-kill"), f"{new.name} does not read {path}, which {active.name} added"
     print(f"[test] {new.name} took over {took:.1f} s after the kill and reads {path}")

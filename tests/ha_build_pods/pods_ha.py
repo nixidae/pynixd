@@ -25,8 +25,8 @@ POD_GONE_SECONDS = 60
 async def up(vms: Machines, timeout: float) -> tuple[Machine, Machine]:
     """Both instances and the client running, and the client's store for the pair started."""
     for name in NODES:
-        await vms[name].start_unit(PYNIXD)
-    await vms.cp.wait_for_unit("pynixd.service")
+        await vms[name].units.start(PYNIXD)
+    await vms.cp.units.wait("pynixd.service")
     active, standby = await holder(vms, timeout)
     # STORE_START_BACKOFF's ceiling, past the time the pair took to come up.
     await client_store_started(vms.cp, timeout + 60)

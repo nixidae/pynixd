@@ -70,7 +70,7 @@ async def _plan(cp: Machine, settings: Mapping[str, str], feature: str, name: st
 
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     for arm, feature in (("pod", settings["podBuildFeature"]), ("farm", settings["podFarmFeature"])):
         async with anyio.create_task_group() as tg:
             for i in range(PLANNERS):

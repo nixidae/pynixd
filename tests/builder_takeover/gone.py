@@ -25,7 +25,7 @@ BOUND = UNREACHABLE_WAIT + 60
 async def test(vms: Machines) -> None:
     client, builder = vms.client, vms.builder
     await start_and_wait(builder)
-    await builder.wait_for_unit("pynixd.service")
+    await builder.units.wait("pynixd.service")
     name = "gone"
     drv, _ = await feature_drv(
         client, vms.settings, name, f": takeover-{name}; ${{bb}}/bin/sleep {BUILD_SECONDS}; echo {name} > $out"

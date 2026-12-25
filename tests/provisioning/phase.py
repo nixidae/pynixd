@@ -22,7 +22,7 @@ async def test(vms: Machines) -> None:
     cloud, controller = vms.cloud, vms.controller
     assert cloud is not None
     settings = vms.settings
-    await controller.wait_for_unit("pynixd.service")
+    await controller.units.wait("pynixd.service")
 
     ticket = {"token": "not-a-token", "acceptor_host": "10.9.0.1", "acceptor_port": 2235}
     status, rogue = await call(

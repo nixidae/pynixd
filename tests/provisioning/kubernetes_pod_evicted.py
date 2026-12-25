@@ -71,7 +71,7 @@ async def _watch(api: kr8s.asyncio.Api, seen: Seen) -> None:
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
     api = await cluster(vms)
-    await cp.wait_for_unit("pynixd.service")
+    await cp.units.wait("pynixd.service")
     pod_bytes = memory_bytes(settings["evictMemory"])
     free = await room(api)
     # The phase proves nothing unless one pod fits and two do not.

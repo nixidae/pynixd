@@ -10,7 +10,7 @@ from vivarium_runner import Machines
 
 async def test(vms: Machines) -> None:
     for vm in (vms.client, vms.builder):
-        await vm.wait_for_unit("pynixd.service")
+        await vm.units.wait("pynixd.service")
     drv, out = await feature_drv(vms.client, vms.settings, "ready", "echo ready > $out")
     await as_tester(vms.client, f"nix-store --realise {drv}", timeout=300)
     assert await valid(vms.builder, out), "the builder did not build it"
