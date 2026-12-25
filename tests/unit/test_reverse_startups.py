@@ -114,3 +114,37 @@ async def test_a_builder_that_never_registers_is_dropped() -> None:
             acceptor.close()
             await acceptor.wait_closed()
             tg.cancel_scope.cancel()
+
+
+async def test_an_endless_registration_answer_ends_at_its_limit() -> None:
+    """The acceptor reads a bounded answer, and closes the connection of a peer that sends more."""
+    taken = 0
+    chunk = b"x" * 65536
+
+    async def flood(process: asyncssh.SSHServerProcess[bytes]) -> None:
+        nonlocal taken
+        while True:
+            process.stdout.write(chunk)
+            await process.stdout.drain()
+            taken += len(chunk)
+
+    async with anyio.create_task_group() as tg:
+        acceptor = await _acceptor(tg, _settings(login_timeout=5))
+        try:
+            builder = await asyncssh.connect_reverse(
+                "127.0.0.1",
+                acceptor.get_port(),
+                server_factory=_Builder,
+                server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+                process_factory=flood,
+                encoding=None,
+                config=None,
+            )
+            with anyio.fail_after(20):
+                await builder.wait_closed()
+        finally:
+            acceptor.close()
+            await acceptor.wait_closed()
+            tg.cancel_scope.cancel()
+    # The window of the channel and the buffers of both ends, not what the peer has.
+    assert taken < 16 * 1024 * 1024, f"the acceptor took {taken / 2**20:.0f} MiB"

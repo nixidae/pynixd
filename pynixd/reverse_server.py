@@ -16,7 +16,7 @@ import math
 import os
 import socket
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 import anyio
 import asyncssh
@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 _REGISTRATION_COMMAND = "pynixd-register"
+_REGISTRATION_BYTES: Final = 256 * 1024
+"""The longest registration answer. Its systems, features and token take a few hundred bytes."""
 LEASE_TIMEOUT = 10.0
 
 UNDECLARED_MAX_JOBS = 8
@@ -107,6 +109,21 @@ async def send_lease(conn: asyncssh.SSHClientConnection, store_id: str, lease: L
         return False
     log.info("reverse_lease_sent", store_id=store_id, idle_seconds=lease.idle_seconds)
     return True
+
+
+async def read_registration(conn: asyncssh.SSHClientConnection) -> bytes:
+    """What the builder answers to :data:`_REGISTRATION_COMMAND`; :exc:`ValueError` past :data:`_REGISTRATION_BYTES`.
+
+    Not ``conn.run``, which keeps all that the peer sends: this peer is not admitted yet, and with a *joiner* it
+    logged in with a key that nobody knows. Its stderr goes nowhere.
+    """
+    async with conn.create_process(_REGISTRATION_COMMAND, stderr=asyncssh.DEVNULL, encoding=None) as process:
+        answer = b""
+        while part := await process.stdout.read(_REGISTRATION_BYTES + 1 - len(answer)):
+            answer += part
+            if len(answer) > _REGISTRATION_BYTES:
+                raise ValueError(f"the registration is longer than {_REGISTRATION_BYTES} bytes")
+    return answer
 
 
 class Joiner(Protocol):
@@ -341,13 +358,13 @@ async def start_reverse_acceptor(
             try:
                 # A dialler that logs in and never answers holds its place in `startups` until this bound.
                 with anyio.fail_after(settings.login_timeout):
-                    result = await conn.run(_REGISTRATION_COMMAND)
-                if not result.stdout:
+                    answer = await read_registration(conn)
+                if not answer:
                     log.warning("reverse_registration_empty_response")
                     conn.abort()
                     return
-                reg = json.loads(result.stdout)
-            except (json.JSONDecodeError, KeyError, OSError, asyncssh.Error, TimeoutError) as exc:
+                reg = json.loads(answer)
+            except (ValueError, OSError, asyncssh.Error, TimeoutError) as exc:
                 log.warning("reverse_registration_read_failed", error=str(exc) or type(exc).__name__)
                 conn.abort()
                 return
