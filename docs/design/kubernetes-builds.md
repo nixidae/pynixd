@@ -180,8 +180,61 @@ Both ways out are for build pods. A borrowed machine that is a last resort still
 - **Other work first.** When another pod grows, free memory falls and so does the limit. The builds give up their page
   cache first, then one build ends.
 - **Free means free or page cache.** Builds can push the page cache of other pods out. The maintainer accepts this.
-- **CPU.** Builds use every idle core. When cores are short, the kernel shares them by CPU request, and all builds of a node
-  together count as the builder pod's one request, 250m.
+- **CPU.** Builds get what is idle. By weight they would count as the builder pod's request, 250m, which is more than a pod
+  without a request has. So pynixd moves `cpu.max` of all builds (`pressure.yield_cpu`).
+- **Swap.** `MemAvailable` counts page cache, and to use it the kernel swaps out idle work too. So pynixd drops page cache
+  ahead of the builds, with `memory.reclaim` and `swappiness=0` (`pressure.reclaim_file`). It also has the
+  kernel swap only as its last resort while builds run (`pressure.swap_hold`).
+- **Disk.** pynixd moves `io.max` of all builds by how long other volumes on the same disk wait (`pressure.yield_disk_ms`).
+  It needs a file system of its own for the store.
+
+`internal.tests.best-effort` measures the three in a guest of four cores and 4 GiB, against work outside the pod's cgroup:
+
+| | without | with |
+| --- | --- | --- |
+| cores: builds / a pod that wants all | 1.77 / 1.92 | 0.10 / 3.56 |
+| cores: builds / a service that wants all | 1.00 / 2.87 | 0.05 / 3.83 |
+| cores: a build alone, of 4 | not measured | 3.72 |
+| an idle service, swapped out by a build that eats memory | 151 to 669 MiB | 0 MiB |
+| the same by a build that fills a tmpfs | 711 to 723 MiB | 0 MiB |
+| the same by a build that writes files, free memory in pieces | 0 to 743 MiB | 0 MiB |
+| `fdatasync` beside a build that writes, median (p99) | 60 ms (74 ms) | 0.4 ms (15 ms) |
+| the same on LVM on LUKS | 398 ms (740 ms) | 0.5 ms (19 ms) |
+| a build alone on the disk | 199 MB/s | 199 MB/s |
+
+The disk is simulated: 200 MB/s and no I/O scheduler. With no build, the `fdatasync` took 0.4 ms (2.1 ms).
+The test's host was busy: in the row of the pod it took 0.4 of the 4 cores for itself.
+The kernel counts a large file as one write of about 100 MB. On a partition, a limit on the number of I/Os spreads it
+(`riops`, `wiops`). An LVM volume does not split it, so on LUKS a build at its least, 5 MB/s, still held up 8 of 4290
+`fdatasync` for more than 0.1 s in 90 s, for up to 0.5 s.
+That is the time in which this disk writes such a file.
+
+Other work gets its cores one or two seconds after it wants them.
+
+Files that a build writes have the kernel swap for another reason. A build that writes 1 MiB at a time wants one block of
+that size for the page cache. When free memory is in pieces, the kernel frees pages until it has such a block, and takes idle
+memory of other work too, with 2.4 GiB available. The test puts free memory in pieces: it keeps one page of each 64 KiB where the
+kernel may not move it. A guest left as it is lost 0 to 40 MiB. No cgroup file stops this for work outside the cgroup. Two
+settings of the node do, together (`pynixd_store/builder/swap_hold.py`): `vm.swappiness` at 1, and the multi-generational LRU
+off (`/sys/kernel/mm/lru_gen/enabled`). Each alone is wrong:
+
+| while a build writes files | swapped out by the build | a service that needs more than its own `memory.max` |
+| --- | --- | --- |
+| `vm.swappiness` at 60 | 0 to 743 MiB | swaps, and lives |
+| at 1 | 0 to 654 MiB | swaps, and lives |
+| at 0 | 0 MiB | **is killed**, while the node has memory free |
+| at 60, the multi-generational LRU off | 0 to 6 MiB | swaps, and lives |
+| **at 1, the multi-generational LRU off** | **0 MiB** | **swaps, and lives** |
+
+pynixd holds the two while a build runs, or while pynixd itself copies much into its store, and for 30 s after. Then it writes the
+node's own values back. A `vm.swappiness` that is 0 already stays, and then pynixd changes neither. A pynixd that is killed cannot
+write them back, so they are in a file (`swap_hold.saved`), and the next pynixd does it. The change takes the kernel about 35 ms.
+Work that needs more memory than the node has still swaps: beside a service that grew past it, the build ended, and no other process.
+
+Two facts about the kernel cost a wrong result each. A write to `cpu.max` or `io.max` is no harmless repeat: ten each second
+gave builds with 0.05 of a core a whole one, and held some I/Os back for ever. So pynixd writes a limit only when it changes.
+And a partition's `stat` counts no flushes, which are most of an `fdatasync` on a disk with a write cache. pynixd reads those
+of the whole disk.
 
 Three limits have to hold together. Each was missing in a run, and the node paid for it:
 

@@ -108,13 +108,16 @@ It asks three questions, in this order.
 The limit of builds is a guess about the next build, and a guess can be wrong. So a
 machine can also hold back an amount of memory from all of its builds
 (`pressure.memory_floor_mb`). pynixd then moves one memory limit over the group of
-builds, twice a second. The kernel enforces the limit, so a build that grows faster
+builds, several times a second. The kernel enforces the limit, so a build that grows faster
 than pynixd looks still meets it. When that limit is under 256 MiB, no build starts
 there. When this is so for 10 minutes on each machine that can take a build, the
 build may go to a build pod that is a last resort. In Kubernetes, pynixd can also tell the scheduler
 how much its builds hold: it changes the memory request of a placeholder pod
 (`pressure.pod_request`). [Where Nix builds run in
-Kubernetes](../design/kubernetes-builds.md) has the reasons.
+Kubernetes](../design/kubernetes-builds.md) has the reasons. Two more limits of the same kind make
+builds give way to the other programs of a machine: one for the processor
+(`pressure.yield_cpu`) and one for the disk (`pressure.yield_disk_ms`). And while builds run, pynixd can
+keep the kernel from swapping out other programs (`pressure.swap_hold`).
 
 Some builds have a rule of their own. A tiny build can say that it prefers the
 local machine. A client can forbid builds on pynixd's machine with
@@ -222,6 +225,8 @@ The [map for contributors](../architecture.md) lists the other parts.
 | Choice, 2: the points | `pynixd/allocator.py`, `pynixd/placement.py` | `score_store`, `TransferEstimator` |
 | Choice, 3: the limit of a machine | `pynixd/pressure.py` | `BuildLimit` |
 | Choice, 3: the memory that builds leave free | `pynixd-store/src/pynixd_store/builder/memory_floor.py` | `keep` |
+| Choice, 3: swap as the last resort while builds run | `pynixd-store/src/pynixd_store/builder/swap_hold.py` | `SwapHold`, `keep` |
+| Choice, 3: the processor and the disk that builds leave | `pynixd-store/src/pynixd_store/builder/cpu_yield.py`, `pynixd-store/src/pynixd_store/builder/disk_yield.py` | `quota`, `next_limit` |
 | Choice, 3: the request of the placeholder pod | `pynixd/store/pod_request.py` | `follow` |
 | 3: this machine, a pod or another builder | `pynixd/execution.py` | `Executor.run` |
 | 4 to 6, in order | `pynixd/builders.py` | `RemoteBuild.build` |

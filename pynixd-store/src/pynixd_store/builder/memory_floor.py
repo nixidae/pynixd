@@ -9,12 +9,20 @@ other work moves it, and the floor is the slack for that growth between two samp
 At the limit the kernel reclaims the builds' own page cache, then kills one whole build (``memory.oom.group``), never a
 process outside ``builds``. ``memory.high`` in its place throttles a build that has nothing to reclaim and never ends
 it, so the build hangs (``tests/benchmark/memory_floor.py``).
+
+``MemAvailable`` counts page cache as free. When the machine has to make room, the kernel takes page cache and also
+swaps out what other work has not touched for a while: with 2 GB of page cache in use, a build pushed 500 MiB of an idle
+service to swap, with the floor held. So :class:`Ahead` keeps the floor free of page cache too. It asks the kernel for that
+before the machine runs short, and says that nothing may be swapped (``memory.reclaim``).
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
+import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -23,16 +31,22 @@ import anyio.to_thread
 import structlog
 
 from . import cgroup
+from .steer import IDLE_SECONDS, busy, steer
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
 MEMINFO: Final = Path("/proc/meminfo")
-SAMPLE_SECONDS: Final = 0.5
-"""Seconds between two moves of the limit. No kernel event says that ``MemAvailable`` changed, and a PSI trigger fires
-only once tasks stall, so this polls. Without a build too: the next one starts under the last limit."""
-STOP_SECONDS: Final = 5.0
-"""The bound on lifting the limit when the floor ends."""
+RECLAIM: Final = cgroup.ROOT / "memory.reclaim"
+"""Frees memory of the whole machine, for a process that sees the machine's own cgroups."""
+SAMPLE_SECONDS: Final = 0.1
+"""Seconds between two moves while a build runs. ``MemAvailable`` gives no event, and a PSI trigger fires only once tasks
+stall. What other work takes in this time comes from the floor."""
+AFTER_SECONDS: Final = 30.0
+"""How long page cache gives way after the last build on a machine that is short of memory. Other work reads back what it
+lost, and that swapped out 80 MiB of an idle service when nothing made room."""
+LEAST_CACHE: Final = 16 * 1024 * 1024
+"""With less page cache than this in ``builds``, the kernel would search it in vain."""
 OWN_ROOM: Final = 256 * 1024 * 1024
 """What a limited ancestor, such as a pod with a memory limit, keeps for pynixd beside its builds. At the ancestor's own
 limit the kernel may take pynixd in place of a build (nixidae/nixidae#1558)."""
@@ -80,11 +94,15 @@ def held(path: Path) -> Held:
     return Held(int((path / "memory.current").read_text()), stat["active_file"] + stat["inactive_file"])
 
 
-def available_bytes(meminfo: str) -> int:
+def meminfo_bytes(meminfo: str, name: str) -> int:
     for line in meminfo.splitlines():
-        if line.startswith("MemAvailable:"):
+        if line.startswith(f"{name}:"):
             return int(line.split()[1]) * 1024
-    raise ValueError("no MemAvailable in /proc/meminfo")
+    raise ValueError(f"no {name} in /proc/meminfo")
+
+
+def available_bytes(meminfo: str) -> int:
+    return meminfo_bytes(meminfo, "MemAvailable")
 
 
 def _limited(path: Path) -> tuple[int, Held] | None:
@@ -116,11 +134,59 @@ def move(builds: Path, floor: int, shared: Path | None = None) -> None:
     (builds / "memory.max").write_text(str(limit))
 
 
-async def keep(floor: int, shared: Path | None, *, sample_seconds: float = SAMPLE_SECONDS) -> None:
+def swapless(reclaim: Path) -> str | None:
+    """Why the kernel does not free memory through *reclaim* without swapping; ``None``: it does. It frees nothing."""
+    try:
+        reclaim.write_text("0 swappiness=0")
+    except OSError as e:
+        # The argument came with Linux 6.9.
+        return "the kernel knows no swappiness= here" if e.errno == errno.EINVAL else str(e)
+    return None
+
+
+class Ahead:
+    """Keeps *floor* bytes of the machine free with page cache alone.
+
+    Without a build too: one in a pod of its own gets no limit from here, and its memory comes from the same machine. But
+    then only while the machine has page cache to spare. Other work that fills a machine by itself needs its last.
+    """
+
+    def __init__(self, builds: Path, floor: int, machine: Path) -> None:
+        self._builds, self._floor, self._machine = builds, floor, machine
+        self._until = 0.0
+
+    def step(self) -> None:
+        if busy(self._builds):
+            self._until = time.monotonic() + AFTER_SECONDS
+        if self._short() <= 0:
+            return
+        if time.monotonic() >= self._until and available_bytes(MEMINFO.read_text()) < self._floor:
+            return
+        # What the builds read and wrote goes first.
+        own = [self._builds / "memory.reclaim"] if held(self._builds).cache >= LEAST_CACHE else []
+        self._free([*own, self._machine])
+
+    def _short(self) -> int:
+        return self._floor - meminfo_bytes(MEMINFO.read_text(), "MemFree")
+
+    def _free(self, files: Sequence[Path]) -> None:
+        for file in files:
+            if (short := self._short()) <= 0:
+                return
+            try:
+                file.write_text(f"{short} swappiness=0")
+            except OSError as e:
+                # Less page cache than asked for: the limit on the builds is what is left.
+                if e.errno != errno.EAGAIN:
+                    raise
+
+
+async def keep(floor: int, shared: Path | None, reclaim: Path | None = RECLAIM) -> None:
     """Move the limit of every build of this process until cancelled; return at once where builds get no cgroup.
 
     *shared* is a directory with the ``memory.max``, ``memory.current`` and ``memory.stat`` of a cgroup above this
-    process that its cgroup namespace hides.
+    process that its cgroup namespace hides. *reclaim* is the ``memory.reclaim`` of the cgroup of all the machine's work;
+    ``None``: the kernel alone chooses what goes when memory is short, and may swap.
     """
     builds = await anyio.to_thread.run_sync(cgroup.builds)
     if builds is None:
@@ -131,19 +197,21 @@ async def keep(floor: int, shared: Path | None, *, sample_seconds: float = SAMPL
         _log.warning("memory_floor_shared_limit_missing", path=str(shared))
         shared = None
     _log.info("memory_floor_on", cgroup=str(builds), floor_bytes=floor, shared=str(shared) if shared else None)
-    try:
-        while True:
-            # A lowered limit reclaims, and may write dirty pages back, before the write returns.
-            await anyio.to_thread.run_sync(move, builds, floor, shared)
-            await anyio.sleep(sample_seconds)
-    finally:
-        with anyio.move_on_after(STOP_SECONDS, shield=True):
-            await anyio.to_thread.run_sync(_lift, builds)
+    if reclaim is not None and (reason := await anyio.to_thread.run_sync(swapless, reclaim)) is not None:
+        _log.warning("memory_floor_may_swap", reason=reason, path=str(reclaim))
+        reclaim = None
+    async with anyio.create_task_group() as tg:
+        # A lowered limit reclaims, and may write dirty pages back, before the write returns. So the two loops are apart.
+        limit, lift = partial(move, builds, floor, shared), partial(_lift, builds)
+        tg.start_soon(steer, builds, limit, lift, SAMPLE_SECONDS, IDLE_SECONDS)
+        if reclaim is not None:
+            # As often without a build: a server that reads its page cache back took 1 GiB in 0.5 s, and that swapped.
+            ahead = Ahead(builds, floor, reclaim)
+            tg.start_soon(steer, builds, ahead.step, None, SAMPLE_SECONDS, SAMPLE_SECONDS)
 
 
 def _lift(builds: Path) -> None:
-    with contextlib.suppress(OSError):
-        (builds / "memory.max").write_text("max")
+    (builds / "memory.max").write_text("max")
 
 
 def _no_swap(builds: Path) -> None:

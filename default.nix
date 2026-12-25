@@ -1148,6 +1148,17 @@ let
       pkgs.callPackage ./tests/derivations/memory-floor { inherit vivariumLib; }
     );
 
+    # What builds take from work outside their pod, with and without the limits that make them give way, in a
+    # QEMU guest: nixidae/nixidae#2208.
+    # `nix run --file . internal.tests.best-effort.driver -- --out <abs>`.
+    best-effort = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/best-effort {
+        src = testSrc;
+        inherit vivariumLib;
+        devEnv = guestEnv;
+      }
+    );
+
     # A large closure substituted from a local HTTP binary cache: curl, nix copy, and
     # pynixd with no daemon. Not a gate on speed.
     # `nix run --file . internal.tests.substitute-throughput.driver -- --out <abs>`.

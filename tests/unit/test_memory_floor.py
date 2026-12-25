@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 import anyio
 import pytest
 
 from pynixd_store.builder import cgroup, memory_floor
-from pynixd_store.builder.memory_floor import OWN_ROOM, Held, builds_limit, keep, move
+from pynixd_store.builder.memory_floor import OWN_ROOM, Ahead, Held, builds_limit, keep, move, swapless
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -57,8 +58,9 @@ def builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (path / "memory.current").write_text(f"{2 * GIB}\n")
     (path / "memory.stat").write_text("anon 1\nactive_file 0\ninactive_file 0\n")
     (path / "memory.swap.max").write_text("max\n")
+    (path / "cgroup.events").write_text("populated 0\nfrozen 0\n")
     meminfo = tmp_path / "meminfo"
-    meminfo.write_text(f"MemTotal: {64 * 1024**2} kB\nMemAvailable: {30 * 1024**2} kB\n")
+    meminfo.write_text(f"MemTotal: {64 * 1024**2} kB\nMemFree: {1024**2} kB\nMemAvailable: {30 * 1024**2} kB\n")
     monkeypatch.setattr(memory_floor, "MEMINFO", meminfo)
     monkeypatch.setattr(cgroup, "ROOT", tmp_path)
     monkeypatch.setattr(cgroup, "builds", lambda: path)
@@ -86,7 +88,7 @@ def test_a_hidden_cgroup_is_read_from_its_mount(builds: Path, tmp_path: Path) ->
 async def test_the_floor_goes_with_its_store(builds: Path) -> None:
     """A stopped pynixd's `KillMode=mixed` children, and a successor in the same unit, get no stale limit."""
     async with anyio.create_task_group() as tg:
-        tg.start_soon(keep, 4 * GIB, None)
+        tg.start_soon(keep, 4 * GIB, None, None)
         with anyio.fail_after(5):
             # A file has no event to wait on.
             while not (builds / "memory.max").exists():
@@ -94,3 +96,37 @@ async def test_the_floor_goes_with_its_store(builds: Path) -> None:
         tg.cancel_scope.cancel()
     assert (builds / "memory.max").read_text() == "max"
     assert (builds / "memory.swap.max").read_text() == "0"
+
+
+def test_page_cache_makes_room_and_nothing_is_swapped(builds: Path, tmp_path: Path) -> None:
+    """The kernel swaps out idle work beside page cache when it makes room by itself."""
+    machine = tmp_path / "memory.reclaim"
+    Ahead(builds, 4 * GIB, machine).step()
+    assert machine.read_text() == f"{3 * GIB} swappiness=0"
+    assert not (builds / "memory.reclaim").exists(), "the builds have no page cache"
+
+
+def test_other_work_keeps_its_last_page_cache(builds: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """But not while builds run, nor just after: what it reads back then would swap out idle work."""
+    machine = tmp_path / "memory.reclaim"
+    memory_floor.MEMINFO.write_text(f"MemFree: {1024**2} kB\nMemAvailable: {2 * 1024**2} kB\n")
+    ahead = Ahead(builds, 4 * GIB, machine)
+    ahead.step()
+    assert not machine.exists()
+    (builds / "cgroup.events").write_text("populated 1\nfrozen 0\n")
+    ahead.step()
+    assert machine.exists()
+    machine.unlink()
+    (builds / "cgroup.events").write_text("populated 0\nfrozen 0\n")
+    ahead.step()
+    assert machine.exists()
+    machine.unlink()
+    later = time.monotonic() + memory_floor.AFTER_SECONDS
+    monkeypatch.setattr(time, "monotonic", lambda: later)
+    ahead.step()
+    assert not machine.exists()
+
+
+def test_a_kernel_that_may_swap_is_told_apart(tmp_path: Path) -> None:
+    assert swapless(tmp_path / "memory.reclaim") is None
+    assert swapless(tmp_path / "absent" / "memory.reclaim") is not None

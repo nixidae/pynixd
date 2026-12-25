@@ -320,6 +320,24 @@ class PodRequestSettings(BaseModel):
     """Seconds the builds hold less before the request falls. A rise is written at the next sample."""
 
 
+class SwapHoldSettings(BaseModel):
+    """Where pynixd finds two settings of the machine's kernel. nixidae/nixidae#2208.
+
+    While builds run and for 30 s after, pynixd holds ``vm.swappiness`` at 1 and the multi-generational LRU off, then
+    writes the machine's own values back. A ``vm.swappiness`` of 0 stays, and then pynixd changes neither.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    swappiness: Path = Path("/proc/sys/vm/swappiness")
+    """``vm.swappiness``, as a file that pynixd may write."""
+    lru_gen: Path = Path("/sys/kernel/mm/lru_gen/enabled")
+    """A kernel without the multi-generational LRU has no such file, and needs none."""
+    saved: Path | None = None
+    """A file for the machine's own values meanwhile, so that the next pynixd restores what a killed one left. It must not
+    outlive a boot."""
+
+
 class PressureSettings(BaseModel):
     """How the pressure of a builder moves its build limit. Issue #98.
 
@@ -372,6 +390,34 @@ class PressureSettings(BaseModel):
     builds no swap. At the limit the kernel ends one whole build, and nothing outside the builds. A build that ends so
     runs again with fewer cores, then on another store. pynixd's own limits, such as a pod's, count too. It needs a
     delegated cgroup, and does nothing for a store whose Nix daemon builds. nixidae/nixidae#1544."""
+
+    reclaim_file: Path | None = Path("/sys/fs/cgroup/memory.reclaim")
+    """The ``memory.reclaim`` of the cgroup of all the machine's work, for :attr:`memory_floor_mb`; ``None``: not used.
+
+    Other work's page cache counts as free for builds. While builds run, pynixd drops page cache ahead of them until the
+    floor is free, so that the kernel need not swap out other work to make room. It needs Linux 6.9, and a file that pynixd
+    may write: a container sees its own cgroup there, and nixkube mounts the node's. nixidae/nixidae#1544."""
+
+    swap_hold: SwapHoldSettings | None = None
+    """Have the kernel swap only as its last resort while builds run; ``None``: its settings stay. Else a build that writes
+    large files can have other work swapped out, whatever memory is free. It needs a delegated cgroup.
+    nixidae/nixidae#2208."""
+
+    yield_cpu: bool = False
+    """Whether builds in pynixd's own sandbox get only the CPU that the machine's other work leaves idle.
+
+    Without it they count as pynixd does: a pod, or a service, with its one weight. pynixd moves ``cpu.max`` of the cgroup
+    that holds its builds. On a machine whose other work wants every core they keep 0.05 of one. It needs a
+    delegated cgroup. nixidae/nixidae#1544."""
+
+    yield_disk_ms: float | None = Field(default=None, gt=0)
+    """Milliseconds an I/O of the disk may wait before builds in pynixd's own sandbox give way; ``None``: no limit.
+
+    While something else uses the disk and it answers more slowly than this, pynixd lowers ``io.max`` of the cgroup that
+    holds its builds. Alone on the disk they are not limited. It works without an I/O scheduler. Set it above what an ``fsync`` takes on
+    the quiet disk: below that, builds beside other work get 5 MB/s, and the other work gains nothing. Set it only for a store on a
+    file system of its own: other work on the same file system waits for the data of the builds, and a limit makes that
+    longer. nixidae/nixidae#1544."""
 
     shared_cgroup: Path | None = None
     """A directory with the ``memory.max``, ``memory.current`` and ``memory.stat`` of a cgroup that holds the builds and

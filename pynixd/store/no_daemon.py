@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
+from pynixd_store.builder import cpu_yield, disk_yield, memory_floor, swap_hold
 from pynixd_store.builder.cgroup import BUILDS, delegation
-from pynixd_store.builder.memory_floor import keep
 from pynixd_store.nix_config import nix_at_least, nix_environment, read_nix_version
 
 from ..exceptions import NoDaemonError
@@ -76,11 +76,18 @@ class NoDaemonStore(LocalHost):
 
     async def start(self, sync_paths: bool = True) -> None:
         if (floor := self.memory_floor) is not None:
-            self._background.spawn(keep, floor, self.pressure_settings.shared_cgroup)
+            settings = self.pressure_settings
+            self._background.spawn(memory_floor.keep, floor, settings.shared_cgroup, settings.reclaim_file)
             if (request := self.pressure_settings.pod_request) is not None:
                 from .pod_request import follow  # noqa: PLC0415 -- kr8s, for a builder pod only
 
                 self._background.spawn(follow, request)
+        if (hold := self.pressure_settings.swap_hold) is not None:
+            self._background.spawn(swap_hold.keep, hold.swappiness, hold.lru_gen, hold.saved)
+        if self.pressure_settings.yield_cpu:
+            self._background.spawn(cpu_yield.keep)
+        if (wait := self.pressure_settings.yield_disk_ms) is not None:
+            self._background.spawn(disk_yield.keep, self.layout.real_store_dir, wait)
         await super().start(sync_paths=sync_paths)
 
     @property

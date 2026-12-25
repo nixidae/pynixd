@@ -1,0 +1,148 @@
+"""Run the cases of `best_effort.py` in the guest, each with its limit off and on, and keep the reports.
+
+A case with the limit off must hurt the other work, or the case with it on proves nothing.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any, Final
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from vivarium_runner import Machine, Machines
+
+    Report = dict[str, Any]  # a dataclass of `best_effort.py`, as JSON
+    Case = Callable[..., Awaitable[Report]]
+
+HURTS_MIB: Final = 50
+"""Swapped out without a limit, or the case proves nothing."""
+CACHE_RUNS: Final = 3
+CACHE_RUNS_MOST: Final = 8
+DATA: Final = """
+mkdir -p /mnt/data
+mountpoint -q /mnt/data || {
+  mkfs.ext4 -q -F /dev/disk/by-id/virtio-data; mount /dev/disk/by-id/virtio-data /mnt/data
+  mkswap /dev/disk/by-id/virtio-swap; head -c 2000M /dev/urandom > /mnt/data/working-set; sync
+}
+"""
+# A disk in memory, of 200 MB/s and no I/O scheduler: its speed is not that of the test's host.
+NULL_BLK: Final = """
+modprobe null_blk nr_devices=0
+disk=/sys/kernel/config/nullb/fast
+mkdir $disk
+echo 900 > $disk/size; echo 1 > $disk/memory_backed; echo 200 > $disk/mbps
+echo 2 > $disk/irqmode; echo 100000 > $disk/completion_nsec; echo 1 > $disk/power
+echo none > /sys/block/fast/queue/scheduler
+"""
+MOUNTS: Final = """
+udevadm settle
+mkfs.xfs -q -f $1; mkfs.xfs -q -f $2; mkdir -p /mnt/etcd /mnt/store; mount $1 /mnt/etcd; mount $2 /mnt/store
+"""
+PARTITIONS: Final = """
+printf 'size=440M\\nsize=440M\\n' | sfdisk -q --label gpt /dev/fast
+set -- /dev/fast1 /dev/fast2
+"""
+LUKS: Final = """
+umount /mnt/etcd /mnt/store; wipefs -qaf /dev/fast1 /dev/fast2; sfdisk -q --delete /dev/fast
+udevadm settle
+printf test | cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file - /dev/fast
+printf test | cryptsetup open --key-file - /dev/fast hidden
+vgcreate -q vg0 /dev/mapper/hidden; lvcreate -q -y -L 420M -n etcd vg0; lvcreate -q -y -L 420M -n store vg0
+set -- /dev/vg0/etcd /dev/vg0/store
+"""
+
+
+async def test(vms: Machines) -> None:
+    [vm] = vms.values()
+    phase = vms.phase or ""
+
+    # The environment's pynixd is an editable install at /work.
+    await vm.succeed(f"[ -e /work ] || {{ cp -r {vms.settings['src']} /work && chmod -R u+w /work; }}")
+
+    async def case(*options: str, name: str = "disk" if phase == "luks" else phase) -> Report:
+        done = await vm.succeed(
+            f"cd /work && python -m tests.benchmark.best_effort {name} {' '.join(options)}",
+            timeout=300,
+        )
+        report: Report = json.loads(done.stdout)
+        with (vms.artifacts / vm.name / f"{phase}.jsonl").open("a") as out:
+            out.write(done.stdout)
+        print(done.stdout.strip())
+        return report
+
+    await {"cpu": _cpu, "memory": _memory, "disk": _disk, "luks": _luks}[phase](vm, case)
+
+
+def _require(condition: bool, what: str, *reports: Report) -> None:
+    if not condition:
+        raise AssertionError(f"{what}: {reports}")
+
+
+async def _cpu(_vm: Machine, case: Case) -> None:
+    alone = await case("on", "nobody")
+    _require(alone["build_cores"] > 0.8, "builds alone do not use the cores", alone)
+    for beside in ("pod", "service"):
+        off, on = await case("off", beside), await case("on", beside)
+        _require(off["build_cores"] > 0.2 * off["other_cores"], f"the {beside} loses nothing without the limit", off)
+        _require(on["build_cores"] < 0.1 * on["other_cores"], f"builds took cores that the {beside} wanted", off, on)
+        _require(on["pynixd_late_ms_p99"] < 100, "pynixd itself came to a stop", on)
+
+
+async def _memory(vm: Machine, case: Case) -> None:
+    await vm.succeed(DATA, timeout=300)
+    for eats in ("memory", "tmpfs"):
+        off, on = await case("off", eats, "/mnt/data"), await case("on", eats, "/mnt/data")
+        _require(off["swapped_out_mib"] > HURTS_MIB, "nothing is swapped out without the reclaim", off)
+        _require(on["swapped_out_mib"] == 0, f"a build that takes {eats} had other work swapped out", off, on)
+    # A write of 1 MiB wants one block of that size, and free memory is in pieces. What the kernel does for it varies: of
+    # six runs without the hold, four swapped out 546 to 743 MiB, one 7 and one nothing. With it there are at least as many.
+    without: list[Report] = []
+    while len(without) < CACHE_RUNS_MOST and not any(one["swapped_out_mib"] > HURTS_MIB for one in without):
+        without.append(await case("off", "cache", "/mnt/data"))
+    _require(without[-1]["swapped_out_mib"] > HURTS_MIB, "nothing is swapped out without the hold", *without)
+    held = [await case("on", "cache", "/mnt/data") for _ in range(max(CACHE_RUNS, len(without)))]
+    _require(
+        all(one["swapped_out_mib"] == 0 for one in held), "a build that writes files had other work swapped out", *held
+    )
+    _require(all(one["settings"][0] == "1" for one in held), "the settings were not held", *held)
+    # The hold must not have the kernel kill what could swap, as `vm.swappiness` at 0 does.
+    for options, name in ((("400",), "crowded"), (("2000",), "crowded"), ((), "limited")):
+        on = await case("on", *options, name=name)
+        _require(on["build_killed"] == (name == "crowded"), "the build did not make room, or was killed for none", on)
+        _require(on["others_killed"] == 0, "other work was killed in place of being swapped", on)
+        _require(on["swapped_out_mib"] > HURTS_MIB, "the service did not need more than its memory", on)
+        _require(on["settings"][0] == "1", "the settings were not held", on)
+    await vm.succeed("sysctl -w vm.swappiness=0")
+    never = await case("off", name="limited")
+    await vm.succeed("sysctl -w vm.swappiness=60")
+    _require(never["others_killed"] == 1, "the service lives without swap: its case shows nothing", never)
+
+
+async def _disk(vm: Machine, case: Case) -> None:
+    await vm.succeed("set -e\n" + NULL_BLK + PARTITIONS + MOUNTS, timeout=120)
+    await _beside_etcd(vm, case)
+
+
+async def _luks(vm: Machine, case: Case) -> None:
+    await vm.succeed("set -e\n" + LUKS + MOUNTS, timeout=120)
+    await _beside_etcd(vm, case)
+
+
+async def _beside_etcd(vm: Machine, case: Case) -> None:
+    scheduler = (await vm.succeed("cat /sys/block/fast/queue/scheduler")).stdout
+    if "[none]" not in scheduler:
+        raise AssertionError(f"the disk has an I/O scheduler: {scheduler}")
+    where = ("/mnt/etcd", "/mnt/store")
+    quiet = await case("off", "other", *where)
+    off, on = await case("off", "build", "other", *where), await case("on", "build", "other", *where)
+    alone_off, alone_on = await case("off", "build", *where), await case("on", "build", *where)
+    _require(off["sync_ms_p50"] > 4 * quiet["sync_ms_p50"], "the build does not hurt without the limit", quiet, off)
+    _require(on["sync_ms_p50"] < off["sync_ms_p50"] / 3, "the log waits for the build", quiet, off, on)
+    # One large write that is on its way holds up a few.
+    _require(on["sync_ms_p99"] < off["sync_ms_p50"], "the log often waits for the build", quiet, off, on)
+    _require(alone_off["build_mib_s"] > 100, "the build does not use the disk", alone_off)
+    _require(
+        alone_on["build_mib_s"] > 0.8 * alone_off["build_mib_s"], "a build alone is held back", alone_off, alone_on
+    )

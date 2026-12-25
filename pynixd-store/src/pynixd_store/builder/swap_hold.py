@@ -1,0 +1,117 @@
+"""Have the kernel swap only as its last resort while builds run (nixidae/nixidae#2208).
+
+The memory floor leaves nothing for which the kernel must swap, and it swaps all the same. A build that writes 1 MiB at a
+time wants one block of that size for the page cache. When free memory is in pieces, ``kswapd`` frees pages until it has
+such a block, and takes idle memory of other work too, with 2.4 GiB available. No cgroup file stops that for work outside
+the cgroup. Two settings of the machine do, together: ``vm.swappiness`` at 1, and the multi-generational LRU off.
+
+- Not ``vm.swappiness`` at 0: the kernel then kills a service that reaches its own ``memory.max`` and could have swapped,
+  while the machine has memory free.
+- Not 1 alone: the multi-generational LRU still swapped out up to 654 MiB. Without it, the kernel takes page cache for as
+  long as there is enough, and 1 rounds the share of idle memory down to nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from typing import TYPE_CHECKING, Final
+
+import anyio
+import anyio.to_thread
+import structlog
+
+from . import cgroup
+from .memory_floor import AFTER_SECONDS, SAMPLE_SECONDS
+from .steer import busy, steer
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+LEAST_DIRTY: Final = 16 * 1024 * 1024
+"""More unwritten page cache than this, and pynixd copies into or out of its store, which is a write like a build's."""
+SWAPPINESS: Final = "swappiness"
+LRU_GEN: Final = "lru_gen"
+HELD: Final = {SWAPPINESS: 1, LRU_GEN: 0}
+"""What each setting is while builds run."""
+
+_log = structlog.get_logger(__name__)
+
+
+class SwapHold:
+    """Holds *swappiness* (``vm.swappiness``) and *lru_gen* (``/sys/kernel/mm/lru_gen/enabled``) at :data:`HELD`.
+
+    *saved* has the machine's own values while the hold is on, and is empty without it: the next pynixd restores what a
+    killed one left. Two of them may share it, as at the update of a builder.
+    """
+
+    def __init__(self, builds: Path, swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
+        self._builds, self._saved = builds, saved
+        # A kernel without the multi-generational LRU has no file for it.
+        self._files = {name: path for name, path in ((SWAPPINESS, swappiness), (LRU_GEN, lru_gen)) if path.exists()}
+        self._until = 0.0
+        self._own: dict[str, int] = {}
+        """What to write back."""
+        if saved is not None and saved.exists():
+            self._own = json.loads(saved.read_text() or "{}")
+
+    def _read(self, name: str) -> int:
+        return int(self._files[name].read_text(), 0)  # `lru_gen/enabled` is hexadecimal
+
+    def step(self) -> None:
+        if self._works():
+            self._until = time.monotonic() + AFTER_SECONDS
+        if time.monotonic() < self._until:
+            self._hold()
+        else:
+            self.lift()
+
+    def _works(self) -> bool:
+        if busy(self._builds):
+            return True
+        # Of pynixd and its builds together.
+        stat = cgroup.fields((self._builds.parent / "memory.stat").read_text())
+        return stat["file_dirty"] >= LEAST_DIRTY
+
+    def _hold(self) -> None:
+        now = {name: self._read(name) for name in self._files}
+        if now[SWAPPINESS] == 0:
+            return  # An administrator's choice, and nothing is swapped.
+        moved = {name: value for name, value in now.items() if value != HELD[name]}
+        if moved:
+            self._own |= moved
+            self._save()
+            for name in moved:
+                self._files[name].write_text(str(HELD[name]))
+
+    def lift(self) -> None:
+        """Give the machine its own values back, once: another pynixd may hold them too."""
+        if not self._own:
+            return
+        for name, value in self._own.items():
+            if name in self._files and self._read(name) == HELD[name]:
+                self._files[name].write_text(str(value))
+        self._own = {}
+        self._save()
+
+    def _save(self) -> None:
+        if self._saved is not None:
+            self._saved.write_text(json.dumps(self._own) if self._own else "")
+
+
+async def keep(swappiness: Path, lru_gen: Path, saved: Path | None) -> None:
+    """Hold the settings while builds of this process run, until cancelled; return at once where it cannot."""
+    builds = await anyio.to_thread.run_sync(cgroup.builds)
+    if builds is None:
+        _log.warning("swap_hold_off", reason="no delegated cgroup with a memory controller")
+        return
+    for file in (swappiness, lru_gen):
+        missing = file is lru_gen and not await anyio.Path(file).exists()
+        if not missing and not await anyio.to_thread.run_sync(os.access, file, os.R_OK | os.W_OK):
+            _log.warning("swap_hold_off", reason="pynixd may not write the file", path=str(file))
+            return
+    hold = await anyio.to_thread.run_sync(SwapHold, builds, swappiness, lru_gen, saved)
+    _log.info("swap_hold_on", swappiness=str(swappiness), lru_gen=str(lru_gen))
+    # As often without a build: the next one may write before a slower look sees it.
+    await steer(builds, hold.step, hold.lift, SAMPLE_SECONDS, SAMPLE_SECONDS)
