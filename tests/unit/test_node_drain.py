@@ -1,19 +1,23 @@
-"""The builds on a builder whose node goes have a limited time, and then start again elsewhere.
+"""The builds on a builder whose node goes have a limited time, and others can read how many are left.
 
-A node builder that is evicted from a cordoned node ended its builds first, for up to an hour. nixidae/nixidae#2199.
+A node builder that is evicted from a cordoned node ended its builds first, for up to an hour, and whoever drained the
+node could not see them: a drain said "drained" after 0.3 s with a build running. nixidae/nixidae#2199.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from collections import Counter
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import anyio
 import pytest
 
 from nix_daemon_protocol.ids import LOCAL_STORE_ID, RequestId, StoreId
-from pynixd.config import PynixdSettings
+from pynixd.config import KubernetesSettings, PynixdSettings
 from pynixd.context import PynixdContext
-from pynixd.provisioning.kubernetes import NodeCache
+from pynixd.provisioning.kubernetes import KubernetesProvider, NodeCache
+from pynixd.provisioning.node_builds import NodeBuilds, wanted
+from pynixd.provisioning.provider import ProviderError
 from pynixd.reverse_server import let_go, reverse_spec
 from pynixd.scheduler import Scheduler
 from pynixd.store.reverse import ReverseStore
@@ -26,10 +30,12 @@ if TYPE_CHECKING:
 
 type Manifest = dict[str, Any]  # the API server's JSON
 
+NOTE: Final = "example.org/builds"
 
-def _node(name: str = "n1", *, cordoned: bool = False) -> Manifest:
+
+def _node(name: str = "n1", *, cordoned: bool = False, noted: str | None = None) -> Manifest:
     return {
-        "metadata": {"name": name, "annotations": {}},
+        "metadata": {"name": name, "annotations": {} if noted is None else {NOTE: noted}},
         "spec": {"unschedulable": cordoned},
         "status": {"conditions": [{"type": "Ready", "status": "True"}]},
     }
@@ -41,7 +47,7 @@ def _store(cache: NodeCache, node: str = "n1", store_id: str = "builder") -> Rev
 
 
 def _cache(*nodes: Manifest) -> NodeCache:
-    cache = NodeCache()
+    cache = NodeCache(annotation=NOTE)
     cache.replace(nodes, 0.0)
     return cache
 
@@ -130,8 +136,81 @@ async def test_a_builder_on_a_node_that_stays_has_its_own_time() -> None:
             tg.start_soon(leave)
             await anyio.wait_all_tasks_blocked()
             assert not left.is_set()
+            await scheduler.queue.fail(build.build_id, "the build itself failed")
             build.worker_ended(worker)
             await left.wait()
 
     assert not worker.cancel_called
     assert build.retries == 0
+
+
+def test_each_node_that_takes_no_builds_has_a_count() -> None:
+    cache = _cache(_node("n1", cordoned=True), _node("n2", cordoned=True), _node("n3"))
+    old, new, busy = _store(cache, "n1", "old"), _store(cache, "n1", "new"), _store(cache, "n3", "busy")
+    running = Counter({StoreId("old"): 2, StoreId("new"): 1, StoreId("busy"): 5, StoreId("local"): 9})
+
+    assert wanted(cache, [old, new, busy], running) == {"n1": "3", "n2": "0"}
+
+
+def test_a_node_whose_taint_keeps_builds_away_has_a_count_too() -> None:
+    """Karpenter sets no `unschedulable`."""
+    tainted = _node()
+    tainted["spec"]["taints"] = [{"key": "karpenter.sh/disrupted", "effect": "NoSchedule"}]
+    cache = _cache(tainted, _node("n2"))
+
+    assert wanted(cache, [_store(cache)], Counter({StoreId("builder"): 1})) == {"n1": "1"}
+
+
+class _Notes(KubernetesProvider):
+    def __init__(self, *nodes: Manifest) -> None:
+        super().__init__(KubernetesSettings(templates={}, node_builds_annotation=NOTE))
+        self.node_cache.replace(nodes, 0.0)
+        self.wrote: list[tuple[str, str | None]] = []
+        self.fails = 0
+        self.written = anyio.Event()
+
+    async def annotate_node(self, node: str, key: str, value: str | None) -> None:
+        assert key == NOTE
+        if self.fails:
+            self.fails -= 1
+            raise ProviderError("the API server is away")
+        self.wrote.append((node, value))
+        self.written.set()
+
+
+@pytest.mark.anyio
+async def test_only_a_count_that_changed_is_written_and_an_old_one_goes() -> None:
+    """The third node has the count of an earlier process, which ended before the uncordon."""
+    provider = _Notes(_node("n1", cordoned=True), _node("n2"), _node("n3", noted="4"))
+    noted = NodeBuilds(provider, NOTE)
+
+    await noted.write(noted.changes({"n1": "1"}))
+    assert provider.wrote == [("n1", "1"), ("n3", None)]
+    # The watch has not given either back yet.
+    assert noted.changes({"n1": "1"}) == {}
+    assert noted.changes({"n1": "0"}) == {"n1": "0"}
+    assert noted.changes({}) == {"n1": None}
+
+
+@pytest.mark.anyio
+async def test_a_write_that_failed_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pynixd.provisioning.node_builds.RETRY_SECONDS", 0.01)
+    provider = _Notes(_node(cordoned=True))
+    provider.fails = 1
+    noted = NodeBuilds(provider, NOTE)
+
+    with anyio.fail_after(5):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(noted.run, lambda: {"n1": "0"})
+            noted.wake()
+            await provider.written.wait()
+            tg.cancel_scope.cancel()
+
+    assert provider.wrote == [("n1", "0")]
+
+
+def test_a_cluster_without_the_setting_reads_no_annotation() -> None:
+    provider = KubernetesProvider(KubernetesSettings(templates={}))
+    provider.node_cache.replace([_node(noted="4")], 0.0)
+
+    assert provider.node_cache.annotated == {}

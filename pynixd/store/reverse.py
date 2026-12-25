@@ -67,6 +67,10 @@ class ReverseStore(SSHStore):
     def node_wait(self) -> str | None:
         return None if self._node is None or self._nodes is None else self._nodes.refusal(self._node)
 
+    @property
+    def node_name(self) -> str | None:
+        return None if self._node is None else self._node.name
+
     async def node_gone_for(self, seconds: float) -> None:
         """Return once the builder's node took no pods for *seconds* without a break; for a builder that names no node,
         never."""

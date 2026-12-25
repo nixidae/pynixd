@@ -141,6 +141,10 @@ class Builder:
         return self.store.node_wait
 
     @property
+    def node_name(self) -> str | None:
+        return self.store.node_name
+
+    @property
     def runs_daemon(self) -> bool:
         return self.store.runs_daemon
 

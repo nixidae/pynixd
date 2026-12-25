@@ -151,6 +151,7 @@ broken derivation must not go from machine to machine.
 | The build was killed alone at the limit over all builds, and held less than half of what the machine had for builds at its best | Other work on the machine took the memory. The build waits in the same way. It does not go to a build pod that is a last resort, because the pod would take the same memory. |
 | The build was killed with one core, or alone at that limit with more than half | The build goes to another machine that is there now. pynixd does not wait for one that may come. |
 | A reverse builder says that it leaves | It gets no new build. Its builds end, pynixd copies their outputs, and then closes the connection. Nothing runs twice. |
+| A reverse builder leaves, and its Kubernetes node is cordoned or not Ready | Its builds have 10 minutes (`reverse_acceptor.node_drain_seconds`). Then they go back to the queue and start again elsewhere. This counts as no failure. |
 | Kubernetes takes the pod away | The build goes back to the queue. This counts as no failure. |
 | Each node that fits the build pod is cordoned, not Ready, short of a resource, or about to go | Another machine takes the build. If there is none, the build waits, and the client reads why. It starts when a node takes pods again. The wait has no limit, and counts as no failure. |
 | No node of the cluster fits the build pod, by its `nodeSelector` and the taints | This counts as a failure of the build pods. A wait would never end. |

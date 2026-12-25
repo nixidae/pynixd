@@ -1917,6 +1917,11 @@ class KubernetesSettings(BaseModel):
     """The namespace of the builder pods."""
     templates: dict[str, KubernetesTemplateSettings]
     """The kinds of pod, by the name a pool's :attr:`template` gives."""
+    node_builds_annotation: str | None = None
+    """The annotation that says how many builds run on a node that is cordoned or takes no builds for another reason.
+
+    pynixd writes it on the Node, and removes it when the node takes builds again. It needs the right to ``patch``
+    nodes. ``None`` writes nothing. docs/design/node-drain.md."""
 
 
 class ProvisioningSettings(BaseModel):

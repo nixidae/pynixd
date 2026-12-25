@@ -1,6 +1,6 @@
 # Builds on a node that is cordoned or drained (design)
 
-Status: a proposal for nixidae/nixidae#2199. The code has steps 1 and 2 of "Order of the work", and nothing more.
+Status: a proposal for nixidae/nixidae#2199. The code has steps 1 to 4 of "Order of the work".
 
 ## Goals
 
@@ -83,8 +83,8 @@ The option is `nixkube.nodeBuilders.nodeDrainSeconds`, 600 by default. With 0, n
 
 ### 4. How others see that a node is done
 
-Central writes the number of builds on the node as the annotation `nixkube.nixidae.org/builds`, only while the node takes
-no builds. It removes the annotation when the node takes builds again.
+Central writes the number of builds in the node builders of the node as the annotation `nixkube.nixidae.org/builds`,
+only while the node takes no builds. Each cordoned node has it, also one with no builder, where it is 0. It removes the annotation when the node takes builds again.
 
 - `NixOSRollout` reads it. No annotation means that central has not seen the cordon yet, so it waits, within the same limit.
   It does not wait on a node with no node builder.
@@ -117,8 +117,8 @@ Each step is of use alone.
 
 1. Done: no node for a build pod is a wait (nixidae/nixidae#2202).
 2. Done: no new build on a node that takes none (`ReverseStore.node_wait`).
-3. The limit for an evicted node builder.
-4. The annotation, and the wait of `NixOSRollout`.
+3. Done: the limit for an evicted node builder (`let_go`).
+4. Done: the annotation (`NodeBuilds`), and the wait of `NixOSRollout` (`waits_for_builds`).
 5. nixidae/nixidae#2200: build pods that `kubectl drain` evicts without `--force`.
 
 ## Tests

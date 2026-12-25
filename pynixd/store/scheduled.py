@@ -179,6 +179,11 @@ class ScheduledStore(Store):
         return None
 
     @property
+    def node_name(self) -> str | None:
+        """The Kubernetes node this store's builder runs on, when it says so."""
+        return None
+
+    @property
     def features(self) -> AbstractSet[str]:
         """Set of daemon-advertised protocol features."""
         return self._features

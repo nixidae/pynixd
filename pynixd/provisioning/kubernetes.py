@@ -343,16 +343,28 @@ class NodeCache:
     """Counts the changes, so a reader can keep what it computed from :attr:`nodes`."""
     changed: anyio.Event = field(default_factory=anyio.Event)
     """Set at the next change, and then replaced: read it anew for each wait."""
+    annotation: str | None = None
+    """:attr:`KubernetesSettings.node_builds_annotation`."""
+    annotated: dict[str, str] = field(default_factory=dict)
+    """That annotation, on each node that has it."""
 
     def replace(self, nodes: Sequence[Manifest], asked: float) -> None:
         del asked
+        self.annotated = {_name(node): value for node in nodes if (value := self._note(node)) is not None}
         self._set({_name(node): cluster_node(node) for node in nodes})
         self.synced.set()
 
     def apply(self, kind: str, node: Manifest) -> None:
         name = _name(node)
+        self.annotated.pop(name, None)
+        if kind != "DELETED" and (value := self._note(node)) is not None:
+            self.annotated[name] = value
         others = {other: known for other, known in self.nodes.items() if other != name}
         self._set(others if kind == "DELETED" else {**others, name: cluster_node(node)})
+
+    def _note(self, node: Manifest) -> str | None:
+        annotations: Manifest = (node.get("metadata") or {}).get("annotations") or {}
+        return None if self.annotation is None else annotations.get(self.annotation)
 
     def _set(self, nodes: dict[str, ClusterNode]) -> None:
         if nodes == self.nodes:
@@ -386,7 +398,7 @@ class KubernetesProvider:
     def __init__(self, settings: KubernetesSettings) -> None:
         self._settings = settings
         self._api: kr8s.asyncio.Api | None = None
-        self.node_cache = NodeCache()
+        self.node_cache = NodeCache(annotation=settings.node_builds_annotation)
         self.build_pods = BuildPodWatches()
 
     async def _client(self) -> kr8s.asyncio.Api:
@@ -512,6 +524,24 @@ class KubernetesProvider:
         with failing("listing nodes"):
             await self.node_cache.synced.wait()
         return self.node_cache.ready()
+
+    async def annotate_node(self, node: str, key: str, value: str | None) -> None:
+        """Set the annotation *key* of *node*, or remove it for ``None``. A node that is gone needs none."""
+        api = await self._client()
+        patch = json.dumps({"metadata": {"annotations": {key: value}}})
+        with failing(f"annotating node {node}"):
+            try:
+                async with api.call_api(
+                    "PATCH",
+                    version="v1",
+                    url=f"nodes/{node}",
+                    content=patch,
+                    headers={"Content-Type": "application/merge-patch+json"},
+                ):
+                    pass
+            except kr8s.ServerError as error:
+                if _status_code(error) != HTTPStatus.NOT_FOUND:
+                    raise
 
     def build_pod_template(self, template: str) -> KubernetesTemplateSettings:
         """The template build pods of a store start from; :exc:`ProviderError` for a name the settings lack."""

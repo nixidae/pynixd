@@ -19,6 +19,7 @@ import json
 import math
 import random
 import time
+from collections import Counter
 from typing import TYPE_CHECKING, Protocol
 
 import anyio
@@ -463,6 +464,10 @@ class Scheduler:
                 build.reset_for_retry(store_id, f"{store_id} was removed while the build ran")
 
         self.trigger()
+
+    def workers_on(self) -> Counter[StoreId]:
+        """The builds that run on each store, with those that wait for a nested build or copy their outputs."""
+        return Counter(b.assigned_store_id for b in self.queue.building if b.assigned_store_id is not None)
 
     async def take_back(self, store_id: StoreId, reason: str) -> None:
         """Queue each build that runs on *store_id* again, and tell its clients *reason*. The machine goes, and neither

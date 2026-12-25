@@ -92,7 +92,7 @@ if TYPE_CHECKING:
     from .handover import Inherited, Offer, SessionState
     from .holder_route import HolderRoute
     from .http_server import PynixdHttpServer
-    from .provisioning.kubernetes import NodeCache
+    from .provisioning.kubernetes import KubernetesProvider, NodeCache
     from .provisioning.provider import Provider
     from .provisioning.provisioner import Provisioner
     from .reverse_client import ReverseInitiator
@@ -639,12 +639,25 @@ class Server:
         if self.ctx.scheduler is not None:
             # In any state of the scheduler: a change during a pass that read the nodes before it needs one more.
             provider.node_cache.on_change = self.ctx.scheduler.trigger
+            if kubernetes.node_builds_annotation is not None:
+                self._note_node_builds(provider, kubernetes.node_builds_annotation, self.ctx.scheduler)
         self._spawn(provider.watch_cluster)
         for store in stores:
             await store.arm(self.ctx.grants, host_key, provider, held, owner_pod)
             # A successor of a hand-over sweeps nothing: the old process still drains its builds.
             if self._inherited is None:
                 self._spawn(store.sweep)
+
+    def _note_node_builds(self, provider: KubernetesProvider, annotation: str, scheduler: Scheduler) -> None:
+        """Say on each node that takes no builds how many still run there. Each change of a node, and each end of a
+        build, runs a pass of the scheduler."""
+        from .provisioning.node_builds import NodeBuilds, wanted  # noqa: PLC0415 -- for a cluster only
+
+        noted = NodeBuilds(provider, annotation)
+        scheduler.pass_listeners.append(noted.wake)
+        self._spawn_singleton(
+            noted.run, lambda: wanted(provider.node_cache, scheduler.stores.values(), scheduler.workers_on())
+        )
 
     def _provisioner(self, controller_key: str) -> Provisioner | None:
         """The provisioner ``provisioning.pools`` asks for, or None for no pools."""
