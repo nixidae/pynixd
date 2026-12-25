@@ -3,8 +3,8 @@
 `op_loop` is called unbound (`DaemonProxy.op_loop(proxy)`), so this needs
 every attribute the loop touches: `r`, `w`, `client`, `session`, `dispatch`,
 `send_error`, `version`, `standard_features`, `write_context`, `_op_timing`, `_op_metrics`,
-`_metrics_enabled`, `ctx.tracing`, `identity`, `_client_traceparent`, `_parked_at`, and the reader's
-`read_ahead` and `bytes_read`. When the
+`_metrics_enabled`, `ctx.tracing`, `identity`, `_client_traceparent`, `_parked_at`, `role`, `_request_budget`, and
+the reader's `read_ahead` and `bytes_read`. When the
 loop grows a new attribute, this is the one place to add it, and every
 loop test fails together instead of one fake drifting silently.
 """
@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 from pynixd.proxy import DaemonProxy
+from pynixd.serde.auth import Role
 from pynixd.session import Session
 from pynixd.tracing import NO_TRACING, SessionIdentity
 
@@ -58,12 +59,16 @@ class LoopProxy:
         self.identity = SessionIdentity(session="loop", user="tester", role="user", transport="unix", pid=None)
         self._client_traceparent = ""
         self._parked_at: int | None = None
+        self.role = Role.USER
         self.errors: list[str] = []
         self.dispatched: list[int] = []
         self._op_timing: dict[int, tuple[int, float]] = {}
         self._op_metrics: dict[tuple[str, str], object] = {}
         self._metrics_enabled = metrics_enabled
         self._fail = fail
+
+    def _request_budget(self, _role: object) -> None:
+        return None
 
     async def _nothing(self) -> None:
         return None

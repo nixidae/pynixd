@@ -610,8 +610,21 @@ class DaemonProxy:
             our_features.add(PROVEN_MATRIX)
         return our_features
 
+    def _request_budget(self, role: Role) -> int | None:
+        """What a request's strings may take of memory.
+
+        NIX-DEVIATION (#27): ``readString`` (``serialise.cc:607``) and ``readStrings`` have no limit, and Nix can
+        afford it: each client has a worker process, and the kernel ends that one. pynixd serves every client from
+        one process, so a client that sends strings without end would end every session and build. To reverse it,
+        show an honest request past :attr:`PynixdSettings.untrusted_request_bytes`; the names of 165,631 store
+        paths, a whole builder's store, take 32 MiB of it.
+        """
+        return None if role >= Role.ADMIN else self.ctx.settings.untrusted_request_bytes or None
+
     async def handshake(self) -> None:
         """Server-side daemon protocol handshake."""
+        # Whoever the peer is: a feature set is a few short names.
+        self.r.budget = self._request_budget(Role.USER)
         honourable = self.honourable_features()
         named = self.server_features(honourable)
         # Present pynixd's supported protocol version to the client.
@@ -677,6 +690,7 @@ class DaemonProxy:
         """
         while True:
             try:
+                self.r.budget = self._request_budget(self.role)
                 self._parked_at = None if self.r.read_ahead() else self.r.bytes_read
                 try:
                     op_num = await self.r.read_uint64()

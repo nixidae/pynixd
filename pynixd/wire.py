@@ -47,6 +47,7 @@ from .constants import (
     proto as proto,
     proto_str as proto_str,
 )
+from .exceptions import ClosingError
 from .serde.context import ReadContext
 
 if TYPE_CHECKING:
@@ -113,6 +114,10 @@ _UNIX_READ_AHEAD = 16 * 1024  # read-ahead size to amortize syscall overhead
 _UINT64_STRUCT = struct.Struct("<Q")
 
 
+STRING_COST: Final = 128
+"""What :attr:`NixReader.budget` counts for a string beside its bytes: the object, and its place in a list or set."""
+
+
 def _nar_pad(n: int) -> int:
     """Return number of padding bytes needed for 8-byte alignment."""
     return (8 - n % 8) % 8
@@ -161,6 +166,12 @@ class NixReader:
         int-add per transport read: thousands of times rarer than the
         protocol reads it serves, and off every per-chunk path.
         """
+        self.budget: int | None = None
+        """The bytes that the strings of this request may still take; ``None`` is no limit.
+
+        A string is held until its request is whole, and a request has as many as its sender says. The session
+        sets this before each operation. A NAR is no string: it streams through :meth:`readexactly`.
+        """
         self.last_read_at = time.monotonic()
         """When the transport last delivered bytes. ``pynixd state`` reads it
         to say how long a daemon has been silent. Issue #93."""
@@ -195,6 +206,10 @@ class NixReader:
     async def read_bytes(self, limit: int | None = None) -> bytes:
         length = await self.read_uint64()
         check_length(length, limit)
+        if self.budget is not None:
+            self.budget -= length + STRING_COST
+            if self.budget < 0:
+                raise ClosingError("the request is larger than this server takes from a client it does not trust")
         data = await self.readexactly(length)
         pad = _nar_pad(length)
         if pad:
@@ -987,6 +1002,7 @@ class FramedReader(NixReader):
     def __init__(self, src: NixReader) -> None:
         super().__init__()
         self._src = src
+        self.budget = src.budget
         self._buf = bytearray()
         self._pos = 0
         self._eof = False

@@ -6,7 +6,7 @@ import contextlib
 import dataclasses
 import functools
 import time
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Final
 
 import anyio
 import structlog
@@ -78,7 +78,9 @@ class AddMultipleToStoreHandler(Handler):
             version, features = path_info_version(ctx.proxy.version, ctx.proxy.standard_features)
             pull = functools.partial(pull_backend_references, ctx)
             permit = None if grant is None else grant.check_add
-            stream = _paths(frames, count, version, features, added, pull, permit, tally)
+            # Only an admin's paths are signed after the add, so only they are held to the end.
+            seen = added if ctx.role >= Role.ADMIN else None
+            stream = _paths(frames, count, version, features, seen, pull, permit, tally)
             async with contextlib.aclosing(stream) as paths:
                 await write_router(ctx.proxy.local_store).add_multiple_to_store(
                     Write(op=req.name, repair=bool(req.repair) or ctx.proxy.repairs_adds),
@@ -109,6 +111,10 @@ class AddMultipleToStoreHandler(Handler):
         return AddMultipleToStoreResponse()
 
 
+DONE_COST: Final = 256
+"""The bytes that one store path takes in the set of paths already seen."""
+
+
 async def _paths(
     frames: FramedReader,
     count: int,
@@ -128,7 +134,13 @@ async def _paths(
     and the references it already saw: one check per reference and op.
     """
     done: set[str] = set()
+    # Each path's info is let go before the next, so each has the whole budget. *done* stays, and only saves a
+    # second look at a path: past the budget it starts again.
+    budget = frames.budget
     for _ in range(count):
+        frames.budget = budget
+        if budget is not None and len(done) * DONE_COST > budget:
+            done.clear()
         info = await ValidPathInfo.from_reader(ReadContext(reader=frames, version=version, features=features))
         if permit is not None:
             permit(info)

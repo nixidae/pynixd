@@ -2826,6 +2826,11 @@ class PynixdSettings(BaseSettings):
     """
     substitution_import_timeout: float = 300.0
     """Seconds that the import of one path from a substituter may take."""
+    untrusted_request_bytes: int = Field(default=256 * 1024 * 1024, ge=0)
+    """The bytes that the strings of one request may take, from a client that is not trusted; 0 is no limit.
+
+    Each string counts its length and 128 bytes. A NAR and a file do not count, because they are not held in
+    memory. A client that goes past it reads an error, and its session ends."""
     force_substitute_on_destination: bool = False
     """Answer QueryValidPaths as if the client had set substitute=1.
 

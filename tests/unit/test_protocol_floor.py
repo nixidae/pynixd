@@ -38,6 +38,7 @@ def _proxy(client_version: int) -> SimpleNamespace:
         version=0,
         honourable_features=frozenset,
         server_features=lambda _honourable: set(),
+        _request_budget=lambda _role: None,
     )
 
 
