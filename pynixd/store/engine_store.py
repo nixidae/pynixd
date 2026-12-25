@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.wire_ops import WireRequest
     from pynixd_store.add import ImportSettings
     from pynixd_store.collect import OnDelete
+    from pynixd_store.deferred_optimise import OptimiseProgress
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.lease import Lease
     from pynixd_store.local_store_db import SyncReader
@@ -192,6 +193,11 @@ class EngineStore(Store):
     @property
     def daemon_client(self) -> NoDaemonStore:
         return self.host
+
+    @property
+    def optimise_progress(self) -> OptimiseProgress | None:
+        optimiser = self.engine.optimiser
+        return None if optimiser is None else optimiser.progress
 
     @property
     def local_builder(self) -> NoDaemonStore | None:

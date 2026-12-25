@@ -27,11 +27,13 @@ from .state_models import (
     Benchmark,
     BuildRow,
     ClientRow,
+    DeferredOptimiseRow,
     ExperimentRow,
     GCLastRow,
     GCRunRow,
     GCSection,
     LimitRow,
+    LoopRow,
     PoolRow,
     ProvisionedRow,
     QueueCounts,
@@ -46,6 +48,7 @@ from .state_models import (
 
 if TYPE_CHECKING:
     from nix_daemon_protocol.ids import RequestId
+    from pynixd_store.deferred_optimise import OptimiseProgress
 
     from .build_queue import QueuedBuild
     from .context import PynixdContext
@@ -67,6 +70,7 @@ KNOWN_SECTIONS: tuple[str, ...] = (
     "benchmark",
     "provisioning",
     "gc",
+    "loop",
 )
 """Section names :func:`collect` answers. New sections extend this tuple."""
 
@@ -87,6 +91,7 @@ def collect(ctx: PynixdContext, wants: list[str] | None = None) -> StateReport:
         benchmark=_benchmark_section() if "benchmark" in wanted else None,
         provisioning=_provisioning_section(ctx) if "provisioning" in wanted else None,
         gc=_gc_section(ctx) if "gc" in wanted else None,
+        loop=_loop_section(ctx) if "loop" in wanted else None,
     )
 
 
@@ -273,9 +278,35 @@ def _stores_section(ctx: PynixdContext) -> dict[str, StoreRow]:
                 for pool in _pools_of(store)
             },
             limit=_limit_of(store.daemon_client, now),
+            deferred_optimise=_deferred_optimise_of(store.optimise_progress),
         )
         for store_id, store in ctx.stores.items()
     }
+
+
+def _deferred_optimise_of(progress: OptimiseProgress | None) -> DeferredOptimiseRow | None:
+    if progress is None:
+        return None
+    return DeferredOptimiseRow(
+        busy=progress.busy,
+        paths=progress.paths,
+        files_linked=progress.files_linked,
+        bytes_freed=progress.bytes_freed,
+        link_seconds=round(progress.link_seconds, 3),
+        drain_started_at=progress.drain_started_at,
+        drain_finished_at=progress.drain_finished_at,
+    )
+
+
+def _loop_section(ctx: PynixdContext) -> LoopRow:
+    monitor = ctx.loop_lag
+    if monitor is None:
+        return LoopRow()
+    return LoopRow(
+        window_max_s=round(monitor.window_max, 3),
+        lifetime_max_s=round(monitor.lifetime_max, 3),
+        lifetime_max_at=monitor.lifetime_max_at,
+    )
 
 
 def _experiments_section(ctx: PynixdContext) -> list[ExperimentRow]:

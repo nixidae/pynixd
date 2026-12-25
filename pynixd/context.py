@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from pynixd_store.local_store_db import LocalStoreDB
 
     from .config import PynixdSettings
+    from .health import LoopLagMonitor
     from .placement import StartFailure
     from .provisioning.provisioner import Provisioner
     from .scheduler import Scheduler
@@ -110,6 +111,8 @@ class PynixdContext:
     """Set by :meth:`Server.leave`: this process takes no new work and ends."""
     gc_activity: GCActivity = field(default_factory=GCActivity)
     """What the collector does now and did last, for ``pynixd state``."""
+    loop_lag: LoopLagMonitor | None = None
+    """The event loop's stalls, for ``pynixd state``; :class:`Server` sets it."""
     grants: Grants = field(default_factory=Grants)
     """The SSH keys of central's build pods, each granted one derivation (nixidae/nixidae#1560, spike)."""
     output_locations: dict[str, StoreId] = field(default_factory=OutputLocations)

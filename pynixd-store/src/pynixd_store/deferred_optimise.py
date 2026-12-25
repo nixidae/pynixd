@@ -10,11 +10,15 @@ and built again before the pass, and :func:`optimise._share <pynixd_store.optimi
 For each queued path it holds a temporary root and the path's lock, then checks the path is still valid. The root
 keeps a collection from deleting files the pass is linking: a ``.links`` entry made for a deleted file keeps one
 name, and an automatic collection, which looks up only the entries of the files it deletes, never frees it.
+
+A peer may pull an output as a delta before the pass reaches it: :meth:`StoreEngine.outgoing
+<pynixd_store.engine.StoreEngine.outgoing>` then hashes each file the index does not name yet, on the same disk.
 """
 
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 import anyio
@@ -53,11 +57,31 @@ def _link(real: Path, real_store_dir: Path, links_dir: Path, *, recovered: bool)
     return stats, restored
 
 
+@dataclass(slots=True)
+class OptimiseProgress:
+    """What the pass linked since the store started, and its last drain, for ``pynixd state``.
+
+    The pass runs after the build answers, so the build's span cannot carry it. Times are wall clock, to line up with
+    the controller's logs and spans.
+    """
+
+    busy: bool = False
+    paths: int = 0
+    files_linked: int = 0
+    bytes_freed: int = 0
+    link_seconds: float = 0.0
+    """Time spent linking paths, the waits for their locks left out."""
+    drain_started_at: float | None = None
+    drain_finished_at: float | None = None
+    """``None`` while the first drain runs; a later drain leaves the last one's time until it ends."""
+
+
 class DeferredOptimiser:
     """The queue's one worker. :meth:`run` is the engine owner's task; :meth:`drain` links what is queued now."""
 
     def __init__(self, engine: StoreEngine) -> None:
         self._engine = engine
+        self.progress = OptimiseProgress()
         self._woken = anyio.Event()
         self._settled = anyio.Event()
         self._lock = anyio.Lock()
@@ -93,11 +117,18 @@ class DeferredOptimiser:
     async def drain(self) -> None:
         """Link every queued path, oldest first, until the queue is empty."""
         queue = self._engine.db.optimise_queue
+        progress = self.progress
         async with self._lock:
-            while paths := await queue.pending(_BATCH):
-                for path in paths:
-                    await self._one(path)
-                    await queue.done([path])
+            progress.busy = True
+            progress.drain_started_at = time.time()
+            try:
+                while paths := await queue.pending(_BATCH):
+                    for path in paths:
+                        await self._one(path)
+                        await queue.done([path])
+            finally:
+                progress.busy = False
+                progress.drain_finished_at = time.time()
             self._settled.set()
 
     async def _one(self, path: str) -> None:
@@ -127,13 +158,19 @@ class DeferredOptimiser:
                     return
                 await engine.db.links.record(stats.created)
                 self._recovered.discard(path)
+                seconds = time.monotonic() - started
+                progress = self.progress
+                progress.paths += 1
+                progress.files_linked += stats.files_linked
+                progress.bytes_freed += stats.bytes_freed
+                progress.link_seconds += seconds
                 log.info(
                     "deferred_optimise_linked",
                     path=path,
                     files_linked=stats.files_linked,
                     bytes_freed=stats.bytes_freed,
                     directories_restored=restored,
-                    seconds=round(time.monotonic() - started, 3),
+                    seconds=round(seconds, 3),
                 )
         finally:
             with anyio.CancelScope(shield=True):

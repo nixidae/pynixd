@@ -122,6 +122,8 @@ async def test_the_monitor_records_a_stall_it_can_see() -> None:
         monitor.stop()
 
     assert monitor.lifetime_max >= 0.2, f"missed a 300ms stall, saw {monitor.lifetime_max:.3f}s"
+    assert monitor.lifetime_max_at is not None
+    assert abs(monitor.lifetime_max_at - time.time()) < 60, "a wall clock time, to line up with other logs"
 
 
 async def test_an_idle_loop_reports_almost_no_lag() -> None:

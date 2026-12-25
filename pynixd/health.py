@@ -432,6 +432,8 @@ class LoopLagMonitor:
         self._clock = clock
         self._samples: list[tuple[float, float]] = []
         self.lifetime_max = 0.0
+        self.lifetime_max_at: float | None = None
+        """When :attr:`lifetime_max` ended, wall clock; ``None`` before the first stall."""
         self._stop = anyio.Event()
         self.started = anyio.Event()
         """Set once a sample exists, so a waiter need not guess at startup."""
@@ -472,7 +474,8 @@ class LoopLagMonitor:
                 # Wall clock, so the peak can be lined up against a pod event
                 # or somebody else's log. `self._clock` is monotonic and means
                 # nothing outside this process.
-                metrics.EVENT_LOOP_LAG_MAX_AT.set(time.time())
+                self.lifetime_max_at = time.time()
+                metrics.EVENT_LOOP_LAG_MAX_AT.set(self.lifetime_max_at)
                 metrics.EVENT_LOOP_LAG_MAX.set(self.lifetime_max)
             metrics.EVENT_LOOP_LAG.set(self.window_max)
             self.started.set()

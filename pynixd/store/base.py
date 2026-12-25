@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversResponse
     from nix_daemon_protocol.query_valid_paths import QueryValidPathsResponse
     from nix_daemon_protocol.wire_ops import WireRequest, WireResponse
+    from pynixd_store.deferred_optimise import OptimiseProgress
     from pynixd_store.drv_parser import Derivation
     from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.signing import SecretKey
@@ -195,6 +196,11 @@ class Store(ABC):
     def builds_itself(self) -> bool:
         """Whether op 36 sent to this store builds, with no scheduler: a daemon behind the store builds it."""
         return True
+
+    @property
+    def optimise_progress(self) -> OptimiseProgress | None:
+        """What the deferred ``auto-optimise-store`` pass linked; ``None`` for a store that links no outputs later."""
+        return None
 
     @property
     def features(self) -> AbstractSet[str]:

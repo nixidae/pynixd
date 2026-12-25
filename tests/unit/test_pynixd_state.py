@@ -27,8 +27,17 @@ from pynixd.scheduler import Scheduler
 from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext, WriteContext
 from pynixd.sessions import ClientSessions
-from pynixd.state_models import FederatedError, ProvisionedRow, QueueCounts, StateReport, StoreRow
+from pynixd.state_models import (
+    DeferredOptimiseRow,
+    FederatedError,
+    LoopRow,
+    ProvisionedRow,
+    QueueCounts,
+    StateReport,
+    StoreRow,
+)
 from pynixd.wire import BytesReader, BytesWriter
+from pynixd_store.deferred_optimise import OptimiseProgress
 from tests.functional.mock_store import MockStore
 from tests.unit.test_local_build_slots import (
     _options as _slot_options,
@@ -80,6 +89,7 @@ def _ctx(
         provisioner=None,
         gc_activity=GCActivity(),
         settings=SimpleNamespace(gc_high_watermark=0.9),
+        loop_lag=None,
     )
 
 
@@ -115,12 +125,35 @@ def test_collect_without_scheduler_reports_none() -> None:
 
 
 def test_collect_names_stores_and_sessions() -> None:
-    store = SimpleNamespace(is_healthy=True, feature_matrix={"x86_64-linux": {"kvm"}}, daemon_client=None)
+    store = SimpleNamespace(
+        is_healthy=True, feature_matrix={"x86_64-linux": {"kvm"}}, daemon_client=None, optimise_progress=None
+    )
     ctx = _ctx(stores={StoreId("builder-a"): store})
     report = state_collector.collect(cast("PynixdContext", ctx), ["stores", "sessions", "no-such-section"])
     assert report.stores == {"builder-a": StoreRow(healthy=True, systems=["x86_64-linux"])}
     assert report.sessions == {}
     assert report.queue is None
+
+
+def test_a_store_row_shows_its_deferred_optimise_pass() -> None:
+    progress = OptimiseProgress(
+        busy=True, paths=2, files_linked=30, bytes_freed=4096, link_seconds=1.5, drain_started_at=100.0
+    )
+    store = SimpleNamespace(is_healthy=True, feature_matrix={}, daemon_client=None, optimise_progress=progress)
+    report = state_collector.collect(cast("PynixdContext", _ctx(stores={LOCAL_STORE_ID: store})), ["stores"])
+    assert report.stores is not None
+    assert report.stores[str(LOCAL_STORE_ID)].deferred_optimise == DeferredOptimiseRow(
+        busy=True, paths=2, files_linked=30, bytes_freed=4096, link_seconds=1.5, drain_started_at=100.0
+    )
+
+
+def test_the_loop_section_shows_the_largest_stall_and_when() -> None:
+    """A builder's loop lag, read through the controller: nothing else carries it off the machine."""
+    ctx = _ctx()
+    ctx.loop_lag = SimpleNamespace(window_max=0.25, lifetime_max=3.5, lifetime_max_at=1_700_000_000.0)
+    loop = state_collector.collect(cast("PynixdContext", ctx), ["loop"]).loop
+    assert loop == LoopRow(window_max_s=0.25, lifetime_max_s=3.5, lifetime_max_at=1_700_000_000.0)
+    assert state_collector.collect(cast("PynixdContext", _ctx()), ["loop"]).loop == LoopRow()
 
 
 def test_collect_empty_wants_answers_everything() -> None:
@@ -235,7 +268,7 @@ async def test_handler_refuses_an_untrusted_client() -> None:
 
 @pytest.mark.anyio
 async def test_handler_collects_local_sections() -> None:
-    store = SimpleNamespace(is_healthy=False, feature_matrix={}, daemon_client=None)
+    store = SimpleNamespace(is_healthy=False, feature_matrix={}, daemon_client=None, optimise_progress=None)
     ctx = _ctx(builds=[_build()], stores={StoreId("builder-a"): store})
     proxy = FakeProxy(await _body(["queue", "stores"], False), ctx, {})
     resp = await PynixdStateHandler().handle(FakeContext(proxy=proxy, role=Role.ADMIN))  # type: ignore[arg-type]  # fakes

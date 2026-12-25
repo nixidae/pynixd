@@ -375,6 +375,7 @@ class Server:
             window=self.settings.health_loop_lag_window,
             watchdog=self.stall_watchdog,
         )
+        self.ctx.loop_lag = self.loop_lag
         self.worker_threads = WorkerThreadMonitor()
         self.http_bound_port: int | None = None
         self.https_server: web.AppRunner | None = None

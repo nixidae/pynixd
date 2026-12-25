@@ -120,11 +120,41 @@ class LimitRow(_Model):
     disk_room_age_s: float | None = None
 
 
+class DeferredOptimiseRow(_Model):
+    """A store's deferred ``auto-optimise-store`` pass (:class:`~pynixd_store.deferred_optimise.OptimiseProgress`)."""
+
+    busy: bool = False
+    paths: int = 0
+    files_linked: int = 0
+    bytes_freed: int = 0
+    link_seconds: float = 0.0
+    drain_started_at: float | None = None
+    """Wall clock."""
+    drain_finished_at: float | None = None
+    """Wall clock."""
+
+
 class StoreRow(_Model):
     healthy: bool
     systems: list[str] = []
     pools: dict[str, PoolRow] = {}
     limit: LimitRow | None = None
+    deferred_optimise: DeferredOptimiseRow | None = None
+    """``None`` for a store that links its outputs before the build answers, or not at all."""
+
+
+class LoopRow(_Model):
+    """How long the event loop went without running a ready task (:class:`~pynixd.health.LoopLagMonitor`).
+
+    Every field is ``None`` in a process that does not measure it.
+    """
+
+    window_max_s: float | None = None
+    """The largest stall in the health window."""
+    lifetime_max_s: float | None = None
+    """The largest stall since the process started."""
+    lifetime_max_at: float | None = None
+    """When that stall ended, wall clock."""
 
 
 class ExperimentRow(_Model):
@@ -265,6 +295,7 @@ class StateReport(_Model):
     benchmark: Benchmark | None = None
     provisioning: list[ProvisionedRow] | None = None
     gc: GCSection | None = None
+    loop: LoopRow | None = None
     federated: dict[str, FederatedError | StateReport] | None = None
     """Each other store's answer. :class:`FederatedError` first: with unknown keys
     ignored, ``{"error": ...}`` would also parse as an empty report."""

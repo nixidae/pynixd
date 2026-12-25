@@ -88,6 +88,24 @@ async def test_the_pass_links_the_queued_path_and_indexes_each_entry(tmp_path: P
         assert await engine.db.optimise_queue.pending() == []
 
 
+async def test_the_pass_reports_what_it_linked_and_when_it_drained(tmp_path: Path) -> None:
+    """``pynixd state`` reads this on a builder: the pass runs after the build answers, so no build span holds it."""
+    async with _engine(tmp_path / "root") as engine, engine.roots:
+        await _register(engine, _place(engine))
+        optimiser = DeferredOptimiser(engine)
+        assert optimiser.progress.drain_started_at is None
+
+        await optimiser.drain()
+
+        progress = optimiser.progress
+        assert (progress.paths, progress.files_linked, progress.bytes_freed) == (1, 1, len(TWIN))
+        assert not progress.busy
+        assert progress.drain_started_at is not None
+        assert progress.drain_finished_at is not None
+        assert progress.drain_finished_at >= progress.drain_started_at
+        assert progress.link_seconds >= 0
+
+
 async def test_a_path_collected_before_the_pass_leaves_no_link(tmp_path: Path) -> None:
     """A collection invalidates a path, then deletes its files. A link made in between keeps one name in ``.links``,
     where an automatic collection never looks."""
@@ -96,10 +114,12 @@ async def test_a_path_collected_before_the_pass_leaves_no_link(tmp_path: Path) -
         await _register(engine, root)
         await engine.invalidate_path(str(PATH))
 
-        await DeferredOptimiser(engine).drain()
+        optimiser = DeferredOptimiser(engine)
+        await optimiser.drain()
 
         assert _links(engine) == {}
         assert await engine.db.optimise_queue.pending() == []
+        assert optimiser.progress.paths == 0
 
 
 async def test_the_pass_hashes_the_bytes_that_are_there_when_it_links(tmp_path: Path) -> None:
