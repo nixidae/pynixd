@@ -1963,15 +1963,9 @@ class ProvisioningSettings(BaseModel):
         return self
 
 
-class SSHSubprocessStoreSpec(StoreSpecBase):
-    """A remote Nix daemon accessed via ``ssh <host> nix-daemon --stdio``.
+class SSHStoreSpecBase(StoreSpecBase):
+    """How pynixd reaches a remote machine over SSH, whatever it then talks to there."""
 
-    Spawns a new ``nix-daemon`` process per connection over SSH.
-    """
-
-    store_class = "SSHSubprocessStore"
-
-    type: Literal["ssh-subprocess"] = "ssh-subprocess"
     host: str
     """The machine to reach, as ``ssh`` takes it."""
     port: int | None = 22
@@ -2027,12 +2021,6 @@ class SSHSubprocessStoreSpec(StoreSpecBase):
 
     Nix's ``base64-ssh-public-host-key``, decoded (``ssh.cc:11``).
     """
-    remote_command: list[str] | None = None
-    """The command that serves the daemon protocol on the host; ``None`` derives it from :attr:`nix_bin` and :attr:`store_path`.
-
-    An ``ssh-ng://`` URL sets Nix's: ``remote-program``, ``--stdio``, then
-    ``--store`` and ``remote-store`` when given (``ssh-store.cc:227``).
-    """
     compress: bool = False
     """SSH compression, as Nix's ``compress`` (``ssh.cc:107``)."""
     connect_timeout: float | None = None
@@ -2045,6 +2033,23 @@ class SSHSubprocessStoreSpec(StoreSpecBase):
     none, with OpenSSH's defaults for the host key files. Empty keeps the
     host key files of :attr:`known_hosts` alone, and :mod:`asyncssh` reads
     ``~/.ssh/config`` for the other settings.
+    """
+
+
+class SSHSubprocessStoreSpec(SSHStoreSpecBase):
+    """A remote Nix daemon accessed via ``ssh <host> nix-daemon --stdio``.
+
+    Spawns a new ``nix-daemon`` process per connection over SSH.
+    """
+
+    store_class = "SSHSubprocessStore"
+
+    type: Literal["ssh-subprocess"] = "ssh-subprocess"
+    remote_command: list[str] | None = None
+    """The command that serves the daemon protocol on the host; ``None`` derives it from :attr:`nix_bin` and :attr:`store_path`.
+
+    An ``ssh-ng://`` URL sets Nix's: ``remote-program``, ``--stdio``, then
+    ``--store`` and ``remote-store`` when given (``ssh-store.cc:227``).
     """
 
     def reference_key(self) -> object | None:
@@ -2074,7 +2079,7 @@ class SSHSubprocessStoreSpec(StoreSpecBase):
         )
 
 
-class SSHSocketStoreSpec(StoreSpecBase):
+class SSHSocketStoreSpec(SSHStoreSpecBase):
     """A remote Nix daemon accessed via SSH with Unix socket forwarding.
 
     Reuses an existing daemon socket on the remote host through an SSH
@@ -2084,56 +2089,8 @@ class SSHSocketStoreSpec(StoreSpecBase):
     store_class = "SSHSocketStore"
 
     type: Literal["ssh-socket"] = "ssh-socket"
-    host: str
-    """The machine to reach."""
-    port: int = 22
-    """The SSH port."""
-    username: str | None = None
-    """The user to log in as. ``None`` takes the user that runs pynixd."""
     socket_path: Path = Path("/nix/var/nix/daemon-socket/socket")
     """The daemon's socket on that machine."""
-    known_hosts: str | list[str] = Field(default_factory=list)
-    """Where the host key of this builder is named: a file, or a list of files read when they exist.
-
-    A host these files do not name is trusted on first use, as OpenSSH's
-    ``StrictHostKeyChecking=accept-new``: pynixd records the key it first
-    presents in :attr:`ssh_known_hosts_file` and refuses any other key later. A
-    host they name with other keys is refused. nixidae/nixidae#1811.
-
-    ``"accept-any"`` accepts any host key, for a loopback connection to a local
-    virtual machine whose key changes at each boot. ``null`` is the older
-    spelling of it.
-    """
-
-    @field_validator("known_hosts", mode="before")
-    @classmethod
-    def _null_accepts_any(cls, value: object) -> object:
-        return ACCEPT_ANY_HOST_KEY if value is None else value
-
-    monitor: bool = True
-    """Read the CPU, the pressure and the disk of the machine. The ranking uses them."""
-    client_keys: list[Any] = Field(default_factory=list)
-    """Private key files to log in with."""
-    persistent_connection: bool = True
-    """Whether to hold one SSH connection open for the life of the store.
-
-    True, the default, is what a normal remote builder wants. The connection
-    is opened at startup and kept, so its state *is* the health of the store:
-    the reconnect loop, the backoff and the circuit breaker all read it, and
-    the resource monitor polls over it. A builder that is up looks up because
-    the socket is there.
-
-    False suits a builder that starts on demand -- a local VM behind a
-    socket-activated unit, with a watchdog that stops it once the last
-    connection closes. pynixd then connects on first use and drops the
-    transport once its pool holds nothing, so the builder is free to go away.
-    The cost is the measurement above: with no connection there is nothing to
-    read the store's health from, and pynixd learns a backend is down by
-    failing to reach it.
-
-    Set ``monitor = false`` alongside it. The monitor polls over the same
-    connection, so it would hold the builder awake by itself. Issue nixidae/nixidae#203.
-    """
 
     def to_store(self, store_id: str) -> SSHSocketStore:
         """Build an ``SSHSocketStore`` from this spec."""

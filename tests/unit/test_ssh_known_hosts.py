@@ -11,9 +11,9 @@ from typing import TYPE_CHECKING
 import asyncssh
 import pytest
 
-from pynixd.config import SSHSubprocessStoreSpec
+from pynixd.config import SSHSocketStoreSpec, SSHStoreSpecBase, SSHSubprocessStoreSpec
 from pynixd.ssh_known_hosts import KnownHostsError, host_pattern, record
-from pynixd.store.ssh import SSHSubprocessStore
+from pynixd.store.ssh import SSHSocketStore, SSHStore, SSHSubprocessStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -84,6 +84,39 @@ async def test_the_recorded_key_passes_and_the_record_stays(known_hosts: Path) -
         await _dial(port)
         await _dial(port)
     assert known_hosts.read_text() == _line("127.0.0.1", port, host_key)
+
+
+@pytest.mark.parametrize(
+    ("spec_class", "store_class"),
+    [(SSHSubprocessStoreSpec, SSHSubprocessStore), (SSHSocketStoreSpec, SSHSocketStore)],
+    ids=["subprocess", "socket"],
+)
+async def test_a_pinned_host_key_is_the_only_one_accepted(
+    known_hosts: Path, spec_class: type[SSHStoreSpecBase], store_class: type[SSHStore]
+) -> None:
+    host_key = _key()
+    async with _builder(host_key) as port:
+        for pinned, accepted in ((host_key, True), (_key(), False)):
+            spec = spec_class.model_validate(
+                {
+                    "store_id": "builder",
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "username": "pynixd",
+                    "client_keys": [_key()],
+                    "monitor": False,
+                    "host_public_key": pinned.export_public_key().decode(),
+                }
+            )
+            store = store_class(spec)
+            if not accepted:
+                with pytest.raises(asyncssh.HostKeyNotVerifiable):
+                    await store.ensure_ssh()
+                continue
+            conn = await store.ensure_ssh()
+            conn.close()
+            await conn.wait_closed()
+    assert not known_hosts.exists()
 
 
 async def test_a_changed_host_key_is_refused_and_the_record_stays(known_hosts: Path) -> None:

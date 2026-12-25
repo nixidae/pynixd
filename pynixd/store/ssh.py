@@ -25,6 +25,7 @@ from ..agent import AgentMonitor, AgentUnavailableError, agent_for
 from ..config import (
     PynixdSettings,
     SSHSocketStoreSpec,
+    SSHStoreSpecBase,
     SSHSubprocessStoreSpec,
 )
 from ..connection import Connection
@@ -171,6 +172,23 @@ class SSHStore(DaemonStore):
         self.client_keys = client_keys
         self.settings = settings or PynixdSettings()
         self.monitor: ResourceMonitor | None = None
+
+    def reach(self, spec: SSHStoreSpecBase) -> None:
+        """Take every setting *spec* has for the connection."""
+        self.host = spec.host
+        self.port = spec.port
+        self.username = spec.username
+        self.init_ssh_state(
+            monitor_enabled=spec.monitor,
+            client_keys=list(spec.client_keys) if spec.client_keys else None,
+            settings=spec.settings,
+            persistent_connection=spec.persistent_connection,
+            known_hosts=spec.known_hosts,
+            host_public_key=spec.host_public_key,
+            compress=spec.compress,
+            connect_timeout=spec.connect_timeout,
+            ssh_config=spec.ssh_config,
+        )
 
     async def start(self, sync_paths: bool = True) -> None:
         """Connect, unless this store is configured not to hold a connection.
@@ -521,21 +539,8 @@ class SSHSubprocessStore(SSHStore):
     def __init__(self, spec: SSHSubprocessStoreSpec) -> None:
         """Configure SSH subprocess with host, port, and client key settings."""
         super().__init__(spec)
-        self.host = spec.host
-        self.port = spec.port
-        self.username = spec.username
+        self.reach(spec)
         self.nix_bin = spec.nix_bin
-        self.init_ssh_state(
-            monitor_enabled=spec.monitor,
-            client_keys=list(spec.client_keys) if spec.client_keys else None,
-            settings=spec.settings,
-            persistent_connection=spec.persistent_connection,
-            known_hosts=spec.known_hosts,
-            host_public_key=spec.host_public_key,
-            compress=spec.compress,
-            connect_timeout=spec.connect_timeout,
-            ssh_config=spec.ssh_config,
-        )
         self.remote_command = spec.remote_command
         self.ssh_processes: list[asyncssh.SSHClientProcess[bytes]] = []
 
@@ -606,17 +611,8 @@ class SSHSocketStore(SSHStore):
     def __init__(self, spec: SSHSocketStoreSpec) -> None:
         """Configure SSH socket tunnel store with host, port, and remote socket path."""
         super().__init__(spec)
-        self.host = spec.host
-        self.port = spec.port
-        self.username = spec.username
+        self.reach(spec)
         self.socket_path = spec.socket_path
-        self.init_ssh_state(
-            monitor_enabled=spec.monitor,
-            client_keys=list(spec.client_keys) if spec.client_keys else None,
-            settings=spec.settings,
-            persistent_connection=spec.persistent_connection,
-            known_hosts=spec.known_hosts,
-        )
 
     async def create_conn(self) -> Connection:
         """Open a Unix socket tunnel over the SSH connection."""
