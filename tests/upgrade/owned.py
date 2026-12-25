@@ -109,9 +109,9 @@ async def handover(vm: Machine, settings: Mapping[str, str], problems: list[str]
         problems.append(f"the old process {old} still runs after its build")
         return
     # The old process stopped cleanly, and the successor still runs: a crash now must still be checked at boot.
-    if (await vm.execute(f"test -e {MARKER}")).returncode != 0:
+    if not await vm.files.exists(MARKER):
         problems.append("the old process's clean stop removed the marker of the running successor")
-    state = (await vm.succeed("systemctl show -P ActiveState pynixd.service")).stdout.strip()
+    state = (await vm.units.info("pynixd.service"))["ActiveState"]
     if state != "active" or await main_pid(vm, "pynixd.service") != new:
         problems.append(f"after the drain the unit is {state} with main {await main_pid(vm, 'pynixd.service')}")
 

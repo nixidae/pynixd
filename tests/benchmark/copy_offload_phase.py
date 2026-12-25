@@ -58,10 +58,10 @@ async def _bench(vm: Machine, scenario: str, src: str, dst: str) -> list[dict[st
         f"--drop-caches > {out} 2> /artifacts/copy-offload-{scenario}.log"
     )
     rc = (await vm.execute(command, timeout=TIMEOUT, label=f"copy offload on {scenario}")).returncode
-    print((await vm.succeed(f"cat /artifacts/copy-offload-{scenario}.log")).stdout)
+    print((await vm.files.read_text(f"/artifacts/copy-offload-{scenario}.log")).rstrip("\n"))
     if rc != 0:
         raise AssertionError(f"copy_offload.py on {scenario} exited {rc}")
-    return [json.loads(line) for line in (await vm.succeed(f"cat {out}")).stdout.splitlines() if line.strip()]
+    return [json.loads(line) for line in (await vm.files.read_text(out)).splitlines() if line.strip()]
 
 
 def _check(results: list[dict[str, object]], *, clone_expected: bool) -> None:

@@ -45,14 +45,14 @@ async def test(vms: Machines) -> None:
     cp = vms.cp
     api = await cluster(vms)
     await cp.units.wait("pynixd.service")
-    config = json.loads((await cp.succeed("cat /etc/pynixd/pynixd.json")).stdout)
+    config = json.loads(await cp.files.read_text("/etc/pynixd/pynixd.json"))
     template = config["provisioning"]["kubernetes"]["templates"]["buildpod"]["pod"]
     left = Pod(_stray(template, LEFT, STORE), api=api)
     others = Pod(_stray(template, OTHERS, "another-central"), api=api)
     await left.create()
     await others.create()
 
-    await cp.succeed("systemctl restart pynixd.service")
+    await cp.units.restart("pynixd.service", wait=120)
     await cp.units.wait("pynixd.service")
     with anyio.fail_after(60):
         await left.wait("delete")

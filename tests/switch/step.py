@@ -75,7 +75,7 @@ async def test(vms: Machines) -> None:
         await vm.units.wait("multi-user.target")
     elif step["to"] == FALLBACK:
         # As an operator would with a broken pynixd: no build, and the boot entry stays.
-        target = (await vm.succeed(f"readlink -f /run/current-system/specialisation/{FALLBACK_NAME}")).stdout.strip()
+        target = await vm.files.resolve(f"/run/current-system/specialisation/{FALLBACK_NAME}")
         done = await vm.switch_to(target, "test", check=False)
         print(f"[test] switch to the fallback {target}: exit {done.returncode}")
         if done.returncode != 0:
@@ -110,7 +110,7 @@ async def test(vms: Machines) -> None:
 
     if nix := step.get("nix"):
         # The daemon that answered the build above, not the one configured.
-        pid = (await vm.succeed("systemctl show -P MainPID nix-daemon-upstream.service")).stdout.strip()
+        pid = (await vm.units.info("nix-daemon-upstream.service"))["MainPID"]
         running = (await vm.succeed(f"$(readlink /proc/{pid}/exe) --version")).stdout
         if nix not in running:
             problems.append(f"nix-daemon-upstream runs {running.strip()!r}, not {nix}")
@@ -129,7 +129,7 @@ async def test(vms: Machines) -> None:
 
     if mode == "daemonless":
         # An earlier mode's client left it running; its socket starts it again only for a client.
-        await vm.succeed("systemctl stop nix-daemon-upstream.service")
+        await vm.units.stop("nix-daemon-upstream.service", wait=120)
 
     # A user's build through the default socket, whoever holds it. Root
     # would open the store directly and reach no daemon at all.
@@ -173,7 +173,7 @@ async def test(vms: Machines) -> None:
     # A client that comes while pynixd is down waits for it rather than
     # failing: the socket stays bound and starts pynixd (#59).
     if mode in PYNIXD_HOLDS_DEFAULT and not problems:
-        await vm.succeed("systemctl stop pynixd.service")
+        await vm.units.stop("pynixd.service", wait=120)
         try:
             out = await build(vm, settings, f"{name}-early")
             print(f"[test] with pynixd.service stopped, tester built {out}")

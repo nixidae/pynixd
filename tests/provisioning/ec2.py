@@ -10,6 +10,7 @@ there through stdenv, and the builder ends once idle.
 from __future__ import annotations
 
 import json
+import re
 import time
 
 from cloud_helpers import pool_instances, rows, stdenv_drv, until
@@ -30,7 +31,7 @@ async def test(vms: Machines) -> None:
     drv, out = await stdenv_drv(controller, settings, NOTE)
     started = time.monotonic()
     await as_tester(controller, f"nix-store --realise {drv}", timeout=600)
-    built = (await controller.succeed(f"cat {out}")).stdout.strip()
+    built = (await controller.files.read_text(out)).strip()
     print(f"[test] {out} built in {time.monotonic() - started:.0f} s: {built}")
     assert built == NOTE, built
 
@@ -38,20 +39,21 @@ async def test(vms: Machines) -> None:
     assert launched["template"] == "ec2-builder", launched
     assert launched["tags"].get("pynixd-cloud-builder") == "true", launched["tags"]
     builder = await cloud.wait_running(launched["id"])
-    await builder.succeed("systemctl is-active pynixd.service")
+    assert await builder.units.state("pynixd.service") == "active"
     await builder.succeed(f"{INSTALLED_NIX}/nix-store --check-validity {out}")
     assert await builder.count_processes("nix-daemon") == 0, "a nix-daemon runs on the builder"
     await builder.succeed("grep -qx 'auto-optimise-store = true' /etc/nix/nix.conf")
     print(f"[test] {launched['id']} booted with no Nix, installed pynixd from the tarball and built it")
 
     assert (await builder.succeed("stat -c %a /etc/pynixd/join-ticket.json")).stdout.strip() == "600"
-    token = json.loads((await builder.succeed("cat /etc/pynixd/join-ticket.json")).stdout)["token"]
-    assert not any(token in line for line in await builder.units.messages()), (
+    token = json.loads(await builder.files.read_text("/etc/pynixd/join-ticket.json"))["token"]
+    assert await builder.units.messages("pynixd"), "the journal has nothing of pynixd's"
+    assert await builder.units.messages(pattern=re.escape(token)) == [], (
         "the join token reached the builder's journal, which the console carries"
     )
     print("[test] the join ticket is 0600 and its token is in no log")
 
-    lease = json.loads((await builder.succeed("cat /run/pynixd-idle/lease.json")).stdout)
+    lease = json.loads(await builder.files.read_text("/run/pynixd-idle/lease.json"))
     [registered] = await rows(controller)
     boot = (registered["registeredAtMs"] - registered["launchedAtMs"]) / 1000
     assert abs(lease["boot_seconds"] - boot) < 0.01, (lease, registered)

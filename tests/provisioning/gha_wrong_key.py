@@ -29,7 +29,7 @@ async def test(vms: Machines) -> None:
         await controller.execute(f"su - tester -c {shlex.quote(f'timeout {WAIT_SECONDS} nix-store --realise {drv}')}")
     ).returncode
     assert rc == 124, f"a build no store can take ended with {rc}"
-    await controller.fail(f"test -e {out}")
+    assert not await controller.files.exists(out), f"{out} is there"
 
     first, *later = [run for run in await pool_runs(controller, settings, "big") if run["id"] not in before]
     ended = await completed(controller, settings, first["id"], timeout=120)

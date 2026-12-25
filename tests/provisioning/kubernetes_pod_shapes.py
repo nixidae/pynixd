@@ -37,7 +37,7 @@ async def test(vms: Machines) -> None:
                 print(f"[test] {arm}: a pod without a runner refused a fixed-output build")
                 continue
             out = (await as_tester(cp, f"{command} {shlex.quote(expr)}", timeout=600)).strip()
-            text = (await cp.succeed(f"cat {shlex.quote(out)}")).stdout
+            text = (await cp.files.read_text(out)).rstrip("\n")
             if said(shape) not in text:
                 raise MachineError(f"[cp] {arm}: the {shape} output holds {text!r}")
             print(f"[test] {arm}: a {shape} build ran in a pod: {out}")

@@ -8,6 +8,8 @@ import re
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
+from vivarium_runner import FileKind
+
 if TYPE_CHECKING:
     from vivarium_runner import Machine, Machines
     from vivarium_runner.control import CommandResult
@@ -108,7 +110,7 @@ class Pynixd:
             f"--setenv PYNIXD_CONFIG=/run/reapi/{self.name}.json --setenv PYNIXD_LOG_LEVEL=INFO "
             f"--setenv XDG_STATE_HOME=/var/lib/{self.unit} /run/current-system/sw/bin/pynixd daemon"
         )
-        await self.vm.wait_until_succeeds(f"test -S /run/reapi/{self.name}.sock", timeout=60)
+        await self.vm.files.wait(f"/run/reapi/{self.name}.sock", FileKind.SOCKET, timeout=60)
         await self.copy(runner)
 
     async def keep_log(self) -> None:
@@ -148,7 +150,7 @@ class Pynixd:
         )
 
     async def ran(self, arm: Arm) -> tuple[str, ...]:
-        return tuple((await self.vm.succeed(f"cat {arm.ran}")).stdout.split())
+        return tuple((await self.vm.files.read_text(arm.ran)).split())
 
     async def check(self, arm: Arm, ran: tuple[str, ...]) -> list[str]:
         """What is wrong with the arm, when *ran* are the first outputs of the actions it is to run."""

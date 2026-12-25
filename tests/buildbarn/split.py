@@ -46,7 +46,7 @@ async def test(vms: Machines) -> None:
     if await valid(worker, cc):
         raise AssertionError(f"{cc} is valid on worker before any build: the test proves nothing")
 
-    await builder.succeed("systemctl stop nix-serve.service")
+    await builder.units.stop("nix-serve.service", wait=120)
     rc, _, err = await build(builder, vms.settings, "unavailable")
     if rc == 0:
         raise AssertionError("a build succeeded with a compiler worker could not fetch")
@@ -54,7 +54,7 @@ async def test(vms: Machines) -> None:
         raise AssertionError(f"the build failed, but not on the closure:\n{err[-4000:]}")
     print(f"[test] with nix-serve stopped, the build fails on the closure:\n{err[-1500:]}")
 
-    await builder.succeed("systemctl start nix-serve.service")
+    await builder.units.start("nix-serve.service", wait=120)
     await builder.net.wait_listening(NIX_SERVE_PORT)
     rc, out, err = await build(builder, vms.settings, "split")
     if rc != 0:

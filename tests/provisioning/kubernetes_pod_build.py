@@ -36,7 +36,7 @@ async def test(vms: Machines) -> None:
     await cp.units.wait("pynixd.service")
     drv, out = await feature_drv(cp, settings, "podbuild", SCRIPT, settings["podBuildFeature"])
     await as_tester(cp, f"nix-store --realise {drv}", timeout=300)
-    cmdline, uid_map, filters = (await cp.succeed(f"cat {out}")).stdout.strip().splitlines()
+    cmdline, uid_map, filters = (await cp.files.read_text(out)).strip().splitlines()
     print(f"[test] pid 1 in the build pod's sandbox: {cmdline}")
     assert "pynixd_store.builder.sibling run" in cmdline, cmdline
     # The second field is the uid outside the sandbox: the pod's, which has no root.
@@ -67,7 +67,7 @@ async def admitted_by_level(cp: Machine, api: kr8s.asyncio.Api) -> None:
     check gives them `emptyDir` instead. A real pod has its store in its image, or in nixkube's `csi`
     volume, which the levels allow.
     """
-    config = json.loads((await cp.succeed("cat /etc/pynixd/pynixd.json")).stdout)
+    config = json.loads(await cp.files.read_text("/etc/pynixd/pynixd.json"))
     templates = config["provisioning"]["kubernetes"]["templates"]
     for level, admitted in (
         (RESTRICTED, {"buildpod": True, "buildpod-userns": False, "nested": False}),

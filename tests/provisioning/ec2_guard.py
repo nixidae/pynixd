@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import signal
 import time
 from typing import TYPE_CHECKING
 
@@ -59,8 +60,8 @@ async def test(vms: Machines) -> None:
     started = time.monotonic()
     await as_tester(controller, f"nix-store --realise {shlex.quote(drv)}", timeout=600)
     built = time.monotonic()
-    await controller.succeed("systemctl kill --signal=SIGSTOP pynixd.service")
-    assert (await controller.succeed(f"cat {out}")).stdout.strip() == "held"
+    await controller.units.kill("pynixd.service", signal.SIGSTOP)
+    assert (await controller.files.read_text(out)).strip() == "held"
 
     _, listed = await call(controller, "GET", "/v1/instances?tag:pynixd-pool=guard")
     [instance] = listed["instances"]
@@ -84,7 +85,7 @@ async def test(vms: Machines) -> None:
     assert said and f"of {limit:.0f} s, powering off" in said[-1], said
     print(f"[test] {instance['id']} powered itself off {quiet:.0f} s after the build: {said[-1].strip()}")
 
-    await controller.succeed("systemctl kill --signal=SIGCONT pynixd.service")
+    await controller.units.kill("pynixd.service", signal.SIGCONT)
 
     mine = instance["tags"]["pynixd-instance"]
 

@@ -62,30 +62,31 @@ async def test(vms: Machines) -> None:
 
 async def work(vms: Machines, vm: Machine) -> None:
     settings = vms.settings
-    await vm.fail("test -e /nix/var/nix/db/db.sqlite")
+    assert not await vm.files.exists("/nix/var/nix/db/db.sqlite"), "/nix/var/nix/db/db.sqlite is there"
     await vm.succeed(f"zstd -dc {settings['tarball']} | tar -x -C /")
     # As ghanix passes a job's settings: `experimental-features` here must not turn off pynixd's build users.
     await vm.succeed("echo 'experimental-features = nix-command' > /tmp/extra.conf")
     await vm.succeed("/nix/.pynixd/install --trusted-user tester --extra-conf /tmp/extra.conf", timeout=300)
     print("[test] installed")
 
-    await vm.succeed("systemctl is-active pynixd.service pynixd.socket")
+    for unit in ("pynixd.service", "pynixd.socket"):
+        assert await vm.units.state(unit) == "active", f"{unit} is not active"
     if await vm.count_processes("nix-daemon"):
         raise AssertionError("a nix-daemon runs: pynixd must be the only daemon")
 
     expr = shlex.quote(expression(settings["python"], settings["system"]))
     out = await as_tester(vm, f"{NIX} build --no-link --print-out-paths --impure --expr {expr}")
-    content = (await vm.succeed(f"cat {out}")).stdout.strip()
+    content = (await vm.files.read_text(out)).strip()
     if content != "built":
         raise AssertionError(f"{out} holds {content!r}")
     # Without build users a root daemon builds as root, and the build still succeeds: the lock is the proof.
-    await vm.succeed("test -e /nix/var/nix/userpool2/slot-0")
+    assert await vm.files.exists("/nix/var/nix/userpool2/slot-0"), "/nix/var/nix/userpool2/slot-0 is not there"
     print(f"[test] built {out} as an auto-allocated build user")
 
     # pynixd writes the file as root; the build user must own it, as under Nix's `writeBuilderFile`.
     noted_expr = shlex.quote(pass_as_file(settings["python"], settings["system"]))
     noted = await as_tester(vm, f"{NIX} build --no-link --print-out-paths --impure --expr {noted_expr}")
-    if (await vm.succeed(f"cat {noted}")).stdout.strip() != "owned by the build user":
+    if (await vm.files.read_text(noted)).strip() != "owned by the build user":
         raise AssertionError(f"{noted} holds the wrong text")
     print("[test] a build chmodded its passAsFile file")
 
@@ -94,7 +95,7 @@ async def work(vms: Machines, vm: Machine) -> None:
     public = await as_tester(vm, f"{NIX} key convert-secret-to-public < /tmp/check.key")
     await as_tester(vm, f"{NIX} copy --to 'file:///tmp/cache?secret-key=/tmp/check.key' {out}")
     await as_tester(vm, f"{NIX} store delete {out}")
-    await vm.fail(f"test -e {out}")
+    assert not await vm.files.exists(out), f"{out} is there"
     print("[test] copied to a binary cache and deleted")
 
     await as_tester(
@@ -102,7 +103,7 @@ async def work(vms: Machines, vm: Machine) -> None:
         f"{NIX} build --no-link --impure --expr {expr} --max-jobs 0"
         f" --option substituters file:///tmp/cache --option trusted-public-keys {public}",
     )
-    await vm.succeed(f"test -e {out}")
+    assert await vm.files.exists(out), f"{out} is not there"
     print("[test] substituted it back with no build")
     # The reinstall phase checks the same path on the remembered store.
     await vm.succeed(f"echo {out} > {FIRST_OUT}")

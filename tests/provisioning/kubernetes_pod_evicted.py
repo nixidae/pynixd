@@ -85,7 +85,7 @@ async def test(vms: Machines) -> None:
         expression = nested_expression(settings, "podEvictFeature")
         out = (await as_tester(cp, f"nix-build --no-out-link --expr {shlex.quote(expression)}", timeout=600)).strip()
         watching.cancel_scope.cancel()
-    said = (await cp.succeed(f"cat {out}")).stdout.strip()
+    said = (await cp.files.read_text(out)).strip()
     if said != "inner":
         raise MachineError(f"[cp] the outer build's output holds {said!r}")
     print(f"[test] the store's pods and their PriorityClass: {seen.classes}")

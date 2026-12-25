@@ -10,6 +10,8 @@ import dataclasses
 import json
 from typing import TYPE_CHECKING, Any, Final
 
+from vivarium_runner import FileKind
+
 if TYPE_CHECKING:
     from vivarium_runner import Machine, Machines
 
@@ -61,7 +63,7 @@ async def test(vms: Machines) -> None:
         await _solo(builder, settings)
 
     await _start(controller, "controller", _controller(settings), jobs=8)
-    await controller.wait_until_succeeds("test -S /run/bench/reapi.sock", timeout=60)
+    await controller.files.wait("/run/bench/reapi.sock", FileKind.SOCKET, timeout=60)
     await controller.succeed(
         f"nix copy --no-check-sigs --to unix:///run/bench/pynixd.sock {settings['runner']} {settings['toolchain']}",
         timeout=900,
@@ -93,11 +95,11 @@ async def test(vms: Machines) -> None:
 
 
 async def _profiled(controller: Machine, builder: Machine, settings: dict[str, Any]) -> None:
-    await builder.succeed("mkdir -p /artifacts/profile")
-    await controller.succeed("mkdir -p /artifacts/profile")
+    await builder.files.make_directory("/artifacts/profile")
+    await controller.files.make_directory("/artifacts/profile")
     for name, command in PROFILERS.items():
         for vm, unit in ((controller, "controller"), (builder, "builder")):
-            pid = (await vm.succeed(f"systemctl show --property MainPID --value bench-{unit}")).stdout.strip()
+            pid = (await vm.units.info(f"bench-{unit}"))["MainPID"]
             profiler = command.format(pid=pid, out=f"/artifacts/profile/{name}")
             await vm.succeed(f"systemd-run --unit profile-{name} --setenv PATH=/run/current-system/sw/bin {profiler}")
         await _replay(
@@ -124,7 +126,7 @@ async def _solo(vm: Machine, settings: dict[str, Any]) -> None:
     config = _config(settings, store="solo")
     config["reapi"] = _reapi(settings, "/run/bench/reapi-solo.sock")
     await _start(vm, "solo", config, jobs=8)
-    await vm.wait_until_succeeds("test -S /run/bench/reapi-solo.sock", timeout=60)
+    await vm.files.wait("/run/bench/reapi-solo.sock", FileKind.SOCKET, timeout=60)
     await vm.succeed(
         f"nix copy --no-check-sigs --to unix:///run/bench/pynixd.sock {settings['runner']} {settings['toolchain']}",
         timeout=900,
@@ -137,7 +139,7 @@ async def _solo(vm: Machine, settings: dict[str, Any]) -> None:
         storms=("null-cold:8", "null:8", "compile:8", "compile:16"),
         extra="",
     )
-    await vm.succeed("systemctl stop bench-solo")
+    await vm.units.stop("bench-solo", wait=120)
     await vm.execute("journalctl --unit bench-solo --output cat > /artifacts/solo.log")
 
 
@@ -154,7 +156,7 @@ async def _replay(
             label=arm,
         )
     ).returncode
-    print(f"{arm}:\n{(await vm.succeed(f'cat /artifacts/{arm}.jsonl')).stdout}")
+    print(f"{arm}:\n{(await vm.files.read_text(f'/artifacts/{arm}.jsonl')).rstrip('\n')}")
     if rc != 0:
         raise RuntimeError((await vm.execute(f"tail -n 60 /artifacts/{arm}.log")).stdout)
 

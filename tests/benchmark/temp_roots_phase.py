@@ -77,7 +77,7 @@ async def test(vms: Machines) -> None:
             await vm.succeed("sleep 3")
             results = await _bench(vm, "dirty", "/mnt/slow/bench")
         finally:
-            await vm.succeed("systemctl stop dirty-load")
+            await vm.units.stop("dirty-load", wait=120)
         _report(results)
         _say_whether_it_reproduces(results, "dirty")
         return
@@ -137,7 +137,7 @@ async def _writer_cases(vm: Machine) -> None:
         "python -m pytest --noconftest tests/unit/test_temp_roots_writer.py -p no:cacheprovider -v "
         "--junitxml=/artifacts/junit/temp-roots-writer.xml > /artifacts/temp-roots-writer.log 2>&1"
     )
-    await vm.succeed("mkdir -p /artifacts/junit")
+    await vm.files.make_directory("/artifacts/junit")
     rc = (await vm.execute(command, timeout=TIMEOUT, label="writer edge cases")).returncode
     print((await vm.succeed("tail -n 60 /artifacts/temp-roots-writer.log")).stdout)
     if rc != 0:
@@ -151,10 +151,10 @@ async def _bench(vm: Machine, scenario: str, directory: str, extra: str = "") ->
         f"> {out} 2> /artifacts/temp-roots-{scenario}.log"
     )
     rc = (await vm.execute(command, timeout=TIMEOUT, label=f"temp roots on {scenario}")).returncode
-    print((await vm.succeed(f"cat /artifacts/temp-roots-{scenario}.log")).stdout)
+    print((await vm.files.read_text(f"/artifacts/temp-roots-{scenario}.log")).rstrip("\n"))
     if rc != 0:
         raise AssertionError(f"temp_roots.py on {scenario} exited {rc}")
-    return [json.loads(line) for line in (await vm.succeed(f"cat {out}")).stdout.splitlines() if line.strip()]
+    return [json.loads(line) for line in (await vm.files.read_text(out)).splitlines() if line.strip()]
 
 
 def _report(results: list[dict[str, object]]) -> None:
@@ -171,7 +171,7 @@ def _stall(result: dict[str, object]) -> float:
 async def _meminfo(vm: Machine) -> dict[str, int]:
     """/proc/meminfo in kB, the lines that carry a number."""
     fields = {}
-    for line in (await vm.succeed("cat /proc/meminfo")).stdout.splitlines():
+    for line in (await vm.files.read_text("/proc/meminfo")).splitlines():
         name, _, value = line.partition(":")
         fields[name] = int(value.split()[0])
     return fields
@@ -179,7 +179,7 @@ async def _meminfo(vm: Machine) -> dict[str, int]:
 
 async def _check_squeezed(vm: Machine) -> None:
     """The model's own control: the hog runs and holds the memory, or the phase measures nothing."""
-    await vm.succeed("systemctl is-active hog")
+    assert await vm.units.state("hog") == "active"
     meminfo = await _meminfo(vm)
     available, total = meminfo["MemAvailable"], meminfo["MemTotal"]
     if available > total * SQUEEZED:

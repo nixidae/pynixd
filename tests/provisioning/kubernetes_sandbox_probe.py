@@ -101,10 +101,10 @@ async def built(cp: Machine, settings: Mapping[str, str], arm: str, nonce: str) 
             f"nix --extra-experimental-features nix-command copy --no-check-sigs --to {shlex.quote(NIX_STORE)} {drv}"
         )
         await cp.succeed(f"nix-store --store {shlex.quote(NIX_STORE)} --realise {drv}", timeout=600)
-        text = (await cp.succeed(f"cat {NIX_ROOT}{out}")).stdout
+        text = (await cp.files.read_text(f"{NIX_ROOT}{out}")).rstrip("\n")
     else:
         await as_tester(cp, f"nix-store --realise {drv}", timeout=600)
-        text = (await cp.succeed(f"cat {out}")).stdout
+        text = (await cp.files.read_text(out)).rstrip("\n")
     probe: Probe = json.loads(text)
     return probe
 
@@ -134,7 +134,7 @@ async def test(vms: Machines) -> None:
     await cp.units.wait("pynixd.service")
     # The user-namespaced pod's store, a copy the node makes at boot.
     await cp.units.wait("pynixd-podstore.service")
-    run = (await cp.succeed("cat /proc/sys/kernel/random/uuid")).stdout.strip()
+    run = (await cp.files.read_text("/proc/sys/kernel/random/uuid")).strip()
     probes = {arm: await built(cp, settings, arm, f"{arm}-{run}") for arm in ARMS}
 
     directory = anyio.Path(vms.artifacts) / "sandbox-probe"

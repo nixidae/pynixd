@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import signal
 import time
 from typing import TYPE_CHECKING
 
@@ -142,12 +143,12 @@ async def sessions_move(vm: Machine, problems: list[str], switch: Switch, target
     await collect(vm, problems)
     if not await valid(vm, held):
         problems.append("the collection deleted a path the moved client holds by a temporary root")
-    system = (await vm.succeed("readlink -f /run/current-system")).stdout.strip()
+    system = await vm.files.resolve("/run/current-system")
     await _ask(vm, "idle", system)
     if await until(lambda: _says(vm, "idle", system), 60) is None:
         problems.append(f"the moved idle client got no answer: {await read(vm, '/tmp/idle.out')}")
 
-    await vm.succeed("touch /tmp/busy.stop")
+    await vm.files.append_text("/tmp/busy.stop", "")
     await until(lambda: _exists(vm, "/tmp/feeder.rc"), 30)
     fed = (await read(vm, "/tmp/busy.fed")).split()
     if await until(lambda: _answered(vm, fed), 120) is None:
@@ -162,7 +163,7 @@ async def sessions_move(vm: Machine, problems: list[str], switch: Switch, target
         await collect(vm, problems)
         if not await valid(vm, held):
             problems.append("after a second move, the collection deleted the path the client holds")
-        sw = (await vm.succeed("readlink -f /run/current-system/sw")).stdout.strip()
+        sw = await vm.files.resolve("/run/current-system/sw")
         await _ask(vm, "idle", sw)
         if await until(lambda: _says(vm, "idle", sw), 60) is None:
             problems.append(f"after a second move the idle client got no answer: {await read(vm, '/tmp/idle.out')}")
@@ -171,7 +172,8 @@ async def sessions_move(vm: Machine, problems: list[str], switch: Switch, target
             problems.append(f"the {unit} client saw errors: {errors[:3]}")
 
     # `kill`, not `stop`: the units have KillMode=process, and their pipelines outlive a stop.
-    await vm.succeed("systemctl kill idle.service busy.service")
+    for unit in ("idle.service", "busy.service"):
+        await vm.units.kill(unit, signal.SIGTERM)
     if await until(lambda: _roots_released(vm, held), 30) is None:
         problems.append("the successor kept the moved client's roots after the client left")
     await collect(vm, problems)
@@ -199,7 +201,7 @@ async def sessions_stay(vm: Machine, problems: list[str], switch: Switch, target
         problems.append("the successor collected a path the old process's client holds")
     if not await _holds(vm, old, held):
         problems.append(f"the old process {old} holds no roots file that names {held}")
-    system = (await vm.succeed("readlink -f /run/current-system")).stdout.strip()
+    system = await vm.files.resolve("/run/current-system")
     await _ask(vm, "stay", system)
     if await until(lambda: _says(vm, "stay", system), 60) is None:
         problems.append(f"the idle client got no answer after the switch: {await read(vm, '/tmp/stay.out')}")
@@ -207,7 +209,7 @@ async def sessions_stay(vm: Machine, problems: list[str], switch: Switch, target
         problems.append("the client's connection changed though the session stays")
     if not await processes_alive(vm, old):
         problems.append("the old process left while its client was connected")
-    await vm.succeed("systemctl kill stay.service")
+    await vm.units.kill("stay.service", signal.SIGTERM)
     if await until(lambda: _gone(vm, old), 60) is None:
         problems.append(f"the old process {old} still runs after its last client left")
         return
@@ -222,7 +224,7 @@ async def _gone(vm: Machine, pid: str) -> bool:
 
 
 async def _exists(vm: Machine, path: str) -> bool:
-    return (await vm.execute(f"test -e {path}")).returncode == 0
+    return await vm.files.exists(path)
 
 
 async def _answered(vm: Machine, fed: list[str]) -> bool:

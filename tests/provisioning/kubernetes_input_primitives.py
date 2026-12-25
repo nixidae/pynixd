@@ -155,7 +155,7 @@ async def test(vms: Machines) -> None:
     closures = {label: await closure(cp, path) for label, path in labels.items()}
     sizes = {label: (len(paths), await closure_bytes(cp, labels[label])) for label, paths in closures.items()}
     await cp.succeed(f"install -d -m 0755 -o tester {SCRATCH}")
-    load = (await cp.succeed("cat /proc/loadavg")).stdout.strip()
+    load = (await cp.files.read_text("/proc/loadavg")).strip()
 
     bench = f"{settings['venvPython']} -I {settings['inputPrimitives']}"
     pairs = " ".join(f"{label}={path}" for label, path in labels.items())
@@ -169,7 +169,7 @@ async def test(vms: Machines) -> None:
         "node, composefs": await on_node(cp, f"{bench} composefs {common}"),
     }
 
-    config = json.loads((await cp.succeed("cat /etc/pynixd/pynixd.json")).stdout)
+    config = json.loads(await cp.files.read_text("/etc/pynixd/pynixd.json"))
     templates = {
         name: config["provisioning"]["kubernetes"]["templates"][name]["pod"] for name in ("buildpod", "buildpod-userns")
     }

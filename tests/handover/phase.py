@@ -40,13 +40,13 @@ def measure(*parts: object) -> None:
 async def restart(vm: Machine, settings: Mapping[str, str]) -> None:
     """M0: `systemctl restart pynixd` with a user's build in flight."""
     drv, out = await long_drv(vm, settings, "restart")
-    await vm.succeed("touch /run/pynixd/marker")
+    await vm.files.append_text("/run/pynixd/marker", "")
     await client_build(vm, "client-restart", drv)
     started = await until(lambda: builder_alive(vm, "restart"), 90)
     measure("restart: builder running after", started)
     before = await main_pid(vm, "pynixd.service")
     t0 = time.monotonic()
-    await vm.succeed("systemctl restart pynixd.service")
+    await vm.units.restart("pynixd.service", wait=120)
     measure(
         "restart: systemctl restart took",
         round(time.monotonic() - t0, 2),
@@ -127,9 +127,9 @@ async def park(vm: Machine, settings: Mapping[str, str], unit: str, job: str) ->
     """Start `unit`, a toy that parks a building connection in its fd store."""
     drv, out = await long_drv(vm, settings, job)
     # A unit left running by an earlier phase would make `start` a no-op.
-    await vm.succeed(f"systemctl stop {unit}.service")
+    await vm.units.stop(f"{unit}.service", wait=120)
     await vm.succeed(f"echo {drv} > /run/toy/{unit}.drv && rm -f /var/lib/toy/{unit}.result")
-    await vm.succeed(f"systemctl start {unit}.service")
+    await vm.units.start(f"{unit}.service", wait=120)
     await until(lambda: builder_alive(vm, job), 30)
     alive = await builder_alive(vm, job)
     measure(f"{unit}: parked, builder alive: {alive};", await read(vm, f"/var/lib/toy/{unit}.result"))
@@ -148,21 +148,21 @@ async def parked_outcome(vm: Machine, parked: Parked, label: str) -> None:
 async def fdstore(vm: Machine, settings: Mapping[str, str]) -> None:
     """M4: the fd store across `systemctl restart`, and across stop then start."""
     parked = await park(vm, settings, "toy-fdstore", "fdstore-restart")
-    await vm.succeed("systemctl restart toy-fdstore.service")
+    await vm.units.restart("toy-fdstore.service", wait=120)
     await parked_outcome(vm, parked, "fdstore restart:")
 
     parked = await park(vm, settings, "toy-fdstore-nostop", "fdstore-stop")
-    await vm.succeed("systemctl stop toy-fdstore-nostop.service")
+    await vm.units.stop("toy-fdstore-nostop.service", wait=120)
     await anyio.sleep(3)
     alive = await builder_alive(vm, parked.job)
     measure("fdstore stop: default Preserve; builder alive 3 s after stop:", alive)
 
     parked = await park(vm, settings, "toy-fdstore-preserve", "fdstore-preserve")
-    await vm.succeed("systemctl stop toy-fdstore-preserve.service")
+    await vm.units.stop("toy-fdstore-preserve.service", wait=120)
     await anyio.sleep(3)
     alive = await builder_alive(vm, parked.job)
     measure("fdstore stop: Preserve=yes; builder alive 3 s after stop:", alive)
-    await vm.succeed("systemctl start toy-fdstore-preserve.service")
+    await vm.units.start("toy-fdstore-preserve.service", wait=120)
     await parked_outcome(vm, parked, "fdstore stop+start Preserve=yes:")
 
 
@@ -173,7 +173,7 @@ async def probe_start(vm: Machine, busybox: str) -> None:
         f" if nix-store --store daemon -q --hash {busybox} >/dev/null 2>/tmp/probe-err;"
         ' then echo "$t ok"; else echo "$t fail $(tail -n 1 /tmp/probe-err)"; fi; sleep 0.2; done'
     )
-    await vm.succeed("rm -f /tmp/probe.log")
+    await vm.files.remove("/tmp/probe.log")
     await vm.succeed(
         "systemd-run --quiet --unit=probe --uid=tester -p StandardOutput=file:/tmp/probe.log"
         f" -E PATH=/run/current-system/sw/bin /bin/sh -c {shlex.quote(loop)}"
@@ -181,7 +181,7 @@ async def probe_start(vm: Machine, busybox: str) -> None:
 
 
 async def probe_stop(vm: Machine, label: str, since: float) -> None:
-    await vm.succeed("systemctl stop probe.service")
+    await vm.units.stop("probe.service", wait=120)
     lines = (await read(vm, "/tmp/probe.log")).splitlines()
     fails = [line for line in lines if " fail" in line and float(line.split()[0]) >= since]
     oks = [line for line in lines if line.endswith(" ok") and float(line.split()[0]) >= since]
@@ -200,7 +200,7 @@ async def overlap_start(vm: Machine, settings: Mapping[str, str], unit: str, job
     """Start the overlap toy and a client whose request is in flight in it. Answers the main pid."""
     drv, _ = await long_drv(vm, settings, job)
     await vm.succeed(f"systemctl stop {unit}.service; systemctl start {unit}.service")
-    await vm.succeed(f"rm -f /var/lib/toy/client-{unit}.result")
+    await vm.files.remove(f"/var/lib/toy/client-{unit}.result")
     sock = f"/run/toy/{unit}.sock"
     result = f"/var/lib/toy/client-{unit}.result"
     await background(vm, f"client-{unit}", f"{TOY} overlap-client --sock {sock} --drv {drv} --out {result}")
@@ -267,10 +267,10 @@ async def overlap_restart(vm: Machine, settings: Mapping[str, str]) -> None:
     """The next restart while an old main process still drains."""
     unit = "toy-overlap"
     old = await overlap_start(vm, settings, unit, "overlap-restart")
-    await vm.succeed(f"systemctl reload {unit}.service")
+    await vm.units.reload(f"{unit}.service", wait=120)
     new = await main_pid(vm, f"{unit}.service")
     measure(f"overlap-restart: reloaded, main {old} -> {new}; old alive: {await pid_alive(vm, old)}")
-    await vm.succeed(f"systemctl restart {unit}.service")
+    await vm.units.restart(f"{unit}.service", wait=120)
     await anyio.sleep(1)
     measure(f"overlap-restart: after a restart, the draining old pid alive: {await pid_alive(vm, old)}")
     result = f"/var/lib/toy/client-{unit}.result"
@@ -288,16 +288,16 @@ async def overlap_crash(vm: Machine, settings: Mapping[str, str]) -> None:
     """
     unit = "toy-overlap"
     old = await overlap_start(vm, settings, unit, "overlap-crash")
-    await vm.succeed(f"systemctl reload {unit}.service")
+    await vm.units.reload(f"{unit}.service", wait=120)
     new = await main_pid(vm, f"{unit}.service")
-    restarts = (await vm.succeed(f"systemctl show -P NRestarts {unit}.service")).stdout.strip()
+    restarts = (await vm.units.info(f"{unit}.service"))["NRestarts"]
     measure(f"overlap-crash: reloaded, main {old} -> {new}; NRestarts {restarts}")
     await vm.succeed(f"kill -9 {new}")
     for wait in (1, 3, 6):
         await anyio.sleep(wait)
         state = await vm.units.state(f"{unit}.service")
         pid = await main_pid(vm, f"{unit}.service")
-        restarts = (await vm.succeed(f"systemctl show -P NRestarts {unit}.service")).stdout.strip()
+        restarts = (await vm.units.info(f"{unit}.service"))["NRestarts"]
         measure(f"overlap-crash: +{wait}s after kill -9 of {new}: unit {state}, main {pid}, NRestarts {restarts}")
     journal = [line for line in (await vm.units.messages(unit))[-8:] if "toy " not in line]
     measure("overlap-crash: journal: " + " | ".join(journal))

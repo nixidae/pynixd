@@ -45,7 +45,7 @@ class Store:
     async def later(self) -> None:
         """Twice `MAX_AGE` goes by."""
         database = f"{self.pynixd.store}/nix/var/nix/db/db.sqlite"
-        await self.pynixd.vm.succeed(f"systemctl stop {self.pynixd.unit}")
+        await self.pynixd.vm.units.stop(self.pynixd.unit, wait=120)
         await self.pynixd.vm.succeed(
             f"sqlite3 {database} 'update ValidPaths set registrationTime = registrationTime - {2 * MAX_AGE}; "
             f"update PynixdPathAccess set lastReferencedAt = lastReferencedAt - {2 * MAX_AGE};'"
@@ -54,7 +54,7 @@ class Store:
 
     async def collect(self) -> None:
         # The flush of the access times waits, and a stop does not.
-        await self.pynixd.vm.succeed(f"systemctl stop {self.pynixd.unit}")
+        await self.pynixd.vm.units.stop(self.pynixd.unit, wait=120)
         await self.start()
         done = await self.pynixd.vm.succeed(f"pynixd gc --execute --socket /run/reapi/{self.pynixd.name}.sock")
         print(done.stdout.strip().splitlines()[-1:])

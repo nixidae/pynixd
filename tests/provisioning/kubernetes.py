@@ -30,7 +30,7 @@ async def test(vms: Machines) -> None:
     drv, out = await feature_drv(cp, settings, "k8s-pod", f'echo "{NOTE}" > $out')
     started = time.monotonic()
     await as_tester(cp, f"nix-store --realise {drv}", timeout=600)
-    built = (await cp.succeed(f"cat {out}")).stdout.strip()
+    built = (await cp.files.read_text(out)).strip()
     assert built == NOTE, built
     print(f"[test] {out} built in {time.monotonic() - started:.0f} s")
 
@@ -67,6 +67,6 @@ async def test(vms: Machines) -> None:
     print(f"[test] the controller deleted the idle pod {time.monotonic() - idle_from:.0f} s after the build: {row}")
 
     # pynixd starts before kubeadm: its first calls meet no API server, then one that refuses them.
-    restarts = (await cp.succeed("systemctl show --property NRestarts --value pynixd.service")).stdout.strip()
+    restarts = (await cp.units.info("pynixd.service"))["NRestarts"]
     assert restarts == "0", f"pynixd restarted {restarts} times while the cluster came up"
     print("[test] pynixd outlived the cluster's bring-up with no restart")

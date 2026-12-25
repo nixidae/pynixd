@@ -47,7 +47,7 @@ async def test(vms: Machines) -> None:
     steered, steered_out = await feature_drv(controller, settings, "steered", "echo steered > $out", settings["spare"])
     started = time.monotonic()
     await controller.succeed(f"nix-store --store daemon --realise {steered} {STEER}", timeout=600)
-    built = (await controller.succeed(f"cat {steered_out}")).stdout.strip()
+    built = (await controller.files.read_text(steered_out)).strip()
     assert built == "steered", built
     [launched] = [one for one in await pool_instances(controller) if one["id"] not in before]
     builder = await cloud.wait_running(launched["id"])

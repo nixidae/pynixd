@@ -58,7 +58,7 @@ async def _plan(cp: Machine, settings: Mapping[str, str], feature: str, name: st
         f' requiredSystemFeatures = [ {nix_string(feature)} "recursive-nix" ]; }}'
     )
     out = (await as_tester(cp, f"nix-build --no-out-link --expr {shlex.quote(expression)}", timeout=900)).strip()
-    last = (await cp.succeed(f"cat {out}")).stdout.strip()
+    last = (await cp.files.read_text(out)).strip()
     if not last.endswith(f"-{name}-{LENGTH}.drv"):
         raise MachineError(f"[cp] {name}: the planner's output names {last!r}, not the last derivation of its chain")
     await cp.succeed(f"nix-store --verify-path {shlex.quote(last)}")

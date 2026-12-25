@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Final
 
+from vivarium_runner import FileKind
+
 if TYPE_CHECKING:
     from vivarium_runner import Machine, Machines
 
@@ -28,7 +30,7 @@ async def test(vms: Machines) -> None:
         )
     ).returncode
     await vm.execute("journalctl --unit bench-pynixd --output cat > /artifacts/pynixd.log")
-    print((await vm.succeed("cat /artifacts/reapi.jsonl")).stdout)
+    print((await vm.files.read_text("/artifacts/reapi.jsonl")).rstrip("\n"))
     if rc != 0:
         raise RuntimeError((await vm.execute("tail -n 60 /artifacts/reapi.log")).stdout)
 
@@ -36,7 +38,7 @@ async def test(vms: Machines) -> None:
 async def _daemon(vm: Machine, *, nix: str, runner: str, toolchain: str, jobs: int) -> None:
     await vm.succeed("chmod 0777 /artifacts")
     await vm.succeed(f"mkfs.ext4 -q -F {DISK} && mkdir -p {MOUNT} /run/bench && mount {DISK} {MOUNT}")
-    await vm.succeed(f"mkdir -p {MOUNT}/pynixd")
+    await vm.files.make_directory(f"{MOUNT}/pynixd")
     config = json.dumps(
         {
             "stores": {
@@ -67,5 +69,5 @@ async def _daemon(vm: Machine, *, nix: str, runner: str, toolchain: str, jobs: i
         "--setenv PYNIXD_CONFIG=/run/bench/pynixd.json --setenv PYNIXD_LOG_LEVEL=INFO "
         "/run/current-system/sw/bin/pynixd daemon"
     )
-    await vm.wait_until_succeeds("test -S /run/bench/reapi.sock", timeout=60)
+    await vm.files.wait("/run/bench/reapi.sock", FileKind.SOCKET, timeout=60)
     await vm.succeed(f"nix copy --no-check-sigs --to unix:///run/bench/pynixd.sock {runner} {toolchain}", timeout=900)

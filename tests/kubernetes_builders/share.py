@@ -109,7 +109,7 @@ async def timed(api: kr8s.asyncio.Api, since: float) -> tuple[dict[str, list[flo
 
 
 async def uptime(cp: Machine) -> float:
-    return float((await cp.succeed("cat /proc/uptime")).stdout.split()[0])
+    return float((await cp.files.read_text("/proc/uptime")).split()[0])
 
 
 async def build(cp: Machine, settings: Any, kind: str) -> tuple[int, float]:  # Any: a test's settings
@@ -163,8 +163,8 @@ async def test(vms: Machines) -> None:
             built, took = await build(cp, settings, kind)
         else:
             await anyio.sleep(ALONE_SECONDS)
-        await cp.succeed(f"systemctl stop {unit}")
-        watched = [json.loads(line) for line in (await cp.succeed(f"cat {log}")).stdout.splitlines()]
+        await cp.units.stop(unit, wait=120)
+        watched = [json.loads(line) for line in (await cp.files.read_text(log)).splitlines()]
         held = [row["builds"] for row in watched]
         room = [row["builds"] + max(0, row["available"] - settings["floorMb"]) for row in watched]
         hurt = await harmed(api, before)

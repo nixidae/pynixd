@@ -53,6 +53,6 @@ async def test(vms: Machines) -> None:
         print(f"[test] an exec in the DaemonSet's pod runs in {said.stdout.decode().strip()}")
     scopes = (await cp.succeed("find /sys/fs/cgroup -name builds -type d")).stdout.split()
     for scope in scopes:
-        print(f"[test] {scope} memory.max {(await cp.succeed(f'cat {scope}/memory.max')).stdout.strip()}")
+        print(f"[test] {scope} memory.max {(await cp.files.read_text(f'{scope}/memory.max')).strip()}")
     if len(scopes) < 1 + len(settings["daemonSets"]):
         raise AssertionError(f"a builder with a memory floor has no cgroup for its builds: {scopes}")

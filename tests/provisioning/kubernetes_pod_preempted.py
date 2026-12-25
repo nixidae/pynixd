@@ -52,7 +52,7 @@ async def running_build_pod(api: kr8s.asyncio.Api) -> APIObject:
 
 async def ordinary_pod(cp: Machine, api: kr8s.asyncio.Api, cpu: int, busybox: str) -> Pod:
     """A pod of the default priority that requests *cpu* millicores, on the build pods' image and store."""
-    config = json.loads((await cp.succeed("cat /etc/pynixd/pynixd.json")).stdout)
+    config = json.loads(await cp.files.read_text("/etc/pynixd/pynixd.json"))
     template = config["provisioning"]["kubernetes"]["templates"]["buildpod"]["pod"]["spec"]
     store: dict[str, Any] = next(v for v in template["volumes"] if v["name"] == "nix-store")  # Any: a pod volume
     container = template["containers"][0]
@@ -113,5 +113,5 @@ async def test(vms: Machines) -> None:
     print(f"[test] nix-store --realise exited {code}:\n{stderr}")
     assert code == 0, stderr
     assert PREEMPTED in stderr and "queued again" in stderr, stderr
-    assert (await cp.succeed(f"cat {out}")).stdout.strip() == "built"
+    assert (await cp.files.read_text(out)).strip() == "built"
     print("[test] the build ran again once there was room, and finished")

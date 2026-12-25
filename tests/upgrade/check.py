@@ -96,7 +96,7 @@ async def handover(vm: Machine, builder: Machine, settings: Mapping[str, str], p
     # 5: the old process ends once its work does, and the unit stays with the new main.
     if await until(lambda: _gone(vm, old), 60) is None:
         problems.append(f"the old process {old} still runs after its build")
-    state = (await vm.succeed("systemctl show -P ActiveState pynixd.service")).stdout.strip()
+    state = (await vm.units.info("pynixd.service"))["ActiveState"]
     if state != "active" or await main_pid(vm, "pynixd.service") != new:
         problems.append(f"after the drain the unit is {state} with main {await main_pid(vm, 'pynixd.service')}")
 
@@ -251,7 +251,7 @@ async def rollout(vm: Machine, _builder: Machine, _settings: Mapping[str, str], 
             problems.append(f"switch to {name} exited {done.returncode}")
         if await until(lambda old=old: _moved(vm, old), 60) is None:
             problems.append(f"the main pid did not move on the switch to {name}")
-    state = (await vm.succeed("systemctl show -P ActiveState pynixd.service")).stdout.strip()
+    state = (await vm.units.info("pynixd.service"))["ActiveState"]
     if state != "active":
         problems.append(f"after the rollout the unit is {state}")
     if not await vm.units.messages("pynixd", "no pynixd answers on"):
@@ -264,7 +264,7 @@ async def rollout(vm: Machine, _builder: Machine, _settings: Mapping[str, str], 
 async def _moved(vm: Machine, pid: str) -> bool:
     """A new main pid that is up: the fallback restart runs after the switch has returned."""
     current = await main_pid(vm, "pynixd.service")
-    state = (await vm.succeed("systemctl show -P ActiveState pynixd.service")).stdout.strip()
+    state = (await vm.units.info("pynixd.service"))["ActiveState"]
     return current not in ("0", pid) and state == "active"
 
 

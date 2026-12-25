@@ -101,4 +101,4 @@ async def valid(vm: Machine, path: str) -> bool:
 
 
 async def main_pid(vm: Machine, unit: str) -> str:
-    return (await vm.succeed(f"systemctl show -P MainPID {unit}")).stdout.strip()
+    return (await vm.units.info(unit))["MainPID"]

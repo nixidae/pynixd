@@ -133,8 +133,8 @@ async def test(vms: Machines) -> None:
         code, seconds, stderr = await eat(cp, settings, kind)
         # What the kernel and the kubelet do next: an eviction comes at the kubelet's next 10 s look.
         await anyio.sleep(15)
-        await cp.succeed(f"systemctl stop {unit}")
-        watched = [json.loads(line) for line in (await cp.succeed(f"cat {WATCH}-{kind}")).stdout.splitlines()]
+        await cp.units.stop(unit, wait=120)
+        watched = [json.loads(line) for line in (await cp.files.read_text(f"{WATCH}-{kind}")).splitlines()]
         kills = int((await cp.succeed("grep oom_kill /proc/vmstat")).stdout.split()[1]) - kills
         hurt = await harmed(api, before)
         again: float | str

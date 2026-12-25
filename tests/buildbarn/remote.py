@@ -89,7 +89,7 @@ async def build(vm: Machine, settings: Mapping[str, str], job: str) -> tuple[int
 
 
 async def counts(vm: Machine, out: str) -> tuple[int, int, int]:
-    log = (await vm.succeed(f"cat {out}/siso.log")).stdout
+    log = (await vm.files.read_text(f"{out}/siso.log")).rstrip("\n")
     found = SUMMARY.search(log)
     if found is None:
         raise AssertionError(f"no step summary in Siso's log:\n{log}")
@@ -120,14 +120,14 @@ async def test(vms: Machines) -> None:
     if second != (0, 0, 1):
         raise AssertionError(f"the second derivation did not hit Buildbarn's cache: {second}")
 
-    await vm.succeed("systemctl stop buildbarn-frontend.service")
+    await vm.units.stop("buildbarn-frontend.service", wait=120)
     rc, _, err = await build(vm, vms.settings, "unreachable")
     if rc == 0:
         raise AssertionError("a build succeeded with the frontend stopped: the step ran somewhere else")
     print("[test] with the frontend stopped, the build fails")
 
     # A socket missing at boot must not take ordinary builds down with it.
-    await vm.succeed(f"rm -f {FRONTEND_SOCKET}")
+    await vm.files.remove(FRONTEND_SOCKET)
     rc, _, err = await as_tester(vm, f"nix-build --no-out-link --expr {shlex.quote(plain(vms.settings))}")
     if rc != 0:
         raise AssertionError(f"an ordinary build failed with the frontend socket missing:\n{err}")

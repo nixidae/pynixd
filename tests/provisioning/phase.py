@@ -38,7 +38,7 @@ async def test(vms: Machines) -> None:
     drv, out = await feature_drv(controller, settings, "provisioned", "echo provisioned > $out")
     started = time.monotonic()
     await as_tester(controller, f"nix-store --realise {drv}", timeout=600)
-    built = (await controller.succeed(f"cat {out}")).stdout.strip()
+    built = (await controller.files.read_text(out)).strip()
     print(f"[test] {out} built in {time.monotonic() - started:.0f} s: {built}")
 
     [launched] = await pool_instances(controller)

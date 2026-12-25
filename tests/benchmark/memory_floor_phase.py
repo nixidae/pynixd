@@ -82,7 +82,7 @@ async def _run(vm: Machine, script: str, variant: str, scenario: str, *, swap: b
     )
     if done.returncode != 0:
         raise AssertionError(f"{name} exited {done.returncode}: {done.stderr}{done.stdout}")
-    report: dict[str, Any] = json.loads((await vm.succeed(f"cat {out}")).stdout)
+    report: dict[str, Any] = json.loads(await vm.files.read_text(out))
     shown = {key: report[key] for key in SHOWN}
     print(json.dumps({"swap": swap, "host_load": round(os.getloadavg()[0]), **shown}))
     return report

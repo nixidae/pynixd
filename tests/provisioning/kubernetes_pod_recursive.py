@@ -60,7 +60,7 @@ async def _realise(
         f"{attrs} }}"
     )
     out = (await as_tester(cp, f"nix-build --no-out-link --expr {shlex.quote(expression)}", timeout=600)).strip()
-    said, named = (await cp.succeed(f"cat {out}")).stdout.split()
+    said, named = (await cp.files.read_text(out)).split()
     return out, said, named
 
 

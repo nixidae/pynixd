@@ -152,10 +152,10 @@ def summary(values: list[float]) -> str:
 async def test(vms: Machines) -> None:
     cp, settings = vms.cp, vms.settings
     await cp.units.wait("pynixd.service")
-    config = json.loads((await cp.succeed("cat /etc/pynixd/pynixd.json")).stdout)
+    config = json.loads(await cp.files.read_text("/etc/pynixd/pynixd.json"))
     image = config["provisioning"]["kubernetes"]["templates"]["buildpod"]["pod"]["spec"]["containers"][0]["image"]
-    run = (await cp.succeed("cat /proc/sys/kernel/random/uuid")).stdout.strip()
-    load = (await cp.succeed("cat /proc/loadavg")).stdout.strip()
+    run = (await cp.files.read_text("/proc/sys/kernel/random/uuid")).strip()
+    load = (await cp.files.read_text("/proc/loadavg")).strip()
 
     floors = await floor(vms, image, settings["busybox"])
     for label, pods in floors.items():

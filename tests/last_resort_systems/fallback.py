@@ -9,7 +9,7 @@ from vivarium_runner import Machines
 async def test(vms: Machines) -> None:
     controller, builder, hub, settings = vms.controller, vms.builder, vms.hub, vms.settings
     gone = await registrations(controller, "reverse_builder_disconnected")
-    await builder.succeed("systemctl stop pynixd.service")
+    await builder.units.stop("pynixd.service", wait=120)
     await wait_for(controller, "reverse_builder_disconnected", gone)
 
     out = await build_emulated(controller, settings, "on-hub")
@@ -28,7 +28,7 @@ async def test(vms: Machines) -> None:
     assert not await valid(builder, out), "the stopped builder built it"
     print("[test] with neither store the local store built the emulated system")
 
-    await builder.succeed("systemctl start pynixd.service")
+    await builder.units.start("pynixd.service", wait=120)
     added = await registrations(controller, "reverse_store_added")
     await wait_for(controller, "reverse_store_added", added)
     out = await build_emulated(controller, settings, "returned")

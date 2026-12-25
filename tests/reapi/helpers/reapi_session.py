@@ -19,7 +19,7 @@ class Session:
     async def build(self, name: str, files: dict[str, str], *, extra: str = "", cc: str = "") -> CommandResult:
         tree = f"/root/trees/{name}"
         vm = self.pynixd.vm
-        await vm.succeed(f"mkdir -p {tree}")
+        await vm.files.make_directory(tree)
         where = " ".join(sorted({f"{tree}/{file}".rpartition("/")[0] for file in files}))
         writes = "".join(f"cat > {tree}/{file} <<'C'\n{text}C\n" for file, text in files.items())
         await vm.succeed(f"mkdir -p {where}\n{writes}")
@@ -49,5 +49,7 @@ class Session:
         built = await self.build(name, files, extra=extra)
         if built.returncode != 0:
             raise RuntimeError(built.stdout + built.stderr)
-        text = (await self.pynixd.vm.succeed(f"cat {self.pynixd.store}{built.stdout.strip()}/compiles.json")).stdout
+        text = (
+            await self.pynixd.vm.files.read_text(f"{self.pynixd.store}{built.stdout.strip()}/compiles.json")
+        ).rstrip("\n")
         return {name.removeprefix("obj/") for name, cached in json.loads(text).items() if not cached}

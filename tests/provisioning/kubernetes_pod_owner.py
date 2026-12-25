@@ -28,7 +28,7 @@ SCRIPT = "${bb}/bin/sleep 600; echo built > $out"
 
 async def _stand_in(cp: Machine, busybox: str, api: kr8s.asyncio.Api) -> Pod:
     """A pod on the build pods' image and store that sleeps: central's pod, for the garbage collector."""
-    config = json.loads((await cp.succeed("cat /etc/pynixd/pynixd.json")).stdout)
+    config = json.loads(await cp.files.read_text("/etc/pynixd/pynixd.json"))
     template = config["provisioning"]["kubernetes"]["templates"]["buildpod"]["pod"]["spec"]
     store: dict[str, Any] = next(v for v in template["volumes"] if v["name"] == "nix-store")  # Any: a pod volume
     pod = Pod(
@@ -58,10 +58,11 @@ async def _stand_in(cp: Machine, busybox: str, api: kr8s.asyncio.Api) -> Pod:
 
 async def _restart(cp: Machine, environment: str | None) -> None:
     if environment is None:
-        await cp.succeed(f"rm -f {DROP_IN}")
+        await cp.files.remove(DROP_IN)
     else:
         await cp.succeed(f"mkdir -p {DROP_IN.rsplit('/', 1)[0]} && printf '[Service]\\n{environment}\\n' > {DROP_IN}")
-    await cp.succeed("systemctl daemon-reload && systemctl restart pynixd.service")
+    await cp.units.daemon_reload()
+    await cp.units.restart("pynixd.service", wait=120)
     await cp.units.wait("pynixd.service")
 
 

@@ -26,7 +26,7 @@ async def test(vms: Machines) -> None:
     )
     started = time.monotonic()
     await as_tester(cp, f"nix-store --realise {drv}", timeout=600)
-    built = (await cp.succeed(f"cat {out}")).stdout.strip()
+    built = (await cp.files.read_text(out)).strip()
     print(f"[test] {out} built in {time.monotonic() - started:.0f} s, under kernel {built}; the node runs {node}")
     assert built, "the build wrote no kernel release"
     assert built != node, f"the build ran under the node's kernel {node}, not in the build VM"

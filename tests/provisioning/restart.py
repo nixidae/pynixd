@@ -8,6 +8,7 @@ machine. A build asked after the restart launches a machine of its own.
 from __future__ import annotations
 
 import json
+import signal
 import time
 
 from cloud_helpers import exists, feature_drv, pool_instances, rows, until
@@ -38,7 +39,7 @@ async def test(vms: Machines) -> None:
     await until(building, 300)
     [live] = [one for one in await pool_instances(controller) if one["state"] == "running"]
     killed = time.monotonic()
-    await controller.succeed("systemctl kill --signal=KILL pynixd.service")
+    await controller.units.kill("pynixd.service", signal.SIGKILL)
     print(f"[test] pynixd killed while {live['id']} builds")
 
     await cloud.wait_ended(live["id"], timeout=180)
@@ -50,12 +51,12 @@ async def test(vms: Machines) -> None:
     await until(orphan_ended, 60)
     await until(lambda: exists(controller, "/tmp/orphan.rc"), 120)
     print(
-        f"[test] the client asked before the kill exited {(await controller.succeed('cat /tmp/orphan.rc')).stdout.strip()}"
+        f"[test] the client asked before the kill exited {(await controller.files.read_text('/tmp/orphan.rc')).strip()}"
     )
 
     drv, out = await feature_drv(controller, vms.settings, "provisioned-after-restart", "echo after > $out")
     await as_tester(controller, f"nix-store --realise {drv}", timeout=600)
-    assert (await controller.succeed(f"cat {out}")).stdout.strip() == "after"
+    assert (await controller.files.read_text(out)).strip() == "after"
     newest = (await rows(controller))[-1]
     assert newest["storeId"] is not None, newest
     print(f"[test] a build after the restart launched {newest['id']} and built {out}")

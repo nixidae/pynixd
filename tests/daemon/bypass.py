@@ -25,9 +25,10 @@ async def test(vms: Machines) -> None:
     probe = PROBE.format(busybox=vms.settings["busybox"])
     far = FAR.format(busybox=vms.settings["busybox"])
     # The socket too: it would start pynixd again for the request.
-    await vm.succeed("systemctl stop pynixd.socket pynixd.service")
+    await vm.units.stop("pynixd.socket", wait=120)
+    await vm.units.stop("pynixd.service", wait=120)
     try:
-        state = (await vm.succeed("systemctl is-active nix-daemon-upstream.socket")).stdout.strip()
+        state = await vm.units.state("nix-daemon-upstream.socket")
         done = await vm.execute(f"su - tester -c {probe!r}")
         print(f"[test] pynixd stopped, nix-daemon-upstream.socket {state}: exit {done.returncode}")
         if done.returncode == 0:
@@ -37,7 +38,8 @@ async def test(vms: Machines) -> None:
         if done.returncode == 0:
             raise AssertionError(f"a request over ssh-ng succeeded with pynixd stopped: {done}")
     finally:
-        await vm.succeed("systemctl start pynixd.socket pynixd.service")
+        await vm.units.start("pynixd.socket", wait=120)
+        await vm.units.start("pynixd.service", wait=120)
     await vm.units.wait("pynixd.service")
     print(f"[test] pynixd started again: {(await as_tester(vm, probe)).strip()}")
     print(f"[test] and over ssh-ng: {(await as_tester(vms.client, far)).strip()}")

@@ -88,7 +88,7 @@ async def _decode(vms: Machines) -> None:
 
     command = f"cd /work && python tests/benchmark/stream_decode.py {ACTIVITIES} {ROUNDS} > /artifacts/decode.log 2>&1"
     rc = (await vm.execute(command, timeout=TIMEOUT, label="decode benchmark")).returncode
-    print(f"[benchmark] decode exit {rc}\n{(await vm.succeed('cat /artifacts/decode.log')).stdout.strip()}")
+    print(f"[benchmark] decode exit {rc}\n{(await vm.files.read_text('/artifacts/decode.log')).strip()}")
     if rc != 0:
         raise AssertionError(f"decode benchmark exited {rc}")
 
@@ -113,7 +113,7 @@ async def _raw(vms: Machines) -> None:
         "> /artifacts/raw.log 2>&1"
     )
     rc = (await vm.execute(command, timeout=TIMEOUT, label="raw ops")).returncode
-    print(f"[benchmark] raw exit {rc}\n{(await vm.succeed('cat /artifacts/raw.log')).stdout.strip()}")
+    print(f"[benchmark] raw exit {rc}\n{(await vm.files.read_text('/artifacts/raw.log')).strip()}")
     if rc != 0:
         raise AssertionError(f"raw ops benchmark exited {rc}")
 
@@ -214,7 +214,7 @@ async def _profile(vms: Machines) -> None:
             "> /artifacts/profile_pump.log 2>&1"
         )
         rc = (await vm.execute(pump, timeout=TIMEOUT, label="profile pump")).returncode
-        print((await vm.succeed("cat /artifacts/profile_pump.log")).stdout.strip())
+        print((await vm.files.read_text("/artifacts/profile_pump.log")).strip())
         if rc != 0:
             raise AssertionError(f"profile pump exited {rc}")
 
@@ -224,7 +224,7 @@ async def _profile(vms: Machines) -> None:
             "systemctl stop profiled-pynixd; "
             "for _ in $(seq 1 50); do [ -f /artifacts/profile.txt ] && break; sleep 0.2; done"
         )
-        profile = (await vm.succeed("cat /artifacts/profile.txt")).stdout
+        profile = (await vm.files.read_text("/artifacts/profile.txt")).rstrip("\n")
         print("[benchmark] pynixd profile (top):\n" + "\n".join(profile.splitlines()[:60]))
         lines = profile.splitlines()
         for index, line in enumerate(lines):
@@ -467,7 +467,7 @@ async def _growth(vms: Machines) -> None:
             "> /artifacts/growth.log 2>&1"
         )
         rc = (await vm.execute(command, timeout=TIMEOUT, label="growth benchmark")).returncode
-        print(f"[benchmark] growth exit {rc}\n{(await vm.succeed('cat /artifacts/growth.log')).stdout.strip()}")
+        print(f"[benchmark] growth exit {rc}\n{(await vm.files.read_text('/artifacts/growth.log')).strip()}")
         if rc != 0:
             raise AssertionError(f"growth benchmark exited {rc}")
     finally:

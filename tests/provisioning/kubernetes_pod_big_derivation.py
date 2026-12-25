@@ -29,4 +29,4 @@ async def test(vms: Machines) -> None:
     print(f"[test] nix-store --realise exited {code}:\n{stderr}")
     assert code == 0, stderr
     assert "retrying" not in stderr, f"the build pod refused it, and another store built it:\n{stderr}"
-    assert int((await cp.succeed(f"cat {out}")).stdout) == BIG
+    assert int((await cp.files.read_text(out)).rstrip("\n")) == BIG

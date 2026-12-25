@@ -77,7 +77,7 @@ async def last_referenced(cp: Machine, settings: Mapping[str, str], path: str) -
 
 async def fallback(cp: Machine, settings: Mapping[str, str], out: str, large: str) -> None:
     """With central down, the bucket answers alone."""
-    await cp.succeed("systemctl stop pynixd.service")
+    await cp.units.stop("pynixd.service", wait=120)
     try:
         log = await substitute(cp, settings, "/var/lib/client-fallback", (out, large))
         # Nix names a store by its URI without the parameters.
@@ -88,7 +88,7 @@ async def fallback(cp: Machine, settings: Mapping[str, str], out: str, large: st
         assert int(size) == LARGE_BYTES, size
         print("[test] with central down, the bucket served both paths")
     finally:
-        await cp.succeed("systemctl start pynixd.service")
+        await cp.units.start("pynixd.service", wait=120)
         await cp.units.wait("pynixd.service")
 
 
@@ -118,7 +118,7 @@ async def test(vms: Machines) -> None:
     assert any(drv in line for line in started), f"no pod built {drv}"
     bucket = bool(settings["fallbackStore"])
     for path in (marker, large, out):
-        on_disk = (await cp.execute(f"test -e {settings['centralRoot']}{path}")).returncode == 0
+        on_disk = await cp.files.exists(f"{settings['centralRoot']}{path}")
         assert on_disk != bucket, f"{path}: on central's disk {on_disk}, central keeps a bucket {bucket}"
 
     # The access time has a resolution of one second: a substitution in the same second would not move it.
@@ -126,7 +126,7 @@ async def test(vms: Machines) -> None:
     await anyio.sleep(1.1)
     log = await substitute(cp, settings, "/var/lib/client-central", (out,))
     assert "from 'ssh-ng://" in log, log
-    assert (await cp.succeed(f"cat /var/lib/client-central{out}")).stdout.strip() == f"{TEXT} {LARGE_BYTES}"
+    assert (await cp.files.read_text(f"/var/lib/client-central{out}")).strip() == f"{TEXT} {LARGE_BYTES}"
 
     async def touched() -> bool:
         return await last_referenced(cp, settings, out) > before

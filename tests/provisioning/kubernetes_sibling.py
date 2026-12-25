@@ -23,7 +23,7 @@ async def test(vms: Machines) -> None:
     await cp.units.wait("pynixd.service")
     drv, out = await feature_drv(cp, settings, "sibling", SCRIPT, settings["siblingFeature"])
     await as_tester(cp, f"nix-store --realise {drv}", timeout=300)
-    cmdline, pid, _header, _columns, *devices = (await cp.succeed(f"cat {out}")).stdout.splitlines()
+    cmdline, pid, _header, _columns, *devices = (await cp.files.read_text(out)).splitlines()
     interfaces = [line.split(":")[0].strip() for line in devices]
     print(f"[test] pid 1 in the sandbox: {cmdline}; the builder's pid: {pid}; interfaces: {interfaces}")
     assert "pynixd_store.builder.sibling run" in cmdline, cmdline
