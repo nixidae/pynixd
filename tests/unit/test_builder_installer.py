@@ -58,6 +58,26 @@ def test_a_ticket_s_plugins_reach_the_local_store() -> None:
     assert _local(install.pynixd_conf(False, settings.initiator)).derivation_plugins == ()
 
 
+def test_a_ticket_s_deferred_optimise_reaches_the_local_store() -> None:
+    on = install.builder_settings(JoinTicket(token="t", deferred_optimise=True))
+    assert _local(install.pynixd_conf(False, on.initiator, deferred_optimise=on.deferred_optimise)).deferred_optimise
+    off = install.builder_settings(JoinTicket(token="t"))
+    assert not _local(
+        install.pynixd_conf(False, off.initiator, deferred_optimise=off.deferred_optimise)
+    ).deferred_optimise
+
+
+def test_the_installer_reads_the_ticket_the_initiator_names(tmp_path: Path) -> None:
+    """A provider's bootstrap writes the ticket before the installer runs, so its store settings need no flag."""
+    path = tmp_path / "join-ticket.json"
+    path.write_text(JoinTicket(token="t", deferred_optimise=True).text())
+    ticket = install.initiator_ticket({"join_ticket": str(path)})
+    assert ticket is not None
+    assert ticket.deferred_optimise
+    assert install.initiator_ticket({}) is None
+    assert install.initiator_ticket({"join_ticket": str(tmp_path / "missing.json")}) is None
+
+
 def _local(conf: dict[str, object]) -> LocalSocketStoreSpec:  # object: JSON, which `PynixdSettings` parses
     local = PynixdSettings.model_validate_json(json.dumps(conf)).stores["local"]
     assert isinstance(local, LocalSocketStoreSpec)

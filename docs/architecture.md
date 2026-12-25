@@ -115,7 +115,7 @@ this table to the declarations.
 | `lower_store` | an immutable store under this one, whose files stay where they are; no daemon |
 | `bucket` | each path's NAR and narinfo in a binary cache, and no file here; no daemon, no local build |
 | `seed` | another Nix store whose paths this one takes in when a read names one |
-| `deferred_optimise` | with `auto-optimise-store`, each built output linked after its build answers |
+| `deferred_optimise` | with `auto-optimise-store`, each built output linked after its build answers; a provisioning pool gives it to its builders, and `pynixd state --federated` shows each pass |
 | `managed` | at `true`: pynixd serves a store at `/` itself, with no daemon |
 | `read_only` | a read-only store; `immutable` when its storage cannot change |
 | `build_vm` | sandboxed builds in a libkrun microVM |

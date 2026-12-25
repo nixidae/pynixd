@@ -144,6 +144,7 @@ class Provisioner:
         }
         """By pool, the plugin specs its tickets carry, as the installer reads them."""
         self._fetch_fixed_inputs_from = {pool.name: pool.fetch_fixed_inputs_from for pool in settings.pools}
+        self._deferred_optimise = {pool.name: pool.deferred_optimise for pool in settings.pools}
         self.owner = settings.owner or socket.gethostname()
         self._wake = anyio.Event()
         self._idle_since: dict[str, float] = {}
@@ -473,10 +474,11 @@ class Provisioner:
             system_features=sorted(pool.features),
             max_jobs=pool.slots,
             derivation_plugins=self._plugins[pool_name],
+            deferred_optimise=self._deferred_optimise[pool_name],
         )
         tags = {OWNER_TAG: self.owner, INSTANCE_TAG: instance_id, POOL_TAG: pool_name}
         try:
-            machine = await provider.launch(self._templates[pool_name], tags, ticket.model_dump_json())
+            machine = await provider.launch(self._templates[pool_name], tags, ticket.text())
         except NoCapacity as error:
             log.info("provisioning_no_capacity", pool=pool_name, error=str(error))
             await self._tables.ended(instance_id, EndReason.NO_CAPACITY, at_ms=self._ms())

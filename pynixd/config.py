@@ -1586,6 +1586,10 @@ class ProvisioningPoolSettings(BaseModel):
     fetch_fixed_inputs_from: int | None = Field(default=None, ge=0)
     """NAR bytes from which a machine of the pool downloads a fixed-output input itself, not from pynixd; ``None``:
     never. It becomes :attr:`StoreSpecBase.fetch_fixed_inputs_from` of each machine's store."""
+    deferred_optimise: bool = False
+    """Each machine's store links its built outputs after the build answers
+    (:attr:`LocalSocketStoreSpec.deferred_optimise`). The join ticket carries it, and the installer reads it there. A
+    template's installer must know the field when it is on."""
     pressure_wait: float = Field(default=60.0, ge=0)
     """Seconds a build that a busy store holds must wait before it counts as demand. A build that no
     store can take counts at once."""

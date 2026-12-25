@@ -49,6 +49,15 @@ class JoinTicket(BaseModel):
     derivation_plugins: list[dict[str, Any]] = []  # Any: `DerivationPluginSpec`'s JSON, which the installer passes on
     """The pool's plugins, for the same machine set-up: the builder's store loads them. The ticket keeps them as
     JSON, so that this module stays free of pynixd's configuration and the installer of pydantic models."""
+    deferred_optimise: bool = False
+    """The pool's :attr:`ProvisioningPoolSettings.deferred_optimise`: the installer reads it from the ticket file and
+    sets the builder's store. The controller sends it only when on (:meth:`text`)."""
+
+    def text(self) -> str:
+        """The ticket as a builder reads it. :attr:`deferred_optimise` stays out when off: an installer older than the
+        field forbids an unknown key, and a pool that does not use it then sets up an old builder too. Not
+        ``exclude_defaults``: the EC2 bootstrap reads ``system_features`` even when it is empty."""
+        return self.model_dump_json(exclude=None if self.deferred_optimise else {"deferred_optimise"})
 
 
 class Lease(BaseModel):

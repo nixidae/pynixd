@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import itertools
+import json
 import os
 from typing import TYPE_CHECKING
 
@@ -100,6 +101,7 @@ class _World:
         features: list[str] | None = None,
         derivation_plugins: list[BuiltinPluginSpec] | None = None,
         fetch_fixed_inputs_from: int | None = None,
+        deferred_optimise: bool = False,
     ) -> None:
         self.db = db
         self.records = InstanceState(db)
@@ -121,6 +123,7 @@ class _World:
                     derivation_plugins=derivation_plugins or [],
                     mandatory_features=mandatory_features or [],
                     fetch_fixed_inputs_from=fetch_fixed_inputs_from,
+                    deferred_optimise=deferred_optimise,
                     pressure_wait=60.0,
                     max_instances=2,
                     idle_seconds=60.0,
@@ -601,6 +604,29 @@ async def test_a_builder_fetches_fixed_inputs_as_its_pool_says(tmp_path: Path) -
 
     assert joined is not None
     assert joined.fetch_fixed_inputs_from == 1 << 20
+
+
+@pytest.mark.parametrize("deferred", [True, False])
+async def test_a_ticket_carries_deferred_optimise_only_when_its_pool_turns_it_on(
+    tmp_path: Path, deferred: bool
+) -> None:
+    """An installer older than the field forbids an unknown key, so a pool without it sends a ticket without it."""
+    layout = StoreLayout.chroot(tmp_path)
+    os.close(open_local_store(layout, {}, "2.35.0"))
+    db = await LocalStoreDB.open(layout)
+    store = MockStore("local", feature_matrix={"x86_64-linux": set()})
+    ctx = PynixdContext(settings=PynixdSettings(), _stores={LOCAL_STORE_ID: store})
+    ctx.scheduler = scheduler = Scheduler(ctx)
+    async with db:
+        world = _World(db, scheduler, _Provider(), deferred_optimise=deferred)
+        scheduler.add_dynamic_feature("aarch64-linux")
+        await world.wait_for("1")
+        await world.provisioner.step()
+        [launched] = world.provider.machines_.values()
+
+    user_data = json.loads(world.provider.user_data[launched.provider_id])
+    assert ("deferred_optimise" in user_data) is deferred
+    assert world.ticket(launched.provider_id).deferred_optimise is deferred
 
 
 def test_a_pools_plugins_add_their_features_and_appear_once() -> None:

@@ -152,12 +152,15 @@ def pynixd_conf(
     reverse_initiator: dict[str, object] | None = None,  # object: JSON, which `ReverseInitiatorSettings` parses
     derivation_plugins: list[object] | None = None,  # object: JSON, which `DerivationPluginSpec` parses
     gc: StoreGc | None = None,
+    *,
+    deferred_optimise: bool = False,
 ) -> dict[str, object]:  # object: JSON, which `PynixdSettings` parses
     """pynixd on the daemon socket, serving the machine's store `/` with no daemon under it.
 
     With *gha_cache*, also the job's GitHub Actions cache, from `GHA_CACHE_CREDENTIALS`. With
     *reverse_initiator*, the machine is a builder: pynixd dials a controller and registers this store.
-    With *derivation_plugins*, the store loads them. With *gc*, the store collects its garbage.
+    With *derivation_plugins*, the store loads them. With *gc*, the store collects its garbage. With
+    *deferred_optimise*, the store links a built output after its build answers.
     """
     local: dict[str, object] = {
         "type": "local-socket",
@@ -172,6 +175,8 @@ def pynixd_conf(
         local["gc_target_usage"] = gc.target_usage
         # Without it pynixd plans and refuses every pass, and the volume fills.
         local["gc_allow_execute"] = True
+    if deferred_optimise:
+        local["deferred_optimise"] = True
     stores: dict[str, object] = {"local": local}
     if gha_cache:
         stores["gha-cache"] = {"type": "gha-cache", "credentials_file": str(GHA_CACHE_CREDENTIALS)}
@@ -218,6 +223,7 @@ class BuilderSettings:
     initiator: dict[str, object]  # object: JSON, which `ReverseInitiatorSettings` parses
     extra_conf: str
     derivation_plugins: list[object]  # object: JSON, which `DerivationPluginSpec` parses
+    deferred_optimise: bool = False
 
 
 def builder_settings(ticket: JoinTicket) -> BuilderSettings:
@@ -226,7 +232,18 @@ def builder_settings(ticket: JoinTicket) -> BuilderSettings:
     if ticket.max_jobs is not None:
         initiator["max_jobs"] = ticket.max_jobs
     extra = f"extra-system-features = {' '.join(ticket.system_features)}\n" if ticket.system_features else ""
-    return BuilderSettings(initiator, extra, list(ticket.derivation_plugins))
+    return BuilderSettings(initiator, extra, list(ticket.derivation_plugins), ticket.deferred_optimise)
+
+
+def initiator_ticket(initiator: dict[str, object]) -> JoinTicket | None:  # object: JSON, as `builder_settings`
+    """The join ticket *initiator* names, which a provider's bootstrap writes before the installer runs.
+
+    ``None`` when it names none, or the file is missing: such a builder never registers, and fails there.
+    """
+    path = initiator.get("join_ticket")
+    if not isinstance(path, str) or not Path(path).is_file():
+        return None
+    return JoinTicket.model_validate_json(Path(path).read_text())
 
 
 def open_sealed_ticket(environ: dict[str, str]) -> JoinTicket:
@@ -352,6 +369,8 @@ def install(
     derivation_plugins: list[object] | None = None,  # object: JSON, which `DerivationPluginSpec` parses
     gc: StoreGc | None = None,
     spot_notice: bool = False,
+    *,
+    deferred_optimise: bool = False,
 ) -> None:
     if idle_poweroff is not None and DARWIN:
         raise SystemExit("pynixd-install: --idle-poweroff needs systemd")
@@ -382,7 +401,9 @@ def install(
             builder=reverse_initiator is not None,
         ),
     )
-    conf = pynixd_conf(gha_cache is not None, reverse_initiator, derivation_plugins, gc)
+    conf = pynixd_conf(
+        gha_cache is not None, reverse_initiator, derivation_plugins, gc, deferred_optimise=deferred_optimise
+    )
     _write(PYNIXD_CONF, json.dumps(conf, indent=2) + "\n")
     DAEMON_SOCKET.parent.mkdir(parents=True, exist_ok=True)
     if DARWIN:
@@ -468,6 +489,10 @@ def main() -> None:
         settings = builder_settings(ticket)
         reverse_initiator, plugins = settings.initiator, settings.derivation_plugins
         extra = settings.extra_conf + extra
+        deferred_optimise = settings.deferred_optimise
+    else:
+        ticket = None if reverse_initiator is None else initiator_ticket(reverse_initiator)
+        deferred_optimise = ticket is not None and ticket.deferred_optimise
     gc = store_gc(args.gc_max_age, args.gc_target_usage, args.gc_high_watermark)
     install(
         Bundle.read(ROOT),
@@ -479,6 +504,7 @@ def main() -> None:
         plugins,
         gc,
         args.spot_notice,
+        deferred_optimise=deferred_optimise,
     )
 
 
