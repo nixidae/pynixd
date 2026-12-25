@@ -1822,10 +1822,12 @@ async def test_the_daemon_forks_an_s3_fetch_from_a_worker_with_no_aws_threads(
             ours = set(descendants(os.getpid())) - lane_processes()
             # A zygote of another store waits in epoll (`builder/zygote.py`).
             ours = {pid for pid in ours if b"pynixd_store.builder.zygote" not in _command(pid)}
-            waiting = {pid: threads for pid in sorted(ours) if (threads := _epoll_waits(pid))}
             # The worker and its builder, below this store's daemon: without them the scan saw nothing it guards.
+            # Only they are scanned: another test's processes in this xdist worker wait in epoll too
+            # (nixidae/nixidae#2214).
             workers = {worker for pid in ours if str(root).encode() in _command(pid) for worker in descendants(pid)}
             watched = workers & ours
+            waiting = {pid: (threads, _command(pid)) for pid in sorted(watched) if (threads := _epoll_waits(pid))}
             seen["release"].set()
     assert waiting == {}, waiting
     assert watched, "the scan saw no worker of the daemon"
