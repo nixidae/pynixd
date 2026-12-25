@@ -15,7 +15,8 @@ Nix keeps two, and so does this module. ``LocalFSStore`` of Nix names them
 The two are equal in the usual case, and :func:`real_store_dir` answers
 :func:`store_dir` until something sets it.
 
-Read the wire with :func:`store_dir`, and read the file system with
+Read the wire with :func:`store_dir`. Read the files of a store in the directory
+its own layout names, and those of the store this process serves with
 :func:`real_store_dir`. A confusion of the two made pynixd send a derivation to
 the daemon with an incomplete ``inputSrcs``, because it could not find the input
 ``.drv`` files on disk. The daemon then found no reference in the output it
@@ -175,16 +176,3 @@ def reading_store_dir(path: str | os.PathLike[str] | None) -> Iterator[None]:
 def in_store_dir(path: str) -> bool:
     """True when *path* is a path inside the store directory."""
     return path.startswith(store_prefix())
-
-
-def on_disk(path: str) -> str:
-    """Where *path*, which is a whole store path, is on the file system.
-
-    A chroot store answers ``/nix/store/abc-foo`` and keeps the file at
-    ``<root>/nix/store/abc-foo``. This turns the first into the second, and
-    leaves a path of a store that is not a chroot store alone.
-    """
-    prefix = store_prefix()
-    if not path.startswith(prefix):
-        raise ValueError(f"{path!r} is not a path of the store at {store_dir()!r}")
-    return f"{real_store_dir()}/{path[len(prefix) :]}"

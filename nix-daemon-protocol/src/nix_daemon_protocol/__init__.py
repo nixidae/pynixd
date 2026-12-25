@@ -182,9 +182,6 @@ from .store_dir import (
     in_store_dir as in_store_dir,
 )
 from .store_dir import (
-    on_disk as on_disk,
-)
-from .store_dir import (
     real_store_dir as real_store_dir,
 )
 from .store_dir import (

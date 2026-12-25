@@ -13,12 +13,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import anyio
 import structlog
 
-from nix_daemon_protocol.store_dir import on_disk
 from pynixd_store.autogc import AutoGCSettings
 from pynixd_store.builder.helpers import Helpers
+from pynixd_store.drv_parser import read_drv_file
 from pynixd_store.nix_config import nix_environment, read_nix_config
 from pynixd_store.store_path import StorePath
 from pynixd_store.temp_roots import RootWriter
@@ -228,20 +227,12 @@ class LocalHost(ScheduledStore):
         return await read_nix_config(self.nix_bin, nix_environment(self.layout, self.extra_env))
 
     async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
-        """Fast-path: read .drv file directly from the filesystem."""
-        from pynixd_store.drv_parser import drv_name, parse_drv_bytes
-
-        # `on_disk` and not `self.store_path / "nix" / "store" / ...`.
-        # `real_store_dir()` is where the files of the store are, and a chroot
-        # store puts them somewhere other than the directory a store path
-        # names. See `read_drv_file` in `drv_parser.py`.
-        drv_file = anyio.Path(on_disk(str(StorePath(str(drv_store_path)))))
+        """The parse of its file; :meth:`_read_derivation_without_file` answers for a file pynixd cannot read."""
         try:
-            contents = await drv_file.read_bytes()
-        except (FileNotFoundError, OSError):
-            return await self._read_derivation_without_file(drv_store_path)
-
-        return await parse_drv_bytes(contents, drv_name(drv_store_path))
+            found = await read_drv_file(str(StorePath(str(drv_store_path))), self.layout)
+        except OSError:
+            found = None
+        return found if found is not None else await self._read_derivation_without_file(drv_store_path)
 
     async def _read_derivation_without_file(self, drv_store_path: StorePath | str) -> Derivation | None:
         """A derivation whose file is not there: nothing else holds it."""

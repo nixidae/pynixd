@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from nix_daemon_protocol.store_dir import (
-    on_disk,
     reading_store_dir,
     real_store_dir,
     reset_store_dir,
@@ -65,19 +64,13 @@ def test_a_chroot_store_keeps_the_two_apart() -> None:
     set_real_store_dir("/chroot/nix/store")
     assert store_dir() == "/nix/store"
     assert real_store_dir() == "/chroot/nix/store"
-    assert on_disk("/nix/store/abc-foo") == "/chroot/nix/store/abc-foo"
 
 
 def test_a_relocated_store_puts_the_two_together() -> None:
     # `NIX_STORE_DIR=/r/nix/store`: the store path moves with the files.
     set_store_dir("/r/nix/store")
     set_real_store_dir("/r/nix/store")
-    assert on_disk("/r/nix/store/abc-foo") == "/r/nix/store/abc-foo"
-
-
-def test_on_disk_refuses_a_path_of_another_store() -> None:
-    with pytest.raises(ValueError, match="not a path of the store"):
-        on_disk("/somewhere/else/abc-foo")
+    assert store_dir() == real_store_dir() == "/r/nix/store"
 
 
 def test_a_relative_directory_is_refused() -> None:

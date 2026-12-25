@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
-
-from nix_daemon_protocol.store_dir import on_disk
-from pynixd_store.drv_parser import drv_name, parse_drv_bytes
-from pynixd_store.store_path import StorePath
 
 from ..connection import Connection
 from ..unix_socket import open_unix_connection
@@ -15,8 +10,6 @@ from ..wire import UnixNixReader, UnixNixWriter
 from .daemon import DaemonStore
 
 if TYPE_CHECKING:
-    from pynixd_store.drv_parser import Derivation
-
     from ..config import ExternalUnixStoreSpec
 
 
@@ -48,18 +41,3 @@ class ExternalUnixStore(DaemonStore):
         )
         await conn.connect()
         return conn
-
-    async def read_derivation(self, drv_store_path: StorePath | str) -> Derivation | None:
-        """Fast-path: read .drv file directly from the store filesystem."""
-
-        # `on_disk` and not `self.store_path / "nix" / "store" / str(sp)`.
-        # `str(sp)` is an absolute path, and pathlib drops every part in front
-        # of an absolute one, so that read went to the store of the machine.
-        # See `read_drv_file` in `drv_parser.py` for what the mistake cost.
-        drv_file = Path(on_disk(str(StorePath(str(drv_store_path)))))
-        try:
-            contents = drv_file.read_bytes()
-        except (FileNotFoundError, OSError):
-            return await super().read_derivation(drv_store_path)
-
-        return await parse_drv_bytes(contents, drv_name(drv_store_path))
