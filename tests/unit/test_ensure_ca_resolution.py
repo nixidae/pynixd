@@ -33,7 +33,7 @@ from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.resolution import (
     downstream_placeholder,
     downstream_placeholder_unknown_derivation,
-    resolve_dynamic_derivation,
+    resolve_derivation,
 )
 from pynixd.goals.results import GoalResult, goal_success
 from pynixd.serde import BuildMode, IsValidPathResponse, QueryRealisationRequest, QueryRealisationResponse
@@ -381,7 +381,7 @@ def test_dynamic_branches_with_the_same_output_name_resolve_separately() -> None
         (producer, "a", "out"): StorePath(LEGACY_OUT),
         (producer, "b", "out"): StorePath(FIXED_OUT),
     }
-    sent = resolve_dynamic_derivation(consumer, StorePath(DEP_DRV), paths)
+    sent = resolve_derivation(consumer, StorePath(DEP_DRV), paths)
 
     assert sent.env == {"a": LEGACY_OUT, "b": FIXED_OUT, "producer": ROOT_OUT}
     assert set(paths.values()) <= sent.input_srcs
@@ -392,4 +392,4 @@ def test_a_missing_dynamic_output_refuses_resolution() -> None:
     consumer.input_drvs = {}
     consumer.dynamic_input_drvs = {StorePath(ROOT_DRV): ChildMapNode(children={"out": ChildMapNode(outputs=["out"])})}
     with pytest.raises(ValueError, match=r"No resolved path for .*!out!out"):
-        resolve_dynamic_derivation(consumer, StorePath(DEP_DRV), {})
+        resolve_derivation(consumer, StorePath(DEP_DRV), {})

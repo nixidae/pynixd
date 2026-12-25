@@ -43,7 +43,7 @@ from .dependencies import DependencyGroupGoal
 from .goal import Goal, GoalHolder
 from .query_missing import substitutes_allowed
 from .realisations import realisations_of, substitutable_realisations
-from .resolution import _nix_drv_name, resolve_derivation, resolve_dynamic_derivation, unparse_basic_derivation
+from .resolution import _nix_drv_name, resolve_derivation, unparse_basic_derivation
 from .results import GoalResult, goal_failure, goal_success
 
 if TYPE_CHECKING:
@@ -644,10 +644,7 @@ class EnsureDerivedPathGoal(GoalHolder[GoalResult]):
         # (nixidae/nixidae#222), and it missed a fixed-output derivation with a
         # content-addressed input, which carries a placeholder as well.
         domain_drv_path = StorePath(str(drv_path))
-        if parsed.dynamic_input_drvs:
-            dynamic_paths = await self._input_paths(parsed, dynamic_paths)
-            basic = resolve_dynamic_derivation(parsed, domain_drv_path, dynamic_paths)
-        elif parsed.input_drvs:
+        if parsed.input_drvs or parsed.dynamic_input_drvs:
             basic = resolve_derivation(parsed, domain_drv_path, await self._input_paths(parsed, dynamic_paths))
         else:
             basic = await to_basic_derivation(parsed, self.engine.ctx.local_store.read_derivation)

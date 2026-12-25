@@ -211,58 +211,6 @@ def _rewrite_strings(s: str, rewrites: dict[str, str]) -> str:
     return s
 
 
-def resolve_derivation(
-    drv: Derivation,
-    drv_path: StorePath,
-    resolved_output_paths: dict[tuple[StorePath | str, ...], StorePath],
-) -> BasicDerivation:
-    """Resolve a deferred derivation by substituting placeholders with actual paths.
-
-    Args:
-        drv: The parsed derivation (with ``inputDrv`` info)
-        drv_path: The ``.drv`` store path (for computing placeholders and output names)
-        resolved_output_paths: ``{(input_drv_path, output_name): actual_store_path}``
-            for each input derivation output.
-
-    Returns:
-        A resolved :class:`BasicDerivation` with filled-in output paths.
-        The wire :class:`BasicDerivation` has no ``inputDrvs``, placeholders rewritten,
-        and Deferred outputs converted to ``InputAddressed``.
-    """
-    drv_name = _nix_drv_name(drv_path)
-
-    rewrites: dict[str, str] = {}
-    new_input_srcs = {StorePath(path=str(path)) for path in drv.input_srcs}
-
-    for input_drv_path, output_names in drv.input_drvs.items():
-        for output_name in output_names:
-            placeholder = downstream_placeholder(input_drv_path, output_name)
-            actual_path = resolved_output_paths.get((StorePath(input_drv_path), output_name))
-            if actual_path is None:
-                raise ValueError(f"No resolved path for {input_drv_path}!{output_name}")
-            rewrites[placeholder] = str(actual_path)
-            new_input_srcs.add(StorePath(path=str(actual_path)))
-
-    resolved = BasicDerivation(
-        outputs={
-            o.name: DerivationOutput(
-                path=o.path,
-                method=o.hash_algo,
-                hash_digest=o.hash_value,
-            )
-            for o in drv.outputs
-        },
-        input_srcs=new_input_srcs,
-        platform=drv.platform,
-        builder=_rewrite_strings(drv.builder, rewrites),
-        args=[_rewrite_strings(a, rewrites) for a in drv.args],
-        env={k: _rewrite_strings(v, rewrites) for k, v in drv.env.items()},
-        is_dynamic=drv.is_dynamic,
-    )
-
-    return _resolve_deferred_outputs(resolved, drv_name)
-
-
 # Keys contain the root derivation and the complete output chain.
 type DynamicPathMap = dict[tuple[StorePath | str, ...], StorePath]
 
@@ -331,49 +279,44 @@ def _resolve_dynamic_node(
             new_input_srcs.add(StorePath(path=str(actual_path)))
 
 
-def resolve_dynamic_derivation(
+def resolve_derivation(
     drv: Derivation,
     drv_path: StorePath,
-    dynamic_output_paths: DynamicPathMap,
+    output_paths: DynamicPathMap,
 ) -> BasicDerivation:
-    """Resolve a dynamic (``DrvWithVersion``) wrapper derivation.
+    """*drv* with each placeholder of an input's output replaced by its path: ``Derivation::tryResolve``.
 
-    Like :func:`resolve_derivation` but handles :attr:`dynamic_input_drvs` which encode
-    nested output references (``drv^outer^inner``). Each nested reference
-    produces a ``DownstreamPlaceholder`` computed via ``unknownCaOutput`` then
-    ``unknownDerivation`` chain.
+    A placeholder of a nested reference (``drv^outer^inner``) comes from an ``unknownCaOutput``, then a chain of
+    ``unknownDerivation``.
 
     Args:
-        drv: The parsed derivation (with :attr:`dynamic_input_drvs` as :class:`ChildMapNode`)
-        drv_path: The ``.drv`` store path (for computing output names)
-        dynamic_output_paths: ``{(drv_path, *chain, output_name): actual_path}``
-            Maps each complete output reference to its resolved store path.
+        drv: The parsed derivation.
+        drv_path: The ``.drv`` store path (for computing output names).
+        output_paths: The store path of each output of an input, by ``(input_drv_path, *chain, output_name)``.
 
     Returns:
-        A resolved :class:`BasicDerivation` with placeholders rewritten and
-        Deferred outputs converted to ``InputAddressed``.
+        A resolved :class:`BasicDerivation`: no input derivations, placeholders rewritten, and Deferred outputs
+        converted to ``InputAddressed``.
     """
     drv_name = _nix_drv_name(drv_path)
 
     rewrites: dict[str, str] = {}
     new_input_srcs = {StorePath(path=str(path)) for path in drv.input_srcs}
 
-    # Handle regular input_drvs (same as resolve_derivation)
     for input_drv_path, output_names in drv.input_drvs.items():
         for output_name in output_names:
             placeholder = downstream_placeholder(input_drv_path, output_name)
-            actual_path = dynamic_output_paths.get((input_drv_path, output_name))
+            actual_path = output_paths.get((input_drv_path, output_name))
             if actual_path is None:
                 raise ValueError(f"No resolved path for {input_drv_path}!{output_name}")
             rewrites[placeholder] = str(actual_path)
             new_input_srcs.add(StorePath(path=str(actual_path)))
 
-    # Handle dynamic_input_drvs: recursive ChildMapNode
     for dyn_drv_path, node in drv.dynamic_input_drvs.items():
         _resolve_dynamic_node(
             dyn_drv_path,
             node,
-            dynamic_output_paths,
+            output_paths,
             parent_hash=None,
             rewrites=rewrites,
             new_input_srcs=new_input_srcs,

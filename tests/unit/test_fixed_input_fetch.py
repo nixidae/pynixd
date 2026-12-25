@@ -27,7 +27,7 @@ from pynixd.serde import (
     UnkeyedValidPathInfo,
 )
 from pynixd.wire import FEATURE_ADD_TEMP_ROOTS
-from pynixd_store.drv_parser import parse_drv
+from pynixd_store.drv_parser import ChildMapNode, parse_drv
 from tests._conftest.execution import FakeConn, FakeLocal, Streamed, answering, fake_executor, log_bytes, queued
 from tests._conftest.placement import FakeStore
 
@@ -66,6 +66,13 @@ def _fod(out: str = FOD, platform: str = "aarch64-linux") -> Derivation:
         f'Derive([("out","{out}","r:sha256","{"0" * 64}")],[("{CURL_DRV}",["out"])],["{BUILDER}"],'
         f'"{platform}","/bin/sh",["-c","fetch"],[("out","{out}")])'
     )
+
+
+def _dynamic_fod() -> Derivation:
+    """`_fod`, with an input that a derivation makes: its path is in no derivation the store holds."""
+    drv = _fod()
+    drv.dynamic_input_drvs = {StorePath(path=CURL_DRV): ChildMapNode(children={"out": ChildMapNode(outputs=["out"])})}
+    return drv
 
 
 def _curl(out: str = CURL) -> Derivation:
@@ -118,6 +125,7 @@ def test_the_fetch_resolves_its_inputs_as_a_build_does() -> None:
         pytest.param(_fod(), {StorePath(path=CURL_DRV): _curl("")}, id="input-output-unknown"),
         pytest.param(_fod(f"/nix/store/{'h' * 32}-other"), {StorePath(path=CURL_DRV): _curl()}, id="another-path"),
         pytest.param(_curl(FOD), {}, id="not-fixed-output"),
+        pytest.param(_dynamic_fod(), {StorePath(path=CURL_DRV): _curl()}, id="dynamic-input"),
     ],
 )
 def test_no_fetch_without_what_the_build_needs(drv: Derivation, inputs: dict[StorePath, Derivation | None]) -> None:

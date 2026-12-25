@@ -213,7 +213,7 @@ request to `nix-daemon`. On a managed store, the goals do it.
 | 3 and 4: the wanted items | `pynixd/goals/requests.py` | `BuildPathsWithResultsGoal` |
 | What one goal decides | `pynixd/goals/ensure.py` | `EnsureDerivedPathGoal._ensure_flat_derivation` |
 | A plain store path, a dynamic derivation | `pynixd/goals/ensure.py` | `EnsureDerivedPathGoal._ensure_opaque`, `EnsureDerivedPathGoal._ensure_nested` |
-| Resolution | `pynixd/goals/resolution.py` | `resolve_derivation`, `resolve_dynamic_derivation` |
+| Resolution | `pynixd/goals/resolution.py` | `resolve_derivation` |
 | 5: a download, the caches | `pynixd/goals/substitute.py`, `pynixd/substitution_queue.py` | `SubstitutePathGoal`, `SubstitutionQueue` |
 | 6: from the goal to the queue | `pynixd/goals/build_derivation.py` | `BuildDerivationGoal` |
 | The queue, the shared builds and their logs | `pynixd/build_queue.py` | `BuildQueue`, `QueuedBuild` |

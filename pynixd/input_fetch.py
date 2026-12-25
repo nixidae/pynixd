@@ -75,9 +75,11 @@ def fetch_of(
 
     `resolve_derivation`, as `EnsureDerivedPathGoal` resolves every derivation, with the static output paths of the
     input derivations in *inputs*. `None` for a derivation that is not fixed-output or gives another path, and for an
-    input derivation that is missing or has an output with no static path (content-addressed).
+    input derivation that is missing, is itself built, or has an output with no static path (content-addressed).
     """
     if not drv.is_fixed_output or info.path not in drv.output_paths().values():
+        return None
+    if drv.dynamic_input_drvs:
         return None
     resolved: dict[tuple[StorePath | str, ...], StorePath] = {}
     for input_drv_path, output_names in drv.input_drvs.items():

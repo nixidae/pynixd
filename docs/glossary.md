@@ -176,7 +176,7 @@ A hit is a file of a manifest whose digest the receiver's `.links` holds: the st
 
 ### Resolution
 The step between the inputs of a derivation and its build, Nix's `Derivation::tryResolve`. It puts the real path of each input in place of its placeholder. In `pynixd`:
-- `resolve_derivation` and `resolve_dynamic_derivation` (`pynixd/goals/resolution.py`) make the resolved derivation once the input goals have ended.
+- `resolve_derivation` (`pynixd/goals/resolution.py`) makes the resolved derivation once the input goals have ended.
 - `EnsureDerivedPathGoal` builds a derivation that another build makes. It realises the outer path first, then the derivation in it, as Nix's `DerivationTrampolineGoal`.
 
 ## pynixd Architecture
