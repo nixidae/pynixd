@@ -8,10 +8,9 @@ unit, and the reload runs `pynixd handover`:
 3. The old process finishes its builds and its open connections. Then it ends.
 
 This also works when pynixd [manages the store](no-daemon.md). The two processes
-then share the store, and Nix's lock files keep them apart. A
-[store in a bucket](s3.md#the-whole-store-in-a-bucket) has no lock files for its
-paths, and pynixd does not refuse the hand-over there (nixidae/nixidae#2154).
-[Turn it off](#turn-it-off) for such a store.
+then share the store, and Nix's lock files keep them apart. For a
+[store in a bucket](s3.md#the-whole-store-in-a-bucket), locks beside the database do
+the same.
 
 The module sets this up. After a hand-over, the log has one line with the process ids
 of both, as `old` and `new`:
@@ -23,9 +22,10 @@ $ journalctl --unit pynixd --grep '"old"'
 If the new pynixd does not start, the reload fails. The old one keeps the sockets and
 its old configuration.
 
-An open `nix repl` holds a connection, so the old process stays until you close it.
-`drain_limit` is the longest time, 24 hours by default. After that the old process
-ends, and so do its builds.
+A client on this machine that is idle, such as an open `nix repl`, moves to the new
+process and does not notice. A client over SSH cannot move, so the old process stays
+until that client leaves. `drain_limit` is the longest time, 24 hours by default. After
+that the old process ends, and so do its builds.
 
 ## When pynixd restarts instead
 
@@ -39,6 +39,10 @@ builds stop:
   PostgreSQL connection, a change to `overlay`, `lower_store`, `read_only` or `immutable`, or a change between
   `nix-daemon` and `managed`;
 - the switch changes any setting under `stores.local.bucket`;
+- the store is in a bucket, and the old pynixd is from before 25 December 2026. Its
+  locks do not reach another process. This happens once;
+- the store database has a [lease](postgres.md#two-pynixd-on-one-store), so that two
+  pynixd can share the store;
 - the new version has another database schema.
 
 Every other setting takes effect in the new process.
@@ -54,6 +58,16 @@ restart can end with no listener there (nixidae/nixidae#2126).
 
 `systemctl restart pynixd` always restarts. A build in nix-daemon stops when the
 switch changes nix-daemon.
+
+## Before you go back to an older version
+
+A new version can change the tables that pynixd adds to the database. The log then has
+the event `pynixd_schema_migrated`. An older pynixd still serves such a store, but it
+does not use these tables: it logs `pynixd_tables_unavailable`, and its collector
+deletes nothing (nixidae/nixidae#2195).
+
+Do not restore an old backup of the database to go back. It does not know the paths that
+came later. Keep backups for a damaged database.
 
 ## Turn it off
 

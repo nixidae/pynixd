@@ -155,6 +155,11 @@ $ sudo pynixd state --section builds --json
 | `no_store` | a store that can take it: each one has too few points, too little disk, or no connection |
 | `unwanted` | nothing: no client wants it now, and pynixd drops it |
 
+When the only store for a build does not answer, the build waits for it. pynixd logs
+in again and again, and the build fails after `unreachable_wait` seconds, 600 by
+default. Set it in the entry of the store. So a builder can restart without a failed
+build.
+
 A store with less than `ranking.min_schedule_score` points gets no build. The
 default is 0. An idle machine has 100 points, and each build that runs there
 costs 50, so a store is full after about two builds of any size. A machine that

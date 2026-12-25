@@ -30,6 +30,7 @@ guides/binary-cache
 guides/no-daemon
 guides/garbage-collection
 guides/s3
+guides/postgres
 guides/monitoring
 guides/upgrades
 ```

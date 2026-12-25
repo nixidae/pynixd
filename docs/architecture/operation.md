@@ -123,7 +123,9 @@ nothing. On its own SSH port, pynixd notices it after about a minute.
 
 When pynixd itself stops, each client with a running operation gets the error
 `pynixd: server is shutting down`. An upgrade normally does not interrupt the
-clients: the old process stays until its sessions and builds end.
+clients. The old process gives each idle client on the Unix socket to the new one, with
+its temporary roots, and the client keeps its connection. The old process stays until
+its other sessions and its builds end.
 [Upgrade without losing builds](../guides/upgrades.md) has the exceptions.
 
 ## Where in the code
@@ -146,6 +148,7 @@ clients: the old process stays until its sessions and builds end.
 | Log lines to the client | `pynixd/connection.py` | `ClientConn.send` |
 | The client goes away | `pynixd/hangup.py` | `wait_for_socket_hangup`, `ssh_hangup` |
 | pynixd stops | `pynixd/sessions.py` | `ClientSessions.shutdown` |
+| An idle client moves to a new process | `pynixd/proxy.py`, `pynixd/unix_server.py` | `DaemonProxy.move`, `serve_adopted` |
 
 [Daemon Protocol Implementation](../daemon-protocol/index.md) has every operation
 and its fields.

@@ -53,7 +53,11 @@ refuses a builder at another address, and logs `reverse_builder_unpinned_remote`
 - Without `controller_keys`, the builder records the first controller that logs
   in and refuses another one later.
 
-The builder dials again when the connection ends, with a longer wait each time.
+The builder dials again when the connection ends, with a longer wait each time, up to
+a minute. The controller remembers the systems and the features of a builder for seven
+days, also when it restarts. Until then, a build that needs them waits for the builder.
+After that, it fails at once. `reverse_acceptor.remember_platforms` changes the time,
+in seconds.
 
 ## Check it
 

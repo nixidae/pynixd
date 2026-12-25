@@ -49,7 +49,9 @@ Start with these:
 | `pynixd_event_loop_lag_seconds` | how late pynixd answers |
 
 `/healthz` on the same port answers 200 while pynixd works, and names the part that
-fails.
+fails. `/readyz` says if pynixd can take clients. It gives the same answer, except with
+[two pynixd on one store](postgres.md#two-pynixd-on-one-store): the one that waits
+answers 503.
 
 These metrics show [what pynixd copies](remote-builders.md) to and from its builders.
 Each has the label `store_id`, except `pynixd_outputs_deferred_total`:
