@@ -71,8 +71,8 @@ async def test(vms: Machines) -> None:
         print(f"[test] {active.name} froze with its write transaction ({writer}) open")
         new, _old = await holder(vms, takeover_bound(vms) + hold)
         assert new is standby
-        ended = await standby.execute("journalctl -u pynixd.service --no-pager -o cat | grep -c lease_writers_ended")
-        assert int(ended.stdout.strip() or 0) > 0, "the takeover came, and no take ended the frozen writer"
+        ended = await standby.units.messages(PYNIXD, "lease_writers_ended")
+        assert ended, "the takeover came, and no take ended the frozen writer"
         assert await _waiting_writer(db) is None, "the frozen holder's transaction is still open"
         await active.succeed(f"kill -CONT {pid}")
     assert result and result[0] != 0, "the frozen holder's add succeeded after another instance took the lease"

@@ -25,7 +25,7 @@ MEBIBYTES = 64
 
 
 async def journal(vm: Machine) -> str:
-    return (await vm.succeed("journalctl --no-pager -o cat -u pynixd.service")).stdout
+    return "\n".join(await vm.units.messages("pynixd"))
 
 
 async def query(vm: Machine, *, postgres: bool, sql: str) -> str:

@@ -33,9 +33,7 @@ async def test(vms: Machines) -> None:
     await builder.start(
         nix=nix, runner=runner, builds=8, features="none", more={"ranking": RANKING, "reverse_initiator": initiator}
     )
-    await machine.vm.wait_until_succeeds(
-        f"journalctl --unit {machine.unit} --output cat | grep -q reverse_store_added", timeout=120
-    )
+    await machine.vm.units.wait_message(machine.unit, "reverse_store_added", timeout=120)
     wrong = []
     try:
         for arm in arms(vms):

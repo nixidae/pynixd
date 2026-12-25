@@ -57,7 +57,7 @@ async def test(vms: Machines) -> None:
     assert landed == [], f"{landed} is valid: the stale write landed"
     await until(lambda: exited_with(active, 75), 60)
     # The database fence refused the write: with the local deadline off, nothing else stops the instance.
-    refused = await active.execute("journalctl -u pynixd.service --no-pager -o cat | grep -c lease_write_refused")
-    assert int(refused.stdout.strip() or 0) > 0, "the instance stopped, and not because the database refused a write"
+    refused = await active.units.messages("pynixd", "lease_write_refused")
+    assert refused, "the instance stopped, and not because the database refused a write"
     print("[test] the frozen holder's write failed in the database after the takeover, and it exited 75")
     await reset(vms)

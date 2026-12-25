@@ -28,7 +28,7 @@ async def test(vms: Machines) -> None:
     show = await standby.units.info(PYNIXD)
     assert (show["ExecMainStatus"], show["Result"]) == ("0", "success"), show
     assert stopped < STOP_BOUND, f"the standby took {stopped:.1f} s to stop"
-    await standby.succeed("journalctl -u pynixd.service --no-pager -o cat | grep -q standby_stopped")
+    assert await standby.units.messages(PYNIXD, "standby_stopped"), f"{standby.name} did not log its stop"
     print(f"[test] {standby.name} stopped as a standby in {stopped:.1f} s, exit 0")
 
     await standby.units.start(PYNIXD)

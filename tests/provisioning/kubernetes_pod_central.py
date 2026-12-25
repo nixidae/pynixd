@@ -114,8 +114,8 @@ async def test(vms: Machines) -> None:
         )
     )
     print(f"[test] built {out} on a build pod")
-    journal = (await cp.succeed("journalctl --unit pynixd.service --output cat")).stdout
-    assert any("build_pod_started" in line and drv in line for line in journal.splitlines()), f"no pod built {drv}"
+    started = await cp.units.messages("pynixd", "build_pod_started")
+    assert any(drv in line for line in started), f"no pod built {drv}"
     bucket = bool(settings["fallbackStore"])
     for path in (marker, large, out):
         on_disk = (await cp.execute(f"test -e {settings['centralRoot']}{path}")).returncode == 0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
@@ -137,12 +138,9 @@ class Pynixd:
     async def session(self, arm: Arm) -> Session:
         of = f"-reapi-{arm.client}-{arm.name}-0.drv"
         # Only this build's: the guest's agent stops answering after tens of megabytes (nixidae/nixidae#1178).
-        lines = await self.vm.succeed(
-            f"journalctl --unit {self.unit} --output cat | grep -F '\"reapi_action\"' | grep -F -- '{of}\"' || true"
-        )
-        events = [
-            event for line in lines.stdout.splitlines() if str((event := json.loads(line)).get("session")).endswith(of)
-        ]
+        quoted = re.escape(f'{of}"')
+        lines = await self.vm.units.messages(self.unit, f'"reapi_action".*{quoted}|{quoted}.*"reapi_action"')
+        events = [event for line in lines if str((event := json.loads(line)).get("session")).endswith(of)]
         names = [PurePosixPath(event["output"]).name.replace(".pic.", ".") for event in events if event["built"]]
         return Session(
             built=tuple(arm.outputs.get(name, name) for name in names),

@@ -62,10 +62,8 @@ async def restart(vm: Machine, settings: Mapping[str, str]) -> None:
     measure("restart: /run/pynixd/marker survives:", await exists(vm, "/run/pynixd/marker"))
     await anyio.sleep(BUILD_SECONDS)
     measure("restart: output valid after the build's whole length:", await valid(vm, out))
-    journal = (
-        await vm.succeed("journalctl --no-pager -u nix-daemon-upstream.service -g 'interrupt|restart' -n 5 || true")
-    ).stdout
-    measure("restart: upstream journal:", " | ".join(journal.splitlines()[-5:]))
+    journal = await vm.units.messages("nix-daemon-upstream", "(?i)interrupt|restart")
+    measure("restart: upstream journal:", " | ".join(journal[-5:]))
 
 
 async def hangup(vm: Machine, settings: Mapping[str, str]) -> None:
@@ -301,8 +299,8 @@ async def overlap_crash(vm: Machine, settings: Mapping[str, str]) -> None:
         pid = await main_pid(vm, f"{unit}.service")
         restarts = (await vm.succeed(f"systemctl show -P NRestarts {unit}.service")).stdout.strip()
         measure(f"overlap-crash: +{wait}s after kill -9 of {new}: unit {state}, main {pid}, NRestarts {restarts}")
-    journal = (await vm.succeed(f"journalctl --no-pager -u {unit} -n 8 -o cat | grep -v 'toy '")).stdout
-    measure("overlap-crash: journal: " + " | ".join(journal.splitlines()))
+    journal = [line for line in (await vm.units.messages(unit))[-8:] if "toy " not in line]
+    measure("overlap-crash: journal: " + " | ".join(journal))
     await vm.execute(f"systemctl stop {unit}.service")
 
 

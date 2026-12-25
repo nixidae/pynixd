@@ -41,8 +41,8 @@ async def test(vms: Machines) -> None:
         new, _other = await holder(vms, takeover_bound(vms))
         took = time.monotonic() - started
         sampling.cancel_scope.cancel()
-    journal = (await active.execute(f"journalctl -u {PYNIXD} -o cat --no-pager")).stdout
-    assert "the store database has a lease" in journal, "the old process did not refuse the hand-over for the lease"
+    refused = await active.units.messages(PYNIXD, "the store database has a lease")
+    assert refused, "the old process did not refuse the hand-over for the lease"
     assert both == [], f"two instances answered ready at once, {both[0]:.1f} s into the reload"
     assert await reads(new, vms, path, "before-handover"), f"{new.name} does not read {path}, added before it"
     winner = "the restarted process" if new is active else f"the standby on {standby.name}"

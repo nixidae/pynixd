@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shlex
+import re
 from typing import TYPE_CHECKING
 
 from cloud_helpers import feature_drv, until
@@ -16,8 +16,7 @@ if TYPE_CHECKING:
 
 async def registrations(vm: Machine, event: str) -> int:
     """How many times pynixd on *vm* logged *event* for the store `builder`."""
-    done = await vm.execute(f"journalctl -u pynixd -o cat | grep -F {shlex.quote(event)} | grep -cF '\"builder\"'")
-    return int(done.stdout.strip() or 0)
+    return sum('"builder"' in line for line in await vm.units.messages("pynixd", re.escape(event)))
 
 
 async def wait_for(vm: Machine, event: str, more_than: int, timeout: float = 120) -> None:

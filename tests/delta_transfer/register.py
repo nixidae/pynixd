@@ -9,7 +9,7 @@ async def test(vms: Machines) -> None:
     for vm in (vms.sender, vms.receiver, vms.plain):
         await vm.units.wait("pynixd.service")
     for store_id in ("receiver", "plain"):
-        await vms.sender.wait_until_succeeds(
-            f"journalctl -u pynixd -o cat | grep -F reverse_store_added | grep -qF '\"{store_id}\"'", timeout=120
+        await vms.sender.units.wait_message(
+            "pynixd", f'reverse_store_added.*"{store_id}"|"{store_id}".*reverse_store_added', timeout=120
         )
     print("[test] receiver and plain registered with the sender")

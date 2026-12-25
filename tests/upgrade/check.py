@@ -231,8 +231,7 @@ async def refused(vm: Machine, builder: Machine, settings: Mapping[str, str], pr
         problems.append(f"the builder's switch exited {done.returncode}")
     if await until(lambda: _moved(builder, old), 60) is None:
         problems.append("the refused hand-over did not restart the builder's pynixd")
-    journal = (await builder.succeed("journalctl --no-pager -o cat -u pynixd.service")).stdout
-    if "refuses: a reverse initiator" not in journal:
+    if not await builder.units.messages("pynixd", "refuses: a reverse initiator"):
         problems.append("the builder's journal names no refusal")
     # The builder registers again; a remote build runs.
     drv, out = await long_drv(vm, settings, "after-refused", 2, [settings["remoteFeature"]])
@@ -255,11 +254,10 @@ async def rollout(vm: Machine, _builder: Machine, _settings: Mapping[str, str], 
     state = (await vm.succeed("systemctl show -P ActiveState pynixd.service")).stdout.strip()
     if state != "active":
         problems.append(f"after the rollout the unit is {state}")
-    journal = (await vm.succeed("journalctl --no-pager -o cat -u pynixd.service")).stdout
-    if "no pynixd answers on" not in journal:
+    if not await vm.units.messages("pynixd", "no pynixd answers on"):
         problems.append("the switch from the legacy pynixd did not fall back to a restart")
     # #1525: a restart queued from the reload's own control process killed it, and the switch still passed.
-    if failed := [line for line in journal.splitlines() if "Failed with result" in line]:
+    if failed := await vm.units.messages("pynixd", "Failed with result"):
         problems.append(f"the fallback restart failed the reload: {failed}")
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from typing import TYPE_CHECKING, Any
 
@@ -88,16 +89,7 @@ async def until(check: Callable[[], Awaitable[bool]], timeout: float) -> None:
 
 async def logged(vm: Machine, event: str, timeout: float) -> str:
     """The first pynixd journal line that names *event*; only warnings and errors reach the journal."""
-    found = ""
-
-    async def present() -> bool:
-        nonlocal found
-        done = await vm.execute(f"journalctl -u pynixd -o cat | grep -m1 -F {shlex.quote(event)}")
-        found = done.stdout.strip()
-        return done.returncode == 0
-
-    await until(present, timeout)
-    return found
+    return await vm.units.wait_message("pynixd", re.escape(event), timeout=timeout)
 
 
 async def stdenv_drv(vm: Machine, settings: Mapping[str, str], note: str) -> tuple[str, str]:

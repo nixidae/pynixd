@@ -51,11 +51,11 @@ async def done_line(cp: Machine, drv: str) -> str:
     """
     with anyio.fail_after(DONE_SECONDS):
         while True:
-            journal = (await cp.succeed("journalctl --unit pynixd.service --output cat")).stdout
-            started = next((line for line in journal.splitlines() if "build_pod_started" in line and drv in line), None)
+            journal = await cp.units.messages("pynixd", "build_pod_")
+            started = next((line for line in journal if "build_pod_started" in line and drv in line), None)
             pod = None if started is None else re.search(r"\bpod\W+([\w-]+)", started)
             if pod is not None:
-                done = [line for line in journal.splitlines() if "build_pod_done" in line and pod.group(1) in line]
+                done = [line for line in journal if "build_pod_done" in line and pod.group(1) in line]
                 if done:
                     return done[-1]
             await anyio.sleep(1)

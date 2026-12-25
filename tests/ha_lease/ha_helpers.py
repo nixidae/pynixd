@@ -89,8 +89,7 @@ async def valid(vm: Machine, path: str) -> bool:
 
 async def exited_with(vm: Machine, status: int) -> bool:
     """Whether pynixd's journal shows an exit with *status* (``status=75/n/a`` in systemd's words)."""
-    result = await vm.execute(f"journalctl -u pynixd.service --no-pager -o cat | grep -c 'status={status}/'")
-    return int(result.stdout.strip() or 0) > 0
+    return bool(await vm.units.messages(PYNIXD, f"status={status}/"))
 
 
 async def set_lease(vm: Machine, edit: Callable[[dict[str, object]], None]) -> None:

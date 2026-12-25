@@ -28,7 +28,7 @@ async def processes_alive(vm: Machine, pid: str) -> bool:
 
 
 async def journal(vm: Machine) -> str:
-    return (await vm.succeed("journalctl --no-pager -o cat -u pynixd.service")).stdout
+    return "\n".join(await vm.units.messages("pynixd"))
 
 
 async def root_configurations(vm: Machine) -> None:

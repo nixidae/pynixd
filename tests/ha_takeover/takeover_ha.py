@@ -43,8 +43,7 @@ class Takeover:
 async def running_log(vm: Machine) -> list[str]:
     """The journal lines of the pynixd process that runs on *vm* now, not of the ones before it."""
     invocation = (await vm.units.info(PYNIXD))["InvocationID"]
-    done = await vm.execute(f"journalctl -o cat -u {PYNIXD} _SYSTEMD_INVOCATION_ID={invocation}")
-    return done.stdout.splitlines()
+    return await vm.units.messages(PYNIXD, invocation=invocation)
 
 
 async def registrations(vm: Machine) -> int:

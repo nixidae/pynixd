@@ -8,7 +8,6 @@ here, so the 32 MiB of misses keep the delta open for about 16 seconds.
 from __future__ import annotations
 
 import json
-import shlex
 
 import anyio
 from daemon_helpers import path_info
@@ -35,10 +34,7 @@ async def test(vms: Machines) -> None:
     try:
         async with anyio.create_task_group() as tg:
             tg.start_soon(build)
-            await receiver.succeed(
-                f"timeout 120 sh -c {shlex.quote(f'journalctl -u pynixd -f -n all -o cat | grep -m1 -E {shlex.quote(opened)}')}",
-                timeout=130,
-            )
+            await receiver.units.wait_message("pynixd", opened, timeout=120)
             await receiver.succeed(f"nix store delete --store daemon {owner}", timeout=60)
             await receiver.succeed("nix store gc --store daemon", timeout=120)
             assert not await valid(receiver, owner), "the collection kept the owner of the hits"

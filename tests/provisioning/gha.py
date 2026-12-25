@@ -54,8 +54,9 @@ async def test(vms: Machines) -> None:
     assert (await builder.succeed("stat -c %a /etc/pynixd/join-ticket.json")).stdout.strip() == "600"
     token = json.loads((await builder.succeed("cat /etc/pynixd/join-ticket.json")).stdout)["token"]
     assert token not in json.dumps(run), "the join token is in the dispatch, which a run's page shows"
-    rc = (await builder.execute(f"journalctl --no-pager | grep -F -q {token}")).returncode
-    assert rc != 0, "the join token reached the runner's journal, which the job's log carries"
+    assert not any(token in line for line in await builder.units.messages()), (
+        "the join token reached the runner's journal, which the job's log carries"
+    )
     print("[test] the ticket travelled sealed, opened 0600, and its token is in no input and no log")
 
     lease = json.loads((await builder.succeed(f"cat {LEASE}")).stdout)
