@@ -79,6 +79,7 @@ design/deferred-outputs
 design/fixed-input-fetch
 design/impure-cache
 design/remembered-store
+design/plugins
 ```
 
 Designs that no code follows yet.
