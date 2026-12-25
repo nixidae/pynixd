@@ -50,6 +50,10 @@ class TrustPolicy:
     trusted_substituters: tuple[str, ...] = ()
     experimental_features: tuple[str, ...] = ()
     """The daemon's own: it ignores a client's (:data:`_PASSED_TO_EVERYONE`)."""
+    require_sigs: bool = True
+    trusted_public_keys: tuple[str, ...] = ()
+    secret_key_files: tuple[str, ...] = ()
+    """Their public halves are trusted too (``getDefaultPublicKeys``, ``keys.cc:7``)."""
     max_substitution_jobs: int = 16
     """How many NARs pynixd imports at once, as ``substitution-goal.cc:200`` caps Nix's."""
     transfer: TransferSettings = field(default_factory=TransferSettings)
@@ -69,6 +73,9 @@ class TrustPolicy:
             substituters=tuple(value("substituters")),
             trusted_substituters=tuple(value("trusted-substituters")),
             experimental_features=tuple(value("experimental-features")) if "experimental-features" in config else (),
+            require_sigs=bool(value("require-sigs")) if "require-sigs" in config else True,
+            trusted_public_keys=tuple(value("trusted-public-keys")) if "trusted-public-keys" in config else (),
+            secret_key_files=tuple(value("secret-key-files")) if "secret-key-files" in config else (),
             max_substitution_jobs=int(value("max-substitution-jobs")) if "max-substitution-jobs" in config else 16,
             transfer=TransferSettings.from_nix_config(config, {}),
         )

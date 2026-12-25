@@ -19,7 +19,7 @@ Source: `src/libstore/daemon.cc` in Nix 2.35.
 
 ## Ops That Do NOT Require Trusted Status
 
-All read queries (`IsValidPath`, `QueryPathInfo`, `QueryValidPaths`, `QuerySubstitutablePaths`, `QueryReferrers`, `QueryDerivationOutputs`, `QueryMissing`, `QueryRealisation`, etc.), `AddTempRoot`, `AddIndirectRoot`, `BuildPaths`/`BuildPathsWithResults` in normal mode, `BuildDerivation` for CA derivations, `AddToStore`/`AddToStoreNar` with sigs checked, `AddTextToStore`, `EnsurePath`, `NarFromPath`, `OptimiseStore`, `SyncWithGC`, `RegisterDrvOutput`, `CollectGarbage` (except `ignoreLiveness` — rejected for everyone).
+All read queries (`IsValidPath`, `QueryPathInfo`, `QueryValidPaths`, `QuerySubstitutablePaths`, `QueryReferrers`, `QueryDerivationOutputs`, `QueryMissing`, `QueryRealisation`, etc.), `AddTempRoot`, `AddIndirectRoot`, `BuildPaths`/`BuildPathsWithResults` in normal mode, `BuildDerivation` for CA derivations, `AddToStore`/`AddToStoreNar` with sigs checked, `AddTextToStore`, `EnsurePath`, `NarFromPath`, `OptimiseStore`, `SyncWithGC`, `RegisterDrvOutput` (Nix 2.36 and pynixd: with a trusted signature), `CollectGarbage` (except `ignoreLiveness` — rejected for everyone).
 
 ## Authentication Flow
 

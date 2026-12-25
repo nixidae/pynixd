@@ -21,6 +21,7 @@ from nix_daemon_protocol.query_realisation import QueryRealisationRequest
 from nix_daemon_protocol.register_drv_output import RegisterDrvOutputRequest
 from pynixd.exceptions import ClosingError, PynixdError
 from pynixd.proxy import DaemonProxy
+from pynixd.serde.auth import Role
 from pynixd.serde.context import ReadContext
 
 DIGEST = bytes(range(32))
@@ -42,7 +43,7 @@ async def _dispatch(op: int, text: str) -> list[Any]:
         read_context=ReadContext(reader=BytesReader(writer.bytes()), version=PROTOCOL_VERSION),
         execute=execute,
     )
-    proxy.request_context = SimpleNamespace(proxy=proxy)
+    proxy.request_context = SimpleNamespace(proxy=proxy, role=Role.ADMIN)
     await DaemonProxy.dispatch(cast("DaemonProxy", proxy), op)
     return executed
 

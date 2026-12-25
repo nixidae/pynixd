@@ -299,6 +299,11 @@ def _verify_detached(data: bytes, signature: Signature, keys: Mapping[str, Publi
     return key is not None and key.verify(data, raw)
 
 
+def verified(data: bytes, signatures: Iterable[Signature], keys: Mapping[str, PublicKey]) -> bool:
+    """Whether one of *signatures* over *data* is by one of *keys*. ``ValueError`` for a malformed signature."""
+    return any([_verify_detached(data, signature, keys) for signature in signatures])
+
+
 def check_signatures(
     info: ValidPathInfo,
     keys: Mapping[str, PublicKey],
