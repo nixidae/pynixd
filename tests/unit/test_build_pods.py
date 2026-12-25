@@ -36,6 +36,7 @@ from pynixd.pod_size import size_pod
 from pynixd.provisioning.kubernetes import (
     BUILD_STORE_LABEL,
     RUNNER_STORE_ATTRIBUTE,
+    SAFE_TO_EVICT,
     STORE_VOLUME_ANNOTATION,
     TRACEPARENT_ANNOTATION,
     TRACEPARENT_ATTRIBUTE,
@@ -473,10 +474,17 @@ def test_central_s_pod_owns_each_build_pod() -> None:
     owned = build_pod_manifest(template, "pynixd-build-x", BuildPodOwner(store="pods", run="r0", pod=central))
 
     assert owned["metadata"]["ownerReferences"] == [
-        {"kind": "Pod", "name": "kept", "uid": "1"},
-        {"apiVersion": "v1", "kind": "Pod", "name": "pynixd-0", "uid": "5f0c"},
+        {"kind": "Pod", "name": "kept", "uid": "1", "controller": False},
+        {"apiVersion": "v1", "kind": "Pod", "name": "pynixd-0", "uid": "5f0c", "controller": True},
     ]
     assert "ownerReferences" not in build_pod_manifest(FARM_TEMPLATE, "pynixd-build-x", OWNER)["metadata"]
+
+
+def test_an_autoscaler_may_evict_a_build_pod_unless_its_template_says_no() -> None:
+    kept = KubernetesTemplateSettings(pod={**FARM_TEMPLATE.pod, "metadata": {"annotations": {SAFE_TO_EVICT: "false"}}})
+
+    said = [build_pod_manifest(one, "pynixd-build-x", OWNER)["metadata"] for one in (FARM_TEMPLATE, kept)]
+    assert [metadata["annotations"][SAFE_TO_EVICT] for metadata in said] == ["true", "false"]
 
 
 def test_central_s_pod_is_in_the_build_pods_namespace() -> None:

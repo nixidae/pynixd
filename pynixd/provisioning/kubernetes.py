@@ -651,6 +651,9 @@ def build_store_label(store_id: str) -> str:
     return hashlib.sha256(store_id.encode()).hexdigest()[:_HASH_CHARS]
 
 
+SAFE_TO_EVICT: Final = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+
+
 @dataclass(frozen=True, slots=True)
 class OwnerPod:
     """Central's own pod. The garbage collector deletes the build pods that name it once it is gone."""
@@ -659,8 +662,9 @@ class OwnerPod:
     uid: str
 
     def reference(self) -> Manifest:
-        # No `controller`: a pod's controller is its ReplicaSet or Job, and central is neither.
-        return {"apiVersion": "v1", "kind": "Pod", "name": self.name, "uid": self.uid}
+        # Its controller, as central starts the build again in another pod: `kubectl drain` refuses a pod with no
+        # controller without `--force` (`unreplicatedFilter` in `kubectl/pkg/drain/filters.go`).
+        return {"apiVersion": "v1", "kind": "Pod", "name": self.name, "uid": self.uid, "controller": True}
 
 
 @dataclass(frozen=True, slots=True)
@@ -1182,7 +1186,11 @@ def build_pod_manifest(
     if traceparent:
         metadata.setdefault("annotations", {})[TRACEPARENT_ANNOTATION] = traceparent
     if owner.pod is not None:
-        metadata["ownerReferences"] = [*(metadata.get("ownerReferences") or []), owner.pod.reference()]
+        others: list[Manifest] = metadata.get("ownerReferences") or []
+        # The API server refuses a second controller.
+        metadata["ownerReferences"] = [*({**one, "controller": False} for one in others), owner.pod.reference()]
+    # Else Cluster Autoscaler keeps the node of a running build, for the pod's emptyDir. An eviction costs a new start.
+    metadata.setdefault("annotations", {}).setdefault(SAFE_TO_EVICT, "true")
     spec = pod.setdefault("spec", {})
     spec["restartPolicy"] = "Never"
     if priority_class is not None:

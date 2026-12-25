@@ -1,6 +1,6 @@
 # Builds on a node that is cordoned or drained (design)
 
-Status: a proposal for nixidae/nixidae#2199. The code has steps 1 to 4 of "Order of the work".
+Status: built (nixidae/nixidae#2199).
 
 ## Goals
 
@@ -18,7 +18,7 @@ Measured on 2026-12-25 in a guest cluster of two nodes, on `main` 024a7d16.
 | Every node is cordoned, and a build is asked for | It started on a node builder, and ended after 0.9 s. Now it waits. |
 | `kubectl drain` with no flag | Refused, for the pods of each DaemonSet: `kube-proxy` and nixkube's. |
 | `kubectl drain --ignore-daemonsets`, while a node builder builds | "drained" after 0.3 s. The build still runs. |
-| The same, while a build pod builds | Refused. It also needs `--delete-emptydir-data` and `--force` (nixidae/nixidae#2200). |
+| The same, while a build pod builds | Refused. It also needed `--delete-emptydir-data` and `--force`. Now it needs the first only (nixidae/nixidae#2200). |
 | The build pod is evicted | The build is queued again in the same second, with no failure counted. |
 | Every node is cordoned, and there is no node builder | The build gave up on build pods within a second, and stayed stuck after an uncordon. Now it waits, and starts after the uncordon (nixidae/nixidae#2202). |
 
@@ -119,7 +119,9 @@ Each step is of use alone.
 2. Done: no new build on a node that takes none (`ReverseStore.node_wait`).
 3. Done: the limit for an evicted node builder (`let_go`).
 4. Done: the annotation (`NodeBuilds`), and the wait of `NixOSRollout` (`waits_for_builds`).
-5. nixidae/nixidae#2200: build pods that `kubectl drain` evicts without `--force`.
+5. Done: `kubectl drain` evicts a build pod without `--force` (nixidae/nixidae#2200). central's pod is the
+   `controller` of each build pod. `--delete-emptydir-data` stays, because a build pod has an `emptyDir`. Cluster
+   Autoscaler evicts the pod too, by the annotation `cluster-autoscaler.kubernetes.io/safe-to-evict`.
 
 ## Tests
 
