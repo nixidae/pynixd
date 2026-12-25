@@ -1,0 +1,150 @@
+# Storage for AWS builders (research, 2026-12-25)
+
+Not a decision. A study of the layout User proposed for the spot builders: a local store on the instance's own
+disk with a SQLite catalog, and a shared "chroot store" on EFS with a PostgreSQL catalog that every builder uses as
+an AWS-side cache. Five agents each reasoned through one part (media and cost, the shared layout, the catalog,
+output handling, the end-to-end flow). Their claims that this page rests on were checked in the code.
+
+## Where the time goes
+
+Salted pin bump, run 29 (installer 16e80569, nixidae/nixidae#2186): 1434 s. The output handling of
+`chromium-prepared` (1.18M files, 17.8 GB) took 219 s:
+
+| step | wall | CPU | disk reads | warm page cache (probe k6) |
+| --- | --- | --- | --- | --- |
+| canonicalise | 29.0 s | 35.6 s | 2.6 GB | 4.9 s |
+| refscan | 69.9 s | 106.4 s | 10.4 GB | 6.7 s |
+| NAR hash | 20.8 s | 20.8 s | 0 | 21.3 s |
+| optimise | 93.9 s | 99.2 s | 0 | 93.7 s |
+
+- Stdenv's `unpackFile` copies a directory source with `cp --reflink=auto`. On XFS the clone shares extents but
+  not page cache, so refscan reads those files from disk once. The store volume (gp3, 6000 IOPS) ran 6191 read
+  operations a second in that minute.
+- Optimise is one core of Python: about 8 system calls per file, a chmod and a utime of the parent directory among
+  them. Almost every file was in `.links` already, which is the slower branch (90 s in the bench; 50 s with an
+  empty `.links`).
+- Ninja takes about 840 s, 59% of the pin bump. Storage cannot touch it. A pin bump always starts from an empty
+  tree, because the engine's impure-cache key contains the prepared path (`domicile nix/native.nix`).
+
+So a new layout wins at most the cold reads: about 88 s of canonicalise and refscan. Deferring optimise wins
+94 s on any layout, the current volume included.
+
+## What the proposal finds
+
+### Local store on the instance's disk
+
+- c8g, m8g, c8gn and r8g, first in the template, have no instance store. Local NVMe means i8g (12 x 3750 GB,
+  $1.72/h spot, +$0.82/h over c8g.metal-48xl, 1.5 TiB of memory), i8ge, or c8gd/m8gd ($3.2-3.7/h).
+- For types without NVMe, a gp3 root that lives only with the instance can have up to 80,000 IOPS and
+  2,000 MiB/s (current gp3 limits). It costs about $0.2-0.7/h, and only while the instance runs.
+- A store that dies with the instance needs no auto-optimise and no sync. It needs a per-file digest table, so a
+  delta upload does not hash 17.8 GB again. Estimated output handling: about 30 s, against 219 s.
+- Writes stay in the page cache (no reflink from a store on another device), so refscan reads memory.
+
+### Shared store: packs, not trees
+
+- EFS is limited by file creates: 370-590 a second, measured. A new 1.18M-file path takes 33-65 minutes to write
+  as a tree. EFS also allows at most 177 hard links per file, and `_share` skips that error silently.
+- One compressed NAR per store path takes about 7 s to write and 5 s to read on EFS. That is the existing
+  `EngineStore(PostgresCatalog, BucketContent)`, with `file://` or S3 content (`LocalSocketStoreSpec.bucket`).
+- Packs are one zstd frame on one thread today (`s3_upload.py`): 25 s to decompress this tree, against 2.2 s with
+  independent frames. Packs need multi-frame compression.
+- S3 is the better home for packs than EFS. It is about 13 times cheaper per GB, dynhetz can reach it (EFS is
+  only reachable inside the VPC), and it has none of the NFS traps (a pack another builder just published looks
+  missing; a reader gets ESTALE when another builder deletes). EFS wins only on per-path latency, which matters
+  for very many tiny paths.
+- The local store uses the shared store as a substituter, not as a lower store or a seed. A lower store is
+  read-only and would make builds read inputs over the network. A seed imports on any read, so a placement query
+  would copy 6.8 GB onto a builder that may never get the build.
+- Per-file dedup between pins is worth little: two generations of prepared cost about $0.3 a month on S3.
+
+### Catalog: PostgreSQL
+
+- Postgres support today shares rows only, for one writer (nixidae/nixidae#1209). The store's files, its big lock
+  and its temp roots stay in the local state directory.
+- `BucketContent.recover()` removes every unfinished upload row at start: with two writers, one builder's start
+  deletes another's upload in flight. The code and a recorded decision say "one pynixd writes a bucket".
+- `register_valid_paths` has no `ON CONFLICT`: two builders that register one path get a unique violation, and
+  the batch rolls back.
+- Temp roots, `gc.lock` and the collector's socket are local to one machine. The cold-tier cursor assumes ids grow
+  in commit order, which concurrent commits break. `PynixdLink` is keyed by inode.
+- Two stores with a substitution edge keep User's GC rule cheap: a root on the shared store lasts as long as one
+  copy, then the local store holds the path under its own roots. With the shared store mounted in place, every
+  input closure becomes a cross-machine root for a whole build, and a spot death must not break it.
+- Hosting: RDS PostgreSQL db.t4g.small, Single-AZ, eu-north-1, about $27 a month. Aurora Serverless v2 pauses
+  only with no connections, and pynixd's pool keeps one. A database on dynhetz costs about 25 ms per round trip
+  from eu-north-1 (assumed), and registration takes 3-4 per transaction.
+- pgbouncer and RDS Proxy break the session locks and temporary tables pynixd uses.
+
+### Optimise
+
+- Defer only the links. Keep the hashing on the critical path and store the link names: `link_named` already
+  links from stored names. The deferred pass needs a durable queue written in the registration's transaction, a
+  temp root or the path lock while it runs (otherwise GC leaves `.links` entries that an automatic collection
+  never sweeps), recovery of directories left writable, and ENOENT treated as done.
+- Parallel linking keeps the serial result if files are grouped by digest, first in walk order. Every temporary
+  link goes into the store root and each rename crosses directories, which the kernel may serialise (not
+  measured). Serial Rust first (estimate 25-35 s), then threads.
+- A table instead of `.links` gains little locally: a warm lookup costs microseconds, and the cost is the link,
+  the rename and the directory toggles. A shared index must be keyed by digest, not inode.
+- One fused read pass (references, NAR hash, link names) saves 7-21 s. SHA-256 of the NAR is one ordered stream
+  and cannot run in parallel. Running refscan and the NAR hash at the same time gets most of it with no new Rust.
+
+## The layout this points to
+
+1. A local store per launch on local disk: i8g NVMe first, else the c8g/m8g list with an instance-only gp3 root at
+   high IOPS, so a launch never fails for want of NVMe. SQLite, no auto-optimise, no sync, a per-file digest
+   table.
+2. A shared pack store in S3 with a PostgreSQL catalog on RDS in eu-north-1, used by every builder and by dynhetz
+   as a substituter. Placement already counts substituter-held inputs as not sent: no scheduler change for store
+   paths. Builder pools need a substituter field.
+3. The impure-cache tree on local disk, restored from packs (a base plus one layer per edit). The lease must
+   fence the restore, and the key needs a capacity-1 resource in the scheduler (designed, not built).
+4. No EBS store volume. It cannot shrink in place, and a small one has no role once the store is local: `.links`
+   must share a file system with the store, and the catalog of a store that dies with the instance is useless.
+
+Cost at about 25 instance-hours a month: today about $80; local NVMe plus S3 packs about $50; local NVMe plus EFS
+about $260-300. S3 packs on i8g cost less than today's volume up to about 64 instance-hours a month.
+
+What this costs in time: an edit on a fresh builder gets 1-2 minutes slower than today's warm volume, because the
+inputs, prepared and the tree are restored first. What it buys: builders in any zone, more than one builder at a
+time, no fixed volume cost, and about 190 s less output handling on a pin bump.
+
+## Pitfalls
+
+- A tree only on local disk loses its ninja progress on a spot interruption (about 10 minutes at minute 10).
+  Without a store volume there is also no spot-notice watcher.
+- Two hosts that mount one tree image corrupt it: the lease must fence the mount, not only the build.
+- `Substitutes` remembers an absent path for 600 s, which hides a pack another builder just published.
+- A long publish can meet the provisioner's idle guard.
+- Postgres down must fail closed for publish and GC, and leave builds that need no shared path running.
+- Disk-pressure GC never fires on an object store, so only the age rule acts; "last used" must come from catalog
+  marks, because EFS never updates atime and S3 has none.
+- aarch64 and x86_64 builders share only fixed-output paths (the 305 s source download).
+
+## Decisions for User
+
+1. The writer of the shared store. W1: dynhetz's pynixd owns the store and builders stage objects for it to
+   register; keeps "one pynixd writes a bucket". W3: path and object locks in Postgres, many writers; reverses
+   that decision and needs the multi-writer work below. W1 is less code; W3 is needed if builders must publish
+   while dynhetz is away.
+2. EFS or S3 for the packs. The study recommends S3.
+3. Deferred optimise and serial Rust linking first: they win 94 s on today's layout, with no layout change.
+
+Multi-writer work, if W3: idempotent registration (`ON CONFLICT` with a NAR hash compare); intent rows and
+heartbeated builder sessions tied to the provisioned-instance rows; shared root rows and one collector under an
+advisory lock; a cold-tier cursor in commit order; `recover()` limited to the writer's own rows.
+
+## Experiments before a decision
+
+1. Restore `chromium-prepared` from a multi-frame pack in S3 onto i8g NVMe and onto c8g with an 80k-IOPS root;
+   time fetch, unpack and the output steps after it.
+2. Replay run 29 on i8g with the store on NVMe.
+3. Optimise microbench: today's loop, serial Rust and threaded Rust, on both `.links` branches, with lock
+   profiling.
+4. Registration of the Domicile closure against RDS in the same AZ and against Postgres on dynhetz.
+5. Vivarium race tests that fail on today's code: one path registered by two writers, a root added during a GC
+   pass, the cold-tier cursor skip.
+6. Spot prices over a week for i8g, i8ge, c8gd, m8gd and r8gd in all three zones, and the real instance-hours
+   from the provisioner's log.
+7. Why canonicalise read 2.6 GB of metadata for a tree its build had just written.

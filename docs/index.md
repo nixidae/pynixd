@@ -99,5 +99,6 @@ of these.
 design/build-pods
 research/impure-cache
 research/kubernetes-builds-prior-art
+research/builder-storage
 Working notes <notes/index>
 ```
