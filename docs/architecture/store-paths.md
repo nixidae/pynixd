@@ -128,6 +128,7 @@ with `gc_allow_execute`.
 | What is wrong | What you see | What is in the store |
 | --- | --- | --- |
 | No trusted signature | `lacks a signature by a trusted key` | nothing new |
+| An untrusted client records the output of a content-addressed derivation, with no trusted signature | `cannot register realisation … because it lacks a signature by a trusted key`. `require-sigs = false` switches the check off. | nothing new |
 | The NAR has another hash than the path info says | `error:` with both hashes | nothing new |
 | A reference is not in the store | `path '…' is not valid` | nothing new |
 | The client disconnects in the middle | | nothing of the path that was on its way; the paths before it stay |

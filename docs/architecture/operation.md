@@ -99,6 +99,7 @@ build that fails is often a normal answer, which holds the result of each build.
 | The SSH key is in no list | SSH refuses the login. | never opens |
 | The client is a very old Nix, before protocol 1.35 | The connection ends without a reason. The log of pynixd has it. | closes |
 | pynixd refuses the operation before the work starts, such as a build that repairs, for an untrusted user | `error:` with the reason | closes |
+| One request of an untrusted client holds more than `untrusted_request_bytes`, 256 MiB by default. A NAR does not count. | `the request is larger than this server takes from a client it does not trust` | closes |
 | The operation fails while it runs, such as a request for a path that no substituter has | `error:` with the reason | stays open |
 | The client asks for the files of a path that is not valid | `path '…' is not valid` | closes |
 | pynixd does not know the operation | `error: Unsupported operation` with the number | closes |
