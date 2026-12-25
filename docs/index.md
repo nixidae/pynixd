@@ -72,6 +72,7 @@ design/upgrade-handover
 design/database-move
 design/bucket-path-locks
 design/kubernetes-ha-routing
+design/node-drain
 design/builder-platforms
 design/deferred-inputs
 design/deferred-outputs
