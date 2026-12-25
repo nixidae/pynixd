@@ -41,7 +41,7 @@ from nix_daemon_protocol.query_valid_derivers import QueryValidDeriversRequest
 from nix_daemon_protocol.query_valid_paths import QueryValidPathsRequest
 from nix_daemon_protocol.store_path import StorePath
 from pynixd import Server
-from pynixd.config import LocalBinaryCacheSpec, PynixdSettings
+from pynixd.config import LocalBinaryCacheSpec, PostgresSpec, PynixdSettings
 from pynixd.connection import Connection
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.daemon_extensions.query_closure import QueryClosureRequest
@@ -136,6 +136,7 @@ async def _bucket(
     settings: PynixdSettings | None = None,
     gc_max_age: int | None = None,
     seed: str | None = None,
+    postgres: PostgresSpec | None = None,
 ) -> AsyncIterator[Bucket]:
     key = tmp_path / "bucket.sec"
     key.write_text(await _nix("key", "generate-secret", "--key-name", "bucket-serves"))  # noqa: ASYNC240 -- test setup
@@ -143,6 +144,8 @@ async def _bucket(
     host_key_path = tmp_path / "host_key"
     host_key.write_private_key(str(host_key_path))
     cache = tmp_path / "cache"
+    # Unnamed, the store keeps its lane's database (`make_test_spec`).
+    database: dict[str, Any] = {} if postgres is None else {"postgres": postgres}
     spec = make_test_spec(
         store_id="local",
         store_path=tmp_path / "central",
@@ -153,6 +156,7 @@ async def _bucket(
         gc_max_age=gc_max_age,
         gc_allow_execute=gc_max_age is not None,
         seed=seed,
+        **database,
     )
     if settings is not None:
         spec.settings = settings

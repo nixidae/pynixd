@@ -56,7 +56,7 @@ from .daemon_extensions import (
     PynixdCollectGarbageResponse,
     PynixdGCAction,
 )
-from .exceptions import CacheFault, GCNotPermittedError
+from .exceptions import CacheFault, GCNotPermittedError, NoDaemonError, PynixdError
 from .gc_activity import GCPhase
 from .psi import ReclaimSample
 from .session import current
@@ -747,11 +747,21 @@ class Collector:
             return GCSettings(keep_outputs=True, keep_derivations=True)
 
     async def _live_paths(self, local: Store) -> set[str]:
-        """The mirror's live set, refreshed just now, or Nix's when there is no mirror."""
+        """The mirror's live set, refreshed just now, or Nix's when there is no mirror.
+
+        A store with no daemon has only the mirror: when it fails (a lost lease refuses its writes), the pass fails.
+        """
         mirror = await self._mirror_live()
         if mirror is not None:
             return mirror
-        return {str(path) for path in (await local.call(_request(GCAction.RETURN_LIVE, set()))).paths_deleted}
+        try:
+            answer = await local.call(_request(GCAction.RETURN_LIVE, set()))
+        except NoDaemonError as exc:
+            raise PynixdError(
+                f"store {local.store_id}: the liveness mirror did not answer (gc_mirror_refresh_failed), and no Nix"
+                " daemon runs to trace the roots: the pass deletes nothing"
+            ) from exc
+        return {str(path) for path in answer.paths_deleted}
 
     async def _veto_closure(self, volatile: set[str]) -> set[str]:
         """*volatile* and what it keeps alive: the paths no pass may name.
