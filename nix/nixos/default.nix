@@ -13,7 +13,7 @@ let
   # default.
   common = import ../common.nix { inherit lib pkgs; };
 
-  configFile = common.configFileFor cfg.settings;
+  configFile = common.configFileFor { inherit (cfg) package settings; };
 
   replace = cfg.mode == "replace";
   # The machine's own store has its database on a PostgreSQL server: no Nix can open it itself. A store under

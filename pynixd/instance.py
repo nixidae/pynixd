@@ -312,6 +312,9 @@ class Server:
             kwargs.setdefault("unix_path", None)
             settings = PynixdSettings(**kwargs)
 
+        for name in settings.unknown_store_settings:
+            log.warning("unknown_store_setting_skipped", setting=name)
+
         if stores is None:
             spec = LocalSocketStoreSpec(store_id=LOCAL_STORE_ID)
             stores = {LOCAL_STORE_ID: spec.to_store(str(LOCAL_STORE_ID))}

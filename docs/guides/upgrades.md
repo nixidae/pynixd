@@ -59,6 +59,16 @@ restart can end with no listener there (nixidae/nixidae#2126).
 `systemctl restart pynixd` always restarts. A build in nix-daemon stops when the
 switch changes nix-daemon.
 
+## When the settings name something unknown
+
+From 26 December 2026, pynixd does not start with a setting inside `stores` that it
+does not know. An older pynixd ignored it. The NixOS and nix-darwin modules check
+the settings when they build the system, so the build fails and the running pynixd
+stays. The error names each setting: correct it or remove it.
+
+Elsewhere, run [`pynixd check-settings`](../settings.md) with the new version before
+you update.
+
 ## Before you go back to an older version
 
 A new version can change the tables that pynixd adds to the database. The log then has

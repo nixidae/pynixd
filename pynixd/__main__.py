@@ -21,6 +21,7 @@ from pynixd_store.nix_config import read_nix_version
 
 from . import startup
 from .cli.base import load_settings, setup_logging
+from .cli.check_settings import register as register_check_settings
 from .cli.gc import register as register_gc
 from .cli.gha_cache import register as register_gha_cache
 from .cli.reapi_runner import register as register_reapi_runner
@@ -119,6 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     shares_parser.add_argument("--nix-bin", default="nix", help="The Nix pynixd writes the database as (default: nix)")
     shares_parser.set_defaults(func=shares_store_main)
 
+    register_check_settings(root_sub)
     register_gc(root_sub)
     register_gha_cache(root_sub)
     register_reapi_runner(root_sub)

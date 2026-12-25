@@ -8,7 +8,21 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self
 
-from pydantic import BaseModel, ByteSize, ConfigDict, Field, PositiveInt, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ByteSize,
+    ConfigDict,
+    Field,
+    ModelWrapValidatorHandler,
+    PositiveInt,
+    PrivateAttr,
+    SecretStr,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import InitErrorDetails, PydanticCustomError
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -24,6 +38,7 @@ from .constants import ACCEPT_ANY_HOST_KEY, SSH_KNOWN_HOSTS_FILE, STALL_TRACEBAC
 from .experiments import Experiment
 from .nix_config import NixConfig
 from .store_mode import Storage
+from .unknown_settings import SettingsNotes, dotted, split_unknown
 
 STABLE_CACHE = "https://cache.nixos.org"
 """The cache :attr:`gc_stable` holds stable by default: it removes nothing."""
@@ -34,8 +49,8 @@ REMOVED_STORE_KEYS: dict[str, str] = {
     "use_db": "pynixd reads the database of a store it manages, and a relay's daemon reads its own",
     "pynixd_writes": "pynixd writes a store it manages, and a relay's daemon writes its own",
 }
-"""Keys a local store spec does not take any more, and why. A store spec ignores an unknown key, so an old
-config that set one of these would load as a store in the other cell, and move its writes with no error."""
+"""Keys a local store spec does not take any more, and why. :attr:`PynixdSettings.allow_unknown_store_settings` does
+not skip them: an old config that set one would load as a store in the other cell, and move its writes with no error."""
 
 
 class ScheduleMode(StrEnum):
@@ -400,8 +415,10 @@ class PressureSettings(BaseModel):
     at each rise, from this number."""
 
 
-class StoreSpecBase(BaseModel):
+class StoreSpecBase(SettingsNotes):
     """Common settings shared by all store specs."""
+
+    internal_fields: ClassVar[frozenset[str]] = frozenset({"settings"})
 
     store_id: StoreId | None = None
     """The store's name in logs, metrics and ``pynixd state``. ``None`` takes its key in :attr:`stores`."""
@@ -832,6 +849,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
     :attr:`managed` names the cell (:attr:`owned`). pynixd reads and writes the database of a store it manages itself, and a
     relay sends every operation to its daemon's Unix socket.
     """
+
+    removed_settings: ClassVar[frozenset[str]] = frozenset(REMOVED_STORE_KEYS)
 
     type: Literal["local-socket"] = "local-socket"
 
@@ -1413,12 +1432,12 @@ class BuildPodStoreSpec(StoreSpecBase):
     gc_enabled: bool = False
     farm: BuildPodFarmSpec | None = None
     """Give each pod a nixkube farm of its build's inputs as its ``/nix``; ``None`` copies the inputs in."""
-    priority_classes: list[str] = []
+    priority_classes: list[str] = Field(default_factory=list)
     """The PriorityClass of a pod by its build's depth in recursive Nix: the first for a client's build, the next
     for a build nested in it, the last for every deeper one. Empty keeps the template's. Each deeper class
     takes a higher value, all below 0, and ``PreemptLowerPriority``: a nested pod on a full cluster then evicts a
     shallower build pod and no ordinary pod (nixidae/nixidae#1576)."""
-    runner_impure_env: dict[str, str] = {}
+    runner_impure_env: dict[str, str] = Field(default_factory=dict)
     """Nix's ``impure-env`` for a template with a runner container: what a fixed-output build's ``impureEnvVars``
     take there. Central writes it into the pod spec, which anyone who reads the pod sees."""
     pod_cores: int = Field(default=8, ge=1)
@@ -2465,6 +2484,24 @@ class _ConfigFileSource(PydanticBaseSettingsSource):
         return {k: v for k, v in data.items() if k in self.settings_cls.model_fields}
 
 
+def _is_on(value: object) -> bool:
+    """*value* as pydantic reads a bool, an environment variable's text included; false for what it refuses."""
+    try:
+        return TypeAdapter(bool).validate_python(value)
+    except ValidationError:
+        return False
+
+
+def _unknown_setting(at: tuple[str | int, ...]) -> InitErrorDetails:
+    """The error for the unknown setting *at*. It carries the name and not the value, which can be a secret."""
+    reason = PydanticCustomError(
+        "unknown_setting",
+        "unknown setting '{name}'. Correct or remove it, or set allow_unknown_store_settings = true to skip it",
+        {"name": str(at[-1])},
+    )
+    return InitErrorDetails(type=reason, loc=at, input=str(at[-1]))
+
+
 class PynixdSettings(BaseSettings):
     """Unified configuration from env vars (priority) and config file.
 
@@ -2479,6 +2516,14 @@ class PynixdSettings(BaseSettings):
     """The JSON file that holds the other settings."""
     stores: dict[str, StoreSpec] = Field(default_factory=dict)
     """The stores pynixd knows, by name: builders, caches and the store of this machine, ``local``."""
+    allow_unknown_store_settings: bool = False
+    """Start with a store setting that this pynixd does not know, and log a warning that names it.
+
+    Off, such a setting stops the start: a misspelt ``host_public_key`` would leave a host key unchecked. On, it is for
+    one configuration that several versions of pynixd read, and for the development of a new setting. It holds for
+    every entry of :attr:`stores` and what is inside it."""
+    # No `default_factory`: pydantic parses the signature of one at each load, on the event loop.
+    _unknown_store_settings: tuple[str, ...] = PrivateAttr(default=())
     instance_db: Path | None = Path("/var/lib/pynixd/instance.sqlite")
     """pynixd's own records when the local store has no database of pynixd's: a relay's database is its daemon's.
 
@@ -2925,6 +2970,26 @@ class PynixdSettings(BaseSettings):
         ]
         return [one for one in every if one.enabled]
 
+    @property
+    def unknown_store_settings(self) -> tuple[str, ...]:
+        """The settings that :attr:`allow_unknown_store_settings` skipped, as ``stores.local.name``."""
+        return self._unknown_store_settings
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _know_every_store_setting(cls, data: object, handler: ModelWrapValidatorHandler[Self]) -> Self:  # type: ignore[operator]  # zuban-bug: zuban calls the PydanticDescriptorProxy from @model_validator over @classmethod; pydantic documents this order, and mypy accepts it
+        if not isinstance(data, dict) or "stores" not in data:
+            return handler(data)
+        stores, unknown = split_unknown(data["stores"], cls.model_fields["stores"].annotation, ("stores",))
+        if not unknown:
+            return handler(data)
+        if not _is_on(data.get("allow_unknown_store_settings", False)):
+            named = [_unknown_setting(at) for at in unknown]
+            raise ValidationError.from_exception_data(cls.__name__, named)  # type: ignore[attr-defined]  # zuban-bug: so it reads `cls` as an instance
+        settings = handler({**data, "stores": stores})
+        settings._unknown_store_settings += tuple(map(dotted, unknown))  # noqa: SLF001 -- its own instance
+        return settings
+
     @model_validator(mode="after")
     def _one_cold_tier(self) -> Self:
         cold = sorted(
@@ -2981,6 +3046,27 @@ class PynixdSettings(BaseSettings):
             stores[LOCAL_STORE_ID] = spec.to_store(store_id=str(LOCAL_STORE_ID))
 
         return stores
+
+
+class _FileSettings(PynixdSettings):
+    """The settings of one file, with no environment variable over them."""
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],  # noqa: ARG003
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,  # noqa: ARG003
+        dotenv_settings: PydanticBaseSettingsSource,  # noqa: ARG003
+        file_secret_settings: PydanticBaseSettingsSource,  # noqa: ARG003
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (init_settings,)
+
+
+def settings_of_file(path: Path) -> PynixdSettings:
+    """What ``PYNIXD_CONFIG=path`` alone gives; :exc:`~pydantic.ValidationError` for what pynixd refuses."""
+    given = json.loads(path.read_text())
+    return _FileSettings.model_validate({k: v for k, v in given.items() if k in PynixdSettings.model_fields})
 
 
 def _rebuild(model: type[BaseModel]) -> None:

@@ -9,7 +9,7 @@ let
   cfg = config.services.pynixd;
 
   common = import ../common.nix { inherit lib pkgs; };
-  configFile = common.configFileFor cfg.settings;
+  configFile = common.configFileFor { inherit (cfg) package settings; };
 in
 {
   # The nix-darwin counterpart of `nixos/default.nix`. The option block, the

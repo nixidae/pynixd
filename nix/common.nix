@@ -216,5 +216,20 @@ in
   # NixOS puts its path in `restartTriggers`, and darwin embeds it in the
   # plist's `EnvironmentVariables`, so each reloads the service when the
   # settings change.
-  configFileFor = settings: jsonFormat.generate "pynixd.json" settings;
+  #
+  # pynixd refuses a store setting that it does not know, and a refusal at a
+  # start leaves the machine with no Nix daemon. So the build asks first. A
+  # package for another platform does not run here, and then nothing asks.
+  configFileFor =
+    { package, settings }:
+    let
+      file = jsonFormat.generate "pynixd.json" settings;
+    in
+    if pkgs.stdenv.buildPlatform.canExecute package.stdenv.hostPlatform then
+      pkgs.runCommand "pynixd.json" { } ''
+        ${lib.getExe package} check-settings ${file} > /dev/null
+        cp ${file} $out
+      ''
+    else
+      file;
 }

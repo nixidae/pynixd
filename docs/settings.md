@@ -17,7 +17,25 @@ A setting on the first level is also an environment variable, with `PYNIXD_` in
 front: `PYNIXD_HTTP_PORT=8080`. The environment wins over the file. The value of
 a list or an object is JSON.
 
-pynixd ignores a name on the first level of the file that it does not know.
+Check a file before you start pynixd with it. The modules do so when they build the
+system:
+
+```sh
+pynixd check-settings pynixd.json
+```
+
+pynixd does not start with a setting inside `stores` that it does not know, such as
+a misspelt one. The error names each of them:
+
+```
+stores.builder.host_publik_key
+  unknown setting 'host_publik_key'. Correct or remove it, or set allow_unknown_store_settings = true to skip it
+```
+
+Set `allow_unknown_store_settings` when versions of pynixd that know different
+settings read one file. pynixd then skips the setting, and logs a warning that names
+it at each start. On the first level of the file, pynixd ignores a name that it does
+not know.
 
 Each entry gives the name, the type and the default. An *experiment* is a switch
 that can change or go away; [](architecture.md) lists them. The words are in the
