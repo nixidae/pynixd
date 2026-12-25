@@ -64,6 +64,27 @@ ghalib.evalWorkflow {
     ];
   };
 
+  # The functional suite again, each store pynixd manages on a PostgreSQL server under a lease: the database of
+  # an HA pair (`tests/_conftest/postgres.py`). Run by hand only, the lane held 63 failures that no run saw
+  # (nixidae/nixidae#2093). 16 min in a container guest on a 16-core host.
+  jobs.postgres-lease = pinned.divertedJob {
+    runs-on = "ubuntu-latest";
+    timeout-minutes = 90;
+    steps = [
+      {
+        name = "Generate SSH key for ssh-ng:// tests";
+        run = ''
+          mkdir -p ~/.ssh
+          ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N "" -q
+        '';
+      }
+      {
+        name = "Functional tests on PostgreSQL with a lease";
+        run = "nix develop --impure --file shell.nix --command env PYNIXD_STORE_DATABASE=postgres-lease pytest tests/functional";
+      }
+    ];
+  };
+
   jobs.extended = pinned.divertedJob {
     runs-on = "ubuntu-latest";
     timeout-minutes = 120;
