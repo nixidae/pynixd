@@ -98,8 +98,9 @@ So a new layout wins at most the cold reads: about 88 s of canonicalise and refs
 2. A shared pack store in S3 with a PostgreSQL catalog on RDS in eu-north-1, used by every builder and by dynhetz
    as a substituter. Placement already counts substituter-held inputs as not sent: no scheduler change for store
    paths. Builder pools need a substituter field.
-3. The impure-cache tree on local disk, restored from packs (a base plus one layer per edit). The lease must
-   fence the restore, and the key needs a capacity-1 resource in the scheduler (designed, not built).
+3. The impure-cache tree on local disk, restored from packs (a base plus one layer per edit), or kept on a
+   per-key EBS volume (see Layers). The lease must fence the restore, and the key needs a capacity-1 resource in
+   the scheduler (designed, not built).
 4. No EBS store volume. It cannot shrink in place, and a small one has no role once the store is local: `.links`
    must share a file system with the store, and the catalog of a store that dies with the instance is useless.
 
@@ -109,6 +110,40 @@ about $260-300. S3 packs on i8g cost less than today's volume up to about 64 ins
 What this costs in time: an edit on a fresh builder gets 1-2 minutes slower than today's warm volume, because the
 inputs, prepared and the tree are restored first. What it buys: builders in any zone, more than one builder at a
 time, no fixed volume cost, and about 190 s less output handling on a pin bump.
+
+## Layers (User, 2026-12-25)
+
+User's model separates what a build reads by what it costs to rebuild, one storage layer each:
+
+| layer | holds | shared by | medium |
+| --- | --- | --- | --- |
+| working store | the build's inputs and outputs | one launch | local disk |
+| per-derivation caches | expensive mutable state: the impure-cache tree (`src/`, `out/`) | one writer at a time, any builder in the zone | an EBS volume per cache key |
+| full store cache | every store path the builders produced or fetched | every builder and dynhetz | EFS or S3, through one managed store |
+
+**Per-derivation caches on EBS.** A volume per key, separate from the store, so it stays small and holds only
+what is expensive to rebuild.
+
+- Attach is exclusive. EBS itself fences two writers, which an image on EFS cannot do.
+- A volume lives in one zone; its snapshots are regional. A builder in another zone restores a volume from the
+  key's last snapshot (lazy restore, or about 6 min per 100 GB at a provisioned rate). The scheduler prefers the
+  zone that holds the volume, through the key's capacity-1 resource.
+- The key is ours to choose. Today the engine's key contains the prepared path, so every pin bump starts from an
+  empty `out/` and ninja runs all ~60k steps (about 840 s, 59% of the pin bump). A key of name, system and
+  variant, with the source updated by manifest diff (`research/impure-cache.md`, "Source: manifest sync"), lets
+  a pin bump rebuild only what changed. This is the largest lever in this note, and it is a Domicile change.
+- Cost: gp3 at about $0.08 per GB-month, about $12 a month for a 150 GiB tree at baseline IOPS.
+
+**Full store cache through a managed remote store.** The pynixd HA work (`design/kubernetes-ha-routing.md`,
+`design/store-architecture.md`) runs a leader and a follower on one PostgreSQL lease with an epoch fence, over a
+bucket store. That keeps "one pynixd writes a bucket" and removes its weakness, a single machine:
+
+- Builders read through it as a substituter and publish by copying NARs to the holder. Transferring NARs is
+  acceptable (User), so no builder writes the bucket or the catalog itself, and none of the multi-writer work
+  below is needed.
+- The holder runs in eu-north-1 beside the builders and the RDS catalog, so NARs never cross the WAN to dynhetz.
+- Its content can be S3 or a `file://` directory on EFS. Both are one pack per path. EFS reads a pack faster;
+  S3 costs about 13 times less per GB and dynhetz can reach it directly.
 
 ## Pitfalls
 
@@ -124,12 +159,13 @@ time, no fixed volume cost, and about 190 s less output handling on a pin bump.
 
 ## Decisions for User
 
-1. The writer of the shared store. W1: dynhetz's pynixd owns the store and builders stage objects for it to
-   register; keeps "one pynixd writes a bucket". W3: path and object locks in Postgres, many writers; reverses
-   that decision and needs the multi-writer work below. W1 is less code; W3 is needed if builders must publish
-   while dynhetz is away.
-2. EFS or S3 for the packs. The study recommends S3.
-3. Deferred optimise and serial Rust linking first: they win 94 s on today's layout, with no layout change.
+1. The writer of the shared store. Recommended: the managed remote store (W1 with the HA pair in eu-north-1).
+   W3, many writers with locks in Postgres, reverses "one pynixd writes a bucket" and needs the work below.
+2. EFS or S3 under the managed store. The study recommends S3 for cost and reach; EFS only if pack reads prove
+   to be on the critical path.
+3. The per-derivation cache key: drop the prepared path from the engine's key, so a pin bump builds
+   incrementally on the key's EBS volume.
+4. Deferred optimise and serial Rust linking first: they win 94 s on today's layout, with no layout change.
 
 Multi-writer work, if W3: idempotent registration (`ON CONFLICT` with a NAR hash compare); intent rows and
 heartbeated builder sessions tied to the provisioned-instance rows; shared root rows and one collector under an
