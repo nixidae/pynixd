@@ -97,7 +97,7 @@ Both use the same:
 
 The *lease* is a row in the database that names the holder. The holder renews it every
 5 seconds. After a clean stop, the standby takes over in a few seconds. After a crash,
-it first waits until the lease is over: about 30 seconds in all.
+it first waits until the lease is over: about 25 seconds in all.
 
 | `lease` | default | what it is |
 | --- | --- | --- |

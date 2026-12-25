@@ -62,12 +62,25 @@ switch changes nix-daemon.
 ## Before you go back to an older version
 
 A new version can change the tables that pynixd adds to the database. The log then has
-the event `pynixd_schema_migrated`. An older pynixd still serves such a store, but it
-does not use these tables: it logs `pynixd_tables_unavailable`, and its collector
-deletes nothing (nixidae/nixidae#2195).
+the event `pynixd_schema_migrated`, with the new version of the tables.
+
+When pynixd manages the store, an older pynixd then does not start, and its error names
+both versions. A pynixd from before 25 December 2026 does start, but its collector
+deletes nothing, and it logs `pynixd_tables_unavailable`.
 
 Do not restore an old backup of the database to go back. It does not know the paths that
 came later. Keep backups for a damaged database.
+
+**From version 19 to 18**, in `db.sqlite`, you can change the number, because version 19
+only adds a table. Get `sqlite3` first: no Nix command works while pynixd is stopped.
+
+```console
+$ sudo systemctl stop pynixd
+$ sudo sqlite3 /nix/var/nix/db/db.sqlite 'UPDATE PynixdSchema SET version = 18'
+```
+
+Then start the older pynixd. A store with its own `store_path` has the file below that
+directory. The next upgrade adds the version again. Do not do this for another version.
 
 ## Turn it off
 
