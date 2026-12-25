@@ -13,9 +13,10 @@ from typing import TYPE_CHECKING, Protocol, Self
 
 import anyio
 import anyio.from_thread
+import anyio.to_thread
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator
     from types import TracebackType
 
 CHUNK = 1024 * 1024
@@ -191,3 +192,15 @@ class BlockingReader:
 
     async def _fill(self) -> bytes:
         return (await read_up_to(self._source, CHUNK))[0]
+
+
+async def on_a_thread(pieces: Generator[bytes]) -> AsyncGenerator[bytes]:
+    """Each piece of *pieces*, a generator that blocks, read on a worker thread: one hop per piece.
+
+    A thread that fed a queue would need a task group across the ``yield``, which an async generator cannot hold.
+    """
+    try:
+        while (piece := await anyio.to_thread.run_sync(next, pieces, None)) is not None:
+            yield piece
+    finally:
+        pieces.close()

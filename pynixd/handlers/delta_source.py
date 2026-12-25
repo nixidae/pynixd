@@ -10,9 +10,9 @@ import structlog
 
 from nix_daemon_protocol.hintfmt import magenta
 from pynixd_store.manifest import encode, files_at, read_files
-from pynixd_store.source import Pieces
+from pynixd_store.source import Pieces, on_a_thread
 
-from ..delta import DeltaError, on_a_thread, read_positions
+from ..delta import DeltaError, read_positions
 from ..delta_codec import pieces_for
 from ..exceptions import ClosingError, ResponseBroken, error_text
 from ..serde import QueryDeltaManifestRequest, QueryDeltaManifestResponse, ReadDeltaFilesRequest, ReadDeltaFilesResponse

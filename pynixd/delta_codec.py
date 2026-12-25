@@ -42,7 +42,7 @@ class ZstdFrameError(ValueError):
 def compressed(pieces: Iterator[bytes]) -> Generator[bytes]:
     """*pieces* cut into pieces of :data:`FRAME_PIECE` bytes, each one zstd frame that names its content size.
 
-    It blocks: run it on a worker thread, as :func:`~pynixd.delta.on_a_thread` does.
+    It blocks: run it on a worker thread, as :func:`~pynixd_store.source.on_a_thread` does.
     """
     compressor = zstandard.ZstdCompressor(level=ZSTD_LEVEL, write_content_size=True)
     pending = bytearray()

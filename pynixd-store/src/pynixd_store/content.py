@@ -19,6 +19,7 @@ from nix_daemon_protocol.protocol import Verbosity
 
 from . import add, build_log, collect, nar_fs, optimise as hard_links, verify
 from .drv_parser import read_drv_file
+from .source import on_a_thread
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
@@ -149,18 +150,9 @@ class Content(Protocol):
         ...
 
 
-async def dump_tree(tree: Path) -> AsyncGenerator[bytes]:
-    """The NAR of the files at *tree* (``Store::narFromPath``, ``store-api.cc:385``).
-
-    Each piece is read on a worker thread, one hop per piece of about 64 KiB. A thread that fed a queue would
-    need a task group across the ``yield``, which an async generator cannot hold.
-    """
-    pieces = nar_fs.dump_path(tree)
-    try:
-        while (piece := await anyio.to_thread.run_sync(next, pieces, None)) is not None:
-            yield piece
-    finally:
-        pieces.close()
+def dump_tree(tree: Path) -> AsyncGenerator[bytes]:
+    """The NAR of the files at *tree* (``Store::narFromPath``, ``store-api.cc:385``), in pieces of about 64 KiB."""
+    return on_a_thread(nar_fs.dump_path(tree))
 
 
 class Attached:

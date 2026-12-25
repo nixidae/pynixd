@@ -15,7 +15,7 @@ import pytest
 
 from pynixd import delta
 from pynixd.daemon_extensions import DELTA_ZSTD_FEATURE
-from pynixd.delta import DeltaError, on_a_thread, read_positions
+from pynixd.delta import DeltaError, read_positions
 from pynixd.exceptions import BackendError
 from pynixd.proxy import DaemonProxy
 from pynixd.serde import (
@@ -29,7 +29,7 @@ from pynixd.serde.context import ReadContext
 from pynixd.store.daemon_writes import DaemonWrites
 from pynixd.wire import FRAME_PIECE, FramedReader, send_framed
 from pynixd_store.manifest import Kind, Outgoing, Scanned, encode, files_at, read_files
-from pynixd_store.source import Pieces
+from pynixd_store.source import Pieces, on_a_thread
 from pynixd_store.utils import nix32_encode
 from tests._conftest.nix_config import for_test_store
 from tests._conftest.reference_daemon import nix_daemon

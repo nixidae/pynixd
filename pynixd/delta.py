@@ -20,7 +20,7 @@ from .exceptions import error_text, leaves
 from .wire import send_framed
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Generator, Iterator
+    from collections.abc import Iterator
 
     from pynixd_store.manifest import Manifest
 
@@ -136,12 +136,3 @@ async def read_positions(frames: FramedReader) -> list[int]:
         return list(struct.unpack(f"<{len(data) // POSITION_SIZE}Q", data))
 
     return await anyio.to_thread.run_sync(unpacked)
-
-
-async def on_a_thread(pieces: Generator[bytes]) -> AsyncGenerator[bytes]:
-    """Each piece of *pieces* read on a worker thread, as :func:`dump_tree <pynixd_store.content.dump_tree>` does."""
-    try:
-        while (piece := await anyio.to_thread.run_sync(next, pieces, None)) is not None:
-            yield piece
-    finally:
-        pieces.close()

@@ -35,9 +35,9 @@ from nix_daemon_protocol.optimise_store import OptimiseStoreRequest, OptimiseSto
 from nix_daemon_protocol.store_path import StoreBaseName
 from nix_daemon_protocol.verify_store import VerifyStoreRequest, VerifyStoreResponse
 from pynixd_store.manifest import ManifestError, encode, files_at, read_files
-from pynixd_store.source import Pieces
+from pynixd_store.source import Pieces, on_a_thread
 
-from ..delta import DeltaSent, failing_as_delta, on_a_thread, read_positions
+from ..delta import DeltaSent, failing_as_delta, read_positions
 from ..delta_codec import pieces_for
 from ..exceptions import BackendError
 from ..serde import (

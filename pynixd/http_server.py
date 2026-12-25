@@ -40,7 +40,7 @@ from passlib.apache import HtpasswdFile
 from nix_daemon_protocol.store_dir import store_dir
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd_store.nar_info import parse_nar_info
-from pynixd_store.source import Pieces
+from pynixd_store.source import Pieces, on_a_thread
 from pynixd_store.store_path import StorePath
 
 from . import metrics
@@ -48,7 +48,7 @@ from .store.abilities import NarHashIndex
 from .store.engine_store import write_router
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
+    from collections.abc import Awaitable, Callable, Generator, Sequence
     from typing import Any
 
     from .health import HealthReport
@@ -82,16 +82,6 @@ def _decompressed(path: Path) -> Generator[bytes]:
     with ctx as file:
         while chunk := file.read(1024 * 1024):
             yield chunk
-
-
-async def _nar_pieces(path: Path) -> AsyncGenerator[bytes]:
-    """:func:`_decompressed`, each piece read on a worker thread so the event loop stays free."""
-    pieces = _decompressed(path)
-    try:
-        while (piece := await run_sync(next, pieces, None)) is not None:
-            yield piece
-    finally:
-        pieces.close()
 
 
 _FILE_FIELDS = ("URL:", "Compression:", "FileHash:", "FileSize:")
@@ -586,7 +576,7 @@ class PynixdHttpServer:
 
         log.info("finalizing_upload_to_store", path=str(vinfo.path))
         try:
-            async with Pieces(_nar_pieces(Path(nar_temp_path))) as nar:
+            async with Pieces(on_a_thread(_decompressed(Path(nar_temp_path)))) as nar:
                 await write_router(self.store).import_nar(vinfo, nar, dont_check_sigs=False)
         except Exception as e:
             log.exception("finalize_upload_failed", path=str(vinfo.path))

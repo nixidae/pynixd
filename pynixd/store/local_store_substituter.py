@@ -10,11 +10,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from anyio.to_thread import run_sync
-
+from pynixd_store.content import dump_tree
 from pynixd_store.engine import StoreEngine
 from pynixd_store.local_store_db import DatabaseError, LocalStoreDB
-from pynixd_store.nar_fs import dump_path
 
 from ..exceptions import BackendError, CacheFault
 from ..serde import Realisation, StorePath
@@ -90,15 +88,10 @@ class LocalStoreSubstituter(NativeStore, LocalFSStore):
         """The store never changes under pynixd, so a path its database holds is its files."""
         return self.layout.real_store_dir / path.name
 
-    async def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
+    def read_nar(self, path: StorePath, nar_size: int) -> AsyncGenerator[bytes]:
         """The NAR of *path*, dumped from the store's files (``Store::narFromPath``, ``store-api.cc:334``)."""
         del nar_size
-        pieces = dump_path(self.layout.real_store_dir / path.name)
-        try:
-            while (piece := await run_sync(next, pieces, None)) is not None:
-                yield piece
-        finally:
-            pieces.close()
+        return dump_tree(self.files_of(path))
 
     async def find_realisation(self, key: DrvOutput, drv_path: StorePath, *, by_path: bool) -> Realisation | None:
         """The store's build trace, keyed as pynixd's own Nix keys it: that Nix is the one that would open this store."""
