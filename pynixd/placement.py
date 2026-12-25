@@ -28,6 +28,7 @@ from pynixd_store.store_path import StorePath
 
 from ._lazy import ssh_errors
 from .allocator import (
+    NO_NODE_NOW,
     SHORT_OF_DISK,
     Candidate,
     ExcludedStore,
@@ -938,19 +939,34 @@ class Placer[S: PlacedStore]:
                 return False
             if disk is not None:
                 await build.tell_wait(disk.text)
-            for failure in self._start_waits(build, build_features)[:1]:
+            start_waits = self._start_waits(build, build_features)
+            for failure in start_waits[:1]:
                 await build.tell_wait(
                     f"waits for store '{failure.store.store_id}', whose start failed: {failure.error}"
                 )
+            node_wait = self._node_wait(ranked.excluded)
+            # One text a pass: `tell_wait` repeats a text that another one came between.
+            if node_wait is not None and disk is None and not start_waits:
+                await build.tell_wait(node_wait)
             self.no_candidate.add(build.build_id)
             if disk is not None:
                 notes.end(Outcome.WAITING, disk.text)
+            elif node_wait is not None:
+                notes.end(Outcome.WAITING, node_wait)
             elif notes.claimed_by is not None:
                 notes.end(Outcome.WAITING, f"waits for a machine of pool {notes.claimed_by}")
             else:
                 notes.end(Outcome.WAITING, "no store is a candidate now")
             return True
         return False
+
+    def _node_wait(self, excluded: Iterable[ExcludedStore]) -> str | None:
+        """Why the first store that waits for a node does, or ``None`` when none does. nixidae/nixidae#2202."""
+        stores = self.stores()
+        for one in excluded:
+            if one.reason == NO_NODE_NOW and (store := stores.get(one.store_id)) is not None and store.node_wait:
+                return f"waits for a node: {store.node_wait}"
+        return None
 
     def _pool_load(self, running_builds: Mapping[StoreId, int], assigned: Mapping[StoreId, int]) -> dict[str, int]:
         """Each pool's builds: running or placed this pass on its stores, and left waiting for it this pass."""

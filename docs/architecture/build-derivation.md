@@ -95,7 +95,7 @@ It asks three questions, in this order.
 
 1. **Which machines can build it?** A machine is out when it has another system,
    lacks a feature, is nearly out of disk, does not answer, or failed this build
-   too often.
+   too often. Build pods are out while no node of the cluster takes one.
 2. **Which one is best?** An idle processor is good. Pressure on processor and
    disk, builds that run there, and time to send the inputs are bad. For a small
    build with large inputs, the time to send them often decides.
@@ -151,6 +151,8 @@ broken derivation must not go from machine to machine.
 | The build was killed with one core, or alone at that limit with more than half | The build goes to another machine that is there now. pynixd does not wait for one that may come. |
 | A reverse builder says that it leaves | It gets no new build. Its builds end, pynixd copies their outputs, and then closes the connection. Nothing runs twice. |
 | Kubernetes takes the pod away | The build goes back to the queue. This counts as no failure. |
+| Each node that fits the build pod is cordoned, not Ready, short of a resource, or about to go | Another machine takes the build. If there is none, the build waits, and the client reads why. It starts when a node takes pods again. The wait has no limit, and counts as no failure. |
+| No node of the cluster fits the build pod, by its `nodeSelector` and the taints | This counts as a failure of the build pods. A wait would never end. |
 | The build itself fails | The client gets the error and the end of the log. pynixd does not try again, unless the error looks like a fault of the machine. A download can also run again, because another machine may reach the server. |
 | The outputs cannot be copied back | The build fails, with "pynixd could not collect the outputs". |
 | An input that stayed in a cache or on a builder is gone | The build fails, with "some substitutes for the inputs of derivation … failed". A new request looks for the input again. |

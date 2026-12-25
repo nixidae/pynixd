@@ -1,6 +1,6 @@
 # Builds on a node that is cordoned or drained (design)
 
-Status: a proposal for nixidae/nixidae#2199. Nothing of it is in the code. The measurements are of the code as it is.
+Status: a proposal for nixidae/nixidae#2199. The code has step 1 of "Order of the work", and nothing more.
 
 ## Goals
 
@@ -20,7 +20,7 @@ Measured on 2026-12-25 in a guest cluster of two nodes, on `main` 024a7d16.
 | `kubectl drain --ignore-daemonsets`, while a node builder builds | "drained" after 0.3 s. The build still runs. |
 | The same, while a build pod builds | Refused. It also needs `--delete-emptydir-data` and `--force` (nixidae/nixidae#2200). |
 | The build pod is evicted | The build is queued again in the same second, with no failure counted. |
-| Every node is cordoned, and there is no node builder | The build gives up on build pods within a second, and stays stuck after an uncordon (nixidae/nixidae#2202). |
+| Every node is cordoned, and there is no node builder | The build gave up on build pods within a second, and stayed stuck after an uncordon. Now it waits, and starts after the uncordon (nixidae/nixidae#2202). |
 
 Kubernetes sets two limits:
 
@@ -59,7 +59,7 @@ A builder that lies about its node can only lose or keep its own builds.
 - Else a build pod may, when a Ready node takes one. Build pods are the last resort for a build that a regular store
   *can* take, and no regular store can now.
 - Else the build waits, and its client reads why: every node that could build it is cordoned. This is a wait and not a
-  failure. It needs nixidae/nixidae#2202 first: without that, three empty attempts take the build pods away for good.
+  failure, as it is for a build pod (`BuildPodStore.node_wait`, nixidae/nixidae#2202).
 
 ### 3. The builds that run
 
@@ -114,7 +114,7 @@ no builds. It removes the annotation when the node takes builds again.
 
 Each step is of use alone.
 
-1. nixidae/nixidae#2202: no node for a build pod is a wait.
+1. Done: no node for a build pod is a wait (nixidae/nixidae#2202).
 2. No new build on a node that takes none.
 3. The limit for an evicted node builder.
 4. The annotation, and the wait of `NixOSRollout`.

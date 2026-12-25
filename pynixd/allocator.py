@@ -27,6 +27,7 @@ log = structlog.get_logger(__name__)
 
 SHORT_OF_DISK = "short of disk"
 SILENT = "its health samples stopped"
+NO_NODE_NOW = "no node takes its pods now"
 UNDER_MIN_SCORE = "score under min_schedule_score"
 MIB = 1024 * 1024
 
@@ -92,6 +93,8 @@ class Candidate(SessionMember, Protocol):
     def last_resort_systems(self) -> frozenset[str]: ...
     @property
     def own_pods(self) -> bool: ...
+    @property
+    def node_wait(self) -> str | None: ...
     @property
     def disk_full_until(self) -> float: ...
     @property
@@ -468,7 +471,7 @@ def disk_wait(
 ) -> DiskWait | None:
     """The disk verdict of a build that no store takes, when free disk keeps a store out; else ``None``.
 
-    A store held back by its score or its silence may come back, so the
+    A store held back by its score, its silence or its nodes may come back, so the
     build waits. A disk smaller than it needs free never qualifies: a build
     that waits for it waits forever.
     """
@@ -480,7 +483,7 @@ def disk_wait(
     never_fits = (
         len(sizes) == len(disks)
         and all(disk.total_bytes < disk_needed(disk, settings) for _, disk in sizes)
-        and not any(e.reason in (UNDER_MIN_SCORE, SILENT) for e in excluded)
+        and not any(e.reason in (UNDER_MIN_SCORE, SILENT, NO_NODE_NOW) for e in excluded)
     )
     if never_fits:
         details = ", ".join(
@@ -667,6 +670,8 @@ def incapable_reason(store: Candidate, build: Placeable, features: set[str], *, 
         return "lacks the system or a required feature"
     if build.is_blacklisted(store.store_id):
         return "failed this build too often"
+    if store.node_wait is not None:
+        return NO_NODE_NOW
     return None
 
 

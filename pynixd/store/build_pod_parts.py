@@ -48,6 +48,10 @@ class PodUnplaced(InfrastructureError):
     """No node took the pod in :attr:`schedule_seconds`."""
 
 
+class NoNodeNow(InfrastructureError):
+    """A node fits the pod, and each that does takes no pods now: no pod was made, and no store failed."""
+
+
 class PodDisrupted(InfrastructureError):
     """Kubernetes took the pod for another, by preemption or eviction: the build goes back, and no store failed."""
 

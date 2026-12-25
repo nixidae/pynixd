@@ -59,6 +59,7 @@ from ..provisioning.kubernetes import (
 from ..provisioning.provider import ProviderError
 from ..provisioning.ticket import JoinTicket
 from .build_pod_parts import (
+    NoNodeNow,
     PodDisrupted,
     PodOutOfMemory,
     PodUnplaced,
@@ -88,6 +89,7 @@ _DELETE_SECONDS: Final = 30.0
 _SWEEP_RETRY_SECONDS: Final = 10.0
 _POD_END_SECONDS: Final = 10.0
 """How long a broken pod connection waits for the pod's status, which says whether Kubernetes took the pod."""
+_NO_NODE_NOW: Final = "each node that fits its build pod is cordoned, not Ready, short of a resource, or about to go"
 
 
 @dataclass(slots=True)
@@ -165,6 +167,8 @@ class BuildPodStore(ScheduledStore):
         """By template, the store paths it names, which the farm of its pod holds; :meth:`arm` reads them."""
         self.runners: dict[str, RunnerPod | None] = {}
         """By template, its runner container; :meth:`arm` reads them."""
+        self._node_wait: tuple[int, str | None] = (0, None)
+        """What :attr:`node_wait` answered last, and at which :attr:`NodeCache.version`."""
 
     async def sweep(self) -> None:
         """Delete the store's pods an earlier process left, once the API server answers.
@@ -226,24 +230,45 @@ class BuildPodStore(ScheduledStore):
             )
         self.template_paths = paths
 
+    def _placements(self, kubernetes: KubernetesProvider) -> list[PodPlacement]:
+        templates = {name: kubernetes.build_pod_template(name) for name in self.spec.templates}
+        return [PodPlacement(name, node_selector(one), pod_tolerations(one)) for name, one in templates.items()]
+
+    @property
+    def node_wait(self) -> str | None:
+        """Why no pod can start now although a node fits one, in words for the client; else ``None``.
+
+        ``None`` too before the first list of the nodes, and when no node of the cluster fits: the attempt fails then
+        (:meth:`pick_template`), as a wait has no end. Placement asks for each build of each pass, so the answer is
+        kept until a node changes.
+        """
+        if self.kubernetes is None or not self.kubernetes.node_cache.synced.is_set():
+            return None
+        cache = self.kubernetes.node_cache
+        if self._node_wait[0] != cache.version:
+            placements = self._placements(self.kubernetes)
+            waits = first_placeable(placements, cache.ready()) is None and (
+                first_placeable(placements, cache.expected()) is not None
+            )
+            self._node_wait = (cache.version, _NO_NODE_NOW if waits else None)
+        return self._node_wait[1]
+
     async def pick_template(self) -> str:
         """The template of the next pod: the first a Ready node can take, by its ``nodeSelector`` and taints.
 
-        :exc:`InfrastructureError` when no node can take any, so the build goes to another store. A pod made anyway
-        waits for a node for ever (nixidae/nixidae#1560: sg1's only arm64 nodes are tainted), so one template is
-        checked too.
+        :exc:`NoNodeNow` when each node that fits one takes no pods now. :exc:`InfrastructureError` when no node fits
+        any, so the build goes to another store. A pod made anyway waits for a node for ever (nixidae/nixidae#1560:
+        sg1's only arm64 nodes are tainted), so one template is checked too.
         """
         if self.kubernetes is None:
             raise InfrastructureError(f"{self.store_id}: no Kubernetes settings for build pods")
-        placements = []
-        for name in self.spec.templates:
-            template = self.kubernetes.build_pod_template(name)
-            placements.append(PodPlacement(name, node_selector(template), pod_tolerations(template)))
         try:
             nodes = await self.kubernetes.ready_nodes()
         except ProviderError as error:
             raise InfrastructureError(f"{self.store_id}: {error}") from error
-        picked = first_placeable(placements, nodes)
+        picked = first_placeable(self._placements(self.kubernetes), nodes)
+        if picked is None and (wait := self.node_wait) is not None:
+            raise NoNodeNow(f"{self.store_id}: {wait}")
         if picked is None:
             raise InfrastructureError(
                 f"{self.store_id}: no Ready node takes a pod of {self.spec.templates}: none matches the"

@@ -57,7 +57,7 @@ from .serde import (
 )
 from .staging import InputsUnavailable, Staged, Stager
 from .store.base import get_current_system
-from .store.build_pod_parts import PodDisrupted, PodOutOfMemory, PodUnplaced, checked_result
+from .store.build_pod_parts import NoNodeNow, PodDisrupted, PodOutOfMemory, PodUnplaced, checked_result
 from .system_features import effective_required_features
 from .tracing import Phase
 from .trust import warning_text
@@ -1059,6 +1059,12 @@ class Executor[S: Builder, T: Talks, L: Answers, H: SandboxTarget]:
                     before_complete=report_times,
                     staged=staged,
                 )
+        except NoNodeNow as e:
+            # The node went after the placement. The next pass reads the same nodes, so the build waits there.
+            log.info("build_pod_without_a_node", build_id=build.build_id, error=error_text(e))
+            build.reset_for_disruption()
+            self.trigger()
+            return None, False
         except PodUnplaced:
             build.pod_unplaced = True
             raise

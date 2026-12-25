@@ -409,8 +409,8 @@ class QueuedBuild:
         self.trace.attempt_ended(Ending.RETRIED, f"again on at most {cores} cores")
 
     def reset_for_disruption(self) -> None:
-        """Queue the build again after Kubernetes took its pod for another pod, or its pod was too small. No store
-        failed, so it counts none."""
+        """Queue the build again after Kubernetes took its pod for another pod, its pod was too small, or no node took
+        one. No store failed, so it counts none."""
         self.retries += 1
         self.started_at = None
         self.worker = None

@@ -118,6 +118,7 @@ class FakeStore:
         self.store_id = store_id
         self.pool = pool
         self.own_pods = own_pods
+        self.node_wait: str | None = None
         self.mandatory_features = mandatory_features
         self.systems = systems
         self.cpu_util: CpuUtil | None = None

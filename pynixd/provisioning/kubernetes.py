@@ -329,24 +329,40 @@ def _name(manifest: Manifest) -> str:
 class NodeCache:
     """The cluster's nodes, as :func:`list_and_watch` keeps them."""
 
-    nodes: dict[str, ReadyNode | None] = field(default_factory=dict)
-    """By name; ``None`` for a node that takes no new pods."""
+    nodes: dict[str, ClusterNode] = field(default_factory=dict)
+    """By name."""
     synced: anyio.Event = field(default_factory=anyio.Event)
     """Set at the first list."""
+    on_change: Callable[[], None] = lambda: None
+    """Called when a node comes, goes, or takes other pods than before. The status that a kubelet writes every few
+    minutes is no change."""
+    version: int = 0
+    """Counts the changes, so a reader can keep what it computed from :attr:`nodes`."""
 
     def replace(self, nodes: Sequence[Manifest], asked: float) -> None:
         del asked
-        self.nodes = {_name(node): ready_node(node) for node in nodes}
+        self._set({_name(node): cluster_node(node) for node in nodes})
         self.synced.set()
 
     def apply(self, kind: str, node: Manifest) -> None:
-        if kind == "DELETED":
-            self.nodes.pop(_name(node), None)
-        else:
-            self.nodes[_name(node)] = ready_node(node)
+        name = _name(node)
+        others = {other: known for other, known in self.nodes.items() if other != name}
+        self._set(others if kind == "DELETED" else {**others, name: cluster_node(node)})
+
+    def _set(self, nodes: dict[str, ClusterNode]) -> None:
+        if nodes == self.nodes:
+            return
+        self.nodes = nodes
+        self.version += 1
+        self.on_change()
 
     def ready(self) -> list[ReadyNode]:
-        return [node for node in self.nodes.values() if node is not None]
+        """Each node that takes new pods."""
+        return [node.now for node in self.nodes.values() if node.now is not None]
+
+    def expected(self) -> list[ReadyNode]:
+        """Every node, as it is when it takes pods."""
+        return [node.later for node in self.nodes.values()]
 
 
 class KubernetesProvider:
@@ -891,6 +907,14 @@ _REPELLING: Final = frozenset({"NoSchedule", "NoExecute"})
 """The taint effects that keep a pod off a node. ``PreferNoSchedule`` only steers the scheduler."""
 
 
+def _labels(node: Manifest) -> dict[str, str]:
+    return dict((node.get("metadata") or {}).get("labels") or {})
+
+
+def _repelling(node: Manifest) -> tuple[Manifest, ...]:
+    return tuple(t for t in (node.get("spec") or {}).get("taints") or [] if t.get("effect") in _REPELLING)
+
+
 def ready_node(node: Manifest) -> ReadyNode | None:
     """A node that takes new pods, or ``None`` for one that is not Ready or is cordoned."""
     if (node.get("spec") or {}).get("unschedulable"):
@@ -898,8 +922,33 @@ def ready_node(node: Manifest) -> ReadyNode | None:
     conditions: list[Manifest] = (node.get("status") or {}).get("conditions") or []
     if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions):
         return None
-    taints = tuple(t for t in (node.get("spec") or {}).get("taints") or [] if t.get("effect") in _REPELLING)
-    return ReadyNode(labels=dict((node.get("metadata") or {}).get("labels") or {}), taints=taints)
+    return ReadyNode(labels=_labels(node), taints=_repelling(node))
+
+
+_PASSING_TAINTS: Final = (
+    "node.kubernetes.io/",
+    "node.cloudprovider.kubernetes.io/",
+    "karpenter.sh/disrupted",
+    "karpenter.sh/unregistered",
+    "ToBeDeletedByClusterAutoscaler",
+)
+"""How the key starts of a taint that says how a node is now, not what it is for. Kubernetes sets the first kind on a
+node that is cordoned, not Ready or short of a resource."""
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterNode:
+    """A node of the cluster, whether it takes pods or not."""
+
+    now: ReadyNode | None
+    """``None`` for a node that takes no new pods."""
+    later: ReadyNode
+    """The node when it takes pods: without the taints of :data:`_PASSING_TAINTS`."""
+
+
+def cluster_node(node: Manifest) -> ClusterNode:
+    taints = tuple(t for t in _repelling(node) if not str(t.get("key") or "").startswith(_PASSING_TAINTS))
+    return ClusterNode(now=ready_node(node), later=ReadyNode(labels=_labels(node), taints=taints))
 
 
 def tolerates(toleration: Manifest, taint: Manifest) -> bool:

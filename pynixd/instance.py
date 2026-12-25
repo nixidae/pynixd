@@ -631,6 +631,9 @@ class Server:
             return
         # One for every store: one watch of the nodes and one of the build pods (nixidae/nixidae#1827).
         provider = KubernetesProvider(kubernetes)
+        if self.ctx.scheduler is not None:
+            # In any state of the scheduler: a change during a pass that read the nodes before it needs one more.
+            provider.node_cache.on_change = self.ctx.scheduler.trigger
         self._spawn(provider.watch_cluster)
         for store in stores:
             await store.arm(self.ctx.grants, host_key, provider, held, owner_pod)

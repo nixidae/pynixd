@@ -137,6 +137,11 @@ class Builder:
         return False
 
     @property
+    def node_wait(self) -> str | None:
+        """Why no build can start here until a node of the cluster is back (:attr:`BuildPodStore.node_wait`)."""
+        return None
+
+    @property
     def runs_daemon(self) -> bool:
         return self.store.runs_daemon
 
@@ -220,6 +225,10 @@ class PodBuilder(Builder):
     @property
     def own_pods(self) -> bool:
         return True
+
+    @property
+    def node_wait(self) -> str | None:
+        return self.pods.node_wait
 
     @contextlib.asynccontextmanager
     async def pod_for(self, build: QueuedBuild) -> AsyncIterator[PodAttempt]:
