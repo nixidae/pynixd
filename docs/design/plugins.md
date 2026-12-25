@@ -34,12 +34,13 @@ Domicile case written as plugins.
 
 ```python
 class Plugin[O: BaseModel](ABC):
-    name: ClassVar[str]                 # unique: the namespace of its logs, metrics, state and tables
+    name: ClassVar[str]  # unique: the namespace of its logs, metrics, state and tables
     options_model: ClassVar[type[BaseModel]]
-    api: ClassVar[int] = 1              # core refuses another major
+    api: ClassVar[int] = 1  # core refuses another major
+
     def __init__(self, options: O, ctx: PluginContext) -> None: ...
-    async def start(self, tasks: PluginTasks) -> None: ...   # after the lease and the store; raise: refuse start
-    async def stop(self) -> None: ...                         # bounded; the database is still open
+    async def start(self, tasks: PluginTasks) -> None: ...  # after the lease and the store; raise: refuse start
+    async def stop(self) -> None: ...  # bounded; the database is still open
 ```
 
 A class implements a hook by defining the methods of its protocol. At start the loader tests each protocol once
