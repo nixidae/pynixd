@@ -1,7 +1,7 @@
 """Paths against `src/libutil-tests/file-system.cc` (nixidae/nixidae#1693).
 
-`absPath` and `canonPath` are `roots.abs_path` and `roots.canon_path`: a GC root's link name goes through both. The
-darwin builder has its own `canon_path` and `_in_dir` (`isDirOrInDir`) for the sandbox profile, and calls `_in_dir`
+`absPath` and `canonPath` are `roots.abs_path` and `canon_path`: a GC root's link name goes through both. The
+darwin builder has `_in_dir` (`isDirOrInDir`) for the sandbox profile, and calls it
 only on canonical paths, so its cases run through `canon_path` first. The other cases test C++ file helpers, where
 pynixd uses `os`, `pathlib` and `tempfile`.
 """
@@ -10,16 +10,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
+from nix_daemon_protocol.store_path import canon_path
 from pynixd_store import roots
 from pynixd_store.builder import darwin
 from tests._conftest.nix_golden import unaccounted
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 SOURCE = "libutil-tests/file-system.cc"
 
@@ -89,11 +86,6 @@ NOT_PORTED: dict[str, str] = {
 
 DATA: dict[str, str | None] = {}
 
-CANON_PATHS: list[tuple[Callable[[str], str], type[Exception]]] = [
-    (roots.canon_path, roots.RootError),
-    (darwin.canon_path, ValueError),
-]
-
 
 def test_every_case_is_ported_or_has_a_reason() -> None:
     missing, stale = unaccounted(SOURCE, PORTED, NOT_PORTED)
@@ -108,18 +100,14 @@ def test_an_absolute_path() -> None:
     assert roots.abs_path("/some/path/with/trailing/dot/.") == "/some/path/with/trailing/dot"
 
 
-@pytest.mark.parametrize(("canon_path", "error"), CANON_PATHS, ids=["roots", "darwin"])
 @pytest.mark.parametrize("path", ["/this/is/a/path//", "/this/./is/a/path/./", "/this/a/../is/a////path/foo/.."])
-def test_a_canonical_path(canon_path: Callable[[str], str], error: type[Exception], path: str) -> None:
+def test_a_canonical_path(path: str) -> None:
     assert canon_path(path) == "/this/is/a/path"
 
 
-@pytest.mark.parametrize(("canon_path", "error"), CANON_PATHS, ids=["roots", "darwin"])
 @pytest.mark.parametrize("path", [".", "..", "../", ""])
-def test_a_relative_path_has_no_canonical_form(
-    canon_path: Callable[[str], str], error: type[Exception], path: str
-) -> None:
-    with pytest.raises(error):
+def test_a_relative_path_has_no_canonical_form(path: str) -> None:
+    with pytest.raises(ValueError, match=r"absolute path|empty path"):
         canon_path(path)
 
 
@@ -136,7 +124,7 @@ def test_a_relative_path_has_no_canonical_form(
     ],
 )
 def test_a_path_is_the_directory_or_below_it(path: str, directory: str, expected: bool) -> None:
-    assert darwin._in_dir(darwin.canon_path(path), darwin.canon_path(directory)) is expected
+    assert darwin._in_dir(canon_path(path), canon_path(directory)) is expected
 
 
 def test_a_link_replaced_twice_leaves_only_the_link(tmp_path: Path) -> None:
@@ -153,7 +141,7 @@ def test_a_link_replaced_twice_leaves_only_the_link(tmp_path: Path) -> None:
 
 def test_a_canonical_path_resolves_symlinks_only_when_asked(tmp_path: Path) -> None:
     """`canonPath.resolvesSymlinks`: pynixd's resolving `canonPath` is `os.path.realpath` (`builder/buildenv.py`), and
-    `roots.canon_path` resolves nothing."""
+    `canon_path` resolves nothing."""
     target = tmp_path / "target"
     target.mkdir()
     (target / "file").write_bytes(b"contents")
@@ -163,4 +151,4 @@ def test_a_canonical_path_resolves_symlinks_only_when_asked(tmp_path: Path) -> N
     assert os.path.realpath(tmp_path / "relative" / "file") == expected
     assert os.path.realpath(tmp_path / "absolute" / "file") == expected
     assert Path(expected).read_bytes() == b"contents"
-    assert roots.canon_path(f"{tmp_path}/relative/file") == f"{roots.canon_path(str(tmp_path))}/relative/file"
+    assert canon_path(f"{tmp_path}/relative/file") == f"{canon_path(str(tmp_path))}/relative/file"

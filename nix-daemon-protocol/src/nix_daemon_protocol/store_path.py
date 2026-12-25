@@ -97,7 +97,13 @@ def check_base(base: str) -> None:
 
 
 def canon_path(path: str) -> str:
-    """``canonPath`` (``file-system.cc:96``) of a path it need not resolve: no ``.``, ``..``, doubled or trailing ``/``."""
+    """``canonPath`` (``file-system.cc:96``) of a path it need not resolve: no ``.``, ``..``, doubled or trailing ``/``.
+
+    Not :func:`os.path.normpath`: it keeps a leading ``//``, and Nix does not. :exc:`ValueError` in Nix's words for a
+    path that is empty or relative.
+    """
+    if not path:
+        raise ValueError("cannot canonicalise an empty path")
     if not path.startswith("/"):
         # `PathFmt` (`fmt.hh:114`): double quotes, inside the colour.
         raise ValueError(f"not an absolute path: {magenta(chr(34) + path + chr(34))}")

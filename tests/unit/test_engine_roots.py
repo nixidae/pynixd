@@ -12,9 +12,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from nix_daemon_protocol.store_path import canon_path
 from pynixd_store.engine import StoreEngine
 from pynixd_store.hintfmt import magenta
-from pynixd_store.roots import RootError, canon_path
+from pynixd_store.roots import RootError
 from pynixd_store.store_layout import StoreLayout
 
 if TYPE_CHECKING:
@@ -51,9 +52,11 @@ def test_canon_path_is_lexical(given: str, canonical: str) -> None:
 
 
 def test_canon_path_refuses_a_relative_path() -> None:
-    with pytest.raises(RootError) as refused:
+    with pytest.raises(ValueError, match="not an absolute path") as refused:
         canon_path("a/b")
     assert str(refused.value) == f"not an absolute path: {_path_fmt('a/b')}"
+    with pytest.raises(ValueError, match="cannot canonicalise an empty path"):
+        canon_path("")
 
 
 async def test_an_indirect_root_takes_nix_s_link_name(tmp_path: Path) -> None:

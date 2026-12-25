@@ -11,6 +11,8 @@ import os
 import random
 from pathlib import Path
 
+from nix_daemon_protocol.store_path import canon_path
+
 from .errors import PynixdError
 from .hintfmt import magenta
 from .utils import nix32_encode
@@ -18,27 +20,6 @@ from .utils import nix32_encode
 
 class RootError(PynixdError):
     """Nix refuses this root, and the message is Nix's."""
-
-
-def canon_path(path: str) -> str:
-    """``canonPath`` without symlink resolution (``file-system.cc:96``): no ``.``, ``..``, repeated or trailing ``/``.
-
-    Not :func:`os.path.normpath`: it keeps a leading ``//``, and Nix does not.
-    """
-    if not path:
-        raise RootError("cannot canonicalise an empty path")
-    if not path.startswith("/"):
-        raise RootError(f"not an absolute path: {_path_fmt(path)}")
-    parts: list[str] = []
-    for part in path.split("/"):
-        if part in {"", "."}:
-            continue
-        if part == "..":
-            if parts:
-                parts.pop()
-            continue
-        parts.append(part)
-    return "/" + "/".join(parts)
 
 
 def abs_path(path: str) -> str:

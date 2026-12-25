@@ -16,6 +16,7 @@ import struct
 from typing import TYPE_CHECKING, Any
 
 from nix_daemon_protocol.basic_derivation import bool_attr, structured_attrs
+from nix_daemon_protocol.store_path import canon_path
 
 from ..hintfmt import magenta
 
@@ -179,22 +180,6 @@ def additional_profile(env: Mapping[str, str]) -> str:
 
 def allow_local_networking(env: Mapping[str, str]) -> bool:
     return bool_attr(env, "__darwinAllowLocalNetworking", default=False)
-
-
-def canon_path(path: str) -> str:
-    """``canonPath`` without symlinks: one ``/`` between names, no ``.``, a ``..`` takes the name before it."""
-    if not path.startswith("/"):
-        raise ValueError(f"not an absolute path: '{path}'")
-    parts: list[str] = []
-    for part in path.split("/"):
-        if part in ("", "."):
-            continue
-        if part == "..":
-            if parts:
-                parts.pop()
-            continue
-        parts.append(part)
-    return "/" + "/".join(parts)
 
 
 def _in_dir(path: str, directory: str) -> bool:
