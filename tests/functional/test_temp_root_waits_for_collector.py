@@ -44,7 +44,8 @@ async def test_a_root_waits_while_a_dying_collector_holds_the_lock(tmp_path: Pat
     os.mkfifo(after_lock)
     config = for_test_store(substituters=())
     (tmp_path / "simple.txt").write_text("held by a temporary root\n")
-    async with arm_store(tmp_path, Arm.pynixd, config) as store:
+    # Nix's own collector opens the same store, through `db.sqlite`.
+    async with arm_store(tmp_path, Arm.pynixd, config, keep_sqlite=True) as store:
         _rc, out, _err, _both = await run_subproc(
             [NIX_BIN, "store", "add-path", "--store", store.url, tmp_path / "simple.txt"],
             env=dict(store.env),

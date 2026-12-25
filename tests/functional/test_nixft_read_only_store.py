@@ -50,7 +50,10 @@ class _Steps:
     ) -> tuple[int, str, str]:
         """The exit code, stdout and stderr; a pynixd store that refuses to start gives 1 and its error."""
         try:
-            async with arm_store(self.root, self.arm, self.config, read_only=read_only, immutable=immutable) as store:
+            # Every open keeps `db.sqlite`: the read-only ones need it.
+            async with arm_store(
+                self.root, self.arm, self.config, read_only=read_only, immutable=immutable, keep_sqlite=True
+            ) as store:
                 url = READ_ONLY if read_only and self.arm is Arm.local else store.url
                 return await self._command(store, program, url, *args)
         except Exception as error:  # noqa: BLE001 -- the refusal is the answer the step asserts
@@ -73,7 +76,7 @@ class _Steps:
         rc, _out, err = await self.run("nix", "path-info", dummy_path, read_only=True, immutable=immutable)
         assert rc == 0, f"read-only-store.sh:15 from :{line}: {err}"
         if self.arm is Arm.local:
-            async with arm_store(self.root, self.arm, self.config) as store:
+            async with arm_store(self.root, self.arm, self.config, keep_sqlite=True) as store:
                 rc, _out, err = await self._command(store, "nix", "local://?read-only=true", "path-info", dummy_path)
             assert rc == 0, f"read-only-store.sh:18 from :{line}: {err}"
         rc, _out, err = await self.run("nix-store", "--add", src / "dummy", read_only=True, immutable=immutable)

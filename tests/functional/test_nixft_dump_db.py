@@ -49,7 +49,8 @@ async def test_a_loaded_dump_gives_back_the_same_database(tmp_path: Path, arm: A
     config.sandbox = "false"
     builds = tmp_path / "dependencies.nix"
     builds.write_text(BUILDS)
-    async with arm_store(tmp_path, arm, config) as store:
+    # The dump of the store's own files is Nix's reading of `db.sqlite`.
+    async with arm_store(tmp_path, arm, config, keep_sqlite=True) as store:
         with anyio.fail_after(60):
             _rc, out, _err, _both = await run_subproc(
                 [NIX_BIN.with_name("nix-build"), "--store", store.url, builds, "--no-out-link"],
@@ -64,5 +65,5 @@ async def test_a_loaded_dump_gives_back_the_same_database(tmp_path: Path, arm: A
     rmtree_robust(tmp_path / "var/nix/db")
     rc, _out, err = await nix_store(own, "--load-db", stdin=dump.encode())
     assert rc == 0, err
-    async with arm_store(tmp_path, arm, config) as store:
+    async with arm_store(tmp_path, arm, config, keep_sqlite=True) as store:
         assert (await _closure(store, result), await _dump(store)) == (deps, dump)

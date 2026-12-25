@@ -65,7 +65,8 @@ def _registration(store_dir: Path) -> tuple[Path, str]:
 async def test_a_collected_path_leaves_no_referrer_row(tmp_path: Path, arm: Arm) -> None:
     """`referrers.sh:36`, `:39`, `:42`: a garbage collection that deletes 500 paths deletes their `Refs` rows."""
     config = for_test_store(substituters=())
-    async with arm_store(tmp_path, arm, config) as store:
+    # Nix registers the paths in `db.sqlite` itself, and the collection reads them there.
+    async with arm_store(tmp_path, arm, config, keep_sqlite=True) as store:
         own = direct(tmp_path, config)
         store_dir = tmp_path / "store"
         store_dir.mkdir(parents=True, exist_ok=True)

@@ -51,12 +51,16 @@ async def arm_store(
     *,
     read_only: bool = False,
     immutable: bool = False,
+    keep_sqlite: bool = False,
 ) -> AsyncIterator[ArmStore]:
     """*arm*'s store in *root*, configured by *nix_config*: the client's own, or pynixd's.
 
     *server_lines* go in front of the servers' `NIX_CONFIG`, which `NixConfig` writes with `extra-` settings
     that add to the guest's `nix.conf` and cannot replace it. *read_only* and *immutable* serve the store as
     `LocalSocketStoreSpec` says; the local arm's client asks for that itself, with `local?read-only=true`.
+    *keep_sqlite* keeps the store on `db.sqlite` in the PostgreSQL lane: for a test that opens the same store with
+    Nix's own client too, serves it read-only, which only SQLite does, or runs outside the session that holds the
+    lane's server.
     """
     store, state, logs = root / "store", root / "var/nix", root / "var/log/nix"
     env = {"NIX_STORE_DIR": str(store), "NIX_STATE_DIR": str(state), "NIX_LOG_DIR": str(logs)}
@@ -67,6 +71,8 @@ async def arm_store(
     modes: dict[str, Any] = {}  # spec fields, typed by `LocalSocketStoreSpec`
     if read_only:
         modes |= {"read_only": True, "immutable": immutable}
+    if keep_sqlite:
+        modes |= {"postgres": None}
     spec = make_test_spec(
         store_id="local",
         store_path=root / arm,

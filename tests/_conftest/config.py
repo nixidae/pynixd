@@ -161,11 +161,23 @@ def make_test_spec(
     owned = kwargs.get("managed")
     if owned is None:
         owned = "store_dir" in kwargs or store_path != Path("/")
+    spec = LocalSocketStoreSpec(
+        store_id=StoreId(store_id),
+        store_path=store_path,
+        nix_bin=nix_bin,
+        nix_config=nix_config,
+        extra_args=daemon_args,
+        extra_env=extra_env,
+        monitor=monitor,
+        **kwargs,
+    )
     # `PYNIXD_STORE_DATABASE=postgres`: a store pynixd manages keeps its database on the lane's server, unless it
-    # names its own, or its shape takes SQLite alone (`LocalSocketStoreSpec._check_the_combinations`).
-    if owned and "postgres" not in kwargs and not any(kwargs.get(k) for k in _SQLITE_ONLY):
-        kwargs["postgres"] = lane_postgres(store_path)
-
+    # names its own, or its shape takes SQLite alone (`LocalSocketStoreSpec._check_the_combinations`), or Nix made its
+    # database first: `db.sqlite` is the test's subject then, and pynixd refuses an empty server database beside one
+    # that holds paths (`open_postgres_db`). A store on the server has no `db.sqlite`. nixidae/nixidae#2093.
+    lane = owned and "postgres" not in kwargs and not any(kwargs.get(k) for k in _SQLITE_ONLY)
+    if not lane or spec.layout().db_path.exists():
+        return spec
     return LocalSocketStoreSpec(
         store_id=StoreId(store_id),
         store_path=store_path,
@@ -174,6 +186,7 @@ def make_test_spec(
         extra_args=daemon_args,
         extra_env=extra_env,
         monitor=monitor,
+        postgres=lane_postgres(store_path),
         **kwargs,
     )
 

@@ -260,6 +260,24 @@ def _as_nix_writes(names: list[str], row: tuple[Any, ...]) -> tuple[Any, ...]:
     )
 
 
+def store_execute(db_file: Path, statement: str) -> None:
+    """Run *statement*, which binds no parameter, in the database of the store whose SQLite file is *db_file*.
+
+    The database :func:`store_rows` reads. On the lane's server the transaction sets the fence's epoch as a holder's
+    write does: the test stands in for another pynixd, and the fence's trigger refuses a write with none.
+    """
+    cluster = _LANE.cluster
+    if cluster is not None and not db_file.exists():
+        for name, root in _LANE.databases.items():
+            if db_file.is_relative_to(root):
+                with psycopg.connect(cluster.conninfo(name)) as server, server.transaction():
+                    server.execute("SELECT set_config('pynixd.epoch', '0', true)")
+                    server.execute(statement.encode())
+                return
+    with contextlib.closing(sqlite3.connect(db_file)) as file, file:
+        file.execute(statement)
+
+
 def store_rows(db_file: Path, query: str) -> list[tuple[Any, ...]]:
     """The rows of *query* in the database of the store whose SQLite file is *db_file*.
 

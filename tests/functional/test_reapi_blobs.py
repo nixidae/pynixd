@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.to_thread
@@ -31,14 +31,13 @@ DATA = [b"x", b"1234567", b"12345678", b"a\0b" * 100_000]
 
 
 @asynccontextmanager
-async def _blobs(root: Path, linger: float = 3600.0) -> AsyncIterator[tuple[ServedLocalStore, Blobs, Hold]]:
+async def _blobs(
+    root: Path, linger: float = 3600.0, *, nix_opens: bool = False
+) -> AsyncIterator[tuple[ServedLocalStore, Blobs, Hold]]:
+    """*nix_opens*: Nix's own client opens the store later, so it keeps `db.sqlite` in the PostgreSQL lane."""
     root.mkdir(exist_ok=True)
-    spec = make_test_spec(
-        store_id="local",
-        store_path=root,
-        no_probe=True,
-        managed=True,
-    )
+    database: dict[str, Any] = {"postgres": None} if nix_opens else {}  # a spec field, typed by the spec
+    spec = make_test_spec(store_id="local", store_path=root, no_probe=True, managed=True, **database)
     store = local_store_for(spec)
     stores: dict[StoreId, Store] = {StoreId("local"): store}
     async with Server(stores=stores, ssh_port=None, http_port=None):
@@ -137,7 +136,7 @@ async def test_a_result_keeps_its_blobs(tmp_path: Path) -> None:
     """A root on the result holds each blob, and a result whose blobs could go is never there."""
     root, key = tmp_path / "store", tmp_path / "key"
     key.write_text(await run(str(NIX_BIN), "key", "generate-secret", "--key-name", "test-1"))  # noqa: ASYNC240 -- test setup
-    async with _blobs(root) as (store, blobs, _):
+    async with _blobs(root, nix_opens=True) as (store, blobs, _):
         action = Digest.of(b"action")
         assert await blobs.result(action) is None
         output = blobs.stage(Digest.of(b"object"), b"object")

@@ -41,7 +41,8 @@ async def run(root: Path, arm: Arm, shell: str) -> list[dict[str, object]]:
     for name, require in CASES:
         # Root with a `build-users-group` builds as users the namespace does not map; the suite sets none.
         lines = "build-users-group =" + ("" if require is None else f"\nrequire-drop-supplementary-groups = {require}")
-        async with arm_store(root / name, arm, config, server_lines=lines) as store:
+        # This process is no pytest session, so the PostgreSQL lane's server is not here.
+        async with arm_store(root / name, arm, config, server_lines=lines, keep_sqlite=True) as store:
             rc, _out, err, _both = await run_subproc(
                 [NIX_BIN.with_name("nix-build"), "--store", store.url, src / "hermetic.nix", "--arg", "busybox",
                  shell, "--arg", "seed", "1", "--no-out-link"],

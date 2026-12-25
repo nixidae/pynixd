@@ -5,8 +5,6 @@ Without its tables the collector frees nothing, and on a bucket store a full buc
 
 from __future__ import annotations
 
-import sqlite3
-from contextlib import closing
 from typing import TYPE_CHECKING
 
 import pytest
@@ -16,6 +14,7 @@ from pynixd import Server
 from pynixd.store.local_engine_store import LocalEngineStore
 from pynixd_store.db_migrations import SCHEMA_TABLE, TARGET_VERSION
 from pynixd_store.errors import PynixdError
+from tests._conftest.postgres import store_execute
 from tests.conftest import make_test_spec
 
 if TYPE_CHECKING:
@@ -29,8 +28,8 @@ async def _serve(store_path: Path, socket_path: Path) -> None:
 
 
 def _record(store_path: Path, version: int) -> None:
-    with closing(sqlite3.connect(store_path / "nix" / "var" / "nix" / "db" / "db.sqlite")) as db, db:
-        db.execute(f"UPDATE {SCHEMA_TABLE} SET version = ?", (version,))
+    db_file = store_path / "nix" / "var" / "nix" / "db" / "db.sqlite"
+    store_execute(db_file, f"UPDATE {SCHEMA_TABLE} SET version = {version}")
 
 
 def _errors(error: BaseException) -> list[BaseException]:
