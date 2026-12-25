@@ -1,6 +1,6 @@
 # Where Nix builds run in Kubernetes
 
-Status: measured on 2026-12-24, for nixidae/nixidae#1544. The branch `n-1544` holds the recommended way.
+Status: measured on 2026-12-24, for nixidae/nixidae#1544. The recommended way is nixkube's option `nixkube.nodeBuilders`.
 
 ## The question
 
