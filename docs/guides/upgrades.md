@@ -38,7 +38,8 @@ builds stop:
 - the switch moves the local store: another directory, `socket_path` or
   PostgreSQL connection, a change to `overlay`, `lower_store`, `read_only` or `immutable`, or a change between
   `nix-daemon` and `managed`;
-- the switch changes any setting under `stores.local.bucket`;
+- the switch moves the bucket of the store: a change to `type`, `bucket`, `key`, `region`, `endpoint`,
+  `endpoint_file`, `path` or `store_dir` under `stores.local.bucket`;
 - the store is in a bucket, and the old pynixd is from before 25 December 2026. Its
   locks do not reach another process. This happens once;
 - the store database has a [lease](postgres.md#two-pynixd-on-one-store), so that two
