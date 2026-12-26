@@ -39,6 +39,7 @@ from pynixd.serde import (
     StorePath,
 )
 from pynixd.store.marks import _path_field_names, referenced_paths
+from pynixd_store import local_store_db, sqlite_db, write_lock
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.sqlite_db import SqliteBackend
@@ -46,6 +47,7 @@ from pynixd_store.store_layout import StoreLayout
 from tests._conftest.sqlite import sqlite_backend
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
     from pathlib import Path
 
 HELLO = "/nix/store/00000000000000000000000000000001-hello"
@@ -465,6 +467,49 @@ class TestAskingTheTable:
 
             assert removed == 1
             assert GONE not in await _access_times(db)
+
+    async def test_a_prune_takes_the_write_lock_once_per_chunk(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """dynhetz had 2.2 million such rows: one transaction over them keeps every other writer out for minutes."""
+        monkeypatch.setattr(local_store_db, "_PRUNE_CHUNK", 2)
+        monkeypatch.setattr(local_store_db, "_PRUNE_PAUSE_S", 0.0)
+        gone = [f"/nix/store/{number:032}-gone" for number in range(10, 15)]
+        holds: list[str] = []
+        real = write_lock.holding
+
+        def recorded(db_path: Path, name: str) -> AbstractContextManager[object]:
+            holds.append(name)
+            return real(db_path, name)
+
+        _store_with_a_closure(tmp_path)
+        async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
+            db.mark_path(HELLO)
+            await db.flush_references()
+            async with sqlite_backend(db).acquire_conn() as conn:
+                await conn.executemany(f"INSERT INTO {PATH_ACCESS_TABLE} VALUES (?, 1)", [(path,) for path in gone])
+                await conn.commit()
+            monkeypatch.setattr(sqlite_db, "holding", recorded)
+
+            assert await db.prune_path_access() == 5
+            assert holds == ["LocalStoreDB.prune_path_access"] * 3
+            assert set(await _access_times(db)) == {HELLO, LIBC}
+
+            holds.clear()
+            assert await db.prune_path_access() == 0
+            assert holds == [], "nothing to delete takes no lock"
+
+    async def test_a_path_that_came_back_keeps_its_row(self, tmp_path: Path) -> None:
+        """A path can become valid between the read of a chunk and its delete."""
+        _store_with_a_closure(tmp_path)
+        async with await LocalStoreDB.open(StoreLayout.chroot(tmp_path)) as db:
+            db.mark_path(HELLO)
+            await db.flush_references()
+            prune = db.sql.path_access.prune
+            assert prune is not None
+            async with db.transaction() as session:
+                assert await session.execute(prune, (db.sql.codec.path_set([HELLO, GONE]),)) == 0
+            assert set(await _access_times(db)) == {HELLO, LIBC}
 
     async def test_pruning_an_untouched_table_removes_nothing(self, tmp_path: Path) -> None:
         _store_with_a_closure(tmp_path)

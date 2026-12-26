@@ -13,9 +13,11 @@ import time
 from pathlib import Path
 
 import aiosqlite
+import anyio
+import pytest
 
 from nix_daemon_protocol.ids import StoreId
-from pynixd import Server
+from pynixd import Server, instance
 from pynixd.daemon_extensions import PynixdGCAction
 from pynixd.gc import Collector
 from pynixd.store import local_store_for
@@ -76,3 +78,29 @@ async def test_build_seeds_freshen_the_closure_they_name(tmp_path: Path) -> None
         resp = await Collector(server.ctx).run(PynixdGCAction.DRY_RUN)
 
     assert {str(path) for path in resp.store_paths} == {idle}
+
+
+async def test_the_server_drops_the_access_times_of_deleted_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no caller of the prune, dynhetz kept 2.2 million rows of paths that were gone (nixidae/nixidae#2231)."""
+    monkeypatch.setattr(instance, "_PATH_ACCESS_PRUNE_S", 0.05)
+    store_path = tmp_path / "store"
+    store_path.mkdir()
+    held = await _add(store_path, tmp_path, "held.txt", "in the store\n")
+    gone = f"/nix/store/{'0' * 32}-gone"
+
+    spec = make_test_spec(store_id="local", store_path=store_path, no_probe=True, postgres=None)
+    async with Server(
+        stores={StoreId("local"): local_store_for(spec)},
+        ssh_port=None,
+        http_port=None,
+    ) as server:
+        db = server.ctx.db
+        assert db is not None
+        await _backdate(store_path, {held, gone}, STALE_AGE)
+        with anyio.fail_after(30):
+            # Polled: the loop tells nobody that it pruned.
+            while gone in (rows := {row[0] for row in await db.fetchall(f"SELECT path FROM {PATH_ACCESS_TABLE}")}):
+                await anyio.sleep(0.05)
+    assert held in rows

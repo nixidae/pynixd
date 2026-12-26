@@ -32,7 +32,7 @@ import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from itertools import batched
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Final, Literal, Self
 
 import anyio
 import anyio.to_thread
@@ -65,6 +65,12 @@ if TYPE_CHECKING:
     from .sql import Statements
 
 log = structlog.get_logger(__name__)
+
+_PRUNE_CHUNK: Final = 100
+"""The rows :meth:`LocalStoreDB.prune_path_access` deletes in one transaction. 500 held the lock for up to 2 s on
+dynhetz's disk, and 100 for up to 0.14 s."""
+_PRUNE_PAUSE_S: Final = 0.1
+"""Between two of them. A writer that waits for the lock asks SQLite every 100 ms at most, so a shorter gap can pass it by."""
 
 __all__ = ["DatabaseError", "LocalStoreDB", "RootStorage", "RootsReport", "Session", "SyncReader"]
 
@@ -623,22 +629,34 @@ class LocalStoreDB:
         """Drop the rows for paths the store no longer holds. Returns the count.
 
         This is the join that keeping pynixd's tables inside Nix's database
-        buys: one statement compares ``PynixdPathAccess`` against ``ValidPaths``.
-        Without it the table grows for ever, because a path that the garbage
-        collector deletes leaves its access time behind.
+        buys: ``PynixdPathAccess`` against ``ValidPaths``. Without it the table
+        grows for ever, because a path that the garbage collector deletes
+        leaves its access time behind.
+
+        In chunks: dynhetz had 2.2 million such rows, and one transaction over
+        them would keep every other writer out for minutes.
         """
-        prune = self.sql.path_access.prune
-        if prune is None or not self.active or self.read_only or not self.schema.usable:
+        candidates, prune = self.sql.path_access.prune_candidates, self.sql.path_access.prune
+        if candidates is None or prune is None or not self.active or self.read_only or not self.schema.usable:
             return 0
+        removed, last = 0, ""
         try:
-            async with self.transaction() as db:
-                removed = await db.execute(prune)
+            while True:
+                async with self.connection() as db:
+                    rows = await db.fetchall(candidates, (last, _PRUNE_CHUNK))
+                    gone = [str(row[0]) for row in rows]
+                    if gone:
+                        async with db.transaction():
+                            removed += max(await db.execute(prune, (self.sql.codec.path_set(gone),)), 0)
+                if len(gone) < _PRUNE_CHUNK:
+                    break
+                last = gone[-1]
+                await anyio.sleep(_PRUNE_PAUSE_S)
         except DatabaseError:
-            log.warning("prune_path_access_failed", exc_info=True)
-            return 0
-        if removed > 0:
-            log.debug("path_access_pruned", removed=removed)
-        return max(removed, 0)
+            log.warning("prune_path_access_failed", removed=removed, exc_info=True)
+        if removed:
+            log.info("path_access_pruned", removed=removed)
+        return removed
 
     # ── Last reference times ──────────────────────────────────────────
 

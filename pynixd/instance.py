@@ -84,6 +84,7 @@ if TYPE_CHECKING:
     from anyio.abc import TaskStatus
 
     from pynixd_store.lease import Lease
+    from pynixd_store.local_store_db import LocalStoreDB
     from pynixd_store.store_path import StorePath
 
     from .build_queue import QueuedBuild
@@ -129,6 +130,9 @@ SILENT_UPSTREAM_WARN = 600.0
 """Seconds of silence after which an upstream operation is logged once."""
 SILENT_UPSTREAM_CHECK = 60.0
 DRAIN_POLL = 1.0
+_PATH_ACCESS_PRUNE_S: Final = 3600.0
+"""Between two prunes of ``PynixdPathAccess`` (:meth:`LocalStoreDB.prune_path_access`)."""
+
 STORE_START_BACKOFF: Final = (1.0, 60.0)
 """Seconds before the first restart of a store whose start failed, and the most between two: :class:`SSHStore`'s
 ``INITIAL_BACKOFF`` and ``MAX_BACKOFF``, so a store that never started and one that lost its link wait alike."""
@@ -970,6 +974,12 @@ class Server:
             await anyio.sleep(interval)
             sweep_memos()
 
+    async def _prune_path_access(self, db: LocalStoreDB) -> None:
+        """Drop the access times of deleted paths. Not after each pass: a client's own collection leaves them too."""
+        while True:
+            await anyio.sleep(_PATH_ACCESS_PRUNE_S)
+            await db.prune_path_access()
+
     async def _gc_tick(self) -> None:
         """Watch the disk on a short cadence, collect on pressure or schedule.
 
@@ -1541,6 +1551,8 @@ class Server:
             losses = BucketLossWatch(local.engine, local.engine.content, self.ctx.scheduler.substitution_queue)
             self._spawn_singleton(losses.run)
 
+        if self.ctx.db:
+            self._spawn_singleton(self._prune_path_access, self.ctx.db)
         if self.ctx.db and self.ctx.settings.gc_enabled:
             self._spawn_singleton(self._gc_tick)
             if isinstance(self.ctx.local_store, BucketStore):

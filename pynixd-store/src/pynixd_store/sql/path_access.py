@@ -35,9 +35,12 @@ class PathAccessSql:
     this."""
     weights: str
     unreferenced_since: str
+    prune_candidates: str | None
+    """The next rows, in path order, of paths the store does not hold. It reads each row's own page too, not only the
+    index, so :attr:`prune` finds both in the page cache and holds the write lock for less time. ``None`` where a
+    foreign key drops the row with its path."""
     prune: str | None
-    """The join the tables of pynixd get by living in Nix's own database. ``None`` where a foreign key drops the row
-    with its path."""
+    """Delete the rows of these paths. It checks each again: a path can become valid after :attr:`prune_candidates`."""
 
 
 _SQLITE_REFERRERS_OF_SEEDS = """
@@ -88,9 +91,15 @@ SELECT v.path FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.path = v.path
 WHERE COALESCE(a.lastReferencedAt, v.registrationTime) < ?
 """,
+    prune_candidates=f"""
+SELECT a.path, a.lastReferencedAt FROM {PATH_ACCESS_TABLE} a
+WHERE a.path > ? AND NOT EXISTS (SELECT 1 FROM ValidPaths v WHERE v.path = a.path)
+ORDER BY a.path LIMIT ?
+""",
     prune=f"""
 DELETE FROM {PATH_ACCESS_TABLE}
-WHERE path NOT IN (SELECT path FROM ValidPaths)
+WHERE path IN (SELECT value FROM json_each(?))
+AND NOT EXISTS (SELECT 1 FROM ValidPaths v WHERE v.path = {PATH_ACCESS_TABLE}.path)
 """,
 )
 
@@ -146,5 +155,6 @@ SELECT v.path FROM ValidPaths v
 LEFT JOIN {PATH_ACCESS_TABLE} a ON a.pathId = v.id
 WHERE COALESCE(a.lastReferencedAt, v.registrationTime) < %s
 """,
+    prune_candidates=None,
     prune=None,
 )
