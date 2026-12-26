@@ -50,6 +50,7 @@ from .sql import SQLITE
 from .sqlite_db import SqliteBackend, SyncReader as SyncReader
 from .store_layout import StoreLayout
 from .store_path import StorePath
+from .write_lock import caller
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Sequence
@@ -296,10 +297,16 @@ class LocalStoreDB:
         async with self.backend.connection() as session:
             yield session
 
+    def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[Session]:
+        """One write transaction on a pooled connection: committed when the block ends, rolled back when it raises.
+
+        *name* as in :meth:`Session.transaction`.
+        """
+        return self._transaction(name or caller())
+
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[Session]:
-        """One write transaction on a pooled connection: committed when the block ends, rolled back when it raises."""
-        async with self.connection() as session, session.transaction():
+    async def _transaction(self, name: str) -> AsyncIterator[Session]:
+        async with self.connection() as session, session.transaction(name):
             yield session
 
     def snapshot(self) -> AbstractAsyncContextManager[Session]:

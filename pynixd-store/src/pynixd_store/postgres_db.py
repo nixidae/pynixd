@@ -121,7 +121,7 @@ class PostgresSession:
         return int(row[0])
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[None]:
+    async def transaction(self, name: str | None = None) -> AsyncIterator[None]:  # noqa: ARG002  no lock to name
         await self.execute("BEGIN")
         try:
             if self._fence is not None:
@@ -169,7 +169,7 @@ class PostgresSyncSession:
             cursor.executemany(sql, rows)
 
     @contextmanager
-    def transaction(self) -> Iterator[None]:
+    def transaction(self, name: str | None = None) -> Iterator[None]:  # noqa: ARG002  no lock to name
         self.execute("BEGIN")
         try:
             if self._fence is not None:

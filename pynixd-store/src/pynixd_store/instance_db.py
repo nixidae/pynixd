@@ -15,9 +15,11 @@ import structlog
 
 from .database import DatabaseError
 from .sqlite_db import SqliteBackend, create_wal_database
+from .write_lock import caller
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
     from .database import Params, Row, Session
@@ -72,9 +74,12 @@ class InstanceDB:
         async with self._backend.connection() as session:
             yield session
 
+    def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[Session]:
+        return self._transaction(name or caller())
+
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[Session]:
-        async with self.connection() as session, session.transaction():
+    async def _transaction(self, name: str) -> AsyncIterator[Session]:
+        async with self.connection() as session, session.transaction(name):
             yield session
 
     async def fetchall(self, sql: str, params: Params = ()) -> list[Row]:

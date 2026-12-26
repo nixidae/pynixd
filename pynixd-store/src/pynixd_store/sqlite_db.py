@@ -8,6 +8,7 @@ thread's own connection.
 from __future__ import annotations
 
 import sqlite3
+import time
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -21,9 +22,11 @@ from .database import DatabaseBusy, DatabaseError, Params, Row
 from .db_migrations import SchemaState, apply_migrations
 from .shared_locks import OFD_LOCKS, FileSharedLocks
 from .sql import SQLITE, Statements, nix as nix_sql
+from .write_lock import caller, holding, report_timeout
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Iterator
+    from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from .database import Session, SyncSession
     from .sql import NixSql
@@ -36,6 +39,9 @@ __all__ = ["SqliteBackend", "SqliteDatabase", "SyncReader", "database_uri", "tra
 # closed under the block, as the store does when it shuts down.
 _AIOSQLITE_CLOSED = frozenset({"no active connection", "Connection closed"})
 
+# This file is the Nix daemon's own database, so contention is normal, not failure: under heavy builders a wait of
+# five seconds is too short.
+_POOL_BUSY_S = 30.0
 _CHECKPOINT_BUSY_MS = 1000
 _SNAPSHOT_BUSY_MS = 30_000
 # A thread's write waits behind the daemon's writers instead of failing at once: a reconcile that gives up leaves
@@ -82,8 +88,9 @@ def holds_valid_paths(db_path: Path) -> bool:
 class SqliteSession:
     """A :class:`Session` over one :mod:`aiosqlite` connection."""
 
-    def __init__(self, conn: aiosqlite.Connection, sql: Statements) -> None:
+    def __init__(self, conn: aiosqlite.Connection, sql: Statements, db_path: Path) -> None:
         self._conn = conn
+        self._db_path = db_path
         self.sql = sql
 
     async def fetchone(self, sql: str, params: Params = ()) -> Row | None:
@@ -115,8 +122,11 @@ class SqliteSession:
             raise DatabaseError(f"the statement added no row: {sql.strip()}")
         return row_id
 
+    def transaction(self, name: str | None = None) -> AbstractAsyncContextManager[None]:
+        return self._transaction(name or caller())
+
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[None]:
+    async def _transaction(self, name: str) -> AsyncIterator[None]:
         """IMMEDIATE takes the write lock at once.
 
         A deferred transaction that upgrades in WAL mode can fail with
@@ -125,28 +135,36 @@ class SqliteSession:
         default: :obj:`invalidate_path` relies on their cascade.
         """
         await self.execute("PRAGMA foreign_keys = 1")
-        await self.execute("BEGIN IMMEDIATE")
+        asked = time.monotonic()
         try:
-            yield
-            with translated():
-                await self._conn.commit()
-        except BaseException:
-            # A failed rollback must not replace the error that caused it. The connection does
-            # not go back to the pool, so the transaction dies with it.
-            with anyio.CancelScope(shield=True):
-                try:
-                    with translated():
-                        await self._conn.rollback()
-                except DatabaseError:
-                    log.debug("db_rollback_failed", exc_info=True)
+            await self.execute("BEGIN IMMEDIATE")
+        except DatabaseBusy:
+            await anyio.to_thread.run_sync(report_timeout, self._db_path, name, time.monotonic() - asked)
             raise
+        with holding(self._db_path, name) as hold:
+            try:
+                yield
+                hold.committing = time.monotonic()
+                with translated():
+                    await self._conn.commit()
+            except BaseException:
+                # A failed rollback must not replace the error that caused it. The connection does
+                # not go back to the pool, so the transaction dies with it.
+                with anyio.CancelScope(shield=True):
+                    try:
+                        with translated():
+                            await self._conn.rollback()
+                    except DatabaseError:
+                        log.debug("db_rollback_failed", exc_info=True)
+                raise
 
 
 class SqliteSyncSession:
     """A :class:`SyncSession` over one :mod:`sqlite3` connection in autocommit mode."""
 
-    def __init__(self, conn: sqlite3.Connection, sql: Statements) -> None:
+    def __init__(self, conn: sqlite3.Connection, sql: Statements, db_path: Path) -> None:
         self._conn = conn
+        self._db_path = db_path
         self.sql = sql
 
     def fetchone(self, sql: str, params: Params = ()) -> Row | None:
@@ -166,18 +184,28 @@ class SqliteSyncSession:
         with translated():
             self._conn.executemany(sql, rows)
 
+    def transaction(self, name: str | None = None) -> AbstractContextManager[None]:
+        return self._transaction(name or caller())
+
     @contextmanager
-    def transaction(self) -> Iterator[None]:
-        self.execute("BEGIN IMMEDIATE")
+    def _transaction(self, name: str) -> Iterator[None]:
+        asked = time.monotonic()
         try:
-            yield
-            self.execute("COMMIT")
-        except BaseException:
-            try:
-                self.execute("ROLLBACK")
-            except DatabaseError:
-                log.debug("db_rollback_failed", exc_info=True)
+            self.execute("BEGIN IMMEDIATE")
+        except DatabaseBusy:
+            report_timeout(self._db_path, name, time.monotonic() - asked)
             raise
+        with holding(self._db_path, name) as hold:
+            try:
+                yield
+                hold.committing = time.monotonic()
+                self.execute("COMMIT")
+            except BaseException:
+                try:
+                    self.execute("ROLLBACK")
+                except DatabaseError:
+                    log.debug("db_rollback_failed", exc_info=True)
+                raise
 
 
 class SqliteDatabase:
@@ -196,7 +224,7 @@ class SqliteDatabase:
                 database_uri(self.db_path, read_only=True, immutable=self.immutable), uri=True, isolation_level=None
             )
         try:
-            session = SqliteSession(conn, self.sql)
+            session = SqliteSession(conn, self.sql, self.db_path)
             await session.execute(f"PRAGMA busy_timeout = {_SNAPSHOT_BUSY_MS}")
             await session.execute("BEGIN")
             yield session
@@ -214,7 +242,7 @@ class SqliteDatabase:
                 isolation_level=None,
             )
         try:
-            session = SqliteSyncSession(conn, self.sql)
+            session = SqliteSyncSession(conn, self.sql, self.db_path)
             session.execute(f"PRAGMA busy_timeout = {_THREAD_BUSY_MS}")
             yield session
         finally:
@@ -382,11 +410,7 @@ class SqliteBackend:
 
             if conn is None:
                 uri = database_uri(self.db_path, read_only=self.read_only, immutable=self.immutable)
-                # Thirty seconds of busy wait, not five: this file is the
-                # Nix daemon's own database, and under heavy builders a
-                # flush that gives up early used to take the whole pool
-                # down with it. Contention here is normal, not failure.
-                conn = await aiosqlite.connect(uri, uri=True, timeout=30)
+                conn = await aiosqlite.connect(uri, uri=True, timeout=_POOL_BUSY_S)
                 async with self._pool_lock:
                     self._all_conns.append(conn)
             await self._apply_synchronous(conn)
@@ -447,7 +471,7 @@ class SqliteBackend:
         # The session translates its own statements; this covers the connect and the pool's own pragma.
         with translated():
             async with self.acquire_conn() as conn:
-                yield SqliteSession(conn, self.sql)
+                yield SqliteSession(conn, self.sql, self.db_path)
 
     def database(self) -> SqliteDatabase:
         return SqliteDatabase(self.db_path, self.sql, immutable=self.immutable)
