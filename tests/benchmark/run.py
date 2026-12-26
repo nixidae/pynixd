@@ -9,12 +9,13 @@ impure build and fails when any cost grows between iterations.
 
 from __future__ import annotations
 
+import json
 import shlex
 import statistics
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from vivarium_runner import Machine, Machines
+from vivarium_runner import FileKind, Machine, Machines
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -208,10 +209,7 @@ async def _profile(vms: Machines) -> None:
         # sampling makes the daemon several times slower. Only the profiled
         # socket: the pump takes which socket to drive, and driving
         # nix-daemon here would double the pump for no profile.
-        await vm.succeed(
-            f"for _ in $(seq 1 100); do [ -S {vms.settings['socket']} ] && break; sleep 0.2; done",
-            timeout=60,
-        )
+        await vm.files.wait(vms.settings["socket"], FileKind.SOCKET, timeout=60)
         pump = (
             "cd /work && "
             f"python tests/benchmark/raw_ops.py {OPERATIONS // 4} "
@@ -225,10 +223,8 @@ async def _profile(vms: Machines) -> None:
 
         # Stop the unit, which sends the SIGTERM that makes the wrapper write its
         # report through the `atexit` handler.
-        await vm.succeed(
-            "systemctl stop profiled-pynixd; "
-            "for _ in $(seq 1 50); do [ -f /artifacts/profile.txt ] && break; sleep 0.2; done"
-        )
+        await vm.units.stop("profiled-pynixd", wait=120)
+        await vm.files.wait("/artifacts/profile.txt", timeout=10)
         profile = (await vm.files.read_text("/artifacts/profile.txt")).rstrip("\n")
         print("[benchmark] pynixd profile (top):\n" + "\n".join(profile.splitlines()[:60]))
         lines = profile.splitlines()
@@ -239,10 +235,8 @@ async def _profile(vms: Machines) -> None:
         if not profile.strip():
             raise AssertionError("the profiler wrote no report")
     finally:
-        await vm.succeed(
-            "systemctl start pynixd.socket; "
-            f"for _ in $(seq 1 100); do [ -S {vms.settings['socket']} ] && break; sleep 0.2; done"
-        )
+        await vm.units.start("pynixd.socket", wait=120)
+        await vm.files.wait(vms.settings["socket"], FileKind.SOCKET, timeout=60)
 
 
 async def _one_build(
@@ -275,43 +269,26 @@ async def _print_breakdown(vm: Machine) -> None:
     # each operation. A tester who cannot write the store's database reaches
     # the daemon for all of it, so this is the load on the front-end.
     #
-    # pynixd logs one JSON record per session at close. `python -c` parses
-    # each one, sorts by `total_ops`, and prints every session big enough to
-    # be a build or a pump. Small sessions are evals, and there are many.
-    breakdown = (
-        await vm.succeed(
-            "journalctl -u pynixd --no-pager -o cat "
-            "| grep client_op_timing "
-            r"""| python3 -c 'import sys, json
-rows = []
-for line in sys.stdin:
-    line = line.strip()
-    if not line.startswith("{"):
-        continue
-    rec = json.loads(line)
-    if rec.get("total_ops", 0) >= 1000:
-        rows.append((
-            rec.get("total_ops", 0),
-            rec.get("total_time", ""),
-            rec.get("total_encode", ""),
-            rec.get("breakdown", {}),
-            rec.get("encode_breakdown", {}),
-        ))
-rows.sort(key=lambda row: row[0], reverse=True)
-for total_ops, total_time, total_encode, ops, encode in rows:
-    print(f"session total_ops={total_ops} dispatch={total_time} encode={total_encode}")
-    for name, value in sorted(ops.items(), key=lambda kv: kv[1], reverse=True):
-        print(f"    {name:28} {value}")
-    top = sorted(encode.items(), key=lambda kv: kv[1], reverse=True)[:5]
-    if top:
-        print("    encode:")
-        for name, value in top:
-            print(f"        {name:24} {value}")
-'"""
-            " || true"
+    # pynixd logs one JSON record per session at close. Only a session big
+    # enough to be a build or a pump: small ones are evals, and there are many.
+    # Any: pynixd's own log records.
+    records: list[dict[str, Any]] = [
+        json.loads(line) for line in await vm.units.messages("pynixd", "client_op_timing") if line.startswith("{")
+    ]
+    big = [record for record in records if record.get("total_ops", 0) >= 1000]
+    print("[benchmark] pynixd op breakdown:")
+    for record in sorted(big, key=lambda one: int(one["total_ops"]), reverse=True):
+        print(
+            f"session total_ops={record['total_ops']} dispatch={record.get('total_time', '')}"
+            f" encode={record.get('total_encode', '')}"
         )
-    ).stdout
-    print(f"[benchmark] pynixd op breakdown:\n{breakdown.strip()}")
+        for name, value in sorted(record.get("breakdown", {}).items(), key=lambda one: str(one[1]), reverse=True):
+            print(f"    {name:28} {value}")
+        encode = sorted(record.get("encode_breakdown", {}).items(), key=lambda one: str(one[1]), reverse=True)[:5]
+        if encode:
+            print("    encode:")
+        for name, value in encode:
+            print(f"        {name:24} {value}")
 
 
 async def _system(vms: Machines) -> None:
@@ -460,12 +437,10 @@ async def _growth(vms: Machines) -> None:
     await vm.files.remove("/work", recursive=True)
     await vm.files.copy(src, "/work")
 
-    await vm.succeed("systemctl set-environment PYNIXD_BENCH=1 && systemctl restart pynixd.service")
+    await vm.succeed("systemctl set-environment PYNIXD_BENCH=1")
+    await vm.units.restart("pynixd.service", wait=120)
     try:
-        await vm.succeed(
-            f"for _ in $(seq 1 100); do [ -S {vms.settings['socket']} ] && break; sleep 0.2; done",
-            timeout=60,
-        )
+        await vm.files.wait(vms.settings["socket"], FileKind.SOCKET, timeout=60)
         command = (
             "cd /work && "
             f"python tests/benchmark/growth_probe.py {vms.settings['socket']} {vms.settings['nixpkgs']} "
@@ -477,10 +452,9 @@ async def _growth(vms: Machines) -> None:
         if rc != 0:
             raise AssertionError(f"growth benchmark exited {rc}")
     finally:
-        await vm.succeed(
-            "systemctl unset-environment PYNIXD_BENCH; systemctl restart pynixd.service; "
-            f"for _ in $(seq 1 100); do [ -S {vms.settings['socket']} ] && break; sleep 0.2; done"
-        )
+        await vm.succeed("systemctl unset-environment PYNIXD_BENCH")
+        await vm.units.restart("pynixd.service", wait=120)
+        await vm.files.wait(vms.settings["socket"], FileKind.SOCKET, timeout=60)
 
 
 async def _goal_path(

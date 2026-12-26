@@ -116,9 +116,9 @@ async def _phase(vm: Machine, name: str, compression: str, settings: dict[str, o
         await vm.succeed(f"{nix}/bin/nix path-info --store unix://{socket} --recursive {paths} > /dev/null")
     finally:
         for pump in range(pumps):
-            await vm.execute(f"systemctl stop pump-{name}-{pump}")
+            await vm.units.stop(f"pump-{name}-{pump}", wait=120)
         await vm.execute(f"journalctl --unit bench-pynixd-{name} --output cat > /artifacts/pynixd-{name}.log")
-        await vm.execute(f"systemctl stop bench-pynixd-{name}")
+        await vm.units.stop(f"bench-pynixd-{name}", wait=120)
 
 
 async def _sizes(vm: Machine, cache: str) -> tuple[int, int, int]:

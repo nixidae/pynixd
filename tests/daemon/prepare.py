@@ -1,6 +1,6 @@
 """Both servers answer SSH, and each daemon socket is held by what it should be.
 
-`ss` names the process listening on /nix/var/nix/daemon-socket/socket. On
+A process listens on /nix/var/nix/daemon-socket/socket. On
 `daemon` that must be pynixd, and on `control` it is systemd, which holds
 nix-daemon's socket for activation. Without this, a `replace` mode that
 quietly did nothing would pass every later phase: nix-daemon answers all
@@ -9,14 +9,10 @@ of them correctly on its own.
 
 from __future__ import annotations
 
-from daemon_helpers import SERVERS, as_tester
+from daemon_helpers import SERVERS, as_tester, socket_holders
 from vivarium_runner import Machines
 
 SOCKET = "/nix/var/nix/daemon-socket/socket"
-
-
-async def holder(vms: Machines, name: str) -> str:
-    return (await vms[name].succeed(f"ss -xlpnH src {SOCKET}")).stdout.strip()
 
 
 async def test(vms: Machines) -> None:
@@ -27,8 +23,8 @@ async def test(vms: Machines) -> None:
     await vms.daemon.units.wait("nix-daemon-upstream.socket")
     await vms.control.units.wait("nix-daemon.socket")
 
-    daemon = await holder(vms, "daemon")
-    control = await holder(vms, "control")
+    daemon = await socket_holders(vms.daemon, SOCKET)
+    control = await socket_holders(vms.control, SOCKET)
     print(f"[test] daemon socket on daemon: {daemon}")
     print(f"[test] daemon socket on control: {control}")
     if "python" not in daemon and "pynixd" not in daemon:
@@ -36,7 +32,7 @@ async def test(vms: Machines) -> None:
     if "systemd" not in control:
         raise AssertionError(f"systemd does not hold {SOCKET} on control: {control!r}")
 
-    upstream = (await vms.daemon.succeed("ss -xlpnH src /nix/var/nix/daemon-socket/upstream")).stdout.strip()
+    upstream = await socket_holders(vms.daemon, "/nix/var/nix/daemon-socket/upstream")
     if "systemd" not in upstream:
         raise AssertionError(f"nix-daemon's socket did not move behind pynixd: {upstream!r}")
     print(f"[test] nix-daemon behind it: {upstream}")

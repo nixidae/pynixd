@@ -73,6 +73,12 @@ async def kill_and_keep_down(vm: Machine, unit: str = PYNIXD) -> None:
     await stop_and_wait(vm, unit)
 
 
+async def socket_holders(vm: Machine, path: str) -> str:
+    """The names of the processes that listen on the Unix socket *path*, with a space between; empty for none."""
+    pids = {pid for one in await vm.net.unix_sockets(path) if one["listening"] for pid in one["pids"]}
+    return " ".join(one["name"] for one in await vm.proc.find() if one["pid"] in pids)
+
+
 async def as_tester(vm: Machine, command: str, *, timeout: float = 300) -> str:
     """`command`'s stdout, run as tester. Nix's progress and warnings stay
     on stderr, which reaches a failure's message."""

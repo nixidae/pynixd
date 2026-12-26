@@ -91,9 +91,9 @@ async def _storm(vm: Machine) -> None:
     rc = (await vm.execute(command, timeout=TIMEOUT, label="derivation storms")).returncode
     await vm.execute("journalctl --unit bench-pynixd --output cat > /artifacts/pynixd.log")
     await vm.execute("journalctl --unit bench-nix --output cat > /artifacts/nix-daemon.log")
-    log = (await vm.execute("tail -n 60 /artifacts/drv-storm.log")).stdout
     if rc != 0:
-        raise RuntimeError(f"the storms failed ({rc}):\n{log}")
+        log = (await vm.files.read_text("/artifacts/drv-storm.log")).splitlines()
+        raise RuntimeError(f"the storms failed ({rc}):\n{'\n'.join(log[-60:])}")
     text = (await vm.files.read_text("/artifacts/drv-storm.jsonl")).rstrip("\n")
     _report([_row(line) for line in text.splitlines()])
 

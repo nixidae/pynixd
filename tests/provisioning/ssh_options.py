@@ -9,7 +9,6 @@ untrusted key is the control: the setting is refused with Nix's warning, and the
 from __future__ import annotations
 
 import json
-import shlex
 import time
 
 from cloud_helpers import feature_drv, feature_expression, pool_instances
@@ -27,10 +26,9 @@ async def test(vms: Machines) -> None:
     cloud, controller = vms.cloud, vms.controller
     assert cloud is not None
     settings = vms.settings
-    await controller.succeed(
-        f"mkdir -p {KEYS} && for k in admin user; do ssh-keygen -q -t ed25519 -N '' -f /root/$k; done"
-        f" && cp /root/admin.pub {KEYS}/admin && cp /root/user.pub {KEYS}/users"
-    )
+    for key, role in (("admin", "admin"), ("user", "users")):
+        await controller.succeed(f"ssh-keygen -q -t ed25519 -N '' -f /root/{key}")
+        await controller.files.copy(f"/root/{key}.pub", f"{KEYS}/{role}")
     before = {one["id"] for one in await pool_instances(controller)}
 
     untrusted, untrusted_out = await feature_drv(
@@ -72,9 +70,8 @@ async def _set_options_by_name(vms: Machines, before: set[str]) -> None:
     settings = vms.settings
     pynix = f"{_ssh('admin')} pynix build --store ssh-ng://root@127.0.0.1 --option max-jobs 0"
 
-    await controller.succeed(
-        f"echo {shlex.quote(feature_expression(settings, 'by-name-local', 'echo l > $out', ''))} > /root/local.nix"
-    )
+    local = feature_expression(settings, "by-name-local", "echo l > $out", "")
+    await controller.files.write_text("/root/local.nix", local)
     out = (await controller.succeed(f"{pynix} --file /root/local.nix 2>&1", timeout=120)).stdout
     assert {one["id"] for one in await pool_instances(controller)} == before, f"a plain build launched one: {out}"
     print("[test] huggorm's max-jobs 0 over ssh-ng left the controller building")
@@ -82,14 +79,13 @@ async def _set_options_by_name(vms: Machines, before: set[str]) -> None:
     # `ssh-ng://localhost` runs `remote-program` with no ssh (`fakeSSH`, `ssh.cc:82`): a stock daemon names no
     # `set-options-by-name`, so it gets no `SetOptions`, and the client's max-jobs 0 cannot stop it.
     stock = f"ssh-ng://localhost?remote-program={settings['stockDaemon']}"
-    await controller.succeed(
-        f"echo {shlex.quote(feature_expression(settings, 'by-name-stock', 'echo s > $out', ''))} > /root/stock.nix"
-    )
+    unsteered = feature_expression(settings, "by-name-stock", "echo s > $out", "")
+    await controller.files.write_text("/root/stock.nix", unsteered)
     await controller.succeed(f"pynix build --store '{stock}' --option max-jobs 0 --file /root/stock.nix", timeout=120)
     print("[test] a stock daemon over ssh-ng got no SetOptions from huggorm's Nix")
 
     expression = feature_expression(settings, "by-name-steered", "echo n > $out", settings["spare"])
-    await controller.succeed(f"echo {shlex.quote(expression)} > /root/steered.nix")
+    await controller.files.write_text("/root/steered.nix", expression)
     started = time.monotonic()
     built = await controller.succeed(
         # The second value wins, as for a known setting; the first names no pool and would fail the build.

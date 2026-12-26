@@ -11,6 +11,7 @@ import json
 from typing import TYPE_CHECKING, Any, Final, cast
 
 import anyio
+import yaml
 from builders import client, host_load, write
 from k8s_api import cluster
 from kr8s.asyncio.objects import Node, Pod
@@ -29,12 +30,14 @@ BUILD_SECONDS: Final = 120
 
 
 async def threshold(cp: Machine, memory: str) -> None:
-    await cp.succeed(
-        f"""printf 'evictionHard:\\n  memory.available: "{memory}"\\nevictionPressureTransitionPeriod: 5s\\n' > /tmp/evict;"""
-        " awk '/^[^ ]/ { gone = /^eviction(Hard|PressureTransitionPeriod):/ } !gone'"
-        f" {CONFIG} > /tmp/kubelet;"
-        f" cat /tmp/kubelet /tmp/evict > {CONFIG}; systemctl restart kubelet"
-    )
+    text = await cp.files.read_text(CONFIG)
+    # The kubelet's own configuration, passed through.
+    config: dict[str, Any] = yaml.safe_load(text)  # type: ignore[no-untyped-call]  # PyYAML ships no type hints
+    config["evictionHard"] = {"memory.available": memory}
+    config["evictionPressureTransitionPeriod"] = "5s"
+    changed: str = yaml.safe_dump(config)  # type: ignore[no-untyped-call]  # PyYAML ships no type hints
+    await cp.files.write_text(CONFIG, changed)
+    await cp.units.restart("kubelet", wait=120)
 
 
 async def settled(api: kr8s.asyncio.Api) -> None:

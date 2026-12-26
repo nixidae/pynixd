@@ -65,7 +65,9 @@ async def _feed(vm: Machine) -> None:
 
     Distinct paths, so each line is an operation: the client caches what it asked before.
     """
-    await vm.succeed("rm -f /tmp/busy.stop /tmp/busy.fed; nix-store -qR /run/current-system > /tmp/busy.paths")
+    for name in ("stop", "fed"):
+        await vm.files.remove(f"/tmp/busy.{name}")
+    await vm.succeed("nix-store -qR /run/current-system > /tmp/busy.paths")
     loop = (
         "while read -r p; do [ -e /tmp/busy.stop ] && break;"
         ' echo "builtins.storePath \\"$p\\"" >> /tmp/busy.in; echo "$p" >> /tmp/busy.fed;'
@@ -84,7 +86,7 @@ async def _hold(vm: Machine, unit: str, problems: list[str]) -> str | None:
     # `toFile` adds the path through the session, which roots it in pynixd's file in both cells. Not `storePath`:
     # Nix's `ensurePath` roots nothing for a valid path (`entry-points.cc:27`), so on the relay nothing held it.
     name = f"{unit}-held-{time.time_ns()}"
-    await vm.succeed(f'echo \'builtins.toFile "{name}" "{name}"\' >> /tmp/{unit}.in')
+    await vm.files.append_text(f"/tmp/{unit}.in", f'builtins.toFile "{name}" "{name}"\n')
     if await until(lambda: _says(vm, unit, f"-{name}"), 60) is None:
         problems.append(f"the {unit} repl did not answer before the switch: {await read(vm, f'/tmp/{unit}.out')}")
         return None
@@ -230,8 +232,8 @@ async def _answered(vm: Machine, fed: list[str]) -> bool:
 
 async def _roots_released(vm: Machine, held: str) -> bool:
     """No roots file of pynixd names *held*. A dead nix-daemon worker's file stays until a collection reaps it."""
-    done = await vm.execute(f"grep -lsa {shlex.quote(held)} /nix/var/nix/temproots/*-pynixd-*")
-    return done.returncode != 0
+    files = await vm.files.find("/nix/var/nix/temproots", "*-pynixd-*", depth=1)
+    return not any([held in await read(vm, path) for path in files])
 
 
 async def _holds(vm: Machine, pid: str, held: str) -> bool:

@@ -23,11 +23,8 @@ async def test(vms: Machines) -> None:
     drv, out = await feature_drv(
         controller, vms.settings, "provisioned-crashed", f"${{bb}}/bin/sleep {BUILD_SECONDS}; echo crashed > $out"
     )
-    await controller.succeed(
-        "systemd-run --quiet --unit=crash --uid=tester -p StandardOutput=file:/tmp/crash.out"
-        " -p StandardError=append:/tmp/crash.out"
-        f" /bin/sh -c '/run/current-system/sw/bin/nix-store --realise {drv}; echo $? > /tmp/crash.rc'"
-    )
+    command = f"/run/current-system/sw/bin/nix-store --realise {drv}; echo $? > /tmp/crash.rc"
+    await controller.units.run("crash", ["/bin/sh", "-c", command], user="tester", output="/tmp/crash.out")
 
     async def building() -> bool:
         state = json.loads((await controller.succeed("pynixd state")).stdout)
@@ -43,7 +40,7 @@ async def test(vms: Machines) -> None:
 
     await until(lambda: exists(controller, "/tmp/crash.rc"), 600)
     rc = (await controller.files.read_text("/tmp/crash.rc")).strip()
-    assert rc == "0", (await controller.succeed("tail -n 20 /tmp/crash.out")).stdout
+    assert rc == "0", (await controller.files.read_text("/tmp/crash.out"))[-4000:]
     assert (await controller.files.read_text(out)).strip() == "crashed"
     print(f"[test] {out} built {time.monotonic() - crashed:.0f} s after the crash")
 

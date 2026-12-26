@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Final
 
+import anyio
+
 if TYPE_CHECKING:
     from vivarium_runner import Machine, Machines
 
@@ -71,10 +73,11 @@ async def test(vms: Machines) -> None:
         _check_frozen(results)
         return
     if vms.phase == "dirty":
-        await vm.succeed("sysctl -w vm.dirty_bytes=16777216 vm.dirty_background_bytes=4194304")
+        await vm.files.write_kernel("/proc/sys/vm/dirty_bytes", "16777216")
+        await vm.files.write_kernel("/proc/sys/vm/dirty_background_bytes", "4194304")
         await vm.succeed(f"systemd-run --collect --unit=dirty-load sh -c '{DIRTY_LOAD}'")
         try:
-            await vm.succeed("sleep 3")
+            await anyio.sleep(3)
             results = await _bench(vm, "dirty", "/mnt/slow/bench")
         finally:
             await vm.units.stop("dirty-load", wait=120)
@@ -82,36 +85,34 @@ async def test(vms: Machines) -> None:
         _say_whether_it_reproduces(results, "dirty")
         return
     if vms.phase == "pressure":
-        await vm.succeed(
-            # Writing a ratio clears the byte limit the `dirty` phase set.
-            "sysctl -w vm.dirty_ratio=20 vm.dirty_background_ratio=10"
-        )
+        # Writing a ratio clears the byte limit the `dirty` phase set.
+        await vm.files.write_kernel("/proc/sys/vm/dirty_ratio", "20")
+        await vm.files.write_kernel("/proc/sys/vm/dirty_background_ratio", "10")
         await vm.succeed("dd if=/dev/zero of=/mnt/slow/fill bs=1M count=256 status=none")
         await vm.succeed(f"systemd-run --collect --unit=read-load sh -c '{READ_LOAD}'")
         available = (await vm.memory.info())["MemAvailable"]
         hog = HOG.format(kb=available - HOG_HEADROOM_KB)
         await vm.succeed(f"systemd-run --collect --unit=hog {hog}")
-        await vm.succeed("sleep 3")
+        await anyio.sleep(3)
         churn = CHURN.format(kb=HOG_HEADROOM_KB * 3 // 4)
         await vm.succeed(f"systemd-run --collect --unit=churn {churn}")
         try:
-            await vm.succeed("sleep 5")
+            await anyio.sleep(5)
             await _check_squeezed(vm)
-            print(
-                (
-                    await vm.succeed(
-                        "cat /proc/pressure/memory /proc/pressure/io; grep -E 'MemAvailable|Dirty' /proc/meminfo"
-                    )
-                ).stdout
-            )
+            memory = await vm.memory.info()
+            print(f"{await _pressure(vm)}MemAvailable: {memory['MemAvailable']} kB\nDirty: {memory['Dirty']} kB")
             results = await _bench(vm, "pressure", "/mnt/slow/bench")
-            print((await vm.succeed("cat /proc/pressure/memory /proc/pressure/io")).stdout)
+            print(await _pressure(vm))
         finally:
             await vm.execute("systemctl stop churn hog read-load")
         _report(results)
         _say_whether_it_reproduces(results, "pressure")
         return
     raise RuntimeError(f"no temp-roots model for phase {vms.phase!r}")
+
+
+async def _pressure(vm: Machine) -> str:
+    return "".join([await vm.files.read_text(f"/proc/pressure/{what}") for what in ("memory", "io")])
 
 
 async def _disks(vm: Machine, src: str) -> None:
@@ -140,7 +141,7 @@ async def _writer_cases(vm: Machine) -> None:
     )
     await vm.files.make_directory("/artifacts/junit")
     rc = (await vm.execute(command, timeout=TIMEOUT, label="writer edge cases")).returncode
-    print((await vm.succeed("tail -n 60 /artifacts/temp-roots-writer.log")).stdout)
+    print("\n".join((await vm.files.read_text("/artifacts/temp-roots-writer.log")).splitlines()[-60:]))
     if rc != 0:
         raise AssertionError(f"the writer's edge cases exited {rc}")
 

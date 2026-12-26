@@ -12,7 +12,7 @@ from __future__ import annotations
 import shlex
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
-from daemon_helpers import as_tester, attempt, instantiate, store_path
+from daemon_helpers import as_tester, attempt, instantiate, socket_holders, store_path
 from vivarium_runner import Machine, Machines
 
 if TYPE_CHECKING:
@@ -43,12 +43,8 @@ async def probes(vm: Machine) -> list[str]:
     return [path.rpartition("/")[2] for path in await vm.files.find("/nix/store", "*-probe-*", depth=1)]
 
 
-async def holder(vm: Machine, socket: str) -> str:
-    return (await vm.succeed(f"ss -xlpnH src {socket}")).stdout.strip()
-
-
-def is_pynixd(line: str) -> bool:
-    return "pynixd" in line or "python" in line
+def is_pynixd(names: str) -> bool:
+    return "pynixd" in names or "python" in names
 
 
 async def _restarted(vm: Machine, before: str) -> str | None:
@@ -106,8 +102,8 @@ async def test(vms: Machines) -> None:
     if failed := await vm.units.failed():
         problems.append(f"failed units: {', '.join(failed)}")
 
-    default = await holder(vm, DEFAULT)
-    upstream = await holder(vm, UPSTREAM)
+    default = await socket_holders(vm, DEFAULT)
+    upstream = await socket_holders(vm, UPSTREAM)
     print(f"[test] {DEFAULT}: {default or 'nobody'}")
     print(f"[test] {UPSTREAM}: {upstream or 'nobody'}")
     if mode in PYNIXD_HOLDS_DEFAULT:
@@ -136,7 +132,7 @@ async def test(vms: Machines) -> None:
         problems.append(f"pynixd.service is {pynixd}, not {want}")
 
     if mode == "beside":
-        beside = await holder(vm, BESIDE)
+        beside = await socket_holders(vm, BESIDE)
         if not is_pynixd(beside):
             problems.append(f"pynixd does not hold {BESIDE}: {beside!r}")
 

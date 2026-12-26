@@ -18,11 +18,9 @@ async def test(vms: Machines) -> None:
     await two.start(nix=vms.settings["nix"], runner=vms.settings["runner"])
     wrong = []
     try:
-        listed = await one.vm.succeed(
-            f"find {one.store}/nix/store -maxdepth 1 -name '*-reapi-result' -printf '/nix/store/%f\\n' > /root/results; "
-            "wc -l < /root/results"
-        )
-        print(f"{listed.stdout.strip()} results")
+        results = await one.vm.files.find(f"{one.store}/nix/store", "*-reapi-result", depth=1)
+        await one.vm.files.write_text("/root/results", "".join(f"{path.removeprefix(one.store)}\n" for path in results))
+        print(f"{len(results)} results")
         await one.vm.succeed(
             f"xargs nix copy --no-check-sigs --from '{one.url}' --to '{two.url}' < /root/results", timeout=300
         )

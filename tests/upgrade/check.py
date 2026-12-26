@@ -34,10 +34,7 @@ async def environ(vm: Machine, pid: str) -> str:
 async def serves_a_client(vm: Machine, pid: str) -> bool:
     """Whether *pid* holds an accepted connection on the daemon socket. pynixd logs no info line by default."""
     listen = (await vm.units.info("pynixd.socket"))["Listen"].split()[0]
-    sockets = (await vm.succeed("ss -xpH")).stdout
-    return any(
-        f" {listen} " in line and f"pid={pid}," in line and "LISTEN" not in line for line in sockets.splitlines()
-    )
+    return any(not one["listening"] and int(pid) in one["pids"] for one in await vm.net.unix_sockets(listen))
 
 
 async def unit_config(vm: Machine) -> str:

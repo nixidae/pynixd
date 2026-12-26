@@ -45,10 +45,14 @@ async def test(vms: Machines) -> None:
     command = f"su - tester -c {shlex.quote(run)} > /artifacts/nixft.log 2>&1"
     rc = (await vm.execute(command, timeout=TIMEOUT, label="nixft all")).returncode
     if level:
-        await vm.succeed(
-            "cd /home/tester/nixft/tmp && find . -name pynixd.log -exec install -D -m 0644 {} /artifacts/pynixd-logs/{} \\;"
-        )
-    tail = (await vm.succeed("tail -n 30 /artifacts/nixft.log")).stdout.strip()
+        work = "/home/tester/nixft/tmp"
+        for log in await vm.files.find(work, "pynixd.log"):
+            kept = f"/artifacts/pynixd-logs/{log.removeprefix(f'{work}/')}"
+            await vm.files.copy(log, kept)
+            await vm.files.set_mode(kept, 0o644)
+    # Suites print what a test did, in any encoding.
+    out = (await vm.files.read_bytes("/artifacts/nixft.log")).decode(errors="replace")
+    tail = "\n".join(out.splitlines()[-30:]).strip()
     print(f"[test] nixft all: exit {rc}\n[test]   {tail}")
     if rc != 0:
         raise AssertionError(f"nixft all exited {rc}: {tail.splitlines()[-1] if tail else ''}")

@@ -24,11 +24,8 @@ async def test(vms: Machines) -> None:
     drv, _ = await feature_drv(
         controller, vms.settings, "provisioned-orphaned", f"${{bb}}/bin/sleep {BUILD_SECONDS}; echo orphaned > $out"
     )
-    await controller.succeed(
-        "systemd-run --quiet --unit=orphan --uid=tester -p StandardOutput=file:/tmp/orphan.out"
-        " -p StandardError=append:/tmp/orphan.out"
-        f" /bin/sh -c '/run/current-system/sw/bin/nix-store --realise {drv}; echo $? > /tmp/orphan.rc'"
-    )
+    command = f"/run/current-system/sw/bin/nix-store --realise {drv}; echo $? > /tmp/orphan.rc"
+    await controller.units.run("orphan", ["/bin/sh", "-c", command], user="tester", output="/tmp/orphan.out")
 
     async def building() -> bool:
         state = json.loads((await controller.succeed("pynixd state")).stdout)

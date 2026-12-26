@@ -76,10 +76,12 @@ async def test(vms: Machines) -> None:
             if arm.delay_ms:
                 await vm.succeed(f"tc qdisc add dev {await _link(vm)} root netem delay {arm.delay_ms}ms limit 100000")
         await _start(builder, "builder", _builder(settings, arm.slots), jobs=arm.slots)
-        await controller.wait_until_succeeds(
-            f"test $(journalctl --unit bench-controller --output cat | grep -c {REGISTERED}) -ge {ARMS.index(arm) + 1}",
-            timeout=120,
-        )
+        wanted = ARMS.index(arm) + 1
+
+        async def registered(wanted: int = wanted) -> bool | None:
+            return True if len(await controller.units.messages("bench-controller", REGISTERED)) >= wanted else None
+
+        await controller.until(f"registration {wanted} of the builder", registered, 120)
         await _replay(
             controller,
             settings,
@@ -116,11 +118,11 @@ async def _profiled(controller: Machine, builder: Machine, settings: dict[str, A
 
 
 async def _link(vm: Machine) -> str:
-    links = json.loads((await vm.succeed("ip -json -4 address")).stdout)
-    name: str = next(
-        link["ifname"] for link in links if any(a["local"].startswith("10.44.2.") for a in link["addr_info"])
+    return next(
+        device["name"]
+        for device in await vm.net.devices()
+        if any(one["address"].startswith("10.44.2.") for one in device["addresses"])
     )
-    return name
 
 
 async def _solo(vm: Machine, settings: dict[str, Any]) -> None:
@@ -159,7 +161,7 @@ async def _replay(
     ).returncode
     print(f"{arm}:\n{(await vm.files.read_text(f'/artifacts/{arm}.jsonl')).rstrip('\n')}")
     if rc != 0:
-        raise RuntimeError((await vm.execute(f"tail -n 60 /artifacts/{arm}.log")).stdout)
+        raise RuntimeError("\n".join((await vm.files.read_text(f"/artifacts/{arm}.log")).splitlines()[-60:]))
 
 
 def _config(settings: dict[str, Any], *, store: str) -> dict[str, Any]:  # pynixd's own JSON, passed through untouched

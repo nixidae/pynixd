@@ -32,7 +32,7 @@ async def test(vms: Machines) -> None:
     await vm.execute("journalctl --unit bench-pynixd --output cat > /artifacts/pynixd.log")
     print((await vm.files.read_text("/artifacts/reapi.jsonl")).rstrip("\n"))
     if rc != 0:
-        raise RuntimeError((await vm.execute("tail -n 60 /artifacts/reapi.log")).stdout)
+        raise RuntimeError("\n".join((await vm.files.read_text("/artifacts/reapi.log")).splitlines()[-60:]))
 
 
 async def _daemon(vm: Machine, *, nix: str, runner: str, toolchain: str, jobs: int) -> None:

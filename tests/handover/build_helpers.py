@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import shlex
+import signal
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 
@@ -23,7 +25,10 @@ async def release(machines: Sequence[Machine], job: str) -> int:
     count = 0
     for vm in machines:
         for pid in await builder_pids(vm, job):
-            count += (await vm.execute(f"kill -USR1 {pid}")).returncode == 0
+            # A build may end between the listing and the signal.
+            with contextlib.suppress(MachineError):
+                await vm.proc.signal(pid, signal.SIGUSR1)
+                count += 1
     return count
 
 
@@ -96,8 +101,10 @@ async def background(vm: Machine, unit: str, command: str, *, user: str | None =
     """
     wrapped = f"{command}; echo $? > /tmp/{unit}.rc"
     uid = f" --uid={user}" if user else ""
+    for suffix in ("rc", "out"):
+        await vm.files.remove(f"/tmp/{unit}.{suffix}")
     await vm.succeed(
-        f"rm -f /tmp/{unit}.rc /tmp/{unit}.out; systemd-run --quiet --unit={unit}{uid} -p KillMode=process"
+        f"systemd-run --quiet --unit={unit}{uid} -p KillMode=process"
         f" -p StandardOutput=file:/tmp/{unit}.out -p StandardError=append:/tmp/{unit}.out"
         f" /bin/sh -c {shlex.quote(wrapped)}"
     )
@@ -112,8 +119,8 @@ async def client_outcome(vm: Machine, unit: str, timeout: float) -> tuple[str, s
     """The client's exit status and the last lines of its output."""
     await until(lambda: exists(vm, f"/tmp/{unit}.rc"), timeout)
     rc = await read(vm, f"/tmp/{unit}.rc") or "still running"
-    tail = (await vm.succeed(f"tail -n 4 /tmp/{unit}.out 2>/dev/null || true")).stdout
-    return rc, " | ".join(line.strip() for line in tail.splitlines() if line.strip())
+    tail = (await read(vm, f"/tmp/{unit}.out")).splitlines()[-4:]
+    return rc, " | ".join(line.strip() for line in tail if line.strip())
 
 
 async def exists(vm: Machine, path: str) -> bool:

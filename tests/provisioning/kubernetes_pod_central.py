@@ -100,7 +100,8 @@ async def test(vms: Machines) -> None:
 
     # Root's `auto` store is the guest's own, so `--to daemon` names pynixd.
     await cp.succeed(f"nix copy --no-check-sigs --from local --to daemon {settings['busybox']}", timeout=300)
-    await cp.succeed(f"echo '{TEXT}' > /tmp/marker; head -c {LARGE_BYTES} /dev/urandom > /tmp/large")
+    await cp.files.write_text("/tmp/marker", f"{TEXT}\n")
+    await cp.succeed(f"head -c {LARGE_BYTES} /dev/urandom > /tmp/large")
     marker = store_path(await as_tester(cp, "nix store add /tmp/marker"))
     large = store_path(await as_tester(cp, "nix store add /tmp/large", timeout=300))
     extra = f'marker = builtins.storePath "{marker}"; large = builtins.storePath "{large}";'

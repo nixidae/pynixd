@@ -115,9 +115,9 @@ async def _memory(vm: Machine, case: Case) -> None:
         _require(on["others_killed"] == 0, "other work was killed in place of being swapped", on)
         _require(on["swapped_out_mib"] > HURTS_MIB, "the service did not need more than its memory", on)
         _require(on["settings"][0] == "1", "the settings were not held", on)
-    await vm.succeed("sysctl -w vm.swappiness=0")
+    await vm.files.write_kernel("/proc/sys/vm/swappiness", "0")
     never = await case("off", name="limited")
-    await vm.succeed("sysctl -w vm.swappiness=60")
+    await vm.files.write_kernel("/proc/sys/vm/swappiness", "60")
     _require(never["others_killed"] == 1, "the service lives without swap: its case shows nothing", never)
 
 

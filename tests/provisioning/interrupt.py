@@ -23,10 +23,8 @@ async def test(vms: Machines) -> None:
     drv, out = await feature_drv(
         controller, vms.settings, "provisioned-interrupted", f"${{bb}}/bin/sleep {BUILD_SECONDS}; echo long > $out"
     )
-    await controller.succeed(
-        "systemd-run --quiet --unit=long --uid=tester -p StandardOutput=file:/tmp/long.out"
-        f" -p StandardError=append:/tmp/long.out /bin/sh -c '/run/current-system/sw/bin/nix-store --realise {drv}; echo $? > /tmp/long.rc'"
-    )
+    command = f"/run/current-system/sw/bin/nix-store --realise {drv}; echo $? > /tmp/long.rc"
+    await controller.units.run("long", ["/bin/sh", "-c", command], user="tester", output="/tmp/long.out")
 
     async def one_running() -> bool:
         return any(one["state"] == "running" for one in await pool_instances(controller))
@@ -47,7 +45,7 @@ async def test(vms: Machines) -> None:
 
     await until(lambda: exists(controller, "/tmp/long.rc"), 600)
     rc = (await controller.files.read_text("/tmp/long.rc")).strip()
-    assert rc == "0", (await controller.succeed("tail -n 20 /tmp/long.out")).stdout
+    assert rc == "0", (await controller.files.read_text("/tmp/long.out"))[-4000:]
     assert (await controller.files.read_text(out)).strip() == "long"
     print(f"[test] {out} built {time.monotonic() - noticed:.0f} s after the notice")
 

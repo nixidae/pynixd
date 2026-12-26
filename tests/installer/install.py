@@ -67,7 +67,7 @@ async def work(vms: Machines, vm: Machine) -> None:
     assert not await vm.files.exists("/nix/var/nix/db/db.sqlite"), "/nix/var/nix/db/db.sqlite is there"
     await vm.succeed(f"zstd -dc {settings['tarball']} | tar -x -C /")
     # As ghanix passes a job's settings: `experimental-features` here must not turn off pynixd's build users.
-    await vm.succeed("echo 'experimental-features = nix-command' > /tmp/extra.conf")
+    await vm.files.write_text("/tmp/extra.conf", "experimental-features = nix-command\n")
     await vm.succeed("/nix/.pynixd/install --trusted-user tester --extra-conf /tmp/extra.conf", timeout=300)
     print("[test] installed")
 
@@ -108,4 +108,4 @@ async def work(vms: Machines, vm: Machine) -> None:
     assert await vm.files.exists(out), f"{out} is not there"
     print("[test] substituted it back with no build")
     # The reinstall phase checks the same path on the remembered store.
-    await vm.succeed(f"echo {out} > {FIRST_OUT}")
+    await vm.files.write_text(FIRST_OUT, f"{out}\n")

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shlex
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
@@ -49,16 +48,19 @@ async def completed(vm: Machine, settings: Mapping[str, str], run_id: int, timeo
     return found
 
 
-async def refuse_cancel(vm: Machine, settings: Mapping[str, str], refuse: bool) -> None:
-    body = shlex.quote(json.dumps({"refuse": refuse}))
-    await vm.succeed(
-        "curl --silent --fail --header 'Content-Type: application/json' "
-        f"--data {body} {fake(settings, '/_fake/refuse-cancel')}"
+async def _tell(vm: Machine, settings: Mapping[str, str], path: str, said: Mapping[str, str | bool]) -> None:
+    answer = await vm.net.http(
+        fake(settings, path),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+        body=json.dumps(said).encode(),
     )
+    assert HTTPStatus(answer["status"]).is_success, answer
+
+
+async def refuse_cancel(vm: Machine, settings: Mapping[str, str], refuse: bool) -> None:
+    await _tell(vm, settings, "/_fake/refuse-cancel", {"refuse": refuse})
 
 
 async def set_ticket_key(vm: Machine, settings: Mapping[str, str], key: str) -> None:
-    body = shlex.quote(json.dumps({"PYNIXD_TICKET_KEY": key}))
-    await vm.succeed(
-        f"curl --silent --fail --header 'Content-Type: application/json' --data {body} {fake(settings, '/_fake/secrets')}"
-    )
+    await _tell(vm, settings, "/_fake/secrets", {"PYNIXD_TICKET_KEY": key})
