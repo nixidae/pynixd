@@ -163,7 +163,7 @@ class ScoreBreakdown:
     score_penalty: float
     load_score: float
     """The sum of the terms above: what :attr:`min_schedule_score` reads."""
-    threshold: float
+    threshold: float | None
     passed: bool
     transfer_seconds: float | None
     transfer_points: float
@@ -251,7 +251,7 @@ def score_store(
         score_penalty=penalty,
         load_score=load_score,
         threshold=settings.min_schedule_score,
-        passed=load_score >= settings.min_schedule_score or not monitored,
+        passed=settings.min_schedule_score is None or load_score >= settings.min_schedule_score or not monitored,
         transfer_seconds=cost_seconds,
         transfer_points=cost_points,
         priority=store.priority,

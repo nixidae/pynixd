@@ -41,11 +41,15 @@ def test_the_local_store_reports_its_monitors_cpu_and_memory(tmp_path: Path) -> 
 
 
 def test_an_idle_local_store_earns_cpu_idle_points(tmp_path: Path) -> None:
-    """Without the CPU figure the local store got 0 of 100 points and fell under `min_schedule_score`."""
+    """Without the CPU figure the local store got 0 of 100 points and fell under a minimum score."""
     store = _store(tmp_path, SystemHealth(cpu_util=CpuUtil(utilization=10.0, cores=16.0, throttled_pct=0.0)))
 
     terms = score_store(
-        Builder(store, store), StoreRankingSettings(), in_flight=0, assigned_this_pass=0, transfer_seconds=None
+        Builder(store, store),
+        StoreRankingSettings(min_schedule_score=0.0),
+        in_flight=0,
+        assigned_this_pass=0,
+        transfer_seconds=None,
     )
 
     assert terms.cpu_idle_points == 90.0

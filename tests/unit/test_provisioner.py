@@ -776,6 +776,7 @@ async def test_a_machine_the_ranking_drops_claims_no_short_build(
     claiming: tuple[_World, dict[BuildId, StoreId]],
 ) -> None:
     world, placed = claiming
+    world.scheduler.ranker.settings.min_schedule_score = 0.0
     await world.want("1", seconds=600)
     await world.provisioner.step()
     world.now += 30

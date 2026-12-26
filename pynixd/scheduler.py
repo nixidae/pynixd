@@ -739,8 +739,8 @@ class Scheduler:
     def on_sample(self, health: SystemHealth) -> None:
         """Run a pass on a store's sample while a build waits.
 
-        A store the ranking dropped, under :attr:`min_schedule_score` or short of
-        disk, comes back by its figures alone, and nothing else would wake
+        A store the ranking dropped, short of disk or under a :attr:`min_schedule_score`,
+        comes back by its figures alone, and nothing else would wake
         the loop: the build waited until an unrelated event. :attr:`on_capacity`
         covers only a rising build limit. nixidae/nixidae#1016.
         """

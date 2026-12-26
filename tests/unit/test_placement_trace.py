@@ -44,7 +44,7 @@ class TestTheScore:
         store.score_penalty = 5
         store.priority = 2.0
 
-        terms = score_store(store, StoreRankingSettings(), 1, 1, 3.0)
+        terms = score_store(store, StoreRankingSettings(min_schedule_score=0.0), 1, 1, 3.0)
 
         assert terms.cpu_idle_points == pytest.approx(60.0)
         # PSI is a percent: 1 % and 2 % of a 50-point penalty.
@@ -80,7 +80,7 @@ class TestTheScore:
 
     def test_a_store_under_the_threshold_is_left_out_with_its_terms(self) -> None:
         busy = _monitored(REMOTE, utilization=100.0, cpu_psi=50.0)
-        ranker = TelemetryStoreRanker(StoreRankingSettings())
+        ranker = TelemetryStoreRanker(StoreRankingSettings(min_schedule_score=0.0))
 
         ranked = ranker.rank_stores(FakeBuild(), [busy], {})
 

@@ -152,7 +152,7 @@ $ sudo pynixd state --section builds --json
 | `scheduling` | the next round of the scheduler |
 | `pressure` | room under the build limit of a store, memory that other programs use, or more free memory after the build was killed for memory |
 | `local_slot` | another build of the same client: it reached its `max-jobs` |
-| `no_store` | a store that can take it: each one has too few points, too little disk, no connection, or a Kubernetes node that takes no pods |
+| `no_store` | a store that can take it: each one has too little disk, no connection, a Kubernetes node that takes no pods, or fewer points than `ranking.min_schedule_score` |
 | `unwanted` | nothing: no client wants it now, and pynixd drops it |
 
 For most of these waits, the client also reads the reason in the build log, in a line that
@@ -163,17 +163,23 @@ in again and again, and the build fails after `unreachable_wait` seconds, 600 by
 default. Set it in the entry of the store. So a builder can restart without a failed
 build.
 
-A store with less than `ranking.min_schedule_score` points gets no build. The
-default is 0. An idle machine has 100 points, and each build that runs there
-costs 50, so a store is full after about two builds of any size. A machine that
-is busy with other work can be under 0 all the time. Two settings change that:
+pynixd gives each store points, and a build goes to the store with the most. An
+idle machine has 100 points, and other work and each build there take some away.
+The points choose between stores and keep no build back: a machine that is busy
+with other work still gets the builds that only it can do. The build limit
+protects the machine. It starts at the number of cores and falls when memory or
+disk is under pressure.
+
+Set `ranking.min_schedule_score` to keep builds off a busy machine. A store with
+fewer points gets no build, and the build waits with `no_store`, also when no
+other store can do it:
 
 ```nix
 services.pynixd.settings.ranking = {
   # A build costs one core's share of the points, not 50.
   per_core_load = true;
-  # A busy store still gets builds. The build limit protects the machine.
-  min_schedule_score = -1000000;
+  # No build for a machine with every core in use.
+  min_schedule_score = 0;
 };
 ```
 

@@ -64,6 +64,20 @@ ghalib.evalWorkflow {
     ];
   };
 
+  # What a busy machine and a burst of builds do to placement: QEMU guests, for four processors each.
+  # nixidae/nixidae#2023.
+  jobs.busy-machine = pinned.divertedJob {
+    runs-on = "ubuntu-latest";
+    timeout-minutes = 45;
+    ghanix.openKvm.enable = true;
+    steps = [
+      {
+        name = "Build on a machine that other work keeps busy";
+        run = "nix build --file . internal.tests.busy-machine --no-link --print-build-logs";
+      }
+    ];
+  };
+
   # The functional suite again, each store pynixd manages on a PostgreSQL server under a lease: the database of
   # an HA pair (`tests/_conftest/postgres.py`). Run by hand only, the lane held 63 failures that no run saw
   # (nixidae/nixidae#2093). 16 min in a container guest on a 16-core host.

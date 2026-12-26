@@ -22,7 +22,7 @@ in
 
   /**
     `job` on the pinned Nix, in a store Nix has diverted
-    (`bootstrap.nix`, `divertedStores`).
+    (`bootstrap.nix`, `divertedStores`). `job.ghanix` adds to it.
   */
   divertedJob =
     job:
@@ -30,7 +30,10 @@ in
       job
       // {
         strategy.matrix.nix = cases.matrix "nix";
-        ghanix = pinned.divertedStores;
+        ghanix = lib.mkMerge [
+          pinned.divertedStores
+          (job.ghanix or { })
+        ];
       }
     );
 }

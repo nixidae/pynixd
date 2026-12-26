@@ -145,7 +145,7 @@ class TestTheRanking:
 
 
 class TestTheMinimumScore:
-    """Load decides who is full, and a transfer cost only orders the stores.
+    """With a minimum, load decides who is full, and a transfer cost only orders the stores.
 
     dynhetz, 2026-10-22: a runCommand over a 366 MB source waited 20 minutes
     in "scheduling". Its transfer cost put every idle sg1 builder below 0,
@@ -158,7 +158,7 @@ class TestTheMinimumScore:
         remote = FakeStore(REMOTE)
         remote.cpu_util = cpu(utilization)
         stores = {LOCAL_STORE_ID: local, REMOTE: remote}
-        ranker = TelemetryStoreRanker(StoreRankingSettings())
+        ranker = TelemetryStoreRanker(StoreRankingSettings(min_schedule_score=0.0))
         ranked = BuildAllocator(stores, local, ranker).rank_stores(
             FakeBuild(), {}, running_builds={REMOTE: busy}, transfer_seconds=transfer
         )
@@ -256,7 +256,7 @@ class TestTheExpectedTime:
         """A full store stays full, however short the build."""
         busy = FakeStore(REMOTE)
         busy.cpu_util = cpu(100.0)
-        settings = StoreRankingSettings(cpu_reference_seconds=5.0)
+        settings = StoreRankingSettings(cpu_reference_seconds=5.0, min_schedule_score=0.0)
 
         terms = score_store(busy, settings, 1, 0, None, expected_build_seconds=0.1)
 
@@ -289,7 +289,7 @@ class TestPerCoreLoad:
         return store
 
     def test_a_large_store_takes_a_build_per_core(self) -> None:
-        settings = StoreRankingSettings(per_core_load=True)
+        settings = StoreRankingSettings(per_core_load=True, min_schedule_score=0.0)
 
         terms = score_store(self._store(16.0), settings, 8, 4, None)
 

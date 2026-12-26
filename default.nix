@@ -1342,6 +1342,15 @@ let
       }
     );
 
+    # A machine with every processor busy still builds, and an idle one fills up to its build limit.
+    # nixidae/nixidae#2023.
+    busy-machine = withDefaultNix (
+      pkgs.callPackage ./tests/derivations/busy-machine {
+        inherit package;
+        inherit vivariumLib;
+      }
+    );
+
     # A build survives the loss of its only builder mid-build: crash, outage, silent address. nixidae/nixidae#1901.
     builder-takeover = withDefaultNix (
       pkgs.callPackage ./tests/derivations/builder-takeover {

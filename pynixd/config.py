@@ -203,7 +203,7 @@ class StoreRankingSettings(BaseModel):
     unmonitored_penalty: float = 1000.0
     """Penalty for a store with no CPU or pressure figure: -(unmonitored_penalty).
 
-    Such a store still gets builds, and :attr:`min_schedule_score` does not apply
+    Such a store still gets builds, and a :attr:`min_schedule_score` does not apply
     to it, but it ranks under every store pynixd can see. That holds for a
     builder that refuses SFTP and exec, and for one with ``monitor = false``.
     10 times :attr:`cpu_idle_weight`: a monitored store wins until its own
@@ -227,8 +227,13 @@ class StoreRankingSettings(BaseModel):
     no_local_jobs: NoLocalJobs = NoLocalJobs.remote_only
     """What a client's ``--max-jobs 0`` means; :class:`NoLocalJobs` has the three answers."""
 
-    min_schedule_score: float = 0.0
-    """Minimum score required for a store to be considered. If lower, builds stay queued."""
+    min_schedule_score: float | None = None
+    """The load score under which a store gets no build; ``None``: the score orders the stores and drops none.
+
+    The build limit (:class:`PressureSettings`) is what protects a machine. A minimum also holds a build back when
+    no other store can take it: the score counts work that is not pynixd's, and at 0 a machine with every core
+    busy starts nothing until that work ends, and an idle one of any size takes two builds.
+    nixidae/nixidae#2023."""
 
 
 class PlacementTraceSettings(BaseModel):

@@ -776,7 +776,7 @@ class Placer[S: PlacedStore]:
         notes.prefer_local = prefer_local
         notes.local_can_build = local_can_build
         # Nix weighs no load for a `preferLocalBuild` derivation, so the
-        # local store stays a candidate under `min_schedule_score`.
+        # local store stays a candidate under a `min_schedule_score`.
         # Dropped, the build waits for a slot no running build frees:
         # PSI at 71 % on dynhetz hangs every `writeText` that way.
         if prefer_local and local_store is not None and not any(c.store_id == self.local_id for c in ranked):
