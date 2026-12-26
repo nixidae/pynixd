@@ -79,7 +79,6 @@ design/deferred-outputs
 design/fixed-input-fetch
 design/impure-cache
 design/remembered-store
-design/plugins
 ```
 
 Designs that no code follows yet.
@@ -89,6 +88,7 @@ Designs that no code follows yet.
 :caption: Proposals, not built
 
 design/liveness
+design/plugins
 ```
 
 What was tried and measured, kept for contributors. Newer pages replace parts

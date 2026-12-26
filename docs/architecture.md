@@ -14,9 +14,10 @@ name in back quotes must exist. The [glossary](glossary.md) defines the terms. T
 
 | package | holds | imports |
 | --- | --- | --- |
-| `nix-daemon-protocol` | the wire types: requests, responses, store paths, path infos, derivations | nothing of the other two |
-| `pynixd-store` | the engine: Nix's `LocalStore` in Python, and the local builder | `nix-daemon-protocol` |
-| `pynixd` | the server: transports, sessions, handlers, stores, the router, goals, the queue, the scheduler | both |
+| `nix-daemon-protocol` | the wire types: requests, responses, store paths, path infos, derivations | nothing of the others |
+| `pynixd-native` | the work per file in Rust: hash, reference scan, permissions, sync. Without it, `pynixd-store` does this in Python | nothing |
+| `pynixd-store` | the engine: Nix's `LocalStore` in Python, and the local builder | `nix-daemon-protocol`, `pynixd-native` |
+| `pynixd` | the server: transports, sessions, handlers, stores, the router, goals, the queue, the scheduler | `nix-daemon-protocol`, `pynixd-store` |
 
 A program that needs only the wire protocol depends on `nix-daemon-protocol` alone. The operations that only pynixd
 has, such as `PynixdState`, are in `pynixd/daemon_extensions/`, not in that package.

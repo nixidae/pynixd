@@ -32,6 +32,31 @@ you start.
 pynixd keeps the database as Nix keeps it. It adds tables of its own, and Nix does
 not read them.
 
+## Keep the machine usable while it builds
+
+pynixd can make its builds give way to the other programs of the machine. Use this in
+place of the line `pressure.build_cgroup` of the configuration under [Switch](#switch):
+
+```nix
+services.pynixd.settings.pressure = {
+  build_cgroup = null; # pynixd then reads the limit that it sets itself
+  memory_floor_mb = 2048;
+  yield_cpu = true;
+};
+```
+
+- `memory_floor_mb` is the memory, in MiB, that builds leave free. When builds need more,
+  the kernel ends one build and no other program. pynixd then builds it again, with fewer
+  cores or when more memory is free.
+- `yield_cpu` gives builds only the processor time that nothing else wants.
+- `yield_disk_ms` does the same for the disk. Set it only when the store has a file system
+  of its own.
+- `swap_hold = { }` keeps the kernel from swapping out other programs while builds run. It
+  changes kernel settings of the machine, and writes your values back after the builds.
+
+The [settings](../settings.md) have the details.
+[The measurements](../design/kubernetes-builds.md) come from Kubernetes nodes.
+
 ## Switch
 
 ```{literalinclude} no-daemon.nix

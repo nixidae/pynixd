@@ -146,12 +146,14 @@ broken derivation must not go from machine to machine.
 
 | What is wrong | What pynixd does |
 | --- | --- |
-| The connection breaks | The build goes back to the queue. Other machines come first. After three failures of this build on one machine, pynixd does not try it there again. |
+| The connection breaks during the build | The build goes back to the queue. Other machines come first. After three failures of this build on one machine, pynixd does not try it there again. |
+| pynixd cannot connect to the machine | This counts as no failure. Another machine takes the build. If there is none, the build waits up to `unreachable_wait`, 600 seconds by default, and then fails. |
 | The machine says nothing for ten minutes, and does not answer a new connection | The build goes to another machine. |
 | The machine has a fault, such as a full disk | The build goes to another machine that can do it. If there is none, the client gets the error. |
 | The build was killed, probably because memory ran out | pynixd tries again with half the processor cores, until one is left. |
 | The build was killed at the limit over all builds, while other builds ran beside it | This counts no failure. The build waits for a machine with twice the memory it held. After 10 minutes, any machine may take it. After 10 such kills, the build goes elsewhere or fails. |
 | The build was killed alone at the limit over all builds, and held less than half of what the machine had for builds at its best | Other work on the machine took the memory. The build waits in the same way. It does not go to a build pod that is a last resort, because the pod would take the same memory. |
+| A build pod reaches its own memory limit (`limit_memory`) | The build starts again in a pod of twice the size. At the largest size (`pod_memory_bytes`), or when no node has room for a larger pod, it fails. |
 | The build was killed with one core, or alone at that limit with more than half | The build goes to another machine that is there now. pynixd does not wait for one that may come. |
 | A reverse builder says that it leaves | It gets no new build. Its builds end, pynixd copies their outputs, and then closes the connection. Nothing runs twice. |
 | A reverse builder leaves, and its Kubernetes node is cordoned or not Ready | Its builds have 10 minutes (`reverse_acceptor.node_drain_seconds`). Then they go back to the queue and start again elsewhere. This counts as no failure. |

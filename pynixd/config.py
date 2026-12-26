@@ -440,7 +440,8 @@ class PressureSettings(BaseModel):
     build_cgroup: Path | None = None
     """The cgroup v2 directory the local store's builds run in, such as
     ``/sys/fs/cgroup/system.slice/nix-daemon.service``. Its memory limits, and its ancestors', bound the room, and its
-    ``memory.pressure`` and ``io.pressure`` are the memory and IO signals. ``None``: the host's. The NixOS module sets the daemon's unit.
+    ``memory.pressure`` and ``io.pressure`` are the memory and IO signals. ``None``: the host's, or
+    for a store that pynixd manages, the cgroup that it makes for its builds. The NixOS module sets the daemon's unit.
     nixidae/nixidae#1568."""
 
     decrease_factor: float = 0.5
@@ -1039,9 +1040,9 @@ class LocalSocketStoreSpec(StoreSpecBase):
     nix_config: NixConfig | None = None
     """Settings for the Nix of this store, over the machine's ``nix.conf``."""
     extra_env: dict[str, str] | None = None
-    """Environment variables for the daemon that pynixd starts."""
+    """Environment variables for the ``nix`` commands that pynixd runs over this store."""
     extra_args: list[str] | None = None
-    """Arguments for the daemon that pynixd starts."""
+    """Arguments for the ``nix`` commands that pynixd runs over this store, when pynixd manages it."""
     monitor: bool = True
     """Read the CPU, the pressure and the disk of the store's machine. The ranking uses them."""
     read_only: Annotated[
@@ -1136,7 +1137,8 @@ class LocalSocketStoreSpec(StoreSpecBase):
             tests=("tests/unit/test_postgres_spec.py", "tests/unit/test_postgres_db.py"),
         ),
     ] = None
-    """Keep the store database on a PostgreSQL server, so that more than one pynixd can serve the store.
+    """Keep the store database on a PostgreSQL server. With :attr:`PostgresSpec.lease`, several pynixd can share the
+    store: one serves it, and the others wait to take over.
 
     Only a store pynixd manages takes it: a Nix daemon reads SQLite alone. The store's files,
     its big lock and its temporary roots stay in the state directory.

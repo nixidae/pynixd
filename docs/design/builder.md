@@ -241,7 +241,8 @@ build's observation, and a pynixd peer gets it in `BuildResult.resources`.
 
 - **A cgroup per build**, when pynixd's own cgroup is delegated to it
   (`Delegate=yes` on the unit): `builder/cgroup.py` moves pynixd's processes
-  into a `pynixd` leaf and makes a `build-*` sibling for each build. The
+  into a `pynixd` leaf. Beside it is one `builds` cgroup, with a `build-*` cgroup
+  in it for each build. A limit on `builds` holds all of them together. The
   helper joins that cgroup before it forks the builder. The record then counts
   every process of the build together, and `cgroup.kill` ends what is left.
   Every `usage_sample_seconds` (5 by default) pynixd also samples the

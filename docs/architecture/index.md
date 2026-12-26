@@ -115,7 +115,8 @@ A `nix` command does not have to use pynixd. On NixOS, the option
   reaches pynixd.
 
 The commands of root open the store directly, in both modes, and use no daemon.
-With `replace`, `--store daemon` sends them to pynixd.
+With `replace`, `--store daemon` sends them to pynixd. When the database of the store is
+[on PostgreSQL](../guides/postgres.md), they go to the daemon without it.
 
 ## The pages
 

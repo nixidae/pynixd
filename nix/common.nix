@@ -56,7 +56,9 @@ in
 
         Root is the exception in both modes. Nix's `auto` store opens the
         store directly for a user who can write it, so root's `nix`
-        reaches neither daemon unless it passes `--store daemon`.
+        reaches neither daemon unless it passes `--store daemon`. When the
+        machine's store has its database on PostgreSQL, the module sets
+        `store = daemon`, and root's `nix` uses the daemon too.
 
         For the machine's store at `/`, pynixd builds nothing itself in
         either mode: every build and every write to that store goes to

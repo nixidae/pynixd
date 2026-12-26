@@ -25,8 +25,9 @@ nix-daemon keeps its socket. A client selects pynixd with `--store`:
 $ nix store info --store unix:///run/pynixd/pynixd.sock
 ```
 
-Set `services.pynixd.mode = "replace"` to send every client to pynixd.
-pynixd then takes the socket of nix-daemon, and nix-daemon runs behind it.
+Set `services.pynixd.mode = "replace"` to send the commands of every user to pynixd.
+pynixd then takes the socket of nix-daemon, and nix-daemon runs behind it. Root's
+commands open the store directly: add `--store daemon` to send them to pynixd too.
 
 ## Next steps
 

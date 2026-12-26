@@ -552,11 +552,15 @@ method that raises "cannot".
   `EngineStore` over a bucket is the only writer to that bucket; its
   catalog is the authority. It must survive objects that disappear (an
   object store that loses data): verify finds them, and the catalog drops
-  the path. It never shares the bucket with another owner.
+  the path. It never shares the bucket with another owner. As built, the two
+  processes of a hand-over both write the bucket, under
+  [locks that the catalog gives both](bucket-path-locks.md).
 - **High availability is leader and follower** (2026-12-07, future work,
   nixidae/nixidae#1407). Two instances share one catalog only in that mode:
   the follower forwards each connection to the leader and takes over when
-  the leader dies. Nothing in the stores assumes a second writer.
+  the leader dies. Nothing in the stores assumes a second writer. As built, the
+  second instance forwards nothing: it waits for [the lease](upgrade-handover.md)
+  and serves nothing until then.
 - **nixkube's daemon-writing shapes go daemonless, made explicit**
   (2026-12-09). nixkube refuses the old values at evaluation, with a
   message that names the change. No deployment's writes move from a daemon

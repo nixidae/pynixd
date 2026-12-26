@@ -150,6 +150,8 @@ of the features below, so a Nix peer never sees what they add:
 |---|---|---|
 | `pynixd-build-resources-4` | `BuildResult.resources`: what the build used | always, except to a build's own session |
 | `pynixd-output-times-1` | `BuildResources.output_times`: the time of each step after the build | always, except to a build's own session |
+| `pynixd-hash-backend-1` | `OutputTimes.optimise_backend`: whether Rust or Python hashed the files | always, except to a build's own session |
+| `pynixd-output-cpu-1` | `OutputTimes.threads`, `optimise_walk_ms`, and the processor time of some steps | always, except to a build's own session |
 | `QueryDeltaMissing`, `AddDeltaFiles` | the push of a delta | to an administrator, when its store takes deltas |
 | `QueryDeltaManifest`, `ReadDeltaFiles` | the pull of a delta | to an administrator, when its store gives deltas |
 | `pynixd-delta-zstd` | the zstd codec of those four operations | with any of the four |

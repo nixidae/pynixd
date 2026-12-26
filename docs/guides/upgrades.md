@@ -81,16 +81,18 @@ deletes nothing, and it logs `pynixd_tables_unavailable`.
 Do not restore an old backup of the database to go back. It does not know the paths that
 came later. Keep backups for a damaged database.
 
-**From version 19 to 18**, in `db.sqlite`, you can change the number, because version 19
-only adds a table. Get `sqlite3` first: no Nix command works while pynixd is stopped.
+**To version 19 or 18**, in `db.sqlite`, you can change the number, because versions 19
+and 20 only add a table each. The error of the older pynixd names the version that it
+knows. Get `sqlite3` first: no Nix command works while pynixd is stopped.
 
 ```console
 $ sudo systemctl stop pynixd
-$ sudo sqlite3 /nix/var/nix/db/db.sqlite 'UPDATE PynixdSchema SET version = 18'
+$ sudo sqlite3 /nix/var/nix/db/db.sqlite 'UPDATE PynixdSchema SET version = 19'
 ```
 
-Then start the older pynixd. A store with its own `store_path` has the file below that
-directory. The next upgrade adds the version again. Do not do this for another version.
+Write `18` for a pynixd that knows version 18. Then start the older pynixd. A store with
+its own `store_path` has the file below that directory. The next upgrade adds the versions
+again. Do not do this for a version below 18, nor for a database on PostgreSQL.
 
 ## Turn it off
 

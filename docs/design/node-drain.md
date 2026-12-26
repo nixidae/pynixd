@@ -9,7 +9,7 @@ Status: built (nixidae/nixidae#2199).
 3. A build that runs may hold up the restart or the removal of its node for a limited time: 10 minutes by default. The
    maintainer chose this on 2026-12-25. An option sets it.
 
-## What happens today
+## Measurements before the design
 
 Measured on 2026-12-25 in a guest cluster of two nodes, on `main` 024a7d16.
 
@@ -31,8 +31,8 @@ Kubernetes sets two limits:
 
 Two programs drain a node in another way:
 
-- A `NixOSRollout` cordons the node, evicts all but DaemonSet pods, and restarts it. It does not see the builds of a
-  node builder. Its `drainTimeout` (5 minutes) is for pods that do not leave, and stops the whole rollout.
+- A `NixOSRollout` cordons the node, evicts all but DaemonSet pods, waits for the builds of the node builder (section 4),
+  and restarts the node. Its `drainTimeout` (5 minutes) is for pods that do not leave, and stops the whole rollout.
 - An autoscaler may evict DaemonSet pods too. Cluster Autoscaler does so by default on a node with other pods.
   Karpenter does so for each pod that does not tolerate its taint `karpenter.sh/disrupted`, and it sets no
   `unschedulable`. An evicted node builder ends its builds first, for up to `nodeBuilders.drainSeconds` (1 hour).
@@ -76,8 +76,7 @@ The limit counts from the moment that something waits for the node:
 
 An update of the DaemonSet keeps `drainSeconds`: the node stays, so a long build costs nothing there.
 
-A build that is taken back counts no failure, as after an eviction of its build pod. Today a drain that runs out of time
-counts one for the store (`Scheduler.drain_store`, `reset_for_retry`), so that changes for this case.
+A build that is taken back counts no failure, as after an eviction of its build pod (`Scheduler.take_back`).
 
 The option is `nixkube.nodeBuilders.nodeDrainSeconds`, 600 by default. With 0, nothing waits.
 
@@ -85,6 +84,7 @@ The option is `nixkube.nodeBuilders.nodeDrainSeconds`, 600 by default. With 0, n
 
 Central writes the number of builds in the node builders of the node as the annotation `nixkube.nixidae.org/builds`,
 only while the node takes no builds. Each cordoned node has it, also one with no builder, where it is 0. It removes the annotation when the node takes builds again.
+The setting is `provisioning.kubernetes.node_builds_annotation`, and nixkube sets it.
 
 - `NixOSRollout` reads it. No annotation means that central has not seen the cordon yet, so it waits, within the same limit.
   It does not wait on a node with no node builder.

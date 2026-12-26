@@ -15,13 +15,14 @@ part with `--section`, which you can repeat:
 | section | shows |
 | --- | --- |
 | `queue`, `builds` | the builds that run or wait, and what a waiting one waits for |
-| `stores` | each store: healthy or not, the build limit and the reason for it |
+| `stores` | each store: healthy or not, the build limit and the reason for it, and the pass of `deferred_optimise` if it is on |
 | `clients`, `sessions` | who is connected, and the operation that each one runs |
 | `upstream` | operations that wait for a store, and for how long it is silent |
 | `transfers`, `totals` | bytes and counts since the start |
 | `experiments` | the experiments that are on |
 | `provisioning` | the machines that pynixd started |
 | `gc` | the collector: how full the store is, its limits, and its last pass |
+| `loop` | the longest time that pynixd answered nobody: lately, and since the start |
 | `benchmark` | the memory of the pynixd process |
 
 `--federated` also asks the other pynixd instances. Only a user that Nix trusts
@@ -91,6 +92,17 @@ minutes. The time of each step is in two places:
 {class}`OutputTimes <nix_daemon_protocol.build_resources.OutputTimes>` lists the
 steps. There is no setting. The times come only from a machine where pynixd
 [manages the store](no-daemon.md): a `nix-daemon` does not report them.
+
+The trace also has the processor time of some steps, such as
+`pynixd.outputs.refscan_cpu.user_ms`. It counts the whole pynixd process, so other builds
+count too.
+
+`optimise_ms` is the time that `auto-optimise-store` takes. For an output with very many
+files it can be more than a minute. Set `stores.local.deferred_optimise = true` on a
+builder that manages its store, or `deferred_optimise = true` in a
+[pool](cloud-builders.md), and pynixd links the files after the build answers. Until then
+they take their full size on the disk. This is an experiment.
+`pynixd state --federated --section stores` shows the pass of each builder.
 
 ## The log
 

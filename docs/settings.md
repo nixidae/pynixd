@@ -34,8 +34,11 @@ stores.builder.host_publik_key
 
 Set `allow_unknown_store_settings` when versions of pynixd that know different
 settings read one file. pynixd then skips the setting, and logs a warning that names
-it at each start. On the first level of the file, pynixd ignores a name that it does
-not know.
+it at each start.
+
+Outside `stores`, pynixd ignores most names that it does not know, on the first level and
+in a block such as `pressure` or `reverse_initiator`. `check-settings` does not report
+them, so compare the spelling with the list below.
 
 Each entry gives the name, the type and the default. An *experiment* is a switch
 that can change or go away; [](architecture.md) lists them. The words are in the

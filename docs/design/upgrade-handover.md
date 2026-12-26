@@ -741,7 +741,7 @@ pynixd has three kinds of external builder, and a takeover treats each different
 
 | Kind | Used by | What central holds of it | At a takeover today |
 | --- | --- | --- | --- |
-| A builder that dials in on its own: `reverse_initiator`, its key in `authorized_builder_keys` | a MacBook; the test's builder | nothing durable. The scheduler learns its systems and features at registration, in memory (`Scheduler.on_store_added`) | it dials the new holder after its reconnect delay, 1 s to 60 s. A build that reaches the new holder first fails at once with "missing system features" (in the test the builder came 6.7 s before the client) |
+| A builder that dials in on its own: `reverse_initiator`, its key in `authorized_builder_keys` | a MacBook; the test's builder | its systems and features, in `PynixdBuilderPlatform`, for `remember_platforms` | it dials the new holder after its reconnect delay, 1 s to 60 s. A build that comes first waits for it ([](builder-platforms.md)) |
 | A pool machine: `provisioning.pools` (vivarium, EC2, GitHub Actions, Kubernetes) | not sg1 | a row per machine in `PynixdProvisionedInstance`, in the shared database, with its join token's hash | the new holder's `Provisioner.reconcile` ends every live row as an orphan, and a clean stop ends every row (`Provisioner.run`). `join` refuses a row that registered once (`set_registered`: `registeredAtMs IS NULL`). The owner tag is the host name unless `provisioning.owner` is set, so the two instances tag machines differently |
 | A build pod: `BuildPodStore`, `nixkube.buildPods` | sg1 | for one attempt of one build: a token and a claim in memory (`pod_tokens.py`), a `run` label new in each process, an owner reference to central's pod (`build_pods.py`) | Kubernetes deletes the old holder's pods with its pod, and the new holder's `BuildPodStore.sweep` deletes every pod of another run. The build runs again in a new pod: Question 3's A |
 
@@ -787,7 +787,7 @@ Each cell says how it is known: **measured** (a run, with its date), **read** (c
 
 The running process refuses to overlap, and the unit restarts instead, when any of these holds: a provisioned
 machine is live, the reverse initiator is on, the database schema changes, the daemon socket or the local store
-moves, the store database has a lease, or the new settings turn `handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
+moves, the store database has a lease, the old process of a bucket store does not share its path locks, or the new settings turn `handover_path` off. A pynixd from before the hand-over has no control socket, which also restarts.
 
 A lease refuses because a successor says ready only once it holds the lease, and its predecessor gives the lease up
 only when it exits, after the drain that the ready starts. Without the refusal the successor also failed to bind
