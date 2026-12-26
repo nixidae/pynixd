@@ -163,8 +163,8 @@ store. The pod needs one closure on a local disk: `cacheEnv`.
 
 The central pod already has the right shape. Its init container
 (`appstarter init`, role `cache`) realises `cacheEnv` into the disk store at
-`/data` from its substituters, or seeds it from the image's copy when that
-fails. pynixd is not running yet, so it cannot serve that fetch.
+`/data` from its substituters. On a disk central it seeds the store from the
+image's copy when that fails. pynixd is not running yet, so it cannot serve that fetch.
 
 The bucket is a Nix binary cache: narinfos and NARs, `nix-cache-info`, each
 narinfo signed with the store's key. Plain Nix reads it. So the init
@@ -174,7 +174,8 @@ nothing:
 - `ekn deploy` pushes the new `cacheEnv` to central, so it is in the bucket.
 - The pod restarts. `appstarter init` substitutes `cacheEnv` from the bucket
   onto the local disk and points `nix/var/result` at it.
-- pynixd starts from it. The image's copy stays the fallback.
+- pynixd starts from it. The image's copy is no fallback here: its pynixd can
+  be too old for the bucket (nixidae/nixidae#1930).
 
 nixkube adds the substituter when central's store names a bucket:
 `file://<path>` for a `local-binary-cache`, `s3://<bucket>?endpoint=...` for
