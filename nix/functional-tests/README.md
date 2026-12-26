@@ -77,52 +77,12 @@ The stream mode reads the wire instead of the verdict of each script:
 | `diff-store`     | state which tests differ in the store they left   |
 | `streams`        | setup, both records, and both comparisons         |
 
-### From a darwin host: `nixft.sh`
-
-The suite needs Linux, and a darwin host reaches Linux through the `vzrun`
-builder. `nixft.sh` is the script for that, with the same commands. **It does
-not run in this repository**: it reads a `nix/source.nix` that does not exist
-(nixidae/nixidae#2091). The rest of this section says what it is made to do:
-
-```sh
-./pynixd/nix/functional-tests/nixft.sh pynixd --suite ca
-./pynixd/nix/functional-tests/nixft.sh --work /scratch/nixft-full all
-```
-
-**`--dump PATH` writes a file of the builder to the terminal.**
-`meson test --print-errorlogs` prints the tail of the log of a failed test and
-not the whole of it, so a `log.debug` line that a request writes at its start
-does not reach the terminal. The whole log is at
-`build/meson-logs/testlog.txt`, and no directory of the builder survives the
-run, so the file has to leave in the same invocation:
-
-```sh
-./pynixd/nix/functional-tests/nixft.sh --log-level DEBUG \
-    --dump build/meson-logs/testlog.txt pynixd build
-```
-
-A path with no leading `/` is relative to the work directory. Give the option
-again for a second file.
-
-**`--nix-version` picks which Nix the suite measures.** `default` is the
-default: `nixVersions.latest`, because pynixd runs against the newest release.
-`nix_2_34` measures the floor that `supportedNixFloor` in `default.nix` names.
-
-```sh
-./pynixd/nix/functional-tests/nixft.sh --nix-version nix_2_34 \
-    --work /scratch/nixft-234 all --suite ca
-```
-
 **2.35 is the only arm that can see the gap of nixidae/nixidae#403.** The protocol
 number stopped at 1.38 and each new capability is a feature name; 2.34 offers
 none of them, so a run against 2.34 measures nothing about the features that
 `DrvOutput` and `UnkeyedRealisation` now hang on. 2.35 offers
 `realisation-with-path-not-hash`, so it is the version that reads what pynixd
 does with a peer that names it.
-
-Give a separate `--work` for each version. The work directory holds the
-checked-out test scripts of one Nix, and `setup` runs only when the build
-directory is absent.
 
 **Keep the work directory outside `$HOME`.** One run of `all --suite ca` under
 each of two paths, same checkout and same suite:
@@ -136,7 +96,8 @@ Seven tests that a plain `nix-daemon` passes fail under `$HOME`: `build`,
 `build-cache`, `nix-copy`, `nix-shell`, `repl`, `selfref-gc` and `signatures`.
 Each one builds something.
 
-**A build user cannot reach `$HOME`.** The two directories carry these modes:
+**A build user cannot reach `$HOME`.** On the Linux machine of that run, the two
+directories have these modes:
 
 ```
 drwx------ builder builder  /nix/.rw-store/home
@@ -152,34 +113,6 @@ The consequence is the reason this table is here at all: the control run is
 the measuring instrument of this suite, and a broken control hides a
 regression rather than reports one. Two of the four real regressions read as
 "fails in both" in that run.
-
-**The builder is disposable, and the script takes that as the rule.** It shuts
-down after 60 seconds with no open connection, and the next boot makes its
-disk again from nothing. No directory of it survives that, `$HOME` included:
-`$HOME` and `/scratch` are two paths on one ext4 image that the host
-truncates on every cold boot. So the choice of name above buys no durability,
-and the table is its whole reason.
-
-Two rules follow, and the script is both of them:
-
-- **One invocation does the whole job.** `nixft-remote.sh` runs inside the
-  builder and seeds the fetch cache, builds the runner, prepares the work
-  directory and runs the command. Each of the four is a no-op when its result
-  is already there. A host script that built, then prepared, then ran, left a
-  half-made work directory whenever a restart landed between two calls, and
-  the next call then reported something unrelated.
-- **One invocation holds one connection.** The shutdown counts open
-  connections, so a suite that runs inside one invocation keeps the builder
-  alive for its whole length.
-
-`nixft-remote.sh` writes `NIXFT-DONE <code>` as its last line and always exits
-0. That is how the host tells a failed test from a dead worker: a run with no
-such line did not finish, whatever the transport reported, and `nixft.sh`
-tries it again.
-
-The builder reads the checkout as a store path, and not as a shared
-directory, so the code under test is the code the host holds. `nixft.sh`
-passes that path, and it reads `nixft-remote.sh` out of it as well.
 
 Each further argument goes to `meson test`, so `control --suite ca` runs one
 suite and `control gc fetchurl` runs two tests.
@@ -520,7 +453,7 @@ pynixd did not take it.
 
 ### The same suite against Nix 2.35: 17 regressions
 
-`--nix-version nix_2_35`, same checkout, same suite, one run of each arm:
+`nixFunctionalTests.nix_2_35`, same checkout, same suite, one run of each arm:
 
 | run     | OK  | FAIL | SKIP |
 | ------- | --- | ---- | ---- |
