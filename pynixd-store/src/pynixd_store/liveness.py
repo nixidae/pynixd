@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import mmap
 import os
 import re
 import stat
@@ -43,6 +44,7 @@ import structlog
 
 from .collect import GCSettings
 from .database import DatabaseError
+from .nar_parse import MAX_DEPTH
 from .temp_roots import pynixd_roots_file
 
 if TYPE_CHECKING:
@@ -80,6 +82,53 @@ def _suppressed(error: OSError) -> bool:
     return error.errno in (errno.ENOENT, errno.EACCES, errno.ENOTDIR, errno.ESRCH)
 
 
+_MAX_LINKS = 40
+"""``MAXSYMLINKS`` of Linux: the kernel follows no more links in one lookup."""
+
+
+class LinkLoopError(OSError):
+    """A path that passes more links than the kernel follows."""
+
+
+def _skipped(error: OSError) -> bool:
+    """:func:`_suppressed`, and a name the kernel refuses to look up: too long, or a loop of links.
+
+    NIX-DEFECT (#23): ``findRoots`` (``gc.cc``) throws on these two. No program can open a path by such a name, so
+    the link keeps nothing. The walk reports it as one it could not read, and does not call it stale.
+    """
+    return _suppressed(error) or error.errno == errno.ENAMETOOLONG or isinstance(error, LinkLoopError)
+
+
+def _links_loop(path: Path) -> bool:
+    """Whether the links on the way to *path* are what makes a lookup of it fail with ``ELOOP``.
+
+    An automount that fails answers ``ELOOP`` too, with no link in the way. What lies behind it is not gone.
+    """
+    at = "/"
+    left = list(reversed(path.parts[1:]))
+    links = 0
+    while left:
+        part = left.pop()
+        if part == "..":
+            at = os.path.dirname(at)
+            continue
+        step = os.path.join(at, part)
+        try:
+            if not stat.S_ISLNK(os.lstat(step).st_mode):
+                at = step
+                continue
+            target = os.readlink(step)
+        except OSError:
+            return False
+        links += 1
+        if links > _MAX_LINKS:
+            return True
+        if target.startswith("/"):
+            at = "/"
+        left.extend(name for name in reversed(target.split("/")) if name not in ("", "."))
+    return False
+
+
 def _readlink(path: Path) -> Path | None:
     """The link target, or ``None`` when it went away underneath the walk."""
     try:
@@ -101,6 +150,8 @@ def _mode(path: Path) -> int | None:
     except OSError as exc:
         if exc.errno in (errno.ENOENT, errno.ENOTDIR):
             return None
+        if exc.errno == errno.ELOOP and _links_loop(path):
+            raise LinkLoopError(exc.errno, exc.strerror, str(path)) from exc
         raise
 
 
@@ -212,7 +263,7 @@ def _walk_tree(
         try:
             entries = list(os.scandir(directory))
         except OSError as exc:
-            if not _suppressed(exc):
+            if not _skipped(exc):
                 raise
             if unreadable is not None:
                 unreadable.append(directory)
@@ -229,7 +280,7 @@ def _walk_tree(
                     if _STORE_BASENAME.match(entry.name):
                         found[entry.path] = (f"{store_dir}/{entry.name}", kind)
             except OSError as exc:
-                if not _suppressed(exc):
+                if not _skipped(exc):
                     raise
                 if unreadable is not None:
                     unreadable.append(entry.path)
@@ -240,9 +291,84 @@ type Labeled = dict[str, set[str]]
 
 
 def _walk_proc_link(path: Path, roots: Labeled) -> None:
-    target = _readlink(path)
+    try:
+        target = _readlink(path)
+    except OSError as exc:
+        if exc.errno != errno.ENAMETOOLONG:
+            raise
+        target = _long_target(path)
     if target is not None and target.is_absolute():
         roots.setdefault(str(target), set()).add(str(path))
+
+
+def _long_target(link: Path) -> Path | None:
+    """What a ``/proc`` link names when its path is longer than ``PATH_MAX``: the path, or that of a near parent.
+
+    ``None`` when it lies in no valid store path, or went away.
+
+    NIX-DEFECT (#23): ``readProcLink`` (``local-gc.cc:29``) throws on ``ENAMETOOLONG``. pynixd finds out where the
+    link lies. It does not skip the link: a store path can hold a path that long, and one in use must stay.
+    """
+    try:
+        fd = os.open(link, os.O_PATH | os.O_CLOEXEC)
+    except OSError as exc:
+        if _suppressed(exc):
+            return None
+        raise
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            return _near_parent(fd)
+        # Only a regular file is mapped. What is left is the descriptor of a symlink or of a device node itself, from
+        # which nothing runs.
+        return _mapped_path(fd) if stat.S_ISREG(mode) else None
+    except OSError as exc:
+        if _suppressed(exc):
+            return None
+        raise
+    finally:
+        os.close(fd)
+
+
+def _near_parent(directory: int) -> Path | None:
+    """The nearest parent of *directory* whose path the kernel can name.
+
+    It holds the store path when there is one: a parent this near is thousands of characters long. A valid store path
+    is at most ``MAX_DEPTH`` levels deep, so a directory that needs more steps lies in none.
+    """
+    for levels in range(1, MAX_DEPTH + 1):
+        parent = os.open("../" * levels, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=directory)
+        try:
+            return Path(os.readlink(f"/proc/self/fd/{parent}"))
+        except OSError as exc:
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+        finally:
+            os.close(parent)
+    return None
+
+
+def _mapped_path(file: int) -> Path | None:
+    """The path of a regular file as ``/proc/self/maps`` prints it, which has no length limit."""
+    try:
+        # `O_NONBLOCK`: the owner of a file can hold a lease on it, and a plain open then waits for them.
+        readable = os.open(f"/proc/self/fd/{file}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except BlockingIOError:
+        # Only its owner can lease a file, and a store path belongs to the store's owner.
+        return None
+    try:
+        status = os.fstat(readable)
+        if status.st_size == 0:
+            # Nothing runs from an empty file, and it cannot be mapped.
+            return None
+        with mmap.mmap(readable, 1, access=mmap.ACCESS_READ):
+            maps = Path("/proc/self/maps").read_text(errors="surrogateescape")
+    finally:
+        os.close(readable)
+    # The same file can be mapped by a shorter name too, as a library of this process.
+    rows = [line.split(None, 5) for line in maps.split("\n")]
+    names = [row[5] for row in rows if len(row) == 6 and row[4] == str(status.st_ino) and row[5].startswith("/")]
+    return Path(max(names, key=len)) if names else None
 
 
 def _walk_proc(pid: Path, roots: Labeled, store_dir: str) -> None:
@@ -522,7 +648,7 @@ def unlink_stale_auto_roots(
         try:
             entries = list(os.scandir(todo.pop()))
         except OSError as exc:
-            if _suppressed(exc):
+            if _skipped(exc):
                 continue
             raise
         for entry in entries:
@@ -539,7 +665,7 @@ def unlink_stale_auto_roots(
             try:
                 stale = _mode(on_host(Path(resolved), host_root)) is None
             except OSError as exc:
-                if not _suppressed(exc):
+                if not _skipped(exc):
                     raise
                 stale = False
             if not stale:
