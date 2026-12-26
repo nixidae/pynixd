@@ -174,10 +174,13 @@ class Build:
 @dataclass(frozen=True, slots=True)
 class Abandon:
     """Start a build of `target` and give it up after `after` seconds, as a client killed mid-build does; then
-    build it again to the end. Only the second build is compared: whether the first one finished is timing."""
+    build it again to the end. Only the second build is compared: whether the first one finished is timing.
+
+    With `reached`, the client leaves as soon as that event is set, and `after` is the latest it leaves."""
 
     target: int
     after: float
+    reached: anyio.Event | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -468,6 +471,29 @@ async def _build(store: AsyncStore, target: StorePath) -> Plain:
     return _build_result(result)
 
 
+async def _build_until(reached: anyio.Event | None, store: AsyncStore, target: StorePath) -> None:
+    """Build `target`, and give it up when `reached` is set."""
+    if reached is None:
+        await _build(store, target)
+        return
+    refused: NixError | None = None
+    async with anyio.create_task_group() as group:
+
+        async def leave() -> None:
+            await reached.wait()
+            group.cancel_scope.cancel()
+
+        group.start_soon(leave)
+        # The group would wrap the error, and `_apply` reads a `NixError`.
+        try:
+            await _build(store, target)
+        except NixError as error:
+            refused = error
+        group.cancel_scope.cancel()
+    if refused is not None:
+        raise refused
+
+
 async def _race(fresh: Callable[[], AsyncStore], target: StorePath, clients: int) -> Plain:
     results: list[Plain] = []
 
@@ -565,7 +591,7 @@ async def _apply(  # noqa: PLR0913 -- each is one fact of the arm or of the run
                 # A client of its own, as a killed `nix build` is: a cancel during the handshake leaves Nix's
                 # `RemoteStore` refusing every later call with "previously failed", which says nothing of the daemon.
                 with anyio.move_on_after(op.after):
-                    await _build(fresh(), _pick(known, op.target))
+                    await _build_until(op.reached, fresh(), _pick(known, op.target))
                 return Outcome(value=_settled(await _build(store, _pick(known, op.target)))), None
             case Race():
                 return Outcome(value=await _race(fresh, _pick(known, op.target), op.clients)), None
