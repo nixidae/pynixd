@@ -60,7 +60,7 @@ async def _restart(cp: Machine, environment: str | None) -> None:
     if environment is None:
         await cp.files.remove(DROP_IN)
     else:
-        await cp.succeed(f"mkdir -p {DROP_IN.rsplit('/', 1)[0]} && printf '[Service]\\n{environment}\\n' > {DROP_IN}")
+        await cp.files.write_text(DROP_IN, f"[Service]\n{environment}\n")
     await cp.units.daemon_reload()
     await cp.units.restart("pynixd.service", wait=120)
     await cp.units.wait("pynixd.service")

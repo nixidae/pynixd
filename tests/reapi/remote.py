@@ -40,9 +40,9 @@ async def test(vms: Machines) -> None:
         for arm in arms(vms):
             if arm.name in {"first", "header"}:
                 wrong += await machine.check(arm, await machine.ran(arm))
-        outputs = await builder.vm.succeed(f"find {builder.store}/nix/store -maxdepth 1 -name '*-reapi-action' | wc -l")
-        print(f"{outputs.stdout.strip()} action outputs on the builder")
-        if not int(outputs.stdout):
+        outputs = await builder.vm.files.find(f"{builder.store}/nix/store", "*-reapi-action", depth=1)
+        print(f"{len(outputs)} action outputs on the builder")
+        if not outputs:
             wrong.append("no action ran on the builder")
     finally:
         await machine.keep_log()

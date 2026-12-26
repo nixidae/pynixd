@@ -24,16 +24,16 @@ from vivarium_runner import Machine, Machines
 
 
 async def alive(vm: Machine, pid: str) -> bool:
-    return any(p["pid"] == int(pid) for p in await vm.processes())
+    return await vm.proc.alive(int(pid))
 
 
 async def environ(vm: Machine, pid: str) -> str:
-    return (await vm.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ")).stdout
+    return "\n".join(f"{name}={value}" for name, value in (await vm.proc.environment(int(pid))).items())
 
 
 async def serves_a_client(vm: Machine, pid: str) -> bool:
     """Whether *pid* holds an accepted connection on the daemon socket. pynixd logs no info line by default."""
-    listen = (await vm.succeed("systemctl show -P Listen pynixd.socket")).stdout.split()[0]
+    listen = (await vm.units.info("pynixd.socket"))["Listen"].split()[0]
     sockets = (await vm.succeed("ss -xpH")).stdout
     return any(
         f" {listen} " in line and f"pid={pid}," in line and "LISTEN" not in line for line in sockets.splitlines()
@@ -41,7 +41,7 @@ async def serves_a_client(vm: Machine, pid: str) -> bool:
 
 
 async def unit_config(vm: Machine) -> str:
-    environment = (await vm.succeed("systemctl show -P Environment pynixd.service")).stdout.split()
+    environment = (await vm.units.info("pynixd.service"))["Environment"].split()
     return next(word for word in environment if word.startswith("PYNIXD_CONFIG="))
 
 
@@ -180,7 +180,7 @@ def _switcher(vm: Machine, problems: list[str]) -> Switch:
         if done.returncode != 0:
             problems.append(f"switch to {name} exited {done.returncode}")
         # A switch that falls back to a restart queues it: wait for the job, as `tests.switch` does.
-        await vm.wait_until_succeeds('test -z "$(systemctl list-jobs --no-legend)"', timeout=120)
+        await vm.units.wait_no_jobs(timeout=120)
         new = await main_pid(vm, "pynixd.service")
         if new == old:
             problems.append(f"the main pid did not move on the switch to {name}")

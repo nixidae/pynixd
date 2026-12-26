@@ -67,7 +67,7 @@ async def test(vms: Machines) -> None:
     await cp.units.wait("pynixd.service")
     await cp.units.wait("pynixd-farm.service")
     rows = int((await cp.succeed(f"sqlite3 '{FARM_DB}' 'select count(*) from ValidPaths'")).stdout)
-    entries = int((await cp.succeed("ls /var/lib/pynixd-farm/nix/store | grep -vcx .links")).stdout)
+    entries = len({*await cp.files.names("/var/lib/pynixd-farm/nix/store")} - {".links"})
     print(f"[test] the farm's database holds {rows} paths, its store {entries}")
     # An immutable reader sees no frame a `-wal` holds: every path must be in the database file.
     assert rows == entries, (rows, entries)

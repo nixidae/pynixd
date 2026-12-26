@@ -38,16 +38,17 @@ async def test(vms: Machines) -> None:
 
 
 async def _setup(vm: Machine, settings: dict[str, object]) -> None:
-    await vm.succeed("chmod 0777 /artifacts")
+    await vm.files.set_mode("/artifacts", 0o777)
     # The guest's pynixd is the development install, which imports from /work.
-    await vm.succeed(f"rm -rf /work && cp -r {settings['src']} /work && chmod -R u+w /work")
+    await vm.files.remove("/work", recursive=True)
+    await vm.files.copy(str(settings["src"]), "/work")
     await vm.succeed(f"mkfs.ext4 -q -F {DISK} && mkdir -p {MOUNT} /run/bench && mount {DISK} {MOUNT}")
     for compression, port in PORTS.items():
         await vm.succeed(
             f"systemd-run --unit cache-{compression} --setenv PATH=/run/current-system/sw/bin "
             f"python -m http.server --bind 127.0.0.1 --directory {settings[compression]} {port}"
         )
-        await vm.wait_until_succeeds(f"curl -sf http://127.0.0.1:{port}/nix-cache-info", timeout=60)
+        await vm.net.wait_http(f"http://127.0.0.1:{port}/nix-cache-info", timeout=60)
 
 
 def _pynixd_config(
@@ -78,7 +79,7 @@ async def _phase(vm: Machine, name: str, compression: str, settings: dict[str, o
     paths = " ".join(str(path) for path in settings["paths"])  # type: ignore[attr-defined]  # a list in the settings
     file_bytes, nar_bytes, count = await _sizes(vm, cache)
     print(f"{name}: {count} paths, {file_bytes / MB:.0f} MB compressed, {nar_bytes / MB:.0f} MB as NARs")
-    await vm.succeed("sync; echo 3 > /proc/sys/vm/drop_caches")
+    await vm.drop_caches()
 
     if not pumps:
         seconds = await _timed(vm, f"for f in {cache}/nar/*; do curl -sf -o /dev/null {url}/nar/$(basename $f); done")
@@ -92,7 +93,8 @@ async def _phase(vm: Machine, name: str, compression: str, settings: dict[str, o
 
     socket = f"/run/bench/pynixd-{name}.sock"
     config = json.dumps(_pynixd_config(name, nix))
-    await vm.succeed(f"mkdir -p {MOUNT}/pynixd-{name} && cat > /run/bench/pynixd-{name}.json <<'JSON'\n{config}\nJSON")
+    await vm.files.make_directory(f"{MOUNT}/pynixd-{name}")
+    await vm.files.write_text(f"/run/bench/pynixd-{name}.json", config)
     nix_config = f"substituters = {url}\\nrequire-sigs = false\\nexperimental-features = nix-command"
     await vm.succeed(
         f"systemd-run --unit bench-pynixd-{name} --setenv PATH=/run/current-system/sw/bin "

@@ -66,8 +66,8 @@ async def test(vms: Machines) -> None:
     _, listed = await call(controller, "GET", "/v1/instances?tag:pynixd-pool=guard")
     [instance] = listed["instances"]
     builder = await cloud.wait_running(instance["id"])
-    seen = float((await builder.succeed(f"stat -c %Y {SEEN}")).stdout.strip())
-    lease = float((await builder.succeed("stat -c %Y /run/pynixd-idle/lease.json")).stdout.strip())
+    seen = (await builder.files.stat(SEEN))["mtime"]
+    lease = (await builder.files.stat("/run/pynixd-idle/lease.json"))["mtime"]
     assert seen - lease > limit, (
         f"the guard saw the build only {seen - lease:.0f} s after the lease, under {limit:.0f} s"
     )

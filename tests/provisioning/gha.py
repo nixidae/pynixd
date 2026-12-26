@@ -49,10 +49,10 @@ async def test(vms: Machines) -> None:
     builder = await cloud.wait_running(run["instance"])
     assert await builder.units.state("pynixd.service") == "active"
     await builder.succeed(f"{INSTALLED_NIX}/nix-store --check-validity {out}")
-    assert await builder.count_processes("nix-daemon") == 0, "a nix-daemon runs on the builder"
+    assert await builder.proc.count("nix-daemon") == 0, "a nix-daemon runs on the builder"
     print(f"[test] run {run['id']} installed pynixd on a runner with no Nix and built it")
 
-    assert (await builder.succeed("stat -c %a /etc/pynixd/join-ticket.json")).stdout.strip() == "600"
+    assert (await builder.files.stat("/etc/pynixd/join-ticket.json"))["mode"] == 0o600
     token = json.loads(await builder.files.read_text("/etc/pynixd/join-ticket.json"))["token"]
     assert token not in json.dumps(run), "the join token is in the dispatch, which a run's page shows"
     assert await builder.units.messages("pynixd"), "the journal has nothing of pynixd's"

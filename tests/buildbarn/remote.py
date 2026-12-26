@@ -14,7 +14,7 @@ import re
 import shlex
 from collections.abc import Mapping
 
-from vivarium_runner import Machine, Machines
+from vivarium_runner import FileKind, Machine, Machines
 
 FRONTEND_SOCKET = "/run/buildbarn/frontend.sock"
 SUMMARY = re.compile(r"noexec:\d+ local:(\d+) remote:(\d+) cache:(\d+)")
@@ -102,7 +102,7 @@ async def test(vms: Machines) -> None:
     await vm.units.wait("pynixd.service")
     await vm.units.wait("buildbarn-worker.service")
     await vm.units.wait("buildbarn-frontend.service")
-    await vm.wait_until_succeeds(f"test -S {FRONTEND_SOCKET}", poll=0.1)
+    await vm.files.wait(FRONTEND_SOCKET, FileKind.SOCKET)
 
     rc, out, err = await build(vm, vms.settings, "first")
     if rc != 0:

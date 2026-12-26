@@ -19,10 +19,8 @@ class Session:
     async def build(self, name: str, files: dict[str, str], *, extra: str = "", cc: str = "") -> CommandResult:
         tree = f"/root/trees/{name}"
         vm = self.pynixd.vm
-        await vm.files.make_directory(tree)
-        where = " ".join(sorted({f"{tree}/{file}".rpartition("/")[0] for file in files}))
-        writes = "".join(f"cat > {tree}/{file} <<'C'\n{text}C\n" for file, text in files.items())
-        await vm.succeed(f"mkdir -p {where}\n{writes}")
+        for file, text in files.items():
+            await vm.files.write_text(f"{tree}/{file}", text)
         tools = self.settings
         path = "builtins.storePath"
         expr = f"""
@@ -37,7 +35,7 @@ class Session:
             {extra}
           }}
         """
-        await vm.succeed(f"cat > {tree}.nix <<'NIX'\n{expr}\nNIX")
+        await vm.files.write_text(f"{tree}.nix", expr)
         return await vm.execute(
             f"nix build --store '{self.pynixd.url}' --impure --no-link --print-out-paths --print-build-logs --file {tree}.nix",
             timeout=300,

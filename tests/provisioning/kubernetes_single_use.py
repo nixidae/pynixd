@@ -34,7 +34,7 @@ async def test(vms: Machines) -> None:
         for drv, _ in drvs:
             group.start_soon(realise, drv)
     for _, out in drvs:
-        await cp.succeed(f"test -s {out}")
+        assert (await cp.files.stat(out))["size"] > 0, f"{out} is empty"
     print(f"[test] {len(drvs)} builds done, {ROUNDS} on each pool at once")
 
     async def settled() -> bool:

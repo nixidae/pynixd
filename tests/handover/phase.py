@@ -8,6 +8,7 @@ harness itself breaks: a measured outcome is a result, not a failure.
 from __future__ import annotations
 
 import shlex
+import signal
 import time
 from collections.abc import Mapping
 from typing import NamedTuple
@@ -128,7 +129,8 @@ async def park(vm: Machine, settings: Mapping[str, str], unit: str, job: str) ->
     drv, out = await long_drv(vm, settings, job)
     # A unit left running by an earlier phase would make `start` a no-op.
     await vm.units.stop(f"{unit}.service", wait=120)
-    await vm.succeed(f"echo {drv} > /run/toy/{unit}.drv && rm -f /var/lib/toy/{unit}.result")
+    await vm.files.write_text(f"/run/toy/{unit}.drv", f"{drv}\n")
+    await vm.files.remove(f"/var/lib/toy/{unit}.result")
     await vm.units.start(f"{unit}.service", wait=120)
     await until(lambda: builder_alive(vm, job), 30)
     alive = await builder_alive(vm, job)
@@ -192,14 +194,14 @@ async def probe_stop(vm: Machine, label: str, since: float) -> None:
 
 
 async def pid_alive(vm: Machine, pid: str) -> bool:
-    rc = (await vm.execute(f"kill -0 {pid}")).returncode
-    return rc == 0
+    return await vm.proc.alive(int(pid))
 
 
 async def overlap_start(vm: Machine, settings: Mapping[str, str], unit: str, job: str) -> str:
     """Start the overlap toy and a client whose request is in flight in it. Answers the main pid."""
     drv, _ = await long_drv(vm, settings, job)
-    await vm.succeed(f"systemctl stop {unit}.service; systemctl start {unit}.service")
+    await vm.units.stop(f"{unit}.service", wait=120)
+    await vm.units.start(f"{unit}.service", wait=120)
     await vm.files.remove(f"/var/lib/toy/client-{unit}.result")
     sock = f"/run/toy/{unit}.sock"
     result = f"/var/lib/toy/client-{unit}.result"
@@ -259,7 +261,7 @@ async def switch(vm: Machine, settings: Mapping[str, str], to: str, label: str) 
     for unit, pid in overlap.items():
         await overlap_outcome(vm, settings, unit, pid, label)
     for unit in (*(each.unit for each in parked), *overlap):
-        await vm.execute(f"systemctl stop {unit}.service")
+        await vm.units.stop(f"{unit}.service", wait=120)
     measure(f"{label}: pynixd client's output valid:", await valid(vm, out))
 
 
@@ -277,7 +279,7 @@ async def overlap_restart(vm: Machine, settings: Mapping[str, str]) -> None:
     took = await until(lambda: exists(vm, result), 10)
     rc = await read(vm, f"/tmp/client-{unit}.rc")
     measure(f"overlap-restart: its client after {took}: {await read(vm, result)} (rc {rc})")
-    await vm.execute(f"systemctl stop {unit}.service")
+    await vm.units.stop(f"{unit}.service", wait=120)
 
 
 async def overlap_crash(vm: Machine, settings: Mapping[str, str]) -> None:
@@ -292,7 +294,7 @@ async def overlap_crash(vm: Machine, settings: Mapping[str, str]) -> None:
     new = await main_pid(vm, f"{unit}.service")
     restarts = (await vm.units.info(f"{unit}.service"))["NRestarts"]
     measure(f"overlap-crash: reloaded, main {old} -> {new}; NRestarts {restarts}")
-    await vm.succeed(f"kill -9 {new}")
+    await vm.proc.signal(int(new), signal.SIGKILL)
     for wait in (1, 3, 6):
         await anyio.sleep(wait)
         state = await vm.units.state(f"{unit}.service")
@@ -301,7 +303,7 @@ async def overlap_crash(vm: Machine, settings: Mapping[str, str]) -> None:
         measure(f"overlap-crash: +{wait}s after kill -9 of {new}: unit {state}, main {pid}, NRestarts {restarts}")
     journal = [line for line in (await vm.units.messages(unit))[-8:] if "toy " not in line]
     measure("overlap-crash: journal: " + " | ".join(journal))
-    await vm.execute(f"systemctl stop {unit}.service")
+    await vm.units.stop(f"{unit}.service", wait=120)
 
 
 async def test(vms: Machines) -> None:
@@ -311,7 +313,8 @@ async def test(vms: Machines) -> None:
     if name == "boot":
         await vm.units.wait("multi-user.target")
         return
-    await vm.succeed("mkdir -p /run/toy /var/lib/toy")
+    for directory in ("/run/toy", "/var/lib/toy"):
+        await vm.files.make_directory(directory)
     if name == "restart":
         await restart(vm, settings)
     elif name == "hangup":

@@ -108,7 +108,7 @@ async def valid(vm: Machine, path: str) -> bool:
 
 async def leftovers(vm: Machine) -> list[str]:
     """The staging directories left in *vm*'s store."""
-    return (await vm.execute("ls -d /nix/store/tmp-* 2>/dev/null")).stdout.split()
+    return list(await vm.files.find("/nix/store", "tmp-*", depth=1))
 
 
 async def limit(vm: Machine, rate: str | None) -> None:

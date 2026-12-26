@@ -37,7 +37,7 @@ async def query(vm: Machine, *, postgres: bool, sql: str) -> str:
 
 
 async def alive(vm: Machine, pid: str) -> bool:
-    return any(p["pid"] == int(pid) for p in await vm.processes())
+    return await vm.proc.alive(int(pid))
 
 
 async def test(vms: Machines) -> None:

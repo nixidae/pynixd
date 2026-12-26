@@ -9,6 +9,7 @@ control on two connections).
 from __future__ import annotations
 
 import shlex
+import signal
 
 import anyio
 from cloud_helpers import until
@@ -67,14 +68,14 @@ async def test(vms: Machines) -> None:
         await until(lambda: _writer_waits(db), 30)
         writer = await _waiting_writer(db)
         pid = await active.units.main_pid(PYNIXD)
-        await active.succeed(f"kill -STOP {pid}")
+        await active.proc.signal(pid, signal.SIGSTOP)
         print(f"[test] {active.name} froze with its write transaction ({writer}) open")
         new, _old = await holder(vms, takeover_bound(vms) + hold)
         assert new is standby
         ended = await standby.units.messages(PYNIXD, "lease_writers_ended")
         assert ended, "the takeover came, and no take ended the frozen writer"
         assert await _waiting_writer(db) is None, "the frozen holder's transaction is still open"
-        await active.succeed(f"kill -CONT {pid}")
+        await active.proc.signal(pid, signal.SIGCONT)
     assert result and result[0] != 0, "the frozen holder's add succeeded after another instance took the lease"
     await until(lambda: exited_with(active, 75), 60)
     print(f"[test] {standby.name} ended the frozen transaction and took over; {active.name} exited 75")

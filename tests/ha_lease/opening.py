@@ -56,8 +56,8 @@ async def test(vms: Machines) -> None:
     for _ in range(10):
         assert await probe(standby, vms, "/healthz") == 200, "the port stopped answering /healthz mid-open"
         assert await probe(standby, vms, "/readyz") == 503, "the instance is ready before its store opened"
-    body = await standby.succeed(f"curl -s --max-time 2 http://127.0.0.1:{port(vms)}/healthz")
-    assert OPENING in body.stdout, body.stdout
+    body = (await standby.net.http(f"http://127.0.0.1:{port(vms)}/healthz", timeout=2))["body"].decode()
+    assert OPENING in body, body
     # Not `systemctl stop`: the backend sleeps on with the lock and notices its lost client only when it sends.
     ended = f"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = '{HOLDER}' AND pid <> pg_backend_pid()"
     await db.succeed(_psql(ended))

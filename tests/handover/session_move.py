@@ -25,7 +25,7 @@ FEED_DELAY = "0.05"
 
 
 async def processes_alive(vm: Machine, pid: str) -> bool:
-    return any(p["pid"] == int(pid) for p in await vm.processes())
+    return await vm.proc.alive(int(pid))
 
 
 async def journal(vm: Machine) -> str:
@@ -34,12 +34,8 @@ async def journal(vm: Machine) -> str:
 
 async def root_configurations(vm: Machine) -> None:
     """Root the systems later phases switch to, as a machine's generations are: vivarium registers them, no more."""
-    links = " && ".join(
-        f"ln -sfn {shlex.quote(path)} /nix/var/nix/gcroots/vivarium-{name}"
-        for name, path in vm.systems.configurations.items()
-    )
-    if links:
-        await vm.succeed(links)
+    for name, path in vm.systems.configurations.items():
+        await vm.files.link(f"/nix/var/nix/gcroots/vivarium-{name}", path)
 
 
 async def collect(vm: Machine, problems: list[str]) -> None:
@@ -56,12 +52,12 @@ async def _says(vm: Machine, unit: str, text: str) -> bool:
 
 
 async def _repl(vm: Machine, unit: str) -> None:
-    await vm.succeed(f"rm -f /tmp/{unit}.in; touch /tmp/{unit}.in; chmod 666 /tmp/{unit}.in")
+    await vm.files.write_text(f"/tmp/{unit}.in", "", mode=0o666)
     await background(vm, unit, f"/run/current-system/sw/bin/tail -f /tmp/{unit}.in | {REPL}", user="tester")
 
 
 async def _ask(vm: Machine, unit: str, path: str) -> None:
-    await vm.succeed(f"echo 'builtins.storePath \"{path}\"' >> /tmp/{unit}.in")
+    await vm.files.append_text(f"/tmp/{unit}.in", f'builtins.storePath "{path}"\n')
 
 
 async def _feed(vm: Machine) -> None:
@@ -250,7 +246,7 @@ async def _holds(vm: Machine, pid: str, held: str) -> bool:
 async def _connections(vm: Machine, unit: str) -> list[str]:
     """The socket inodes of the ``nix`` process in *unit*: the same ones after a move, new ones after a reconnect."""
     procs = (await read(vm, f"/sys/fs/cgroup/system.slice/{unit}.service/cgroup.procs")).split()
-    pids = [p["pid"] for p in await vm.processes() if str(p["pid"]) in procs and p["name"] == "nix"]
+    pids = [p["pid"] for p in await vm.proc.find("nix") if str(p["pid"]) in procs]
     links = await vm.succeed(" ; ".join(f"readlink /proc/{pid}/fd/*" for pid in pids) or "true")
     return sorted(line for line in links.stdout.split() if line.startswith("socket:"))
 

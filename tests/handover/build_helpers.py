@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 import anyio
 from daemon_helpers import as_tester, store_path
-from vivarium_runner import Machine
+from vivarium_runner import Machine, MachineError
 
 BUILD_SECONDS = 40
 HOLD_LIMIT = 900
@@ -63,7 +63,7 @@ def nix_string(text: str) -> str:
 
 async def builder_pids(vm: Machine, job: str) -> list[int]:
     """The pids of the build's shells that still run. Their arguments carry the job's name."""
-    return [p["pid"] for p in await vm.processes() if p["name"] == "sh" and f"tick {job} " in p["cmdline"]]
+    return [p["pid"] for p in await vm.proc.find("sh", command=f"tick {job} ")]
 
 
 async def builder_alive(vm: Machine, job: str) -> bool:
@@ -81,7 +81,11 @@ async def until(check: Callable[[], Awaitable[bool]], timeout: float, step: floa
 
 
 async def read(vm: Machine, path: str) -> str:
-    return (await vm.succeed(f"cat {path} 2>/dev/null || true")).stdout.strip()
+    """What *path* holds, or nothing when it is not there."""
+    try:
+        return (await vm.files.read_bytes(path)).decode(errors="replace").strip()
+    except MachineError:
+        return ""
 
 
 async def background(vm: Machine, unit: str, command: str, *, user: str | None = None) -> None:
@@ -113,8 +117,7 @@ async def client_outcome(vm: Machine, unit: str, timeout: float) -> tuple[str, s
 
 
 async def exists(vm: Machine, path: str) -> bool:
-    rc = (await vm.execute(f"test -e {path}")).returncode
-    return rc == 0
+    return await vm.files.exists(path)
 
 
 async def valid(vm: Machine, path: str) -> bool:

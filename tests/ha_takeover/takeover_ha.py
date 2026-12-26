@@ -100,7 +100,7 @@ async def up(vms: Machines, timeout: float) -> tuple[Machine, Machine]:
 async def build_pids(builder: Machine, name: str) -> set[int]:
     """The processes on *builder* that run the build *name*: its script names it in its command line."""
     marker = f"takeover-{name}"
-    return {one["pid"] for one in await builder.processes() if marker in one["cmdline"]}
+    return {one["pid"] for one in await builder.proc.find(command=marker)}
 
 
 @dataclass(frozen=True, slots=True)

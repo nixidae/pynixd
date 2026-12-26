@@ -51,9 +51,10 @@ async def test(vms: Machines) -> None:
     controller, builder = vms["controller"], vms["builder"]
     settings = vms.settings
     for vm in (controller, builder):
-        await vm.succeed("chmod 0777 /artifacts")
+        await vm.files.set_mode("/artifacts", 0o777)
         await vm.succeed(f"mkfs.ext4 -q -F {DISK} && mkdir -p {MOUNT} /run/bench && mount {DISK} {MOUNT}")
-        await vm.succeed(f"mkdir -p {MOUNT}/pynixd {MOUNT}/solo")
+        for name in ("pynixd", "solo"):
+            await vm.files.make_directory(f"{MOUNT}/{name}")
         await vm.succeed("modprobe sch_netem || true")
         await vm.succeed(
             f"systemd-run --unit bench-sample --property StandardOutput=file:/artifacts/samples.jsonl "
@@ -111,7 +112,7 @@ async def _profiled(controller: Machine, builder: Machine, settings: dict[str, A
             extra=f"--observations {DATABASE}",
         )
         for vm in (controller, builder):
-            await vm.wait_until_succeeds(f"! systemctl is-active profile-{name}", timeout=60)
+            await vm.units.wait_ended(f"profile-{name}", timeout=60)
 
 
 async def _link(vm: Machine) -> str:
@@ -215,7 +216,8 @@ def _builder(settings: dict[str, Any], slots: int) -> dict[str, Any]:
 
 
 async def _start(vm: Machine, unit: str, config: dict[str, Any], *, jobs: int) -> None:
-    await vm.succeed(f"rm -f /run/bench/pynixd.sock; cat > /run/bench/{unit}.json <<'JSON'\n{json.dumps(config)}\nJSON")
+    await vm.files.remove("/run/bench/pynixd.sock")
+    await vm.files.write_text(f"/run/bench/{unit}.json", json.dumps(config))
     await vm.succeed(
         f"systemd-run --unit bench-{unit} --setenv PATH=/run/current-system/sw/bin "
         f"--setenv NIX_CONFIG='max-jobs = {jobs}' "

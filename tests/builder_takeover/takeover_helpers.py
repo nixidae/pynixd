@@ -20,7 +20,7 @@ BUILD_SECONDS = 25
 
 async def running(builder: Machine, name: str) -> bool:
     """Whether the build of *name* runs on *builder*: its script names it in its command line."""
-    return await builder.count_processes(f"takeover-{name}") > 0
+    return await builder.proc.count(f"takeover-{name}") > 0
 
 
 async def valid(vm: Machine, path: str) -> bool:

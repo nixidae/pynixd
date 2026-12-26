@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 from cloud_helpers import until
@@ -22,7 +23,9 @@ def fake(settings: Mapping[str, str], path: str) -> str:
 
 async def runs(vm: Machine, settings: Mapping[str, str]) -> list[dict[str, Any]]:
     """Every run the fake dispatched, oldest first, with its inputs and its guest."""
-    return list(json.loads((await vm.succeed(f"curl --silent --fail {fake(settings, '/_fake/runs')}")).stdout))
+    answer = await vm.net.http(fake(settings, "/_fake/runs"))
+    assert answer["status"] == HTTPStatus.OK, answer
+    return list(json.loads(answer["body"]))
 
 
 def pool_of(run: Mapping[str, Any]) -> str:

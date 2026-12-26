@@ -59,7 +59,8 @@ async def test(vms: Machines) -> None:
     phase = vms.phase or ""
 
     # The environment's pynixd is an editable install at /work.
-    await vm.succeed(f"[ -e /work ] || {{ cp -r {vms.settings['src']} /work && chmod -R u+w /work; }}")
+    if not await vm.files.exists("/work"):
+        await vm.files.copy(vms.settings["src"], "/work")
 
     async def case(*options: str, name: str = "disk" if phase == "luks" else phase) -> Report:
         done = await vm.succeed(
@@ -131,7 +132,7 @@ async def _luks(vm: Machine, case: Case) -> None:
 
 
 async def _beside_etcd(vm: Machine, case: Case) -> None:
-    scheduler = (await vm.succeed("cat /sys/block/fast/queue/scheduler")).stdout
+    scheduler = await vm.files.read_text("/sys/block/fast/queue/scheduler")
     if "[none]" not in scheduler:
         raise AssertionError(f"the disk has an I/O scheduler: {scheduler}")
     where = ("/mnt/etcd", "/mnt/store")

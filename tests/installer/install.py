@@ -19,7 +19,9 @@ async def as_tester(vm: Machine, command: str) -> str:
     """`command`'s stdout alone, run as tester; stderr still reaches a failure's message."""
     out = "/tmp/as-tester.out"
     await vm.succeed(f"su - tester -c {shlex.quote(command)} > {out}", timeout=300)
-    return (await vm.succeed(f"cat {out}; rm -f {out}")).stdout.strip()
+    said = await vm.files.read_text(out)
+    await vm.files.remove(out)
+    return said.strip()
 
 
 def expression(python: str, system: str) -> str:
@@ -56,7 +58,7 @@ async def test(vms: Machines) -> None:
     try:
         await work(vms, vm)
     finally:
-        log = (await vm.execute("journalctl -u pynixd.service --no-pager")).stdout
+        log = "\n".join(await vm.units.messages("pynixd"))
         (vms.artifacts / "runner" / "pynixd.log").write_text(log)
 
 
@@ -71,7 +73,7 @@ async def work(vms: Machines, vm: Machine) -> None:
 
     for unit in ("pynixd.service", "pynixd.socket"):
         assert await vm.units.state(unit) == "active", f"{unit} is not active"
-    if await vm.count_processes("nix-daemon"):
+    if await vm.proc.count("nix-daemon"):
         raise AssertionError("a nix-daemon runs: pynixd must be the only daemon")
 
     expr = shlex.quote(expression(settings["python"], settings["system"]))

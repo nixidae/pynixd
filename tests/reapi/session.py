@@ -65,7 +65,7 @@ async def check(session: Session) -> None:
         raise AssertionError(f"a cached result reached a build without its compiler: {refused.stderr}")
 
     async def blobs() -> int:
-        return int((await pynixd.vm.succeed(f"ls {pynixd.store}/nix/store | grep -c -e -reapi-blob || true")).stdout)
+        return len(await pynixd.vm.files.find(f"{pynixd.store}/nix/store", "*-reapi-blob*", depth=1))
 
     if not await blobs():
         raise AssertionError("the store holds no blob")

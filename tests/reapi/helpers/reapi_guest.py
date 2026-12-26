@@ -102,8 +102,9 @@ class Pynixd:
             f"mkdir -p {MOUNT} /run/reapi && "
             f"{{ mountpoint -q {MOUNT} || {{ mkfs.ext4 -q -F {DISK} && mount {DISK} {MOUNT}; }}; }}"
         )
-        await self.vm.succeed(f"chmod 0777 /artifacts; mkdir -p {self.store}")
-        await self.vm.succeed(f"cat > /run/reapi/{self.name}.json <<'JSON'\n{json.dumps(config)}\nJSON")
+        await self.vm.files.set_mode("/artifacts", 0o777)
+        await self.vm.files.make_directory(self.store)
+        await self.vm.files.write_text(f"/run/reapi/{self.name}.json", json.dumps(config))
         await self.vm.succeed(
             f"systemd-run --unit {self.unit} --setenv PATH=/run/current-system/sw/bin "
             f"--setenv NIX_CONFIG='system-features = {features}' "
@@ -127,7 +128,7 @@ class Pynixd:
           derivation (builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.readFile {drv}))
             // {{ inputs = builtins.storePath "{drv}"; }})
         """
-        await self.vm.succeed(f"cat > {at} <<'NIX'\n{expr}\nNIX")
+        await self.vm.files.write_text(at, expr)
         return await self.vm.execute(
             # Not all of it: a guest that answers with tens of megabytes stops to answer (nixidae/nixidae#1178).
             f"nix build --store '{self.url}' --impure --no-link --print-out-paths --print-build-logs --file {at} "

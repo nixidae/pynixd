@@ -30,7 +30,9 @@ async def test(vms: Machines) -> None:
 async def _prepare(vms: Machines, name: str, vm: Machine) -> None:
     # hostfs hands the host's ownership through, so the directory belongs
     # to whoever started the run and `tester` is somebody else.
-    await vm.succeed("chmod 0777 /artifacts && mkdir -p /artifacts/junit && chmod 0777 /artifacts/junit")
+    await vm.files.make_directory("/artifacts/junit")
+    for directory in ("/artifacts", "/artifacts/junit"):
+        await vm.files.set_mode(directory, 0o777)
 
     # The dump goes first, so a unit that never came up leaves the state
     # of every other one behind it.
@@ -39,6 +41,6 @@ async def _prepare(vms: Machines, name: str, vm: Machine) -> None:
     )
     await vm.units.wait("nix-daemon.socket", timeout=30)
 
-    src = vms.settings["src"]
-    await vm.succeed(f"cp -r {src} /work && chmod -R u+w /work && chown -R tester /work")
-    vms.shared["before"][name] = await vm.processes()
+    await vm.files.copy(vms.settings["src"], "/work")
+    await vm.files.set_owner("/work", "tester", recursive=True)
+    vms.shared["before"][name] = await vm.proc.find()

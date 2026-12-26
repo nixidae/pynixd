@@ -6,6 +6,8 @@ holder's rows. The control (``control``) turns the database fence off too: the s
 
 from __future__ import annotations
 
+import signal
+
 import anyio
 from cloud_helpers import until
 from daemon_helpers import PYNIXD
@@ -30,7 +32,7 @@ async def test(vms: Machines) -> None:
     )
 
     pid = await active.units.main_pid(PYNIXD)
-    await active.succeed(f"kill -STOP {pid}")
+    await active.proc.signal(pid, signal.SIGSTOP)
     result: list[int] = []
 
     async def add() -> None:
@@ -44,7 +46,7 @@ async def test(vms: Machines) -> None:
         tg.start_soon(add)
         new, _old = await holder(vms, takeover_bound(vms))
         assert new is standby
-        await active.succeed(f"kill -CONT {pid}")
+        await active.proc.signal(pid, signal.SIGCONT)
     listed = (await standby.succeed("nix path-info --store daemon --all", timeout=60)).stdout.split()
     landed = [path for path in listed if path.endswith(f"-{NAME}")]
     if control:

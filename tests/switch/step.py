@@ -40,7 +40,7 @@ class Step(TypedDict):
 
 async def probes(vm: Machine) -> list[str]:
     """The outputs of probe builds: `<hash>-probe-system-<system>` and `-probe-feature-<feature>`."""
-    return (await vm.succeed("ls /nix/store | grep -- '-probe-' || true")).stdout.split()
+    return [path.rpartition("/")[2] for path in await vm.files.find("/nix/store", "*-probe-*", depth=1)]
 
 
 async def holder(vm: Machine, socket: str) -> str:
@@ -102,10 +102,9 @@ async def test(vms: Machines) -> None:
     # the restart then starts it (nixidae/nixidae#2126).
     if len(await vm.units.messages(pattern=DEFERRED_RESTART)) > refusals_before:
         await vm.until("the deferred restart of pynixd", lambda: _restarted(vm, pid_before), 120)
-    await vm.wait_until_succeeds('test -z "$(systemctl list-jobs --no-legend)"', timeout=120)
-    failed = (await vm.succeed("systemctl --failed --no-legend --plain")).stdout.strip()
-    if failed:
-        problems.append(f"failed units: {failed}")
+    await vm.units.wait_no_jobs(timeout=120)
+    if failed := await vm.units.failed():
+        problems.append(f"failed units: {', '.join(failed)}")
 
     default = await holder(vm, DEFAULT)
     upstream = await holder(vm, UPSTREAM)
@@ -124,8 +123,8 @@ async def test(vms: Machines) -> None:
 
     if nix := step.get("nix"):
         # The daemon that answered the build above, not the one configured.
-        pid = (await vm.units.info("nix-daemon-upstream.service"))["MainPID"]
-        running = (await vm.succeed(f"$(readlink /proc/{pid}/exe) --version")).stdout
+        program = await vm.proc.program(await vm.units.main_pid("nix-daemon-upstream.service"))
+        running = (await vm.succeed(f"{program} --version")).stdout
         if nix not in running:
             problems.append(f"nix-daemon-upstream runs {running.strip()!r}, not {nix}")
         else:

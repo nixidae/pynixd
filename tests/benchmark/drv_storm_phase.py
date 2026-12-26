@@ -57,12 +57,14 @@ def _pynixd_config(nix: str) -> dict[str, object]:  # pynixd's own JSON configur
 
 
 async def _daemons(vm: Machine, src: str, nix: str) -> None:
-    await vm.succeed("chmod 0777 /artifacts")
-    await vm.succeed(f"rm -rf /work && cp -r {src} /work && chmod -R u+w /work")
+    await vm.files.set_mode("/artifacts", 0o777)
+    await vm.files.remove("/work", recursive=True)
+    await vm.files.copy(src, "/work")
     await vm.succeed(f"mkfs.ext4 -q -F {DISK} && mkdir -p {MOUNT} /run/bench && mount {DISK} {MOUNT}")
-    await vm.succeed(f"mkdir -p {MOUNT}/nix {MOUNT}/pynixd")
+    for name in ("nix", "pynixd"):
+        await vm.files.make_directory(f"{MOUNT}/{name}")
     config = json.dumps(_pynixd_config(nix))
-    await vm.succeed(f"cat > /run/bench/pynixd.json <<'JSON'\n{config}\nJSON")
+    await vm.files.write_text("/run/bench/pynixd.json", config)
     await vm.succeed(
         "systemd-run --unit bench-nix --setenv PATH=/run/current-system/sw/bin "
         f"--setenv NIX_DAEMON_SOCKET_PATH={SOCKETS['nix']} "

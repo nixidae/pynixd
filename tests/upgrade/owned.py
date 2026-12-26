@@ -32,7 +32,7 @@ MARKER = "/nix/var/nix/pynixd-running"
 
 
 async def alive(vm: Machine, pid: str) -> bool:
-    return any(p["pid"] == int(pid) for p in await vm.processes())
+    return await vm.proc.alive(int(pid))
 
 
 async def gone(vm: Machine, pid: str) -> bool:
@@ -203,7 +203,7 @@ async def all_paths(vm: Machine) -> set[str]:
 async def rooted(vm: Machine, name: str) -> str:
     """A new path, held by a root in ``gcroots``."""
     path = (await vm.succeed(f"echo {name} > /tmp/{name} && nix-store --add /tmp/{name}")).stdout.strip()
-    await vm.succeed(f"ln -sfn {path} /nix/var/nix/gcroots/{name}")
+    await vm.files.link(f"/nix/var/nix/gcroots/{name}", path)
     return path
 
 

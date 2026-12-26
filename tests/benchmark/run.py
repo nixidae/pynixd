@@ -81,10 +81,11 @@ async def _decode(vms: Machines) -> None:
     imported.
     """
     [vm] = vms.values()
-    await vm.succeed("chmod 0777 /artifacts")
+    await vm.files.set_mode("/artifacts", 0o777)
 
     src = vms.settings["src"]
-    await vm.succeed(f"rm -rf /work && cp -r {src} /work && chmod -R u+w /work")
+    await vm.files.remove("/work", recursive=True)
+    await vm.files.copy(src, "/work")
 
     command = f"cd /work && python tests/benchmark/stream_decode.py {ACTIVITIES} {ROUNDS} > /artifacts/decode.log 2>&1"
     rc = (await vm.execute(command, timeout=TIMEOUT, label="decode benchmark")).returncode
@@ -101,10 +102,11 @@ async def _raw(vms: Machines) -> None:
     benchmark names, rather than the `auto` store that root would take.
     """
     [vm] = vms.values()
-    await vm.succeed("chmod 0777 /artifacts")
+    await vm.files.set_mode("/artifacts", 0o777)
 
     src = vms.settings["src"]
-    await vm.succeed(f"rm -rf /work && cp -r {src} /work && chmod -R u+w /work")
+    await vm.files.remove("/work", recursive=True)
+    await vm.files.copy(src, "/work")
 
     command = (
         "cd /work && "
@@ -170,19 +172,22 @@ async def _profile(vms: Machines) -> None:
     The phase is not a gate. Read `/artifacts/profile.txt`.
     """
     [vm] = vms.values()
-    await vm.succeed("chmod 0777 /artifacts")
+    await vm.files.set_mode("/artifacts", 0o777)
 
     src = vms.settings["src"]
-    await vm.succeed(f"rm -rf /work && cp -r {src} /work && chmod -R u+w /work")
+    await vm.files.remove("/work", recursive=True)
+    await vm.files.copy(src, "/work")
 
     # The profiled daemon takes the socket itself, so the unit must let it go.
     # The `finally` below hands the socket back: `raw` declares `after` on
     # this phase, and a stopped `pynixd.socket` leaves no socket file for it
     # to pump.
-    await vm.succeed("systemctl stop pynixd.service pynixd.socket; rm -f " + vms.settings["socket"])
+    for unit in ("pynixd.socket", "pynixd.service"):
+        await vm.units.stop(unit, wait=120)
+    await vm.files.remove(vms.settings["socket"])
 
     wrapper = "/work/profile_daemon.py"
-    await vm.succeed(f"cat > {wrapper} <<'PYEOF'\n{PROFILE_WRAPPER}\nPYEOF")
+    await vm.files.write_text(wrapper, PROFILE_WRAPPER)
 
     # Start the profiled daemon as its own systemd unit. `--no-block` returns
     # at once; without it `systemd-run` waits for the unit to become active,
@@ -449,10 +454,11 @@ async def _growth(vms: Machines) -> None:
     settings back in the `finally`, so no other phase pays for it.
     """
     [vm] = vms.values()
-    await vm.succeed("chmod 0777 /artifacts")
+    await vm.files.set_mode("/artifacts", 0o777)
 
     src = vms.settings["src"]
-    await vm.succeed(f"rm -rf /work && cp -r {src} /work && chmod -R u+w /work")
+    await vm.files.remove("/work", recursive=True)
+    await vm.files.copy(src, "/work")
 
     await vm.succeed("systemctl set-environment PYNIXD_BENCH=1 && systemctl restart pynixd.service")
     try:

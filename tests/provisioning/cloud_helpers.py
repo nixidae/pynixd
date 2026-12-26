@@ -45,8 +45,7 @@ async def rows(vm: Machine) -> list[dict[str, Any]]:
 
 
 async def exists(vm: Machine, path: str) -> bool:
-    rc = (await vm.execute(f"test -e {path}")).returncode
-    return rc == 0
+    return await vm.files.exists(path)
 
 
 def nix_string(text: str) -> str:

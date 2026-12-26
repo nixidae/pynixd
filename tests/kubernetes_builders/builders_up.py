@@ -10,7 +10,7 @@ from builders import KINDS, Timed, client
 from k8s_api import cluster
 from kr8s.asyncio.objects import DaemonSet, Pod, new_class
 from vivarium_k8s import apply, wait_rolled_out
-from vivarium_runner import Machine, MachineError, Machines
+from vivarium_runner import FileKind, Machine, MachineError, Machines
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -51,7 +51,7 @@ async def test(vms: Machines) -> None:
             raise TypeError(pod)
         said = await pod.exec([f"{settings['busybox']}/bin/cat", "/proc/self/cgroup"], container="pynixd")
         print(f"[test] an exec in the DaemonSet's pod runs in {said.stdout.decode().strip()}")
-    scopes = (await cp.succeed("find /sys/fs/cgroup -name builds -type d")).stdout.split()
+    scopes = await cp.files.find("/sys/fs/cgroup", "builds", kind=FileKind.DIRECTORY)
     for scope in scopes:
         print(f"[test] {scope} memory.max {(await cp.files.read_text(f'{scope}/memory.max')).strip()}")
     if len(scopes) < 1 + len(settings["daemonSets"]):

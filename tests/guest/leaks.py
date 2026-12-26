@@ -45,7 +45,7 @@ async def test(vms: Machines) -> None:
     leaked: list[ProcessInfo] = []
     for name, vm in vms.items():
         before = census[name]
-        after = await vm.processes()
+        after = await vm.proc.find()
 
         # By pid, not by count: a count that happens to match hides one
         # process exiting while another leaks.

@@ -43,8 +43,9 @@ async def test(vms: Machines) -> None:
 
 
 async def _disks(vm: Machine, src: str) -> None:
-    await vm.succeed("chmod 0777 /artifacts")
-    await vm.succeed(f"rm -rf /work && cp -r {src} /work && chmod -R u+w /work")
+    await vm.files.set_mode("/artifacts", 0o777)
+    await vm.files.remove("/work", recursive=True)
+    await vm.files.copy(src, "/work")
     for fs, mkfs in FILESYSTEMS.items():
         device = f"/dev/disk/by-id/virtio-{fs}"
         await vm.succeed(f"{mkfs} {device} && mkdir -p /mnt/{fs} && mount {device} /mnt/{fs}")

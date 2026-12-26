@@ -116,8 +116,9 @@ async def test(vms: Machines) -> None:
 
 async def _disks(vm: Machine, src: str) -> None:
     """Two filesystems on one disk: `fast` straight through, `slow` behind dm-delay."""
-    await vm.succeed("chmod 0777 /artifacts")
-    await vm.succeed(f"rm -rf /work && cp -r {src} /work && chmod -R u+w /work")
+    await vm.files.set_mode("/artifacts", 0o777)
+    await vm.files.remove("/work", recursive=True)
+    await vm.files.copy(src, "/work")
     await vm.succeed("modprobe dm_delay")
     sectors = int((await vm.succeed(f"blockdev --getsz {DISK}")).stdout.strip())
     half = sectors // 2

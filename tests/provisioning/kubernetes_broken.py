@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import signal
 
 from cloud_helpers import feature_drv, logged, rows, until
 from vivarium_runner import Machines
@@ -27,7 +28,8 @@ async def test(vms: Machines) -> None:
     assert line["error"] == "container pynixd Error with exit 1", line
     print(f"[test] the journal names the broken pod's failure: {line['instance']}: {line['error']}")
 
-    await cp.succeed("pkill -x nix-store")
+    for client in await cp.proc.find("nix-store"):
+        await cp.proc.signal(client["pid"], signal.SIGTERM)
 
     async def settled() -> bool:
         return all(row["state"] == "ended" for row in await rows(cp))

@@ -22,7 +22,7 @@ async def test(vms: Machines) -> None:
     # Doubling, as a list of two million elements takes the evaluator seconds.
     big = f'big = let twice = s: s + s; in builtins.substring 0 {BIG} (builtins.foldl\' (s: _: twice s) "x" (builtins.genList (i: i) 21)); passAsFile = [ "big" ];'
     drv, out = await feature_drv(cp, settings, "podbig", SCRIPT, settings["podBuildFeature"], extra=big)
-    size = int((await cp.succeed(f"stat -c %s {drv}")).stdout)
+    size = (await cp.files.stat(drv))["size"]
     print(f"[test] the derivation is {size} bytes")
     assert size > BIG, size
     code, stderr = await attempt(cp, f"nix-store --realise {drv}", timeout=300)

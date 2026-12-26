@@ -28,7 +28,7 @@ async def test(vms: Machines) -> None:
     assert code != 0, stderr
 
     # The rogue's content-addressed path: the same file, added to a store of its own here.
-    await cp.succeed(f"mkdir -p /tmp/rogue && printf '{FOREIGN.rstrip()}\\n' > /tmp/rogue/foreign.txt")
+    await cp.files.write_text("/tmp/rogue/foreign.txt", f"{FOREIGN.rstrip()}\n")
     content_addressed = (
         await cp.succeed("nix store add-file --store /tmp/rogue/store /tmp/rogue/foreign.txt")
     ).stdout.strip()

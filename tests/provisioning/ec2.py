@@ -41,11 +41,11 @@ async def test(vms: Machines) -> None:
     builder = await cloud.wait_running(launched["id"])
     assert await builder.units.state("pynixd.service") == "active"
     await builder.succeed(f"{INSTALLED_NIX}/nix-store --check-validity {out}")
-    assert await builder.count_processes("nix-daemon") == 0, "a nix-daemon runs on the builder"
+    assert await builder.proc.count("nix-daemon") == 0, "a nix-daemon runs on the builder"
     await builder.succeed("grep -qx 'auto-optimise-store = true' /etc/nix/nix.conf")
     print(f"[test] {launched['id']} booted with no Nix, installed pynixd from the tarball and built it")
 
-    assert (await builder.succeed("stat -c %a /etc/pynixd/join-ticket.json")).stdout.strip() == "600"
+    assert (await builder.files.stat("/etc/pynixd/join-ticket.json"))["mode"] == 0o600
     token = json.loads(await builder.files.read_text("/etc/pynixd/join-ticket.json"))["token"]
     assert await builder.units.messages("pynixd"), "the journal has nothing of pynixd's"
     assert await builder.units.messages(pattern=re.escape(token)) == [], (

@@ -21,7 +21,7 @@ fails: "fork/exec .../bin/cc: no such file or directory".
 from __future__ import annotations
 
 from remote import FRONTEND_SOCKET, build, build_cxx, counts
-from vivarium_runner import Machine, Machines
+from vivarium_runner import FileKind, Machine, Machines
 
 NIX_SERVE_PORT = 5000
 
@@ -38,7 +38,7 @@ async def test(vms: Machines) -> None:
     await hub.units.wait("buildbarn-scheduler.service")
     await builder.units.wait("pynixd.service")
     await builder.units.wait("buildbarn-frontend.service")
-    await builder.wait_until_succeeds(f"test -S {FRONTEND_SOCKET}", poll=0.1)
+    await builder.files.wait(FRONTEND_SOCKET, FileKind.SOCKET)
     await builder.units.wait("nix-serve.service")
     await worker.units.wait("buildbarn-closures.service")
     await worker.units.wait("buildbarn-worker.service")

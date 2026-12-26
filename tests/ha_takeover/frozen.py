@@ -7,6 +7,7 @@ after the freeze. At pynixd's own 15 s x 4 it dialled about 60 s after, measured
 
 from __future__ import annotations
 
+import signal
 import time
 
 from cloud_helpers import until
@@ -27,7 +28,7 @@ async def test(vms: Machines) -> None:
     before = await registrations(standby)
     exits = await _lease_lost_exits(active)
     pid = await active.units.main_pid(PYNIXD)
-    await active.succeed(f"kill -STOP {pid}")
+    await active.proc.signal(pid, signal.SIGSTOP)
     frozen_at = time.monotonic()
     try:
         new, _old = await holder(vms, bound)
@@ -40,7 +41,7 @@ async def test(vms: Machines) -> None:
         await until(registered, 120)
         registered_at = time.monotonic()
     finally:
-        await active.succeed(f"kill -CONT {pid}")
+        await active.proc.signal(pid, signal.SIGCONT)
 
     async def exited() -> bool:
         return await _lease_lost_exits(active) > exits

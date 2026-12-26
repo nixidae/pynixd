@@ -20,7 +20,7 @@ async def test(vms: Machines) -> None:
     try:
         await reinstall(vms)
     finally:
-        log = (await vm.execute("journalctl -u pynixd.service --no-pager")).stdout
+        log = "\n".join(await vm.units.messages("pynixd"))
         (vms.artifacts / "runner" / "pynixd-reinstall.log").write_text(log)
 
 
@@ -32,7 +32,8 @@ async def reinstall(vms: Machines) -> None:
     await vm.units.kill("pynixd.service", signal.SIGKILL)
     await vm.units.stop("pynixd.socket", wait=120)
     await vm.units.stop("pynixd.service", wait=120)
-    await vm.succeed("rm -rf /etc/nix /etc/pynixd /etc/systemd/system/pynixd.socket /etc/systemd/system/pynixd.service")
+    for path in ("nix", "pynixd", "systemd/system/pynixd.socket", "systemd/system/pynixd.service"):
+        await vm.files.remove(f"/etc/{path}", recursive=True)
     await vm.units.daemon_reload()
     print("[test] the first pynixd was killed, and everything outside /nix is gone")
 

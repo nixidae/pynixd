@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import shlex
+from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from cloud_helpers import until
 from daemon_helpers import PYNIXD
+from vivarium_runner import MachineError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -35,10 +37,10 @@ def takeover_bound(vms: Machines) -> float:
 
 async def probe(vm: Machine, vms: Machines, path: str) -> int:
     """The HTTP status of *path* on *vm*'s pynixd, 0 when nothing answers."""
-    result = await vm.execute(
-        f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 2 http://127.0.0.1:{port(vms)}{path}"
-    )
-    return int(result.stdout.strip() or 0)
+    try:
+        return (await vm.net.http(f"http://127.0.0.1:{port(vms)}{path}", timeout=2))["status"]
+    except MachineError:
+        return 0
 
 
 async def ready(vm: Machine, vms: Machines) -> bool:
@@ -75,12 +77,16 @@ async def reads(vm: Machine, vms: Machines, path: str, name: str) -> bool:
     """
     base = f"http://127.0.0.1:{port(vms)}"
     hash_part = path.removeprefix("/nix/store/")[:32]
-    narinfo = await vm.execute(f"curl -fs {base}/{hash_part}.narinfo", timeout=30)
-    url = next((line.split(": ", 1)[1] for line in narinfo.stdout.splitlines() if line.startswith("URL: ")), None)
-    if narinfo.returncode != 0 or url is None:
+    try:
+        narinfo = await vm.net.http(f"{base}/{hash_part}.narinfo", timeout=30)
+        lines = narinfo["body"].decode(errors="replace").splitlines()
+        url = next((line.split(": ", 1)[1] for line in lines if line.startswith("URL: ")), None)
+        if narinfo["status"] != HTTPStatus.OK or url is None:
+            return False
+        nar = await vm.net.http(f"{base}/{url}", timeout=30)
+    except MachineError:
         return False
-    nar = await vm.execute(f"curl -fs {base}/{url} | grep -ac {shlex.quote(name)}", timeout=30)
-    return nar.returncode == 0 and nar.stdout.strip() == "1"
+    return nar["status"] == HTTPStatus.OK and nar["body"].count(name.encode()) == 1
 
 
 async def valid(vm: Machine, path: str) -> bool:
@@ -118,7 +124,8 @@ async def default_periods(vm: Machine) -> None:
 
 
 async def clear_knobs(vm: Machine) -> None:
-    await vm.succeed(f"rm -f {KNOB_DROPIN} {KNOB_CONFIG}")
+    for path in (KNOB_DROPIN, KNOB_CONFIG):
+        await vm.files.remove(path)
     await vm.units.daemon_reload()
 
 
