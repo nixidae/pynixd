@@ -11,6 +11,8 @@ from nix_daemon_protocol.signature import Signature
 from pynixd_store import register
 
 if TYPE_CHECKING:
+    import pytest
+
     from pynixd_store.local_store_db import LocalStoreDB
 
 LIBC = "/nix/store/00000000000000000000000000000001-libc"
@@ -143,3 +145,31 @@ async def test_a_collection_forgets_the_trace_of_a_produced_drv_it_deleted(store
     await store_db.nix.invalidate_path(DRV)
     assert await store_db.nix.forget_dead_drv_traces() == 1
     assert await store_db.nix.realisation("b.drv.drv", "out", by_path=True) is None
+
+
+async def test_the_search_for_dead_traces_takes_no_write_lock(
+    store_db: LocalStoreDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It reads the whole table: from disk, under the lock, it kept every writer out for 6 s on dynhetz."""
+    await _store(store_db)
+    await store_db.nix.register_drv_output("b.drv.drv", "out", DRV, [], by_path=True)
+
+    def refuse(*_args: object) -> None:
+        raise AssertionError("a write transaction")
+
+    monkeypatch.setattr(store_db, "transaction", refuse)
+    assert await store_db.nix.forget_dead_drv_traces() == 0
+
+
+async def test_a_trace_whose_drv_came_back_since_the_search_stays(store_db: LocalStoreDB) -> None:
+    await _store(store_db)
+    await store_db.nix.register_drv_output("b.drv.drv", "out", DRV, [], by_path=True)
+    await store_db.nix.invalidate_path(DRV)
+    async with store_db.connection() as session:
+        dead = await register.dead_drv_traces(session)
+    assert len(dead) == 1
+
+    await _store(store_db)
+    async with store_db.transaction() as session:
+        assert await register.forget_dead_drv_traces(session, dead) == 0
+    assert await store_db.nix.realisation("b.drv.drv", "out", by_path=True) is not None

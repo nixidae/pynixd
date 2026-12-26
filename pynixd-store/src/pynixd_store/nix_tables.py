@@ -199,8 +199,13 @@ class NixTables:
         await self._write("invalidate_path", lambda session: register.invalidate_path(session, path))
 
     async def forget_dead_drv_traces(self) -> int:
+        """Delete the rows :func:`register.dead_drv_traces` finds, and take the write lock only when it finds one."""
+        async with self._db.connection() as session:
+            dead = await register.dead_drv_traces(session)
+        if not dead:
+            return 0
         async with self._db.transaction() as session:
-            return await register.forget_dead_drv_traces(session)
+            return await register.forget_dead_drv_traces(session, dead)
 
     async def update_path_hashes(self, path: str, *, nar_hash: bytes, nar_size: int) -> None:
         await self._write(

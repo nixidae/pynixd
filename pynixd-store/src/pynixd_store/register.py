@@ -32,7 +32,7 @@ from .errors import PynixdError
 from .hintfmt import WARNING_PREFIX, magenta, missing_feature
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 
     from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
@@ -414,19 +414,25 @@ async def invalidate_path(session: Session, path: str) -> None:
     await session.execute(session.sql.nix.invalidate_path, (path,))
 
 
-async def forget_dead_drv_traces(session: Session) -> int:
-    """Delete each build-trace row whose output is a ``.drv`` the store no longer holds; the count deleted.
+async def dead_drv_traces(session: Session) -> list[int]:
+    """The id of each build-trace row whose output is a ``.drv`` the store no longer holds.
 
     pynixd deviates from Nix here. ``BuildTraceV3.outputPath`` is text with no foreign key, so a collection keeps the
     row of a path it deletes. For a dynamic derivation's produced ``.drv`` that row is harmful: Nix's resolution
     (``derivation-resolution-goal.cc``, ``outputs-query.cc``) trusts it, reads the ``.drv`` without substituting it, and
     fails with "store path ... does not exist". Without the row, the producer is realised again, from a substituter
     or by a build. A row for any other output stays: a goal checks that path and substitutes it.
-    nixidae/nixidae#1837. One statement over the table, not one per path: ``outputPath`` has no index.
+    nixidae/nixidae#1837. One statement over the table, not one per path: ``outputPath`` has no index. So it reads
+    the whole table, and never under the write lock: from disk that held the lock for 6 s on dynhetz.
     """
     if not ((row := await session.fetchone(session.sql.liveness.has_build_trace)) and row[0]):
-        return 0
-    return await session.execute(session.sql.nix.forget_dead_drv_traces)
+        return []
+    return [int(row[0]) for row in await session.fetchall(session.sql.nix.dead_drv_traces)]
+
+
+async def forget_dead_drv_traces(session: Session, ids: Sequence[int]) -> int:
+    """Delete those rows of :func:`dead_drv_traces` whose ``.drv`` did not come back since; the count deleted."""
+    return await session.execute(session.sql.nix.forget_dead_drv_traces, (session.sql.codec.integers(ids),))
 
 
 async def update_path_hashes(session: Session, path: str, *, nar_hash: bytes, nar_size: int) -> None:
