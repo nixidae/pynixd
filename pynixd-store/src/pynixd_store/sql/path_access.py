@@ -9,6 +9,9 @@ from ..db_migrations import PATH_ACCESS_TABLE
 
 @dataclass(frozen=True, slots=True)
 class PathAccessSql:
+    read_touched: str
+    """Read the pages that :attr:`touch` changes, before it takes the write lock: a read under the lock keeps every
+    other writer out. 1000 paths that were not in memory held it for 5.8 s on dynhetz's disk, and 1.5 s after this."""
     touch: str
     """The touched paths, and only them: the flush expands each queued seed
     over its closure first, so this writes the union. Unmarked paths
@@ -54,6 +57,11 @@ _SQLITE_REFERRERS_OF_SEEDS = """
 """
 
 SQLITE = PathAccessSql(
+    read_touched=f"""
+SELECT count(v.id), count(a.lastReferencedAt) FROM ValidPaths v
+LEFT JOIN {PATH_ACCESS_TABLE} a ON a.path = v.path
+WHERE v.path IN (SELECT value FROM json_each(?))
+""",
     touch=f"""
 INSERT INTO {PATH_ACCESS_TABLE} (path, lastReferencedAt)
 SELECT path, unixepoch() FROM ValidPaths WHERE path IN (SELECT value FROM json_each(?))
@@ -115,6 +123,11 @@ _POSTGRES_REFERRERS_OF_SEEDS = """
 """
 
 POSTGRES = PathAccessSql(
+    read_touched=f"""
+SELECT count(v.id), count(a.lastReferencedAt) FROM ValidPaths v
+LEFT JOIN {PATH_ACCESS_TABLE} a ON a.pathId = v.id
+WHERE v.path = ANY(%s)
+""",
     # `ORDER BY`: the upsert locks its rows in this order, so two instances that touch one chunk do not deadlock.
     touch=f"""
 INSERT INTO {PATH_ACCESS_TABLE} (pathId, lastReferencedAt)

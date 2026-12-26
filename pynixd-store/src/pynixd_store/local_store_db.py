@@ -66,6 +66,8 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
+_TOUCH_CHUNK: Final = 200
+"""The paths :meth:`LocalStoreDB.flush_references` touches in one transaction."""
 _PRUNE_CHUNK: Final = 100
 """The rows :meth:`LocalStoreDB.prune_path_access` deletes in one transaction. 500 held the lock for up to 2 s on
 dynhetz's disk, and 100 for up to 0.14 s."""
@@ -730,10 +732,12 @@ class LocalStoreDB:
                             touched.update(
                                 await self._expand_closure(db, self.sql.path_access.build_closure, build_seeds)
                             )
-                        for chunk in batched(sorted(touched), 1000, strict=False):
+                        for chunk in batched(sorted(touched), _TOUCH_CHUNK, strict=False):
+                            paths = self.sql.codec.path_set(chunk)
                             try:
+                                await db.fetchall(self.sql.path_access.read_touched, (paths,))
                                 async with db.transaction():
-                                    await db.execute(self.sql.path_access.touch, (self.sql.codec.path_set(chunk),))
+                                    await db.execute(self.sql.path_access.touch, (paths,))
                             except DatabaseError:
                                 log.debug("db_flush_chunk_rolled_back", paths=len(chunk))
                                 raise

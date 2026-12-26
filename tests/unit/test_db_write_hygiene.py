@@ -24,6 +24,7 @@ import aiosqlite
 import anyio
 import pytest
 
+from pynixd_store import local_store_db
 from pynixd_store.background import Background
 from pynixd_store.database import DatabaseError
 from pynixd_store.db_migrations import PATH_ACCESS_TABLE, apply_migrations
@@ -222,6 +223,26 @@ async def test_flush_subtracts_flushed_seeds(tmp_path: Path) -> None:
         assert await _touched(db) == {HELLO, LIBC}
     finally:
         await db.close_db_pool()
+
+
+@pytest.mark.anyio
+async def test_a_flush_reads_its_rows_before_it_takes_the_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read from disk under the write lock kept every other writer out for up to 10 s on dynhetz."""
+    monkeypatch.setattr(local_store_db, "_TOUCH_CHUNK", 1)
+    db = await _flushing_db(tmp_path)
+    statements: list[str] = []
+    try:
+        async with sqlite_backend(db).acquire_conn() as conn:
+            await conn.set_trace_callback(statements.append)
+        db.pending_references = {HELLO}
+        await db.flush_references()
+        assert await _touched(db) == {HELLO, LIBC}
+    finally:
+        await db.close_db_pool()
+
+    kinds = {"SELECT count(v.id)": "read", "BEGIN": "lock", "INSERT": "touch", "COMMIT": "free"}
+    seen = [kind for text in statements for start, kind in kinds.items() if text.lstrip().startswith(start)]
+    assert seen == ["read", "lock", "touch", "free"] * 2
 
 
 @pytest.mark.anyio
