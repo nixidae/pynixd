@@ -31,8 +31,7 @@ Python, with no nix-daemon.
   builds.
 - **Experiments, each a switch.** A store on an S3 bucket, builds in libkrun
   microVMs or Kubernetes pods, a store database on PostgreSQL, builders started
-  on demand, a Remote Execution API server. `pynixd state` lists the ones that
-  are on.
+  on demand. `pynixd state` lists the ones that are on.
 - **And the rest of a daemon.** An HTTP binary cache, signing, an SSH server,
   builders behind NAT that dial in, Prometheus metrics and OpenTelemetry spans.
 
