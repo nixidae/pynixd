@@ -72,6 +72,14 @@ stays. The error names each setting: correct it or remove it.
 Elsewhere, run [`pynixd check-settings`](../settings.md) with the new version before
 you update.
 
+## When a busy machine gets more builds
+
+From 26 December 2026, `ranking.min_schedule_score` has no default. Before, it was 0, and
+a build waited while each store that could take it was busy. Now such a build starts, and
+the build limit protects the machine. Set it to 0 to
+[keep builds off a busy machine](remote-builders.md#when-a-build-does-not-start) again.
+If you set a large negative number to avoid the wait, you can delete that line.
+
 ## Before you go back to an older version
 
 A new version can change the tables that pynixd adds to the database. The log then has

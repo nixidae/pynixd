@@ -55,8 +55,8 @@ pynixd first drops each store that cannot take the build:
 
 Then it gives each remaining store points. An idle CPU adds points. Pressure on
 the CPU and the disk, builds that run there, and the time to send the inputs
-take points away. `priority` multiplies the result. The build goes to the store
-with the most points.
+take points away. A `priority` over 1 then raises the result, and one under 1 lowers
+it. The build goes to the store with the most points.
 
 Each store also has a limit of builds at once. pynixd raises the limit while the
 machine is quiet, and halves it when memory or I/O stalls. It reads the pressure
