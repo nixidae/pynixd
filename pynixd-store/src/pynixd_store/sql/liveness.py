@@ -1,10 +1,10 @@
-"""The statements of the liveness mirror (``liveness.py``) and of the roots report: ``PynixdGCRoot``, ``PynixdLive``."""
+"""The statements of the liveness mirror (``liveness.py``) and of the roots report: ``PynixdGCRoot``."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..db_migrations import LIVENESS_ROOT_TABLE, LIVENESS_TABLE
+from ..db_migrations import LIVENESS_ROOT_TABLE
 
 type Fragment = str
 """A piece of a statement, not one: :func:`test_postgres_statements` parses each :class:`str` field alone."""
@@ -39,12 +39,6 @@ class LivenessSql:
     roots: str
     delete_root: str
     upsert_root: str
-    create_live_now: str
-    fill_live_now: str
-    delete_left: str
-    insert_joined: str
-    newest_epoch: str
-    live_paths: str
     create_root_hits: str
     fill_root_hits: str
     root_full_counts: str
@@ -152,12 +146,6 @@ SQLITE = LivenessSql(
     roots=f"SELECT link, target, kind FROM {LIVENESS_ROOT_TABLE}",
     delete_root=f"DELETE FROM {LIVENESS_ROOT_TABLE} WHERE link = ?",
     upsert_root=f"INSERT OR REPLACE INTO {LIVENESS_ROOT_TABLE} (link, target, kind) VALUES (?, ?, ?)",
-    create_live_now="CREATE TEMP TABLE live_now(path TEXT PRIMARY KEY)",
-    fill_live_now="INSERT INTO live_now SELECT value FROM json_each(?)",
-    delete_left=f"DELETE FROM {LIVENESS_TABLE} WHERE path NOT IN (SELECT path FROM live_now)",
-    insert_joined=f"INSERT OR IGNORE INTO {LIVENESS_TABLE} (path, epoch) SELECT path, ? FROM live_now",
-    newest_epoch=f"SELECT COALESCE(MAX(epoch), -1) FROM {LIVENESS_TABLE}",
-    live_paths=f"SELECT path FROM {LIVENESS_TABLE}",
     create_root_hits="CREATE TEMP TABLE _pynixd_root_hits(id INTEGER PRIMARY KEY, root INTEGER, grp INTEGER, selected INTEGER)",
     fill_root_hits="INSERT INTO _pynixd_root_hits(id) SELECT id FROM ValidPaths",
     root_full_counts=(
@@ -241,14 +229,6 @@ POSTGRES = LivenessSql(
         f"INSERT INTO {LIVENESS_ROOT_TABLE} (link, target, kind) VALUES (%s, %s, %s) "
         "ON CONFLICT (link) DO UPDATE SET target = excluded.target, kind = excluded.kind"
     ),
-    create_live_now="CREATE TEMP TABLE live_now(id BIGINT PRIMARY KEY)",
-    fill_live_now="INSERT INTO live_now SELECT id FROM ValidPaths WHERE path = ANY(%s)",
-    delete_left=f"DELETE FROM {LIVENESS_TABLE} WHERE pathId NOT IN (SELECT id FROM live_now)",
-    insert_joined=(
-        f"INSERT INTO {LIVENESS_TABLE} (pathId, epoch) SELECT id, %s::bigint FROM live_now ON CONFLICT DO NOTHING"
-    ),
-    newest_epoch=f"SELECT COALESCE(MAX(epoch), -1) FROM {LIVENESS_TABLE}",
-    live_paths=f"SELECT v.path FROM {LIVENESS_TABLE} l JOIN ValidPaths v ON v.id = l.pathId",
     create_root_hits="CREATE TEMP TABLE _pynixd_root_hits(id BIGINT PRIMARY KEY, root BIGINT, grp BIGINT, selected BIGINT)",
     fill_root_hits="INSERT INTO _pynixd_root_hits(id) SELECT id FROM ValidPaths",
     root_full_counts=(

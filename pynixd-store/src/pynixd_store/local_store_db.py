@@ -317,6 +317,10 @@ class LocalStoreDB:
         """A worker thread's own connection (:meth:`Database.sync_session`)."""
         return self.backend.database().sync_session(write=write)
 
+    def confirm_writer(self) -> None:
+        """:meth:`Database.confirm_writer`."""
+        self.backend.database().confirm_writer()
+
     async def fetchone(self, sql: str, params: Params = ()) -> Row | None:
         async with self.connection() as session:
             return await session.fetchone(sql, params)

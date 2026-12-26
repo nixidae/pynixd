@@ -4,12 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import pytest
-
 from pynixd_store import liveness, register
 from pynixd_store.collect import GCSettings
 from pynixd_store.local_store_db import RootStorage
-from pynixd_store.postgres_db import PostgresBackend
 from pynixd_store.root_labels import LabeledRoot
 
 if TYPE_CHECKING:
@@ -181,31 +178,6 @@ async def test_keep_derivations_off_drops_the_deriver_edge(store_db: LocalStoreD
 
     assert liveness.query_live_set(database, set()) == {HELLO, LIBC, DRV, SRC}
     assert liveness.query_live_set(database, set(), GCSettings(keep_derivations=False)) == {HELLO, LIBC}
-
-
-async def test_the_snapshot_keeps_each_path_s_first_epoch(store_db: LocalStoreDB) -> None:
-    await _store(store_db)
-    database = store_db.backend.database()
-    assert liveness.read_snapshot(database) is None
-
-    liveness.write_snapshot(database, {HELLO, LIBC}, 7)
-    assert liveness.read_snapshot(database) == ({HELLO, LIBC}, 7)
-    liveness.write_snapshot(database, {HELLO, DEAD}, 9)
-    assert liveness.read_snapshot(database) == ({HELLO, DEAD}, 9)
-    liveness.write_snapshot(database, {HELLO}, 11)
-    assert liveness.read_snapshot(database) == ({HELLO}, 7)
-
-
-async def test_a_collected_path_leaves_the_snapshot(store_db: LocalStoreDB) -> None:
-    """On PostgreSQL a live row names its path by id, and the foreign key drops it with the path."""
-    if not isinstance(store_db.backend, PostgresBackend):
-        pytest.skip("SQLite keys the live set by path and keeps the row until the next snapshot")
-    await _store(store_db)
-    database = store_db.backend.database()
-    liveness.write_snapshot(database, {HELLO}, 7)
-    liveness.write_snapshot(database, {HELLO, DEAD}, 9)
-    await store_db.nix.invalidate_path(DEAD)
-    assert liveness.read_snapshot(database) == ({HELLO}, 7), "no epoch of a collected path stays behind"
 
 
 async def test_the_report_counts_full_and_exclusive_storage(store_db: LocalStoreDB) -> None:

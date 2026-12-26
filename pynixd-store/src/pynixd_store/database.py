@@ -110,6 +110,10 @@ class Database(Protocol):
         """A connection for a worker thread, closed when the block ends. A write needs *write*."""
         ...
 
+    def confirm_writer(self) -> None:
+        """Raise :exc:`DatabaseError` when this instance may not write: another took its lease. Takes no lock on SQLite."""
+        ...
+
 
 class Backend(Protocol):
     """The engine half of :class:`LocalStoreDB`: the connections of one database, and what only the engine knows."""

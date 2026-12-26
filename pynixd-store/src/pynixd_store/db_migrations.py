@@ -209,11 +209,8 @@ MIGRATIONS: tuple[Migration, ...] = (
             "kind TEXT NOT NULL"
             ")",
             f"CREATE INDEX IF NOT EXISTS idx_pynixd_gcroot_kind ON {LIVENESS_ROOT_TABLE}(kind)",
-            # The live set, whole per epoch. Readers take the newest epoch
-            # only; a pass that dies mid-write leaves rows no reader sees,
-            # and the next pass's prune removes them. Dead is the
-            # complement against `ValidPaths`, so no dead row is ever
-            # stored at all.
+            # The collector keeps the live set in memory and does not use this table. An older pynixd writes it on
+            # each pass, so to drop it would break a rollback.
             f"CREATE TABLE IF NOT EXISTS {LIVENESS_TABLE} (path TEXT PRIMARY KEY, epoch INTEGER NOT NULL)",
             f"CREATE INDEX IF NOT EXISTS idx_pynixd_live_epoch ON {LIVENESS_TABLE}(epoch)",
         ),

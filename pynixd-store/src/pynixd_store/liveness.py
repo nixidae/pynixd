@@ -9,15 +9,18 @@ so asking differently saves nothing, and per-root closures recompute the
 shared subgraphs thousands of times. One multi-source closure over the
 whole graph visits each node once: measured 1.1 s on 187k paths against
 6+ minutes for the trace. The query reads Nix's own tables next to
-pynixd's two, so the only Python logic is enumerating root links -- the
+pynixd's roots table, so the only Python logic is enumerating root links -- the
 closure itself stays in SQL, where there is nothing to diverge.
 
-Two tables, two refresh policies. Stable roots (``gcroots``, ``profiles``)
+Two kinds of root, two refresh policies. Stable roots (``gcroots``, ``profiles``)
 change with deployments: diffed against the table, recompute only on
 change. Volatile roots (``/proc``, ``temproots``) change constantly and never
 land in the table at all; they join each closure query as a parameter.
 Typical pass cost is the walks plus three cheap queries (roots diff,
 fingerprint, skip check); the closure runs only when something moved.
+
+The live set stays in memory. To write its 190k rows held SQLite's write lock for
+up to 20 s on dynhetz, and each pass computes the set again before it uses it.
 
 What the mirror deliberately does not do: unlink stale ``gcroots/auto``
 links (it only skips them; :func:`unlink_stale_auto_roots` does that for a
@@ -32,7 +35,6 @@ import fcntl
 import os
 import re
 import stat
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -677,43 +679,8 @@ def refresh_roots(db: Database, stable: dict[str, tuple[str, str]]) -> bool:
     return True
 
 
-def write_snapshot(db: Database, live: set[str], epoch: int) -> None:
-    """Make the table hold exactly *live*, writing only what changed.
-
-    The new set goes into a TEMP table first, which takes no lock on Nix's
-    database. One write transaction then deletes the paths that left and
-    inserts the ones that joined, stamped with *epoch*; an unchanged set
-    writes nothing. Deleting and reinserting all of it held Nix's write
-    lock for every row on every pass: 94k rows on dynhetz.
-
-    The transaction is the leak argument: it commits at once, so a pass
-    that dies leaves the previous complete set, never a partial one. Dead
-    needs no rows: it is the complement against ``ValidPaths``.
-    """
-    with db.sync_session(write=True) as session:
-        sql = session.sql.liveness
-        session.execute(sql.create_live_now)
-        session.execute(sql.fill_live_now, (session.sql.codec.path_set(sorted(live)),))
-        with session.transaction():
-            session.execute(sql.delete_left)
-            session.execute(sql.insert_joined, (epoch,))
-
-
-def read_snapshot(db: Database) -> tuple[set[str], int] | None:
-    """The live set and the newest ``epoch`` a path joined it at, or ``None`` when empty."""
-    with db.sync_session() as session:
-        row = session.fetchone(session.sql.liveness.newest_epoch)
-        if row is None:
-            raise DatabaseError("the epoch query returned no row")
-        epoch = int(row[0])
-        if epoch < 0:
-            return None
-        live = {r[0] for r in session.fetchall(session.sql.liveness.live_paths)}
-    return (live, epoch)
-
-
 class RootsTracker:
-    """The mirror: roots table current, closure in one query, answer snapshotted.
+    """The mirror: roots table current, closure in one query, answer in memory.
 
     :meth:`refresh` walks the stable links and diffs the table, walks the living
     roots fresh, and recomputes only when something moved: changed links, a
@@ -741,7 +708,6 @@ class RootsTracker:
         self.fingerprint: tuple[int, int] | None = None
         self.last_volatile: set[str] = set()
         self.live: set[str] = set()
-        self.epoch = 0
         self._unreadable: set[str] = set()
 
     def _name_unreadable(self, unreadable: list[str]) -> None:
@@ -753,7 +719,7 @@ class RootsTracker:
         self._unreadable = there
 
     def refresh(self) -> set[str]:
-        """A liveness pass: sync roots, recompute on change, snapshot."""
+        """A liveness pass: sync roots, recompute on change."""
         unreadable: list[str] = []
         stable = walk_stable(self.state_dir, self.store_dir, unreadable, host_root=self.host_root)
         self._name_unreadable(unreadable)
@@ -763,8 +729,8 @@ class RootsTracker:
         if not dirty and volatile == self.last_volatile and fingerprint == self.fingerprint and self.live:
             return self.live
         self.live = query_live_set(self.db, volatile, self.settings)
-        self.epoch = int(time.time())
-        write_snapshot(self.db, self.live, self.epoch)
+        # A pass plans from this set. An instance that lost its lease must stop here, not at its first delete.
+        self.db.confirm_writer()
         self.last_volatile = volatile
         self.fingerprint = fingerprint
         return self.live

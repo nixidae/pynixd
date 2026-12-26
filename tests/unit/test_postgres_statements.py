@@ -66,7 +66,7 @@ REFUSED: dict[str, dict[str, str]] = {
 
 SETUP: dict[str, tuple[str, ...]] = {
     "gc": gc.POSTGRES.schema,
-    "liveness": (liveness.POSTGRES.create_live_now, liveness.POSTGRES.create_root_hits),
+    "liveness": (liveness.POSTGRES.create_root_hits,),
 }
 """What a group's statements need on their connection first: the TEMP tables of the session."""
 

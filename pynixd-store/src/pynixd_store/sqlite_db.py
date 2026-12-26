@@ -257,6 +257,9 @@ class SqliteDatabase:
         finally:
             conn.close()
 
+    def confirm_writer(self) -> None:
+        """Nothing to confirm: no lease guards the file."""
+
 
 class SyncReader:
     """One synchronous read-only :mod:`sqlite3` connection for one client session.

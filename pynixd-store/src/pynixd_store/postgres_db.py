@@ -221,6 +221,12 @@ class PostgresDatabase:
         finally:
             conn.close()
 
+    def confirm_writer(self) -> None:
+        """An empty write transaction: its begin reads the lease, and a refusal reaches the fence."""
+        if self._fence is not None:
+            with self.sync_session(write=True) as session, session.transaction():
+                pass
+
 
 # `Any`: the pool's connections use psycopg's default tuple rows, typed `AsyncConnection[Any]` by psycopg_pool.
 async def _discard_temporary_tables(conn: psycopg.AsyncConnection[Any]) -> None:

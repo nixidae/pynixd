@@ -109,7 +109,7 @@ async def test_a_take_between_the_plan_and_the_delete_deletes_nothing(
 async def test_a_holder_whose_lease_another_took_deletes_nothing(tmp_path: Path, postgres_conninfo: str) -> None:
     """The take raises the epoch; the pass meets the fence before it touches the bucket.
 
-    The mirror's refresh is the pass's first write, and a store with no daemon has no other live set. Past it the
+    The mirror's refresh confirms the lease, and a store with no daemon has no other live set. Past it the
     database invalidates a path before the bucket loses its files (``BucketContent.remove_locked`` runs on a path
     that is no longer valid), so a refused invalidation leaves the narinfo and the object for the new holder.
     """
@@ -124,5 +124,5 @@ async def test_a_holder_whose_lease_another_took_deletes_nothing(tmp_path: Path,
             await Collector(bucket.server.ctx).run(PynixdGCAction.EXECUTE)
         after = await _held(bucket, postgres_conninfo, garbage)
     assert after == (True, True, True, True)
-    # The mirror's refresh writes, and the fence refused it: the lease hears of it, and `keep` ends the instance.
+    # The fence refused the mirror's refresh: the lease hears of it, and `keep` ends the instance.
     assert any(entry["event"] == "lease_write_refused" for entry in logs), logs

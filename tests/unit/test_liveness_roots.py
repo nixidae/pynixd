@@ -26,19 +26,18 @@ import structlog
 from pydantic import ValidationError
 
 from pynixd.config import LocalSocketStoreSpec
-from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE, LIVENESS_TABLE
+from pynixd_store import sqlite_db
+from pynixd_store.db_migrations import LIVENESS_ROOT_TABLE
 from pynixd_store.liveness import (
     HostRootError,
     RootsTracker,
     _seed_or_reap_temp_file,
     _walk_temp_roots,
     query_live_set,
-    read_snapshot,
     refresh_roots,
     unlink_stale_auto_roots,
     walk_stable,
     walk_volatile,
-    write_snapshot,
 )
 from pynixd_store.root_labels import LabeledRoot, label_roots, link_group, matches
 from pynixd_store.sqlite_db import SqliteDatabase
@@ -226,7 +225,6 @@ def _tiny_db(path: Path) -> None:
         conn.execute("CREATE TABLE ValidPaths (id INTEGER PRIMARY KEY, path TEXT UNIQUE, deriver TEXT)")
         conn.execute("CREATE TABLE Refs (referrer INTEGER, reference INTEGER)")
         conn.execute(f"CREATE TABLE {LIVENESS_ROOT_TABLE} (link TEXT PRIMARY KEY, target TEXT, kind TEXT)")
-        conn.execute(f"CREATE TABLE {LIVENESS_TABLE} (path TEXT PRIMARY KEY, epoch INTEGER)")
         conn.execute("INSERT INTO ValidPaths VALUES (1, ?, ?)", (a, d))
         conn.execute("INSERT INTO ValidPaths VALUES (2, ?, NULL)", (b,))
         conn.execute("INSERT INTO ValidPaths VALUES (3, ?, NULL)", (c,))
@@ -272,37 +270,24 @@ def test_refresh_roots_reports_dirtiness(tmp_path: Path) -> None:
         assert conn.execute(f"SELECT COUNT(*) FROM {LIVENESS_ROOT_TABLE}").fetchone()[0] == 3
 
 
-def test_snapshot_round_trips_and_replaces(tmp_path: Path) -> None:
+def test_a_new_live_set_takes_no_write_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """To write the set held SQLite's write lock for up to 20 s on dynhetz, and nothing read it."""
+    monkeypatch.setattr(sqlite_db, "_THREAD_BUSY_MS", 100)
     db = tmp_path / "db.sqlite"
     _tiny_db(db)
-    a = "/fake/store/00000000000000000000000000000001-a"
-    b = "/fake/store/00000000000000000000000000000002-b"
-    c = "/fake/store/00000000000000000000000000000003-c"
+    a, b, c, d, e = (f"/fake/store/{'0' * 31}{number}-{name}" for number, name in enumerate("abcde", 1))
+    state = tmp_path / "state"
+    (state / "gcroots").mkdir(parents=True)
+    (state / "gcroots" / "result").symlink_to(a)
+    tracker = RootsTracker(state, "/fake/store", SqliteDatabase(db), tmp_path / "proc", host_root=None)
+    assert tracker.refresh() == {a, b, c, d}
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("INSERT INTO ValidPaths VALUES (5, ?, NULL)", (e,))
+        conn.execute("INSERT INTO Refs VALUES (1, 5)")
 
-    assert read_snapshot(SqliteDatabase(db)) is None
-    write_snapshot(SqliteDatabase(db), {a, b}, 7)
-    assert read_snapshot(SqliteDatabase(db)) == ({a, b}, 7)
-    write_snapshot(SqliteDatabase(db), {b, c}, 9)
-    assert read_snapshot(SqliteDatabase(db)) == ({b, c}, 9)
-    with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute(f"SELECT COUNT(*) FROM {LIVENESS_TABLE}").fetchone()[0] == 2
-
-
-def test_snapshot_writes_only_what_changed(tmp_path: Path) -> None:
-    """A path that stays keeps its row: its stamp is still the epoch it joined at."""
-    db = tmp_path / "db.sqlite"
-    _tiny_db(db)
-    a = "/fake/store/00000000000000000000000000000001-a"
-    b = "/fake/store/00000000000000000000000000000002-b"
-    c = "/fake/store/00000000000000000000000000000003-c"
-
-    write_snapshot(SqliteDatabase(db), {a, b}, 7)
-    write_snapshot(SqliteDatabase(db), {b, c}, 9)
-    write_snapshot(SqliteDatabase(db), {b, c}, 11)
-
-    with closing(sqlite3.connect(db)) as conn:
-        rows = dict(conn.execute(f"SELECT path, epoch FROM {LIVENESS_TABLE}").fetchall())
-    assert rows == {b: 7, c: 9}
+    with closing(sqlite3.connect(db, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert tracker.refresh() == {a, b, c, d, e}
 
 
 def test_live_locked_temp_file_seeds_and_survives(tmp_path: Path) -> None:
