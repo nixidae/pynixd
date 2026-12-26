@@ -25,7 +25,6 @@ from nix_daemon_protocol.ids import LOCAL_STORE_ID
 
 from . import wire
 from .config import BuilderNode, ReverseInitiatorSettings, ScheduleMode
-from .constants import SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL
 from .hangup import ssh_hangup
 from .provisioning.ticket import LEASE_COMMAND, JoinTicket, Lease
 from .proxy import DaemonProxy
@@ -291,8 +290,11 @@ class ReverseInitiator:
             authorized_client_keys=None,
             process_factory=self._handle_request,
             encoding=None,
-            keepalive_interval=SSH_KEEPALIVE_INTERVAL,
-            keepalive_count_max=SSH_KEEPALIVE_COUNT_MAX,
+            # Through authentication. Without it a controller that accepts and never speaks, a frozen one, holds the
+            # dial for asyncssh's login timeout, 120 s.
+            connect_timeout=self._settings.silence,
+            keepalive_interval=self._settings.keepalive_interval,
+            keepalive_count_max=self._settings.keepalive_count_max,
         )
 
         log.info("reverse_initiator_connected")

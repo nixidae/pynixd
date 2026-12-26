@@ -83,9 +83,12 @@ async def build_pod(job_dir: Path) -> int:
                 raise SystemExit("pynixd build-pod: central is not a daemon store")
             recursive = nest(server.ctx, sandbox, central)
         arm(sandbox, job, recursive)
-        initiator = _optional.reverse_client.ReverseInitiator(
-            server.ctx, ReverseInitiatorSettings(max_jobs=1), ticket=job.ticket
+        # The ticket names the controller. The pod's own settings say how long a silent one keeps it.
+        own = settings.reverse_initiator
+        link = ReverseInitiatorSettings(
+            max_jobs=1, keepalive_interval=own.keepalive_interval, keepalive_count_max=own.keepalive_count_max
         )
+        initiator = _optional.reverse_client.ReverseInitiator(server.ctx, link, ticket=job.ticket)
         await initiator.serve_once()
         log.info("build_pod_released")
     return 0

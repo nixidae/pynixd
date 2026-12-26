@@ -34,7 +34,13 @@ from pynixd_store.builder.plugin import CONTAINERFILE_FEATURE, IMPURE_CACHE_FEAT
 from pynixd_store.s3_url import https_url
 from pynixd_store.store_layout import Overlay, StoreLayout
 
-from .constants import ACCEPT_ANY_HOST_KEY, SSH_KNOWN_HOSTS_FILE, STALL_TRACEBACK_MAX_BYTES
+from .constants import (
+    ACCEPT_ANY_HOST_KEY,
+    SSH_KEEPALIVE_COUNT_MAX,
+    SSH_KEEPALIVE_INTERVAL,
+    SSH_KNOWN_HOSTS_FILE,
+    STALL_TRACEBACK_MAX_BYTES,
+)
 from .experiments import Experiment
 from .nix_config import NixConfig
 from .store_mode import Storage
@@ -1627,6 +1633,14 @@ class ReverseInitiatorSettings(BaseModel):
     docs/design/node-drain.md."""
     idle_lease: Path | None = None
     """Where the :class:`Lease` a controller sends at registration goes, for the idle guard. ``None``: nowhere."""
+    keepalive_interval: float = Field(default=SSH_KEEPALIVE_INTERVAL, gt=0)
+    """Seconds between two SSH keepalives on the link to the controller."""
+    keepalive_count_max: int = Field(default=SSH_KEEPALIVE_COUNT_MAX, ge=1)
+    """Keepalives that go unanswered before this builder closes the link and dials again.
+
+    A controller that stops answering without closing the link, such as a frozen process or a lost node, keeps the
+    builder until then: :attr:`silence`. Behind an HA pair, set it near the lease ``ttl``, so that the builder dials
+    the new holder soon after a takeover (nixidae/nixidae#2216)."""
     reconnect_min_delay: float = 1.0
     """Seconds before the first new try after a failed dial. The delay doubles each time."""
     reconnect_max_delay: float = 60.0
@@ -1644,6 +1658,12 @@ class ReverseInitiatorSettings(BaseModel):
     delegated it fails there at once (:exc:`DelegationLoopError`), and that
     instance tries another store.
     """
+
+    @property
+    def silence(self) -> float:
+        """Seconds a controller that does not answer keeps this builder: a dial's TCP connect, its SSH handshake, and
+        a link whose keepalives go unanswered."""
+        return self.keepalive_interval * self.keepalive_count_max
 
 
 ProviderName = Literal["vivarium", "ec2", "gha", "nomac", "kubernetes"]

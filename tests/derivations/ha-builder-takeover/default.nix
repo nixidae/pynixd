@@ -139,6 +139,9 @@ vivariumLib.mkTest {
           max_jobs = 2;
           reconnect_min_delay = 1.0;
           reconnect_max_delay = 2.0;
+          # As nixkube sets it for an HA pair: the builder leaves a silent holder one ttl after it froze.
+          keepalive_interval = ha.lease.ttl / 3;
+          keepalive_count_max = 3;
         };
       })
     ];
@@ -200,5 +203,10 @@ vivariumLib.mkTest {
     script = ../../ha_takeover/builder_late.py;
     after = [ "cold-start" ];
     description = "the builder dials the new holder after a build for it came: the seeded platform holds the build";
+  };
+  phases.frozen = {
+    script = ../../ha_takeover/frozen.py;
+    after = [ "builder-late" ];
+    description = "a frozen holder: the builder registers with the new holder within a ttl of the takeover";
   };
 }
