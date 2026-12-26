@@ -98,9 +98,15 @@ class NoDaemonStore(LocalHost):
         if (hold := self.pressure_settings.swap_hold) is not None:
             self._background.spawn(swap_hold.keep, hold.swappiness, hold.lru_gen, hold.saved)
         if self.pressure_settings.yield_cpu:
-            self._background.spawn(cpu_yield.keep)
+            self._background.spawn(cpu_yield.keep, self.pressure_settings.yield_cpu_least_cores)
         if (wait := self.pressure_settings.yield_disk_ms) is not None:
-            self._background.spawn(disk_yield.keep, self.layout.real_store_dir, wait)
+            give = disk_yield.Give(
+                wait,
+                slowdown=self.pressure_settings.yield_disk_slowdown,
+                least_bytes=self.pressure_settings.yield_disk_least_mb * 1024 * 1024,
+                least_ios=self.pressure_settings.yield_disk_least_ios,
+            )
+            self._background.spawn(disk_yield.keep, self.layout.real_store_dir, give)
         await super().start(sync_paths=sync_paths)
 
     @property

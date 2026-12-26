@@ -48,7 +48,7 @@ class Cpu:
     builds: float
 
 
-def quota(before: Cpu, now: Cpu, last: float, cores: int) -> float:
+def quota(before: Cpu, now: Cpu, last: float, cores: int, least: float = LEAST_CORES) -> float:
     """The cores that builds may use next, after *last*."""
     span = now.at - before.at
     idle, builds = (now.idle - before.idle) / span, (now.builds - before.builds) / span
@@ -57,7 +57,7 @@ def quota(before: Cpu, now: Cpu, last: float, cores: int) -> float:
     # Builds run over a small limit for some milliseconds. Taken as their use, that lifted 0.14 of a core to 1.47.
     used = min(last, builds)
     wanted = used + idle - slack if idle >= slack / 2 else used / 2
-    return min(float(cores), max(LEAST_CORES, wanted))
+    return min(float(cores), max(least, wanted))
 
 
 def idle_seconds(stat: str) -> float:
@@ -67,8 +67,8 @@ def idle_seconds(stat: str) -> float:
 
 
 class CpuYield:
-    def __init__(self, builds: Path) -> None:
-        self._builds = builds
+    def __init__(self, builds: Path, least: float = LEAST_CORES) -> None:
+        self._builds, self._least = builds, least
         self._cores = os.cpu_count() or 1
         self._last = float(self._cores)
         self._limit = Limit(builds / "cpu.max")
@@ -80,7 +80,7 @@ class CpuYield:
 
     def step(self) -> None:
         now = self._read()
-        self._last = quota(self._seen[0], now, self._last, self._cores)
+        self._last = quota(self._seen[0], now, self._last, self._cores, self._least)
         self._seen.append(now)
         self._limit.write(f"{int(self._last * PERIOD_US)} {PERIOD_US}")
 
@@ -88,12 +88,12 @@ class CpuYield:
         self._limit.write("max")
 
 
-async def keep() -> None:
+async def keep(least: float = LEAST_CORES) -> None:
     """Move the CPU limit of every build of this process until cancelled; return at once where builds get no cgroup."""
     builds = await anyio.to_thread.run_sync(cgroup.builds)
     if builds is None or not await anyio.Path(builds / "cpu.max").exists():
         _log.warning("cpu_yield_off", reason="no delegated cgroup with a cpu controller")
         return
-    limit = await anyio.to_thread.run_sync(CpuYield, builds)
+    limit = await anyio.to_thread.run_sync(CpuYield, builds, least)
     _log.info("cpu_yield_on", cgroup=str(builds))
     await steer(builds, limit.step, limit.lift, SAMPLE_SECONDS, IDLE_SECONDS)

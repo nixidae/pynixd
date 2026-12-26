@@ -228,7 +228,7 @@ The [map for contributors](../architecture.md) lists the other parts.
 | Choice, 3: the limit of a machine | `pynixd/pressure.py` | `BuildLimit` |
 | Choice, 3: the memory that builds leave free | `pynixd-store/src/pynixd_store/builder/memory_floor.py` | `keep` |
 | Choice, 3: swap as the last resort while builds run | `pynixd-store/src/pynixd_store/builder/swap_hold.py` | `SwapHold`, `keep` |
-| Choice, 3: the processor and the disk that builds leave | `pynixd-store/src/pynixd_store/builder/cpu_yield.py`, `pynixd-store/src/pynixd_store/builder/disk_yield.py` | `quota`, `next_limit` |
+| Choice, 3: the processor and the disk that builds leave | `pynixd-store/src/pynixd_store/builder/cpu_yield.py`, `pynixd-store/src/pynixd_store/builder/disk_yield.py` | `quota`, `next_limit`, `Normal` |
 | Choice, 3: the request of the placeholder pod | `pynixd/store/pod_request.py` | `follow` |
 | 3: this machine, a pod or another builder | `pynixd/execution.py` | `Executor.run` |
 | 4 to 6, in order | `pynixd/builders.py` | `RemoteBuild.build` |

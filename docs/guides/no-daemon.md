@@ -52,8 +52,13 @@ services.pynixd.settings.pressure = {
 - `yield_cpu` gives builds only the processor time that nothing else wants.
 - `yield_disk_ms` does the same for the disk. Set it only when the store has a file system
   of its own.
+- `yield_cpu_least_cores`, `yield_disk_least_mb` and `yield_disk_least_ios` are what builds
+  keep on a busy machine, and `yield_disk_slowdown` is how much longer a slow neighbour may wait.
 - `swap_hold = { }` keeps the kernel from swapping out other programs while builds run. It
   changes kernel settings of the machine, and writes your values back after the builds.
+
+All of these are off by default. So a machine that only builds, such as a cloud builder,
+needs none of them, and its builds take all of it.
 
 The [settings](../settings.md) have the details.
 [The measurements](../design/kubernetes-builds.md) come from Kubernetes nodes.

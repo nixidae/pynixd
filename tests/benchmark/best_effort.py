@@ -20,6 +20,7 @@ import contextlib
 import ctypes
 import itertools
 import json
+import math
 import mmap
 import os
 import random
@@ -60,6 +61,8 @@ WEIGHTS: Final = {
 }
 READY: Final = Path("/run/best-effort-ready")
 SAMPLES: Final = Path("/run/best-effort-samples")
+SMALL: Final = Path("/run/best-effort-small")
+SMALL_FILES: Final = 500
 READ: Final = Path("/run/best-effort-read")
 FRAGMENTED: Final = Path("/run/best-effort-fragmented")
 PIECE: Final = 64 * 1024
@@ -129,10 +132,18 @@ class Disk:
     limit: bool
     build: bool
     other: bool
+    storage: bool
+    """Beside a storage service on a volume of its own."""
     syncs: int
     sync_ms_p50: float
     sync_ms_p99: float
     build_mib_s: float
+    build_small_s: float
+    """Small files that the build synced each second."""
+    build_ios_limit_p50: float
+    """The builds' ``wiops``, by its median over the measurement; 0: there was no limit."""
+    least_share: float
+    """The part of the measurement for which builds had the least that they keep."""
     case: str = "disk"
 
 
@@ -176,6 +187,32 @@ def write_files(directory: str) -> None:
                 out.write(page)
             os.fdatasync(out.fileno())
             out.seek(0)
+
+
+def write_small(directory: str) -> None:
+    """A database's checkpoint, again and again: one page in each of its files, and an ``fsync`` of each."""
+    page = os.urandom(8192)
+    files = [
+        os.open(Path(directory, f"small-{number}"), os.O_WRONLY | os.O_CREAT, 0o600) for number in range(SMALL_FILES)
+    ]
+    with SMALL.open("w", buffering=1) as out:
+        while True:
+            for file in files:
+                os.pwrite(file, page, 0)
+            for file in files:
+                os.fsync(file)
+                out.write("1\n")
+
+
+def store_objects(volume: str) -> None:
+    """A storage service with a volume of its own: 1 MiB at a time, past the page cache, 20 times each second."""
+    area = mmap.mmap(-1, MIB)
+    area[:] = os.urandom(MIB)
+    out = os.open(volume, os.O_WRONLY | os.O_DIRECT)
+    for number in itertools.count():
+        begun = time.monotonic()
+        os.pwrite(out, area, number % 32 * MIB)
+        time.sleep(max(0.0, 0.05 - (time.monotonic() - begun)))
 
 
 def paced(mib: int, rate: int) -> Iterator[bytes]:
@@ -238,14 +275,14 @@ def read_again(path: str) -> None:
 async def _builder(cpu: bool, memory: bool, floor: bool, hold_swap: bool, store: str) -> None:
     async with anyio.create_task_group() as tg:
         if cpu:
-            tg.start_soon(cpu_yield.keep)
+            tg.start_soon(cpu_yield.keep, cpu_yield.LEAST_CORES)
         if floor:
             reclaim = memory_floor.RECLAIM if memory else None
             tg.start_soon(memory_floor.keep, FLOOR_MIB * MIB, None, reclaim)
         if hold_swap:
             tg.start_soon(swap_hold.keep, SWAPPINESS, LRU_GEN, SAVED)
         if store:
-            tg.start_soon(disk_yield.keep, Path(store), 2.0)
+            tg.start_soon(disk_yield.keep, Path(store), disk_yield.Give(2.0))
         with anyio.open_signal_receiver(signal.SIGTERM) as stops:
             READY.touch()
             async for _ in stops:
@@ -259,7 +296,8 @@ def builder(cpu: str, memory: str, floor: str, hold_swap: str, store: str) -> No
 
 
 ROLES: Final[dict[str, Callable[..., None]]] = {
-    role.__name__: role for role in (spin, beat, sync, write_files, hold, fill, fragment, read_again, builder)
+    role.__name__: role
+    for role in (spin, beat, sync, write_files, write_small, store_objects, hold, fill, fragment, read_again, builder)
 }
 
 
@@ -469,7 +507,17 @@ def limited(*, limit: bool) -> Crowded:
     return Crowded(limit, killed[0], sum(killed[1:]), swapped_out_mib() - before, settings, "limited")
 
 
-def disk(*, limit: bool, build: bool, other: bool, etcd: Path, store: Path, seconds: float = 10.0) -> Disk:
+def disk(
+    *,
+    limit: bool,
+    build: bool,
+    small: bool,
+    other: bool,
+    storage: Path | None,
+    etcd: Path,
+    store: Path,
+    seconds: float = 10.0,
+) -> Disk:
     device = disk_yield.device_of(store)
     if device is None:
         raise SystemExit(f"{store} is on no device")
@@ -477,26 +525,48 @@ def disk(*, limit: bool, build: bool, other: bool, etcd: Path, store: Path, seco
     def written() -> int:
         return disk_yield.disk_stat((device / "stat").read_text()).bytes
 
+    def small_files() -> int:
+        return len(SMALL.read_text().splitlines())
+
     SAMPLES.write_text("")
+    SMALL.write_text("")
     with a_builder(store=str(store) if limit else ""):
         processes = [child(SERVICE, sync, str(etcd))] if other else []
+        if storage:
+            processes.append(child(SERVICE, store_objects, str(storage)))
         if build:
             processes.append(child(BUILD, write_files, str(store)))
+        if small:
+            processes.append(child(BUILD, write_small, str(store)))
         with running(*processes):
             time.sleep(SETTLE)
-            since, before = len(samples()), written()
-            time.sleep(seconds)
-            took, bytes_written = samples(since), written() - before
+            since, before, small_before = len(samples()), written(), small_files()
+            limits, until = [], time.monotonic() + seconds
+            while time.monotonic() < until:
+                limits.append(ios_limit())
+                time.sleep(disk_yield.SAMPLE_SECONDS)
+            took, bytes_written, synced = samples(since), written() - before, small_files() - small_before
     os.sync()
+    median = sorted(limits)[len(limits) // 2]
     return Disk(
         limit,
         build,
         other,
+        storage is not None,
         len(took),
         percentile(took, 0.5) if other else 0.0,
         percentile(took, 0.99) if other else 0.0,
         round(bytes_written / MIB / seconds, 1),
+        round(synced / seconds, 1),
+        0.0 if median == math.inf else median,
+        round(sum(one <= disk_yield.LEAST / disk_yield.PIECE for one in limits) / len(limits), 2),
     )
+
+
+def ios_limit() -> float:
+    """The builds' ``wiops``: ``8:0 rbps=max wbps=max riops=max wiops=120``, and no line without a limit."""
+    found = [word.partition("=")[2] for word in (BUILDS / "io.max").read_text().split() if word.startswith("wiops=")]
+    return math.inf if not found or found[0] == "max" else float(found[0])
 
 
 def layout() -> None:
@@ -535,7 +605,9 @@ def main() -> None:
             report = disk(
                 limit=on,
                 build="build" in options,
+                small="small" in options,
                 other="other" in options,
+                storage=next((Path(one.partition("=")[2]) for one in options if one.startswith("storage=")), None),
                 etcd=Path(options[-2]),
                 store=Path(options[-1]),
             )

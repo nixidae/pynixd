@@ -17,9 +17,11 @@ from pynixd_store.builder import cpu_yield
 from pynixd_store.builder.cpu_yield import LEAST_CORES, Cpu, quota
 from pynixd_store.builder.disk_yield import (
     LEAST,
+    RISE,
     UNLIMITED,
     DiskStat,
     DiskYield,
+    Give,
     bottoms,
     disk_stat,
     neighbours,
@@ -60,18 +62,18 @@ def test_many_cores_leave_more_idle() -> None:
 def test_a_disk_with_no_other_work_has_no_limit() -> None:
     limit = float(LEAST)
     for _ in range(20):
-        limit = next_limit(limit, 0, 50, 2, others=False)
+        limit = next_limit(limit, 0, slow=True, others=False)
     assert limit == UNLIMITED
 
 
 def test_builds_give_way_when_the_disk_answers_others_slowly() -> None:
-    assert next_limit(UNLIMITED, 200 * MIB, 13, 2, others=True) == 100 * MIB
-    assert next_limit(LEAST, 0, 13, 2, others=True) == LEAST
+    assert next_limit(UNLIMITED, 200 * MIB, slow=True, others=True) == 100 * MIB
+    assert next_limit(LEAST, 0, slow=True, others=True) == LEAST
 
 
 def test_a_limit_rises_only_when_the_builds_reach_it() -> None:
-    assert next_limit(100 * MIB, 90 * MIB, 0.5, 2, others=True) == pytest.approx(105 * MIB)
-    assert next_limit(100 * MIB, 10 * MIB, 0.5, 2, others=True) == 100 * MIB
+    assert next_limit(100 * MIB, 90 * MIB, slow=False, others=True) == pytest.approx(105 * MIB)
+    assert next_limit(100 * MIB, 10 * MIB, slow=False, others=True) == 100 * MIB
 
 
 def test_a_disks_stat_counts_its_flushes() -> None:
@@ -178,7 +180,7 @@ async def test_a_limit_goes_with_its_store(builds: Path) -> None:
 
 
 def test_the_limit_is_on_the_volume_and_its_neighbours_decide(builds: Path, lvm: dict[str, Path]) -> None:
-    limit = DiskYield(builds, lvm["store"], target_ms=2)
+    limit = DiskYield(builds, lvm["store"], Give(2))
     lvm["store"].joinpath("stat").write_text(f"0 0 0 0 100 0 {100 * 2048} 90000 0 0 0")
     limit.step()
     assert (builds / "io.max").read_text() == "252:5 rbps=max wbps=max riops=max wiops=max"
@@ -196,7 +198,7 @@ def test_a_partition_does_not_count_its_flushes(builds: Path, tmp_path: Path) ->
         (path / "stat").write_text("0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0")
         if number:
             (path / "partition").write_text(f"{number}\n")
-    limit = DiskYield(builds, disk / "vdb1", target_ms=2)
+    limit = DiskYield(builds, disk / "vdb1", Give(2))
     (disk / "stat").write_text("0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 5 1000")
     limit.step()
     assert "wbps=max" in (builds / "io.max").read_text(), "with no other work, the flushes are the builds' own"
@@ -207,15 +209,117 @@ def test_a_partition_does_not_count_its_flushes(builds: Path, tmp_path: Path) ->
 
 
 def test_a_volume_that_goes_is_no_error(builds: Path, lvm: dict[str, Path]) -> None:
-    limit = DiskYield(builds, lvm["store"], target_ms=2)
+    limit = DiskYield(builds, lvm["store"], Give(2))
     lvm["etcd"].joinpath("stat").unlink()
     limit.step()
     assert (builds / "io.max").read_text() == "252:5 rbps=max wbps=max riops=max wiops=max"
 
 
+class Clock:
+    """Two volumes, a sample every 0.2 s. The neighbour does ten I/Os in each, and the builds *own* of 8 KiB."""
+
+    def __init__(
+        self, builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch, give: Give | None = None
+    ) -> None:
+        self.now, self.ios, self.waited, self.own = 100.0, 0, 0, 0
+        self._lvm = lvm
+        monkeypatch.setattr(time, "monotonic", lambda: self.now)
+        self.limit = DiskYield(builds, lvm["store"], give or Give(2))
+
+    def samples(self, number: int, *, wait_ms: int, own: int) -> None:
+        for _ in range(number):
+            self.now += 0.2
+            self.ios, self.waited, self.own = self.ios + 10, self.waited + 10 * wait_ms, self.own + own
+            self._lvm["etcd"].joinpath("stat").write_text(f"0 0 0 0 {self.ios} 0 80 {self.waited} 0 0 0")
+            self._lvm["store"].joinpath("stat").write_text(f"0 0 0 0 {self.own} 0 {self.own * 16} 0 0 0 0")
+            self.limit.step()
+
+
+def test_a_neighbour_that_is_always_slow_does_not_hold_builds(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Builds at the least cannot make it faster (nixidae/nixidae#2247)."""
+    clock = Clock(builds, lvm, monkeypatch)
+    clock.samples(30, wait_ms=5, own=4)
+    clock.samples(15, wait_ms=5, own=1000)
+    assert clock.limit.limit > 20 * LEAST
+
+
+def test_without_a_normal_wait_a_limit_rises_slowly(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Builds that are never quiet leave the fixed time alone. A fast rise would end where the neighbour waits again."""
+    clock = Clock(builds, lvm, monkeypatch)
+    clock.samples(1, wait_ms=3, own=1000)
+    first = clock.limit.limit
+    clock.samples(10, wait_ms=1, own=1000)
+    assert clock.limit.limit == pytest.approx(first * RISE**10)
+
+
+def test_a_neighbour_whose_wait_varies_does_not_hold_builds(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(builds, lvm, monkeypatch)
+    for own in (0, 1000):
+        for _ in range(8):
+            clock.samples(4, wait_ms=20, own=own)
+            clock.samples(1, wait_ms=90, own=own)
+    assert clock.limit.limit > 20 * LEAST
+
+
+def test_one_long_wait_of_a_slow_neighbour_does_not_hold_builds(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chance one just after the normal wait is known made the limit rise slowly from the least."""
+    clock = Clock(builds, lvm, monkeypatch)
+    clock.samples(30, wait_ms=5, own=4)
+    clock.samples(1, wait_ms=11, own=30)
+    clock.samples(15, wait_ms=5, own=1000)
+    assert clock.limit.limit > 20 * LEAST
+
+
+def test_builds_give_way_to_a_slow_neighbour_that_they_slow_down(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(builds, lvm, monkeypatch)
+    clock.samples(30, wait_ms=5, own=0)
+    clock.samples(30, wait_ms=9, own=1000)
+    assert clock.limit.limit == LEAST
+
+
+def test_waits_beside_a_working_build_are_not_normal(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else each rise of the builds makes the next one normal, and the neighbour waits longer and longer."""
+    clock = Clock(builds, lvm, monkeypatch)
+    clock.samples(30, wait_ms=40, own=0)
+    clock.samples(200, wait_ms=43, own=1000)
+    assert clock.limit.limit > 20 * LEAST
+    clock.samples(30, wait_ms=46, own=1000)
+    assert clock.limit.limit == LEAST
+
+
+def test_builds_keep_what_the_settings_say(builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock(builds, lvm, monkeypatch, Give(2, least_bytes=50 * MIB, least_ios=500))
+    clock.samples(1, wait_ms=1, own=1000)
+    clock.samples(30, wait_ms=9, own=1000)
+    size = 50 * MIB
+    assert (builds / "io.max").read_text() == f"252:5 rbps={size} wbps={size} riops=500 wiops=500"
+    assert quota(Cpu(10, 100, 50), Cpu(10.1, 100, 50), 0.5, 2, least=1.5) == 1.5
+
+
+def test_a_larger_slowdown_lets_a_slow_neighbour_wait_longer(
+    builds: Path, lvm: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(builds, lvm, monkeypatch, Give(2, slowdown=1))
+    clock.samples(30, wait_ms=5, own=0)
+    clock.samples(30, wait_ms=9, own=1000)
+    assert clock.limit.limit > 20 * LEAST
+
+
 def test_a_build_with_small_ios_gets_out_of_its_limit(builds: Path, lvm: dict[str, Path]) -> None:
     """The limit on their number holds them, so their bytes never come near the limit."""
-    limit = DiskYield(builds, lvm["store"], target_ms=2)
+    limit = DiskYield(builds, lvm["store"], Give(2))
     lvm["etcd"].joinpath("stat").write_text("0 0 0 0 10 0 80 500 0 0 0")
     limit.step()
     first = limit.limit

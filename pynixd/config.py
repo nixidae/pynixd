@@ -412,17 +412,33 @@ class PressureSettings(BaseModel):
     """Whether builds in pynixd's own sandbox get only the CPU that the machine's other work leaves idle.
 
     Without it they count as pynixd does: a pod, or a service, with its one weight. pynixd moves ``cpu.max`` of the cgroup
-    that holds its builds. On a machine whose other work wants every core they keep 0.05 of one. It needs a
-    delegated cgroup. nixidae/nixidae#1544."""
+    that holds its builds. On a machine whose other work wants every core they keep :attr:`yield_cpu_least_cores`. It
+    needs a delegated cgroup. nixidae/nixidae#1544."""
+
+    yield_cpu_least_cores: float = Field(default=0.05, gt=0)
+    """The cores that all builds together keep with :attr:`yield_cpu`, however busy the machine is. More ends builds
+    sooner on a busy machine, and takes as much from the other work."""
 
     yield_disk_ms: float | None = Field(default=None, gt=0)
     """Milliseconds an I/O of the disk may wait before builds in pynixd's own sandbox give way; ``None``: no limit.
 
     While something else uses the disk and it answers more slowly than this, pynixd lowers ``io.max`` of the cgroup that
-    holds its builds. Alone on the disk they are not limited. It works without an I/O scheduler. Set it above what an ``fsync`` takes on
-    the quiet disk: below that, builds beside other work get 5 MB/s, and the other work gains nothing. Set it only for a store on a
-    file system of its own: other work on the same file system waits for the data of the builds, and a limit makes that
-    longer. nixidae/nixidae#1544."""
+    holds its builds. Alone on the disk they are not limited. It works without an I/O scheduler. pynixd also learns how
+    long each neighbour waits while builds do next to nothing. For one that is slower than this by itself, a wait above
+    its usual ones counts in place of this (:attr:`yield_disk_slowdown`). Set it only for a store on a file system of its own: other work on the same
+    file system waits for the data of the builds, and a limit makes that longer. nixidae/nixidae#1544."""
+
+    yield_disk_slowdown: float = Field(default=0.1, ge=0)
+    """How much longer than usual a neighbour may wait beside builds, for one that is slower than :attr:`yield_disk_ms`
+    by itself: 0.1 is a tenth. What its wait varies by itself comes on top. More makes builds faster on a slow disk,
+    and the neighbour slower."""
+
+    yield_disk_least_mb: int = Field(default=5, ge=1)
+    """The MiB each second that builds may read, and may write, with :attr:`yield_disk_ms`, however long others wait."""
+
+    yield_disk_least_ios: int = Field(default=20, ge=1)
+    """The I/Os each second that builds keep in the same way, for reads and for writes. A build that syncs many small
+    files, as a database's test does, gets about one file for each."""
 
     shared_cgroup: Path | None = None
     """A directory with the ``memory.max``, ``memory.current`` and ``memory.stat`` of a cgroup that holds the builds and

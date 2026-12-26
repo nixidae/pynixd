@@ -20,6 +20,7 @@ HURTS_MIB: Final = 50
 """Swapped out without a limit, or the case proves nothing."""
 CACHE_RUNS: Final = 3
 CACHE_RUNS_MOST: Final = 8
+WHERE: Final = ("/mnt/etcd", "/mnt/store")
 DATA: Final = """
 mkdir -p /mnt/data
 mountpoint -q /mnt/data || {
@@ -49,8 +50,15 @@ umount /mnt/etcd /mnt/store; wipefs -qaf /dev/fast1 /dev/fast2; sfdisk -q --dele
 udevadm settle
 printf test | cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file - /dev/fast
 printf test | cryptsetup open --key-file - /dev/fast hidden
-vgcreate -q vg0 /dev/mapper/hidden; lvcreate -q -y -L 420M -n etcd vg0; lvcreate -q -y -L 420M -n store vg0
+vgcreate -q vg0 /dev/mapper/hidden; lvcreate -q -y -L 380M -n etcd vg0; lvcreate -q -y -L 380M -n store vg0
+lvcreate -q -y -L 60M -n objects vg0
 set -- /dev/vg0/etcd /dev/vg0/store
+"""
+SLOW: Final = "/dev/mapper/slow"
+# A neighbour with 5 ms for each I/O, whatever else the disk does.
+DELAY: Final = """
+modprobe dm-delay
+echo "0 $(blockdev --getsz /dev/vg0/objects) delay /dev/vg0/objects 0 5" | dmsetup create slow
 """
 
 
@@ -129,16 +137,20 @@ async def _disk(vm: Machine, case: Case) -> None:
 async def _luks(vm: Machine, case: Case) -> None:
     await vm.succeed("set -e\n" + LUKS + MOUNTS, timeout=120)
     await _beside_etcd(vm, case)
+    await vm.succeed("set -e\n" + DELAY)
+    small = await case("on", "small", "other", f"storage={SLOW}", *WHERE)
+    # Held at the least, a build gets 20 files each second here, and the disk bears some thousand.
+    _require(small["build_small_s"] > 500, "a neighbour that is slow by itself holds builds", small)
+    _require(small["least_share"] < 0.5, "builds stay at the least beside a slow neighbour", small)
 
 
 async def _beside_etcd(vm: Machine, case: Case) -> None:
     scheduler = await vm.files.read_text("/sys/block/fast/queue/scheduler")
     if "[none]" not in scheduler:
         raise AssertionError(f"the disk has an I/O scheduler: {scheduler}")
-    where = ("/mnt/etcd", "/mnt/store")
-    quiet = await case("off", "other", *where)
-    off, on = await case("off", "build", "other", *where), await case("on", "build", "other", *where)
-    alone_off, alone_on = await case("off", "build", *where), await case("on", "build", *where)
+    quiet = await case("off", "other", *WHERE)
+    off, on = await case("off", "build", "other", *WHERE), await case("on", "build", "other", *WHERE)
+    alone_off, alone_on = await case("off", "build", *WHERE), await case("on", "build", *WHERE)
     _require(off["sync_ms_p50"] > 4 * quiet["sync_ms_p50"], "the build does not hurt without the limit", quiet, off)
     _require(on["sync_ms_p50"] < off["sync_ms_p50"] / 3, "the log waits for the build", quiet, off, on)
     # One large write that is on its way holds up a few.
