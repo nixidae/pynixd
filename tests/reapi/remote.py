@@ -17,14 +17,15 @@ RANKING: Final = {"min_free_bytes": 0, "min_schedule_score": -1.0e9}
 
 
 async def test(vms: Machines) -> None:
-    nix, runner = vms.settings["nix"], vms.settings["runner"]
+    nix, runner, key = vms.settings["nix"], vms.settings["runner"], vms.settings["builderKey"]
     machine, builder = Pynixd(vms["machine"], "third"), Pynixd(vms["builder"], "builder")
-    acceptor = {"enabled": True, "port": 2235, "authorized_builder_keys": None}
+    acceptor = {"enabled": True, "port": 2235, "authorized_builder_keys": [f"{key}.pub"]}
     await machine.start(nix=nix, runner=runner, more={"ranking": RANKING, "reverse_acceptor": acceptor})
     initiator = {
         "enabled": True,
         "acceptor_host": ADDRESS,
         "store_id": "builder",
+        "server_host_key_paths": [key],
         "systems": ["x86_64-linux"],
         "nix_bin": f"{nix}/bin/nix",
         "max_jobs": 8,

@@ -55,6 +55,10 @@ let
         pkgs.py-spy
       ];
     };
+  builderKey = pkgs.runCommand "reapi-remote-builder-key" { nativeBuildInputs = [ pkgs.openssh ]; } ''
+    mkdir $out
+    ssh-keygen -q -t ed25519 -N "" -C builder -f $out/id_ed25519
+  '';
 in
 vivariumLib.mkTest {
   name = "pynixd-reapi-remote";
@@ -64,6 +68,7 @@ vivariumLib.mkTest {
     src = "${src}";
     nix = "${nix}";
     runner = "${runner}";
+    builderKey = "${builderKey}/id_ed25519";
     record = "${record}";
     toolchain = "${toolchain}";
     python = "${package.venv}/lib/venv/bin/python";

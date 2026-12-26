@@ -191,7 +191,11 @@ def _controller(settings: dict[str, Any]) -> dict[str, Any]:
     config = _config(settings, store="pynixd")
     config["stores"]["local"]["no_schedule"] = True
     config["reapi"] = _reapi(settings, "/run/bench/reapi.sock")
-    config["reverse_acceptor"] = {"enabled": True, "port": 2235, "authorized_builder_keys": None}
+    config["reverse_acceptor"] = {
+        "enabled": True,
+        "port": 2235,
+        "authorized_builder_keys": [f"{settings['builderKey']}.pub"],
+    }
     return config
 
 
@@ -201,6 +205,7 @@ def _builder(settings: dict[str, Any], slots: int) -> dict[str, Any]:
         "enabled": True,
         "acceptor_host": "10.44.2.1",
         "store_id": "builder",
+        "server_host_key_paths": [settings["builderKey"]],
         "systems": ["x86_64-linux"],
         "nix_bin": f"{settings['nix']}/bin/nix",
         "max_jobs": slots,

@@ -70,6 +70,12 @@ let
       pkgs.diffutils
     ];
   };
+  builderKey =
+    pkgs.runCommand "reapi-clients-builder-key" { nativeBuildInputs = [ pkgs.openssh ]; }
+      ''
+        mkdir $out
+        ssh-keygen -q -t ed25519 -N "" -C builder -f $out/id_ed25519
+      '';
 in
 vivariumLib.mkTest {
   name = "pynixd-reapi-clients";
@@ -80,6 +86,7 @@ vivariumLib.mkTest {
     protocol = "${pkgs.writeText "protocol.json" (builtins.toJSON protocol.drvAttrs)}";
     nix = "${nix}";
     runner = "${runner}";
+    builderKey = "${builderKey}/id_ed25519";
     clients = lib.mapAttrs (_: client: {
       inherit (client) outputs;
       arms = map (
