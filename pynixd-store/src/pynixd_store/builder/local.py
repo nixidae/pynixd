@@ -1287,7 +1287,12 @@ async def build(
                     await anyio.to_thread.run_sync(paths.keep)
                     await on_lines([Message(Verbosity.ERROR, f'note: keeping build directory "{paths.tmp}"')])
                 else:
-                    await paths.remove(helpers)
+                    try:
+                        await paths.remove(helpers)
+                    except OSError:
+                        # Not raised: it would replace the build's own result. Nix drops it too (`~AutoDelete`,
+                        # `file-system.cc:429`). The next build of the derivation deletes the old chroot first.
+                        _log.warning("sandbox_not_removed", drv=str(drv_path), top=str(paths.top), exc_info=True)
             # NIX-DEFECT (#23): `cleanupBuild` (`derivation-builder.cc:1678`) deletes the scratch path of a valid
             # output only with `force`, which a build that succeeded passes, so a failed rebuild without the
             # sandbox leaves its scratch outputs in the store, unregistered, until a garbage collection. pynixd

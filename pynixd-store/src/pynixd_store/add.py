@@ -323,11 +323,18 @@ def _delete_tree(path: Path) -> None:
     :func:`shutil.rmtree` after an :func:`os.walk` that makes each directory writable reads every directory twice and stats each
     entry: for a chroot of 2000 inputs, 1.4 s of CPU over 50 builds (nixidae/nixidae#1594).
     """
+    # Names that were gone when their turn came: deleted, as in Nix's `deletePath` (`unix/file-system.cc:155`). Logged,
+    # because nothing known deletes in a tree that pynixd deletes (nixidae/nixidae#2240).
+    gone: list[str] = []
     # (descriptor, the parent's descriptor, name, names of subdirectories left)
     open_dirs: list[tuple[int, int | None, str | Path, list[str]]] = []
 
     def enter(name: str | Path, parent: int | None) -> None:
-        fd = _open_to_delete(name, parent)
+        try:
+            fd = _open_to_delete(name, parent)
+        except FileNotFoundError:
+            gone.append(str(name))
+            return
         subdirectories: list[str] = []
         open_dirs.append((fd, parent, name, subdirectories))
         with os.scandir(fd) as entries:
@@ -335,7 +342,10 @@ def _delete_tree(path: Path) -> None:
             for entry in entries:
                 (subdirectories if entry.is_dir(follow_symlinks=False) else files).append(entry.name)
         for file in files:
-            os.unlink(file, dir_fd=fd)
+            try:
+                os.unlink(file, dir_fd=fd)
+            except FileNotFoundError:
+                gone.append(file)
 
     try:
         enter(path, None)
@@ -346,10 +356,15 @@ def _delete_tree(path: Path) -> None:
                 continue
             open_dirs.pop()
             os.close(fd)
-            os.rmdir(name, dir_fd=parent)
+            try:
+                os.rmdir(name, dir_fd=parent)
+            except FileNotFoundError:
+                gone.append(str(name))
     finally:
         for fd, _parent, _name, _subdirectories in open_dirs:
             os.close(fd)
+        if gone:
+            log.warning("delete_found_names_gone", tree=str(path), count=len(gone), first=gone[:5])
 
 
 class HashingReader:
