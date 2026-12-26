@@ -90,6 +90,7 @@ async def _store(tmp_path: Path, config: dict[str, Any] | None = None, nix: str 
         db.execute("INSERT INTO PynixdLink VALUES (77, ?)", (bytes(32),))
         db.execute("INSERT INTO PynixdBuilderPlatform VALUES ('builder', 'x86_64-linux', 'kvm remote', 5)")
         db.execute("INSERT INTO PynixdOptimiseQueue VALUES (?, 7)", (_path(1),))
+        db.execute("INSERT INTO PynixdBucketId VALUES (1, 'b', 8)")
         if config is CA and nix >= "2.35":
             db.execute(
                 "INSERT INTO BuildTraceV3 (drvPath, outputName, outputPath, signatures) VALUES ('d', 'out', 'o', 'k:s')"

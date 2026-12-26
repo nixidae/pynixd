@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Final
 import structlog
 
 from .db_migrations import (
+    BUCKET_ID_TABLE,
     BUCKET_NAR_TABLE,
     BUILD_OBSERVATION_SAMPLE_TABLE,
     BUILD_OBSERVATION_TABLE,
@@ -318,6 +319,13 @@ STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (
         20,
         (f"CREATE TABLE IF NOT EXISTS {OPTIMISE_QUEUE_TABLE} (path {_T} PRIMARY KEY, queuedAt BIGINT NOT NULL)",),
+    ),
+    (
+        21,
+        (
+            f"CREATE TABLE IF NOT EXISTS {BUCKET_ID_TABLE} "
+            f"(id BIGINT PRIMARY KEY CHECK (id = 1), bucketId {_T} NOT NULL, writtenAt BIGINT)",
+        ),
     ),
 )
 """The twin of each SQLite migration after :data:`BASE_VERSION`, by version, applied in order."""

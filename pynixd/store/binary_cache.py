@@ -75,6 +75,8 @@ NAR_PIECE = 1024 * 1024
 
 LOG_TYPE: Final = "text/plain; charset=utf-8"
 """The content type of a build log, as ``BinaryCacheStore::addBuildLog`` (``binary-cache-store.cc:760``) puts it."""
+TEXT_TYPE: Final = LOG_TYPE
+"""The content type of a small text object pynixd keeps in a bucket, such as its id."""
 
 
 @dataclass(frozen=True)
@@ -485,6 +487,15 @@ class BinaryCacheStore(NativeStore):
     async def has_file(self, name: str) -> bool:
         """Whether the cache has file *name* now; :exc:`CacheFault` when it cannot say."""
         return await self._has_file(name)
+
+    async def read_file(self, name: str) -> str | None:
+        """The text of file *name*; ``None`` when the cache answers it has none, :exc:`CacheFault` when it cannot say."""
+        return await self._get_file(name)
+
+    async def put_file(self, name: str, text: str) -> None:
+        """Put *text* as file *name* of a writable cache."""
+        self._refuse_writes()
+        await self._put_file(name, text.encode(), content_type=TEXT_TYPE)
 
     def listing(self) -> AsyncGenerator[Listed]:
         """Every file of the cache, for a :class:`BucketMeter`. Raises :exc:`CacheFault`."""

@@ -19,6 +19,7 @@ from pynixd_store.postgres_schema import migrate
 from pynixd_store.sql import (
     POSTGRES,
     SQLITE,
+    bucket_id,
     bucket_nar,
     builder_platform,
     gc,
@@ -48,6 +49,7 @@ GROUPS: dict[str, tuple[object, object]] = {
     "gc": (gc.POSTGRES, gc.SQLITE),
     "held_by": (held_by.POSTGRES, held_by.SQLITE),
     "bucket_nar": (bucket_nar.POSTGRES, bucket_nar.SQLITE),
+    "bucket_id": (bucket_id.POSTGRES, bucket_id.SQLITE),
     "links": (links.POSTGRES, links.SQLITE),
     "liveness": (liveness.POSTGRES, liveness.SQLITE),
     "builder_platform": (builder_platform.POSTGRES, builder_platform.SQLITE),

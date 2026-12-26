@@ -38,6 +38,7 @@ import anyio
 import anyio.to_thread
 import structlog
 
+from .bucket_id_tables import BucketIdTables
 from .bucket_nar_tables import BucketNarTables
 from .builder_platform_tables import BuilderPlatformTables
 from .database import Backend, DatabaseError, Params, Row, Session
@@ -215,6 +216,9 @@ class LocalStoreDB:
 
         self.bucket_nar = BucketNarTables(self)
         """Where a bucket store keeps the NAR of each path."""
+
+        self.bucket_id = BucketIdTables(self)
+        """The id of the bucket this catalog wrote."""
 
         self.links = LinkTables(self)
         """The ``.links`` entry of each inode."""

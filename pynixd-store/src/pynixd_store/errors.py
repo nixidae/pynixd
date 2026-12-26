@@ -37,6 +37,10 @@ class BucketFault(PynixdError):
     """A bucket refused a request, did not answer, or lost an object (:class:`bucket_content.NarBucket`)."""
 
 
+class ForeignBucket(PynixdError):
+    """A bucket store's catalog and bucket do not belong together: the bucket's id object is gone or names another."""
+
+
 class BucketObjectGone(BucketFault):
     """The bucket answered that an object is not there: an answer about the object, not a fault of the bucket."""
 

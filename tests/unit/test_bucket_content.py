@@ -7,12 +7,14 @@ cache: the NAR object, the narinfo and its signature.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import lzma
 import os
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+import anyio
 import anyio.to_thread
 import pytest
 
@@ -24,7 +26,18 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalBinaryCacheSpec
 from pynixd.nar import NarDirectory, NarRegular, write_nar
 from pynixd_store.add import AddError
-from pynixd_store.bucket_content import BucketContent, Listed, NarBucket, NoFiles, StoredFile, epoch_key
+from pynixd_store.bucket_content import (
+    ID_OBJECT,
+    BucketContent,
+    ForeignBucket,
+    Listed,
+    NarBucket,
+    NoFiles,
+    StoredFile,
+    epoch_key,
+    foreign,
+)
+from pynixd_store.bucket_id_tables import CatalogId
 from pynixd_store.build_log import BuildLogError, log_path
 from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.content import PutOptions
@@ -342,6 +355,14 @@ class _Failing:
         self._maybe("has_file")
         return await self._cache.has_file(name)
 
+    async def read_file(self, name: str) -> str | None:
+        self._maybe("read_file")
+        return await self._cache.read_file(name)
+
+    async def put_file(self, name: str, text: str) -> None:
+        self._maybe("put_file")
+        await self._cache.put_file(name, text)
+
     def listing(self) -> AsyncGenerator[Listed]:
         return self._cache.listing()
 
@@ -358,7 +379,9 @@ class _Failing:
 def _objects(cache: LocalBinaryCacheStore) -> list[str]:
     """The NAR objects and narinfos in the cache."""
     return sorted(
-        str(p.relative_to(cache.path)) for p in cache.path.rglob("*") if p.is_file() and p.name != "nix-cache-info"
+        str(p.relative_to(cache.path))
+        for p in cache.path.rglob("*")
+        if p.is_file() and p.name not in {"nix-cache-info", ID_OBJECT}
     )
 
 
@@ -1015,3 +1038,166 @@ async def test_a_delete_that_lost_its_lock_removes_no_object_of_a_valid_path(tmp
         await _add(second, info, nar)
         assert await second.is_valid_path_uncached(HELLO)
         assert await _read(second, HELLO) == nar
+
+
+@pytest.mark.parametrize(
+    ("catalog", "held", "refused"),
+    [
+        (None, None, False),
+        (None, "b", False),
+        (CatalogId("a", written=False), None, False),
+        (CatalogId("a", written=False), "a", False),
+        (CatalogId("a", written=False), "b", True),
+        (CatalogId("a", written=True), "a", False),
+        (CatalogId("a", written=True), None, True),
+        (CatalogId("a", written=True), "b", True),
+    ],
+)
+def test_a_catalog_refuses_only_a_bucket_another_catalog_wrote(
+    catalog: CatalogId | None, held: str | None, *, refused: bool
+) -> None:
+    """nixidae/nixidae#1923: no id adopts, an id that only the catalog holds refuses another id alone."""
+    assert foreign(catalog, held) is refused
+
+
+async def _held(cache: LocalBinaryCacheStore) -> str | None:
+    text = await cache.read_file(ID_OBJECT)
+    return None if text is None else text.strip()
+
+
+async def test_a_new_store_writes_its_id_into_the_bucket_and_starts_again(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        await _content(engine).claim(writable=True)
+        catalog = await engine.db.bucket_id.find()
+        assert catalog is not None
+        assert catalog.written
+        assert await _held(cache) == catalog.bucket_id
+        await _content(engine).claim(writable=True)
+        assert await engine.db.bucket_id.find() == catalog
+
+
+async def _wipe(cache: LocalBinaryCacheStore) -> None:
+    """The bucket deleted and made again under its name: empty, but for what a cache needs to open."""
+    for found in [found async for found in cache.listing()]:
+        if found.name != "nix-cache-info":
+            await cache.delete_file(found.name)
+
+
+@pytest.mark.parametrize("recreated", [True, False], ids=["recreated", "control"])
+async def test_a_catalog_refuses_its_re_created_bucket(tmp_path: Path, *, recreated: bool) -> None:
+    """The live case of nixidae/nixidae#1923: the bucket went and came back empty, and the catalog kept its rows."""
+    async with _lab(tmp_path) as (engine, cache):
+        await _content(engine).claim(writable=True)
+        nar = _nar(b"hello")
+        await _add(engine, await _info(HELLO, nar), nar)
+        if recreated:
+            await _wipe(cache)
+            # The NAR object and the narinfo.
+            with pytest.raises(ForeignBucket, match=f"names 2 objects .* {ID_OBJECT} object is missing"):
+                await _content(engine).claim(writable=True)
+            assert await _held(cache) is None
+        else:
+            await _content(engine).claim(writable=True)
+            assert await _read(engine, HELLO) == nar
+
+
+async def test_a_catalog_refuses_a_bucket_with_another_id(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        await _content(engine).claim(writable=True)
+        await cache.put_file(ID_OBJECT, "another\n")
+        with pytest.raises(ForeignBucket, match=f"{ID_OBJECT} object holds another"):
+            await _content(engine).claim(writable=True)
+        with pytest.raises(ForeignBucket):
+            await _content(engine).claim(writable=False)
+
+
+async def test_a_catalog_from_before_the_id_adopts_its_bucket(tmp_path: Path) -> None:
+    """Every store from before schema step 21 has rows and no id: it takes the bucket it names."""
+    async with _lab(tmp_path) as (engine, cache):
+        nar = _nar(b"hello")
+        await _add(engine, await _info(HELLO, nar), nar)
+        assert await engine.db.bucket_id.find() is None
+        await _content(engine).claim(writable=True)
+        catalog = await engine.db.bucket_id.find()
+        assert catalog is not None
+        assert catalog.written
+        assert await _held(cache) == catalog.bucket_id
+
+
+async def test_an_empty_catalog_takes_the_id_the_bucket_holds(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        await cache.put_file(ID_OBJECT, "theirs\n")
+        await _content(engine).claim(writable=True)
+        assert await engine.db.bucket_id.find() == CatalogId("theirs", written=True)
+
+
+async def test_a_store_that_only_reads_writes_no_id(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        await _content(engine).claim(writable=False)
+        assert await engine.db.bucket_id.find() is None
+        assert await _held(cache) is None
+
+
+@pytest.mark.parametrize("fail", ["put_file", "written"])
+async def test_a_claim_that_stops_part_way_completes_at_the_next_start(tmp_path: Path, fail: str) -> None:
+    """The row is there and the object is not, or the object is there and the row is not marked: no refusal."""
+    async with _lab(tmp_path) as (engine, cache):
+        content = _content(engine)
+        if fail == "put_file":
+            content.bucket = _Failing(cache, "put_file")
+            with pytest.raises(BucketFault, match="put_file failed on purpose"):
+                await content.claim(writable=True)
+            assert await _held(cache) is None
+        else:
+            intended = await engine.db.bucket_id.intend("mine")
+            await cache.put_file(ID_OBJECT, f"{intended.bucket_id}\n")
+        catalog = await engine.db.bucket_id.find()
+        assert catalog is not None
+        assert not catalog.written
+        content.bucket = cache
+        await content.claim(writable=True)
+        assert await engine.db.bucket_id.find() == CatalogId(catalog.bucket_id, written=True)
+        assert await _held(cache) == catalog.bucket_id
+
+
+async def test_a_bucket_that_cannot_answer_the_claim_is_no_foreign_bucket(tmp_path: Path) -> None:
+    async with _lab(tmp_path) as (engine, cache):
+        await _content(engine).claim(writable=True)
+        _content(engine).bucket = _Failing(cache, "read_file")
+        with pytest.raises(BucketFault, match="read_file failed on purpose"):
+            await _content(engine).claim(writable=True)
+
+
+class _ReadsThenWaits:
+    """A bucket whose first read of the id answers, then waits for *go*: the other process claims meanwhile."""
+
+    def __init__(self, bucket: NarBucket, at: anyio.Event, go: anyio.Event) -> None:
+        self._bucket, self._at, self._go = bucket, at, go
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401 -- every other call goes to the bucket as it is
+        return getattr(self._bucket, name)
+
+    async def read_file(self, name: str) -> str | None:
+        text = await self._bucket.read_file(name)
+        if not self._at.is_set():
+            self._at.set()
+            await self._go.wait()
+        return text
+
+
+async def test_two_processes_that_claim_at_once_keep_one_id(tmp_path: Path) -> None:
+    """A hand-over: the second reads no id, the first claims whole, then the second proposes its own and keeps the first's."""
+    async with _two_processes(tmp_path, shared=False) as (first, second):
+        cache = _content(first).bucket
+        at, go = anyio.Event(), anyio.Event()
+        _content(second).bucket = _ReadsThenWaits(cache, at, go)  # type: ignore[assignment]  # a stand-in bucket
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(functools.partial(_content(second).claim, writable=True))
+            await at.wait()
+            await _content(first).claim(writable=True)
+            go.set()
+        catalog = await first.db.bucket_id.find()
+        assert catalog is not None
+        assert catalog.written
+        assert await second.db.bucket_id.find() == catalog
+        assert (await cache.read_file(ID_OBJECT) or "").strip() == catalog.bucket_id

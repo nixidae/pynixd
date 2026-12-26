@@ -25,6 +25,7 @@ from psycopg.types.json import Jsonb
 from . import sql
 from .create_store import SCHEMA_VERSION
 from .db_migrations import (
+    BUCKET_ID_TABLE,
     BUCKET_NAR_TABLE,
     BUILD_OBSERVATION_SAMPLE_TABLE,
     BUILD_OBSERVATION_TABLE,
@@ -138,6 +139,7 @@ TABLES: Final[tuple[Table, ...]] = (
     Table(LINK_TABLE),
     Table(BUILDER_PLATFORM_TABLE),
     Table(OPTIMISE_QUEUE_TABLE),
+    Table(BUCKET_ID_TABLE),
 )
 
 NOT_MOVED: Final = frozenset({SCHEMA_TABLE, LEASE_TABLE})

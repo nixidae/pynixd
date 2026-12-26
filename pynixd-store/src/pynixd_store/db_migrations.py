@@ -133,6 +133,11 @@ OPTIMISE_QUEUE_TABLE = f"{TABLE_PREFIX}OptimiseQueue"
 
 The build's registration writes the row in its own transaction, so a crash keeps it. The pass deletes it when the
 path is linked, or no longer valid. The files are on this machine, so the queue is this machine's."""
+BUCKET_ID_TABLE = f"{TABLE_PREFIX}BucketId"
+"""The id of the bucket this catalog wrote, one row: :data:`bucket_content.ID_OBJECT` holds the same. nixidae/nixidae#1923.
+
+``writtenAt`` is ``NULL`` until the object holds the id: a start that finds it ``NULL`` puts the object again, so a
+crash between the row and the object refuses no later start."""
 BUILD_ACCESS_TABLE = f"{TABLE_PREFIX}BuildAccess"
 """When each store path was last named as a build input.
 
@@ -508,6 +513,18 @@ MIGRATIONS: tuple[Migration, ...] = (
             f"CREATE TABLE IF NOT EXISTS {OPTIMISE_QUEUE_TABLE} (path TEXT PRIMARY KEY, queuedAt INTEGER NOT NULL)",
         ),
         creates=(OPTIMISE_QUEUE_TABLE,),
+    ),
+    Migration(
+        version=21,
+        name="bucket-id",
+        statements=(
+            f"CREATE TABLE IF NOT EXISTS {BUCKET_ID_TABLE} ("
+            "id INTEGER PRIMARY KEY CHECK (id = 1), "
+            "bucketId TEXT NOT NULL, "
+            "writtenAt INTEGER"
+            ")",
+        ),
+        creates=(BUCKET_ID_TABLE,),
     ),
 )
 

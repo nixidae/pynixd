@@ -22,7 +22,7 @@ from nix_daemon_protocol.constants import FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.realisation import Realisation
 from nix_daemon_protocol.unkeyed_realisation import UnkeyedRealisation
 from pynixd_store import unclean
-from pynixd_store.bucket_content import BucketContent
+from pynixd_store.bucket_content import BucketContent, BucketFault, ForeignBucket
 from pynixd_store.collect import LinksCleanup
 from pynixd_store.create_store import check_read_only_store, open_local_store
 from pynixd_store.database import DatabaseError
@@ -1079,6 +1079,7 @@ class EngineStore(Store):
                     " would free nothing: run the newer pynixd, or roll the schema back as that release's upgrade"
                     " notes say (nixidae/nixidae#2195)"
                 )
+            await self._claim_bucket()
             lower = self.engine.lower
             if lower is not None and self.engine.db.active:
                 if await lower.open():
@@ -1110,6 +1111,32 @@ class EngineStore(Store):
         sandbox = self.sandbox_builder
         if sandbox is not None and self._probes_own_builder():
             self.host.feature_matrix = await sandbox.probe()
+
+    async def _claim_bucket(self) -> None:
+        """Refuse a bucket this catalog did not write, before anything writes or deletes in it (nixidae/nixidae#1923).
+
+        A bucket that cannot answer refuses the start too (maintainer, 2026-12-26): systemd or Kubernetes starts
+        pynixd again, and no write meets a bucket nobody checked.
+        """
+        content = self.engine.content
+        if not isinstance(content, BucketContent) or not self.engine.db.active:
+            return
+        writable = self.engine.writes and self.engine.writable and not self.storage.read_only
+        try:
+            await content.claim(writable=writable)
+        except ForeignBucket:
+            await self._refuse_database()
+            raise
+        except (BucketFault, DatabaseError) as exc:
+            await self._refuse_database()
+            raise PynixdError(
+                f"store {self.store_id}: pynixd does not start on a bucket it has not checked, and the check of"
+                f" its id failed: {exc} (nixidae/nixidae#1923)"
+            ) from exc
+
+    async def _refuse_database(self) -> None:
+        await self.engine.db.close()
+        self.engine.db = LocalStoreDB.inactive(self.layout)
 
     def _share_bucket_locks(self) -> None:
         """A second pynixd on this bucket, during a hand-over, waits for the path locks of this one (nixidae/nixidae#2154)."""

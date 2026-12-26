@@ -25,6 +25,7 @@ from pynixd.store import S3BinaryCacheStore
 from pynixd.store.bucket_store import BucketStore
 from pynixd.store.s3_upload import MIN_PART
 from pynixd_store.add import AddError
+from pynixd_store.bucket_content import ID_OBJECT
 from pynixd_store.collect import GCOptions, GCSettings
 from pynixd_store.nar_fs import dump_path
 from pynixd_store.payload import Nar
@@ -116,7 +117,8 @@ async def test_a_bucket_store_on_s3(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                     GCOptions(GCAction.DELETE_DEAD), settings=GCSettings(), report=_say_nothing
                 )
                 assert results.paths == {small, big}
-                assert {name async for name in cache.bucket.names()} == {"nix-cache-info"}
+                # The id stays with the bucket for as long as its catalog does (nixidae/nixidae#1923).
+                assert {name async for name in cache.bucket.names()} == {"nix-cache-info", ID_OBJECT}
 
 
 async def test_a_build_log_goes_to_the_s3_bucket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,7 +144,7 @@ async def test_a_build_log_goes_to_the_s3_bucket(tmp_path: Path, monkeypatch: py
             second = await cache._get_file(f"log/{drv}")  # noqa: SLF001 -- the reader `nix log` goes through
             names = {name async for name in cache.bucket.names()}
     assert (first, second) == ("building\ndone\n", "again\n")
-    assert names == {"nix-cache-info", f"log/{drv}"}
+    assert names == {"nix-cache-info", ID_OBJECT, f"log/{drv}"}
     assert not any((tmp_path / "central").rglob("*.bz2"))
 
 

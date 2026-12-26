@@ -26,9 +26,10 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import secrets
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Final, NamedTuple, Protocol
 
 import anyio
 import anyio.to_thread
@@ -46,6 +47,7 @@ from .errors import (
     BucketFault as BucketFault,
     BucketObjectDamaged,
     BucketObjectGone,
+    ForeignBucket as ForeignBucket,
     NoFiles as NoFiles,
     NotARegularFile,
 )
@@ -62,6 +64,7 @@ if TYPE_CHECKING:
 
     from nix_daemon_protocol.signature import Signature
 
+    from .bucket_id_tables import CatalogId
     from .content import PutOptions
     from .drv_parser import Derivation
     from .engine import Report
@@ -71,6 +74,9 @@ if TYPE_CHECKING:
     from .store_layout import StoreLayout
 
 log = structlog.get_logger(__name__)
+
+ID_OBJECT: Final = "pynixd-store-id"
+"""The bucket's object that holds the id its catalog keeps in ``PynixdBucketId`` (nixidae/nixidae#1923)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +153,14 @@ class NarBucket(Protocol):
         """Whether object *name* is there now; :exc:`BucketFault` when the bucket cannot say."""
         ...
 
+    async def read_file(self, name: str) -> str | None:
+        """The text of object *name*; ``None`` when the bucket answers it has none, :exc:`BucketFault` when it cannot say."""
+        ...
+
+    async def put_file(self, name: str, text: str) -> None:
+        """Put *text* as object *name*, whole or not at all."""
+        ...
+
     def listing(self) -> AsyncGenerator[Listed]:
         """Every object in the bucket."""
         ...
@@ -168,6 +182,17 @@ class BucketLease(Protocol):
     def bucket_seconds(self) -> float: ...
 
     def remaining(self) -> float: ...
+
+
+def foreign(catalog: CatalogId | None, held: str | None) -> bool:
+    """Whether a catalog that holds *catalog* belongs to a bucket whose :data:`ID_OBJECT` holds *held*.
+
+    A catalog with no id adopts any bucket: each store from before the id is such a catalog. An id the object never
+    held refuses only another id, so a crash between the row and the object does not lock the store out.
+    """
+    if catalog is None or held == catalog.bucket_id:
+        return False
+    return catalog.written or held is not None
 
 
 def epoch_key(url: str, epoch: int) -> str:
@@ -231,6 +256,40 @@ class BucketContent(Attached):
         url = self.bucket.nar_object(info)
         epoch = None if self.lease is None else self.lease.taken
         return url if epoch is None else epoch_key(url, epoch)
+
+    async def claim(self, *, writable: bool) -> None:
+        """Check that the catalog wrote this bucket, before the store writes or deletes in it; adopt it when *writable*.
+
+        Raises :exc:`ForeignBucket` when the two do not belong together, and :exc:`BucketFault` when the bucket cannot
+        say. During a hand-over two processes claim at once: the catalog decides the id, and each puts that one.
+        """
+        db = self.engine.db
+        catalog = await db.bucket_id.find()
+        held = await self._held_id()
+        if writable and not foreign(catalog, held) and (catalog is None or not catalog.written):
+            # The insert is a no-op when a row is there: the first process to propose decides.
+            catalog = await db.bucket_id.intend(held or secrets.token_hex(16))
+            # The row may be another process's, which put the object since this one read it.
+            held = await self._held_id()
+        if catalog is not None and foreign(catalog, held):
+            objects, _bytes = await db.bucket_nar.usage()
+            found = "is missing" if held is None else f"holds {held}"
+            raise ForeignBucket(
+                f"store {self._name}: the catalog names {objects} objects in a bucket it did not write: the catalog"
+                f" holds bucket id {catalog.bucket_id}, and the bucket's {ID_OBJECT} object {found}. Point the store"
+                " at the bucket this catalog wrote, or move the catalog away to start the store empty"
+                " (nixidae/nixidae#1923)"
+            )
+        if catalog is None or catalog.written or not writable:
+            return
+        if held is None:
+            await self.bucket.put_file(ID_OBJECT, f"{catalog.bucket_id}\n")
+        await db.bucket_id.written(catalog.bucket_id)
+        log.info("bucket_id_adopted", store=self._name, bucket_id=catalog.bucket_id, found=held is not None)
+
+    async def _held_id(self) -> str | None:
+        text = await self.bucket.read_file(ID_OBJECT)
+        return None if text is None else text.strip()
 
     async def stored(self, path: str) -> BucketNar | None:
         """The row of *path* when it names a stored object; ``None`` for no row, or for an add not yet stored."""
