@@ -54,8 +54,10 @@ The log names the reason in the event `handover_refused`:
 $ journalctl --unit pynixd --grep handover
 ```
 
-When a switch moves the socket, look if pynixd listens on the new one. The
-restart can end with no listener there (nixidae/nixidae#2126).
+The restart comes about one second after the switch, so the old pynixd still answers
+for that time. When the mode changes from `beside` to `replace`, the journal also shows
+`pynixd.socket: Socket service pynixd.service already active, refusing` and `Failed to
+listen`. That is normal: the restart starts the socket, and the switch succeeds.
 
 `systemctl restart pynixd` always restarts. A build in nix-daemon stops when the
 switch changes nix-daemon.
