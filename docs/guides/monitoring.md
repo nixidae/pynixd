@@ -101,7 +101,8 @@ count too.
 files it can be more than a minute. Set `stores.local.deferred_optimise = true` on a
 builder that manages its store, or `deferred_optimise = true` in a
 [pool](cloud-builders.md), and pynixd links the files after the build answers. Until then
-they take their full size on the disk. This is an experiment.
+they take their full size on the disk. The pass waits while a build runs, so on a busy
+builder the files stay unlinked for longer. This is an experiment.
 `pynixd state --federated --section stores` shows the pass of each builder.
 
 ## The log
@@ -113,3 +114,16 @@ $ journalctl --unit pynixd
 Each line is one event with its fields. The default level is `WARNING`. `INFO`
 shows each build and each connection. To drop some of the events, name a filter in
 Python with [`plugins`](../settings.md).
+
+### When the store database is locked
+
+One writer at a time can change the SQLite database of the store. Two events, both at
+the level `WARNING`, say who keeps the others out:
+
+| event | means |
+| --- | --- |
+| `db_write_lock_held` | a transaction of pynixd held the lock for more than a second. `holder` names it, and `held_s` is the time |
+| `db_write_lock_timeout` | `writer` waited `waited_s` seconds and did not get the lock. `holder` names the transaction of pynixd that has it, or the process ID and the command of a program outside pynixd |
+
+To register a path, pynixd tries again for up to an hour, as Nix does. So a line
+`db_write_lock_timeout` does not mean that a build failed.
