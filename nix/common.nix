@@ -58,7 +58,10 @@ in
         store directly for a user who can write it, so root's `nix`
         reaches neither daemon unless it passes `--store daemon`. When the
         machine's store has its database on PostgreSQL, the module sets
-        `store = daemon`, and root's `nix` uses the daemon too.
+        `store = daemon`, and root's `nix` uses the daemon too. Such a
+        store needs `replace`: in `beside`, nix-daemon reads
+        `store = daemon` too and connects to itself, so the module refuses
+        it.
 
         For the machine's store at `/`, pynixd builds nothing itself in
         either mode: every build and every write to that store goes to

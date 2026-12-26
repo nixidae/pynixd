@@ -970,6 +970,43 @@ let
         grep -q '${pkgs.cowsay}' err
         touch $out
       '';
+    # A machine store on PostgreSQL needs `mode = "replace"`
+    # (nixidae/nixidae#2227); a store under another root does not.
+    nixosAssertions =
+      let
+        failed =
+          mode: local:
+          map (a: a.message) (
+            # A bare system fails NixOS's own assertions too: no file systems.
+            lib.filter (a: !a.assertion && lib.hasPrefix "services.pynixd" a.message)
+              (pkgs.nixos {
+                imports = [ ./nix/nixos ];
+                system.stateVersion = lib.trivial.release;
+                services.pynixd = {
+                  enable = true;
+                  inherit mode package;
+                  settings.stores.local = local;
+                };
+              }).config.assertions
+          );
+        postgres.conninfo = "host=db dbname=store";
+        refused = failed "beside" { inherit postgres; };
+        cases = {
+          beside = refused != [ ] && lib.hasInfix "mode = \"replace\"" (lib.head refused);
+          replace = failed "replace" { inherit postgres; } == [ ];
+          relocated =
+            failed "beside" {
+              inherit postgres;
+              store_path = "/var/lib/pynixd-ha";
+            } == [ ];
+          sqlite = failed "beside" { } == [ ];
+        };
+        wrong = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
+      in
+      if wrong == [ ] then
+        pkgs.runCommand "pynixd-check-nixos-assertions" { } "touch $out"
+      else
+        throw "checks.nixosAssertions: wrong in ${lib.concatStringsSep ", " wrong}";
     format = mkCheck "format" [ pkgs.ruff ] "ruff format --check .";
     # The Containerfile builder's unit tests run in its build.
     containerfile = containerfileBuilder;

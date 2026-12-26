@@ -63,6 +63,14 @@ in
   # whether or not the service was enabled. A module that does something when
   # it is disabled is a module that cannot be imported and left alone.
   config = lib.mkIf cfg.enable {
+    # `store = daemon` below reaches every Nix on the machine. In `beside`
+    # nix-daemon.service reads it too, and connects to its own socket.
+    assertions = [
+      {
+        assertion = replace || !onServer;
+        message = ''services.pynixd: the machine's store has its database on PostgreSQL (settings.stores.local.postgres), so it needs mode = "replace". In "beside", nix-daemon reads store = daemon and connects to itself.'';
+      }
+    ];
     services.pynixd.settings = common.settingsDefaultsFor cfg // {
       # `pynixd handover`, the reload below, takes the listeners through it.
       handover_path = lib.mkDefault "/run/pynixd/handover.sock";
