@@ -485,6 +485,7 @@ class EngineWrites:
         censor: bool = False,
         links: LinksCleanup = LinksCleanup.SWEEP,
         on_delete: OnDelete | None = None,
+        spare_asked: bool = False,
     ) -> CollectGarbageResponse:
         """CollectGarbage (op 20): ``LocalStore::collectGarbage``. The handler has refused what Nix refuses.
 
@@ -502,6 +503,7 @@ class EngineWrites:
             censor=censor,
             links=links,
             on_delete=on_delete,
+            spare_asked=spare_asked,
         )
         results = await self.engine.collect_garbage(
             options,
@@ -684,9 +686,10 @@ class RelayWrites:
         censor: bool = False,
         links: LinksCleanup = LinksCleanup.SWEEP,
         on_delete: OnDelete | None = None,
+        spare_asked: bool = False,
     ) -> CollectGarbageResponse:
-        """CollectGarbage (op 20). The daemon always sweeps and names no size per path, so *links* and
-        *on_delete* have no effect here."""
+        """CollectGarbage (op 20). The daemon always sweeps, names no size per path and knows no client of
+        pynixd, so *links*, *on_delete* and *spare_asked* have no effect here."""
         return await self.daemon.collect_garbage(request)
 
     async def import_nar(

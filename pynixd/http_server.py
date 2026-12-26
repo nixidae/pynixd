@@ -45,6 +45,7 @@ from pynixd_store.store_path import StorePath
 
 from . import metrics
 from .store.abilities import NarHashIndex
+from .store.base import for_client
 from .store.engine_store import write_router
 
 if TYPE_CHECKING:
@@ -610,7 +611,8 @@ class PynixdHttpServer:
         return None if found is None else StorePath(str(found))
 
     async def get_path_info(self, path: StorePath) -> ValidPathInfo | None:
-        return await self.store.query_path_info(path)
+        with for_client():
+            return await self.store.query_path_info(path)
 
     # ── Lifecycle ─────────────────────────────────────────────────────
 

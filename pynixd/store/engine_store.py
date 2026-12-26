@@ -44,9 +44,9 @@ from ..serde import DrvOutput, StorePath
 from ..session import current, detached
 from ..write_router import Dump, EngineWrites, RelayWrites, StoreWrites, Write, WriteClient
 from .abilities import DeadDeleted
-from .base import Store, marking
+from .base import Store, answers_client, marking
 from .daemon_writes import DaemonWrites
-from .marks import referenced_paths
+from .marks import TELLS_OF_PATHS, referenced_paths, told_paths
 from .nar_reader import NarReader
 from .no_daemon import NoDaemonStore
 from .sandbox_builder import input_rejected
@@ -365,7 +365,7 @@ class EngineStore(Store):
         return await self.engine.query_valid_derivers(str(path))
 
     def garbage_planner(self) -> GarbagePlanner:
-        return GarbagePlanner(self.layout, self.db)
+        return GarbagePlanner(self.layout, self.db, asked=self.engine.asked)
 
     async def query_closure_sizes(self, paths: Iterable[StorePath]) -> dict[StorePath, int]:
         """From the database alone: a placement asks once per build, and needs no info but the size."""
@@ -739,7 +739,7 @@ class EngineStore(Store):
             raise ValueError("an empty DELETE_DEAD is the whole store")
         whole = False
         try:
-            response = await self._collect_named(paths, on_delete)
+            response = await self._collect_named(paths, on_delete, spare_asked=True)
             whole = True
             result = DeadDeleted(frozenset(str(path) for path in response.paths_deleted), response.bytes_freed, False)
         except (PynixdError, DatabaseError):
@@ -755,7 +755,9 @@ class EngineStore(Store):
         await self._delete_leftovers()
         return result
 
-    async def _collect_named(self, paths: list[str], on_delete: OnDelete | None = None) -> CollectGarbageResponse:
+    async def _collect_named(
+        self, paths: list[str], on_delete: OnDelete | None = None, *, spare_asked: bool = False
+    ) -> CollectGarbageResponse:
         """One DELETE_DEAD of *paths*, its links pruned as the paths die."""
         request = CollectGarbageRequest(
             action=GCAction.DELETE_DEAD,
@@ -767,7 +769,9 @@ class EngineStore(Store):
             obsolete2=0,
             obsolete3=0,
         ).with_both_shapes()
-        return await self.router.collect_garbage(request, links=LinksCleanup.DYING, on_delete=on_delete)
+        return await self.router.collect_garbage(
+            request, links=LinksCleanup.DYING, on_delete=on_delete, spare_asked=spare_asked
+        )
 
     async def _delete_leftovers(self) -> None:
         """Delete what stopped collections left on disk, at most :data:`_LEFTOVERS_PER_PASS`, one collection each.
@@ -969,6 +973,19 @@ class EngineStore(Store):
         """
         if mark and marking():
             self.db.mark_paths(referenced_paths(request))
+        if answers_client() and isinstance(request, TELLS_OF_PATHS):
+            return await self._tell(request, suppress_last=suppress_last, skip_probe=skip_probe)
+        return await self._execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
+
+    async def _tell(self, request: WireRequest, *, suppress_last: bool, skip_probe: bool) -> Any:
+        """:meth:`_execute`, with each path the client is told of held against a policy pass (:mod:`pynixd_store.asked`)."""
+        paths = referenced_paths(request)
+        noted = await self.engine.asked.note(paths)
+        response = await self._execute(request, suppress_last=suppress_last, skip_probe=skip_probe)
+        self.engine.asked.forget(paths - told_paths(request, response), noted)
+        return response
+
+    async def _execute(self, request: WireRequest, *, suppress_last: bool, skip_probe: bool) -> Any:
         host = self.host
         if (extended := self.EXTENDED.get(request.op)) is not None:
             if not skip_probe:

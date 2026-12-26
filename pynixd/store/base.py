@@ -96,6 +96,28 @@ def marking() -> bool:
     return not _UNMARKED.get()
 
 
+_FOR_CLIENT: ContextVar[bool] = ContextVar("pynixd_store_for_client", default=False)
+
+
+@contextlib.contextmanager
+def for_client() -> Iterator[None]:
+    """The store calls in this block answer a client, which can copy a path that they name as valid.
+
+    A policy pass keeps such a path for a time (:mod:`pynixd_store.asked`). Not every call: pynixd asks its own store
+    about each path that it builds or imports, and a pass on a full disk must be able to delete those.
+    """
+    token = _FOR_CLIENT.set(True)
+    try:
+        yield
+    finally:
+        _FOR_CLIENT.reset(token)
+
+
+def answers_client() -> bool:
+    """Whether a store call now answers a client (:func:`for_client`)."""
+    return _FOR_CLIENT.get()
+
+
 def _answered[R: WireResponse](response: R) -> R:
     """*response*, or the daemon's error as :exc:`BackendError`.
 

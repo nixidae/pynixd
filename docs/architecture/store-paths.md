@@ -110,6 +110,11 @@ A client can ask for a new temporary root while the collector runs. pynixd then
 tells the collector directly, and waits for its answer. So a path is either held or
 deleted, and never deleted after the client was told that it is held.
 
+A client that substitutes from pynixd asks for no temporary root. It asks whether a path is
+valid, and copies it later. So the collections that pynixd starts by its own rules keep each
+path that a client was told of in the last 15 minutes, with what the path refers to.
+They look again just before each delete. The other collections do as Nix does, and delete it.
+
 There are three ways to start a collection. `min-free` and `max-free` are settings
 in `nix.conf`, and `min-free` is off by default.
 
@@ -155,6 +160,7 @@ with `gc_allow_execute`.
 | Read over HTTP | `pynixd/http_server.py` | `PynixdHttpServer.handle_narinfo`, `PynixdHttpServer.handle_nar` |
 | The outputs that a builder still has | `pynixd/context.py` | `PynixdContext.output_locations` |
 | Delete | `pynixd-store/src/pynixd_store/collector.py` | `Collection` |
+| Keep what a client was told of | `pynixd-store/src/pynixd_store/asked.py` | `AskedPaths` |
 | Delete: a root that arrives late | `pynixd-store/src/pynixd_store/collect.py` | `RootsServer` |
 | Delete when the disk is nearly full | `pynixd-store/src/pynixd_store/autogc.py` | `AutoGC` |
 | Delete by last use | `pynixd/gc.py` | `Collector` |

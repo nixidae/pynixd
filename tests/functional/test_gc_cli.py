@@ -14,12 +14,16 @@ import pytest
 from nix_daemon_protocol.ids import StoreId
 from pynixd import Server
 from pynixd.cli import gc as gc_cli, state as state_cli
+from pynixd.gc import Collector
 from pynixd.store import local_store_for
 from pynixd_store.gc import GarbagePlanner
-from tests.conftest import NIX_BIN, make_test_spec, run_subproc
+from tests.conftest import CLIENT_BIN, NIX_BIN, make_test_spec, run_subproc
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from pynixd.daemon_extensions import PynixdCollectGarbageResponse
+    from pynixd.gc import _Job
 
 CAPACITY = 100 << 20
 OVER = 60 << 20
@@ -101,3 +105,25 @@ async def test_an_execute_takes_what_the_dry_run_foretold(socket: Path, capsys: 
     assert state["running"] == []
     assert state["last"]["paths"] == 3
     assert state["target_percent"] == 50
+
+
+async def test_a_path_a_client_asked_about_after_the_plan_can_still_be_copied(
+    socket: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A substituting client reads the path info, and copies later: a pass between the two leaves the path (nixidae/nixidae#2219)."""
+    uri = f"unix://{socket}"
+    delete = Collector._delete
+    asked: list[str] = []
+
+    async def asked_first(self: Collector, batch: list[str], job: _Job) -> PynixdCollectGarbageResponse:
+        if not asked:
+            asked.append(batch[-1])
+            await run_subproc([CLIENT_BIN, "path-info", "--store", uri, batch[-1]], verbose=False)
+        return await delete(self, batch, job)
+
+    monkeypatch.setattr(Collector, "_delete", asked_first)
+    await _gc(socket, execute=True)
+
+    # Three paths bring the disk under its target: the pass kept one of its three, and took the fourth in its place.
+    assert json.loads(capsys.readouterr().out)["paths"] == 3
+    await run_subproc([CLIENT_BIN, "path-info", "--store", uri, asked[0]], verbose=False)

@@ -69,6 +69,8 @@ class GCOptions:
     #: An untrusted client: a refusal names no runtime or temporary root (``daemon.cc:807`` of Determinate v3.24.0).
     censor: bool = False
     links: LinksCleanup = LinksCleanup.SWEEP
+    #: Keep what a client was told of a short time ago (:mod:`asked`): a policy pass, not a user's request.
+    spare_asked: bool = False
     #: Gets each deleted path and the bytes counted for it, in place of a ``deleting`` line per path.
     on_delete: OnDelete | None = None
 

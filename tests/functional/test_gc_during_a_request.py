@@ -20,6 +20,7 @@ from pynixd.gc import Collector
 from pynixd.goals.ensure import EnsureDerivedPathGoal
 from pynixd.goals.requests import BuildPathsWithResultsGoal
 from pynixd.store import local_store_for
+from pynixd.store.engine_store import EngineStore
 from tests._conftest.constants import SESSION_NIX_CONFIG
 from tests._conftest.nix_config import for_dynamic_derivations, host_daemon_substituters
 from tests.conftest import CLIENT_BIN, TEST_NIX, make_test_spec, run_subproc
@@ -54,6 +55,10 @@ async def _pressed(tmp_path: Path) -> AsyncIterator[tuple[Server, str]]:
         stores={StoreId("local"): local_store_for(spec)}, unix_path=socket, ssh_port=None, http_port=None
     ) as server:
         _freeze_tracker(server)
+        # The client asked about every path here a moment ago. That hold would hide a missing root.
+        local = server.ctx.local_store
+        assert isinstance(local, EngineStore)
+        local.engine.asked.hold_seconds = 0
         yield server, f"unix://{socket}?root={store}"
 
 

@@ -22,6 +22,7 @@ import pytest
 from nix_daemon_protocol.protocol import GCAction, Verbosity
 from pynixd.store.engine_store import EngineStore
 from pynixd_store import collect, collector, verify
+from pynixd_store.asked import AskedPaths
 from pynixd_store.collect import (
     SYNC_AFTER_LOCK,
     SYNC_AFTER_ROOTS,
@@ -761,6 +762,83 @@ async def test_a_root_that_comes_in_the_middle_of_a_closure_keeps_what_it_needs(
         assert store.real(path).exists()
 
 
+@pytest.mark.parametrize("spare_asked", [True, False])
+async def test_a_path_asked_about_in_the_middle_of_a_closure_keeps_what_it_needs(
+    tmp_path: Path, *, spare_asked: bool
+) -> None:
+    """The walk from A found all three dead, and C is gone when a client asks about B: a policy pass keeps B and its
+    reference A.
+
+    A collection that a user asks for deletes all three, as Nix's does.
+    """
+    store = _Store(tmp_path)
+    store.add(A)
+    store.add(B, refs=(A,))
+    store.add(C, refs=(B,))
+    lines = _Lines()
+
+    async with _engine(store) as engine:
+
+        async def report(level: Verbosity, text: str) -> None:
+            await lines.report(level, text)
+            if text == f"deleting '{C}'":
+                await engine.asked.note({B})
+
+        options = GCOptions(GCAction.DELETE_DEAD, paths=frozenset({A, B, C}), spare_asked=spare_asked)
+        results = await engine.collect_garbage(options, settings=GCSettings(), report=report)
+
+    assert results.paths == ({C} if spare_asked else {A, B, C})
+    assert store.valid(A) == store.valid(B) == spare_asked
+    assert lines.at(Verbosity.ERROR) == []
+
+
+async def test_a_path_asked_about_before_the_pass_keeps_only_what_it_needs(tmp_path: Path) -> None:
+    store = _Store(tmp_path)
+    store.add(C)
+    store.add(B, refs=(C,))
+    store.add(A, refs=(B,))
+    async with _engine(store) as engine:
+        await engine.asked.note({B})
+        options = GCOptions(GCAction.DELETE_DEAD, paths=frozenset({A, B, C}), spare_asked=True)
+        results = await engine.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
+
+    assert results.paths == {A}
+
+
+async def test_an_answer_waits_for_the_delete_of_its_path() -> None:
+    asked = AskedPaths()
+    answered: list[str] = []
+
+    async def ask(path: str) -> None:
+        await asked.note({path})
+        answered.append(path)
+
+    async with anyio.create_task_group() as tg:
+        with asked.deleting(A):
+            tg.start_soon(ask, A)
+            tg.start_soon(ask, B)
+            await anyio.wait_all_tasks_blocked()
+            assert answered == [B]
+    assert answered == [B, A]
+
+
+async def test_an_answer_holds_its_path_for_a_bounded_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1000.0
+    monkeypatch.setattr("pynixd_store.asked.time.monotonic", lambda: now)
+    asked = AskedPaths(hold_seconds=10)
+    await asked.note({A})
+    noted = await asked.note({C})
+    asked.forget({C}, noted)
+    assert not asked.holds(C)
+    asked.forget({A}, noted - 1)
+    now += 9
+    assert asked.holds(A)
+    now += 1
+    assert not asked.holds(A)
+    await asked.note({B})
+    assert set(asked._at) == {B}
+
+
 async def test_a_dead_named_path_with_an_unnamed_referrer_stays(tmp_path: Path) -> None:
     """What a policy pass sends: `DELETE_DEAD` of named paths. The referrer is dead too, and nobody named it."""
     store = _Store(tmp_path)
@@ -967,9 +1045,13 @@ class _Policy:
     def forget_path_info(self, _path: str) -> None:
         pass
 
-    async def collect_garbage(self, request: Any, *, links: LinksCleanup, on_delete: Any) -> SimpleNamespace:
+    async def collect_garbage(
+        self, request: Any, *, links: LinksCleanup, on_delete: Any, spare_asked: bool
+    ) -> SimpleNamespace:
         paths = frozenset(str(path) for path in request.gc_paths.paths)
-        options = GCOptions(GCAction.DELETE_DEAD, paths=paths, links=links, on_delete=on_delete)
+        options = GCOptions(
+            GCAction.DELETE_DEAD, paths=paths, links=links, on_delete=on_delete, spare_asked=spare_asked
+        )
         results = await self.engine.collect_garbage(options, settings=GCSettings(), report=_Lines().report)
         return SimpleNamespace(paths_deleted=results.paths, bytes_freed=results.bytes_freed)
 

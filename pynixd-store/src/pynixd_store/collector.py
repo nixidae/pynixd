@@ -299,11 +299,20 @@ class Collection:
                     self.alive.add(start)
                     await self._mark_alive(path)
                     return
+                if self._spares(path):
+                    await self.report(Verbosity.DEBUG, f"cannot delete '{path}' because a client asked for it")
+                    self.alive.add(start)
+                    await self._mark_alive(path)
+                    return
                 if await self.engine.is_valid_path_uncached(path):
                     await self._visit_edges(path, enqueue)
             await self._delete_closure(set(visited))
         finally:
             await self.server.release()
+
+    def _spares(self, path: str) -> bool:
+        """A client was told of *path* a short time ago, and this collection keeps such a path."""
+        return self.options.spare_asked and self.engine.asked.holds(path)
 
     async def _visit_edges(self, path: str, enqueue: Callable[[str], None]) -> None:
         if path not in self.referrers:
@@ -331,7 +340,8 @@ class Collection:
         # A closure of thousands of referrers sorted on the loop stalled it 2.7 s (nixidae/nixidae#1655).
         ordered = await anyio.to_thread.run_sync(collect.topo_sort_paths, visited, references)
         for path in ordered:
-            if path in self.dead:
+            # Alive: a referrer that this loop kept needs it.
+            if path in self.dead or path in self.alive:
                 continue
             self.dead.add(path)
             if not self.deletes:
@@ -343,9 +353,17 @@ class Collection:
                 )
                 await self._mark_alive(path)
                 continue
+            if self._spares(path):
+                await self.server.release()
+                await self.report(
+                    Verbosity.DEBUG, f"not deleting '{path}' because a client asked for it after initial scan"
+                )
+                await self._mark_alive(path)
+                continue
             try:
                 try:
-                    await self._invalidate_path_checked(path)
+                    with self.engine.asked.deleting(path):
+                        await self._invalidate_path_checked(path)
                     await self._delete_from_store(_base_name(path), known=True)
                     self.referrers.pop(path, None)
                 except PathInUse as exc:

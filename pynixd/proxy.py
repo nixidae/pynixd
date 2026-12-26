@@ -70,6 +70,7 @@ from .serde.protocol import OptTrusted, Verbosity
 from .service import StoreService, served
 from .session import Session, entered
 from .store.abilities import Ability, IndexedStore, Unsupported, WritableStore, require
+from .store.base import for_client
 from .store.engine_store import delta_sink, delta_source
 from .tracing import NO_OP_TRACE, OpTrace, SessionIdentity
 from .wire import UnixNixReader
@@ -825,7 +826,8 @@ class DaemonProxy:
 
         local_resp: WireResponse | None = None
         try:
-            local_resp = await self.local_store.execute(request)
+            with for_client():
+                local_resp = await self.local_store.execute(request)
             mapped_resp = await self._mapped_output_response(request, local_resp)
             if mapped_resp is not None:
                 return mapped_resp

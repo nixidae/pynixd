@@ -143,7 +143,7 @@ async def test_a_collection_that_stops_reports_what_went(tmp_path: Path, monkeyp
 
     assert {str(path) for path in resp.store_paths} == {B}
     assert "the collection stopped at an error; the next pass takes what it left" in _texts(resp)
-    assert "kept 1 paths that a root or a referrer still needs" in _texts(resp)
+    assert "kept 1 paths that a root, a referrer or a client still needs" in _texts(resp)
 
 
 class _Tier:

@@ -164,7 +164,8 @@ class PolicyGcStore(GcStore):
         """Nix's ``DELETE_DEAD`` within *paths*: each one no root, temporary root or unnamed referrer needs.
 
         One collection for all of *paths*: the lock, the roots socket and the walk of the roots once. A path
-        that something still needs stays, where ``DELETE_SPECIFIC`` would refuse the whole request.
+        that something still needs stays, where ``DELETE_SPECIFIC`` would refuse the whole request. So does a
+        path that a client was told of a short time ago (:mod:`pynixd_store.asked`).
         *on_delete* gets each path once it is gone, and the client then gets no line per path.
         """
 

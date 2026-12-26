@@ -24,6 +24,7 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 
 from . import add, collect, manifest, nar_fs, optimise, register, roots, verify
 from .active_builds import ActiveBuilds
+from .asked import AskedPaths
 from .collector import Collection
 from .content import DiskContent, PutOptions, dump_tree
 from .content_address import parse_any_sha256
@@ -117,6 +118,8 @@ class StoreEngine:
         self.optimiser: DeferredOptimiser | None = None
         #: The builds of pynixd's own builder that run now (``QueryActiveBuilds``, op 48).
         self.active_builds = ActiveBuilds()
+        #: What clients were told of a short time ago (:attr:`GCOptions.spare_asked <collect.GCOptions>`).
+        self.asked = AskedPaths()
 
     @property
     def name(self) -> str:

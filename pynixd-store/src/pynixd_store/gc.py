@@ -27,6 +27,7 @@ from .local_store_db import LocalStoreDB
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
 
+    from .asked import AskedPaths
     from .builder.plugin import Reclaimable
     from .collect import GCSettings
     from .store_layout import StoreLayout
@@ -264,9 +265,10 @@ class GarbagePlanner:
     as unknown. *db* is a :class:`LocalStoreDB` or anything with the same queries.
     """
 
-    def __init__(self, layout: StoreLayout | None, db: Any) -> None:
+    def __init__(self, layout: StoreLayout | None, db: Any, *, asked: AskedPaths | None = None) -> None:
         self.layout = layout
         self.db = db
+        self.asked = asked
 
     #: Whether :meth:`usage` is a reading of this machine's disk, which builds here share.
     on_disk = True
@@ -302,6 +304,10 @@ class GarbagePlanner:
         if not isinstance(db, LocalStoreDB) or not db.active or not db.schema.usable:
             return None
         return db
+
+    def asked_paths(self) -> set[str]:
+        """What clients were told of a short time ago (:mod:`asked`), which a pass keeps."""
+        return set() if self.asked is None else self.asked.held()
 
     def volatile_roots(self) -> set[str]:
         """The living roots, read synchronously for a worker thread.

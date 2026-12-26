@@ -18,6 +18,9 @@ A path goes only if both are true:
 - nobody named it for `gc_max_age` seconds, or the disk is over
   `gc_target_usage`.
 
+A path stays when a client asked for it in the last 15 minutes and pynixd said that it is
+there, also when the disk is over the target. The client can be about to copy it.
+
 Large paths that waited for a long time go first: the order is the size
 multiplied by the idle time. A path cannot go before the paths that refer to it,
 so it takes them along, and a pass counts their size too.

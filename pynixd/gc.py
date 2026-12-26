@@ -480,7 +480,8 @@ class Collector:
         job.run.enter(GCPhase.PLANNING)
         await job.say("planning: reading the roots and the store database")
         volatile = await run_sync(self.planner().volatile_roots)
-        vetoed = await self._veto_closure(volatile)
+        # The asked paths too, not only at the delete: a pass that plans them frees too little, and stops over its target.
+        vetoed = await self._veto_closure(volatile | self.planner().asked_paths())
         if usage is None and target is not None:
             log.warning("gc_no_disk_usage")
         bound = (
@@ -1026,7 +1027,7 @@ class Collector:
         if result.failed:
             await job.say("the collection stopped at an error; the next pass takes what it left")
         if kept:
-            await job.say(f"kept {kept} paths that a root or a referrer still needs")
+            await job.say(f"kept {kept} paths that a root, a referrer or a client still needs")
         await job.say(f"deleted {len(deleted)} paths, {freed} bytes freed")
         return PynixdCollectGarbageResponse(store_paths={StorePath(p) for p in deleted}, bytes=freed)
 

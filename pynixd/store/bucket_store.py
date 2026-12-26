@@ -46,4 +46,6 @@ class BucketStore(
         self.post_build_hook: PostBuildHook = PostBuildHook(self, spec)
 
     def garbage_planner(self) -> BucketPlanner:
-        return BucketPlanner(self.layout, self.db, capacity=self.bucket_capacity, meter=self.meter)
+        return BucketPlanner(
+            self.layout, self.db, capacity=self.bucket_capacity, meter=self.meter, asked=self.engine.asked
+        )

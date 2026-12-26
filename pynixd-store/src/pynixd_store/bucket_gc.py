@@ -19,6 +19,7 @@ from .sql.bucket_nar import OBJECT_BLOCK
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
+    from .asked import AskedPaths
     from .bucket_content import Listed, NarBucket
     from .bucket_nar_tables import HeldObject
     from .store_layout import StoreLayout
@@ -106,8 +107,9 @@ class BucketPlanner(GarbagePlanner):
         *,
         capacity: int | None,
         meter: BucketMeter,
+        asked: AskedPaths | None = None,
     ) -> None:
-        super().__init__(layout, db)
+        super().__init__(layout, db, asked=asked)
         self.capacity = capacity
         self.meter = meter
 
