@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from pynixd.execution import Answers, BuildConn, Builder, Pods, Sandbox, SandboxTarget, Streams, Talks
     from pynixd.serde import SetOptionsRequest
     from pynixd.service import StoreService
+    from pynixd.staging import Staged
     from pynixd_store.build_stats import BuildObservation, DerivationIdentity
     from pynixd_store.drv_parser import Derivation
 
@@ -243,10 +244,12 @@ class FakePods:
         self.raises = raises
         self.during = during
         self.pods: list[FakeStore] = []
+        self.staged: list[Staged | None] = []
 
     @contextlib.asynccontextmanager
-    async def pod_for(self, build: QueuedBuild) -> AsyncIterator[PodAttempt]:
+    async def pod_for(self, build: QueuedBuild, staged: Staged | None = None) -> AsyncIterator[PodAttempt]:
         del build
+        self.staged.append(staged)
         if self.raises is not None:
             raise self.raises
         pod = FakeStore(StoreId(f"{self.store_id}/pynixd-build-0"))

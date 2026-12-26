@@ -6,6 +6,7 @@ import contextlib
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
 import pytest
@@ -62,7 +63,14 @@ from pynixd.provisioning.kubernetes import (
     tolerates,
 )
 from pynixd.serde import BasicDerivation
-from pynixd.store.build_pod_parts import checked_result, farm_references, farm_text, runner_references
+from pynixd.staging import Staged
+from pynixd.store.build_pod_parts import (
+    FARM_ROOT_NAME,
+    checked_result,
+    farm_references,
+    farm_text,
+    runner_references,
+)
 from pynixd.store.build_pods import (
     BuildPodStore,
     PodAttempt,
@@ -74,7 +82,7 @@ from pynixd_store.memory_model import MemoryModel
 from tests._conftest.execution import queued
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterable
 
 OUT = "/nix/store/00000000000000000000000000000004-x"
 REALISED = "/nix/store/00000000000000000000000000000005-x"
@@ -370,6 +378,9 @@ def test_the_ranking_takes_the_fixed_cost_a_builder_learned() -> None:
     assert store_setup_seconds(builder, ranking) == 5.0
 
 
+async def _nothing(*_: object) -> None: ...
+
+
 class TestPodFor:
     """`PodBuilder.pod_for`: the pod of one build, from the size to the end of its attempt."""
 
@@ -407,6 +418,41 @@ class TestPodFor:
         assert (farm_root, depth, template) == (None, build.depth, "picked")
         assert one["size"].cores == build.cores_cap
         assert one["runner_root"] is None
+
+    @pytest.mark.anyio
+    async def test_a_deferred_input_is_imported_before_the_farm_refers_to_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The farm root is a path whose references are the inputs, and a store refuses a reference it lacks."""
+        clang = "/nix/store/11111111111111111111111111111111-clang"
+        valid: set[str] = set()
+
+        class Local:
+            engine = SimpleNamespace(temp_roots=lambda: SimpleNamespace(add=_nothing, close=_nothing))
+
+            async def add_text_to_store(self, name: str, _text: str, references: Iterable[str]) -> str:
+                if lacking := set(references) - valid:
+                    raise InfrastructureError(f"path {lacking} is not valid")
+                return f"/nix/store/{'0' * 32}-{name}"
+
+        class Imports(Staged):
+            async def into_local(self, paths: Iterable[StorePath], target: object = None) -> set[StorePath]:
+                assert target is None
+                valid.update(str(p) for p in paths)
+                return set()
+
+        asked: list[dict[str, Any]] = []
+        builder = self._builder(monkeypatch, asked)
+        monkeypatch.setattr(builder, "farm", Local())
+        monkeypatch.setattr(builder.pods.spec, "farm", object())
+        builder.pods.template_paths["picked"] = frozenset()
+        build = await queued(BuildQueue(), input_srcs=[clang])
+
+        async with builder.pod_for(build, Imports("x.drv", cast("Any", None), {}, None)):
+            pass
+
+        [one] = asked
+        assert one["args"][0] == f"/nix/store/{'0' * 32}-{FARM_ROOT_NAME}"
 
     @pytest.mark.anyio
     async def test_learns_the_fixed_cost_once_the_attempt_ends(self, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -230,11 +230,12 @@ class PodBuilder(Builder):
         return True
 
     @contextlib.asynccontextmanager
-    async def pod_for(self, build: QueuedBuild) -> AsyncIterator[PodAttempt]:
+    async def pod_for(self, build: QueuedBuild, staged: Staged | None = None) -> AsyncIterator[PodAttempt]:
         """A pod of its own for *build*, sized for it, once it registered at central (:meth:`BuildPodStore.attempt`).
 
-        The farm of the pod, if its template takes one, is rooted in :attr:`farm`'s store until the attempt ends. The fixed
-        cost is learned when the attempt ends without an error.
+        The farm of the pod, if its template takes one, is rooted in :attr:`farm`'s store until the attempt ends;
+        *staged* imports the build's deferred inputs for it. The fixed cost is learned when the attempt ends without
+        an error.
         """
         spec = self.pods.spec
         size = size_pod(
@@ -251,7 +252,7 @@ class PodBuilder(Builder):
         build.cores_cap, build.expected_peak_bytes = size.cores, size.memory_bytes
         async with contextlib.AsyncExitStack() as held:
             template = await self.pods.pick_template()
-            farm_root, runner_root = await self._farm_root(build, template, held)
+            farm_root, runner_root = await self._farm_root(build, template, held, staged)
             async with self.pods.attempt(
                 build.request,
                 farm_root,
@@ -265,19 +266,22 @@ class PodBuilder(Builder):
             self.learn_fixed(attempt.times)
 
     async def _farm_root(
-        self, build: QueuedBuild, template: str, held: contextlib.AsyncExitStack
+        self, build: QueuedBuild, template: str, held: contextlib.AsyncExitStack, staged: Staged | None
     ) -> tuple[str | None, str | None]:
         """The path the ``/nix`` of *template*'s pod is a farm of (:class:`BuildPodFarmSpec`), and for a runner template
         the path its runner's store is made of; both rooted until *held* closes.
 
         A node realises them from the local store while the pod waits for its volume, so they must outlive the
-        build.
+        build. The farm refers to each input, so every deferred one comes in first: a path whose reference is not
+        valid is refused.
         """
         if self.pods.spec.farm is None:
             return None, None
         if self.farm is None:
             raise InfrastructureError(f"{self.store_id}: a build pod's farm needs central's store to be pynixd's own")
         local = self.farm
+        if staged is not None:
+            await staged.into_local(StorePath(str(p)) for p in build.request.derivation.input_srcs)
         references = farm_references(build.request, self.pods.template_paths[template])
         runner_root = None
         if (runner := self.pods.runners.get(template)) is not None:

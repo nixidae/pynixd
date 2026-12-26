@@ -83,7 +83,9 @@ around every branch.
   then the push. Before the push, the local store imports only the deferred
   paths in the push set. A builder that holds everything costs no import.
 - **Build pod**: a remote build (`_build_remote(..., confined=True)`), so
-  as above.
+  as above. A pod whose `/nix` is a farm (`farm` of the store) reads its
+  inputs from the local store: `PodBuilder.pod_for` imports every deferred
+  one before it writes the farm's root, whose references they are.
 - **Local target** (a sandbox, the local daemon): the local store imports
   every deferred input before the build starts. The policy makes this rare:
   only when placement disagrees with the capability check.

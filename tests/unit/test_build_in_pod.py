@@ -69,6 +69,16 @@ async def test_a_pod_no_node_took_marks_the_build_and_counts_a_failure() -> None
 
 
 @pytest.mark.anyio
+async def test_the_pod_gets_the_staging_of_its_build() -> None:
+    """The pod's farm needs the deferred inputs (`PodBuilder.pod_for`)."""
+    pods = FakePods(PODS)
+    await _run(pods)
+
+    [staged] = pods.staged
+    assert staged is not None
+
+
+@pytest.mark.anyio
 async def test_a_disrupted_pod_queues_the_build_again_with_no_failure() -> None:
     build = await _run(FakePods(PODS, raises=PodDisrupted("build pod x: preempted")))
 
