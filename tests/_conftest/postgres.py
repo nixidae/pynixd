@@ -20,12 +20,12 @@ import signal
 import sqlite3
 import subprocess
 import tempfile
-import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import anyio
 import psycopg
 import pytest
 from psycopg import sql
@@ -37,7 +37,10 @@ from tests._conftest import process_probe
 from tests._conftest.census import descendants
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterator
+
+    from anyio.abc import Process
+    from anyio.from_thread import BlockingPortal
 
 _START_SECONDS = 30.0
 _STOP_SECONDS = 30.0
@@ -60,28 +63,38 @@ def _program(name: str) -> str:
     return str(Path(directory) / name)
 
 
-def _wait_ready(cluster: PostgresCluster, server: subprocess.Popen[bytes]) -> None:
+async def _wait_ready(cluster: PostgresCluster, server: Process) -> None:
     # The server sends no notice when it accepts connections, so this asks until it does.
-    deadline = time.monotonic() + _START_SECONDS
-    while True:
-        if server.poll() is not None:
-            raise RuntimeError(f"postgres exited with {server.returncode} before it accepted a connection")
-        try:
-            psycopg.connect(cluster.conninfo(), connect_timeout=2).close()
-        except psycopg.OperationalError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.05)
-        else:
-            return
+    with anyio.fail_after(_START_SECONDS):
+        while True:
+            if server.returncode is not None:
+                raise RuntimeError(f"postgres exited with {server.returncode} before it accepted a connection")
+            with contextlib.suppress(psycopg.OperationalError):  # not accepting yet
+                conn = await psycopg.AsyncConnection.connect(cluster.conninfo(), connect_timeout=2)
+                await conn.close()
+                return
+            await anyio.sleep(0.05)
 
 
-@contextlib.contextmanager
-def running_cluster() -> Iterator[PostgresCluster]:
+async def _admin(cluster: PostgresCluster, *statements: sql.Composed) -> None:
+    async with await psycopg.AsyncConnection.connect(cluster.conninfo(), autocommit=True) as admin:
+        for statement in statements:
+            await admin.execute(statement)
+
+
+async def _keep_log(root: Path, pid: int) -> None:
+    logs = anyio.Path(os.environ.get("PYNIXD_TEST_LOG_DIR", "/tmp/pynixd-logs"))
+    await logs.mkdir(parents=True, exist_ok=True)
+    await anyio.to_thread.run_sync(shutil.copyfile, root / "server.log", Path(logs / f"postgres-{pid}.log"))
+    await anyio.to_thread.run_sync(lambda: shutil.rmtree(root, ignore_errors=True))
+
+
+@contextlib.asynccontextmanager
+async def running_cluster() -> AsyncIterator[PostgresCluster]:
     # `mkdtemp`, not `tmp_path`: a unix socket path holds at most 107 bytes.
-    root = Path(tempfile.mkdtemp(prefix="pynixd-pg-"))
+    root = Path(await anyio.to_thread.run_sync(lambda: tempfile.mkdtemp(prefix="pynixd-pg-")))
     data = root / "data"
-    made = subprocess.run(
+    made = await anyio.run_process(
         [
             _program("initdb"),
             "--pgdata",
@@ -95,12 +108,11 @@ def running_cluster() -> Iterator[PostgresCluster]:
             "--no-sync",
         ],
         check=False,
-        capture_output=True,
     )
     if made.returncode != 0:
         raise RuntimeError(f"initdb exited with {made.returncode}: {made.stderr.decode(errors='replace')}")
-    with (root / "server.log").open("wb") as server_log:
-        server = subprocess.Popen(
+    async with await anyio.open_file(root / "server.log", "wb") as server_log:
+        server = await anyio.open_process(
             [
                 _program("postgres"),
                 "-D",
@@ -117,46 +129,85 @@ def running_cluster() -> Iterator[PostgresCluster]:
                 "-c",
                 "log_min_duration_statement=1000",
             ],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=server_log,
+            stderr=server_log.wrapped,
         )
     # A session fixture's server, started during the first test that asks for it.
     process_probe.outlives_tests(server.pid)
     cluster = PostgresCluster(socket_dir=root, server_pid=server.pid)
     try:
-        _wait_ready(cluster, server)
+        await _wait_ready(cluster, server)
         yield cluster
     finally:
-        # SIGINT is the fast shutdown: open sessions roll back and end.
-        server.send_signal(signal.SIGINT)
-        try:
-            server.wait(timeout=_STOP_SECONDS)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait()
-        logs = Path(os.environ.get("PYNIXD_TEST_LOG_DIR", "/tmp/pynixd-logs"))
-        logs.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / "server.log", logs / f"postgres-{server.pid}.log")
-        shutil.rmtree(root, ignore_errors=True)
+        with anyio.CancelScope(shield=True):
+            # SIGINT is the fast shutdown: open sessions roll back and end.
+            server.send_signal(signal.SIGINT)
+            with anyio.move_on_after(_STOP_SECONDS):
+                await server.wait()
+            if server.returncode is None:
+                server.kill()
+                await server.wait()
+            await _keep_log(root, server.pid)
+
+
+@contextlib.asynccontextmanager
+async def _new_database(cluster: PostgresCluster) -> AsyncIterator[str]:
+    name = f"test_{uuid.uuid4().hex}"
+    await _admin(cluster, sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    try:
+        yield cluster.conninfo(name)
+    finally:
+        with anyio.CancelScope(shield=True), anyio.move_on_after(_STOP_SECONDS):
+            await _admin(cluster, sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterSession:
+    """A running cluster and the portal whose loop owns it."""
+
+    portal: BlockingPortal
+    cluster: PostgresCluster
+
+    @contextlib.contextmanager
+    def new_database(self) -> Iterator[str]:
+        """The conninfo of a new, empty database, dropped at the end."""
+        with self.portal.wrap_async_context_manager(_new_database(self.cluster)) as conninfo:
+            yield conninfo
+
+
+@contextlib.contextmanager
+def session_cluster() -> Iterator[ClusterSession]:
+    """:func:`running_cluster` on a loop of its own, in a portal's thread.
+
+    The fixtures over it are synchronous, so a sync test, an async test and a module that picks its own
+    ``anyio_backend`` per test (``test_temp_roots_writer``: asyncio, then uvloop) take them alike, and a fixture may
+    ask for one with ``request.getfixturevalue``. An async session fixture runs on the loop of the first test that
+    asks, and such a module cannot request it at all.
+    """
+    with (
+        anyio.from_thread.start_blocking_portal() as portal,
+        portal.wrap_async_context_manager(running_cluster()) as cluster,
+    ):
+        yield ClusterSession(portal, cluster)
 
 
 @pytest.fixture(scope="session")
-def postgres_cluster() -> Iterator[PostgresCluster]:
-    with running_cluster() as cluster:
-        yield cluster
+def postgres_session() -> Iterator[ClusterSession]:
+    with session_cluster() as session:
+        yield session
+
+
+@pytest.fixture(scope="session")
+def postgres_cluster(postgres_session: ClusterSession) -> PostgresCluster:
+    return postgres_session.cluster
 
 
 @pytest.fixture
-def postgres_conninfo(postgres_cluster: PostgresCluster) -> Iterator[str]:
+def postgres_conninfo(postgres_session: ClusterSession) -> Iterator[str]:
     """The conninfo of a new, empty database, dropped after the test."""
-    name = f"test_{uuid.uuid4().hex}"
-    with psycopg.connect(postgres_cluster.conninfo(), autocommit=True) as admin:
-        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    try:
-        yield postgres_cluster.conninfo(name)
-    finally:
-        with psycopg.connect(postgres_cluster.conninfo(), autocommit=True) as admin:
-            admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+    with postgres_session.new_database() as conninfo:
+        yield conninfo
 
 
 @dataclass
@@ -186,12 +237,15 @@ def lane_lease() -> LeaseSpec | None:
 
 @pytest.fixture(scope="session", autouse=True)
 def postgres_lane() -> Iterator[None]:
-    """The lane's cluster, for the whole session; nothing without `PYNIXD_STORE_DATABASE=postgres`."""
+    """The lane's cluster, for the whole session; nothing without `PYNIXD_STORE_DATABASE=postgres`.
+
+    The lane's helpers below stay synchronous: `make_test_spec` and the row helpers' callers are synchronous code.
+    """
     if not lane_wanted():
         yield
         return
-    with running_cluster() as cluster:
-        _LANE.cluster = cluster
+    with session_cluster() as session:
+        _LANE.cluster = session.cluster
         try:
             yield
         finally:

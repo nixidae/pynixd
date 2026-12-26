@@ -67,7 +67,7 @@ from tests._conftest.logging import (
     test_logging,
 )
 from tests._conftest.loop_lag import LoopLag as LoopLag
-from tests._conftest.postgres import postgres_cluster, postgres_conninfo, postgres_lane
+from tests._conftest.postgres import postgres_cluster, postgres_conninfo, postgres_lane, postgres_session
 
 __all__ = [
     "CLIENT_BIN",
@@ -93,6 +93,7 @@ __all__ = [
     "postgres_cluster",
     "postgres_conninfo",
     "postgres_lane",
+    "postgres_session",
     "process_experimental_features",
     "profiler",
     "pynixd_server",
