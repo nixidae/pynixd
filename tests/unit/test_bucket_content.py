@@ -22,7 +22,7 @@ from nix_daemon_protocol.protocol import GCAction, Verbosity
 from nix_daemon_protocol.signature import Signature
 from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from pynixd.config import LocalBinaryCacheSpec
-from pynixd.nar import NarRegular, write_nar
+from pynixd.nar import NarDirectory, NarRegular, write_nar
 from pynixd_store.add import AddError
 from pynixd_store.bucket_content import BucketContent, Listed, NarBucket, NoFiles, StoredFile, epoch_key
 from pynixd_store.build_log import BuildLogError, log_path
@@ -32,7 +32,7 @@ from pynixd_store.content_address import Method
 from pynixd_store.create_store import open_local_store
 from pynixd_store.database import DatabaseError, SharedLockLost
 from pynixd_store.engine import StoreEngine
-from pynixd_store.errors import BucketFault, BucketObjectGone
+from pynixd_store.errors import BucketFault, BucketObjectGone, PynixdError
 from pynixd_store.hintfmt import magenta
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.nar_fs import dump_path
@@ -270,6 +270,16 @@ async def test_a_derivation_registers_from_its_bytes_and_reads_back(tmp_path: Pa
         read = await engine.read_derivation(path)
         assert read is not None
         assert read.serialize() == drv.serialize()
+
+
+async def test_a_directory_is_no_derivation(tmp_path: Path) -> None:
+    """The refusal of a store on disk (`read_drv_file`), with the store path: the bucket holds no file to name."""
+    nar = write_nar(NarDirectory())
+    async with _lab(tmp_path) as (engine, _cache):
+        await _add(engine, await _info(HELLO, nar), nar)
+        with pytest.raises(PynixdError) as refused:
+            await engine.read_derivation(HELLO)
+    assert str(refused.value) == f"'{magenta(HELLO)}' is not a regular file"
 
 
 async def test_contents_good_hashes_the_object_again(tmp_path: Path) -> None:

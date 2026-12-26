@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Self
 
+from .hintfmt import magenta
+
 
 class PynixdError(Exception):
     """Base for all pynixd errors.
@@ -22,6 +24,13 @@ class PynixdError(Exception):
 
 class NoFiles(PynixdError):
     """A store holds no files on this machine, such as one over a bucket: what needs them has to go another way."""
+
+
+class NotARegularFile(PynixdError):
+    """A read of a file met another kind of store object (Nix's ``NotARegularFile``)."""
+
+    def __init__(self, path: object) -> None:
+        super().__init__(f"'{magenta(path)}' is not a regular file")
 
 
 class BucketFault(PynixdError):

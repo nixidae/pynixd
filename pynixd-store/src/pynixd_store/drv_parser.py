@@ -59,7 +59,7 @@ from .content_address import (
     content_addressed_path,
     fixed_output_address,
 )
-from .errors import PynixdError
+from .errors import NotARegularFile, PynixdError
 from .hintfmt import magenta
 from .store_path import DrvOutput, StorePath
 
@@ -1143,6 +1143,9 @@ async def read_drv_file(drv_store_path: StorePath | str, layout: StoreLayout) ->
 
     Returns:
         The parsed derivation, or ``None`` when the file is not there.
+
+    Raises:
+        NotARegularFile: The path is a directory. Nix reads the file before it looks at the name.
     """
     # The layout's two directories, and not `root / str(drv_store_path).lstrip("/")`.
     #
@@ -1166,7 +1169,11 @@ async def read_drv_file(drv_store_path: StorePath | str, layout: StoreLayout) ->
     path = anyio.Path(layout.real_store_dir / name[len(prefix) :])
     if not await path.exists():
         return None
-    return await parse_store_drv(name, await path.read_bytes(), str(layout.store_dir))
+    try:
+        raw = await path.read_bytes()
+    except IsADirectoryError as error:
+        raise NotARegularFile(path) from error
+    return await parse_store_drv(name, raw, str(layout.store_dir))
 
 
 async def parse_store_drv(name: str, raw: bytes, store_dir: str) -> Derivation:

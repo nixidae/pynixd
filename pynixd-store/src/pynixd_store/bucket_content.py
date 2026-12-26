@@ -42,7 +42,13 @@ from .bucket_nar_tables import BucketNar
 from .content import Attached, Placed
 from .database import DatabaseError, SharedLockLost
 from .drv_parser import parse_store_drv
-from .errors import BucketFault as BucketFault, BucketObjectDamaged, BucketObjectGone, NoFiles as NoFiles
+from .errors import (
+    BucketFault as BucketFault,
+    BucketObjectDamaged,
+    BucketObjectGone,
+    NoFiles as NoFiles,
+    NotARegularFile,
+)
 from .hintfmt import magenta
 from .nar_check import CheckedSource, NarCheck, check_source
 from .nar_parse import Contents, NarParser, Regular
@@ -259,7 +265,7 @@ class BucketContent(Attached):
             async with Pieces(self.bucket.stream_object(nar.url, nar.compression)) as source:
                 raw = await _regular_file(source)
         if raw is None:
-            return None
+            raise NotARegularFile(drv_path)
         return await parse_store_drv(drv_path, raw, str(self.layout.store_dir))
 
     async def contents_good(self, path: str, expected: bytes) -> bool:

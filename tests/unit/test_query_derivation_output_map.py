@@ -26,6 +26,7 @@ from pynixd.store import local_store_for
 from pynixd.trust import TrustPolicy
 from pynixd_store import drv_hash
 from pynixd_store.errors import PynixdError
+from pynixd_store.hintfmt import magenta
 from pynixd_store.local_store_db import LocalStoreDB
 from pynixd_store.store_layout import StoreLayout
 
@@ -87,9 +88,14 @@ def _store_db(root: Path) -> None:
 
 
 async def _ask(
-    root: Path, drv: str, *features: str, reads_paths: bool = False, parsed: _Derivation | None = None
+    root: Path,
+    drv: str,
+    *features: str,
+    reads_paths: bool = False,
+    parsed: _Derivation | None = None,
+    from_disk: bool = False,
 ) -> dict[str, str] | None:
-    """The map pynixd answers, as text; `None` where the daemon answers."""
+    """The map pynixd answers, as text; `None` where the daemon answers. *from_disk* reads the store's own files."""
     store = local_store_for(LocalSocketStoreSpec(store_id=StoreId("local"), store_path=root))
     store.daemon_client._trust_policy = TrustPolicy(experimental_features=features)
     store.daemon_client._features = {FEATURE_REALISATION_WITH_PATH} if reads_paths else set()
@@ -97,7 +103,8 @@ async def _ask(
     async def read_derivation(_path: StorePath | str) -> Any:
         return parsed
 
-    store.read_derivation = read_derivation  # type: ignore[method-assign, assignment]  # a stand-in that holds only the output names
+    if not from_disk:
+        store.read_derivation = read_derivation  # type: ignore[method-assign, assignment]  # a stand-in that holds only the output names
     async with await LocalStoreDB.open(StoreLayout.chroot(root)) as store.engine.db:
         answer: QueryDerivationOutputMapResponse | None = await store.own_query_derivation_output_map(
             QueryDerivationOutputMapRequest(path=StorePath(path=drv))
@@ -153,3 +160,27 @@ class TestWithCaDerivations:
     async def test_an_unreadable_derivation_goes_to_the_daemon(self, tmp_path: Path) -> None:
         _store_db(tmp_path)
         assert await _ask(tmp_path, HELLO_DRV, "ca-derivations", reads_paths=True, parsed=None) is None
+
+    async def test_a_directory_is_refused_as_nix_refuses_it(self, tmp_path: Path) -> None:
+        """Nix reads the file before it looks at the name (`readDerivationCommon`, `store-api.cc:1191`), and a
+        directory has none (`PosixDirectorySourceAccessor::readFile`). Measured on Nix 2.35."""
+        _store_db(tmp_path)
+        held = tmp_path / REALISED.removeprefix("/")
+        held.mkdir(parents=True)
+        with pytest.raises(PynixdError) as refused:
+            await _ask(tmp_path, REALISED, "ca-derivations", from_disk=True)
+        assert str(refused.value) == f"'{magenta(str(held))}' is not a regular file"
+
+    async def test_a_file_that_is_no_derivation_is_refused_as_nix_refuses_it(self, tmp_path: Path) -> None:
+        """`Derivation::nameFromPath` (`store-api.cc:1203`). Measured on Nix 2.35."""
+        _store_db(tmp_path)
+        held = tmp_path / REALISED.removeprefix("/")
+        held.parent.mkdir(parents=True)
+        held.write_text("hello")
+        with pytest.raises(PynixdError) as refused:
+            await _ask(tmp_path, REALISED, "ca-derivations", from_disk=True)
+        name = REALISED.removeprefix("/nix/store/")
+        assert str(refused.value) == (
+            f"error parsing derivation '{magenta(REALISED)}': "
+            f"store path '{magenta(name)}' is not a valid derivation path"
+        )

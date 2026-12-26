@@ -827,8 +827,10 @@ class EngineStore(Store):
         (``staticOutputHashes``, ``store-api.cc:406`` of 2.34).
 
         A derivation that is not valid gets Nix's refusal of ``queryValidPathId``
-        (``local-store.cc:900``), with or without a daemon. One whose file pynixd
-        cannot read, or whose hashes the closure cannot give, goes to the daemon.
+        (``local-store.cc:900``), with or without a daemon. With ``ca-derivations``, a
+        valid path that is no derivation gets the refusal of ``readDerivationCommon``
+        (``store-api.cc:1191``); without, the empty map. One whose file is gone, or
+        whose hashes the closure cannot give, goes to the daemon.
         """
         from nix_daemon_protocol.query_derivation_output_map import QueryDerivationOutputMapResponse
         from pynixd_store.drv_hash import output_hashes
