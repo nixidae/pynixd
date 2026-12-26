@@ -124,7 +124,7 @@ down.
 | Another pynixd that uses this one as a builder or a store | It connects again and repeats the build. It waits up to `unreachable_wait` of its store entry, 600 seconds by default. |
 | A build that runs | It starts again when a client asks again. |
 | A path that is in the store | It stays. |
-| A [reverse builder](reverse-builder.md) | It connects to the new holder. |
+| A [reverse builder](reverse-builder.md) | It connects to the new holder. After a crash that can take a minute longer: [make it faster](#a-reverse-builder-of-the-pair). |
 | A [machine that pynixd started](cloud-builders.md) | It ends, with its builds. |
 
 ### Rules
@@ -145,6 +145,26 @@ both. So a TCP proxy that checks `/readyz` can do it.
 The systemd unit of the NixOS module is not made for a standby. It counts as started
 only when pynixd takes the lease. Until then, a boot or a switch waits for it, and
 systemd stops it at the start timeout.
+
+### A reverse builder of the pair
+
+A holder that freezes, or whose machine is lost, does not close the connection of a
+builder. The builder leaves only when the holder did not answer for `keepalive_interval`
+times `keepalive_count_max`, 60 seconds by default. Then it dials again, and waits longer
+after each refused dial. Give the builder these settings, for a `ttl` of 15 seconds:
+
+```nix
+services.pynixd.settings.reverse_initiator = {
+  keepalive_interval = 5;
+  keepalive_count_max = 3;
+  reconnect_max_delay = 5;
+};
+```
+
+The builder then leaves a silent holder after one `ttl`, and dials every few seconds until
+the standby has taken over. With another `ttl`, use a third of it for both times. Shorter
+times make the builder leave during a short interruption of the network too, and its
+builds start again. nixkube sets these three itself.
 
 [The design](../design/upgrade-handover.md) explains the lease and has the
 measurements, and [another page](../design/database-move.md) explains the move.
