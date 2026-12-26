@@ -81,11 +81,6 @@ let
           enable = true;
           mode = "replace";
           package = cfg.pynixd;
-          # On this one-CPU guest the local store scored under the default
-          # 0.0, the ranking dropped it, and a build waited past 90 s. This
-          # session measures what a restart does to a running build, so the
-          # build must run.
-          settings.ranking.min_schedule_score = -1.0e9;
           # The guest's store is smaller than the 2 GiB floor, which no build would pass.
           settings.ranking.min_free_bytes = 0;
         };

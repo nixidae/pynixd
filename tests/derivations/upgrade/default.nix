@@ -64,9 +64,6 @@ let
           mode = "replace";
           package = cfg.pynixd;
           settings = {
-            # On this one-CPU guest the local store scored under the default
-            # 0.0, and the ranking dropped it.
-            ranking.min_schedule_score = -1.0e9;
             # The guest's store is smaller than the 2 GiB floor.
             ranking.min_free_bytes = 0;
             # The tag changes the settings file, as a configuration change does.
@@ -287,7 +284,6 @@ vivariumLib.mkTest {
       mode = "replace";
       inherit package;
       settings = {
-        ranking.min_schedule_score = -1.0e9;
         ranking.min_free_bytes = 0;
         reverse_initiator = {
           enabled = true;

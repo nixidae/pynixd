@@ -48,7 +48,6 @@ let
         inherit package;
         settings = lib.recursiveUpdate {
           log_level = "INFO";
-          ranking.min_schedule_score = -1.0e9;
           ranking.min_free_bytes = 0;
           # A delta needs a store pynixd serves itself: a relay's daemon would
           # need the exchange forwarded.

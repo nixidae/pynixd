@@ -817,4 +817,5 @@ it holds the lease.
   or free disk under `min_free_bytes`, 2 GiB) stayed pending with
   `waiting_slot`, and nothing triggered a new pass. On the one-CPU guest with
   a 512 MiB root, every local build waited past 90 s. The session raises the
-  disk and lowers the threshold so its builds run.
+  disk so its builds run. `min_schedule_score` has no default, so a low score
+  drops no store.

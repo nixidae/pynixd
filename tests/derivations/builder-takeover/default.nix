@@ -44,8 +44,6 @@ let
         inherit package;
         settings = lib.recursiveUpdate {
           log_level = "INFO";
-          # A one-CPU guest's local store scores under the default 0.0.
-          ranking.min_schedule_score = -1.0e9;
           # The guest's store is smaller than the 2 GiB floor.
           ranking.min_free_bytes = 0;
         } settings;

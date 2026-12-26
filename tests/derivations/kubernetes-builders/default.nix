@@ -142,7 +142,6 @@ let
           ssh_port = null;
           gc_enabled = false;
           log_level = "INFO";
-          ranking.min_schedule_score = -1.0e9;
           ranking.min_free_bytes = 0;
         }
         // extra
@@ -607,7 +606,6 @@ vivariumLib.mkTest {
         inherit package;
         settings = {
           log_level = "INFO";
-          ranking.min_schedule_score = -1.0e9;
           ranking.min_free_bytes = 0;
           pressure.min_available_memory_mb = spareMb;
           ssh_host = address;

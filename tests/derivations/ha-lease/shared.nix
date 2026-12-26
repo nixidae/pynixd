@@ -94,7 +94,6 @@ rec {
           log_level = "INFO";
           http_host = "0.0.0.0";
           http_port = httpPort;
-          ranking.min_schedule_score = -1.0e9;
           ranking.min_free_bytes = 0;
           stores.local = lib.mkForce {
             type = "local-socket";

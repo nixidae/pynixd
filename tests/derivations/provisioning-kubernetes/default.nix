@@ -220,7 +220,6 @@ vivariumLib.mkTest {
         ssh_user_keys = lib.mkIf (central != null) [ "${clientKey}.pub" ];
         # The phases read info lines from the journal: `build_pod_done` (pod-farm).
         log_level = "INFO";
-        ranking.min_schedule_score = -1.0e9;
         ranking.min_free_bytes = 0;
         # Where a build pod dials. It admits only the keys central grants its pods.
         ssh_host = address;

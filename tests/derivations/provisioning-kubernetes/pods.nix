@@ -90,8 +90,7 @@ rec {
           unix_path = "/build/pynixd.sock";
           ssh_port = null;
           gc_enabled = false;
-          # A one-CPU guest's local store scores under the default 0.0, and its disk is under the 2 GiB floor.
-          ranking.min_schedule_score = -1.0e9;
+          # The guest's store is smaller than the 2 GiB floor.
           ranking.min_free_bytes = 0;
         }
         # A build pod registers with its job's ticket alone (`pynixd build-pod`).
