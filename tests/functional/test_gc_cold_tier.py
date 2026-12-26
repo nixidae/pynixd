@@ -19,7 +19,7 @@ from nix_daemon_protocol.ensure_path import EnsurePathRequest
 from nix_daemon_protocol.ids import StoreId
 from nix_daemon_protocol.logs import LogNext
 from nix_daemon_protocol.store_path import StorePath
-from pynixd import Server, cold_tier, metrics
+from pynixd import Server, cold_tier, gc as gc_module, metrics
 from pynixd.cold_tier import ColdTier, ColdUploader
 from pynixd.config import S3BinaryCacheSpec
 from pynixd.connection import Connection
@@ -29,6 +29,7 @@ from pynixd.gc import Collector
 from pynixd.store import S3BinaryCacheStore, Store, local_store_for
 from pynixd.unix_socket import open_unix_connection
 from pynixd.wire import UnixNixReader, UnixNixWriter
+from pynixd_store.gc import GarbagePlanner
 from pynixd_store.gc_sql import Bound, SqlPlan
 from pynixd_store.signing import SecretKey
 from tests._conftest.client_options import set_options
@@ -188,6 +189,25 @@ async def test_over_the_target_it_stops_short_of_what_the_bucket_lacks(
     texts = [message.text for message in deleted.logs.messages if isinstance(message, LogNext)]
     assert sum(text.endswith("bytes freed") for text in texts) == 1
     assert texts[-1].endswith("stopping short")
+
+
+async def test_a_run_that_frees_nothing_does_not_blame_the_bucket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bucket holds every path that may go, and the run ends for the disk: one byte to free, and usage stands still."""
+    lab = await _lab(tmp_path)
+    monkeypatch.setattr(gc_module, "_FRUITLESS_PASSES", 1)
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (51, 100))
+    with s3_bucket(monkeypatch, tmp_path / "xdg-cache") as bucket:
+        async with _pynixd(lab, tmp_path, bucket.endpoint, target=0.5) as (server, tier):
+            await tier.upload_closure({StorePath(lab.stale), StorePath(lab.parent)})
+            before = metrics.GC_STOPPED_SHORT._value.get()
+            deleted = await Collector(server.ctx).run(PynixdGCAction.EXECUTE)
+            counted = metrics.GC_STOPPED_SHORT._value.get() - before
+    assert len(deleted.store_paths) == 1
+    assert counted == 0
+    texts = [message.text for message in deleted.logs.messages if isinstance(message, LogNext)]
+    assert "did not fall in the last 1 passes" in texts[-1]
 
 
 async def test_a_drive_waits_for_the_uploader_and_then_deletes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

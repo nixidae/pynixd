@@ -400,8 +400,8 @@ async def test_target_usage_override_wins_over_the_store(tmp_path: Path, monkeyp
     plan under either bound, so an under-target disk does not read as
     clean (#73).
     """
-    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (80, 100))
     collector, local, _state_dir = _collector(tmp_path, gc_target_usage=0.9, sizes={A: 30, B: 30})
+    monkeypatch.setattr(GarbagePlanner, "disk_usage", lambda _self: (80 - 30 * len(local.deleted), 100))
 
     assert {str(path) for path in (await collector.run(PynixdGCAction.DRY_RUN)).store_paths} == {A, B}
 
@@ -448,16 +448,20 @@ async def test_a_pass_that_frees_less_than_counted_plans_again_from_the_settled_
 
 
 @pytest.mark.anyio
-async def test_a_pass_that_frees_nothing_on_disk_ends_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("passes", [1, 2])
+async def test_passes_that_free_nothing_on_disk_end_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passes: int
+) -> None:
     """A snapshot holds the blocks: the run says so and stops instead of emptying the plan."""
+    monkeypatch.setattr(gc_module, "_FRUITLESS_PASSES", passes)
     syncs = _readings(monkeypatch, (80, 100))
     collector, local, _state_dir = _collector(tmp_path, gc_target_usage=0.5, sizes={A: 30, B: 30})
 
     resp = await collector.run(PynixdGCAction.EXECUTE)
 
-    assert local.deleted == [B]
-    assert syncs == ["sync"]
-    assert _texts(resp)[-1] == "usage 0.800: the last pass freed nothing on disk"
+    assert local.deleted == [B, A][:passes]
+    assert syncs == ["sync"] * passes
+    assert _texts(resp)[-1].startswith(f"usage 0.800 did not fall in the last {passes} passes")
 
 
 @pytest.mark.anyio
@@ -476,18 +480,20 @@ async def test_a_settled_disk_under_target_ends_the_run(tmp_path: Path, monkeypa
 
 
 @pytest.mark.anyio
-async def test_a_disk_that_grew_since_the_deletes_reads_as_freed_nothing(
+async def test_a_writer_that_outran_one_pass_does_not_end_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A writer outran the delete: the run stops instead of planning more from a reading it cannot trust."""
-    syncs = _readings(monkeypatch, (80, 100), (80, 100), (82, 100))
-    collector, local, _state_dir = _collector(tmp_path, gc_target_usage=0.5, sizes={A: 30, B: 30})
+    """On dynhetz such a run ended with 142000 paths left to take, and the store stayed over its target for an hour."""
+    syncs = _readings(monkeypatch, (80, 100), (80, 100), (82, 100), (82, 100), (45, 100))
+    collector, local, _state_dir = _collector(tmp_path, gc_target_usage=0.5, sizes={A: 30, B: 40})
 
-    resp = await collector.run(PynixdGCAction.EXECUTE)
+    with structlog.testing.capture_logs() as logs:
+        await collector.run(PynixdGCAction.EXECUTE)
 
-    assert local.deleted == [B]
-    assert syncs == ["sync"]
-    assert _texts(resp)[-1] == "usage 0.820: the last pass freed nothing on disk"
+    assert local.deleted == [B, A]
+    assert syncs == ["sync", "sync"]
+    assert [entry["usage"] for entry in logs if entry["event"] == "gc_settled"] == [0.82, 0.45]
+    assert not [entry for entry in logs if entry["event"] == "gc_freed_nothing"]
 
 
 @pytest.mark.anyio

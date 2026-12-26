@@ -24,7 +24,7 @@ from __future__ import annotations
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 from anyio.to_thread import run_sync
@@ -80,6 +80,13 @@ _MAX_FREED = 2**63 - 1
 
 PROGRESS_SECONDS = 10.0
 """How often a pass that deletes says how far it is, to its client and to the journal."""
+
+_FRUITLESS_PASSES: Final = 2
+"""The passes in a row with no fall in disk usage that end a run.
+
+One is too few: on dynhetz other programs wrote 8 GB while a pass deleted as much, and the store stayed over its target
+for an hour. More would empty the plan for nothing where a snapshot holds the blocks. The reading is the same in both.
+"""
 
 
 def cold_tier_of(ctx: PynixdContext) -> ColdTier | None:
@@ -289,6 +296,7 @@ class Collector:
             return empty if limit is not None else await self._reclaim_plugin_state(action, empty, target, job)
         tier = cold_tier_of(self.ctx)
         response, before = await self._pass(action, limit, target, usage, job, tier)
+        exhausted = not response.store_paths
         if action != PynixdGCAction.EXECUTE:
             response.may_execute = local.gc_allow_execute
             if usage is not None:
@@ -296,12 +304,15 @@ class Collector:
                 response.has_target = target is not None
                 response.target_used = int(usage[1] * (target or 0.0))
         if action == PynixdGCAction.EXECUTE and target is not None and before is not None and limit is None:
-            response = await self._until_under_target(response, before, target, job, tier)
+            response, exhausted = await self._until_under_target(response, before, target, job, tier)
         if limit is None:
             # After the store paths and before the cold tier's verdict: what is left over target goes from the
             # plugins' state, which no build needs to substitute back.
             response = await self._reclaim_plugin_state(action, response, target, job)
         if tier is None or action != PynixdGCAction.EXECUTE or target is None or local.gc_max_age is None:
+            return response
+        if not exhausted:
+            # The run ended with paths left to take, so the tier is not why.
             return response
         usage = await self._usage(local)
         if usage is None or not over_target(usage, target):
@@ -324,21 +335,23 @@ class Collector:
         target: float,
         job: _Job,
         tier: ColdTier | None,
-    ) -> PynixdCollectGarbageResponse:
-        """Pass again while a settled reading of the disk stays over *target*.
+    ) -> tuple[PynixdCollectGarbageResponse, bool]:
+        """Pass again while a settled reading of the disk stays over *target*; also whether the last pass found no path.
 
         A pass counts the blocks its deletes free, but a compressing file
         system stores fewer, and a writer fills the disk meanwhile. So once
         a pass ends where its count expects the target, the file system
         commits (``syncfs``) and ``statvfs`` says where the disk is. Still over:
         the next pass counts again from that reading. *before* is the reading
-        just ahead of the last pass's deletes. A pass that frees nothing by
-        it ends the run: a snapshot may hold the blocks, and the next run
-        tries again.
+        just ahead of the last pass's deletes.
+
+        :data:`_FRUITLESS_PASSES` passes in a row with no fall in usage end
+        the run, and the next run tries again: a snapshot may hold the blocks.
         """
         deleted = {str(path) for path in response.store_paths}
         freed_bytes = response.bytes
         last = response
+        fruitless = 0
         while last.store_paths:
             settled = await self.planner().settled_usage()
             if settled is None:
@@ -353,9 +366,20 @@ class Collector:
             )
             if not over_target(settled, target):
                 break
-            if settled[0] >= before[0]:
-                log.warning("gc_freed_nothing", before=before[0], used=settled[0], total=settled[1])
-                await job.say(f"usage {settled[0] / settled[1]:.3f}: the last pass freed nothing on disk")
+            fruitless = fruitless + 1 if settled[0] >= before[0] else 0
+            if fruitless == _FRUITLESS_PASSES:
+                log.warning(
+                    "gc_freed_nothing",
+                    before=before[0],
+                    used=settled[0],
+                    total=settled[1],
+                    passes=fruitless,
+                    deleted_bytes=last.bytes,
+                )
+                await job.say(
+                    f"usage {settled[0] / settled[1]:.3f} did not fall in the last {fruitless} passes: "
+                    "a snapshot holds the deleted files, or other programs write as much"
+                )
                 break
             last, again = await self._pass(PynixdGCAction.EXECUTE, None, target, settled, job, tier)
             deleted |= {str(path) for path in last.store_paths}
@@ -363,7 +387,8 @@ class Collector:
             if again is None:
                 break
             before = again
-        return PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in deleted}, bytes=freed_bytes)
+        whole = PynixdCollectGarbageResponse(store_paths={StorePath(path) for path in deleted}, bytes=freed_bytes)
+        return whole, not last.store_paths
 
     async def _reclaim_plugin_state(
         self,
