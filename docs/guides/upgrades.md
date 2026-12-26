@@ -80,6 +80,13 @@ the build limit protects the machine. Set it to 0 to
 [keep builds off a busy machine](remote-builders.md#when-a-build-does-not-start) again.
 If you set a large negative number to avoid the wait, you can delete that line.
 
+## When the store is in a bucket
+
+From 27 December 2026, pynixd does not start on a bucket that
+[its database did not write](s3.md#the-whole-store-in-a-bucket), nor on one that does
+not answer. The first start of the new version ties the database to the bucket in its
+settings. So make sure before the update that the settings name the right one.
+
 ## Before you go back to an older version
 
 A new version can change the tables that pynixd adds to the database. The log then has
@@ -92,16 +99,16 @@ deletes nothing, and it logs `pynixd_tables_unavailable`.
 Do not restore an old backup of the database to go back. It does not know the paths that
 came later. Keep backups for a damaged database.
 
-**To version 19 or 18**, in `db.sqlite`, you can change the number, because versions 19
-and 20 only add a table each. The error of the older pynixd names the version that it
-knows. Get `sqlite3` first: no Nix command works while pynixd is stopped.
+**To version 20, 19 or 18**, in `db.sqlite`, you can change the number, because versions
+19, 20 and 21 only add a table each. The error of the older pynixd names the version that
+it knows. Get `sqlite3` first: no Nix command works while pynixd is stopped.
 
 ```console
 $ sudo systemctl stop pynixd
-$ sudo sqlite3 /nix/var/nix/db/db.sqlite 'UPDATE PynixdSchema SET version = 19'
+$ sudo sqlite3 /nix/var/nix/db/db.sqlite 'UPDATE PynixdSchema SET version = 20'
 ```
 
-Write `18` for a pynixd that knows version 18. Then start the older pynixd. A store with
+Write the number that the older pynixd knows. Then start the older pynixd. A store with
 its own `store_path` has the file below that directory. The next upgrade adds the versions
 again. Do not do this for a version below 18, nor for a database on PostgreSQL.
 

@@ -46,6 +46,9 @@ Locks per store path held in the process (`PathLocks`, `pynixd-store/src/pynixd_
 ### Bucket Store
 A local store whose NARs and narinfos are in a binary cache, with no file on this machine (`LocalSocketStoreSpec.bucket`, `BucketContent` in `pynixd-store/src/pynixd_store/bucket_content.py`). The store database is the authority: `PynixdBucketNar` names each path's NAR object, so a read takes no narinfo request. Two paths with one NAR share one object, which goes with its last path. The bucket is a cache any Nix reads, signed by the store's key. One store database owns a bucket: during a hand-over two pynixd write it, under locks that the database gives both (`SharedLocks`). pynixd serves it as `BucketStore` (`pynixd/store/bucket_store.py`), an `EngineStore` with no daemon; `local_store_for` builds it from the spec.
 
+### Bucket Id
+The id that ties a bucket store's database to its bucket (`BucketContent.claim`, nixidae/nixidae#1923). The bucket's object `pynixd-store-id` and the table `PynixdBucketId` hold the same id. At start, before any write or delete, pynixd refuses a bucket whose object is missing or holds another id (`ForeignBucket`), and a bucket that cannot answer. A database with no id adopts its bucket. During a hand-over the database decides the id.
+
 ### Watermarks
 Two fractions that bound a store under pressure. Over the high one (`gc_high_watermark`) the collector starts, and at the low one (the store's `gc_target_usage`) it stops. They are fractions of what `store_usage` (`pynixd/gc.py`) reads: the file system that holds the store, or the `bucket_capacity` of a bucket store. A bucket reports no size, so its usage is the catalog's sum of object sizes, plus what a listing finds that no path names (`BucketMeter`, `pynixd-store/src/pynixd_store/bucket_gc.py`).
 

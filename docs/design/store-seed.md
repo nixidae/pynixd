@@ -179,8 +179,9 @@ nothing:
 
 nixkube adds the substituter when central's store names a bucket:
 `file://<path>` for a `local-binary-cache`, `s3://<bucket>?endpoint=...` for
-an `s3-binary-cache`, with the bucket's credentials in the init container's
-environment. The substituter is `trusted=1`, as appstarter's own
+an `s3-binary-cache`. The init container has pynixd's `HOME` and
+`extraVolumeMounts`, so Nix reads the bucket's credentials where pynixd does
+(nixidae/nixidae#2243). The substituter is `trusted=1`, as appstarter's own
 `local?trusted=true` is: the bucket is the store this pod is about to serve,
 and only pynixd writes it. The cluster's `nix-key` signs its narinfos, but
 that key is a Secret made at run time, so the rendered nix.conf cannot name
