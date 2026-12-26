@@ -13,7 +13,10 @@ class PlacementSql:
     insert_candidate: str
     set_observation: str
     sweep_chunk_end: str
-    """The oldest rows first: ids grow with time, so the scan stops at the chunk."""
+    """``(chunk, cutoff)``: the old rows among the oldest ``chunk``, by id, for ids grow with time.
+
+    The limit is inside: with the age inside too, a table with fewer old rows than the chunk is read to its end, in a
+    transaction that holds SQLite's write lock. dynhetz read 360000 rows every ten minutes, for 32 s."""
     sweep_candidates: str
     sweep_decisions: str
 
@@ -38,8 +41,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
     set_observation=f"UPDATE {PLACEMENT_DECISION_TABLE} SET observationId = ? WHERE id = ?",
     sweep_chunk_end=f"""
 SELECT max(id), count(*) FROM (
-    SELECT id FROM {PLACEMENT_DECISION_TABLE} WHERE decidedAtMs < ? ORDER BY id LIMIT ?
-)
+    SELECT id, decidedAtMs FROM {PLACEMENT_DECISION_TABLE} ORDER BY id LIMIT ?
+) WHERE decidedAtMs < ?
 """,
     sweep_candidates=f"DELETE FROM {PLACEMENT_CANDIDATE_TABLE} WHERE decisionId <= ?",
     sweep_decisions=f"DELETE FROM {PLACEMENT_DECISION_TABLE} WHERE id <= ?",
@@ -83,8 +86,8 @@ ON CONFLICT (decisionId, storeId) DO UPDATE SET
     set_observation=f"UPDATE {PLACEMENT_DECISION_TABLE} SET observationId = %s WHERE id = %s",
     sweep_chunk_end=f"""
 SELECT max(id), count(*) FROM (
-    SELECT id FROM {PLACEMENT_DECISION_TABLE} WHERE decidedAtMs < %s ORDER BY id LIMIT %s
-) AS chunk
+    SELECT id, decidedAtMs FROM {PLACEMENT_DECISION_TABLE} ORDER BY id LIMIT %s
+) AS chunk WHERE decidedAtMs < %s
 """,
     sweep_candidates=f"DELETE FROM {PLACEMENT_CANDIDATE_TABLE} WHERE decisionId <= %s",
     sweep_decisions=f"DELETE FROM {PLACEMENT_DECISION_TABLE} WHERE id <= %s",

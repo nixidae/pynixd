@@ -69,7 +69,7 @@ class PlacementTables:
     async def sweep_chunk(self, cutoff_ms: int, chunk: int) -> int:
         """Delete the oldest decisions before *cutoff_ms*, at most *chunk*, with their candidates; answer how many."""
         async with self._db.transaction() as session:
-            row = await session.fetchone(session.sql.placement.sweep_chunk_end, (cutoff_ms, chunk))
+            row = await session.fetchone(session.sql.placement.sweep_chunk_end, (chunk, cutoff_ms))
             if row is None or row[0] is None:
                 return 0
             end, count = int(row[0]), int(row[1])
