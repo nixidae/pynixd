@@ -15,13 +15,12 @@ from build_helpers import (
     long_drv,
     main_pid,
     read,
+    release,
     until,
     valid,
 )
 from session_move import Switch, sessions_move, sessions_stay
 from vivarium_runner import Machine, Machines
-
-BUILD_SECONDS = 30
 
 
 async def alive(vm: Machine, pid: str) -> bool:
@@ -52,7 +51,7 @@ async def starts(vm: Machine, unit: str, job: str) -> int:
 
 
 async def handover(vm: Machine, builder: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
-    drv, out = await long_drv(vm, settings, "handover", BUILD_SECONDS)
+    drv, out = await long_drv(vm, settings, "handover", held=True)
     await client_build(vm, "client-handover", drv)
     if await until(lambda: running(vm, builder, "handover"), 90) is None:
         problems.append("the build never started")
@@ -81,7 +80,8 @@ async def handover(vm: Machine, builder: Machine, settings: Mapping[str, str], p
     if not await alive(vm, old):
         problems.append("the old main was gone before the second client")
     # 1: the build completes, started once.
-    rc, tail = await client_outcome(vm, "client-handover", BUILD_SECONDS + 120)
+    await release([vm, builder], "handover")
+    rc, tail = await client_outcome(vm, "client-handover", 120)
     print(f"[test] client: rc {rc}: {tail}")
     if rc != "0":
         problems.append(f"the build failed: rc {rc}: {tail}")
@@ -113,7 +113,7 @@ async def _gone(vm: Machine, pid: str) -> bool:
 async def remote(vm: Machine, builder: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
     """2: a build on a reverse builder completes across the switch, and the builder then serves the new main."""
     features = [settings["remoteFeature"]]
-    drv, out = await long_drv(vm, settings, "remote", BUILD_SECONDS, features)
+    drv, out = await long_drv(vm, settings, "remote", features=features, held=True)
     await client_build(vm, "client-remote", drv)
     if await until(lambda: builder_alive(builder, "remote"), 120) is None:
         problems.append("the remote build never started on the builder")
@@ -123,7 +123,8 @@ async def remote(vm: Machine, builder: Machine, settings: Mapping[str, str], pro
     print(f"[test] switch to c: exit {done.returncode}")
     if done.returncode != 0:
         problems.append(f"switch exited {done.returncode}")
-    rc, tail = await client_outcome(vm, "client-remote", BUILD_SECONDS + 120)
+    await release([builder], "remote")
+    rc, tail = await client_outcome(vm, "client-remote", 120)
     print(f"[test] remote client: rc {rc}: {tail}")
     if rc != "0" or not await valid(vm, out):
         problems.append(f"the remote build failed: rc {rc}: {tail}")
@@ -158,14 +159,15 @@ async def broken(vm: Machine, _builder: Machine, settings: Mapping[str, str], pr
 
 async def control(vm: Machine, builder: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
     """6: without the hand-over, the same switch kills the build."""
-    drv, _ = await long_drv(vm, settings, "control", BUILD_SECONDS)
+    drv, _ = await long_drv(vm, settings, "control", held=True)
     await client_build(vm, "client-control", drv)
     if await until(lambda: running(vm, builder, "control"), 90) is None:
         problems.append("the build never started")
         return
     done = await vm.switch_to("control", check=False)
     print(f"[test] switch to control: exit {done.returncode}")
-    rc, tail = await client_outcome(vm, "client-control", BUILD_SECONDS + 60)
+    await release([vm, builder], "control")
+    rc, tail = await client_outcome(vm, "client-control", 120)
     print(f"[test] client: rc {rc}: {tail}")
     if rc == "0" or "server is shutting down" not in tail:
         problems.append(f"the control build did not fail as a restart fails it: rc {rc}: {tail}")
@@ -199,7 +201,7 @@ async def stay(vm: Machine, _builder: Machine, _settings: Mapping[str, str], pro
 
 async def again(vm: Machine, builder: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
     """8: a second switch while the first old process drains."""
-    drv, out = await long_drv(vm, settings, "again", BUILD_SECONDS)
+    drv, out = await long_drv(vm, settings, "again", held=True)
     await client_build(vm, "client-again", drv)
     if await until(lambda: running(vm, builder, "again"), 90) is None:
         problems.append("the build never started")
@@ -213,7 +215,8 @@ async def again(vm: Machine, builder: Machine, settings: Mapping[str, str], prob
     second = await main_pid(vm, "pynixd.service")
     if second == first:
         problems.append("the main pid did not move")
-    rc, tail = await client_outcome(vm, "client-again", BUILD_SECONDS + 120)
+    await release([vm, builder], "again")
+    rc, tail = await client_outcome(vm, "client-again", 120)
     if rc != "0" or not await valid(vm, out):
         problems.append(f"the build failed across two switches: rc {rc}: {tail}")
     if await until(lambda: _gone(vm, first), 60) is None:

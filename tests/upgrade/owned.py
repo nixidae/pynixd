@@ -11,6 +11,7 @@ import shlex
 from collections.abc import Mapping
 
 from build_helpers import (
+    HELD_LOOP,
     builder_alive,
     builder_pids,
     client_build,
@@ -19,6 +20,7 @@ from build_helpers import (
     main_pid,
     nix_string,
     read,
+    release,
     until,
     valid,
 )
@@ -26,7 +28,6 @@ from daemon_helpers import as_tester, restart_and_wait, start_and_wait, stop_and
 from session_move import collect, root_configurations, sessions_move, sessions_stay
 from vivarium_runner import Machine, Machines
 
-BUILD_SECONDS = 30
 MARKER = "/nix/var/nix/pynixd-running"
 
 
@@ -70,7 +71,7 @@ def _refusals(text: str) -> list[str]:
 
 async def handover(vm: Machine, settings: Mapping[str, str], problems: list[str]) -> None:
     """A local build in the old process completes across the switch, and the successor takes new clients."""
-    drv, out = await long_drv(vm, settings, "owned", BUILD_SECONDS)
+    drv, out = await long_drv(vm, settings, "owned", held=True)
     await client_build(vm, "client-owned", drv)
     if await until(lambda: builder_alive(vm, "owned"), 90) is None:
         problems.append(f"the build never started: {await read(vm, '/tmp/client-owned.out')}")
@@ -95,7 +96,8 @@ async def handover(vm: Machine, settings: Mapping[str, str], problems: list[str]
             problems.append(f"the successor's build runs under the reload's control group: {cgroups}")
     if not await alive(vm, old):
         problems.append("the old main was gone before the second client")
-    rc, tail = await client_outcome(vm, "client-owned", BUILD_SECONDS + 120)
+    await release([vm], "owned")
+    rc, tail = await client_outcome(vm, "client-owned", 120)
     print(f"[test] client: rc {rc}: {tail}")
     if rc != "0" or not await valid(vm, out):
         problems.append(f"the build failed across the switch: rc {rc}: {tail}")
@@ -158,7 +160,8 @@ async def policy(vm: Machine, settings: Mapping[str, str], problems: list[str]) 
     await policy_collect(vm, problems)
     if not await valid(vm, held):
         problems.append("the successor's own collection deleted the input of the old process's running build")
-    rc, tail = await client_outcome(vm, "client-owned-user", BUILD_SECONDS + 120)
+    await release([vm], "owned-user")
+    rc, tail = await client_outcome(vm, "client-owned-user", 120)
     if rc != "0" or not await valid(vm, out):
         problems.append(f"the build failed across the switch and the collection: rc {rc}: {tail}")
     if await until(lambda: gone(vm, old), 60) is None:
@@ -171,9 +174,9 @@ async def policy(vm: Machine, settings: Mapping[str, str], problems: list[str]) 
 
 
 async def input_drv(vm: Machine, settings: Mapping[str, str], held: str) -> tuple[str, str]:
-    """A build of `BUILD_SECONDS` that reads *held*, so *held* is its input."""
+    """A build that reads *held*, so *held* is its input, and runs until :func:`release`."""
     script = (
-        f"i=0; while [ $i -lt {BUILD_SECONDS} ]; do echo tick owned-user $i;"
+        f"{HELD_LOOP}; do echo tick owned-user $i;"
         f" ${{bb}}/bin/sleep 1; i=$((i+1)); done; ${{bb}}/bin/cat ${{held}} > $out"
     )
     expression = (

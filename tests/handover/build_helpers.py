@@ -11,16 +11,38 @@ from daemon_helpers import as_tester, store_path
 from vivarium_runner import Machine
 
 BUILD_SECONDS = 40
+HOLD_LIMIT = 900
+"""Seconds a held build waits for :func:`release` at most, so a phase that fails before it ends no later."""
+HELD_LOOP = f"trap 'released=1' USR1; i=0; while [ -z \"$released\" ] && [ $i -lt {HOLD_LIMIT} ]"
+"""The head of a held build's tick loop. A signal, not a file: the build runs in a sandbox, which sees no file of the
+guest's. The shell may be the pid 1 of its namespace, which takes a signal from outside only through a handler."""
+
+
+async def release(machines: Sequence[Machine], job: str) -> int:
+    """End *job*'s held build on whichever of *machines* runs it: how many shells took the signal."""
+    count = 0
+    for vm in machines:
+        for pid in await builder_pids(vm, job):
+            count += (await vm.execute(f"kill -USR1 {pid}")).returncode == 0
+    return count
 
 
 async def long_drv(
-    vm: Machine, settings: Mapping[str, str], job: str, seconds: int = BUILD_SECONDS, features: Sequence[str] = ()
+    vm: Machine,
+    settings: Mapping[str, str],
+    job: str,
+    seconds: int = BUILD_SECONDS,
+    features: Sequence[str] = (),
+    *,
+    held: bool = False,
 ) -> tuple[str, str]:
-    """A derivation that ticks once a second for `seconds`, needing *features*: its `.drv` and its output."""
-    script = (
-        f"i=0; while [ $i -lt {seconds} ]; do echo tick {job} $i;"
-        f" ${{bb}}/bin/sleep 1; i=$((i+1)); done; echo {job} > $out"
-    )
+    """A derivation that ticks once a second for `seconds`, needing *features*: its `.drv` and its output.
+
+    *held* ticks until :func:`release` instead: a switch under load took 97 s, longer than any fixed build
+    (nixidae/nixidae#2212).
+    """
+    head = HELD_LOOP if held else f"i=0; while [ $i -lt {seconds} ]"
+    script = f"{head}; do echo tick {job} $i; ${{bb}}/bin/sleep 1; i=$((i+1)); done; echo {job} > $out"
     expression = (
         f'let bb = builtins.storePath "{settings["busybox"]}"; in derivation {{'
         f' name = "handover-{job}";'
