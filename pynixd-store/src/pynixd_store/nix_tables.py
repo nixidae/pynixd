@@ -8,7 +8,9 @@ are :class:`LocalStoreDB`'s.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
+
+import anyio
 
 from nix_daemon_protocol.content_address import ContentAddress
 from nix_daemon_protocol.nar_hash import NARHash
@@ -19,13 +21,20 @@ from nix_daemon_protocol.valid_path_info import ValidPathInfo
 from nix_daemon_protocol.wire_time import Time
 
 from . import register
+from .database import DatabaseBusy
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable
+    from collections.abc import Awaitable, Callable, Collection, Iterable
 
-    from .database import Params, Row
+    from .database import Params, Row, Session
     from .local_store_db import LocalStoreDB
     from .sql import Codec
+
+
+_LOCK_PATIENCE_S: Final = 3600.0
+"""How long a write of Nix's tables waits for SQLite's write lock: Nix's own wait (``sqlite3_busy_timeout`` in ``sqlite.cc``)."""
+_LOCK_RETRY_S: Final = 0.1
+"""Between two waits: SQLite can refuse at once, without its busy timeout."""
 
 
 def path_info(row: Row, references: Iterable[str], codec: Codec) -> ValidPathInfo:
@@ -143,11 +152,28 @@ class NixTables:
 
     # Each write is one transaction of its own, in `register.py`. A caller never holds a connection.
 
+    async def _write[T](self, name: str, body: Callable[[Session], Awaitable[T]]) -> T:
+        """Run *body* in one transaction, and wait for the write lock as long as Nix does.
+
+        The files are in the store by now: a client's whole evaluation, or a finished build, would fail for a lock
+        that another writer frees soon. The connection goes back to the pool between two waits.
+        """
+        deadline = time.monotonic() + _LOCK_PATIENCE_S
+        while True:
+            try:
+                async with self._db.transaction(name) as session:
+                    return await body(session)
+            except DatabaseBusy:
+                if time.monotonic() >= deadline:
+                    raise
+            await anyio.sleep(_LOCK_RETRY_S)
+
     async def register_valid_paths(
         self, registrations: list[register.Registration], optimise: Collection[str] = ()
     ) -> None:
         """*optimise* names the paths the deferred optimise pass links later: a crash keeps them queued."""
-        async with self._db.transaction() as session:
+
+        async def body(session: Session) -> None:
             await register.register_valid_paths(session, registrations)
             if optimise:
                 at = int(time.time())
@@ -155,25 +181,29 @@ class NixTables:
                     session.sql.optimise_queue.enqueue, [{"path": path, "at": at} for path in optimise]
                 )
 
+        await self._write("register_valid_paths", body)
+
     async def add_signatures(self, path: str, sigs: Iterable[Signature]) -> bool:
         """Merge *sigs* into the path's signatures; ``False`` when the path is not valid."""
-        async with self._db.transaction() as session:
-            return await register.add_signatures(session, path, sigs)
+        return await self._write("add_signatures", lambda session: register.add_signatures(session, path, sigs))
 
     async def register_drv_output(
         self, drv: str, output_name: str, out_path: str, sigs: Iterable[Signature], *, by_path: bool
     ) -> None:
-        async with self._db.transaction() as session:
-            await register.register_drv_output(session, drv, output_name, out_path, sigs, by_path=by_path)
+        await self._write(
+            "register_drv_output",
+            lambda session: register.register_drv_output(session, drv, output_name, out_path, sigs, by_path=by_path),
+        )
 
     async def invalidate_path(self, path: str) -> None:
-        async with self._db.transaction() as session:
-            await register.invalidate_path(session, path)
+        await self._write("invalidate_path", lambda session: register.invalidate_path(session, path))
 
     async def forget_dead_drv_traces(self) -> int:
         async with self._db.transaction() as session:
             return await register.forget_dead_drv_traces(session)
 
     async def update_path_hashes(self, path: str, *, nar_hash: bytes, nar_size: int) -> None:
-        async with self._db.transaction() as session:
-            await register.update_path_hashes(session, path, nar_hash=nar_hash, nar_size=nar_size)
+        await self._write(
+            "update_path_hashes",
+            lambda session: register.update_path_hashes(session, path, nar_hash=nar_hash, nar_size=nar_size),
+        )
