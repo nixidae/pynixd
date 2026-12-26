@@ -14,6 +14,8 @@ import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
 from pynixd_store.builder import cpu_yield, disk_yield, memory_floor, swap_hold
 from pynixd_store.builder.cgroup import BUILDS, delegation
@@ -33,6 +35,8 @@ if TYPE_CHECKING:
 
 __all__ = ["NoDaemonStore"]
 
+log = structlog.get_logger(__name__)
+
 _NO_DAEMON_FEATURES = frozenset({FEATURE_REALISATION_WITH_PATH, FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS})
 """What a store with no daemon offers: ``WorkerProto::latest`` of Nix 2.35 (``worker-protocol.cc:20``).
 
@@ -48,6 +52,14 @@ class NoDaemonStore(LocalHost):
         super().__init__(spec)
         self._features = set(_NO_DAEMON_FEATURES)
         self._on_sqlite = spec.postgres is None
+        configured = self.pressure_settings.build_cgroup
+        if self.memory_floor is not None and configured is not None and configured != self._own_cgroup():
+            log.warning(
+                "memory_floor_not_read_by_placement",
+                build_cgroup=str(configured),
+                reason="placement reads the limit of pressure.build_cgroup, and memory_floor_mb moves another",
+                remedy="remove pressure.build_cgroup",
+            )
         if self._probe:
             # Fail closed: `None` takes every build, and nix.conf names systems the sandbox may not build.
             self._feature_matrix = {}
@@ -59,8 +71,9 @@ class NoDaemonStore(LocalHost):
     def build_cgroup(self) -> Path | None:
         """The settings' cgroup, else pynixd's own: its builds run below it, in a systemd unit and in a pod alike."""
         configured = super().build_cgroup()
-        if configured is not None:
-            return configured
+        return self._own_cgroup() if configured is None else configured
+
+    def _own_cgroup(self) -> Path | None:
         try:
             own = delegation(Path("/proc/self/cgroup").read_text())
         except OSError:

@@ -883,6 +883,40 @@ let
       ${package.venv}/lib/venv/bin/python -c 'import pynixd, pynixd.instance'
       touch $out
     '';
+    # Which cgroup the NixOS module names for the builds, evaluated: no system builds.
+    nixosModule =
+      let
+        eval =
+          pynixd:
+          (pkgs.nixos {
+            imports = [
+              ./nix/nixos
+              { services.pynixd = pynixd; }
+            ];
+            services.pynixd = {
+              enable = true;
+              inherit package;
+            };
+            system.stateVersion = lib.trivial.release;
+          }).config;
+        buildCgroup =
+          mode: local:
+          (eval {
+            inherit mode;
+            settings.stores = lib.optionalAttrs (local != null) { inherit local; };
+          }).services.pynixd.settings.pressure.build_cgroup or null;
+        slice = "/sys/fs/cgroup/system.slice";
+        relocated = {
+          type = "local-socket";
+          store_path = "/var/lib/pynixd-store";
+        };
+      in
+      # A relay's builds run in the daemon's unit. A store that pynixd serves makes a cgroup of its own.
+      assert buildCgroup "beside" null == "${slice}/nix-daemon.service";
+      assert buildCgroup "replace" null == "${slice}/nix-daemon-upstream.service";
+      assert buildCgroup "replace" { managed = true; } == null;
+      assert buildCgroup "beside" relocated == null;
+      pkgs.runCommand "pynixd-check-nixos-module" { } "touch $out";
     # `lib.buildbarn.render`'s markers through real Jsonnet: `env` becomes the
     # value of the environment variable, a `*File` option the file's text.
     # The frontend's client-certificate check carries its expression.

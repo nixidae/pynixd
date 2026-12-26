@@ -19,10 +19,11 @@ let
   # The machine's own store has its database on a PostgreSQL server: no Nix can open it itself. A store under
   # another root (tests.ha-build-pods: /var/lib/pynixd-ha) leaves the machine's store to Nix.
   local = cfg.settings.stores.local or { };
-  onServer =
-    (local.postgres or null) != null
-    && (local.store_path or "/") == "/"
-    && (local.store_dir or null) == null;
+  machineStore = (local.store_path or "/") == "/" && (local.store_dir or null) == null;
+  onServer = (local.postgres or null) != null && machineStore;
+  # `LocalSocketStoreSpec.owned`: pynixd serves the store and builds for it, with no daemon.
+  managed = local.managed or null;
+  owned = if managed == null then !machineStore else managed;
   nixPackage = config.nix.package.out;
   daemon = config.systemd.services.nix-daemon;
 
@@ -74,11 +75,16 @@ in
     services.pynixd.settings = common.settingsDefaultsFor cfg // {
       # `pynixd handover`, the reload below, takes the listeners through it.
       handover_path = lib.mkDefault "/run/pynixd/handover.sock";
-      # pynixd builds nothing itself: every build runs in the daemon's unit,
-      # whose memory limit bounds the builds (nixidae/nixidae#1568).
-      pressure.build_cgroup = lib.mkDefault "/sys/fs/cgroup/system.slice/${
-        if cfg.mode == "replace" then "nix-daemon-upstream" else "nix-daemon"
-      }.service";
+      # A relay builds nothing itself: every build runs in the daemon's unit,
+      # whose memory limit bounds the builds (nixidae/nixidae#1568). For a store
+      # that pynixd serves, pynixd knows the cgroup of its own builds. A null and
+      # not an `mkIf`: the condition would read the settings that it is a part of.
+      pressure.build_cgroup = lib.mkDefault (
+        if owned then
+          null
+        else
+          "/sys/fs/cgroup/system.slice/${if replace then "nix-daemon-upstream" else "nix-daemon"}.service"
+      );
     };
 
     /*

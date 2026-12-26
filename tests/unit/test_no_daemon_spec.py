@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from structlog.testing import capture_logs
 
 from nix_daemon_protocol.constants import FEATURE_DELETE_DEAD_SPECIFIC_REFERRERS, FEATURE_REALISATION_WITH_PATH
 from nix_daemon_protocol.ids import StoreId
-from pynixd.config import LocalSocketStoreSpec
+from pynixd.config import LocalSocketStoreSpec, PressureSettings
 from pynixd.exceptions import NoDaemonError
 from pynixd.serde import IsValidPathRequest, StorePath
 from pynixd.store import local_store_for
@@ -111,3 +112,20 @@ async def test_a_nix_2_34_keeps_the_schema_of_2_35_on_postgres_alone(
     store = NoDaemonStore(_spec(postgres=postgres))
     await store._prepare()
     assert store.features == offered
+
+
+@pytest.mark.parametrize(
+    ("pressure", "warned"),
+    [
+        ({"memory_floor_mb": 2048, "build_cgroup": "/sys/fs/cgroup/system.slice/pynixd.service"}, True),
+        ({"memory_floor_mb": 2048}, False),
+        ({"build_cgroup": "/sys/fs/cgroup/system.slice/pynixd.service"}, False),
+    ],
+)
+def test_a_build_cgroup_that_hides_the_memory_floor_is_a_warning(pressure: dict[str, object], *, warned: bool) -> None:
+    """Placement reads the limit of the configured cgroup, and the floor moves the limit of another."""
+    with capture_logs() as logs:
+        NoDaemonStore(_spec(pressure=PressureSettings.model_validate(pressure)))
+    assert ["memory_floor_not_read_by_placement"] * warned == [
+        line["event"] for line in logs if line["log_level"] == "warning"
+    ]

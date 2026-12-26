@@ -435,8 +435,9 @@ class PressureSettings(BaseModel):
     """The cgroup v2 directory the local store's builds run in, such as
     ``/sys/fs/cgroup/system.slice/nix-daemon.service``. Its memory limits, and its ancestors', bound the room, and its
     ``memory.pressure`` and ``io.pressure`` are the memory and IO signals. ``None``: the host's, or
-    for a store that pynixd manages, the cgroup that it makes for its builds. The NixOS module sets the daemon's unit.
-    nixidae/nixidae#1568."""
+    for a store that pynixd manages, the cgroup that it makes for its builds. The NixOS module sets the daemon's unit for a
+    store whose builds the daemon runs. Leave it ``None`` with :attr:`memory_floor_mb`: placement reads the limit of this
+    cgroup, and the floor moves the limit of pynixd's own. nixidae/nixidae#1568."""
 
     decrease_factor: float = 0.5
     """A fall sets the limit to this share of the builds that run."""
